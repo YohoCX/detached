@@ -1,5 +1,6 @@
 use super::*;
 use crate::git::testutil::Sandbox;
+use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -395,4 +396,25 @@ fn a_hundred_thousand_commits_stream_with_lanes_and_the_cap_stops_git() {
 fn a_hundred_thousand_commits_stream_in_under_3_s() {
     let took = a_hundred_thousand();
     assert!(took.as_secs_f64() < 3.0, "{took:?}");
+}
+
+#[test]
+fn line_history_is_of_the_text_that_a_checkout_shows() {
+    let r = repo();
+    fs::write(r.path.join(".gitattributes"), "x ident\n").unwrap();
+    let text = "$Id$\nlast\n";
+    let sha = r.sb.commit(&r.path, "x", text, "an id");
+    fs::remove_file(r.path.join("x")).unwrap();
+    r.sb.git(&r.path, &["checkout", "--", "x"]);
+    let shown = fs::read_to_string(r.path.join("x")).unwrap();
+    assert_ne!(shown, text);
+    let mut q = query(LogRefs::Lines {
+        revision: "HEAD".into(),
+        start: 2,
+        end: 2,
+        text_version: super::super::diff::text_version(&shown),
+    });
+    q.path = Some("x".into());
+    let head = r.sb.git(&r.path, &["rev-parse", "HEAD"]);
+    assert_eq!(shas(&rows(&r.sb, &r.path, &q).0)[0], head.trim(), "{sha:?}");
 }

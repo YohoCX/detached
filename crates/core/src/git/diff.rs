@@ -34,10 +34,8 @@ pub fn working_line_counts(env: &Env, repo: &Path) -> Result<WorkingLineCounts> 
 }
 
 pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingLineCounts> {
-    let text = out(
-        env,
-        repo,
-        &[
+    let numstat = |base: &str| {
+        let args = [
             "diff",
             "--numstat",
             "-z",
@@ -46,9 +44,16 @@ pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingL
             "--ignore-submodules=all",
             arg(base)?,
             "--",
-        ],
-        Kind::Read,
-    )?;
+        ];
+        out(env, repo, &args, Kind::Read)
+    };
+    let text = match numstat(base) {
+        Err(_) if base == "HEAD" && unborn(env, repo) => {
+            let empty = ["hash-object", "-t", "tree", "--stdin"];
+            numstat(out(env, repo, &empty, Kind::Read)?.trim())
+        }
+        text => text,
+    }?;
     let mut fields = text.split_terminator('\0');
     let mut counts = WorkingLineCounts::new();
     while let Some(record) = fields.next() {
@@ -75,6 +80,11 @@ pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingL
         counts.insert(path.to_owned(), lines(&repo.join(path)));
     }
     Ok(counts)
+}
+
+fn unborn(env: &Env, repo: &Path) -> bool {
+    let head = ["rev-parse", "--verify", "--quiet", "HEAD"];
+    out(env, repo, &head, Kind::Read).is_err()
 }
 
 /// How many files git does not know are read for their lines, and how large they may be.
@@ -232,6 +242,16 @@ pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result
         },
         _ => Ok(Content::Missing),
     }
+}
+
+/// Whether git keeps the lines of `path` without the CRLF that a checkout gives them.
+pub(super) fn git_made_crlf(env: &Env, repo: &Path, path: &str, side: &Side) -> Result<bool> {
+    let spec = match tree(side) {
+        Some(rev) => format!("{}:{path}", arg(rev)?),
+        None => format!(":0:{path}"),
+    };
+    let raw = out(env, repo, &["cat-file", "blob", &spec], Kind::Read)?;
+    Ok(!raw.contains("\r\n"))
 }
 
 /// `cat-file --filters` applies eol, `ident`, LFS and other smudge filters like a checkout.

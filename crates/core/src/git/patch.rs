@@ -6,7 +6,7 @@ use imara_diff::{Algorithm, Diff, InternedInput, Token};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::git::diff::file_diff;
+use crate::git::diff::{file_diff, git_made_crlf};
 use crate::state::AppState;
 use crate::types::{Content, DiffSide, FileDiff, Side};
 
@@ -69,9 +69,24 @@ pub fn file_patch(
     if !diffable {
         return Ok(FilePatch::Sides(d));
     }
+    let from = orig_path.unwrap_or(path);
+    let lf = |text: &str| text.replace("\r\n", "\n");
+    let (one, two);
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b))
+            if a != b
+                && a.contains("\r\n")
+                && *left != Side::Worktree
+                && git_made_crlf(&state.env(), repo, from, left)? =>
+        {
+            (one, two) = (lf(a), lf(b));
+            (Some(&*one), Some(&*two))
+        }
+        sides => sides,
+    };
     Ok(match (a, b) {
         (Some(a), Some(b)) if a == b => FilePatch::Unchanged(b.into()),
-        _ => FilePatch::Patch(unified(orig_path.unwrap_or(path), path, a, b)),
+        _ => FilePatch::Patch(unified(from, path, a, b)),
     })
 }
 
@@ -234,6 +249,20 @@ mod tests {
             "diff --git a/f b/f\n--- a/f\n+++ /dev/null\n@@ -1,4 +0,0 @@\n\
              -one\n-two\n-three\n-four\n"
         );
+    }
+
+    #[test]
+    fn endings_that_git_makes_are_no_change_and_a_persons_are() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        sb.commit(&work, "f", "one\ntwo\n", "f");
+        sb.commit(&work, "crlf", "one\r\ntwo\r\n", "crlf");
+        sb.git(&work, &["config", "core.autocrlf", "true"]);
+        std::fs::write(work.join("f"), "one\n2\n").unwrap();
+        std::fs::write(work.join("crlf"), "one\ntwo\n").unwrap();
+        let p = |path| file_patch(&sb.state, &work, path, None, &Side::Head, &Side::Worktree);
+        assert!(patch(p("f").unwrap()).ends_with("@@\n one\n-two\n+2\n"));
+        assert!(patch(p("crlf").unwrap()).contains("-one\r\n"));
     }
 
     #[test]

@@ -557,3 +557,17 @@ fn a_file_that_went_with_its_folder_is_written_again_only_in_a_repository() {
     assert!(again(&sb.path("gone/f.rs")).is_err());
     assert!(!sb.path("gone").exists());
 }
+
+#[test]
+fn lines_are_counted_before_the_first_commit() {
+    let sb = Sandbox::new();
+    let repo = sb.path("new");
+    fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q"]);
+    fs::write(repo.join("staged"), "a\nb\n").unwrap();
+    sb.git(&repo, &["add", "staged"]);
+    fs::write(repo.join("untracked"), "a\n").unwrap();
+    let counts = working_line_counts(&sb.state.env(), &repo).unwrap();
+    assert_eq!(counts["staged"], Some((2, 0)));
+    assert_eq!(counts["untracked"], Some((1, 0)));
+}

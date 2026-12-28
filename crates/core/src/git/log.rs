@@ -101,7 +101,7 @@ fn stream(
                     "The committed file is too large for line history".into(),
                 ));
             }
-            let blob = read(&["cat-file", "blob", &spec])?;
+            let blob = read(&["cat-file", "--filters", &spec])?;
             if super::diff::text_version(&blob.replace("\r\n", "\n")) != *text_version {
                 return Err(Error::Other(
                     "Open the committed version of the file to view its line history".into(),
