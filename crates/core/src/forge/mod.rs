@@ -180,8 +180,7 @@ type NewFrom = (Box<dyn Forge>, Project, Project, String);
 /// The MR project's forge, the MR project, and the project and branch the current branch is pushed to.
 fn new_from(state: &AppState, repo: &Path) -> Result<NewFrom> {
     let (f, p) = mr_forge(state, repo)?;
-    let (r, s) = pushed(state, repo)?
-        .ok_or_else(|| Error::Other("The current branch has no upstream".into()))?;
+    let (r, s) = pushed(state, repo)?.ok_or_else(not_pushed)?;
     let src = r.project()?;
     if src.host != p.host {
         return Err(Error::Other(format!(
@@ -310,19 +309,21 @@ pub fn comment_issue(state: &AppState, repo: &Path, number: u64, body: &str) -> 
     f.comment_issue(&p, number, body)
 }
 
+fn not_pushed() -> Error {
+    Error::Other(
+        "The current branch is not pushed yet. Push it before opening a merge request.".into(),
+    )
+}
+
+/// What the forge has of the current branch, as last seen.
+fn pushed_sha(state: &AppState, repo: &Path) -> Result<String> {
+    let sha = pushed(state, repo)?.and_then(|(_, s)| s.sha);
+    sha.ok_or_else(not_pushed)
+}
+
 /// Checks that the current branch is pushed to a forge remote without unpushed local commits.
 pub fn check_pushed(state: &AppState, repo: &Path) -> Result<()> {
-    let not_pushed = || {
-        Error::Other(
-            "The current branch is not pushed yet. Push it before opening a merge request.".into(),
-        )
-    };
-    let Some((_, s)) = pushed(state, repo)? else {
-        return Err(not_pushed());
-    };
-    let Some(sha) = s.sha else {
-        return Err(not_pushed());
-    };
+    let sha = pushed_sha(state, repo)?;
     let ancestor = runner::run(
         &state.env(),
         repo,
@@ -503,6 +504,7 @@ pub(crate) fn mr_action_on(
 }
 
 pub fn new_mr(state: &AppState, repo: &Path) -> Result<NewMr> {
+    pushed_sha(state, repo)?;
     let (f, p, src, branch) = new_from(state, repo)?;
     let title = out(
         &state.env(),

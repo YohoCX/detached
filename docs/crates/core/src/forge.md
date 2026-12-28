@@ -34,7 +34,7 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
    else the repo's git-credential account among several; several and none chosen is ambiguous.
 3. `Remote::project` strips the account base URL's sub-path (https only) and `.git`.
 4. The MR remote is the saved one while it exists, else `origin`, else the only remote.
-5. A branch is pushed (`pushes_to`, `project.rs`) to the remote git's settings choose, under its own
+5. A branch is pushed (`places`, `project.rs`) to the remote git's settings choose, under its own
    name or the one a push refspec gives; a branch it follows is never pushed into. Without such a
    remote it goes to the MR remote. Requests, `check_pushed` and Push ask only this. Reads (MR and
    pipeline lookups) take the followed branch of that remote while nothing is under the own name;

@@ -84,20 +84,22 @@ pub(super) fn publish(
     let (remote, branch, track) = forge::push_source(core, checkout, &commit.branch, target)?;
     let remote = git::arg(&remote)?;
     send(core, checkout, &commit.sha, remote, &branch, job)?;
-    let tracking = format!("refs/remotes/{remote}/{branch}");
     let mr = || {
         worktree::cancelled(job.cancel)?;
         if track {
-            worktree::hookless(
-                &env,
-                checkout,
-                &["branch", "--set-upstream-to", &tracking, &commit.branch],
-            )?;
+            // `--set-upstream-to` refuses a branch that a narrow fetch does not bring.
+            for (key, value) in [
+                ("remote", remote),
+                ("merge", &format!("refs/heads/{branch}")),
+            ] {
+                let key = format!("branch.{}.{key}", commit.branch);
+                let set = ["config", "--replace-all", &key, value];
+                out(&env, checkout, &set, Kind::Write)?;
+            }
         }
-        if worktree::sha(&env, checkout, "HEAD")? != commit.sha
-            || forge::push_source(core, checkout, &commit.branch, target)?
-                != (remote.into(), branch, false)
-        {
+        let (to, name, _) = forge::push_source(core, checkout, &commit.branch, target)?;
+        let sha = worktree::sha(&env, checkout, "HEAD")?;
+        if (&*to, &name, &sha) != (remote, &branch, &commit.sha) {
             return Err(Error::Other(
                 "The checked-out commit or its push branch changed.".into(),
             ));
@@ -128,12 +130,12 @@ mod tests {
 
     use super::super::tests::fixture;
     use super::super::{Action, Outcome, Selection, apply, review};
-    use crate::api;
     use crate::git::branches;
     use crate::git::testutil::Sandbox;
     use crate::sessions::{self, Job, Request};
     use crate::state::Cancel;
     use crate::types::{AccountInput, Provider};
+    use crate::{api, forge};
 
     fn send(sb: &Sandbox, ws: &str, id: &str, row: &Selection, action: &Action) -> Outcome {
         let job = Job {
@@ -242,19 +244,61 @@ mod tests {
             let add = ["worktree", "add", "-q", "--no-track", "-b", "fix", tree];
             sb.git(repo, &add);
         };
+        let narrow: Begin = |sb, repo, tree| {
+            let only = "+refs/heads/main:refs/remotes/origin/main";
+            sb.git(repo, &["config", "remote.origin.fetch", only]);
+            let add = ["worktree", "add", "-qb", "fix", tree, "origin/main"];
+            sb.git(repo, &add);
+        };
         let fork: Begin = |sb, repo, tree| {
             let add = ["worktree", "add", "-qb", "fix", tree, "origin/release"];
             sb.git(repo, &add);
             sb.git(repo, &["config", "branch.fix.pushRemote", "fork"]);
         };
         for (how, begin, bare, follows) in [
-            ("in a terminal", terminal, "origin.git", "origin/fix"),
-            ("in the window", window, "origin.git", "origin/fix"),
-            ("push.default", upstream, "origin.git", "origin/fix"),
-            ("from the target", main, "origin.git", "origin/fix"),
-            ("from a local one", local, "origin.git", "origin/fix"),
-            ("following none", nothing, "origin.git", "origin/fix"),
-            ("to a fork", fork, "fork.git", "origin/release"),
+            (
+                "in a terminal",
+                terminal,
+                "origin.git",
+                "origin refs/heads/fix",
+            ),
+            (
+                "in the window",
+                window,
+                "origin.git",
+                "origin refs/heads/fix",
+            ),
+            (
+                "push.default",
+                upstream,
+                "origin.git",
+                "origin refs/heads/fix",
+            ),
+            (
+                "from the target",
+                main,
+                "origin.git",
+                "origin refs/heads/fix",
+            ),
+            (
+                "from a local one",
+                local,
+                "origin.git",
+                "origin refs/heads/fix",
+            ),
+            (
+                "following none",
+                nothing,
+                "origin.git",
+                "origin refs/heads/fix",
+            ),
+            (
+                "a narrow fetch",
+                narrow,
+                "origin.git",
+                "origin refs/heads/fix",
+            ),
+            ("to a fork", fork, "fork.git", "origin refs/heads/release"),
         ] {
             let (sb, ws, repo, _forge) = on_a_server();
             let at = |branch: &str| sb.git(&sb.path("origin.git"), &["rev-parse", branch]);
@@ -264,6 +308,11 @@ mod tests {
             begin(&sb, &repo, &path);
             let set = sessions::adopt(&sb.state, &ws, "Fix", &[path]).unwrap();
             let sha = sb.commit(&tree, "fix", "one", "Fix it");
+            let early = forge::new_mr(&sb.state, &tree).map(|new| new.source_branch);
+            assert!(
+                matches!(&early, Err(e) if e.to_string().contains("not pushed")),
+                "{how}: {early:?}"
+            );
             let mut row = review(&sb.state, &ws, &set)[0].selection().unwrap();
             row.target = Some("main".into());
             let went = send(&sb, &ws, &set.id, &row, &request());
@@ -273,8 +322,12 @@ mod tests {
             assert!(sent, "{how}: {went:?}");
             let server = sb.path(bare);
             assert_eq!(sb.git(&server, &["rev-parse", "fix"]), sha, "{how}");
-            let upstream = ["rev-parse", "--abbrev-ref", "fix@{upstream}"];
-            assert_eq!(sb.git(&repo, &upstream), follows, "{how}");
+            let of = |key: &str| sb.git(&repo, &["config", &format!("branch.fix.{key}")]);
+            assert_eq!(
+                format!("{} {}", of("remote"), of("merge")),
+                follows,
+                "{how}"
+            );
         }
     }
 
