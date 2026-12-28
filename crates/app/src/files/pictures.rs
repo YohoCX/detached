@@ -16,7 +16,7 @@ use super::content::{self, Loaded, TabContent};
 pub(crate) struct Pictures(Vec<(&'static str, Interest<TabContent>)>);
 
 impl Pictures {
-    /// None for a file that is no picture, or staged, which cannot be read as one.
+    /// None for a file that is no picture, has conflicts, or is staged, which cannot be read as one.
     pub(crate) fn of<V: 'static>(
         scope: &Scope,
         doc: &DiffDoc,
@@ -26,6 +26,9 @@ impl Pictures {
         let FilePatch::Sides(FileDiff { left, right, .. }) = patch else {
             return None;
         };
+        if matches!(right, Content::Conflicted { .. }) {
+            return None;
+        }
         content::format(Path::new(&doc.path))?;
         let was = doc.orig_path.as_ref().unwrap_or(&doc.path);
         let sides = [

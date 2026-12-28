@@ -1002,7 +1002,8 @@ impl Person {
     #[track_caller]
     pub fn finder_shows(&mut self, name: &str) {
         let shown = self.sb.path("shown");
-        let asked = || std::fs::read_to_string(&shown).is_ok_and(|file| file.ends_with(name));
+        let asked =
+            || std::fs::read_to_string(&shown).is_ok_and(|file| Path::new(&file).ends_with(name));
         self.comes_to(&format!("the Finder does not show {name:?}"), |_| asked());
         std::fs::remove_file(shown).unwrap();
     }

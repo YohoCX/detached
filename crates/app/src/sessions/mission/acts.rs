@@ -81,7 +81,7 @@ pub(super) fn fix(repo: &RepoFacts, cx: &App) {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let of = (scope.id().clone(), w.session_id().to_owned());
-    let log = failed.map(|c| {
+    let log = failed.filter(|c| !c.job.downstream).map(|c| {
         let project = c.run.project.clone();
         scope.job_log(cx, repo.path.clone(), project, c.job.id, 0)
     });
@@ -130,7 +130,7 @@ pub(in crate::sessions) fn run_again(repo: &RepoFacts, cx: &App) {
     }
 }
 
-/// Opens the log of a check in the panel.
+/// Opens the log of a check in the panel, or the page of the run that it started.
 pub(in crate::sessions) fn open_log(
     repo: &str,
     check: &facts::Check,
@@ -142,7 +142,11 @@ pub(in crate::sessions) fn open_log(
         id: check.job.id,
         name: check.job.name.clone(),
     };
-    move |window, cx| panel::open_doc(doc.clone(), window, cx)
+    let page = (check.job.downstream).then(|| check.job.web_url.clone());
+    move |window, cx| match &page {
+        Some(page) => cx.open_url(page),
+        None => panel::open_doc(doc.clone(), window, cx),
+    }
 }
 
 #[cfg(test)]

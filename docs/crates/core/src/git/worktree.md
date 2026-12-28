@@ -61,8 +61,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
 - Only add and remove run hookless; the fetch before add runs the repo's hooks, as Fetch does.
 - `bind_generation` writes a 32-hex `detached-registration` marker in the worktree's git dir once;
   a worktree re-created at the same path gets a new one, so a stale removal is refused.
-- Recipe copies are staged as `detached-copy-*` in the worktree's git dir, so a git dir inside the
-  worktree or on another filesystem refuses the copy.
+- Recipe copies are staged as `detached-copy-*` in the worktree's git dir, or beside the worktree
+  when that is on another disk; a git dir inside the worktree refuses the copy.
 - A copy whose parent in the new branch is a file or symlink "leaves the worktree" and is refused.
 - Cancel kills a recipe script's process group; a Write git call is never cut.
 - `preview` refuses a branch checked out in another worktree; `add` leaves that check to git.

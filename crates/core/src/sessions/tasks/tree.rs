@@ -246,11 +246,7 @@ fn main_of(core: &AppState, run: &Run) -> Result<Option<String>> {
     if Goes::of(&core.get_settings(), (&*run.workspace, &repo)) != Goes::Main {
         return Ok(None);
     }
-    let base = compare::default_base(&env, home)?;
-    let name = (base.strip_prefix("refs/remotes/origin/"))
-        .or_else(|| base.strip_prefix("refs/heads/"))
-        .unwrap_or(&base);
-    Ok(Some(name.into()))
+    compare::default_branch(&env, home).map(Some)
 }
 
 #[derive(Debug, PartialEq)]
