@@ -1,5 +1,4 @@
-//! Defined processes: each repo's definitions as a resource, and the runs started, each with its
-//! state, readiness and the end of its log, already redacted by core.
+//! Defined processes: each repo's definitions as a resource, and its runs with redacted logs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -483,7 +482,8 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
             };
         }
         Edit::Create { name, mut def } => {
-            def.name = name;
+            // A form of 0.11.3 sends "off" for a new one, which nobody chose.
+            (def.name, def.agents) = (name, Agents::default());
             let repo = repo.clone();
             blocking::run(cx, move || processes::create(&core, (&*ws, &repo), &def))
         }

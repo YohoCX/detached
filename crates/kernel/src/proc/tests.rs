@@ -119,6 +119,15 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
         host.read(|cx| processes::get(crate::core(cx), &checkout, "web").unwrap()),
         def
     );
+    // The words of 0.11.3: a new one is "off" by itself, a saved one because a person closed it.
+    for (edit, agents) in [("Create", Agents::Start), ("Save", Agents::Closed)] {
+        let def = serde_json::json!({"command": "true", "agents": "off"});
+        let edit = serde_json::json!({ edit: {"name": "old", "def": def} });
+        write(cx, serde_json::from_value(edit).unwrap()).unwrap();
+        let old = host.read(|cx| processes::get(crate::core(cx), &checkout, "old").unwrap());
+        assert_eq!(old.agents, agents);
+    }
+    write(cx, Edit::Delete("old".into())).unwrap();
     let pid = host.read(|cx| {
         get(cx, &repo, "web")
             .unwrap()

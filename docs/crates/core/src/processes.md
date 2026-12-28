@@ -18,7 +18,8 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
 - `Definition { name, command, folder, profile, ready, agents }`: `name` is the file name without
   `.toml`; `ready` a regex; unknown keys are refused.
 - `Agents`: what is left to agents, ordered: `Closed`, `Read` (its log), `Start` (also start, stop, restart), the
-  default. `Definition::allows(level)` refuses them the rest.
+  default. `Definition::allows(level)` refuses them the rest. `Closed` is `closed` in a file, where `off` is the
+  unchosen default of 0.11.3, but `off` on the wire, the word a computer on 0.11.3 knows.
 - `Entry { name, item, def }`: a listed definition; `def` is `Unusable` when it does not load:
   not accepted yet, or broken and why, in one line.
 - `list(state, repo)`, `get(state, repo, name)`, `save(state, repo, def)`, `remove(state, repo, name)`.
