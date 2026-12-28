@@ -93,6 +93,7 @@ pub(super) fn drive(
         job,
     };
     Ok(Run {
+        given: None,
         pty,
         stopper,
         #[cfg(windows)]
@@ -138,7 +139,7 @@ mod tests {
         let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
         let mut got = vec![];
         loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
+            match rx.recv_timeout(crate::testutil::scaled(Duration::from_secs(5))) {
                 Ok(Output::Line(l)) if l.is_empty() => {}
                 Ok(o) => got.push(o),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

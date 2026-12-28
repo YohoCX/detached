@@ -34,6 +34,7 @@ What a test is for: it goes red when a person would be let down, and at no other
     stand-in takes its place, and the test checks what it was asked to open.
 14. **Nothing comes in from the computer.** The test holds where none of the owner's agents and tools are, writes a path
     with the system's own separator (`own`), and gives a shell its keys by `pastes_in_a_shell`: off the Mac Ctrl is its.
+    Running the full suite needs `git`, `python3`, and on Unix `perl` (with `POSIX`).
 
 ## Kinds
 
@@ -52,6 +53,9 @@ dies. In the end nothing said is lost or said twice, all is answered, and nothin
 with each task done once and no worktree left. A failure prints its steps and the talk.
 `WALK=7` takes the seventh walk again, `SEEN=1` with `--nocapture` prints the talk after each step, `WALKS=100` takes a
 hundred. Many at once find most: a loaded machine puts events into orders that an idle one never does.
+
+**The wire** is held by `crates/kernel/src/remote/tests/older.rs`: messages that the phone app and Detached 0.11.3 send or
+read, as data. A sample changes or goes only when no such phone and no 0.11.3 is left; a new call needs none.
 
 ## The measure
 

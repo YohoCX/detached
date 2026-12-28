@@ -262,10 +262,6 @@ pub fn bind(path: &Path) -> Result<Bound> {
     })
 }
 
-pub fn serve(path: &Path, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
-    bind(path)?.serve(tabs, handle)
-}
-
 /// Whether `err` means another process already owns the socket.
 pub fn is_in_use(err: &Error) -> bool {
     match err {
@@ -513,6 +509,10 @@ use windows as sys;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn serve(path: &Path, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
+        bind(path)?.serve(tabs, handle)
+    }
 
     #[cfg(unix)]
     #[test]

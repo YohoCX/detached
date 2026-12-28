@@ -605,13 +605,7 @@ pub(crate) fn finish(
                             "Provider install must print an object of environment variables".into(),
                         )
                     })?;
-                secrets::save_override(
-                    state,
-                    path,
-                    secrets::Scope::Worktree,
-                    profile,
-                    &values.into_iter().collect::<Vec<_>>(),
-                )?;
+                secrets::save_checkout(state, path, profile, values)?;
             } else {
                 output.success()?;
             }

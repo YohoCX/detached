@@ -1,12 +1,11 @@
-//! Defined processes: each repo's definitions as a resource, and the runs started, each with its
-//! state, readiness and the end of its log, already redacted by core.
+//! Defined processes: each repo's definitions as a resource, and its runs with redacted logs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::git::discovery::RepoInfo;
 use detached_core::host::{Op, ProcAct};
 use detached_core::processes::scripts::{self, Candidate};
 use detached_core::processes::{self, Agents, Definition, Entry, Output, Run};
@@ -23,7 +22,9 @@ use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::{View, Workspace};
 
 mod define;
+mod environment;
 pub(crate) use define::define;
+pub(crate) use environment::set as set_environment;
 
 /// The `kind` of the ask that an agent's `define` shows.
 pub const DEFINE: &str = "define";
@@ -213,11 +214,6 @@ pub fn observe_all<V: 'static>(
 }
 
 /// `repo`'s definitions.
-pub fn definitions(cx: &mut App, repo: &str) -> Entity<Resource<Vec<Entry>>> {
-    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
-    definitions_in(cx, scope, repo)
-}
-
 pub fn definitions_in(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Vec<Entry>>> {
     let repo = repo.to_owned();
     resource::named_for_view(
@@ -476,6 +472,7 @@ pub enum Edit {
 
 pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> Task<Result<()>> {
     let core = crate::core(cx).clone();
+    let ws = scope.workspace.clone();
     let work = match edit {
         Edit::Control { name, op } => {
             return match op {
@@ -485,19 +482,20 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
             };
         }
         Edit::Create { name, mut def } => {
-            def.name = name;
+            // A form of 0.11.3 sends "off" for a new one, which nobody chose.
+            (def.name, def.agents) = (name, Agents::default());
             let repo = repo.clone();
-            blocking::run(cx, move || processes::create(&core, Path::new(&repo), &def))
+            blocking::run(cx, move || processes::create(&core, (&*ws, &repo), &def))
         }
         Edit::Save { name, mut def } => {
             def.name = name;
             let repo = repo.clone();
-            blocking::run(cx, move || processes::save(&core, Path::new(&repo), &def))
+            blocking::run(cx, move || processes::save(&core, (&*ws, &repo), &def))
         }
         Edit::CreateCheck(candidate) => {
             let repo = repo.clone();
             blocking::run(cx, move || {
-                scripts::create_check(&core, Path::new(&repo), candidate)
+                scripts::create_check(&core, (&*ws, &repo), candidate)
             })
         }
         Edit::Delete(name) => {
@@ -515,9 +513,7 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                         stopped.await;
                     }
                     let done = cx.update(|cx| {
-                        blocking::run(cx, move || {
-                            processes::remove(&core, Path::new(&repo), &name)
-                        })
+                        blocking::run(cx, move || processes::remove(&core, (&*ws, &repo), &name))
                     });
                     let result = done.await;
                     cx.update(|cx| {
@@ -547,25 +543,21 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
     )
 }
 
-/// Whether `name`'s definition lets agents start, stop and restart it.
-fn allowed(cx: &App, repo: &str, name: &str) -> Task<Result<()>> {
+fn or_current(workspace: Option<&str>, cx: &App) -> String {
+    workspace
+        .unwrap_or(&Workspace::get(cx).local_id().workspace)
+        .to_owned()
+}
+
+/// Whether agents may start, stop and restart `name`.
+fn allowed(cx: &App, ws: String, repo: &str, name: &str) -> Task<Result<()>> {
     let (core, repo, name) = (crate::core(cx).clone(), repo.to_string(), name.to_string());
     blocking::run(cx, move || {
-        granted(&processes::get(&core, Path::new(&repo), &name)?)
+        processes::get(&core, (&*ws, &repo), &name)?.allows(Agents::Start)
     })
 }
 
-fn granted(def: &processes::Definition) -> Result<()> {
-    match def.agents {
-        Agents::Start => Ok(()),
-        _ => Err(Error::Other(format!(
-            "The definition of {} does not let agents start, stop or restart it.",
-            def.name
-        ))),
-    }
-}
-
-/// Starts `name` of `repo` from its definition; `agent` first checks that it lets agents. A stop
+/// Starts `name` of `repo` from its definition; for an `agent` only when nobody closed it. A stop
 /// meanwhile cancels it, and a run that is stopping refuses it.
 pub fn start(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
     start_with(cx, None, repo, name, agent, false)
@@ -580,22 +572,18 @@ fn start_with(
     local_git: bool,
 ) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
-    let ws = workspace
-        .map(str::to_owned)
-        .unwrap_or_else(|| Workspace::get(cx).local_id().workspace.clone());
-    p.update(cx, |p, _| p.workspace = ws);
+    let ws = or_current(workspace, cx);
     let since = p.read(cx).stops;
     if !agent {
-        return run(cx, &p, since, false, local_git, repo, name);
+        return run(cx, &p, ws, since, false, local_git);
     }
-    let check = allowed(cx, repo, name);
-    let (repo, name) = (repo.to_string(), name.to_string());
+    let check = allowed(cx, ws.clone(), repo, name);
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
             check.await?;
-            cx.update(|cx| run(cx, &p, since, true, local_git, &repo, &name))
+            cx.update(|cx| run(cx, &p, ws, since, true, local_git))
                 .await
         },
     )
@@ -604,7 +592,17 @@ fn start_with(
 /// Stops the run of `name` and what it started, and cancels any start or restart under way;
 /// resolves once they ended.
 pub fn stop(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
-    let check = agent.then(|| allowed(cx, repo, name));
+    stop_with(cx, None, repo, name, agent)
+}
+
+fn stop_with(
+    cx: &mut App,
+    workspace: Option<&str>,
+    repo: &str,
+    name: &str,
+    agent: bool,
+) -> Task<Result<()>> {
+    let check = agent.then(|| allowed(cx, or_current(workspace, cx), repo, name));
     let p = get(cx, repo, name);
     crate::spawn_or(
         cx,
@@ -635,13 +633,10 @@ fn restart_with(
     local_git: bool,
 ) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
-    let ws = workspace
-        .map(str::to_owned)
-        .unwrap_or_else(|| Workspace::get(cx).local_id().workspace.clone());
-    p.update(cx, |p, _| p.workspace = ws);
+    let ws = or_current(workspace, cx);
     let since = p.read(cx).stops;
-    let check = agent.then(|| allowed(cx, repo, name));
-    let (repo, name) = (repo.to_string(), name.to_string());
+    let check = agent.then(|| allowed(cx, ws.clone(), repo, name));
+    let name = name.to_string();
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
@@ -653,7 +648,7 @@ fn restart_with(
                 return Err(stopped(&name));
             }
             let mine = cx.update(|cx| halt(cx, p.clone())).await;
-            cx.update(|cx| run(cx, &p, mine, agent, local_git, &repo, &name))
+            cx.update(|cx| run(cx, &p, ws, mine, agent, local_git))
                 .await
         },
     )
@@ -677,22 +672,22 @@ fn detached<R: 'static>(
     cx.spawn(async move |_| rx.await.unwrap_or_else(|_| or()))
 }
 
-/// Spawns the run, unless a stop came since `since` or a run is still there or stopping. For an
-/// `agent` the definition it launches must still let agents.
+/// Spawns the run with the values of `ws`, unless a stop came since `since` or a run is still there
+/// or stopping. For an `agent` the definition it launches must still be open.
 fn run(
     cx: &mut App,
     p: &Entity<Proc>,
+    ws: String,
     since: u64,
     agent: bool,
     local_git: bool,
-    repo: &str,
-    name: &str,
 ) -> Task<Result<()>> {
+    let (repo, name) = p.read_with(cx, |p, _| (p.repo.clone(), p.name.clone()));
     let procs = cx.global::<Procs>();
     let refused = match p.read(cx) {
         _ if procs.closing => Some(crate::app_closed()),
-        p if p.stops != since => Some(stopped(name)),
-        _ if procs.deleting.contains(&(repo.into(), name.into())) => {
+        p if p.stops != since => Some(stopped(&name)),
+        _ if procs.deleting.contains(&(repo.clone(), name.clone())) => {
             Some(Error::Other(format!("{name} is being deleted.")))
         }
         p if p.busy > 0 || p.running() => {
@@ -705,19 +700,21 @@ fn run(
     }
     p.update(cx, |p, cx| {
         (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
+        p.workspace = ws.clone();
         p.busy += 1;
         p.log.clear();
         p.log_revision += 1;
         changed(cx);
     });
-    let (core, repo, name) = (crate::core(cx).clone(), repo.to_string(), name.to_string());
+    let core = crate::core(cx).clone();
     let queue = Arc::new(Mutex::new(Queue::default()));
     let (wake, mut woken) = mpsc::unbounded::<()>();
     let sink = queue.clone();
     let started = blocking::run(cx, move || {
-        let def = processes::get(&core, Path::new(&repo), &name)?;
+        let at = (&*ws, &*repo);
+        let def = processes::get(&core, at, &name)?;
         if agent {
-            granted(&def)?;
+            def.allows(Agents::Start)?;
         }
         let output = move |o| {
             if sink.lock().unwrap().push(o) {
@@ -725,9 +722,9 @@ fn run(
             }
         };
         if local_git {
-            processes::start_local(&core, Path::new(&repo), &def, output)
+            processes::start_local(&core, at, &def, output)
         } else {
-            processes::start(&core, Path::new(&repo), &def, output)
+            processes::start(&core, at, &def, output)
         }
     });
     let p = p.clone();
@@ -843,13 +840,8 @@ pub(crate) fn act_in(
     defaults: Option<&[String]>,
     act: &mut ProcAct,
 ) -> Task<Result<String>> {
-    let repo = match who.resolve_repo(scope, defaults, act.repo.as_deref(), cx) {
-        Ok(r) if r.read_only => {
-            return Task::ready(Err(Error::Other(format!(
-                "{} is a read-only knowledge base repository.",
-                r.name
-            ))));
-        }
+    let repo = who.resolve_repo(scope, defaults, act.repo.as_deref(), cx);
+    let repo = match repo.and_then(RepoInfo::writable) {
         Ok(r) => r,
         Err(e) => return Task::ready(Err(Error::Other(e))),
     };
@@ -868,7 +860,10 @@ pub(crate) fn act_in(
             ),
             "started",
         ),
-        Op::Stop => (stop(cx, &repo.path, name, true), "stopped"),
+        Op::Stop => (
+            stop_with(cx, Some(&scope.workspace), &repo.path, name, true),
+            "stopped",
+        ),
         Op::Restart => (
             restart_with(
                 cx,

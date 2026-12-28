@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -454,4 +455,29 @@ fn remove_prunes_forge_accounts_and_save_takes_loopback_http_in_tests() {
     let left = Settings::load(&state.config_dir).forge_accounts;
     assert_eq!(left.len(), 1);
     assert_eq!(left["/r1"].get("h2").map(String::as_str), Some("b"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_token_stays_when_its_account_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, state) = state(&[]);
+    let input = |id: Option<String>, token: &str| AccountInput {
+        id,
+        provider: Provider::GitlabSelfHosted,
+        base_url: "https://git.example.com".into(),
+        username: "u".into(),
+        label: "Work".into(),
+        token: Some(token.into()),
+    };
+    let a = save(&state, input(None, "old")).unwrap();
+    let allow = |mode| {
+        fs::set_permissions(&state.config_dir, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o500);
+    let changed = save(&state, input(Some(a.id.clone()), "new"));
+    let removed = remove(&state, &a.id);
+    allow(0o700);
+    assert!(changed.is_err() && removed.is_err());
+    assert_eq!(state.tokens.get(&a.id).unwrap().as_deref(), Some("old"));
 }

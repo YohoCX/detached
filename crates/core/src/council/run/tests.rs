@@ -515,20 +515,10 @@ fn accepting_takes_the_preview_shown_not_the_branch_as_it_is_now() {
 
 #[test]
 fn a_cancel_stops_a_prepare_waiting_on_its_probe_before_any_tree() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering::SeqCst;
     let sb = Sandbox::new();
-    let repo = sb.path("r");
-    fs::create_dir_all(&repo).unwrap();
-    sb.git(&repo, &["init", "-q"]);
-    sb.commit(&repo, "a", "a", "a");
-    let path = repo.display().to_string();
-    marks::change(&sb.state, |p| {
-        p.repos.push(marks::Mark {
-            name: path.clone(),
-            ..Default::default()
-        })
-    })
-    .unwrap();
+    let path = sb.clone_pair("r").display().to_string();
+    marks::mark_repo(&sb.state, &path).unwrap();
     let s = Start {
         repo: path,
         branch: "main".into(),
@@ -536,19 +526,15 @@ fn a_cancel_stops_a_prepare_waiting_on_its_probe_before_any_tree() {
         mode: "review".into(),
         ..Default::default()
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    let later = stop.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        later.store(true, Ordering::SeqCst);
-    });
-    let hung = Arc::new(|| {
-        std::thread::sleep(std::time::Duration::from_secs(30));
+    let (stop, ended) = (Cancel::default(), Cancel::default());
+    let (later, over) = (stop.clone(), ended.clone());
+    let hung = Arc::new(move || {
+        later.store(true, SeqCst);
+        crate::testutil::eventually("the prepare ends", || over.load(SeqCst));
         Ok(Probe::Passed)
     });
-    let began = std::time::Instant::now();
     let r = prepare(&sb.state, &s, "t", "run", hung, &stop);
+    ended.store(true, SeqCst);
     assert!(matches!(r, Err(Error::Cancelled)));
-    assert!(began.elapsed() < crate::testutil::scaled(std::time::Duration::from_secs(5)));
     assert!(!tree::trusted_root(&sb.state, "run").exists());
 }

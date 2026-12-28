@@ -761,9 +761,6 @@ mod tests {
     #[test]
     fn mcp_client_lists_calls_restarts_after_crash_and_times_out() {
         let sb = Sandbox::new();
-        sb.state
-            .plugin_mcp
-            .set_backoff_base(Duration::from_millis(80));
         let p = setup(&sb, "demo", "[mcp]\nrun = [\"fake-mcp\"]\n");
         let cancel = Cancel::default();
 
@@ -788,41 +785,33 @@ mod tests {
         .unwrap();
         assert_eq!(wrote["content"][0]["text"], "wrote:k=v");
 
-        // Same server process is reused across calls.
-        let pid1: u32 = call_tool(&sb.state, &p, "read_item", json!({"key": "pid"}), &cancel)
-            .unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let pid2: u32 = call_tool(&sb.state, &p, "read_item", json!({"key": "pid"}), &cancel)
-            .unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert_eq!(pid1, pid2);
+        let pid = || -> u32 {
+            let out =
+                call_tool(&sb.state, &p, "read_item", json!({"key": "pid"}), &cancel).unwrap();
+            out["content"][0]["text"].as_str().unwrap().parse().unwrap()
+        };
+        let pid1 = pid();
+        assert_eq!(pid1, pid());
 
-        // Stderr log is written outside the plugin folder.
         let log = log_path(&sb.state, &p.scope, &p.manifest.id);
         crate::testutil::eventually("stderr log written", || {
-            fs::read_to_string(&log)
-                .map(|s| s.contains("fake_mcp ready"))
-                .unwrap_or(false)
+            fs::read_to_string(&log).is_ok_and(|s| s.contains("fake_mcp ready"))
         });
 
-        // Crash and automatic restart with backoff.
-        let crashed = call_tool(&sb.state, &p, "read_item", json!({"key": "crash"}), &cancel);
-        assert!(crashed.is_err());
-        let start = Instant::now();
-        let pid3: u32 = call_tool(&sb.state, &p, "read_item", json!({"key": "pid"}), &cancel)
-            .unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
+        let ms = Duration::from_millis;
+        assert_eq!(
+            [(200, 1), (200, 2), (1000, 20)].map(|(b, n)| backoff_delay(ms(b), n)),
+            [ms(200), ms(400), MAX_BACKOFF]
+        );
+        // After a crash the next call starts the server anew, but not before the pause is over.
+        let pool = &sb.state.plugin_mcp;
+        pool.set_backoff_base(Duration::from_secs(1));
+        assert!(call_tool(&sb.state, &p, "read_item", json!({"key": "crash"}), &cancel).is_err());
+        let slot = pool.slot(&p.scope, &p.manifest.id, Service::Mcp);
+        let until = slot.lock().unwrap().backoff_until.unwrap();
+        let pid3 = pid();
+        assert!(Instant::now() >= until);
         assert_ne!(pid3, pid1);
-        assert!(start.elapsed() >= Duration::from_millis(60));
 
         // Timeout honors configured duration and call_ended().
         sb.state.plugin_mcp.set_timeout(Duration::from_millis(200));
@@ -985,7 +974,7 @@ source = ["pg-dev", "env"]
         let t0 = Instant::now();
         set_on(&state, &p, false).unwrap();
         assert!(
-            t0.elapsed() < Duration::from_secs(2),
+            t0.elapsed() < crate::testutil::scaled(Duration::from_secs(2)),
             "disabling blocked for {:?}",
             t0.elapsed()
         );

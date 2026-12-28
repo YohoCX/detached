@@ -16,12 +16,10 @@ use crate::sessions;
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
 
-mod backfill;
 mod global;
 mod merge;
 mod prices;
 mod remote_cache;
-pub use backfill::backfill_once;
 pub use merge::merge_reports;
 pub use prices::{
     BUILTIN_PRICES, BUILTIN_PRICES_AS_OF, BuiltinPrice, ModelPrice, Pricing, lookup_builtin,
@@ -536,6 +534,15 @@ pub fn report(core: &AppState, period: Period) -> Result<Report> {
     report_at(core, period, crate::os::now_ms() as i64)
 }
 
+/// A record from before the cache was recorded; `cost_per_turn` came a version later.
+fn lacks_cache(turn: &TurnRecord) -> bool {
+    !turn.cost_per_turn
+        && matches!(turn.provider.as_str(), "claude" | "codex")
+        && turn.metrics.tokens.is_some()
+        && turn.metrics.cache_read.is_none()
+        && turn.metrics.cache_write.is_none()
+}
+
 pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report> {
     let pricing = core.usage_pricing();
     let bounds = period.bounds(now_ms);
@@ -575,7 +582,7 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
         let cwd = entry
             .and_then(|e| e.cwd.clone())
             .or_else(|| repo_known.then(|| src.repo_key.clone()));
-        let cost_unknown = reported_cost.is_none() && backfill::lacks_cache(&rec);
+        let cost_unknown = reported_cost.is_none() && lacks_cache(&rec);
         items.push(TurnItem {
             id: rec.id,
             session: rec.session,

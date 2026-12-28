@@ -516,14 +516,9 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
         branch: "mission/topic".into(),
         base: None,
     };
-    let set = sessions::begin(
-        &f.core,
-        &ws,
-        "Mission",
-        &request.branch,
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set =
+        detached_core::testutil::mission(&f.core, &ws, "Mission", std::slice::from_ref(&request))
+            .unwrap();
     let cwd = sessions::chat_root(&f.core, &ws, &set.id)
         .unwrap()
         .join("chat");
@@ -620,14 +615,9 @@ fn assembly_chat_in(
         branch: "mission/continue".into(),
         base: None,
     };
-    let set = sessions::begin(
-        &f.core,
-        &ws,
-        "Continue",
-        &request.branch,
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set =
+        detached_core::testutil::mission(&f.core, &ws, "Continue", std::slice::from_ref(&request))
+            .unwrap();
     let cwd = sessions::chat_root(&f.core, &ws, &set.id)
         .unwrap()
         .join("chat");
@@ -1207,7 +1197,7 @@ fn auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits(cx: &mut T
 }
 
 #[gpui::test]
-fn define_goes_by_the_mode_and_a_profile_waits_for_the_owner(cx: &mut TestAppContext) {
+fn define_goes_by_the_mode_and_a_closed_environment_waits_for_the_owner(cx: &mut TestAppContext) {
     define_in_mode(Mode::Auto, cx);
 }
 
@@ -1217,7 +1207,7 @@ fn define_waits_for_the_owner_in_ask_and_shared_check_needs_acceptance(cx: &mut 
 }
 
 #[gpui::test]
-fn define_in_full_still_waits_for_profiles(cx: &mut TestAppContext) {
+fn define_in_full_still_waits_for_closed_environments(cx: &mut TestAppContext) {
     define_in_mode(Mode::Full, cx);
 }
 
@@ -1250,6 +1240,7 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
         fs::write(repo.join("yarn.lock"), "").unwrap();
     }
     detached_core::secrets::save(&f.core, "qa", &[("SUITE".into(), "fixture".into())]).unwrap();
+    detached_core::secrets::set_open_to_agents(&f.core, false).unwrap();
     f.list(cx);
     let store = RepoStore::open(&f.core, repo).unwrap();
     let bytes = |name: &str| {
@@ -1351,7 +1342,7 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
     }
     assert!(decide("env", json!({"profile": "qa"}), Answer::Rejected, cx).contains("Declined"));
     assert_eq!(bytes("env"), [None, None]);
-    for (name, agents) in [("db", Agents::Off), ("logs", Agents::Read)] {
+    for (name, agents) in [("db", Agents::Closed), ("logs", Agents::Read)] {
         let def = Definition {
             name: name.into(),
             command: "owner-command".into(),
@@ -1361,7 +1352,7 @@ fn define_in_mode(mode: Mode, cx: &mut TestAppContext) {
         processes::save(&f.core, repo, &def).unwrap();
         let before = bytes(name);
         let from = chat.read_with(cx, |s, _| s.items.len());
-        assert!(turn(&chat, &define(name, json!({})), cx).contains("out of agents' reach"));
+        assert!(turn(&chat, &define(name, json!({})), cx).contains("The owner closed"));
         assert_eq!(bytes(name), before);
         assert!(chat.read_with(cx, |s, _| {
             !s.items[from..]
@@ -1476,7 +1467,13 @@ fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
     let owner = (ws.clone(), mission.id.clone());
     let conductor = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
     wait_until(cx, |cx| conductor.read(cx).state == State::Idle);
-    assert!(turn(&conductor, &format!("act {name}"), cx).contains("Faster search"));
+    let named = json!({"action": "name", "args": {"name": "Faster search", "branch": "search"}});
+    assert!(turn(&conductor, &format!("act {named}"), cx).contains("Faster search"));
+    let row = conductor.read_with(cx, |s, _| {
+        let mut acts = s.items.iter().filter(|i| matches!(i, Item::Act(_)));
+        json!(acts.next())
+    });
+    assert_eq!(row, json!({"Act": name}), "0.11.3 reads no branch here");
     wait_until(cx, |cx| {
         Workspace::get(cx)
             .sessions()

@@ -167,13 +167,20 @@ mod tests {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let shut = format!("http://{}/api", port.local_addr().unwrap());
         drop(port);
-        for (url, says) in [
-            (shut.as_str(), "cannot be reached"),
-            ("https://forge.invalid/api", "is not found"),
+        let refused = ureq::get(&shut).call().unwrap_err();
+        let lookup = std::io::Error::other("failed to lookup address");
+        let windows = std::io::Error::from_raw_os_error(11001);
+        for (e, says) in [
+            (refused, "cannot be reached"),
+            (ureq::Error::HostNotFound, "is not found"),
+            (ureq::Error::Io(lookup), "is not found"),
+            (ureq::Error::Io(windows), "is not found"),
         ] {
-            let said = super::unread(url, &ureq::get(url).call().unwrap_err()).to_string();
-            let host = url.split('/').nth(2).unwrap();
-            assert_eq!(said, format!("{host} {says}"));
+            let host = shut.split('/').nth(2).unwrap();
+            assert_eq!(
+                super::unread(&shut, &e).to_string(),
+                format!("{host} {says}")
+            );
         }
     }
 }

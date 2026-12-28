@@ -493,6 +493,20 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Commit", "subject", |_, n, _| {
         Ok(Out::Value(n.row()["subject"].clone()))
     }),
+    ("Environment", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("Environment", "variables", |_, n, _| {
+        Ok(Out::Rows(
+            n.row()["variables"].as_array().cloned().unwrap_or_default(),
+        ))
+    }),
+    ("Variable", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("Variable", "from", |_, n, _| {
+        Ok(Out::Value(n.row()["from"].clone()))
+    }),
     ("FileRead", "path", |_, n, _| {
         Ok(Out::Value(n.row()["path"].clone()))
     }),

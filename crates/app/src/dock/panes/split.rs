@@ -39,7 +39,6 @@ fn put_below(
     let Some((node, tabs, ix)) = groups(a).into_iter().next().filter(|g| room(g.0, cx)) else {
         return false;
     };
-    a.set_zoomed_out(w, cx);
     let id = tab.panel_id(cx);
     a.add_panel(tab, DockPlacement::Center, None, w, cx);
     let target = InsertTarget::Split {

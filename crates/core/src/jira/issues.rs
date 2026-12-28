@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, HashSet};
-
 use serde_json::{Value, json};
 
 use super::client::{
@@ -79,48 +77,6 @@ pub fn projects(state: &AppState, account_id: Option<&str>) -> Result<Vec<JiraPr
                 name: item["name"].as_str().unwrap_or(key).to_string(),
             });
         }
-    }
-    Ok(out)
-}
-
-/// Maps known project keys to their owning account id across all configured Jira accounts.
-pub fn all_known_projects(state: &AppState) -> Result<BTreeMap<String, String>> {
-    let mut map = BTreeMap::new();
-    for account in list_accounts(state) {
-        if let Ok(list) = projects(state, Some(&account.id)) {
-            for p in list {
-                map.entry(p.key).or_insert_with(|| account.id.clone());
-            }
-        }
-    }
-    Ok(map)
-}
-
-/// Lists projects across all configured Jira accounts, deduplicated by key.
-pub fn all_projects(state: &AppState) -> Result<Vec<JiraProject>> {
-    let accounts = list_accounts(state);
-    if accounts.is_empty() {
-        return Err(Error::Other("No Jira account configured".into()));
-    }
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut last_err = None;
-    for account in accounts {
-        match projects(state, Some(&account.id)) {
-            Ok(list) => {
-                for p in list {
-                    if seen.insert(p.key.clone()) {
-                        out.push(p);
-                    }
-                }
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    if out.is_empty()
-        && let Some(err) = last_err
-    {
-        return Err(err);
     }
     Ok(out)
 }
@@ -304,15 +260,6 @@ pub fn transition_issue_to(
     Ok(chosen)
 }
 
-pub fn add_comment(
-    state: &AppState,
-    account_id: Option<&str>,
-    key: &str,
-    markdown: &str,
-) -> Result<()> {
-    add_comment_id(state, account_id, key, markdown).map(|_| ())
-}
-
 pub(crate) fn add_comment_id(
     state: &AppState,
     account_id: Option<&str>,
@@ -444,15 +391,7 @@ pub fn create_issue(
             "Project, issue type, and summary are required".into(),
         ));
     }
-    let resolved_id = match account_id {
-        Some(id) => Some(id.to_string()),
-        None if list_accounts(state).len() > 1 => all_known_projects(state)?
-            .into_iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(project))
-            .map(|(_, id)| id),
-        None => None,
-    };
-    let client = Client::open(state, resolved_id.as_deref())?;
+    let client = Client::open(state, account_id)?;
     let mut fields = json!({
         "project": { "key": project },
         "issuetype": { "name": issue_type },

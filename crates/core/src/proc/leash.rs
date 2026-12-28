@@ -377,6 +377,7 @@ mod tests {
     use crate::proc::{Proc, Spec};
 
     fn spawn_detached_grandchild(mode: &str) -> (Proc, u32) {
+        crate::testutil::need_perl();
         let perl = r#"use POSIX qw(setsid);
 my $deaf = $ARGV[0] eq "deaf";
 pipe(my $r, my $w) or die $!;
@@ -396,7 +397,7 @@ close $w;
 close STDIN;
 close STDOUT;
 close STDERR;
-sleep 300;"#;
+sleep 60;"#;
         let mut proc = Proc::spawn_guarded(
             &Spec {
                 program: PathBuf::from("/bin/sh"),
@@ -432,7 +433,9 @@ sleep 300;"#;
     fn a_detached_grandchild_ends_when_the_agent_exits() {
         let (mut proc, gc) = spawn_detached_grandchild("term");
         drop(proc.stdin.take());
-        let status = proc.wait(Duration::from_secs(10)).unwrap();
+        let status = proc
+            .wait(crate::testutil::scaled(Duration::from_secs(10)))
+            .unwrap();
         assert!(status.success(), "{status:?}");
         assert!(!crate::testutil::alive(gc));
     }
@@ -441,7 +444,10 @@ sleep 300;"#;
     fn a_detached_grandchild_deaf_to_term_ends_when_killed() {
         let (proc, gc) = spawn_detached_grandchild("deaf");
         proc.kill();
-        assert!(proc.wait(Duration::from_secs(10)).is_some());
+        assert!(
+            proc.wait(crate::testutil::scaled(Duration::from_secs(10)))
+                .is_some()
+        );
         assert!(!crate::testutil::alive(gc));
     }
 }

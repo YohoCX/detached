@@ -60,9 +60,9 @@ pub use repos::{
 pub use review::{FindingRef, FixAction};
 pub use serve::{serve, serve_local};
 pub use settings::{SettingsEdit, SettingsPage};
-use wire::{BUFFER, Response, payload, response};
+use wire::{BUFFER, payload, response};
 pub use wire::{Call, MAX_FRAME, Pipe};
-pub(crate) use wire::{Reply, Request, closed, decode, encode, invalid, send};
+pub(crate) use wire::{Reply, Request, Response, closed, decode, encode, invalid, send};
 pub(crate) use worksets::WorksetReply;
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
@@ -245,10 +245,10 @@ impl Scope {
         self.connection().is_ok()
     }
 
-    /// The host's Detached lacks what this one brought to the link.
+    /// The host runs a Detached before 0.11.3. What came later is refused call by call, see `known`.
     pub fn is_older(&self) -> bool {
         let connection = self.connection().ok().flatten();
-        connection.is_some_and(|c| c.version.level < Version::current().level)
+        connection.is_some_and(|c| c.version.level < 1)
     }
 
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
@@ -262,10 +262,6 @@ impl Scope {
             Reply::Status(status) => Ok(status),
             _ => Err(invalid()),
         })
-    }
-
-    pub fn working_line_counts(&self, cx: &App, repo: String) -> Task<Result<WorkingLineCounts>> {
-        self.compare_line_counts(cx, repo, None)
     }
 
     pub(crate) fn compare_line_counts(

@@ -33,12 +33,16 @@ const READS: &str = "GraphQL reads of Detached's data: `workspace`, `repo` (stat
      `{ schema }` lists every field; recipes: `{ playbook(name: \"cookbook\") }`. Queries only \
      (no fragments, variables, directives or introspection); max depth 8, 256 KB result.";
 
-const WORKER_ACTS: &str = "`proc` starts, stops or restarts an agent-enabled process; \
-     `define` creates or replaces one (refused if owner-locked); \
+const WORKER_ACTS: &str = "`proc` starts, stops or restarts a defined process; \
+     `define` creates or replaces one (refused if its owner closed it); \
      `gate` runs `check` and returns `passed`, `exitCode`, `summary` and `logQuery`; \
      `send` messages `group`; \
      `watch` notifies `inbox` when ready or done; \
      `title` titles this chat.";
+
+const ENV_ACT: &str = " `env` makes, changes or deletes an environment of variables for a repo or, at `level` \
+     workspace, for all (`repo { environments }` names them, a value is never read); a process gets it as \
+     `profile` of `define`; `restart` those the answer names. Refused if the owner closed it to agents.";
 
 const STEP_ACTS: &str = "Manage a defined process with proc, report the committed SHA and a summary with report_step, or put a question to the lead of the mission with ask_lead.";
 
@@ -46,8 +50,8 @@ const PARTICIPANT_ACTS: &str = "Reports to Detached: a finding, a verdict on a f
 
 const CHAT_ACTS: &str = "Council reports (`report_finding`, `report_verdict`, `report_group`, \
      `report_outcome`, `report_synthesis`, `report_idea`, `report_rank`, `done`); \
-     `proc` starts, stops or restarts an agent-enabled defined process; \
-     `define` creates or replaces one (refused when its owner keeps it from agents); \
+     `proc` starts, stops or restarts a defined process; \
+     `define` creates or replaces one (both refused if its owner closed it to agents); \
      `gate` runs the `check` process where agents may work and returns `passed`, `exitCode`, `summary` \
      and `logQuery` for `detached_read`; \
      `send` messages a session of `group`; \
@@ -109,28 +113,34 @@ fn step() -> Value {
 }
 
 fn worker() -> Value {
-    let actions = ["proc", "define", "gate", "send", "watch", "title"];
+    let actions = ["proc", "define", "env", "gate", "send", "watch", "title"];
     let args = vec![
         args::proc(),
         args::define(),
+        args::env(),
         args::gate(),
         args::send(),
         args::watch(),
         args::title(),
     ];
-    listed(READS, WORKER_ACTS, args::act(&actions, args))
+    listed(
+        READS,
+        &[WORKER_ACTS, ENV_ACT].concat(),
+        args::act(&actions, args),
+    )
 }
 
 fn chat(role: Role) -> Value {
     let mut actions = REPORTS.to_vec();
     actions.extend([
-        "proc", "define", "gate", "send", "watch", "council", "assemble", "title", "tracker",
-        "jira", "forge",
+        "proc", "define", "env", "gate", "send", "watch", "council", "assemble", "title",
+        "tracker", "jira", "forge",
     ]);
     let mut args = reports();
     args.extend([
         args::proc(),
         args::define(),
+        args::env(),
         args::gate(),
         args::send(),
         args::watch(),
@@ -142,7 +152,7 @@ fn chat(role: Role) -> Value {
         args::forge(),
     ]);
     let mut reads = READS.to_owned();
-    let mut acts = [CHAT_ACTS, FORGE_ACTIONS].concat();
+    let mut acts = [CHAT_ACTS, ENV_ACT, FORGE_ACTIONS].concat();
     if matches!(role, Role::Session | Role::Mission) {
         actions.extend(["answer", "finish_session"]);
         args.extend([args::answer(), args::finish_session()]);

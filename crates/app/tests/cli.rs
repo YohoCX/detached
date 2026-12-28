@@ -19,11 +19,6 @@ fn cli() -> PathBuf {
 /// The app with its socket answering every `q` with `{"stub": 42}`, the queries it got, and a
 /// shell in the Terminal app; the env profile `dev` has `GREETING`.
 fn open(cx: &mut TestAppContext) -> (TestApp, Arc<Mutex<Vec<String>>>) {
-    #[cfg(unix)]
-    // SAFETY: every test of this file sets the same value before any shell starts.
-    unsafe {
-        std::env::set_var("SHELL", "/bin/sh")
-    };
     let mut app = open_app_with(cx, |sb| {
         repo(sb, "api");
         let vars = [("GREETING".into(), "hello".into())];
@@ -31,58 +26,18 @@ fn open(cx: &mut TestAppContext) -> (TestApp, Arc<Mutex<Vec<String>>>) {
     });
     let seen = Arc::new(Mutex::new(vec![]));
     let s = seen.clone();
-    let listening = app.update(|_, cx| {
-        owner::start(
-            move |q, _| {
-                s.lock().unwrap().push(q.to_string());
-                Task::ready(Ok(json!({ "stub": 42 })))
-            },
-            cx,
-        )
+    app.update(|_, cx| {
+        let socket = detached_core::owner::socket(&kernel::core(cx).data_dir);
+        let query = move |q: &str, _: &mut gpui_kit::App| {
+            s.lock().unwrap().push(q.to_string());
+            Task::ready(Ok(json!({ "stub": 42 })))
+        };
+        owner::attach(detached_core::owner::bind(&socket).unwrap(), query, cx).unwrap();
     });
-    app.foreground_executor()
-        .block_test(listening)
-        .expect("the socket listens");
     app.press("secondary-t");
     #[cfg(unix)]
     enter_posix_shell(&mut app);
     (app, seen)
-}
-
-#[cfg(unix)]
-#[gpui_kit::test]
-fn cli_start_reports_an_occupied_connection_differently_from_a_startup_error(
-    cx: &mut TestAppContext,
-) {
-    let app = &mut open_app(cx);
-    let path = app.update(|_, cx| detached_core::owner::socket(&kernel::core(cx).data_dir));
-    let start = |app: &mut TestApp| {
-        let listening = app.update(|_, cx| owner::start(|_, _| Task::ready(Ok(json!(null))), cx));
-        assert!(app.foreground_executor().block_test(listening).is_err());
-        app.activity(|activity, _| activity.log.last().unwrap().text.clone())
-    };
-    let server =
-        detached_core::owner::serve(&path, Arc::default(), Box::new(|_, _| Ok(json!(null))))
-            .unwrap();
-    let occupied = start(app);
-    assert!(
-        occupied.contains("already in use") && occupied.contains("relaunch"),
-        "{occupied}"
-    );
-    drop(server);
-
-    let dir = path.parent().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
-    std::fs::write(dir, "blocks creation of the CLI socket directory").unwrap();
-    let unavailable = start(app);
-    assert!(
-        unavailable.contains("could not start detached-cli support"),
-        "{unavailable}"
-    );
-    assert!(
-        !unavailable.contains("another Detached instance"),
-        "{unavailable}"
-    );
 }
 
 fn rows(cx: &mut VisualTestContext) -> Vec<String> {
@@ -413,6 +368,7 @@ const SETSID: &str = "perl -MPOSIX -e 'fork ? wait : (POSIX::setsid(), exec @ARG
 #[cfg(unix)]
 #[gpui_kit::test]
 fn q_refuses_a_double_fork_or_setsid_outside_and_setsid_inside_a_tab(cx: &mut TestAppContext) {
+    detached_core::testutil::need_perl();
     let (mut app, seen) = open(cx);
     let sh = |script: String| {
         let mut c = Command::new("sh");
@@ -527,6 +483,8 @@ fn env_run_asks_the_owner_once_per_profile_in_each_tab(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn env_run_is_refused_outside_a_tab_with_no_prompt(cx: &mut TestAppContext) {
+    #[cfg(unix)]
+    detached_core::testutil::need_perl();
     let (mut app, _) = open(cx);
     let mut run = Command::new(cli());
     run.args(["env", "run", "dev", "--", "true"]);

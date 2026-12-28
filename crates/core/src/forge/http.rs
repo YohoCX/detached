@@ -102,7 +102,7 @@ pub struct Api {
 }
 
 pub(crate) fn agent(log: bool) -> Agent {
-    let ten = Some(Duration::from_secs(10));
+    let ten = Some(Duration::from_secs(if cfg!(test) { 3 } else { 10 }));
     let c = Agent::config_builder()
         .http_status_as_error(false)
         // A redirect would carry the token to whatever host it names.

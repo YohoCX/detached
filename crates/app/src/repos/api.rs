@@ -111,7 +111,7 @@ pub(crate) fn finish_checkout(
         });
     }
     let (notice, details) = match result {
-        Ok(result) => checkout_notice(repo, name, result),
+        Ok(result) => checkout_notice(name, result),
         Err(error) => {
             let details = error.to_string();
             let notice = Notice {
@@ -142,7 +142,7 @@ fn recent(list: &[String], name: &str, from: Option<&str>) -> Vec<String> {
     all.take(RECENT).map(String::from).collect()
 }
 
-fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option<String>) {
+fn checkout_notice(name: &str, r: CheckoutResult) -> (Notice, Option<String>) {
     let switched = |warning: Option<String>, carried: &str| {
         let notice = Notice {
             level: if warning.is_some() {
@@ -192,7 +192,6 @@ fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option
                         "\nConflicts:"
                     }
                 )),
-                repo: Some(repo.into()),
                 files: conflicts,
                 ..Notice::default()
             },
@@ -314,7 +313,7 @@ mod tests {
     use super::*;
 
     fn notice(r: CheckoutResult) -> (Level, String, Option<String>) {
-        let (n, _) = checkout_notice("/r", "other", r);
+        let (n, _) = checkout_notice("other", r);
         (n.level, n.title, n.body)
     }
 
@@ -356,7 +355,7 @@ mod tests {
             on_original_branch,
             error: "CONFLICT".into(),
         };
-        let (n, _) = checkout_notice("/r", "other", kept(false, &["README.md"]));
+        let (n, _) = checkout_notice("other", kept(false, &["README.md"]));
         assert_eq!(n.level, Level::Error);
         assert_eq!(
             n.title,
@@ -364,12 +363,9 @@ mod tests {
         );
         let body = "CONFLICT\nStash kept: detached: main -> other (0123456789)\nConflicts:";
         assert_eq!(n.body.as_deref(), Some(body));
-        assert_eq!(
-            (n.repo.as_deref(), &n.files[..]),
-            (Some("/r"), &["README.md".to_string()][..])
-        );
+        assert_eq!(n.files, ["README.md"]);
 
-        let (n, _) = checkout_notice("/r", "other", kept(true, &[]));
+        let (n, _) = checkout_notice("other", kept(true, &[]));
         let title = "Checkout of other failed, your changes are kept in a stash";
         assert_eq!(n.title, title);
         let body = "CONFLICT\nStash kept: detached: main -> other (0123456789)";

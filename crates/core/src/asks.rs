@@ -73,7 +73,7 @@ impl Row {
             Row::Plugins => "Use a plugin's tool that wants a yes each time",
             Row::Name => "Approve a merge request",
             Row::Access => {
-                "Pair or remove a machine, read secrets and tokens, use a profile with secrets, \
+                "Pair or remove a machine, read secrets and tokens, \
                  let agents work in a repository, let a plugin run something new"
             }
             Row::Rights => "Change its mode or this list",

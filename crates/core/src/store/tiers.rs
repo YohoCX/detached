@@ -144,23 +144,12 @@ mod tests {
             return;
         }
         let sb = Sandbox::new();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "store::tiers::tests::config_override_is_the_folder_itself",
-            ])
-            .env(CHILD, sb.dir.path())
-            .env("DETACHED_CONFIG_DIR", sb.path("config"))
-            .env("DETACHED_DATA_DIR", sb.path("data"))
-            .env("DETACHED_CACHE_DIR", sb.path("cache"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::testutil::again(|cmd| {
+            cmd.env(CHILD, sb.dir.path())
+                .env("DETACHED_CONFIG_DIR", sb.path("config"))
+                .env("DETACHED_DATA_DIR", sb.path("data"))
+                .env("DETACHED_CACHE_DIR", sb.path("cache"));
+        });
     }
 
     #[test]
@@ -179,21 +168,13 @@ mod tests {
             "DETACHED_DATA_DIR",
             "DETACHED_CACHE_DIR",
         ] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "store::tiers::tests::empty_overrides_are_errors"])
-                .env(CHILD, key)
-                .env("DETACHED_CONFIG_DIR", sb.path("config"))
-                .env_remove("DETACHED_DATA_DIR")
-                .env_remove("DETACHED_CACHE_DIR")
-                .env(key, "")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            crate::testutil::again(|cmd| {
+                cmd.env(CHILD, key)
+                    .env("DETACHED_CONFIG_DIR", sb.path("config"))
+                    .env_remove("DETACHED_DATA_DIR")
+                    .env_remove("DETACHED_CACHE_DIR")
+                    .env(key, "");
+            });
         }
     }
 

@@ -501,6 +501,8 @@ pub enum PipelineStatus {
     Running,
     Success,
     Failed,
+    /// 0.11.3 knows no other spelling.
+    #[serde(rename = "canceled")]
     Cancelled,
     Skipped,
     Manual,
@@ -537,7 +539,6 @@ pub struct MergeRequest {
     pub has_conflicts: bool,
     pub blocking: Option<Hold>,
     pub merge_methods: Vec<MergeMethod>,
-    /// Whether merge can delete the source branch.
     pub can_delete_source_branch: bool,
     /// Set to merge when the pipeline succeeds.
     pub auto_merge: bool,

@@ -43,7 +43,7 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `checkout::checkout(target)`: `Local`, `Remote` (`--track`), `Rev` (`--detach`) → `Switched`,
   `Carried`, `Refused` or `StashKept`.
 - `pull::{fetch, pull}`, crate `pull_with_status` (confirmed pull) and `auto_fetch`;
-  `auto_fetch_seconds`/`set_auto_fetch_seconds` own the `git` settings block.
+  `auto_fetch_seconds`/`auto_fetch_period` read the `git` settings block.
 - `remotes::{remotes, cred, lfs_cred, lfs_in_play, network}`; `fetch_mr` (moves only
   `FETCH_HEAD`) and `fetch_refs` (moves only the refspecs' destinations).
 - `log::log` streams `LogEvent`s for a `LogQuery`; `commit_details`, `branches_containing`,

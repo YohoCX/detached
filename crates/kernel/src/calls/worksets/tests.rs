@@ -49,6 +49,25 @@ fn multi_repo_provisioning_progress_uses_names_and_branches() {
     );
 }
 
+#[test]
+fn the_phone_gets_the_commits_of_a_checkout() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let base = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let sha = sb.commit(&repo, "a.txt", "a", "Mend it");
+    let asked = WorksetQuery::Commits {
+        repo: repo.display().to_string(),
+        base: base.trim().into(),
+    };
+    let reply = serde_json::to_value(query(&sb.state, "", asked).unwrap()).unwrap();
+    let rows = reply["workset"]["Commits"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (&rows[0]["sha"], &rows[0]["subject"]),
+        (&sha.into(), &"Mend it".into())
+    );
+}
+
 #[gpui::test]
 fn deleting_sessions_deletes_their_chats_unless_a_worktree_stays(cx: &mut TestAppContext) {
     use detached_core::chat_index;

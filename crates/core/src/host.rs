@@ -301,7 +301,11 @@ fn call_builtin(
             .ok_or_else(|| "detached_read takes a `query` string".to_string()),
         ACT => serde_json::from_value(args.clone())
             .map(Call::Act)
-            .map_err(|e| format!("detached_act: {e}")),
+            .map_err(|e| match args["action"] == "env" {
+                // Its own words could quote a value.
+                true => "detached_act: env takes name, level, repo, set, unset and delete; every value is text".into(),
+                false => format!("detached_act: {e}"),
+            }),
         _ => Err(format!("No tool {name}")),
     };
     let (text, error) = match call.and_then(|call| {

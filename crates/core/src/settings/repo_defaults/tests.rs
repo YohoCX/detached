@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::git::testutil::Sandbox;
 use crate::processes;
-use crate::secrets;
+use crate::secrets::{self, Place};
 
 const FILE: &str = "settings.json";
 
@@ -58,9 +58,22 @@ fn commit_check(sb: &Sandbox, repo: &Path, command: &str, accept: bool) {
     }
 }
 
-fn set_env(sb: &Sandbox, repo: &Path, profile: &str, pairs: &[(&str, &str)]) {
-    let scope = secrets::Scope::Repository;
-    secrets::save_override(&sb.state, repo, scope, profile, &vars(pairs)).unwrap();
+fn fetches(s: &Settings, path: &str) -> bool {
+    match effective_at(s, Path::new(path)) {
+        Some(own) => own.fetch.value,
+        None => (pull::own(s).get(path).copied()).unwrap_or(pull::auto_fetch_seconds(s) > 0),
+    }
+}
+
+/// Repositories that fetch, or do not, unlike the rest, as earlier versions kept them.
+fn save_fetch(sb: &Sandbox, path: String, on: Option<bool>) {
+    let mut own = pull::own(&sb.state.get_settings());
+    match on {
+        Some(on) => own.insert(path, on),
+        None => own.remove(&path),
+    };
+    let block = json!({"autoFetchRepos": own});
+    sb.state.set_block(pull::BLOCK, block).unwrap();
 }
 
 /// What each repository really gets, asked the way the app's work asks.
@@ -70,20 +83,17 @@ struct InForce {
     goes: Goes,
     check: Option<std::result::Result<Definition, processes::Unusable>>,
     trust: Option<(bool, Option<String>)>,
-    values: Vec<Option<Vec<(String, String)>>>,
     skills: skills::Config,
 }
 
 fn in_force(sb: &Sandbox, repo: &Path) -> InForce {
     let (s, path) = (sb.state.get_settings(), name(repo));
-    let values = |p| secrets::values_for(&sb.state, p, repo).ok();
     InForce {
-        fetch: pull::auto_fetches(&s, &path),
+        fetch: fetches(&s, &path),
         goes: Goes::of(&s, &path),
         check: (processes::entry(&sb.state, repo, gate::NAME).unwrap()).map(|e| e.def),
         trust: trust_for(&sb.state, &marks::load(&sb.state), &path)
             .map(|(mark, _)| (mark.forks, mark.remote)),
-        values: ["dev", "prod"].map(values).into(),
         skills: skills_for(&sb.state, None, Some(&path)),
     }
 }
@@ -100,7 +110,7 @@ fn file(sb: &Sandbox) -> serde_json::Value {
 /// Everything earlier versions kept for a repository, the same for each.
 fn customize(sb: &Sandbox, repo: &Path) {
     let path = name(repo);
-    pull::set_auto_fetches(&sb.state, path.clone(), false).unwrap();
+    save_fetch(sb, path.clone(), Some(false));
     Goes::Main.set(&sb.state, path.clone()).unwrap();
     let def = Definition {
         folder: "web".into(),
@@ -117,8 +127,6 @@ fn customize(sb: &Sandbox, repo: &Path) {
         });
     })
     .unwrap();
-    set_env(sb, repo, "dev", &[("TOKEN", "dev-secret"), ("PORT", "1")]);
-    set_env(sb, repo, "prod", &[("TOKEN", "prod-secret")]);
     let remote = Some("upstream".into());
     sb.state.set_mr_remote(path.clone(), remote).unwrap();
     let account = Some("work".into());
@@ -132,12 +140,11 @@ fn forty_customized_repositories_become_defaults_and_a_few_exceptions() {
     for repo in &repos[..37] {
         customize(&sb, repo);
     }
-    // 3 to 6 differ in one thing each, 37 and 38 have nothing of their own, 39 has a committed check.
+    // 3 to 5 differ in one thing each, 37 and 38 have nothing of their own, 39 has a committed check.
     let path = |n: usize| name(&repos[n]);
-    pull::set_auto_fetches(&sb.state, path(3), true).unwrap();
+    save_fetch(&sb, path(3), None);
     processes::save(&sb.state, &repos[4], &check("cargo test")).unwrap();
     marks::change(&sb.state, |c| c.repos.retain(|m| m.name != path(5))).unwrap();
-    set_env(&sb, &repos[6], "prod", &[("TOKEN", "own-secret")]);
     commit_check(&sb, &repos[39], "committed test", true);
     let off = ["user:docs".to_string(), format!("local:{}:deploy", path(7))];
     let skills = skills::Config {
@@ -154,14 +161,13 @@ fn forty_customized_repositories_become_defaults_and_a_few_exceptions() {
     let s = sb.state.get_settings();
     let shared = Resolver::new(&s, &ws);
     let differ: Vec<_> = (0..40).filter(|n| shared.of(&path(*n)).has_own()).collect();
-    assert_eq!(differ, [3, 4, 5, 6, 37, 38, 39]);
+    assert_eq!(differ, [3, 4, 5, 37, 38, 39]);
     let command = shared.defaults.check.as_ref().map(|c| c.command.as_str());
     assert_eq!(command, Some("make test"));
     let summary = |n| shared.of(&path(n)).summary().unwrap();
     assert_eq!(summary(3), "Fetch on");
     assert_eq!(summary(4), "Check: cargo test");
     assert_eq!(summary(5), "Agents may not work here");
-    assert_eq!(summary(6), "Environments: dev, prod");
 
     let backup = sb.state.config_dir.join("settings.json.before-0.11.1");
     let backup: serde_json::Value =
@@ -171,7 +177,6 @@ fn forty_customized_repositories_become_defaults_and_a_few_exceptions() {
     for key in ["mrRemotes", "repoAccounts", "skills", "workspaces"] {
         assert_eq!(now[key], old[key], "{key}");
     }
-    assert!(!now.to_string().contains("secret"));
 
     upgrade(&sb.state).unwrap();
     assert_eq!(file(&sb), now, "it runs once");
@@ -179,13 +184,9 @@ fn forty_customized_repositories_become_defaults_and_a_few_exceptions() {
     // The shared values reach who has none of its own, and only them.
     edit_default(&sb.state, &ws, DefaultEdit::Fetch(true)).unwrap();
     edit_default(&sb.state, &ws, DefaultEdit::Check(None)).unwrap();
-    secrets::save_workspace(&sb.state, &ws, "dev", &vars(&[("PORT", "2")])).unwrap();
     let after = all(&sb, &repos);
     assert!(after[0].fetch && after[0].check.is_none());
-    assert_eq!(after[0].values[0], Some(vars(&[("PORT", "2")])));
     assert_eq!(after[4].check, before[4].check);
-    assert_eq!(after[6].values, before[6].values);
-    assert_eq!(after[37].values, before[37].values);
 }
 
 #[test]
@@ -256,9 +257,8 @@ fn a_repository_that_trusted_nothing_keeps_its_no() {
     for repo in &repos[3..] {
         let now = in_force(&sb, repo);
         assert_eq!((now.check, now.trust), (None, None));
-        assert_eq!(now.values, [None, None]);
         let own = effective(&sb.state.get_settings(), &ws, &name(repo));
-        assert!(own.check.is_own() && own.trust.is_own() && own.environments.is_own());
+        assert!(own.check.is_own() && own.trust.is_own());
     }
 }
 
@@ -285,7 +285,7 @@ fn a_tie_is_not_trust_and_a_folder_out_of_reach_shares_no_permission() {
     upgrade(&sb.state).unwrap();
     assert_eq!(all(&sb, &repos), before);
     let shared = defaults_of(&sb.state.get_settings(), &ws);
-    assert!(!shared.trust.trusted && shared.check.is_none() && shared.environments.is_empty());
+    assert!(!shared.trust.trusted && shared.check.is_none());
     assert_eq!(shared.work_goes, Goes::MergeRequest);
 }
 
@@ -356,19 +356,24 @@ fn an_exception_keeps_its_value_and_goes_back_in_one_step() {
     edit_default(&sb.state, &ws, DefaultEdit::Fetch(true)).unwrap();
     assert!(now(&a).fetch.value && !now(&b).fetch.value);
 
-    // One environment of its own takes the shared ones along.
+    // One environment of its own stands beside the shared ones.
     let shared = vars(&[("PORT", "1")]);
-    secrets::save_workspace(&sb.state, &ws, "dev", &shared).unwrap();
-    set_env(&sb, &repos[1], "prod", &[("PORT", "2")]);
+    let save = |place, profile| secrets::save_in(&sb.state, &place, profile, &shared, true);
+    let mine = || Place::Repository(ws.clone(), b.clone());
+    save(Place::Workspace(ws.clone()), "dev").unwrap();
+    save(mine(), "prod").unwrap();
     let values = |profile| secrets::values_for(&sb.state, profile, &repos[1]).ok();
-    assert_eq!(values("dev"), Some(shared.clone()));
-    assert_eq!(now(&b).environments.value.len(), 2);
-    let [listed, _] = secrets::overrides(&sb.state, &repos[0]).unwrap();
-    assert!(listed.contains_key("dev"));
-
+    let has = |of: [bool; 2]| {
+        assert_eq!(["dev", "prod"].map(|p| values(p).is_some()), of);
+    };
+    has([true, true]);
+    own(ExceptionEdit::EnvironmentsOff);
+    has([false, false]);
+    save(mine(), "prod").unwrap();
+    has([false, true]);
     own(ExceptionEdit::ResetAll);
     assert!(!now(&b).has_own());
-    assert_eq!((values("dev"), values("prod")), (Some(shared), None));
+    has([true, false]);
 
     // Deleted in Processes, a shared check is off for this repository alone.
     let edit = DefaultEdit::Check(Some(CheckSpec::from_def(&check("make all"))));
@@ -426,5 +431,25 @@ fn trust_summary_names_remote_and_normalizes_origin() {
             .summary()
             .as_deref(),
         Some("Agents may work here (upstream, with forks)")
+    );
+}
+
+#[test]
+fn a_computer_on_0_11_3_reads_a_closed_check_and_an_open_one_it_wrote() {
+    let check = |agents| CheckSpec {
+        command: "make".into(),
+        agents,
+        ..Default::default()
+    };
+    let closed = json!(check(Agents::Closed));
+    assert_eq!(closed["agents"], "off");
+    assert_eq!(
+        serde_json::from_value::<CheckSpec>(closed).unwrap(),
+        check(Agents::Closed)
+    );
+    let old = json!({"command": "make", "agents": "off"});
+    assert_eq!(
+        serde_json::from_value::<CheckSpec>(old).unwrap(),
+        check(Agents::Start)
     );
 }

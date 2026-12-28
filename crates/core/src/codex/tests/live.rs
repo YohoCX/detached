@@ -124,6 +124,11 @@ fn tree(sb: &Sandbox) -> PathBuf {
 fn an_untrusted_participant_writes_reaches_and_cross_reads_nothing() {
     let before = config();
     let sb = codex();
+    let env = sb.state.env();
+    assert!(
+        crate::env::which("curl", &env.path).is_some(),
+        "curl is required"
+    );
     let tree = tree(&sb);
     let home = std::fs::canonicalize(sb.path("home")).unwrap();
     let probe = format!(

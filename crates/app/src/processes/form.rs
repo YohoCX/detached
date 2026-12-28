@@ -1,6 +1,6 @@
 //! The process definition form and the suggestions for a check.
 
-use detached_core::processes::{Agents, Definition, gate, scripts::Candidate};
+use detached_core::processes::{Definition, gate, scripts::Candidate};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, Focusable, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -141,7 +141,7 @@ impl Processes {
             folder: text(&f.folder),
             profile: some(f.profile.clone()),
             ready: some(text(&f.ready)),
-            agents: old.map_or(Agents::Off, |d| d.agents),
+            agents: old.map(|d| d.agents).unwrap_or_default(),
         };
         if old.is_some() {
             self.save(def, cx);
@@ -332,7 +332,7 @@ impl Processes {
                     .child(small(script_text).dim().wraps()),
             )
             .child(
-                tiny("Agents may then start it where they may work.")
+                tiny("Agents run it too, where they may work.")
                     .dim()
                     .wraps(),
             )

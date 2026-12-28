@@ -113,13 +113,13 @@ impl Identity {
         }
     }
 
-    /// A session's by its kind: the chat reads as the owner, runs processes where their definitions
-    /// let agents, messages its group, watches and starts a Council.
+    /// A session's by its kind: the chat reads as the owner, runs the processes nobody
+    /// closed to agents, messages its group, watches and starts a Council.
     pub fn of(kind: Kind, repo: &str) -> Identity {
         match kind {
             Kind::Chat => Identity {
                 can: &[
-                    "proc", "define", "gate", "send", "watch", "council", "title", "jira",
+                    "proc", "define", "env", "gate", "send", "watch", "council", "title", "jira",
                     "tracker", "forge",
                 ],
                 repo: (!repo.is_empty()).then(|| repo.into()),
@@ -138,7 +138,7 @@ impl Identity {
     /// A Fix's agent: a chat's, without a Council of its own.
     pub fn fix() -> Identity {
         Identity {
-            can: &["proc", "define", "gate", "send", "watch", "title"],
+            can: &["proc", "define", "env", "gate", "send", "watch", "title"],
             ..Identity::owner()
         }
     }
@@ -241,6 +241,7 @@ impl Identity {
             (Act::ReportOutcome(o), _) => o.check(),
             (Act::ReportSynthesis(s), _) => s.check(),
             (Act::ReportRank(r), _) => r.check(),
+            (Act::Env(e), _) => e.check(),
             _ => Ok(()),
         }
     }
@@ -353,7 +354,14 @@ fn hold(cx: &mut App, scope: &ScopeId, who: &Identity, needs: &[Need]) -> Held {
                 held.docs.push((repo.clone(), i));
             }
             Need::Processes(repo) if !held.processes.iter().any(|(r, _)| r == repo) => {
-                let i = Interest::new(crate::proc::definitions(cx, repo), cx);
+                let i = Interest::new(
+                    crate::proc::definitions_in(
+                        cx,
+                        crate::calls::Scope::local(scope.workspace.clone()),
+                        repo,
+                    ),
+                    cx,
+                );
                 held.processes.push((repo.clone(), i));
             }
             Need::Agents if scope.is_local() => {
@@ -746,10 +754,8 @@ fn proc_snap(cx: &App, repo: &str, e: &Entry) -> Option<ProcSnap> {
         state,
         exit,
         ready: run.is_some_and(|p| p.ready),
-        log: (def.agents >= Agents::Read).then(|| match run {
-            Some(p) => p.log.iter().cloned().collect(),
-            None => vec![],
-        }),
+        log: (def.allows(Agents::Read).map_err(|e| e.to_string()))
+            .map(|()| run.map_or(vec![], |p| p.log.iter().cloned().collect())),
     })
 }
 

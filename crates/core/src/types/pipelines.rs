@@ -95,7 +95,6 @@ pub struct Workflow {
 pub struct RunPipeline {
     pub project: Project,
     pub branch: String,
-    /// GitHub: the workflow to dispatch.
     pub workflow: Option<String>,
     /// GitLab variables, or GitHub workflow inputs.
     pub variables: Vec<(String, String)>,

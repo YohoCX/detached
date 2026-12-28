@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::basis::{
     Ground, Icon, KEYS, body, column, divider, panel, ring, row, still, target, tiny,
 };
-use crate::controls::{button, toggle};
+use crate::controls::toggle;
 use crate::theme::{Colors, colors};
 use crate::tokens::{HAIR, RING, grounds, height, radius, space};
 
@@ -66,23 +66,11 @@ pub fn ground_tiles(
 #[derive(IntoElement)]
 pub struct GroundPicker {
     tiles: GroundTiles,
-    offer: bool,
 }
 
 /// The tiles and the switches as a popover; the one who shows it takes it away.
 pub fn ground_picker(tiles: GroundTiles) -> GroundPicker {
-    GroundPicker {
-        tiles,
-        offer: false,
-    }
-}
-
-impl GroundPicker {
-    /// Offers snow for the New Year.
-    pub fn offer(mut self, offer: bool) -> Self {
-        self.offer = offer;
-        self
-    }
+    GroundPicker { tiles }
 }
 
 const COLUMNS: usize = 3;
@@ -303,12 +291,6 @@ impl RenderOnce for GroundPicker {
                 .on(now.behind_chat)
                 .on_change(set(|b, on| b.behind_chat = on)),
         );
-        let offer = self.offer.then(|| {
-            let snow = set(|b, _| (b.ground, b.motion) = (Ground::Snow, true));
-            line(name("Snow for New Year?")).child(
-                button("snow", "Turn on").on_click(move |_, window, cx| snow(true, window, cx)),
-            )
-        });
         panel(cx)
             .id("background")
             .test_support()
@@ -325,7 +307,6 @@ impl RenderOnce for GroundPicker {
                     .pb(space::WORDS)
                     .child(body("Background").strong()),
             )
-            .children(offer.map(|o| o.mb(space::WORDS)))
             .child(self.tiles)
             .child(
                 column()
@@ -365,7 +346,7 @@ mod tests {
                 window.refresh();
             };
             let choose = move |_: &mut Window, _: &mut App| asks.set(asks.get() + 1);
-            ground_picker(ground_tiles(to.borrow().clone(), change, choose)).offer(true)
+            ground_picker(ground_tiles(to.borrow().clone(), change, choose))
         });
         Shown { now, asked, cx }
     }
@@ -373,9 +354,6 @@ mod tests {
     #[gpui_kit::test]
     fn arrows_walk_the_tiles_and_enter_picks_one(cx: &mut TestAppContext) {
         let Shown { now, asked, mut cx } = shown(cx);
-        cx.update(|w, cx| w.click("snow", cx));
-        settle(&mut cx);
-        assert_eq!(now.borrow().ground, Ground::Snow);
         cx.update(|w, cx| w.click(("ground", 1_usize), cx));
         settle(&mut cx);
         assert_eq!(now.borrow().ground, Ground::Depth);

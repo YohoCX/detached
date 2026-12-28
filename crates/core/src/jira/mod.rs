@@ -24,9 +24,8 @@ use avatar::{avatar_cache_key, resolve_url, sniff_image_mime, under_base};
 pub use board::{board_issues, boards, fallback_board, load_board};
 pub(crate) use issues::add_comment_id;
 pub use issues::{
-    add_comment, all_known_projects, all_projects, assign, create_issue, get_issue, issue_types,
-    myself, projects, resolve_transition, search, transition_issue, transition_issue_to,
-    transitions, verify_account,
+    assign, create_issue, get_issue, issue_types, myself, projects, resolve_transition, search,
+    transition_issue, transition_issue_to, transitions, verify_account,
 };
 
 use crate::accounts::valid_base_url;
@@ -336,16 +335,21 @@ pub fn save_account(state: &AppState, input: JiraAccountInput) -> Result<JiraAcc
         email,
         label: input.label.trim().to_string(),
     };
-    if let Some(token) = token {
-        state.tokens.set(&account.id, token)?;
-    }
     let saved = account.clone();
-    state.change_block::<Config>(BLOCK, |cfg| {
-        match cfg.accounts.iter_mut().find(|a| a.id == saved.id) {
-            Some(a) => *a = saved.clone(),
-            None => cfg.accounts.push(saved.clone()),
+    let write = || {
+        state.change_block::<Config>(BLOCK, |cfg| {
+            match cfg.accounts.iter_mut().find(|a| a.id == saved.id) {
+                Some(a) => *a = saved.clone(),
+                None => cfg.accounts.push(saved.clone()),
+            }
+        })
+    };
+    match token {
+        Some(token) => {
+            crate::accounts::store::with_token(&*state.tokens, &account.id, Some(token), write)?
         }
-    })?;
+        None => write()?,
+    };
     Ok(account)
 }
 
@@ -377,11 +381,10 @@ pub fn flavor_of(base_url: &str, email: &str) -> JiraFlavor {
 }
 
 pub fn remove_account(state: &AppState, id: &str) -> Result<()> {
-    state.tokens.delete(id)?;
-    state.change_block::<Config>(BLOCK, |cfg| {
-        cfg.accounts.retain(|a| a.id != id);
-    })?;
-    Ok(())
+    crate::accounts::store::with_token(&*state.tokens, id, None, || {
+        state.change_block::<Config>(BLOCK, |cfg| cfg.accounts.retain(|a| a.id != id))
+    })
+    .map(drop)
 }
 
 pub fn api_base(flavor: JiraFlavor, base_url: &str) -> String {

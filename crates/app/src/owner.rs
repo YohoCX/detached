@@ -4,7 +4,6 @@
 pub mod service;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -197,39 +196,6 @@ pub fn attach(
     let server = bound.serve(tabs, handle)?;
     cx.global_mut::<Owner>()._server = Some(server);
     Ok(())
-}
-
-/// Opens the socket; `query` answers `detached-cli q`. Resolves once it listens.
-pub fn start(
-    query: impl Fn(&str, &mut App) -> Task<Result<Value>> + 'static,
-    cx: &mut App,
-) -> Task<Result<()>> {
-    let socket = owner::socket(&kernel::core(cx).data_dir);
-    let (tabs, handle) = setup(socket.clone(), query, cx);
-    let serving = blocking::run(cx, move || owner::serve(&socket, tabs, handle));
-    kernel::spawn_or(
-        cx,
-        || Err(kernel::app_closed()),
-        async move |cx| {
-            let server = serving.await.inspect_err(|e| {
-                let message = match e {
-                    Error::Io(err) if err.kind() == ErrorKind::AddrInUse => String::from(
-                        "The detached-cli connection for this data folder is already in use. If another \
-                     Detached instance is using this folder, quit it and relaunch this instance.",
-                    ),
-                    #[cfg(windows)]
-                    Error::Io(err) if err.kind() == ErrorKind::PermissionDenied => format!(
-                        "This instance could not start detached-cli support ({e}). Check whether another \
-                     Detached instance is using this data folder or whether access is denied."
-                    ),
-                    _ => format!("This instance could not start detached-cli support ({e})."),
-                };
-                cx.update(|cx| kernel::activity::say(message, true, cx));
-            })?;
-            cx.update_global::<Owner, _>(|o, _| o._server = Some(server));
-            Ok(())
-        },
-    )
 }
 
 /// The launcher's graphical session, sent with `Ask::Show`.
@@ -493,7 +459,7 @@ pub fn claim_or_handoff(data: &Path, headless: bool, paths: &[PathBuf]) -> Resul
 
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     let ptys = kernel::pty::Ptys::get(cx);
-    let Some(cwd) = ptys.cwd(tab) else {
+    let Some((workspace, cwd)) = ptys.tab_context(tab) else {
         return Task::ready(Err(Error::Other(owner::REFUSED.into())));
     };
     let key = (tab, profile.clone());
@@ -515,8 +481,11 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
         || Err(kernel::app_closed()),
         async move |cx| {
             allowed.await.map_err(|e| Error::Other(e.into()))?;
-            let values = cx
-                .update(|cx| blocking::run(cx, move || secrets::values_for(&core, &profile, &cwd)));
+            let values = cx.update(|cx| {
+                blocking::run(cx, move || {
+                    secrets::values_for(&core, &profile, (workspace.as_str(), &cwd))
+                })
+            });
             let values = values
                 .await?
                 .into_iter()

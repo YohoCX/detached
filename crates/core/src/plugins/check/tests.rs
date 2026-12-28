@@ -466,7 +466,7 @@ fn working_python() -> &'static str {
     } else if cfg!(windows) && ok("python") {
         "python"
     } else {
-        "python3"
+        panic!("python3 is needed for this test")
     }
 }
 

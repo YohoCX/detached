@@ -421,13 +421,14 @@ impl AppState {
     /// Adds to workspace `id`, by default the first one, made as Default when there is none, so a
     /// first folder needs no setup.
     pub fn add_folder(&self, id: Option<String>, path: String) -> Result<Vec<RepoInfo>> {
-        self.add_folder_in(id, path).map(|(_, repos)| repos)
+        self.add_folder_in(id, path, false).map(|(_, repos)| repos)
     }
 
     pub(crate) fn add_folder_in(
         &self,
         id: Option<String>,
         path: String,
+        read_only: bool,
     ) -> Result<(String, Vec<RepoInfo>)> {
         let mut index = 0;
         let settings = self.update(|s| {
@@ -443,9 +444,13 @@ impl AppState {
             s.recovery.invalid.remove("workspaces");
             let w = &mut s.workspaces[index];
             if !w.folders.contains(&path) {
-                w.folders.push(path);
+                w.folders.push(path.clone());
             }
-            Ok(())
+            let id = w.id.clone();
+            match read_only {
+                true => crate::knowledge::mark(s, id, path),
+                false => Ok(()),
+            }
         })?;
         let w = &settings.workspaces[index];
         Ok((w.id.clone(), self.repos_of(w)))
@@ -498,7 +503,7 @@ impl AppState {
             crate::knowledge::prune_workspace(s, &id);
             repo_defaults::prune_workspace(s, &id);
         })?;
-        let _ = crate::secrets::set_workspace(self, &id, Default::default());
+        let _ = crate::secrets::prune(self, &id);
         let _ = crate::chat_index::archive_workspace(self, &id, &folders);
         Ok(())
     }
@@ -610,7 +615,7 @@ impl Lock<'_> {
         Ok(id)
     }
 
-    fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
+    pub(crate) fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
         AppState::update_locked(self, f, || {})
     }
 }

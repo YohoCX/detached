@@ -91,7 +91,6 @@ pub struct Notice {
     pub signal: Option<ToastSignal>,
     pub title: String,
     pub body: Option<String>,
-    pub repo: Option<String>,
     pub files: Vec<String>,
     pub open: Option<PathBuf>,
     pub reveal: Option<PathBuf>,
@@ -113,13 +112,6 @@ pub struct Logged {
     pub at: i64,
     pub level: Level,
     pub text: String,
-    pub unread: bool,
-}
-
-impl Logged {
-    pub fn matches(&self, filter: Option<Level>) -> bool {
-        filter.is_none_or(|level| self.level == level)
-    }
 }
 
 /// Persisted log entries kept at most.
@@ -142,7 +134,6 @@ pub struct Activity {
     pub notices: Vec<Notice>,
     /// Log entries, oldest first.
     pub log: Vec<Logged>,
-    pub unread: usize,
     last_event: u64,
     data_dir: Option<PathBuf>,
     loaded: bool,
@@ -188,19 +179,17 @@ pub fn say(text: impl Into<String>, error: bool, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
 }
 
-/// Keeps a failure of work nobody waits for: a read row in the log, with no notice.
+/// Keeps a failure of work nobody waits for: a row in the log, with no notice.
 pub fn background(text: impl Into<String>, cx: &mut App) {
-    let text = text.into();
-    Activity::global(cx).update(cx, |a, cx| a.keep(Level::Warn, text, false, cx));
+    Activity::global(cx).update(cx, |a, cx| a.record(Level::Warn, text, cx));
 }
 
-/// Whether a failure with `text` is in the log, already read and with no notice.
+/// Whether a failure with `text` is in the log with no notice.
 #[cfg(test)]
 pub(crate) fn quiet(cx: &App, text: &str) -> bool {
     let a = Activity::global(cx).read(cx);
     let mut log = a.log.iter();
-    a.notices.is_empty()
-        && log.any(|e| e.level == Level::Warn && !e.unread && e.text.contains(text))
+    a.notices.is_empty() && log.any(|e| e.level == Level::Warn && e.text.contains(text))
 }
 
 /// Posts a notice toast on the global `Activity`.
@@ -269,18 +258,13 @@ impl Activity {
         self.notify(n, cx);
     }
 
-    /// Keeps an entry in the log; an error or a warning starts unread.
-    pub fn record(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.keep(level, text.into(), level != Level::Info, cx);
-    }
-
     pub fn log_loaded(&self) -> bool {
         self.loaded
     }
 
-    /// A repeat moves its row to the end and stays read if the row was.
-    fn keep(&mut self, level: Level, text: String, unread: bool, cx: &mut Context<Self>) {
-        let text = detached_core::redact::text(&text);
+    /// Keeps an entry in the log; a repeat moves its row to the end.
+    pub fn record(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
+        let text = detached_core::redact::text(&text.into());
         if let Some(dir) = &self.data_dir {
             app_log::keep(dir, level, &text);
         }
@@ -293,13 +277,11 @@ impl Activity {
             count: before.as_ref().map_or(1, |e| e.count + 1),
             at: os::now(),
             level,
-            unread: before.as_ref().map_or(unread, |e| e.unread),
             text,
         });
         if self.log.len() > LOG {
             self.log.remove(0);
         }
-        self.unread = self.log.iter().filter(|e| e.unread).count();
         cx.notify();
     }
 
@@ -320,7 +302,6 @@ impl Activity {
                 at: entry.at,
                 level: entry.level,
                 text: entry.text,
-                unread: false,
             });
         }
         for mut entry in live {
@@ -333,12 +314,10 @@ impl Activity {
         if extra > 0 {
             self.log.drain(..extra);
         }
-        self.unread = self.log.iter().filter(|e| e.unread).count();
     }
 
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
         self.log.clear();
-        self.unread = 0;
         self.loaded = true;
         if let Some(dir) = &self.data_dir {
             app_log::clear(dir);
@@ -386,23 +365,6 @@ impl Activity {
             },
             reset: after.is_none(),
             entries,
-        }
-    }
-
-    pub fn read_log(&mut self, cx: &mut Context<Self>) {
-        self.read_log_through(None, self.last_event, cx);
-    }
-
-    pub fn read_log_through(&mut self, filter: Option<Level>, last: u64, cx: &mut Context<Self>) {
-        let before = self.unread;
-        for entry in &mut self.log {
-            if entry.unread && entry.id <= last && entry.matches(filter) {
-                entry.unread = false;
-                self.unread -= 1;
-            }
-        }
-        if self.unread != before {
-            cx.notify();
         }
     }
 

@@ -36,6 +36,7 @@ pub struct Workset {
     pub branch: Option<String>,
     #[serde(default)]
     pub archived: Option<i64>,
+    /// Begun by `begin`, and no worktree of it is made yet: it stays hidden.
     #[serde(default)]
     pub draft: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -33,7 +33,7 @@ Used by session start, the agent host tools and a repository's settings, Skills.
   hash-verified), `find(skills, query, name)` for `detached_read` and MCP prompts.
 - `copy(skill, to)` writes a skill's files under `to`, built aside and renamed whole.
 - Kernel: `skills::get(cx, scope, repo)`, reloaded on `On::Skills`, `On::Plugins` and repo status;
-  `Scope::read_agents_skills(cx, on)` and `Scope::toggle_skill(cx, key, on)` save overrides.
+  `Scope::edit_settings` saves what is off.
 
 ## Flow
 

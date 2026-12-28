@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn only_a_request_may_go_into_another_branch_than_the_reviewed_one() {
         let (sb, ws, set, _, _) = fixture();
-        let mut row = review(&sb.state, &set)[0].selection().unwrap();
+        let mut row = review(&sb.state, &ws, &set)[0].selection().unwrap();
         row.target = Some("release".into());
         let changed = |action| {
             let went = send(&sb, &ws, &set.id, &row, &action);
@@ -218,7 +218,7 @@ mod tests {
             sb.git(repo, &add);
         };
         let window: Begin = |sb, repo, tree| {
-            branches::create(&sb.state, repo, "fix", "origin/release", false).unwrap();
+            branches::create(&sb.state, repo, "fix", "origin/release").unwrap();
             sb.git(repo, &["worktree", "add", "-q", tree, "fix"]);
         };
         let upstream: Begin = |sb, repo, tree| {
@@ -264,7 +264,7 @@ mod tests {
             begin(&sb, &repo, &path);
             let set = sessions::adopt(&sb.state, &ws, "Fix", &[path]).unwrap();
             let sha = sb.commit(&tree, "fix", "one", "Fix it");
-            let mut row = review(&sb.state, &set)[0].selection().unwrap();
+            let mut row = review(&sb.state, &ws, &set)[0].selection().unwrap();
             row.target = Some("main".into());
             let went = send(&sb, &ws, &set.id, &row, &request());
             assert_eq!((at("main"), at("release")), (main, release), "{how}");
@@ -299,7 +299,7 @@ mod tests {
         let set = sessions::provision(&sb.state, job, None).unwrap();
         let tree = Path::new(&set.members[0].path);
         sb.commit(tree, "fix", "one", "Fix it");
-        let row = || review(&sb.state, &set)[0].selection().unwrap();
+        let row = || review(&sb.state, &ws, &set)[0].selection().unwrap();
         assert_eq!(row().target.as_deref(), Some("develop"));
         let merged = send(&sb, &ws, &set.id, &row(), &Action::Merge);
         assert_eq!(merged, Outcome::Merged);

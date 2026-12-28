@@ -35,6 +35,7 @@ pub fn open(
     cancel: &Cancel,
 ) -> Result<Run> {
     let mut run = task.run.clone().unwrap_or_default();
+    run.workspace = workspace.into();
     let home = PathBuf::from(&run.home);
     crate::knowledge::require_writable(core, &home)?;
     worker_checkout(core, workspace, session, &run.home)?;
@@ -152,7 +153,7 @@ pub fn brief(core: &AppState, list: &List, task: &Task) -> String {
             .collect();
         part("Docs that may need an update", &docs.join("\n"));
         part("Notes", &run.notes.join("\n"));
-        let checked = processes::entry(core, Path::new(&run.tree), gate::NAME)
+        let checked = processes::entry(core, (&*run.workspace, &run.tree), gate::NAME)
             .ok()
             .flatten();
         if let Some(def) = checked.and_then(|e| e.def.ok()) {
@@ -242,7 +243,7 @@ fn targets(core: &AppState, run: &Run) -> Result<Vec<(String, String)>> {
 fn main_of(core: &AppState, run: &Run) -> Result<Option<String>> {
     let (env, home) = (core.env(), Path::new(&run.home));
     let repo = all_linked(&env, home)?.swap_remove(0).path;
-    if Goes::of(&core.get_settings(), &repo.display().to_string()) != Goes::Main {
+    if Goes::of(&core.get_settings(), (&*run.workspace, &repo)) != Goes::Main {
         return Ok(None);
     }
     compare::default_branch(&env, home).map(Some)
@@ -251,7 +252,7 @@ fn main_of(core: &AppState, run: &Run) -> Result<Option<String>> {
 #[derive(Debug, PartialEq)]
 pub enum Check {
     Passed,
-    /// The repository has no check that agents may start.
+    /// The repository has no check, or one closed to agents.
     None,
     Failed {
         summary: String,
@@ -267,7 +268,7 @@ pub fn check(
     attempt: &str,
     cancel: &Cancel,
 ) -> Result<Check> {
-    let tree = Path::new(&run.tree);
+    let tree = (&*run.workspace, &run.tree);
     let entry = processes::entry(core, tree, gate::NAME)?;
     if !entry.is_some_and(|e| e.def.is_ok_and(|d| d.agents == Agents::Start)) {
         return Ok(Check::None);
@@ -406,7 +407,7 @@ pub fn deliver(
         match land(core, run, &sha)? {
             Landed::Yes if checked == Check::None => {
                 return Ok(Delivery::Done(format!(
-                    "{summary}\nNot checked: the repository has no check that agents may start."
+                    "{summary}\nNot checked: the repository has no check that agents may run."
                 )));
             }
             Landed::Yes => return Ok(Delivery::Done(summary)),

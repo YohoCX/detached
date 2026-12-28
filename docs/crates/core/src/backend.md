@@ -62,6 +62,6 @@ docs/decisions/2026-11-16-claude-direct-connection.md and 2026-11-27-codex-app-s
 
 ## Tests
 In `backend.rs`: `no_protocol_word_is_named_above_the_seam`,
-`the_app_does_not_depend_on_the_acp_crate`, `modes_efforts_and_tool_labels_unify_across_providers`,
+`modes_efforts_and_tool_labels_unify_across_providers`,
 `a_probe_uses_a_private_directory`, `prompt_images_round_trip_as_base64`. Run
 `cargo test -p detached-core backend::`.

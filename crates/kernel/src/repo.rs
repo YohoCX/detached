@@ -13,10 +13,6 @@ use crate::workspace::Workspace;
 /// How long a successful sync's outcome stays.
 const FADE: Duration = Duration::from_secs(6);
 
-pub fn working_line_counts(cx: &mut App, repo: &str) -> Entity<Resource<WorkingLineCounts>> {
-    compare_line_counts(cx, repo, None)
-}
-
 pub fn compare_line_counts(
     cx: &mut App,
     repo: &str,

@@ -208,7 +208,6 @@ fn init_core(core: Arc<AppState>, detect: Option<EnvDetector>, cx: &mut App) {
     plugins::init(cx);
     session::plan::recover(cx);
     retention::init(cx);
-    usage::init(cx);
 }
 
 /// Core's state, for the calls that go through `blocking`.

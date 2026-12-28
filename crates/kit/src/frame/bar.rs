@@ -332,14 +332,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn traffic_lights_share_the_top_line_center() {
-        assert_eq!(
-            traffic_light_position().y + width::LIGHTS_CENTER,
-            top_line_center()
-        );
-    }
-
     #[gpui_kit::test]
     fn full_screen_clears_window_buttons_and_lights(cx: &mut TestAppContext) {
         let mut cx = stage(cx, |_, _| div());

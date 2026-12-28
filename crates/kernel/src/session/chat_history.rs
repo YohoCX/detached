@@ -127,45 +127,6 @@ pub fn past_of(
     })
 }
 
-fn chat_folders(core: &AppState, workspace: &str) -> Vec<String> {
-    let mut folders: Vec<_> = chat_index::index(core)
-        .into_values()
-        .filter(|e| e.owner.is_some())
-        .filter_map(|e| e.cwd)
-        .filter(|p| sessions::chat_owner(core, p).is_some_and(|(ws, _)| ws == workspace))
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
-}
-
-pub fn archive_past(
-    provider: &'static Provider,
-    workspace: String,
-    folders: Vec<String>,
-    cx: &mut App,
-) -> Entity<Resource<backend::History>> {
-    resource::get_for_view(
-        cx,
-        format!("archive:{}:{workspace}:{folders:?}", provider.id),
-        || {
-            Resource::new(history_policy(), move |cx| {
-                let core = crate::core(cx).clone();
-                let (workspace, mut folders) = (workspace.clone(), folders.clone());
-                move || {
-                    folders.extend(chat_folders(&core, &workspace));
-                    folders.sort();
-                    folders.dedup();
-                    let mut history = history(&core, provider, &folders);
-                    history.chats.retain(|p| !p.owned || p.archived());
-                    Ok(history)
-                }
-            })
-            .on(resource::On::ChatHistory)
-        },
-    )
-}
-
 pub(crate) fn history(
     core: &AppState,
     provider: &'static Provider,
@@ -186,11 +147,11 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
             Update::Tool(tool) => {
                 if let Some(&i) = tools.get(&tool.id) {
                     if let Item::Tool(was) = &mut out[i] {
-                        was.update(*tool);
+                        was.update(tool.hidden());
                     }
                 } else {
                     tools.insert(tool.id.clone(), out.len());
-                    out.push(Item::Tool(*tool));
+                    out.push(Item::Tool(tool.hidden()));
                 }
             }
             Update::User(text) => match (out.last_mut(), without_news(&text)) {
@@ -213,6 +174,7 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
     out
 }
 
+/// What was said, without the values an agent set.
 pub(crate) fn read_transcript(
     core: &AppState,
     provider: &'static Provider,
@@ -220,7 +182,13 @@ pub(crate) fn read_transcript(
     id: &str,
 ) -> Result<Vec<Update>> {
     let spec = Spec::new(provider, repo, backend::Kind::Chat);
-    backend_for(core, provider).transcript(core, &spec, id)
+    let mut updates = backend_for(core, provider).transcript(core, &spec, id)?;
+    for update in &mut updates {
+        if let Update::Tool(tool) = update {
+            **tool = std::mem::take(&mut **tool).hidden();
+        }
+    }
+    Ok(updates)
 }
 
 pub fn transcript<T: Send + 'static>(
