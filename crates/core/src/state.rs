@@ -8,7 +8,7 @@ use crate::accounts::store::{SystemStore, TokenStore};
 use crate::adapters::{self, Provider, Version};
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::settings::Settings;
+use crate::settings::{FileProblem, Settings};
 use crate::{forge, search::quick};
 
 type OpLock = Arc<Mutex<()>>;
@@ -20,6 +20,7 @@ pub struct AppState {
     pub cache_dir: PathBuf,
     pub(crate) settings: Mutex<Settings>,
     pub(crate) revision: AtomicU64,
+    pub(crate) set_aside: Mutex<Vec<FileProblem>>,
     pub(crate) pending_chat_owners: Mutex<BTreeMap<String, crate::chat_index::Entry>>,
     pub env: RwLock<Env>,
     /// True once `env` holds the final environment; `boot()` starts false until detection finishes.
@@ -70,6 +71,7 @@ impl AppState {
             config_dir,
             settings: Mutex::new(settings),
             revision: Default::default(),
+            set_aside: Default::default(),
             pending_chat_owners: Default::default(),
             env: RwLock::new(env),
             env_wait: (Mutex::new(true), Condvar::new()),

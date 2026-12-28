@@ -550,7 +550,7 @@ pub(crate) fn bind_generation(git: &Path) -> Result<String> {
     let random = crate::backend::random();
     let value = &random[..32];
     staged.write_all(value.as_bytes())?;
-    staged.as_file().sync_all()?;
+    store::flush(staged.as_file())?;
     match staged.persist_noclobber(git.join(GENERATION)) {
         Ok(_) => Ok(value.to_owned()),
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => generation(git)
@@ -703,7 +703,7 @@ fn publish_copy(input: &mut impl Read, dir: &Path, dest: &Path, cancel: &Cancel)
         }
         staged.write_all(&chunk[..n])?;
     }
-    staged.as_file_mut().sync_all()?;
+    store::flush(staged.as_file())?;
     cancelled(cancel)?;
     match staged.persist_noclobber(dest) {
         Ok(_) => Ok(true),

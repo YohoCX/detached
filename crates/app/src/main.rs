@@ -216,7 +216,15 @@ fn claim(kind: &str, headless: bool, service: bool, paths: &[PathBuf]) -> Option
     };
     start_log(kind);
     #[cfg(target_os = "macos")]
-    if let Some(exe) = detached_core::update::recover_running_app().unwrap_or_else(|e| fail(e)) {
+    let recovered = detached_core::update::recover_running_app().unwrap_or_else(|e| {
+        logger::warn(
+            "update",
+            format!("Could not look after the last update: {e}"),
+        );
+        None
+    });
+    #[cfg(target_os = "macos")]
+    if let Some(exe) = recovered {
         use std::os::unix::process::CommandExt;
         drop(bound);
         logger::end("The update was not finished: the version before it starts");

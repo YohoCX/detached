@@ -60,11 +60,11 @@ impl AppState {
         read_json(&self.config_dir.join("keymap.json"), false).map(Option::unwrap_or_default)
     }
 
-    /// Gives each action of `edits` its chord, or takes it back, in one write.
+    /// Sets the chord of each action, or takes it back, in one write.
     pub fn write_keymap_overrides(
         &self,
         expected: &Keymap,
-        edits: &[(&str, Option<&str>)],
+        changes: &[(&str, Option<&str>)],
     ) -> Result<Keymap> {
         let _lock = lock(self)?;
         let path = self.config_dir.join("keymap.json");
@@ -79,17 +79,13 @@ impl AppState {
                 "Keymap changed on disk. Reload it before making changes.".into(),
             ));
         }
-        for &(id, chord) in edits {
-            match chord {
-                Some(chord) => {
-                    let encoded = serde_json::to_string(chord)?;
-                    edit_keymap_entry(&mut raw, id, Some(&encoded))?;
-                    current.overrides.insert(id.into(), chord.into());
-                }
-                None if current.overrides.remove(id).is_some() => {
-                    edit_keymap_entry(&mut raw, id, None)?;
-                }
-                None => {}
+        for &(id, chord) in changes {
+            if let Some(chord) = chord {
+                let encoded = serde_json::to_string(chord)?;
+                edit_keymap_entry(&mut raw, id, Some(&encoded))?;
+                current.overrides.insert(id.into(), chord.into());
+            } else if current.overrides.remove(id).is_some() {
+                edit_keymap_entry(&mut raw, id, None)?;
             }
         }
         if &current != expected {
