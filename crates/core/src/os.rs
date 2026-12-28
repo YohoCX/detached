@@ -346,8 +346,13 @@ pub fn sys_hostname() -> Option<String> {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
 
     let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {

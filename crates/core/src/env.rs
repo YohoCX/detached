@@ -25,8 +25,7 @@ impl Env {
         } else {
             fallback_path()
         };
-        let git = git_override
-            .map(PathBuf::from)
+        let git = chosen(git_override)
             .or_else(|| which("git", &path))
             .unwrap_or_else(|| PathBuf::from(if cfg!(unix) { "/usr/bin/git" } else { "git" }));
         Env {
@@ -41,11 +40,10 @@ impl Env {
     /// Also says whether PATH came from the login shell rather than the fallback.
     pub fn detect(git_override: Option<&str>) -> (Env, bool) {
         #[cfg(unix)]
-        let login = unix::login_env(
-            &std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()),
-            &[],
-        )
-        .unwrap_or_default();
+        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty());
+        #[cfg(unix)]
+        let login =
+            unix::login_env(&shell.unwrap_or_else(crate::os::login_shell), &[]).unwrap_or_default();
         #[cfg(unix)]
         let probed = login
             .iter()
@@ -56,8 +54,7 @@ impl Env {
         let (login, probed) = (Vec::new(), std::env::var("PATH").ok());
         let from_shell = probed.is_some();
         let path = probed.unwrap_or_else(fallback_path);
-        let git = git_override
-            .map(PathBuf::from)
+        let git = chosen(git_override)
             .or_else(|| find_git(&path))
             .unwrap_or_else(|| PathBuf::from(if cfg!(unix) { "/usr/bin/git" } else { "git" }));
         (
@@ -82,6 +79,10 @@ impl Env {
             path: self.path.clone(),
         }
     }
+}
+
+fn chosen(git: Option<&str>) -> Option<PathBuf> {
+    git.filter(|git| !git.trim().is_empty()).map(PathBuf::from)
 }
 
 fn fallback_path() -> String {
@@ -116,7 +117,7 @@ pub fn which(bin: &str, path: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|d| d.is_absolute())
         .map(|d| d.join(&bin))
-        .find(|p| p.is_file())
+        .find(|p| crate::os::is_executable(p))
 }
 
 #[cfg(unix)]
@@ -206,6 +207,7 @@ mod unix {
 #[cfg(all(test, unix))]
 mod tests {
     use super::unix::*;
+    use super::*;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -213,6 +215,36 @@ mod tests {
         let out = format!("Welcome!\n{MARK}/a:/b{MARK}\nbye");
         assert_eq!(parse_marked(&out).as_deref(), Some("/a:/b"));
         assert_eq!(parse_marked("no markers"), None);
+    }
+
+    #[test]
+    fn an_empty_git_path_and_a_missing_shell_fall_to_the_systems_own() {
+        const CHILD: &str = "DETACHED_TEST_NO_SHELL";
+        if std::env::var_os(CHILD).is_none() {
+            return crate::testutil::again(|cmd| _ = cmd.env(CHILD, "1").env_remove("SHELL"));
+        }
+        assert!(Env::from_process(Some(" ")).git.is_absolute());
+        let (env, from_shell) = Env::detect(Some(""));
+        assert!(env.git.is_absolute());
+        assert!(from_shell);
+    }
+
+    #[test]
+    fn a_program_is_a_file_that_can_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let [note, tool] = ["a", "b"].map(|d| dir.path().join(d));
+        for (dir, mode) in [(&note, 0o644), (&tool, 0o755)] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("tool"), "").unwrap();
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.join("tool"), mode).unwrap();
+        }
+        let path = std::env::join_paths([&note, &tool]).unwrap();
+        assert_eq!(
+            which("tool", path.to_str().unwrap()),
+            Some(tool.join("tool"))
+        );
     }
 
     fn zsh() -> bool {
