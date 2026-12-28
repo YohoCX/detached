@@ -94,6 +94,11 @@ fn an_untrusted_participant_reads_toolchains_but_no_secret_writes_nothing_and_re
     cx: &mut TestAppContext,
 ) {
     let (f, api) = boot(cx, vec![]);
+    let env = f.core.env();
+    assert!(
+        detached_core::env::which("curl", &env.path).is_some(),
+        "curl is required"
+    );
     let home = f.dir.path().join("home");
     let tree = f.dir.path().join("export");
     let seed = |p: &Path, text: &str| {
