@@ -35,8 +35,10 @@ pub(super) fn prepare(
                 "rerere.enabled=false",
                 "-c",
                 "notes.rewrite.rebase=false",
+                // Not `--no-update-refs`, which git before 2.38 refuses.
+                "-c",
+                "rebase.updateRefs=false",
                 "rebase",
-                "--no-update-refs",
                 "--no-autosquash",
                 "--no-autostash",
                 "--no-gpg-sign",
