@@ -334,6 +334,12 @@ impl Session {
         self.host_target.as_ref().map(|(scope, pty)| (scope, pty))
     }
 
+    /// The folder it is in now, as the system says, else as the shell last told.
+    pub(super) fn folder(&self) -> PathBuf {
+        let now = self.processes.as_ref().and_then(|p| p.cwd());
+        now.unwrap_or_else(|| self.cwd.clone())
+    }
+
     pub fn running(&self) -> bool {
         if self.command {
             return true;
