@@ -242,7 +242,7 @@ impl ChatView {
         view.seen = view.transcript(cx).items.len();
         view.read = view.seen;
         view.hold_again(files, cx);
-        if let Some(prompt) = super::session::returned(&view.session, cx) {
+        if let Some(prompt) = view.session.update(cx, |chat, cx| chat.take_returned(cx)) {
             view.put_back(prompt, window, cx);
         }
         view
@@ -268,7 +268,7 @@ impl ChatView {
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
                 this.keep(cx);
-                if let Some(prompt) = super::session::returned(&session, cx) {
+                if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
                     this.put_back(prompt, window, cx);
                 } else {
                     this.refresh_slash(cx);

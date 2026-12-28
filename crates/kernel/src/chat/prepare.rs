@@ -64,8 +64,7 @@ impl Chat {
                 begin,
                 held: vec![],
             });
-            self.submit(first, cx);
-            return;
+            return self.submit_or_queue(vec![first], cx);
         }
         self.keep_attachments(&mut first.prompt, cx);
         self.prepare_with(begin, vec![first], cx);
@@ -134,9 +133,17 @@ impl Chat {
         }
         self.preparing = None;
         let held = self.start.as_mut().map(|s| std::mem::take(&mut s.held));
-        for held in held.into_iter().flatten() {
-            self.submit(held, cx);
-        }
+        self.submit_or_queue(held.unwrap_or_default(), cx);
+    }
+
+    /// Sends `messages`; those the chat cannot take now wait in its queue.
+    fn submit_or_queue(&mut self, messages: Vec<Submission>, cx: &mut Context<Self>) {
+        let left = messages
+            .into_iter()
+            .filter_map(|m| self.submit(m, cx).err().map(|m| *m));
+        let left = left.collect();
+        self.bring_back(left, None, cx);
+        self.keep(cx);
     }
 
     /// Keeps `submission` for when the worktrees are there; gives it back when nothing is prepared.

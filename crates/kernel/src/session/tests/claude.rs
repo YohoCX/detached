@@ -1,6 +1,6 @@
 //! Claude's own, on `fake_claude`: what the host spawns it with, its rule keys and what it blocks.
 
-use detached_core::backend::{Chip, Part, Prompt};
+use detached_core::backend::{Chip, Prompt};
 use detached_core::chat_index;
 use detached_core::store::{Kind as StoreKind, RepoStore};
 
@@ -767,8 +767,8 @@ fn cancel_returns_every_queued_prompt_joined(cx: &mut TestAppContext) {
         );
         s.cancel(cx);
         assert!(s.queue.is_empty());
-        assert_eq!(s.returned.as_deref(), Some("say two\n\nsay three\n\nfour"));
-        assert_eq!(s.kept, [file]);
+        assert_eq!(returned(s), ["say two", "say three", "four"]);
+        assert_eq!(s.returned.last().unwrap().prompt.parts, [file]);
     });
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     s.read_with(cx, |s, _| {
@@ -788,7 +788,7 @@ fn a_failed_turn_returns_the_queue_and_starts_nothing(cx: &mut TestAppContext) {
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     s.read_with(cx, |s, _| {
         assert!(s.queue.is_empty());
-        assert_eq!(s.returned.as_deref(), Some("say two\n\nsay three"));
+        assert_eq!(returned(s), ["say two", "say three"]);
         assert!(
             !s.items
                 .iter()
@@ -812,7 +812,7 @@ fn a_session_ended_by_trust_hands_its_queue_to_the_next_one_in_order(cx: &mut Te
     s.read_with(cx, |s, _| {
         assert_eq!(s.unsent.as_ref().unwrap().prompt.text, "say two");
         assert_eq!(s.queued_text(), ["say three"]);
-        assert!(s.returned.is_none());
+        assert!(s.returned.is_empty());
     });
 }
 

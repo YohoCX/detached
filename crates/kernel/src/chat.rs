@@ -12,7 +12,7 @@ use detached_core::sessions::MAIN;
 use detached_core::trust::Project;
 use detached_core::types::RepoInfo;
 use futures::channel::oneshot;
-use gpui::{App, Context, Entity, EventEmitter, Subscription, Task};
+use gpui::{App, Context, Entity, Subscription, Task};
 use serde_json::Value;
 
 use crate::blocking;
@@ -444,12 +444,13 @@ impl Chat {
 
     /// Sends `text` to the session, or to a new one that resumes the conversation.
     pub fn send(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
-        self.submit(prompt.into().into(), cx)
+        self.submit(prompt.into().into(), cx).is_ok()
     }
 
     /// `send`, but while the agent works the prompt waits for its next turn.
     pub fn queue(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
         self.submit(Submission::from(prompt.into()).waits(true), cx)
+            .is_ok()
     }
 
     pub fn can_requeue(&self, cx: &App) -> bool {
@@ -476,7 +477,7 @@ impl Chat {
             cx.notify();
             true
         } else {
-            self.submit(submission, cx)
+            self.submit(submission, cx).is_ok()
         }
     }
 
@@ -506,15 +507,18 @@ impl Chat {
         changed.then_some(()).ok_or_else(gone)
     }
 
-    pub(crate) fn submit(&mut self, mut submission: Submission, cx: &mut Context<Self>) -> bool {
+    /// Gives the message back when the chat cannot take it.
+    pub(crate) fn submit(
+        &mut self,
+        mut submission: Submission,
+        cx: &mut Context<Self>,
+    ) -> std::result::Result<(), Box<Submission>> {
         if self.is_mirror()
             || self.terminal
             || self.live(cx).is_some_and(|s| s.read(cx).is_worker())
+            || self.redirect_gone(cx)
         {
-            return false;
-        }
-        if self.redirect_gone(cx) {
-            return false;
+            return Err(submission.into());
         }
         self.keep_attachments(&mut submission.prompt, cx);
         submission = match self.hold(submission) {
@@ -522,13 +526,13 @@ impl Chat {
             None => {
                 self.keep(cx);
                 cx.notify();
-                return true;
+                return Ok(());
             }
         };
         let prompt = &submission.prompt;
         if self.is_new(cx) {
             if !can_start(cx) {
-                return false;
+                return Err(submission.into());
             }
             if !provider_config(cx).shows(self.provider) {
                 crate::activity::say(
@@ -539,7 +543,7 @@ impl Chat {
                     false,
                     cx,
                 );
-                return false;
+                return Err(submission.into());
             }
         }
         let was_live = self.live(cx).is_some();
@@ -561,9 +565,10 @@ impl Chat {
                 s.move_queued(key, 0, cx);
             }
         });
+        self.take_back_from(&s, cx);
         self.keep(cx);
         cx.notify();
-        true
+        Ok(())
     }
 
     /// How many attachments the chat's messages and queue carry, which numbers the next ones.
@@ -614,6 +619,7 @@ impl Chat {
     }
 
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
+        self.take_back_from(&s, cx);
         if Some(&s) == self.current() {
             let run = s.read(cx);
             if let Some(repos) = run.who.repos.as_ref()
@@ -640,7 +646,7 @@ impl Chat {
                 && self.sessions[self.earlier..self.sessions.len() - 1]
                     .iter()
                     .any(|s| has_messages(&s.read(cx).items));
-            let (commands, returned, unsent, back, ended, kept) = s.update(cx, |s, _| {
+            let (commands, unsent, ended, kept) = s.update(cx, |s, _| {
                 if replayed {
                     s.discard_replayed();
                 }
@@ -651,28 +657,8 @@ impl Chat {
                     .commands
                     .as_ref()
                     .filter(|c| Some(*c) != self.remembered.as_ref());
-                let (returned, unsent) = (s.returned.take(), s.unsent.take());
-                let back = match returned.is_some() {
-                    true => std::mem::take(&mut s.kept),
-                    false => vec![],
-                };
-                (commands.cloned(), returned, unsent, back, ended, kept)
+                (commands.cloned(), s.unsent.take(), ended, kept)
             });
-            if let Some(text) = returned {
-                let prompt = Prompt {
-                    text,
-                    parts: back,
-                    ..Prompt::default()
-                };
-                if self.has_box || self.live(cx).is_some() {
-                    cx.emit(Returned(prompt));
-                    if self.first_user(cx).is_none() {
-                        self.topic = None;
-                    }
-                } else {
-                    s.update(cx, |s, _| s.queue.push_back(prompt.into()));
-                }
-            }
             if let Some([mode, model, effort]) = kept {
                 self.mode = mode.or(self.mode.take());
                 (self.model, self.effort) =
@@ -699,12 +685,11 @@ impl Chat {
             if let Some(first) = unsent {
                 let queued = s.update(cx, |s, _| std::mem::take(&mut s.queue));
                 for p in std::iter::once(first).chain(queued) {
-                    if !self.submit(p.clone(), cx)
-                        && let Some(prompt) = s.update(cx, |s, _| s.return_prompt(p))
-                    {
-                        cx.emit(Returned(prompt));
+                    if let Err(p) = self.submit(p, cx) {
+                        s.update(cx, |s, _| s.give_back(*p));
                     }
                 }
+                self.take_back_from(&s, cx);
             }
             let busy = s.read(cx).busy();
             if (self.was_busy && !busy) || ended {
@@ -757,10 +742,6 @@ impl Chat {
         self.check_trust(cx);
     }
 }
-
-pub struct Returned(pub Prompt);
-
-impl EventEmitter<Returned> for Chat {}
 
 fn topic_of(prompt: &Prompt) -> String {
     match prompt.parts.first() {

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use detached_core::asks::Danger;
 use detached_core::backend::{
-    self, Account, Backend, Chip, Config, ContextPart, Failure, Limit, Mode, Model, Part, Piece,
+    self, Account, Backend, Chip, Config, ContextPart, Failure, Limit, Mode, Model, Piece,
     Question, Setting, SlashCommand, Spec, StopReason, Tool, TurnConfig, Update,
 };
 use detached_core::docs::Need;
@@ -321,12 +321,10 @@ pub struct Session {
     prompt_states: BTreeMap<String, PromptState>,
     /// The last transcript item of each remote prompt carries its delivery status.
     prompt_rows: PromptRows,
-    /// The attachments of `returned`, which come back with its text.
-    pub kept: Vec<Part>,
     /// A prompt to send in the next session, with `queue` behind it.
     pub unsent: Option<Submission>,
-    /// A prompt to put back in the composer.
-    pub returned: Option<String>,
+    /// What the agent has not heard, for its chat to give back to the box.
+    pub(crate) returned: Vec<Submission>,
     /// Stopped by its owner: what has not gone out goes to `returned`, not to the next session.
     gives_back: bool,
     /// The agent refused a switch since this was last taken: what it kept is in `config`.

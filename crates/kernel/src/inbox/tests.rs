@@ -1213,7 +1213,8 @@ fn a_missing_wake_ack_retries_once_then_leaves_the_message_pending_and_the_sessi
     cx.executor().advance_clock(Duration::from_secs(11));
     wait_until(cx, |cx| b.read(cx).state == State::Idle);
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
-    assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
+    let back = |s: &Session, _: &App| crate::session::tests::returned(s) == ["my next prompt"];
+    assert!(b.read_with(cx, back));
     assert!(
         inbox_of(&y, cx)
             .iter()

@@ -821,10 +821,9 @@ fn assembly_does_not_continue_after_an_independent_trust_change(cx: &mut TestApp
         asked(&first, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
     });
     chat.update(cx, |c, cx| {
-        assert!(c.submit(
-            Submission::new(Prompt::from("owner's next prompt"), Some("owner".into())),
-            cx
-        ));
+        let next = Prompt::from("owner's next prompt");
+        let next = Submission::new(next, Some("owner".into()));
+        assert!(c.submit(next, cx).is_ok());
     });
     let act = AssembleAct {
         branch: None,

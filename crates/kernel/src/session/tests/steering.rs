@@ -240,7 +240,7 @@ fn claude_steering_leaves_an_unconfirmed_message_unsent_after_the_cli_exits(
     chat.read_with(cx, |s, _| {
         assert_eq!(s.prompt_state("lost"), Some(PromptState::Unconfirmed));
         assert_eq!(users(s), ["queued die", "say lost"]);
-        assert!(s.queue.is_empty() && s.returned.is_none());
+        assert!(s.queue.is_empty() && s.returned.is_empty());
     });
     assert_eq!(claude_reads(&f), 2);
 }
@@ -272,7 +272,7 @@ fn codex_steering_keeps_uncertain_delivery_in_history_without_replaying_it(
             .unwrap();
         assert_eq!(s.prompt_state_at(at), Some(PromptState::Unconfirmed));
         assert!(s.queue.is_empty());
-        assert!(s.returned.is_none());
+        assert!(s.returned.is_empty());
     });
     let log = std::fs::read_to_string(f.core.data_dir.join("codex-home/frames.jsonl")).unwrap();
     assert_eq!(log.matches(r#""turn/start""#).count(), 1);

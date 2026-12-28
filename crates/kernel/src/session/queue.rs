@@ -1,6 +1,5 @@
 //! The messages that wait, and what the owner does with them.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use detached_core::backend::{Chip, Prompt};
@@ -105,7 +104,6 @@ pub(super) struct Steering {
     pub(super) submission: Submission,
     pub(super) at: usize,
     pub(super) return_on_rejection: bool,
-    pub(super) returned: VecDeque<Submission>,
 }
 
 impl Session {
@@ -159,7 +157,8 @@ impl Session {
         };
         submission.waits = false;
         self.move_queued(key, 0, cx);
-        if self.state == State::Idle && self.resume_at.take().is_some() {
+        if self.state == State::Idle {
+            self.resume_at = None;
             return self.next_turn(cx);
         }
         self.steer_next(cx);

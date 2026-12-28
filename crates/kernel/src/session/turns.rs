@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::mem::take;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -53,7 +54,7 @@ impl Session {
             return cx.notify();
         }
         if self.open.is_none() || self.state != State::Idle {
-            let _ = self.return_prompt(submission);
+            self.give_back(submission);
             return cx.notify();
         }
         let own = submission.prompt.text.starts_with('/') && !self.renewal.leaves;
@@ -94,7 +95,7 @@ impl Session {
 
     /// Drops what an agent of an earlier run has heard after all.
     pub(crate) fn forget_heard(&mut self) {
-        let (heard, waits) = std::mem::take(&mut self.queue)
+        let (heard, waits) = take(&mut self.queue)
             .into_iter()
             .partition::<VecDeque<_>, _>(|waits| waits.is_heard(&self.items));
         self.queue = waits;
@@ -163,7 +164,6 @@ impl Session {
             submission: submission.given_after(&self.items),
             at,
             return_on_rejection: false,
-            returned: VecDeque::new(),
         });
         self.task(cx, async move |this, cx| {
             let outcome = rx.await.unwrap_or(backend::SteerOutcome::Unknown);
@@ -180,7 +180,7 @@ impl Session {
     fn steered(&mut self, outcome: backend::SteerOutcome, cx: &mut Context<Self>) {
         use backend::SteerOutcome::*;
 
-        let Some(mut pending) = self.steering.take() else {
+        let Some(pending) = self.steering.take() else {
             return;
         };
         let submission = pending.submission;
@@ -206,12 +206,9 @@ impl Session {
                     self.steer_next(cx);
                 }
             }
-            Rejected if pending.return_on_rejection => {
-                pending.returned.push_front(submission);
-            }
+            Rejected if pending.return_on_rejection => self.give_back(submission),
             Rejected => self.queue.push_front(submission),
         }
-        self.return_submissions(pending.returned);
         if self.state == State::Idle && self.resume_at.is_none() {
             self.next_turn(cx);
             self.arm_hibernation(cx);
@@ -387,7 +384,7 @@ impl Session {
             if submission.receipt.is_some() {
                 self.retract(&submission);
             }
-            let _ = self.return_prompt(submission);
+            self.give_back(submission);
             return cx.notify();
         };
         let began = cx.background_executor().now();
@@ -447,13 +444,11 @@ impl Session {
         cx.notify();
     }
 
-    pub(crate) fn return_prompt(&mut self, submission: Submission) -> Option<Prompt> {
+    /// Gives a message the agent has not heard back to who wrote it.
+    pub(crate) fn give_back(&mut self, submission: Submission) {
         match submission.receipt {
-            Some(id) => {
-                self.prompt_states.insert(id, PromptState::Returned);
-                None
-            }
-            None => Some(submission.prompt),
+            Some(id) => _ = self.prompt_states.insert(id, PromptState::Returned),
+            None => self.returned.push(submission),
         }
     }
 
@@ -513,38 +508,21 @@ impl Session {
     }
 
     pub(super) fn return_queue(&mut self) {
-        let queued = std::mem::take(&mut self.queue);
         if let Some(pending) = &mut self.steering {
             pending.return_on_rejection = true;
-            pending.returned.extend(queued);
-        } else {
-            self.return_submissions(queued);
+        }
+        for queued in take(&mut self.queue) {
+            self.give_back(queued);
         }
     }
 
     /// Returns what was queued before `ended`; what was said after one saw the end goes out.
     pub(super) fn return_older(&mut self, ended: u64) {
-        let queued = std::mem::take(&mut self.queue).into_iter();
+        let queued = take(&mut self.queue).into_iter();
         let (before, after) = queued.partition(|submission| submission.queue_key < ended);
         self.queue = before;
         self.return_queue();
         self.queue = after;
-    }
-
-    fn return_submissions(&mut self, queued: VecDeque<Submission>) {
-        let all: Vec<_> = queued
-            .into_iter()
-            .filter_map(|p| self.return_prompt(p))
-            .collect();
-        if !all.is_empty() {
-            self.returned = Some(
-                all.iter()
-                    .map(|p| p.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            );
-            self.kept = all.into_iter().flat_map(|p| p.parts).collect();
-        }
     }
 
     /// Cancels the running turn and returns the queued prompts.

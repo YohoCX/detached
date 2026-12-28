@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use detached_core::backend::{Chip, Kind, Part, Prompt, Spec, random};
 use detached_core::error::Result;
 use detached_core::sessions::{Beginning, MAIN};
-use gpui::{App, Context};
+use gpui::{App, Context, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -120,6 +120,9 @@ impl From<&Submission> for Message {
     }
 }
 
+/// Messages, and the names of their files that are gone.
+type Read = (Vec<Submission>, Vec<Vec<String>>);
+
 impl Message {
     /// The message, and the names of its files that are gone.
     fn read(self) -> (Submission, Vec<String>) {
@@ -141,7 +144,7 @@ impl Message {
 
 /// When it goes on by itself, in ms since the epoch.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-struct GoesOn {
+pub(super) struct GoesOn {
     at: u64,
     /// How many times a turn was tried again; None while a limit is out.
     #[serde(default)]
@@ -153,6 +156,8 @@ struct GoesOn {
 struct Kept {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     queue: Vec<Message>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    returned: Vec<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
     goes_on: Option<GoesOn>,
     /// When the limit that is out resets, in ms since the epoch.
@@ -183,6 +188,8 @@ struct Begun {
 pub(super) struct Keeping {
     /// The message out of the queue to be changed, by its place.
     pub(super) edited: Option<(u64, Message)>,
+    /// What came back unheard, until a box takes it.
+    returned: Vec<Submission>,
     /// What the last run left was read, and is on its way into the queue.
     taken: bool,
     reading: bool,
@@ -293,12 +300,62 @@ impl Chat {
             limit,
             begun: self.begun(),
             queue: queue.into_iter().map(|(_, message)| message).collect(),
+            returned: self.kept.returned.iter().map(Message::from).collect(),
             goes_on,
         };
         match kept == Kept::default() {
             true => ui_state::remove(&key, cx),
             false => ui_state::set(&key, kept, cx),
         }
+    }
+
+    /// Takes over what came back in `s`. Without a box here it waits in the queue once the agent
+    /// rests.
+    pub(super) fn take_back_from(&mut self, s: &Entity<Session>, cx: &mut Context<Self>) {
+        let back = s.update(cx, |s, _| std::mem::take(&mut s.returned));
+        let came = !back.is_empty();
+        self.kept.returned.extend(back);
+        let rests = |s: &&Entity<Session>| s.read(cx).holds_queue();
+        if self.has_box {
+            if came && self.first_user(cx).is_none() {
+                self.topic = None;
+            }
+        } else if let Some(s) = self.current().filter(rests).cloned() {
+            let back = std::mem::take(&mut self.kept.returned);
+            s.update(cx, |s, _| s.queue.extend(back));
+        }
+        if came {
+            self.keep(cx);
+        }
+    }
+
+    /// Puts `prompt` into the box of the chat, also when that is not open now.
+    pub fn give_to_box(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+        self.kept.returned.push(prompt.into());
+        self.keep(cx);
+        cx.notify();
+    }
+
+    /// Whether something waits for the box.
+    pub fn has_returned(&self) -> bool {
+        !self.kept.returned.is_empty()
+    }
+
+    /// What waits for the box, as one message.
+    pub fn take_returned(&mut self, cx: &mut Context<Self>) -> Option<Prompt> {
+        let back = std::mem::take(&mut self.kept.returned);
+        let mut all = back.into_iter().map(|s| s.prompt);
+        let mut one = all.next()?;
+        one.chips.clear();
+        for Prompt { text, parts, .. } in all {
+            if !one.text.is_empty() && !text.is_empty() {
+                one.text.push_str("\n\n");
+            }
+            one.text.push_str(&text);
+            one.parts.extend(parts);
+        }
+        self.keep(cx);
+        Some(one)
     }
 
     pub(super) fn forget_kept(&self, cx: &mut App) {
@@ -361,13 +418,12 @@ impl Chat {
         }
         let begun = kept.begun;
         let read = blocking::run(cx, move || {
-            kept.queue
-                .into_iter()
-                .map(Message::read)
-                .collect::<Vec<_>>()
+            let read = |all: Vec<Message>| all.into_iter().map(Message::read).unzip();
+            (read(kept.queue), read(kept.returned))
         });
         self.work(cx, async move |this, cx| {
-            let (queue, gone): (Vec<_>, Vec<_>) = read.await.into_iter().unzip();
+            let ((queue, mut gone), (returned, lost)): (Read, Read) = read.await;
+            gone.extend(lost);
             this.update(cx, |chat, cx| {
                 chat.kept.reading = false;
                 let gone = gone.concat();
@@ -381,7 +437,12 @@ impl Chat {
                     Some(begun) => chat.begin_again(begun, queue, cx),
                     None => chat.bring_back(queue, goes_on, cx),
                 }
+                chat.kept.returned.splice(0..0, returned);
+                if let Some(s) = chat.current().cloned() {
+                    chat.take_back_from(&s, cx);
+                }
                 chat.keep(cx);
+                cx.notify();
             })
             .ok();
         });
@@ -409,7 +470,7 @@ impl Chat {
         self.prepare_with(begun.begin, held, cx);
     }
 
-    fn bring_back(
+    pub(super) fn bring_back(
         &mut self,
         queue: Vec<Submission>,
         goes_on: Option<GoesOn>,
