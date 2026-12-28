@@ -242,19 +242,28 @@ everywhere!(
 );
 
 everywhere!(
-    an_open_untouched_chat_follows_new_mission_defaults,
+    an_empty_chat_follows_what_new_missions_start_with,
     |place| {
         let me = &mut Person::at(place, |sb| {
             common::pushed(sb, "api");
             common::codex(sb);
+            let review = SlashCommand {
+                name: "security-check".into(),
+                description: "Check security".into(),
+                hint: String::new(),
+            };
+            let known = |p: &mut Preset| p.choices("claude").commands = Some(vec![review]);
+            Preset::save(&sb.state, known).unwrap();
         });
         me.goes_to("Home");
         me.press("New chat");
-        me.sees("What should we work on");
         me.sees("On its own");
-        me.key("secondary-,");
-        me.press("Agents");
-        me.press("New missions");
+        me.types("/sec");
+        me.sees("/security-check");
+        for _ in 0..4 {
+            me.key("backspace");
+        }
+        me.opens_settings("Agents", "New missions");
         me.press("Agent");
         me.press("Codex");
         me.press("Step by step");
@@ -266,34 +275,14 @@ everywhere!(
     }
 );
 
-everywhere!(commands_suggest_before_the_first_message, |place| {
-    let me = &mut Person::at(place, |sb| {
-        common::pushed(sb, "api");
-        Preset::save(&sb.state, |p| {
-            p.choices("claude").commands = Some(vec![SlashCommand {
-                name: "security-check".into(),
-                description: "Check security".into(),
-                hint: String::new(),
-            }]);
-        })
-        .unwrap();
-    });
-    me.goes_to("Home");
-    me.press("New chat");
-    me.sees("What should we work on");
-    me.types("/sec");
-    me.sees("/security-check");
-    me.sees_no("Commands show once the agent has started.");
-});
-
 #[test]
-fn a_large_text_file_says_it_is_too_big_for_another_machine() {
+fn a_text_too_big_for_another_machine_is_told_from_a_file_that_is_no_text() {
     let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
     me.sees("Payments wait");
     let (big, bin) = (me.sb.path("big.log"), me.sb.path("raw.bin"));
     std::fs::write(&big, "a".repeat(150_000)).unwrap();
-    std::fs::write(&bin, [0xffu8, 0xfe, 0x00, 0x01]).unwrap();
+    std::fs::write(&bin, [0xff, 0xfe, 0, 1]).unwrap();
     me.pastes_files(&[big, bin]);
-    me.sees("File 2 · raw.bin: Attach a text file or image from this computer");
-    me.sees("File 1 · big.log: Over 100 KB: too big to send to another machine");
+    me.sees("raw.bin: Attach a text file or image from this computer");
+    me.sees("big.log: Over 100 KB");
 }

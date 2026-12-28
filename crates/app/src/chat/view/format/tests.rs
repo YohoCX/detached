@@ -263,7 +263,7 @@ fn tool_summary_clips_long_non_paths_and_ask_diff_shortens_change_paths() {
         title: Some("rust gpui ".repeat(20)),
         ..Tool::default()
     };
-    let clipped = tool_summary_in(&search, Some("/Users/me/repo"), true, Some(64));
+    let clipped = tool_summary_in(&search, Some("/Users/me/repo"), Some(64));
     assert!(clipped.ends_with('…'), "{clipped}");
     assert!(clipped.chars().count() <= 65, "{clipped}");
 
@@ -281,7 +281,7 @@ fn tool_summary_clips_long_non_paths_and_ask_diff_shortens_change_paths() {
         title: Some("cat <<'END'\nbody\nEND".into()),
         ..Tool::default()
     };
-    assert!(!tool_summary_in(&lines, None, true, Some(64)).contains("body"));
+    assert!(!tool_summary_in(&lines, None, Some(64)).contains("body"));
 
     let changes = Tool {
         kind: Some("edit".into()),
@@ -310,7 +310,32 @@ fn a_call_of_our_own_tools_reads_as_what_it_does() {
         ..Tool::default()
     };
     assert_eq!(
-        super::tool_summary_in(&tool, None, true, None),
+        super::tool_summary_in(&tool, None, None),
         "Finish the mission"
+    );
+}
+
+#[test]
+fn a_line_that_reads_as_a_head_of_a_patch_is_shown_within_a_hunk() {
+    use super::DiffLine::*;
+    let patch = "--- a.sql\n+++ a.sql\n@@ -1,2 +1,2 @@\n--- old\n+++ new\n b\n--- b.sql\n";
+    let tool = Tool {
+        kind: Some("edit".into()),
+        input: Some(json!({ "changes": [{ "path": "a.sql", "diff": patch }] })),
+        ..Tool::default()
+    };
+    let lines = super::ask_diff(&tool).unwrap();
+    let kinds: Vec<_> = lines.iter().map(|(kind, text)| (*kind, &**text)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (Header, "--- a.sql"),
+            (Header, "+++ a.sql"),
+            (Header, "@@ -1,2 +1,2 @@"),
+            (Removed, "-- old"),
+            (Added, "++ new"),
+            (Context, "b"),
+            (Header, "--- b.sql"),
+        ]
     );
 }

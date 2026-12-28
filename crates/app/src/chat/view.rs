@@ -257,10 +257,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         let mut subscriptions = vec![
-            cx.observe(&Workspace::global(cx), |this: &mut ChatView, _, cx| {
-                this.refresh_slash(cx);
-                cx.notify();
-            }),
+            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&kernel::waiting::Waiting::global(cx), |_, _, cx| {
                 cx.notify()
             }),

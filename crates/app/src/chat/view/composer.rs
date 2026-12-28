@@ -96,14 +96,11 @@ impl ChatView {
             let mut a = Attached::loaded(file);
             if local_upload && let Part::File { path, text } = &mut a.part {
                 if text.is_none() {
-                    a.note = Some(
-                        if a.size > kernel::calls::TEXT_MAX {
-                            "Over 100 KB: too big to send to another machine"
-                        } else {
-                            "Attach a text file or image from this computer"
-                        }
-                        .into(),
-                    );
+                    let note = match a.size > kernel::calls::TEXT_MAX {
+                        true => "Over 100 KB: too big to send to another machine",
+                        false => "Attach a text file or image from this computer",
+                    };
+                    a.note = Some(note.into());
                 }
                 *path = path.file_name().map(PathBuf::from).unwrap_or_default();
             }

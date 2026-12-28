@@ -6,7 +6,7 @@ use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
 use detached_core::trust::{self, Project};
-use gpui::{App, Context, Task};
+use gpui::{App, Context, Entity, Task};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -25,11 +25,9 @@ type Check = (u64, Project, bool);
 
 pub(super) fn init(cx: &mut App) {
     cx.observe(&Settings::global(cx), |_, cx| {
-        let untouched: Vec<_> = super::locals(cx)
-            .filter(|chat| chat.read(cx).untouched(cx))
-            .cloned()
-            .collect();
-        for chat in untouched {
+        let untouched = |chat: &&Entity<Chat>| chat.read(cx).untouched(cx);
+        let chats: Vec<_> = super::locals(cx).filter(untouched).cloned().collect();
+        for chat in chats {
             chat.update(cx, |chat, cx| chat.refresh_defaults(cx));
         }
     })
@@ -42,14 +40,13 @@ impl Chat {
     }
 
     pub fn commands(&self, cx: &App) -> Option<Vec<SlashCommand>> {
-        if self.next.is_none()
-            && let Some(commands) = self.current().and_then(|s| s.read(cx).commands.as_ref())
-        {
+        let session = self.session_of_agent(cx);
+        if let Some(commands) = session.and_then(|s| s.commands.as_ref()) {
             return Some(commands.clone());
         }
-        let agent = self.agent();
+        let agent = self.agent().id;
         let preset = |settings| {
-            let choices = Preset::read(settings).providers.remove(agent.id)?;
+            let choices = Preset::read(settings).providers.remove(agent)?;
             choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
         };
         if self.is_mirror() {
@@ -57,22 +54,21 @@ impl Chat {
         }
         let cached = ui_state::value(COMMANDS, cx);
         let project = |key: &str| Vec::deserialize(cached?.get(key)?).ok();
-        project(&format!("{}\0{}", agent.id, self.repo))
+        project(&format!("{agent}\0{}", self.repo))
             .or_else(|| {
-                (agent.id == default_provider().id)
-                    .then(|| project(&self.repo))
-                    .flatten()
+                if agent == default_provider().id {
+                    project(&self.repo)
+                } else {
+                    None
+                }
             })
             .or_else(|| preset(Settings::get(cx)))
     }
 
-    /// Whether the agent taking the next message is known to take no images.
+    /// Whether the agent of the next message is known to take no images; before it opens, it is not.
     pub fn takes_no_images(&self, cx: &App) -> bool {
-        self.next.is_none()
-            && self.current().is_some_and(|s| {
-                let s = s.read(cx);
-                s.version.is_some() && !s.images
-            })
+        let session = self.session_of_agent(cx);
+        session.is_some_and(|s| s.version.is_some() && !s.images)
     }
 
     pub fn set_provider(&mut self, p: &'static Provider, cx: &mut Context<Self>) {
@@ -100,6 +96,13 @@ impl Chat {
     /// The agent that takes the next message.
     pub fn agent(&self) -> &'static Provider {
         self.next.as_ref().map_or(self.provider, |n| n.provider)
+    }
+
+    /// The session `agent` has: none while it is to take over from another.
+    fn session_of_agent<'a>(&'a self, cx: &'a App) -> Option<&'a Session> {
+        self.current()
+            .filter(|_| self.next.is_none())
+            .map(|s| s.read(cx))
     }
 
     /// How `agent` works: as its session says while it runs, as a refused switch leaves it.
@@ -220,18 +223,15 @@ impl Chat {
 
     pub(crate) fn save_defaults(&self, cx: &App) -> Task<Result<()>> {
         let p = self.agent().id;
-        let (base_model, base_effort, base_mode) = match &self.next {
-            Some(n) => (
-                &n.choices.model,
-                &n.choices.effort,
-                n.choices.mode.as_deref().unwrap_or(Mode::Auto.as_str()),
+        let (model, effort, mode) = match &self.next {
+            Some(next) => (
+                &next.choices.model,
+                &next.choices.effort,
+                &next.choices.mode,
             ),
-            None => (&self.model, &self.effort, self.mode()),
+            None => (&self.model, &self.effort, &self.mode),
         };
-        let session = self
-            .current()
-            .filter(|_| self.next.is_none())
-            .map(|s| s.read(cx));
+        let session = self.session_of_agent(cx);
         let opened = session.filter(|s| s.version.is_some());
         let choice = |key, fallback: &Option<String>| {
             match opened {
@@ -242,9 +242,11 @@ impl Chat {
         };
         let mode = session
             .and_then(Session::configured_mode)
-            .map_or_else(|| base_mode.to_string(), String::from);
-        let model = choice("model", base_model).filter(|m| m != "default");
-        let effort = choice("effort", base_effort);
+            .or(mode.as_deref())
+            .unwrap_or(Mode::Auto.as_str())
+            .to_owned();
+        let model = choice("model", model).filter(|m| m != "default");
+        let effort = choice("effort", effort);
         let opened = opened.is_some();
         let core = crate::core(cx).clone();
         blocking::run(cx, move || {
