@@ -79,19 +79,15 @@ fn is_long(text: &str) -> bool {
 
 /// When the message `i` of the session was sent, for a turn that has ended or still runs.
 fn sent_at(s: &Session, i: usize) -> Option<i64> {
-    let after = s.items[i + 1..].iter();
-    let mut ends = after.take_while(|it| !matches!(it, Item::User(_)));
+    let files = matches!(s.items.get(i + 1), Some(Item::Attached(_)));
+    let after = &s.items[i + 1 + usize::from(files)..];
+    let mut ends = after.iter().take_while(|it| !it.is_user_turn());
     match ends.find(|it| matches!(it, Item::End { .. })) {
         Some(Item::End { ms, record, .. }) => {
             let at = record.as_ref()?.finished_at_ms;
             Some(at - *ms as i64)
         }
-        _ if s.items[i + 1..]
-            .iter()
-            .any(|it| matches!(it, Item::User(_))) =>
-        {
-            None
-        }
+        _ if after.iter().any(Item::is_user_turn) => None,
         _ => s.turn_began_ms(),
     }
 }
@@ -102,7 +98,8 @@ fn clock(ms: i64) -> String {
 
 /// Every text part of the turn containing item `at`, joined for copying.
 pub(super) fn answer_text(s: &Session, at: usize) -> String {
-    let boundary = |it: &Item| matches!(it, Item::User(_) | Item::End { .. } | Item::PastTurn(_));
+    let boundary =
+        |it: &Item| it.is_user_turn() || matches!(it, Item::End { .. } | Item::PastTurn(_));
     let from = s.items[..at]
         .iter()
         .rposition(boundary)

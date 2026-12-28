@@ -445,3 +445,22 @@ fn a_steer_and_a_stop_lose_nothing(cx: &mut TestAppContext) {
         "{kept}"
     );
 }
+
+#[gpui::test]
+fn a_chat_begun_with_a_file_alone_comes_back(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    assert!(chat.update(cx, |c, cx| c.send(picture(""), cx)));
+    done(&chat, cx);
+    chat.read_with(cx, |c, cx| {
+        assert!(c.conversation(cx).is_some());
+        assert_eq!(c.topic(cx), Some("image.png"));
+    });
+    let id = restart_known(&f, &chat, cx);
+
+    let chat = restored(&f, cx);
+    chat.read_with(cx, |c, cx| {
+        assert_eq!(c.conversation(cx), Some(id.as_str()))
+    });
+}

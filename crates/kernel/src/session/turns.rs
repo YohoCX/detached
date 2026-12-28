@@ -79,7 +79,7 @@ impl Session {
     /// Whether the agent has its last prompt: it said or did something since, or ended its turn.
     pub(crate) fn has_heard(&self) -> bool {
         let since = self.items.iter().rev();
-        let mut since = since.take_while(|i| !matches!(i, Item::User(_)));
+        let mut since = since.take_while(|i| !i.is_user_turn());
         self.state == State::Idle && !self.cancelled
             || since.any(|i| {
                 matches!(

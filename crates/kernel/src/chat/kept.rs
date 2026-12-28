@@ -279,7 +279,7 @@ impl Chat {
         queue.extend(self.kept.edited.clone());
         queue.sort_by_key(|(place, _)| *place);
         let waits = run.is_some_and(|s| {
-            let said = s.items.iter().any(|i| matches!(i, Item::User(_)));
+            let said = s.items.iter().any(Item::is_user_turn);
             !said && !matches!(s.state, State::Ended(_))
         });
         if self.preparing.is_none() && !waits {
@@ -317,7 +317,7 @@ impl Chat {
         self.kept.returned.extend(back);
         let rests = |s: &&Entity<Session>| s.read(cx).holds_queue();
         if self.has_box {
-            if came && self.first_user(cx).is_none() {
+            if came && !self.said(cx) {
                 self.topic = None;
             }
         } else if let Some(s) = self.current().filter(rests).cloned() {
