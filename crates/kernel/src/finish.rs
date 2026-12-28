@@ -83,7 +83,7 @@ pub(crate) fn finish_session(
                 let tool = card(&plan, act.force);
                 let reply = Reply::new(move |a| _ = said.send(a));
                 me.update(cx, |s, cx| {
-                    if act.force {
+                    if act.force || !plan.edited.is_empty() {
                         s.ask_owner(tool, unsaved(), reply, cx);
                     } else {
                         s.ask_action(tool, None, reply, cx);
@@ -144,18 +144,28 @@ pub(crate) fn finish_session(
                 workset::publish(&scope, Some(&outcome.set), cx);
                 close_chats(&scope, &id, &me, cx);
             });
-            Ok(json!({
-                "session": outcome.set.id,
-                "archived": true,
-                "removed": outcome.removed,
-                "alreadyGone": outcome.already_gone,
-            }))
+            Ok(told(outcome))
         },
     )
 }
 
+fn told(outcome: FinishOutcome) -> Value {
+    json!({
+        "session": outcome.set.id,
+        "archived": true,
+        "removed": outcome.removed,
+        "alreadyGone": outcome.already_gone,
+        "ignoredFilesGone": outcome.goes,
+        "workOfTasksOnBranches": outcome.kept,
+    })
+}
+
 /// Closes the chats of the mission `id`; that of `me` once its turn is over.
 fn close_chats(scope: &ScopeId, id: &str, me: &Entity<Session>, cx: &mut App) {
+    let (ws, set) = (scope.workspace.clone(), id.to_owned());
+    crate::pty::close_where(cx, move |place| {
+        place.workspace == ws && place.session.as_ref() == Some(&set)
+    });
     let ended = matches!(me.read(cx).state, State::Ended(_));
     let chats: Vec<_> = chat::all(scope, cx)
         .filter(|c| c.read(cx).owned_by(&scope.workspace, id))
@@ -232,7 +242,12 @@ fn card(plan: &sessions::FinishPreview, force: bool) -> Tool {
         } else {
             "uncommitted or ignored files will be discarded"
         };
-        lines.push(format!("Remove {path} ({note})"));
+        let goes = plan.goes.iter().find(|(at, _)| at == path);
+        let goes = goes.map_or_else(String::new, |(_, what)| format!(", with {what}"));
+        lines.push(format!("Remove {path} ({note}{goes})"));
+    }
+    for file in &plan.edited {
+        lines.push(format!("{file} was changed there and is discarded"));
     }
     for path in &plan.already_gone {
         lines.push(format!("Already removed {path}"));

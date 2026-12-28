@@ -244,6 +244,35 @@ everywhere!(a_mission_is_deleted_once_nothing_runs_in_it, |place| {
     me.finds_written("Wait longer. ");
 });
 
+everywhere!(
+    what_waits_in_a_mission_outlives_a_deletion_that_leaves_a_worktree,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            fs::write(topic.trees[1].join("draft.txt"), "keep").unwrap();
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.types("Mend it\nfake: wait never");
+        me.key("enter");
+        me.sees("Thinking");
+        me.types("Then wait longer");
+        me.key("enter");
+        me.sees("Then wait longer");
+        me.menu_of("Retry payments");
+        me.press("Delete…");
+        me.sees("web: stays with its branch");
+        me.press("Delete");
+        me.goes_to("History");
+        me.press("Retry payments");
+        me.press("Bring back");
+        me.sees("Then wait longer");
+        let topic = of.unwrap();
+        assert!(!topic.trees[0].exists() && topic.trees[1].exists());
+    }
+);
+
 everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     let mut broken = PathBuf::new();
     let me = &mut Person::at(place, |sb| {

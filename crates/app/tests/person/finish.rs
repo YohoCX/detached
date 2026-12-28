@@ -3,6 +3,8 @@
 use std::fs;
 
 use detached_core::api;
+use detached_core::git::worktree::RECIPE;
+use detached_core::store::{Kind, RepoStore};
 use detached_forge_fake::Status;
 
 use crate::common::{self, mission::topic};
@@ -229,4 +231,79 @@ everywhere!(a_mission_whose_worktree_is_gone_is_finished, |place| {
     me.press("Finish…");
     me.sees("Nothing needs you");
     me.sees_no("Retry payments");
+});
+
+everywhere!(what_was_typed_opens_again_after_a_finish, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        sb.commit(&topic.trees[0], "notes.txt", "As it was", "Notes");
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.press("Edit");
+    me.types("Wait longer. ");
+    me.finds_written("Wait longer. ");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("notes.txt is not saved");
+    me.press("Finish");
+    me.sees("notes.txt is kept as a draft");
+    me.press("Open");
+    me.finds_written("Wait longer. ");
+});
+
+everywhere!(
+    a_running_command_is_named_before_a_finish_stops_anything,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
+        me.press("Retry payments");
+        me.types("Mend it\nfake: wait go; say Mended");
+        me.key("enter");
+        me.sees("Thinking");
+        me.press("Terminal");
+        me.types("sleep 600");
+        me.key("enter");
+        me.menu_of("Retry payments");
+        me.press("Finish…");
+        me.sees("end it first");
+        me.press("Finish");
+        me.sees("Still at work: ");
+        me.press("Cancel");
+        fs::write(me.sb.path("claude/go"), "").unwrap();
+        me.goes_to("Retry payments");
+        me.sees("Mended");
+    }
+);
+
+everywhere!(a_finish_names_what_goes_with_the_worktree, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let api = common::repo(sb, "api");
+        sb.commit(&api, ".gitignore", ".env\n*.log\n", "Leave these");
+        fs::write(api.join(".env"), "KEY=1\n").unwrap();
+        let files = [(std::path::PathBuf::new(), b"copies = [\".env\"]\n".to_vec())].into();
+        let store = RepoStore::open(&sb.state, &api).unwrap();
+        store
+            .write(&sb.state, Kind::Recipes, RECIPE, &files)
+            .unwrap();
+        let tree = sb.path("topic");
+        let at = tree.display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "topic", &at]);
+        fs::write(tree.join(".env"), "KEY=2\n").unwrap();
+        fs::write(tree.join("run.log"), "ran").unwrap();
+        let ws = common::mission::workspace(sb);
+        detached_core::sessions::adopt(&sb.state, &ws, "Retry payments", &[at]).unwrap();
+        of = Some(tree);
+    });
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees(".env was changed there");
+    me.press("Finish");
+    me.sees("With the worktrees go api: 2 ignored paths (.env, run.log).");
+    me.comes_to("the worktree stays", |_| !of.as_ref().unwrap().exists());
 });

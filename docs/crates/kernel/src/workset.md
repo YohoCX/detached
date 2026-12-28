@@ -22,7 +22,7 @@ Acceptance and assembly have their own docs
 - `Change`: `Provision(base)` or `Remove { force, drop_member, expected }`, sent by
   `calls::worksets` for one or more members.
 - `blocker(scope, set, repos, cx)`: why a session (or the listed members) cannot be changed now,
-  as a sentence; `None` when idle. `register_shell_blocker` lets the app add its terminals.
+  as a sentence; `None` when idle. `Except` leaves out what the caller stops itself. `register_shell_blocker` lets the app add its terminals.
 - `blocker_in(scope, path, cx)`: the same of any worktree, a mission's or not.
 - `running_work(cx)`: one line per local worker, running Council and task, for the app's
   close, quit and update-restart prompts.
@@ -37,7 +37,8 @@ Acceptance and assembly have their own docs
    then a full `invalidate::rescan`.
 3. `blocker` checks in order: a chat busy or with a background task (owning the session or
    working in a member's path), a running Council on a member, a task at work in the session or on
-   a member, a running defined process, an open shell (the app's hook, else hosted PTYs), and an
+   a member, a running defined process, a command in a shell (the app's hook, else hosted PTYs; for a
+   whole session also in the shells of its strip that stand elsewhere), and an
    `Activity` op on a member's path or repo.
 4. Task writes on this machine go through `tasks::apply`, which runs the core edit and publishes
    `On::Tasks` to the scope's resources and clients; a remote edit publishes after the host answers.

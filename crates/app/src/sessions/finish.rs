@@ -7,11 +7,15 @@ mod plan;
 mod steps;
 mod view;
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::MAIN;
 use detached_core::sessions::finish::{Edit, Job, Outcome, Record, Summary, Target};
+use futures::future::join_all;
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, Subscription, Task,
     WeakEntity, Window,
@@ -24,7 +28,7 @@ use kit::controls::{FieldEvent, FieldState};
 
 use crate::settings;
 use drafts::Unseen;
-use left::{Left, Stock};
+use left::{Left, Stock, Tree};
 
 /// How long the merge requests are waited for before the sheet shows without them.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -66,11 +70,14 @@ struct Sheet {
     workspace: String,
     target: Target,
     words: [Entity<FieldState>; 4],
+    trees: Vec<Tree>,
     /// Whether the words for History show.
     says: bool,
     history: Option<Vec<Record>>,
     stock: Stock,
     unseen: Vec<Unseen>,
+    /// Files with text that a finish kept as drafts, until they are told.
+    kept: BTreeSet<PathBuf>,
     /// Whether the worktrees without changes go.
     remove: bool,
     /// Until something needs an answer there is nothing on screen.
@@ -104,10 +111,12 @@ impl Sheet {
         let mut sheet = Self {
             stock: Stock::new(&scope, &missions, cx),
             unseen: vec![],
+            kept: BTreeSet::new(),
             scope,
             workspace,
             words,
             says: false,
+            trees: vec![],
             history: None,
             remove: true,
             shown: false,
@@ -158,10 +167,18 @@ impl Sheet {
         };
         let sessions = plan::sessions(self.scope.id(), &self.target, cx);
         let unseen = drafts::unseen(self.scope.id(), &sessions, cx);
+        let looks: Vec<_> = plan::missions(self.scope.id(), &self.target, cx)
+            .into_iter()
+            .map(|set| self.scope.inspect_worktrees(cx, set.id.clone()))
+            .collect();
         self._fill = Some(cx.spawn_in(window, async move |this, cx| {
             let words = |s: Summary| [s.goal, s.outcome, s.checks, s.remaining];
             let said = [typed, draft.await.ok().map(words)];
             let unseen = unseen.await;
+            // One that cannot be read is looked at again before it goes, and told then.
+            let looks = join_all(looks).await.into_iter().flatten().flatten();
+            let trees = looks.filter_map(|(member, lost)| Tree::of(&member, &lost.ok()?));
+            let trees = trees.collect();
             let _ = this.update_in(cx, |sheet, window, cx| {
                 for (i, field) in sheet.words.iter().enumerate() {
                     let mut texts = said.iter().flatten().map(|said| &said[i]);
@@ -171,7 +188,7 @@ impl Sheet {
                         field.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
                     }
                 }
-                (sheet.unseen, sheet._fill) = (unseen, None);
+                (sheet.unseen, sheet.trees, sheet._fill) = (unseen, trees, None);
                 sheet.decide(window, cx);
             });
         }));
@@ -212,7 +229,25 @@ impl Sheet {
     fn left(&self, cx: &App) -> Vec<Left> {
         let mut left = self.stock.left(&self.scope, cx);
         left.extend(left::running(&self.scope, &self.target, &self.unseen, cx));
+        if self.remove {
+            left.extend(left::edited(&self.trees, cx));
+        }
         left
+    }
+
+    /// What git ignores and goes with the worktrees, in words.
+    fn goes(&self, cx: &App) -> Option<String> {
+        let w = Workspace::get(cx);
+        let of = |tree: &Tree| {
+            Some(format!(
+                "{}: {}",
+                w.name_of(&tree.repo),
+                tree.goes.as_ref()?
+            ))
+        };
+        let all: Vec<_> = self.trees.iter().filter_map(of).collect();
+        (self.remove && !all.is_empty())
+            .then(|| format!("With the worktrees go {}.", all.join("; ")))
     }
 
     fn pending(&self) -> Option<Record> {
@@ -244,28 +279,42 @@ impl Sheet {
         if self.busy {
             return;
         }
+        let mut works = plan::blockers(self.scope.id(), &self.target, cx).into_iter();
+        if let Some(why) = works.next() {
+            (self.error, self.shown) = (Some(format!("Still at work: {why}")), true);
+            return cx.notify();
+        }
         let begin = Edit::Begin {
             jobs: plan::jobs(self.scope.id(), &self.target, &self.unseen, cx),
             target: self.target.clone(),
             summary: self.summary(cx),
         };
-        let (scope, saved, remove) = (self.scope.clone(), self.pending(), self.remove);
+        let (scope, saved) = (self.scope.clone(), self.pending());
+        let trees = self.remove.then(|| self.trees.clone());
+        let mut also = self.stock.unpushed(&self.scope, cx);
+        also.extend(self.goes(cx));
+        let mut kept = std::mem::take(&mut self.kept);
         self.busy = true;
         self.error = None;
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = finish(&this, &scope, saved.map(|r| r.id), begin, cx).await;
-            if let (Ok(record), true) = (&result, remove) {
-                clear(scope, record, cx);
+            let result = finish(&this, &scope, saved.map(|r| r.id), begin, &mut kept, cx).await;
+            if let (Ok(record), Some(trees)) = (&result, trees) {
+                clear(scope, record, trees, cx);
             }
             let _ = this.update_in(cx, |sheet, _, cx| {
                 sheet.busy = false;
                 match result {
                     Ok(record) => {
                         ui_state::remove(&sheet.note_key(), cx);
-                        activity::say(done_words(&record), false, cx);
+                        also.insert(0, done_words(&record));
+                        activity::say(also.join(" "), false, cx);
+                        for file in kept {
+                            drafts::say_kept(file, cx);
+                        }
                         close(cx);
                     }
                     Err(e) => {
+                        sheet.kept = kept;
                         sheet.error = Some(e.to_string());
                         sheet.shown = true;
                     }
@@ -314,8 +363,8 @@ fn done_words(record: &Record) -> String {
     }
 }
 
-/// Removes the worktrees that hold nothing of their own.
-fn clear(scope: Scope, record: &Record, cx: &mut AsyncWindowContext) {
+/// Removes the worktrees that hold nothing of their own, but for what `told` says of them.
+fn clear(scope: Scope, record: &Record, told: Vec<Tree>, cx: &mut AsyncWindowContext) {
     let sessions = record.jobs.iter().filter_map(|job| match job {
         Job::Archive { session, .. } => Some(session.clone()),
         _ => None,
@@ -334,7 +383,14 @@ fn clear(scope: Scope, record: &Record, cx: &mut AsyncWindowContext) {
                 }
             };
             for (member, lost) in rows {
-                if !lost.is_ok_and(|lost| lost.clean()) {
+                let Some(lost) = lost.ok().filter(Cleanup::clean) else {
+                    continue;
+                };
+                let told = told.iter().find(|tree| tree.path == member.path);
+                let new = |f: &&String| !told.is_some_and(|tree| tree.edited.contains(f));
+                if let Some(file) = lost.edited.iter().find(new) {
+                    let words = format!("{} stays: {file} was changed there", member.path);
+                    cx.update(|cx| activity::say(words, false, cx));
                     continue;
                 }
                 let (how, tag) = ((false, false), detached_core::backend::random());
@@ -356,6 +412,7 @@ async fn finish(
     scope: &Scope,
     saved: Option<String>,
     begin: Edit,
+    kept: &mut BTreeSet<PathBuf>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Record> {
     let gone = |_| Error::Cancelled;
@@ -392,7 +449,7 @@ async fn finish(
         if matches!(record.results.get(&key), Some(Outcome::Confirmed(_))) {
             continue;
         }
-        let outcome = steps::execute(scope, &record, job, cx)
+        let outcome = steps::execute(scope, &record, job, kept, cx)
             .await
             .map_or_else(|e| Outcome::Failed(e.to_string()), Outcome::Confirmed);
         let failed = match &outcome {

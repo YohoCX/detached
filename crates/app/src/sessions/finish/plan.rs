@@ -7,6 +7,7 @@ use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::{App, Entity};
 use kernel::calls::ScopeId;
 use kernel::session;
+use kernel::workset::{Except, blocker};
 use kernel::workspace::Workspace;
 
 use super::drafts::{Unseen, doc_id, unsaved};
@@ -32,6 +33,11 @@ pub(super) fn agents(scope: &ScopeId, cx: &App) -> Vec<Entity<session::Session>>
         .collect()
 }
 
+/// Whether its turn or a command it left in the background goes on.
+pub(super) fn at_work(agent: &session::Session) -> bool {
+    agent.busy() || !agent.tasks.is_empty()
+}
+
 fn drafts(scope: &ScopeId, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Job> {
     let tabs = unsaved(scope, |id| selected(target, id), cx);
     let tabs = tabs.iter().map(|tab| tab.read(cx));
@@ -48,6 +54,14 @@ fn drafts(scope: &ScopeId, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<
     tabs.chain(unseen).collect()
 }
 
+/// What a finish does not stop itself, by its mission; a host answers for its own.
+pub(super) fn blockers(scope: &ScopeId, target: &Target, cx: &App) -> Vec<String> {
+    let sets = missions(scope, target, cx).into_iter();
+    let sets = sets.filter(|_| scope.is_local());
+    sets.filter_map(|set| blocker(scope, set, None, Except::Finish, cx))
+        .collect()
+}
+
 /// The missions of `target`, and of a whole workspace the place outside them too.
 pub(super) fn sessions(scope: &ScopeId, target: &Target, cx: &App) -> Vec<String> {
     let sets = missions(scope, target, cx).into_iter();
@@ -60,7 +74,7 @@ fn busy(scope: &ScopeId, target: &Target, cx: &App) -> Vec<Job> {
         let run = entity.read(cx);
         let id = run.who.workset.as_ref().map_or(MAIN, |(_, id)| id.as_str());
         let here = run.workspace() == scope && selected(target, id);
-        (here && run.busy()).then(|| Job::Agent {
+        (here && at_work(run)).then(|| Job::Agent {
             session: id.to_string(),
             entry: run.entry_id().to_string(),
             name: run.spec.provider.name.to_string(),

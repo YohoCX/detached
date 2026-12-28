@@ -224,6 +224,8 @@ pub enum Except {
     Turn(gpui::EntityId),
     /// The mission's own agents, which Archive and Delete stop.
     Agents,
+    /// The processes too, which Finish stops; it goes on beside a git operation.
+    Finish,
 }
 
 pub fn blocker(
@@ -238,7 +240,7 @@ pub fn blocker(
     let whole = repos.is_none().then_some(set.id.as_str());
     works_in(scope, &paths, whole, except, cx).or_else(|| {
         let mains: Vec<_> = members.map(|m| m.repo.as_str()).collect();
-        op_in(&mains, cx)
+        op_in(&mains, cx).filter(|_| except != Except::Finish)
     })
 }
 
@@ -261,10 +263,11 @@ fn works_in(
     except: Except,
     cx: &App,
 ) -> Option<String> {
+    let ended_first = matches!(except, Except::Agents | Except::Finish);
     for chat in session::all(cx) {
         let exempt = except == Except::Turn(chat.entity_id());
         let owns = whole.is_some_and(|id| owned(&chat, scope, id, cx));
-        if owns && except == Except::Agents {
+        if owns && ended_first {
             continue;
         }
         let chat = chat.read(cx);
@@ -300,14 +303,13 @@ fn works_in(
         ));
     }
     let homes = whole.is_none().then_some(paths);
-    if except != Except::Agents
-        && let Some(task) = session::plan::at_work(cx, whole.unwrap_or_default(), homes)
+    if !ended_first && let Some(task) = session::plan::at_work(cx, whole.unwrap_or_default(), homes)
     {
         return Some(format!(
             "a worker is on the task \"{task}\"; stop it first."
         ));
     }
-    for path in paths {
+    for path in paths.iter().filter(|_| except != Except::Finish) {
         for process in crate::proc::runs_in(cx, scope, path) {
             let p = process.read(cx);
             if p.running() {
@@ -315,16 +317,17 @@ fn works_in(
             }
         }
     }
+    let mission = whole.map(|id| (scope.workspace.as_str(), id));
     let command = cx
         .try_global::<ShellBlocker>()
         .and_then(|find| (find.0)(paths, cx));
     if let Some(command) = command {
         return Some(format!("{command} is running in the terminal."));
     }
-    if let Some(command) = crate::pty::Ptys::get(cx).at_work_in(paths) {
+    if let Some(command) = crate::pty::Ptys::get(cx).at_work_in(paths, mission) {
         return Some(format!("{command} is running in the terminal."));
     }
-    op_in(paths, cx)
+    op_in(paths, cx).filter(|_| except != Except::Finish)
 }
 
 fn owned(session: &Entity<Session>, scope: &ScopeId, id: &str, cx: &App) -> bool {
