@@ -1865,3 +1865,39 @@ fn a_workers_words_reach_a_mirror_without_the_inboxes(cx: &mut TestAppContext) {
         assert!(Messages::in_scope(&far, cx).unwrap().inbox(&id).is_empty());
     });
 }
+
+/// One thread is free, and only as the app quits, so what is saved twice is saved in the order it came.
+#[gpui::test]
+fn the_quit_puts_no_older_list_over_a_newer_one(cx: &mut TestAppContext) {
+    use crate::blocking::{THREADS, idle, run};
+    use std::sync::mpsc;
+    let f = boot(cx);
+    wait_until(cx, |cx| Messages::global(cx).read(cx).loaded && idle(cx));
+    let edit = |cx: &App, id: &'static str, debounced| {
+        let edit = move |saved: &mut detached_core::inbox::Saved| Ok(saved.wake.insert(id.into()));
+        match debounced {
+            true => super::store::write_debounced(cx, edit),
+            false => super::store::write(cx, edit, None),
+        }
+    };
+    let first = cx.update(|cx| edit(cx, "first", true));
+    finish(cx, first).unwrap();
+    let (mut gates, held): (Vec<_>, Vec<_>) = (0..THREADS).map(|_| mpsc::channel::<()>()).unzip();
+    cx.update(|cx| {
+        for gate in held {
+            run(cx, move || _ = gate.recv()).detach();
+        }
+        edit(cx, "second", false).detach();
+        let mut free = gates.pop();
+        cx.on_app_quit(move |_| {
+            drop(free.take());
+            std::future::ready(())
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    cx.update(|cx| cx.shutdown());
+    drop(gates);
+    let saved = Store::open(&f.core).unwrap().load().unwrap();
+    assert!(saved.wake.contains("first") && saved.wake.contains("second"));
+}

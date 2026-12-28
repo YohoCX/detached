@@ -530,7 +530,7 @@ impl Council {
         let batch = std::mem::take(&mut self.queue);
         let offset = self.events.len() - batch.len();
         self.flushing = true;
-        let done = blocking::run(cx, move || {
+        let done = blocking::save(cx, move || {
             let mut listed = false;
             let mut notes = Vec::new();
             let mut receipts = Vec::new();

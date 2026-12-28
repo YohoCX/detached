@@ -600,7 +600,7 @@ impl Chat {
         let copies: Vec<_> = (prompt.parts.iter().cloned())
             .zip(prompt.chips.iter().filter_map(|c| c.saved.clone()))
             .collect();
-        let write = blocking::run(cx, move || {
+        let write = blocking::save(cx, move || {
             (copies.into_iter()).try_for_each(|(part, to)| save_part(part, &to))
         });
         crate::spawn(cx, async move |cx| {
