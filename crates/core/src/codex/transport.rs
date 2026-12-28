@@ -192,6 +192,10 @@ impl Transport {
         }))
     }
 
+    pub fn closed(&self) -> bool {
+        self.out.is_none()
+    }
+
     pub fn shutdown(&mut self) -> Exit {
         drop(self.out.take());
         let status = self.proc.wait(GRACE).or_else(|| {

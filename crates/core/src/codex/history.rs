@@ -10,7 +10,7 @@ use crate::state::AppState;
 use crate::{chat_index, jsonl, os, proc};
 use serde_json::Value;
 
-pub(crate) fn home(core: &AppState) -> Option<PathBuf> {
+pub fn home(core: &AppState) -> Option<PathBuf> {
     let env = core.env();
     let var = proc::parent(&env);
     var("CODEX_HOME")
