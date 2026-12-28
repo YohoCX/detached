@@ -290,7 +290,7 @@ impl Store {
             let entry = entry?;
             let p = entry.path();
             if p.extension().is_some_and(|ext| ext == "json") && entry.file_type()?.is_file() {
-                records.push(serde_json::from_slice(&fs::read(p)?)?);
+                records.extend(serde_json::from_slice::<T>(&fs::read(p)?).ok());
             }
         }
         Ok(records)

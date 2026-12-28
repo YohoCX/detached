@@ -209,7 +209,10 @@ impl Code {
     fn compare_with_disk(&mut self, cx: &mut Context<Self>) {
         let disk = self.external.as_ref().unwrap_or(&self.disk).as_deref();
         let text = self.editor.read(cx).text();
-        self.dirty = disk.is_none_or(|disk| text.len() != disk.len() || *text != disk);
+        self.dirty = disk.is_none_or(|disk| {
+            (text.len() != disk.len() || *text != disk)
+                && format_text(disk, &text.to_string()) != disk
+        });
         if !self.dirty {
             self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
             self.compare = None;
@@ -294,7 +297,7 @@ impl Code {
                     let result = match result {
                         WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
                             let current = c.text(cx);
-                            c.dirty = current != text && current != written;
+                            c.dirty = current != text && format_text(&written, &current) != written;
                             c.disk = Some(written);
                             c.external = None;
                             c.compare = None;
@@ -352,15 +355,8 @@ impl Code {
         Some(value)
     }
 
-    fn matches_disk(&self, text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
-        disk.is_some_and(|disk| {
-            disk == text
-                || (self
-                    .file
-                    .as_ref()
-                    .is_some_and(|(scope, _)| !scope.id().is_local())
-                    && disk == format_text(base.unwrap_or_default(), text))
-        })
+    fn matches_disk(text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
+        disk.is_some_and(|disk| disk == text || disk == format_text(base.unwrap_or_default(), text))
     }
 
     pub(super) fn set_draft(
@@ -373,7 +369,7 @@ impl Code {
     ) {
         self.kept = Some(draft.clone());
         if let Some(Some(disk)) = observed
-            && self.matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
+            && Self::matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
         {
             self.set(path, Some(disk), false, window, cx);
             self.remove_draft(cx).detach();
@@ -410,7 +406,7 @@ impl Code {
                 .as_ref()
                 .is_some_and(|disk| disk.is_some() == text.is_some());
         if self.dirty {
-            if !reload && !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
+            if !reload && !Self::matches_disk(&self.text(cx), self.disk.as_deref(), text) {
                 self.external = (text != self.disk.as_deref()).then(|| text.map(String::from));
                 if self.external.as_ref().is_none_or(Option::is_none) {
                     self.compare = None;

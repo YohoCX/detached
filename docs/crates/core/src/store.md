@@ -41,8 +41,8 @@ app's `main`, `detached-cli`, `core::skills`, `core::processes`, `core::playbook
 5. `write` (`store.rs:299`) locks the local root, uses the kind's default scope (`Local` when
    unset), creates without overwriting and, in `Local`, remembers the new hash as accepted.
 6. `move_item` (`store.rs:312`) needs an accepted, unchanged item; it remembers the hash at the
-   destination, stages a copy with modes and links, publishes it, then renames the source into
-   `<local>/trash/` (pruned after 7 days).
+   destination, stages a copy with modes and links, publishes it, renames the source into
+   `<local>/trash/` (pruned after 7 days) and forgets its hash. A refused move forgets the one at the destination.
 7. `hash` (`store.rs:524`) covers length-prefixed `/`-joined paths and bytes, then links after a
    marker no path length can take.
 

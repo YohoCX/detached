@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use detached_core::error::{Error, Result};
 use detached_core::inbox::{Saved, Store, WorkerOutcome};
+use detached_core::logger;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, AsyncApp, Entity, Global, Subscription, Task};
@@ -59,27 +60,18 @@ pub(crate) fn init(cx: &mut App) {
     let store_ref: Rc<RefCell<Option<Store>>> = Rc::new(RefCell::new(None));
     let (quit_m, quit_dirty, quit_store) = (m.clone(), dirty.clone(), store_ref.clone());
     let _quit = cx.on_app_quit(move |cx| {
-        let done = if quit_dirty.replace(false)
+        if quit_dirty.replace(false)
             && let Some(store) = quit_store.borrow().clone()
         {
             let saved = quit_m.read(cx).local.saved.clone();
-            let (tx, rx) = oneshot::channel();
-            blocking::submit(
-                cx,
-                Box::new(move || {
-                    let _ = store.save(&saved);
-                    let _ = tx.send(());
-                }),
-            );
-            Some(rx)
-        } else {
-            None
-        };
-        async move {
-            if let Some(done) = done {
-                let _ = done.await;
-            }
+            let write = move || {
+                if let Err(e) = store.save(&saved) {
+                    logger::warn("messages", format!("Could not save them: {e}"));
+                }
+            };
+            blocking::save(cx, write).detach();
         }
+        std::future::ready(())
     });
     cx.set_global(GlobalMessages {
         entity: m.clone(),
@@ -167,27 +159,23 @@ async fn run_writes(
         match req {
             Req::Flush => {
                 flush = None;
-                if !dirty.get() {
-                    continue;
-                }
-                if let Ok(store) = &store {
+                if let Ok(store) = &store
+                    && dirty.replace(false)
+                {
                     let saved = cx.update(|cx| m.read(cx).local.saved.clone());
                     let store = store.clone();
-                    let done = cx.update(|cx| blocking::run(cx, move || store.save(&saved)));
-                    match done.await {
-                        Ok(()) => dirty.set(false),
-                        Err(e) => cx.update(|cx| {
-                            problem(cx, &format!("Could not save messages: {e}"));
-                        }),
+                    let done = cx.update(|cx| blocking::save(cx, move || store.save(&saved)));
+                    if let Err(e) = done.await {
+                        dirty.set(true);
+                        cx.update(|cx| problem(cx, &format!("Could not save messages: {e}")));
                     }
                 }
             }
             Req::Write(req, reply) => {
                 let result = match &store {
-                    Ok(store) => match commit(cx, m, store, req).await {
+                    Ok(store) => match commit(cx, m, store, req, &dirty).await {
                         Ok(Commit::Unchanged) => Ok(()),
                         Ok(Commit::Saved) => {
-                            dirty.set(false);
                             flush = None;
                             Ok(())
                         }
@@ -219,6 +207,7 @@ async fn commit(
     m: &Entity<Messages>,
     store: &Store,
     req: EditReq,
+    dirty: &Cell<bool>,
 ) -> Result<Commit> {
     let EditReq {
         edit,
@@ -249,14 +238,16 @@ async fn commit(
         });
         return Ok(Commit::Deferred);
     }
+    // It holds what was put off, and the quit writes nothing older after it.
+    let put_off = dirty.replace(false);
     let store = store.clone();
     let done = cx.update(|cx| {
-        blocking::run(cx, move || {
+        blocking::save(cx, move || {
             store.save(&saved)?;
             Ok::<_, Error>(saved)
         })
     });
-    let saved = done.await?;
+    let saved = done.await.inspect_err(|_| dirty.set(put_off))?;
     cx.update(|cx| {
         m.update(cx, |m, cx| {
             m.local.saved = saved;

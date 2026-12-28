@@ -494,12 +494,12 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
                 Ok(FileData::Content(Content::Text { text })) if is_markdown(&path) => {
                     RawLoaded::Markdown { links, text }
                 }
-                Ok(FileData::Content(Content::Text { text } | Content::Conflicted { text })) => {
-                    RawLoaded::Code {
-                        lang: Language::of_path(&path).name,
-                        text,
-                    }
-                }
+                Ok(FileData::Content(
+                    Content::Text { text } | Content::Conflicted { text, .. },
+                )) => RawLoaded::Code {
+                    lang: Language::of_path(&path).name,
+                    text,
+                },
                 Ok(FileData::Image(_) | FileData::Content(Content::Binary)) => {
                     RawLoaded::Placeholder("Binary file — cannot preview.".into())
                 }

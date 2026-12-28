@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use detached_core::error::{Error, Result};
+use detached_core::store::atomic;
 use futures::channel::oneshot;
 use futures::lock::{Mutex, MutexGuard};
 use gpui::{App, AsyncApp, Global, Subscription, Task};
@@ -105,10 +106,7 @@ impl Stored {
             .parent()
             .ok_or_else(|| Error::Other("Missing device directory".into()))?;
         fs::create_dir_all(parent)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut tmp, self)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path).map_err(|error| error.error)?;
+        atomic(path, &serde_json::to_vec(self)?)?;
         // A failed directory sync cannot undo the rename.
         Ok(detached_core::os::sync_dir(parent))
     }

@@ -366,8 +366,13 @@ pub fn save_account(state: &AppState, input: JiraAccountInput) -> Result<JiraAcc
 
 /// Saves the account once the service takes its token.
 pub fn sign_in(state: &AppState, input: JiraAccountInput) -> Result<JiraAccount> {
-    let token = input.token.as_deref().map_or("", str::trim);
-    if !token.is_empty() && valid_base_url(&input.base_url) {
+    let token = match input.token.as_deref().map_or("", str::trim) {
+        "" => stored_token(state, &input)?,
+        token => Some(token.to_string()),
+    };
+    if let Some(token) = token
+        && valid_base_url(&input.base_url)
+    {
         let account = JiraAccount {
             id: String::new(),
             flavor: input.flavor,
@@ -375,11 +380,25 @@ pub fn sign_in(state: &AppState, input: JiraAccountInput) -> Result<JiraAccount>
             email: input.email.trim().into(),
             label: String::new(),
         };
-        if let VerifyResult::Failed { status, error } = issues::check(account, token) {
+        if let VerifyResult::Failed { status, error } = issues::check(account, &token) {
             return Err(crate::accounts::refused(status, error.into()));
         }
     }
     save_account(state, input)
+}
+
+/// The token `input` keeps, when it is to open another address or belong to another email.
+fn stored_token(state: &AppState, input: &JiraAccountInput) -> Result<Option<String>> {
+    let accounts = list_accounts(state);
+    let Some(was) = accounts.iter().find(|a| Some(&a.id) == input.id.as_ref()) else {
+        return Ok(None);
+    };
+    let same = was.base_url == input.base_url.trim().trim_end_matches('/')
+        && was.email == input.email.trim();
+    if same {
+        return Ok(None);
+    }
+    state.tokens.get(&was.id)
 }
 
 /// The cloud by the address of its sites, or by the email that only it asks for.

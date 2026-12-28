@@ -19,7 +19,7 @@ use crate::git::runner::{Kind, out};
 
 mod links;
 
-const FILE: &str = "agent-trust.json";
+pub(crate) const FILE: &str = "agent-trust.json";
 const SETTINGS: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
 const MARKDOWN: &[&str] = &[".claude/skills", ".claude/agents", ".claude/commands"];
 /// Optional provider layers listed whole; `.agents/skills/**/*.md` still goes through `front`.

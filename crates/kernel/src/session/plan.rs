@@ -24,6 +24,7 @@ use serde_json::Value;
 use super::access::Room;
 use super::{Item, SendMode, Session, Sessions, work};
 use crate::calls::ScopeId;
+use crate::council::live;
 use crate::inbox::{self, DETACHED};
 use crate::invalidate;
 use crate::resource::On;
@@ -72,6 +73,11 @@ fn plans(cx: &App) -> &Plans {
 
 fn plans_mut(cx: &mut App) -> &mut Plans {
     &mut cx.global_mut::<Sessions>().plans
+}
+
+/// Whether a mission takes places under the owner's limit at the moment; councils are poked after it.
+pub(crate) fn claiming(cx: &App) -> bool {
+    plans(cx).claims.try_lock().is_none()
 }
 
 /// The lead's `track`: changes the list, or only reads it.
@@ -341,6 +347,7 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
         }
     });
     drop(claiming);
+    cx.update(|cx| live::poke(cx, None));
     for task in seen.list.running() {
         tell(cx, owner, task).await?;
     }

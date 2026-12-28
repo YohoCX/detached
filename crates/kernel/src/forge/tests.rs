@@ -233,6 +233,7 @@ fn forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr(cx: &mut Test
                     stage: "test".into(),
                     status: Status::Running,
                     log: "one λ\n".into(),
+                    downstream: false,
                 }],
                 source: None,
             }],

@@ -109,7 +109,7 @@ everywhere!(a_commit_tells_what_it_is_and_shows_its_files, |place| {
     me.has_copied(&tidy);
     me.press("src/new.rs");
     me.sees("From src/old.rs");
-    me.sees("No changes");
+    me.sees("No lines changed");
     me.key("escape");
     me.press("README.md");
     me.sees("hello");

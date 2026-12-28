@@ -111,13 +111,17 @@ fn resolve_git_dir(env: &Env, repo: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
-/// Absolute git directory of `repo`, reading `.git` directly when possible.
 /// Copies the index of a repository. `fs::copy` makes a clone on macOS, and the system tells that
 /// as a change of the index: whoever watches it would read, copy and be told again without end.
+/// The time stays: git reads again only the files that are not older than their index.
 pub(crate) fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::write(to, std::fs::read(from)?)
+    let time = std::fs::metadata(from)?.modified()?;
+    std::fs::write(to, std::fs::read(from)?)?;
+    let copy = std::fs::File::options().write(true).open(to)?;
+    copy.set_modified(time)
 }
 
+/// Absolute git directory of `repo`, reading `.git` directly when possible.
 pub fn git_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
     if let Some(git) = resolve_git_dir(env, repo) {
         return Ok(git);

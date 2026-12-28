@@ -70,15 +70,35 @@ pub(crate) fn ask_diff_in(tool: &Tool, checkout: Option<&str>) -> Option<Vec<(Di
     (!out.is_empty()).then_some(out)
 }
 
+/// How many lines of each side follow `@@ -a,b +c,d @@`.
+fn hunk_lines(head: &str) -> Option<[usize; 2]> {
+    let (old, new) = head
+        .strip_prefix("@@ -")?
+        .split_once(" @@")?
+        .0
+        .split_once(" +")?;
+    let lines = |side: &str| side.split_once(',').map_or(Ok(1), |(_, n)| n.parse()).ok();
+    Some([lines(old)?, lines(new)?])
+}
+
 fn parse_unified_diff(patch: &str, out: &mut Vec<(DiffLine, String)>) {
+    let mut left = [0usize; 2];
     for line in patch.lines() {
-        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+        if line.starts_with("@@") {
+            left = hunk_lines(line).unwrap_or_default();
+            out.push((DiffLine::Header, line.to_string()));
+        } else if left == [0, 0] && (line.starts_with("+++") || line.starts_with("---")) {
             out.push((DiffLine::Header, line.to_string()));
         } else if let Some(rest) = line.strip_prefix('+') {
+            left[1] = left[1].saturating_sub(1);
             out.push((DiffLine::Added, rest.to_string()));
         } else if let Some(rest) = line.strip_prefix('-') {
+            left[0] = left[0].saturating_sub(1);
             out.push((DiffLine::Removed, rest.to_string()));
         } else {
+            if !line.starts_with('\\') {
+                left = left.map(|n| n.saturating_sub(1));
+            }
             let rest = line.strip_prefix(' ').unwrap_or(line);
             out.push((DiffLine::Context, rest.to_string()));
         }
