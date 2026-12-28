@@ -314,7 +314,7 @@ pub struct Session {
     /// Prompts given while the session starts or a turn runs, one turn each once it has ended well.
     pub queue: VecDeque<Submission>,
     /// The last removed ones first.
-    removed: VecDeque<Submission>,
+    pub(crate) removed: VecDeque<Submission>,
     steering: Option<Steering>,
     /// The message of this turn, while the agent has shown no sign that it has it.
     given: Option<Submission>,

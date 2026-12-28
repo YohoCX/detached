@@ -74,6 +74,8 @@ pub struct Line {
     pub older: Rc<Cell<bool>>,
     /// The host does not answer who asks for a shell's screen.
     pub mute: Rc<Cell<bool>>,
+    /// The host does what it is asked, and its answers are lost on the way.
+    pub one_way: Rc<Cell<bool>>,
     served: Rc<RefCell<Vec<Task<detached_core::error::Result<()>>>>>,
     tx: Rc<RefCell<UnboundedSender<Pipe>>>,
     accept: Task<()>,
@@ -85,6 +87,7 @@ impl Line {
             up: Rc::new(Cell::new(true)),
             older: Rc::default(),
             mute: Rc::default(),
+            one_way: Rc::default(),
             served: Rc::default(),
             tx: Rc::new(RefCell::new(futures::channel::mpsc::unbounded().0)),
             accept: Task::ready(()),
@@ -98,6 +101,7 @@ impl Line {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Pipe>();
         *self.tx.borrow_mut() = tx;
         let (all, old, silent) = (self.served.clone(), self.older.clone(), self.mute.clone());
+        let one_way = self.one_way.clone();
         self.accept = host.update(|cx| {
             kernel::spawn(cx, async move |cx| {
                 while let Some(mut pipe) = rx.next().await {
@@ -114,6 +118,15 @@ impl Line {
                         cx.spawn(async move |_| {
                             _ = tx.send(first).await;
                             _ = rest.map(Ok).forward(tx).await;
+                        })
+                        .detach();
+                    }
+                    if one_way.get() {
+                        let (tx, said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
+                        let out = std::mem::replace(&mut pipe.tx, tx);
+                        cx.spawn(async move |_| {
+                            said.for_each(|_| std::future::ready(())).await;
+                            drop(out);
                         })
                         .detach();
                     }

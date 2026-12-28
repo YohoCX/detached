@@ -18,7 +18,9 @@ use super::tabs::{find, next_owned_number, open, owned_here, registered, session
 use crate::dock::{self, add_chat, panel_alone};
 use crate::pages::{self, Work};
 pub(super) use control::active_stoppable;
-pub(crate) use control::{answer, command, confirm_stop, connected, route, stop, try_command};
+pub(crate) use control::{
+    answer, ask_command, command, confirm_stop, connected, route, stop, try_command,
+};
 pub(super) use ended::bring_back;
 
 /// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.

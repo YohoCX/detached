@@ -124,6 +124,53 @@ fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
     me.finds_written("Refunds too\nNext");
 }
 
+#[test]
+fn a_change_that_its_machine_does_not_answer_is_not_put_in_the_box() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.says("Refunds too");
+    me.press("Refunds too");
+    me.types(" and fees");
+    me.answers_are_lost(true);
+    me.press("Save");
+    me.sees("The host did not confirm the outcome");
+    me.sees("Edit queued message");
+    me.answers_are_lost(false);
+    me.press("Save");
+    me.sees_no("Edit queued message");
+    me.press("Remove");
+    me.sees("Undo");
+    me.answers_are_lost(true);
+    me.press("Undo");
+    me.stands_still();
+    me.sees("Undo");
+}
+
+#[test]
+fn a_changed_message_that_cannot_go_comes_to_the_box_with_its_files() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.types("Look");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.press("Look");
+    me.types(" here");
+    me.loses_the_line_at("enter");
+    me.finds_written("Look here");
+    me.has_the_line_again();
+    me.goes_to("Retry payments");
+    me.finds_written("Look here");
+    me.press("Remove Image 2");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.press("Stop");
+    me.sees("Not sent");
+    me.sees("You: Look\nimage.png");
+}
+
 everywhere!(
     a_message_that_failed_is_sent_again_with_its_files,
     |place| {

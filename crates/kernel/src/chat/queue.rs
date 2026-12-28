@@ -7,6 +7,11 @@ use super::{Chat, provider_config};
 use crate::session::{QueueEdit, Session, Submission};
 use crate::settings::Settings;
 
+/// Why a change of the queue was refused.
+pub fn gone() -> Error {
+    Error::Other("The message no longer waits".into())
+}
+
 impl Chat {
     pub fn can_requeue(&self, cx: &App) -> bool {
         !self.is_mirror()
@@ -16,9 +21,14 @@ impl Chat {
                 || (Settings::ready(cx) && provider_config(cx).shows(self.provider)))
     }
 
-    pub fn requeue(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
+    /// Gives `submission` back when it cannot wait or go.
+    pub fn requeue(
+        &mut self,
+        submission: Submission,
+        cx: &mut Context<Self>,
+    ) -> std::result::Result<(), Box<Submission>> {
         if !self.can_requeue(cx) {
-            return false;
+            return Err(submission.into());
         }
         let queues = |run: &Entity<Session>| {
             let run = run.read(cx);
@@ -27,9 +37,9 @@ impl Chat {
         if let Some(run) = self.current().filter(|run| queues(run)).cloned() {
             run.update(cx, |run, cx| run.reinsert_queued(submission, cx));
             cx.notify();
-            true
+            Ok(())
         } else {
-            self.submit(submission, cx).is_ok()
+            self.submit(submission, cx)
         }
     }
 
@@ -65,8 +75,19 @@ impl Chat {
             return;
         }
         let run = self.current().cloned();
-        if let Some(edited) = run.and_then(|s| s.update(cx, |s, _| s.editing.take())) {
-            self.requeue(edited, cx);
+        if let Some(edited) = run.and_then(|s| s.update(cx, |s, _| s.editing.take()))
+            && let Err(edited) = self.requeue(edited, cx)
+        {
+            self.give_to_box(edited.prompt, cx);
+        }
+    }
+
+    /// Puts a removed message that cannot go back to the queue into the box.
+    pub fn removed_to_box(&mut self, key: u64, cx: &mut Context<Self>) {
+        let taken =
+            (self.sessions.iter()).find_map(|run| run.update(cx, |run, _| run.take_removed(key)));
+        if let Some(removed) = taken {
+            self.give_to_box(removed.prompt, cx);
         }
     }
 
@@ -79,9 +100,16 @@ impl Chat {
     ) -> Result<()> {
         let run = self.current().cloned();
         let changed = match (run, edit) {
-            (Some(run), QueueEdit::Restore) if self.can_requeue(cx) => run
-                .update(cx, |run, _| run.take_removed(key))
-                .is_some_and(|back| self.requeue(back, cx)),
+            (Some(run), QueueEdit::Restore) => {
+                let removed = run.update(cx, |run, _| run.take_removed(key));
+                match removed.map(|back| self.requeue(back, cx)) {
+                    Some(Err(back)) => {
+                        run.update(cx, |run, _| run.removed.push_back(*back));
+                        false
+                    }
+                    done => done.is_some(),
+                }
+            }
             (Some(run), edit) => {
                 let sends = matches!(edit, QueueEdit::Send);
                 let changed = run.update(cx, |run, cx| run.edit_queue(key, edit, cx));
@@ -92,7 +120,6 @@ impl Chat {
             }
             (None, _) => false,
         };
-        let gone = || Error::Other("The message no longer waits".into());
         changed.then_some(()).ok_or_else(gone)
     }
 }

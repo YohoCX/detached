@@ -17,6 +17,7 @@ use kit::fmt::took_ms;
 use kit::patterns::{Happened, bubble, happened};
 use kit::tokens::{ICON, height, space};
 
+use super::super::composer::read_files;
 use super::super::format::{model_label, turn_labels};
 use super::super::{At, ChatView};
 use crate::util;
@@ -221,7 +222,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files = self.read_files(chips, cx);
+        let files = read_files(&self.session, chips, cx);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let files = files.await;
             _ = this.update_in(cx, |this, window, cx| {

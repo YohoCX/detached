@@ -479,6 +479,11 @@ impl Person {
         self.host.as_ref().unwrap().line.mute.set(silent);
     }
 
+    /// Whether what the other machine answers is lost, though it does what it is asked.
+    pub fn answers_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.one_way.set(lost);
+    }
+
     /// Quits the app of the window and starts it again over the same disk.
     pub fn restarts(&mut self) {
         let next = self.closes();

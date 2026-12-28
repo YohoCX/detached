@@ -514,6 +514,34 @@ fn a_stop_gives_back_what_is_changed_and_nothing_goes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_removed_message_that_cannot_wait_again_comes_to_the_box_whole(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    is_at_work(&chat, cx);
+    let prompt = Prompt {
+        text: "say later".into(),
+        parts: vec![Part::File {
+            path: "/notes.txt".into(),
+            text: Some("notes".into()),
+        }],
+        ..Prompt::default()
+    };
+    let key = chat.update(cx, |c, cx| {
+        assert!(c.queue(prompt.clone(), cx));
+        let key = c.current().unwrap().read(cx).queue[0].queue_key;
+        c.edit_queue(key, QueueEdit::Remove, cx).unwrap();
+        c.terminal = true;
+        assert!(c.edit_queue(key, QueueEdit::Restore, cx).is_err());
+        c.removed_to_box(key, cx);
+        key
+    });
+    let back = chat.update(cx, |c, cx| c.take_returned(cx)).unwrap();
+    assert_eq!((back.text, back.parts), (prompt.text, prompt.parts));
+    chat.update(cx, |c, cx| c.removed_to_box(key, cx));
+    assert!(!chat.read_with(cx, |c, _| c.has_returned()));
+}
+
+#[gpui::test]
 fn what_waits_for_its_owner_is_changed_and_removed_without_being_sent(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let chat = chat_in(&f, Mode::Ask, cx);

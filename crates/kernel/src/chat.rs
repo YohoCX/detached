@@ -39,6 +39,7 @@ pub use kept::{
     keep_said, said, save_part,
 };
 pub use prepare::{Held, Preparing};
+pub use queue::gone;
 
 pub use index::{
     archived_at, archived_at_cached, entry_title, history_owned, owned_by, placed, restore,

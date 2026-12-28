@@ -102,17 +102,29 @@ impl Outgoing {
         let checked = self.delivery.as_ref().and_then(|d| d.checked);
         let arrived =
             checked == Some(PromptState::Sent) || self.status(chat.read(cx), cx) == Status::Sent;
-        let files = self.draft.attached.iter_mut();
         if arrived {
-            files.for_each(|a| a.saved = None);
+            self.forget_copies();
             return None;
         }
+        let files = self.draft.attached.iter_mut();
         Some(Sent {
             files: files.filter_map(|a| keep_copy(a, cx)).collect(),
             receipt: self.delivery.as_ref().map(|d| d.receipt.clone()),
             text: self.draft.text.text().to_string(),
             pasted: self.draft.pasted.clone(),
         })
+    }
+
+    pub(super) fn rewrite(&mut self, text: String, cx: &mut Context<Self>) {
+        self.draft.text = text.into();
+        self.draft.pasted.clear();
+        cx.notify();
+    }
+
+    pub(super) fn forget_copies(&mut self) {
+        for file in &mut self.draft.attached {
+            file.saved = None;
+        }
     }
 
     pub(super) fn status(&self, chat: &Chat, cx: &App) -> Status {
@@ -524,16 +536,6 @@ impl ChatView {
                 }
             }
         })
-    }
-
-    pub(super) fn rewrite_outgoing(&self, was: &session::Queued, text: String, cx: &mut App) {
-        if let Some(at) = self.waiting_there(was, cx) {
-            self.outgoing[at].update(cx, |entry, cx| {
-                entry.draft.text = text.into();
-                entry.draft.pasted.clear();
-                cx.notify();
-            });
-        }
     }
 
     /// A message on its way: the bubble, and under it how far it is and what can be done.
