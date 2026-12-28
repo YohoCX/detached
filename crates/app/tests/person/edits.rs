@@ -141,6 +141,7 @@ everywhere!(a_saved_text_is_not_called_unsaved, |place| {
     opens(me);
     me.press("notes.txt");
     me.press("Edit");
+    me.finds_written("one");
     me.key("secondary-a");
     me.key("backspace");
     me.sees("notes.txt, not saved");
@@ -149,6 +150,7 @@ everywhere!(a_saved_text_is_not_called_unsaved, |place| {
     holds(me, "notes.txt", "");
     me.press("other.txt");
     me.press("Edit");
+    me.finds_written("other");
     me.key("secondary-a");
     me.types("all");
     me.key("secondary-s");
