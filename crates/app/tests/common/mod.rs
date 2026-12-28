@@ -70,8 +70,8 @@ pub fn open_test_pipe(tx: &UnboundedSender<Pipe>) -> detached_core::error::Resul
 /// The line from a client to `host`, which a test cuts and mends.
 pub struct Line {
     up: Rc<Cell<bool>>,
-    /// The host names the level of its version as an older one does.
-    pub older: Rc<Cell<bool>>,
+    /// The level of its version that the host names, when it is not its own.
+    pub older: Rc<Cell<Option<u32>>>,
     /// The host does not answer who asks for a shell's screen.
     pub mute: Rc<Cell<bool>>,
     served: Rc<RefCell<Vec<Task<detached_core::error::Result<()>>>>>,
@@ -117,7 +117,7 @@ impl Line {
                         })
                         .detach();
                     }
-                    if old.get() {
+                    if let Some(level) = old.get() {
                         let (tx, mut said) = futures::channel::mpsc::channel::<Vec<u8>>(8);
                         let mut out = std::mem::replace(&mut pipe.tx, tx);
                         cx.spawn(async move |_| {
@@ -126,7 +126,10 @@ impl Line {
                             };
                             // The first frame of a feed is the host's version, of a call its answer.
                             if let Ok(welcome) = str::from_utf8(&first) {
-                                first = welcome.replace(r#""level":1"#, r#""level":0"#).into();
+                                let own = kernel::remote::Version::current().level;
+                                let level = format!(r#""level":{level}"#);
+                                first =
+                                    welcome.replace(&format!(r#""level":{own}"#), &level).into();
                             }
                             _ = out.send(first).await;
                             _ = said.map(Ok).forward(out).await;
