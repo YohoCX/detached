@@ -1,9 +1,13 @@
 //! What a call of Detached's own tools does, in the words of the person who reads the chat.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::backend::Tool;
 use crate::host::{ACT, READ};
+use crate::redact::REDACTED;
+
+/// Where some agents put the call itself.
+const WRAPS: [&str; 2] = ["Arguments", "arguments"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Own {
@@ -26,6 +30,7 @@ fn act(action: &str, args: &Value) -> Own {
         "assemble" => own("Set up", "Setting up", "the worktrees"),
         "council" => own("Start", "Starting", "a Council"),
         "define" => own("Set up", "Setting up", "a process"),
+        "env" => own("Set", "Setting", "an environment"),
         "finish" | "finish_session" => own("Finish", "Finishing", "the mission"),
         "forge" => match args["op"].as_str().unwrap_or_default() {
             "open_mr" => own("Open", "Opening", "a merge request"),
@@ -55,7 +60,51 @@ fn act(action: &str, args: &Value) -> Own {
     }
 }
 
+fn blank(args: &mut Map<String, Value>) {
+    let open = ["name", "level", "repo", "unset", "delete"];
+    for (name, value) in args {
+        match value {
+            _ if open.contains(&name.as_str()) => {}
+            Value::Object(set) => set.values_mut().for_each(|v| *v = REDACTED.into()),
+            value => *value = REDACTED.into(),
+        }
+    }
+}
+
+/// Blanks what an `env` call sets; some agents keep the call, or its arguments, as text.
+fn hide(call: &mut Value) -> bool {
+    if let Value::String(text) = call {
+        let Ok(mut inner @ Value::Object(_)) = serde_json::from_str(text) else {
+            return false;
+        };
+        let found = hide(&mut inner);
+        if found {
+            *text = inner.to_string();
+        }
+        return found;
+    }
+    if let Some(key) = WRAPS.into_iter().find(|key| !call[*key].is_null()) {
+        return hide(&mut call[key]);
+    }
+    if call["action"] != "env" {
+        return false;
+    }
+    match &mut call["args"] {
+        Value::Object(args) => blank(args),
+        args => *args = REDACTED.into(),
+    }
+    true
+}
+
 impl Tool {
+    /// Itself with what an `env` call sets blanked: nothing may keep or show it.
+    pub fn hidden(mut self) -> Self {
+        if let Some(call) = &mut self.input {
+            hide(call);
+        }
+        self
+    }
+
     /// None for a tool that is not Detached's own. Each agent wraps the call in its own way.
     pub fn own(&self) -> Option<Own> {
         let input = self.input.as_ref().unwrap_or(&Value::Null);
@@ -70,7 +119,7 @@ impl Tool {
         if called(READ) {
             return Some(own("Read", "Reading", "from Detached"));
         }
-        let wrapped = ["Arguments", "arguments"].map(|key| &input[key]);
+        let wrapped = WRAPS.map(|key| &input[key]);
         let call = wrapped.into_iter().find(|v| v.is_object()).unwrap_or(input);
         let action = call["action"].as_str().unwrap_or_default();
         called(ACT).then(|| act(action, &call["args"]))
@@ -82,6 +131,35 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_value_an_agent_sets_is_nowhere_in_its_call() {
+        let args = json!({"name": "dev", "set": {"TOKEN": "a-secret"}, "unset": ["HOST"]});
+        let call = json!({"action": "env", "args": args});
+        let text = json!({"action": "env", "args": args.to_string()});
+        let wrong = json!({"action": "env", "args": {"name": "dev", "TOKEN": "a-secret"}});
+        let wrapped = json!({"ToolName": ACT, "Arguments": call});
+        let written = json!(call.to_string());
+        let both = json!({"ToolName": ACT, "Arguments": call.to_string()});
+        for input in [call, text, wrong, wrapped, written, both] {
+            let tool = Tool {
+                input: Some(input),
+                ..Tool::default()
+            };
+            let shown = tool.hidden().input.unwrap().to_string();
+            assert!(
+                !shown.contains("a-secret") && shown.contains(REDACTED),
+                "{shown}"
+            );
+        }
+        let act: crate::host::Act =
+            serde_json::from_value(json!({"action": "env", "args": args})).unwrap();
+        let written = format!("{act:?} {}", json!(act));
+        assert!(
+            !written.contains("a-secret") && written.contains("TOKEN"),
+            "{written}"
+        );
+    }
 
     #[test]
     fn a_call_of_ours_reads_the_same_whichever_agent_makes_it() {

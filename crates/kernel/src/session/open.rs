@@ -223,6 +223,7 @@ impl Session {
                 true => &[
                     "proc",
                     "define",
+                    "env",
                     "gate",
                     "send",
                     "watch",
@@ -242,6 +243,7 @@ impl Session {
                 false => &[
                     "proc",
                     "define",
+                    "env",
                     "gate",
                     "send",
                     "watch",

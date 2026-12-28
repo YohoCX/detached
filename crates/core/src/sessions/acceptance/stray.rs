@@ -42,8 +42,8 @@ mod tests {
 
     #[test]
     fn a_checkout_on_no_branch_is_judged_by_its_commit() {
-        let (sb, _, set, repo, tree) = fixture();
-        let look = || review(&sb.state, &set).pop().unwrap();
+        let (sb, ws, set, repo, tree) = fixture();
+        let look = || review(&sb.state, &ws, &set).pop().unwrap();
         let is = |merge: Merge, loose: bool| {
             let row = look();
             assert_eq!((row.merge, row.loose), (Ok(merge), loose));
@@ -74,9 +74,9 @@ mod tests {
 
     #[test]
     fn a_branch_that_only_took_in_its_target_has_no_commits() {
-        let (sb, _, set, repo, tree) = fixture();
+        let (sb, ws, set, repo, tree) = fixture();
         sb.commit(&repo, "others", "one", "others");
         sb.git(&tree, &["merge", "-q", "main"]);
-        assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::NoCommits));
+        assert_eq!(review(&sb.state, &ws, &set)[0].merge, Ok(Merge::NoCommits));
     }
 }

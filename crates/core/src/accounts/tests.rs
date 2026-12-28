@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -457,26 +458,6 @@ fn remove_prunes_forge_accounts_and_save_takes_loopback_http_in_tests() {
 }
 
 #[test]
-fn an_account_that_cannot_be_removed_keeps_its_token() {
-    let (_d, state) = state(&[acc("a", "https://git.example.com")]);
-    state.tokens.set("a", "tok").unwrap();
-    let shut = [state.config_dir.clone(), state.config_dir.join(FILE)];
-    let open = shut.clone().map(|p| {
-        let was = std::fs::metadata(&p).unwrap().permissions();
-        let mut only_read = was.clone();
-        only_read.set_readonly(true);
-        std::fs::set_permissions(&p, only_read).unwrap();
-        (p, was)
-    });
-    assert!(remove(&state, "a").is_err());
-    for (p, was) in open {
-        std::fs::set_permissions(p, was).unwrap();
-    }
-    assert_eq!(load(&state.config_dir).unwrap().len(), 1);
-    assert_eq!(state.tokens.get("a").unwrap().as_deref(), Some("tok"));
-}
-
-#[test]
 fn an_account_whose_token_cannot_be_removed_stays() {
     let (_d, mut state) = state(&[acc("a", "https://a.example"), acc("b", "https://b.example")]);
     state.tokens = Arc::new(crate::accounts::store::Locked::default());
@@ -484,4 +465,29 @@ fn an_account_whose_token_cannot_be_removed_stays() {
     assert!(remove(&state, "a").is_err());
     assert_eq!(load(&state.config_dir).unwrap().len(), 2);
     assert_eq!(state.get_settings().repo_accounts["/r1"], "a");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_token_stays_when_its_account_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, state) = state(&[]);
+    let input = |id: Option<String>, token: &str| AccountInput {
+        id,
+        provider: Provider::GitlabSelfHosted,
+        base_url: "https://git.example.com".into(),
+        username: "u".into(),
+        label: "Work".into(),
+        token: Some(token.into()),
+    };
+    let a = save(&state, input(None, "old")).unwrap();
+    let allow = |mode| {
+        fs::set_permissions(&state.config_dir, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o500);
+    let changed = save(&state, input(Some(a.id.clone()), "new"));
+    let removed = remove(&state, &a.id);
+    allow(0o700);
+    assert!(changed.is_err() && removed.is_err());
+    assert_eq!(state.tokens.get(&a.id).unwrap().as_deref(), Some("old"));
 }

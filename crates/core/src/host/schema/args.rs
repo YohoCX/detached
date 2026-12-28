@@ -228,6 +228,20 @@ pub(super) fn define() -> Value {
     )
 }
 
+pub(super) fn env() -> Value {
+    object(
+        json!({"name": text("The environment's name: letters, digits, '.', '_' or '-'"),
+            "level": one_of(&["repository", "workspace"]),
+            "repo": text("The repo's path, for level `repository`; this session's when left out"),
+            "set": {"type": "object", "additionalProperties": {"type": "string"},
+                "description": "Values by variable name; the others stay as they are"},
+            "unset": {"type": "array", "items": {"type": "string"},
+                "description": "Variables to take out"},
+            "delete": {"type": "boolean", "description": "Delete it with its values"}}),
+        &["name"],
+    )
+}
+
 pub(super) fn tracker() -> Value {
     object(
         json!({"op": one_of(&["transition", "comment", "assign", "create"]),

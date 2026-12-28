@@ -183,6 +183,25 @@ pub fn require_writable(state: &AppState, path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn only_read(entries: &mut Vec<String>, path: String) {
+    let target = norm(Path::new(&path));
+    entries.retain(|e| !covers(&target, &norm(Path::new(e))));
+    if !entries.iter().any(|e| covers(&norm(Path::new(e)), &target)) {
+        entries.push(path);
+    }
+    entries.sort();
+}
+
+/// Marks `path` of `workspace` as only read.
+pub(crate) fn mark(settings: &mut Settings, workspace: String, path: String) -> Result<()> {
+    let mut map: Map = settings.block(BLOCK).unwrap_or_default();
+    only_read(map.entry(workspace).or_default(), path);
+    settings
+        .other
+        .insert(BLOCK.into(), serde_json::to_value(map)?);
+    Ok(())
+}
+
 pub fn set_read_only(
     state: &AppState,
     workspace: &str,
@@ -200,10 +219,7 @@ pub fn set_read_only(
     state.change_block::<Map>(BLOCK, |map| {
         let entries = map.entry(workspace.to_string()).or_default();
         if read_only {
-            entries.retain(|e| !covers(&target, &norm(Path::new(e))));
-            if !entries.iter().any(|e| covers(&norm(Path::new(e)), &target)) {
-                entries.push(path);
-            }
+            only_read(entries, path);
         } else {
             let mut next = Vec::new();
             for entry in entries.drain(..) {
@@ -243,12 +259,7 @@ pub fn add_folder(
     path: String,
     read_only: bool,
 ) -> Result<(String, Vec<RepoInfo>)> {
-    let (id, repos) = state.add_folder_in(workspace, path.clone())?;
-    if !read_only {
-        return Ok((id, repos));
-    }
-    let repos = set_read_only(state, &id, path, true)?;
-    Ok((id, repos))
+    state.add_folder_in(workspace, path, read_only)
 }
 
 pub fn repos(state: &AppState, workspace: &str) -> Vec<RepoInfo> {

@@ -186,8 +186,8 @@ pub struct ProcSnap {
     pub state: &'static str,
     pub exit: Option<i32>,
     pub ready: bool,
-    /// None where agents may not read it.
-    pub log: Option<Vec<String>>,
+    /// Why not, where its owner closed it to agents.
+    pub log: Result<Vec<String>, String>,
 }
 
 pub struct SessionSnap {

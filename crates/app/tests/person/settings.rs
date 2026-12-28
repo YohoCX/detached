@@ -141,6 +141,56 @@ everywhere!(
     }
 );
 
+/// Fills the form of an environment and saves it.
+fn environment(me: &mut Person, name: &str, vars: &[(&str, &str)]) {
+    me.press("New");
+    me.press_field("Name");
+    me.types(name);
+    for (at, (var, value)) in vars.iter().enumerate() {
+        if at > 0 {
+            me.press("Add a variable");
+        }
+        me.press_field("Variable");
+        me.types(var);
+        me.press_field("Value");
+        me.types(value);
+    }
+    me.press_by("Cancel", "Save");
+}
+
+everywhere!(an_environment_says_where_its_variables_come_from, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Connections", "Environments");
+    environment(me, "dev", &[("HOST", "a"), ("PORT", "1")]);
+    me.sees("HOST, PORT");
+    me.press("This workspace");
+    environment(me, "dev", &[("PORT", "2")]);
+    me.sees("PORT; HOST from everywhere");
+    me.press("This repository");
+    environment(me, "dev", &[("TOKEN", "3")]);
+    me.sees("TOKEN; PORT from the workspace; HOST from everywhere");
+    me.press("Remove");
+    me.sees("dev of the workspace is used then");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("TOKEN");
+});
+
+everywhere!(a_new_environment_replaces_none_of_its_name, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Connections", "Environments");
+    environment(me, "dev", &[("HOST", "a")]);
+    me.sees("HOST");
+    environment(me, "dev", &[("PORT", "1")]);
+    me.sees("dev is there already");
+    me.press("Cancel");
+    me.sees("HOST");
+    environment(me, "own", &[("PORT", "1"), ("PORT", "2")]);
+    me.sees("PORT is there twice");
+    me.press("Cancel");
+    environment(me, "own", &[("", "1")]);
+    me.sees("A value has no name");
+});
+
 everywhere!(
     a_repository_differs_from_the_others_until_it_goes_back,
     |place| {

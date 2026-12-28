@@ -462,15 +462,12 @@ impl Council {
             Act::ReportIdea(idea) => {
                 self.live[i].raised += 1;
                 let id = format!("{name}-{}", self.live[i].raised);
-                let participant = name.into();
-                self.emit(
-                    Event::Idea {
-                        participant,
-                        id,
-                        idea,
-                    },
-                    cx,
-                );
+                let e = Event::Idea {
+                    participant: name.into(),
+                    id,
+                    idea,
+                };
+                self.emit(e, cx);
             }
             Act::ReportRank(rank) => {
                 let participant = name.into();
@@ -478,6 +475,7 @@ impl Council {
             }
             Act::Proc(_)
             | Act::Define(_)
+            | Act::Env(_)
             | Act::Gate(_)
             | Act::Send(_)
             | Act::Watch(_)

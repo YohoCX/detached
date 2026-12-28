@@ -146,6 +146,8 @@ impl StepReport {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Run {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
     /// The mission's checkout its commits go into.
     pub home: String,
     pub tree: String,

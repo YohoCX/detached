@@ -72,14 +72,15 @@ pub fn save(state: &AppState, input: AccountInput) -> Result<Account> {
         username: input.username.trim().to_string(),
         label: input.label.trim().to_string(),
     };
-    if let Some(token) = token {
-        state.tokens.set(&account.id, token)?;
-    }
     match accounts.iter_mut().find(|a| a.id == account.id) {
         Some(a) => *a = account.clone(),
         None => accounts.push(account.clone()),
     }
-    store(&state.config_dir, &accounts)?;
+    let write = || store(&state.config_dir, &accounts);
+    match token {
+        Some(token) => store::with_token(&*state.tokens, &account.id, Some(token), write)?,
+        None => write()?,
+    }
     state.settings_changed();
     Ok(account)
 }
@@ -107,24 +108,22 @@ pub(crate) fn refused(status: Option<u16>, error: String) -> Error {
 /// Deletes the account, its token and every repo override pointing at it.
 pub fn remove(state: &AppState, id: &str) -> Result<()> {
     let _lock = state.accounts_lock.lock().unwrap();
-    let all = load(&state.config_dir)?;
-    let left: Vec<_> = all.iter().filter(|a| a.id != id).cloned().collect();
-    store(&state.config_dir, &left)?;
-    // Without the account nobody could remove a token that stayed.
-    let gone = state.tokens.delete(id);
-    gone.inspect_err(|_| _ = store(&state.config_dir, &all))?;
-    let result = state.update(|s| {
-        s.repo_accounts.retain(|_, a| a != id);
-        s.forge_accounts.retain(|_, hosts| {
-            hosts.retain(|_, a| a != id);
-            !hosts.is_empty()
+    let accounts = load(&state.config_dir)?;
+    let left: Vec<_> = accounts.iter().filter(|a| a.id != id).cloned().collect();
+    store::with_token(&*state.tokens, id, None, || {
+        store(&state.config_dir, &left)?;
+        let forgotten = state.update(|s| {
+            s.repo_accounts.retain(|_, a| a != id);
+            s.forge_accounts.retain(|_, hosts| {
+                hosts.retain(|_, a| a != id);
+                !hosts.is_empty()
+            });
+            Ok(())
         });
-        Ok(())
-    });
-    if result.is_err() {
-        state.settings_changed();
-    }
-    result.map(drop)
+        forgotten
+            .inspect_err(|_| _ = store(&state.config_dir, &accounts))
+            .map(drop)
+    })
 }
 
 pub fn verify(state: &AppState, id: &str) -> Result<VerifyResult> {
