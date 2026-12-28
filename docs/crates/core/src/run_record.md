@@ -41,8 +41,7 @@ drawn from past turns.
 - Tokens, model and cost are absent when the provider reported none; an interrupted turn still
   keeps its model and duration.
 - Records without `scope` load fine; only scoped successful turns feed estimates.
-- Claude and Codex records from before 0.9.4 lack the cache. `usage::backfill_once` fills them from the
-  agents' own logs when the calls add up to the record; the others show `cost unknown`.
+- Claude and Codex records from before 0.9.4 lack the cache and show `cost unknown`.
 - Run records live in the git common directory, so all linked worktrees share them.
 - Ids are ASCII letters, digits and `-`; anything else is refused.
 
