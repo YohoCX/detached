@@ -73,7 +73,7 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
   stdin EOF, so a command that starts a new session and loses its parent in between can survive
   (docs/TECHDEBT.md).
 - Dropping a `Pty` ends its reader and writer threads even while the shell holds the slave.
-- `pty` signals reach only the foreground process group; a defined process's whole group is
+- `pty` signals reach only the foreground process group; a defined process's whole session is
   stopped by `processes::Stopper`.
 - Windows uses Job Objects and ConPTY (docs/decisions/2026-12-16-windows-resumed.md).
 
