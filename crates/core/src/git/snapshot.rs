@@ -228,7 +228,9 @@ fn apply_unlocked(state: &AppState, env: &Env, repo: &Path, r: &Restore) -> Resu
         return Ok(None);
     }
     let todo = || r.changes.iter().filter(|c| c.skip.is_none());
-    // First, as both may be one file whose name changed its case.
+    let index = TempIndex::new(env, repo, false)?;
+    index.run(env, repo, &["read-tree", arg(&r.to)?])?;
+    // Before the writes, as both may be one file whose name changed its case.
     for c in todo().filter(|c| c.remove) {
         match fs::remove_file(repo.join(&c.path)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -239,16 +241,9 @@ fn apply_unlocked(state: &AppState, env: &Env, repo: &Path, r: &Restore) -> Resu
         .filter(|c| !c.remove)
         .map(|c| c.path.as_str())
         .collect();
-    if !writes.is_empty() {
-        let index = TempIndex::new(env, repo, false)?;
-        index.run(env, repo, &["read-tree", arg(&r.to)?])?;
-        for chunk in writes.chunks(CHUNK) {
-            let args: Vec<&str> = ["checkout-index", "-f", "--"]
-                .into_iter()
-                .chain(chunk.iter().copied())
-                .collect();
-            index.run(env, repo, &args)?;
-        }
+    for chunk in writes.chunks(CHUNK) {
+        let args = [&["checkout-index", "-f", "--"], chunk].concat();
+        index.run(env, repo, &args)?;
     }
     take(state, env, repo).map(Some)
 }
