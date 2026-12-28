@@ -845,8 +845,8 @@ fn a_queued_prompt_taken_out_leaves_the_rest(cx: &mut TestAppContext) {
     let f = boot(cx, &[]);
     let s = running_with_two_queued(&f, "wait never", cx);
     s.update(cx, |s, cx| {
-        let taken = s.take_queued(s.queue[0].queue_key, cx).unwrap();
-        assert_eq!(taken.prompt, "say two".into());
+        assert!(s.take_queued(s.queue[0].queue_key, cx));
+        assert_eq!(s.editing.as_ref().unwrap().prompt, "say two".into());
         assert_eq!(s.queued_text(), ["say three"]);
         s.cancel(cx);
     });

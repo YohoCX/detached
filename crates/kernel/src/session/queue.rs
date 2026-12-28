@@ -20,6 +20,8 @@ pub struct Submission {
     pub place: u64,
     /// It waits for the next turn, also when the agent could take it in the running one.
     pub(crate) waits: bool,
+    /// It waited for its owner when it was taken out, so it goes back without being sent.
+    pub(crate) held: bool,
     /// An agent got it and showed no sign of it; how often its words were in the chat before.
     pub(crate) given: Option<usize>,
 }
@@ -39,6 +41,7 @@ impl Submission {
             queue_key: key,
             place: key,
             waits: false,
+            held: false,
             given: None,
         }
     }
@@ -124,13 +127,15 @@ impl Session {
 
     /// False when the message no longer waits.
     pub fn edit_queue(&mut self, key: u64, edit: QueueEdit, cx: &mut Context<Self>) -> bool {
+        let held = self.holds_queue();
         let Some(at) = self.queue.iter().position(|s| s.queue_key == key) else {
             return false;
         };
         match edit {
             QueueEdit::Text(text) => self.queue[at].prompt.text = text,
             QueueEdit::Remove => {
-                let removed = self.queue.remove(at).expect("found above");
+                let mut removed = self.queue.remove(at).expect("found above");
+                removed.held = held;
                 if let Some(receipt) = removed.receipt.clone() {
                     self.prompt_states.insert(receipt, PromptState::Returned);
                 }
@@ -143,6 +148,48 @@ impl Session {
         }
         cx.notify();
         true
+    }
+
+    /// Takes the message out of the queue for as long as it is changed.
+    pub fn take_queued(&mut self, key: u64, cx: &mut Context<Self>) -> bool {
+        self.put_in_place();
+        let held = self.holds_queue();
+        let at = self.queue.iter().position(|s| s.queue_key == key);
+        let taken = at.and_then(|at| self.queue.remove(at));
+        self.editing = taken.map(|taken| Submission { held, ..taken });
+        cx.notify();
+        self.editing.is_some()
+    }
+
+    fn put_in_place(&mut self) {
+        if let Some(edited) = self.editing.take() {
+            self.insert_queued(edited);
+        }
+    }
+
+    fn insert_queued(&mut self, submission: Submission) {
+        let after = self.queue.iter().position(|s| s.place > submission.place);
+        let at = after.unwrap_or(self.queue.len());
+        self.queue.insert(at, submission);
+    }
+
+    pub(crate) fn reinsert_queued(&mut self, submission: Submission, cx: &mut Context<Self>) {
+        if let Some(receipt) = submission.receipt.clone() {
+            self.prompt_states.insert(receipt, PromptState::Queued);
+        }
+        self.insert_queued(submission);
+        self.steer_next(cx);
+        cx.notify();
+    }
+
+    pub(super) fn return_queue(&mut self) {
+        self.put_in_place();
+        if let Some(pending) = &mut self.steering {
+            pending.return_on_rejection = true;
+        }
+        for queued in std::mem::take(&mut self.queue) {
+            self.give_back(queued);
+        }
     }
 
     pub(crate) fn take_removed(&mut self, key: u64) -> Option<Submission> {

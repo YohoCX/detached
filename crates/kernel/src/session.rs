@@ -325,6 +325,8 @@ pub struct Session {
     pub unsent: Option<Submission>,
     /// What the agent has not heard, for its chat to give back to the box.
     pub(crate) returned: Vec<Submission>,
+    /// Out of the queue while a person changes it.
+    pub editing: Option<Submission>,
     /// Stopped by its owner: what has not gone out goes to `returned`, not to the next session.
     gives_back: bool,
     /// The agent refused a switch since this was last taken: what it kept is in `config`.
@@ -601,7 +603,8 @@ impl Session {
 
     /// What to keep over a restart of the app.
     pub(crate) fn unheard(&self) -> impl Iterator<Item = &Submission> {
-        self.given.iter().chain(self.pending_prompts())
+        let waits = self.pending_prompts().chain(&self.editing);
+        self.given.iter().chain(waits)
     }
 
     pub fn is_passive(&self) -> bool {

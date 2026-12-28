@@ -438,6 +438,7 @@ impl Session {
             unsent: None,
             gives_back: false,
             returned: vec![],
+            editing: None,
             refused: false,
             picked: vec![],
             open: None,

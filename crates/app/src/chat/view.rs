@@ -267,6 +267,7 @@ impl ChatView {
                 }
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
+                this.follow_edited(window, cx);
                 this.keep(cx);
                 if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
                     this.put_back(prompt, window, cx);
@@ -307,12 +308,11 @@ impl ChatView {
         if !session.read(cx).is_mirror() {
             super::session::track(session, cx);
             cx.on_release(|view: &mut Self, cx| {
-                if let Some(held) = view.queue_edit.take().and_then(|edit| edit.held) {
-                    view.session.update(cx, |chat, cx| chat.requeue(held, cx));
-                }
                 let chat = view.session.read(cx);
                 let closed = kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none();
-                if closed && !chat.put_away(cx) {
+                if !closed {
+                    view.leave_edited(cx);
+                } else if !chat.put_away(cx) {
                     kernel::chat::forget_kept(&chat.ui_key(kernel::chat::DRAFT), cx);
                 }
             })
@@ -333,6 +333,7 @@ impl ChatView {
             .remove(&key)
             .unwrap_or_default();
         cx.on_release(move |view: &mut Self, cx| {
+            view.leave_edited(cx);
             let draft = view.take_draft(cx);
             if !draft.is_empty() || !view.outgoing.is_empty() {
                 let outgoing = std::mem::take(&mut view.outgoing);

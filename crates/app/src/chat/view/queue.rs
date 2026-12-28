@@ -8,7 +8,7 @@ use gpui_kit::{
     Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ChatAction;
-use kernel::session::{self, QueueEdit, Submission};
+use kernel::session::{self, QueueEdit};
 use kit::basis::{Icon, On, column, panel, row, small, tiny};
 use kit::controls::{AreaState, button, field, go_on, icon_button};
 use kit::input::{Enter, Escape, InputEvent};
@@ -24,7 +24,7 @@ pub(super) struct Editing {
     was: String,
     files: Vec<String>,
     /// Out of the queue until it is saved. A message of another machine stays in its queue.
-    pub(super) held: Option<Submission>,
+    here: bool,
     input: Entity<AreaState>,
     _typed: Subscription,
 }
@@ -73,8 +73,7 @@ impl ChatView {
             return;
         };
         let here = !self.session.read(cx).is_mirror();
-        let held = self.session.update(cx, |c, cx| c.take_queued(key, cx));
-        if here && held.is_none() {
+        if here && !self.session.update(cx, |c, cx| c.take_queued(key, cx)) {
             return;
         }
         let was = queued.text.clone();
@@ -87,18 +86,49 @@ impl ChatView {
         let typed = cx.subscribe(&input, |this, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let text = input.read(cx).value().to_string();
-                this.session.update(cx, |c, cx| c.keep_edit(text, cx));
+                this.session.update(cx, |c, cx| c.edit_text(text, cx));
             }
         });
         self.queue_edit = Some(Editing {
             key,
             was,
             files: queued.chips.iter().map(|chip| chip.name.clone()).collect(),
-            held,
+            here,
             input,
             _typed: typed,
         });
         cx.notify();
+    }
+
+    /// Closes the editor of a message that went to the box meanwhile.
+    pub(super) fn follow_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let edited = self.session.read(cx).editing(cx).map(|s| s.queue_key);
+        let gone = |edit: &mut Editing| edit.here && edited != Some(edit.key);
+        if self.queue_edit.take_if(gone).is_some() {
+            self.focus(window, cx);
+        }
+    }
+
+    fn put_back_edited(&self, text: String, cx: &mut App) {
+        self.session.update(cx, |chat, cx| {
+            chat.edit_text(text, cx);
+            chat.put_back_edited(cx);
+        });
+    }
+
+    /// Saves a change when its page goes.
+    pub(super) fn leave_edited(&mut self, cx: &mut App) {
+        let Some(edit) = self.queue_edit.take() else {
+            return;
+        };
+        let text = edit.input.read(cx).value().trim().to_owned();
+        let changed = text != edit.was && !(text.is_empty() && edit.files.is_empty());
+        if edit.here {
+            self.put_back_edited(if changed { text } else { edit.was }, cx);
+        } else if changed {
+            self.change_queue(edit.key, QueueEdit::Text(text), cx)
+                .detach();
+        }
     }
 
     fn finish_queued(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -106,9 +136,9 @@ impl ChatView {
             return;
         };
         let chat = self.session.read(cx);
-        let there = match edit.held {
-            Some(_) => chat.can_requeue(cx),
-            None => !save || connected(chat, cx),
+        let there = match edit.here {
+            true => chat.can_requeue(cx),
+            false => !save || connected(chat, cx),
         };
         if !there {
             return kernel::activity::say(
@@ -124,15 +154,10 @@ impl ChatView {
         let Some(edit) = self.queue_edit.take() else {
             return;
         };
-        match edit.held {
-            Some(mut held) => {
-                if save {
-                    held.prompt.text = text;
-                }
-                self.session.update(cx, |chat, cx| chat.requeue(held, cx));
-            }
-            None if save && text != edit.was => self.rewrite(edit.key, edit.was, text, window, cx),
-            None => {}
+        if edit.here {
+            self.put_back_edited(if save { text } else { edit.was }, cx);
+        } else if save && text != edit.was {
+            self.rewrite(edit.key, edit.was, text, window, cx);
         }
         self.focus(window, cx);
         cx.notify();
@@ -224,9 +249,9 @@ impl ChatView {
             return None;
         }
         let editing = self.queue_edit.as_ref().map(|edit| {
-            let at = match &edit.held {
-                Some(held) => {
-                    let after = run.queue.iter().position(|s| s.place > held.place);
+            let at = match &run.editing {
+                Some(edited) => {
+                    let after = run.queue.iter().position(|s| s.place > edited.place);
                     after.unwrap_or(queue.len())
                 }
                 None => {
@@ -308,7 +333,7 @@ impl ChatView {
         }));
         // The one that is edited is out of the queue here, but not on another machine.
         let to = match &self.queue_edit {
-            Some(Editing { held: None, .. }) => number - 1,
+            Some(Editing { here: false, .. }) => number - 1,
             _ => i,
         };
         let to_here = cx.listener(move |this, Queued(key): &Queued, _, cx| {

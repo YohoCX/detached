@@ -163,7 +163,8 @@ fn claude_steering_sends_one_message_at_a_time_and_skips_edited_and_removed_ones
         assert!(!s.edit_queue(keys[1], QueueEdit::Send, cx), "it is gone");
         assert_eq!(s.take_removed(keys[1]).unwrap().prompt.text, "say b");
         assert!(s.take_removed(keys[1]).is_none());
-        let mut edited = s.take_queued(keys[2], cx).unwrap();
+        assert!(s.take_queued(keys[2], cx));
+        let mut edited = s.editing.take().unwrap();
         edited.prompt.text = "say edited".into();
         s.reinsert_queued(edited, cx);
         assert_eq!(s.queued_text(), ["say a", "say edited"]);
@@ -477,7 +478,8 @@ fn a_queued_message_waits_for_the_next_turn_until_it_is_given_now(cx: &mut TestA
         s.move_queued(c, 0, cx);
         assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
         let a = s.queue[1].queue_key;
-        let edited = s.take_queued(a, cx).unwrap();
+        assert!(s.take_queued(a, cx));
+        let edited = s.editing.take().unwrap();
         s.reinsert_queued(edited, cx);
         assert_eq!(s.queued_text(), ["say c", "say a", "say b"]);
         assert!(!s.is_steering());

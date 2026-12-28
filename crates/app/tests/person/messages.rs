@@ -97,6 +97,20 @@ everywhere!(waiting_messages_are_changed_and_moved, |place| {
 });
 
 #[test]
+fn a_changed_message_comes_to_the_box_when_its_agent_is_stopped() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::Here, words, "{}");
+    me.sees("Payments wait");
+    me.types("Refunds too");
+    me.key("enter");
+    me.press("Refunds too");
+    me.types(" and fees");
+    me.press("Stop");
+    me.finds_written("Refunds too and fees");
+    me.sees_no("Edit queued message");
+}
+
+#[test]
 fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
     let words = "Retry payments\nfake: say Payments wait; wait gate";
     let me = &mut begins_to(Place::OtherMachine, words, "{}");

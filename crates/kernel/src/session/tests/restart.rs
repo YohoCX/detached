@@ -464,3 +464,73 @@ fn a_chat_begun_with_a_file_alone_comes_back(cx: &mut TestAppContext) {
         assert_eq!(c.conversation(cx), Some(id.as_str()))
     });
 }
+
+/// Takes the last of what waits out of the queue and writes `text` over it.
+fn change(chat: &Entity<Chat>, text: &str, cx: &mut TestAppContext) {
+    let key = current(chat, cx).read_with(cx, |s, _| s.queue.back().unwrap().queue_key);
+    chat.update(cx, |c, cx| {
+        assert!(c.take_queued(key, cx));
+        c.edit_text(text.into(), cx);
+    });
+}
+
+#[gpui::test]
+fn a_message_that_is_changed_outlives_the_app_once_with_its_files(cx: &mut TestAppContext) {
+    for prompt in [picture("say later"), picture(""), "say later".into()] {
+        let f = boot_fake(cx, Fake::Claude);
+        let chat = chat_in(&f, Mode::Ask, cx);
+        is_at_work(&chat, cx);
+        assert!(chat.update(cx, |c, cx| c.queue(prompt.clone(), cx)));
+        change(&chat, "say changed", cx);
+        wait_until(cx, |_| copies(&f) == prompt.parts.len());
+
+        restart(&chat, cx);
+        let chat = restored(&f, cx);
+        wait_until(cx, |cx| !queue(&chat, cx).is_empty());
+        let queue = chat.read_with(cx, |_, cx| queue(&chat, cx));
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].text, "say changed");
+        assert_eq!(queue[0].parts, prompt.parts);
+    }
+}
+
+#[gpui::test]
+fn a_stop_gives_back_what_is_changed_and_nothing_goes(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    is_at_work(&chat, cx);
+    for text in ["say one", "say two"] {
+        assert!(chat.update(cx, |c, cx| c.queue(text, cx)));
+    }
+    change(&chat, "say changed", cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    stop(&chat, cx);
+    assert_eq!(box_gets(&chat, cx).text, "say one\n\nsay changed");
+    chat.update(cx, |c, cx| {
+        assert!(c.editing(cx).is_none());
+        c.put_back_edited(cx);
+        assert!(!c.busy(cx));
+    });
+}
+
+#[gpui::test]
+fn what_waits_for_its_owner_is_changed_and_removed_without_being_sent(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    is_at_work(&chat, cx);
+    assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    stop(&chat, cx);
+    wait_until(cx, |cx| queue(&chat, cx).len() == 1);
+    change(&chat, "say changed", cx);
+    let key = chat.update(cx, |c, cx| {
+        c.put_back_edited(cx);
+        c.current().unwrap().read(cx).queue[0].queue_key
+    });
+    chat.update(cx, |c, cx| {
+        c.edit_queue(key, QueueEdit::Remove, cx).unwrap();
+        c.edit_queue(key, QueueEdit::Restore, cx).unwrap();
+        assert!(!c.busy(cx));
+    });
+    let queue = chat.read_with(cx, |_, cx| queue(&chat, cx));
+    assert_eq!(queue, [Prompt::from("say changed")]);
+}

@@ -452,16 +452,6 @@ impl Session {
         }
     }
 
-    /// Takes the message out for as long as it is edited.
-    pub fn take_queued(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Submission> {
-        let index = self
-            .queue
-            .iter()
-            .position(|submission| submission.queue_key == key)?;
-        cx.notify();
-        self.queue.remove(index)
-    }
-
     pub(crate) fn can_reinsert(&self) -> bool {
         matches!(self.state, State::Starting | State::Running)
             || self.resume_at.is_some()
@@ -492,37 +482,14 @@ impl Session {
         }
     }
 
-    pub(crate) fn reinsert_queued(&mut self, submission: Submission, cx: &mut Context<Self>) {
-        if let Some(receipt) = &submission.receipt {
-            self.prompt_states
-                .insert(receipt.clone(), PromptState::Queued);
-        }
-        let index = self
-            .queue
-            .iter()
-            .position(|p| p.place > submission.place)
-            .unwrap_or(self.queue.len());
-        self.queue.insert(index, submission);
-        self.steer_next(cx);
-        cx.notify();
-    }
-
-    pub(super) fn return_queue(&mut self) {
-        if let Some(pending) = &mut self.steering {
-            pending.return_on_rejection = true;
-        }
-        for queued in take(&mut self.queue) {
-            self.give_back(queued);
-        }
-    }
-
     /// Returns what was queued before `ended`; what was said after one saw the end goes out.
     pub(super) fn return_older(&mut self, ended: u64) {
+        let edited = self.editing.take_if(|edited| edited.queue_key >= ended);
         let queued = take(&mut self.queue).into_iter();
         let (before, after) = queued.partition(|submission| submission.queue_key < ended);
         self.queue = before;
         self.return_queue();
-        self.queue = after;
+        (self.queue, self.editing) = (after, edited);
     }
 
     /// Cancels the running turn and returns the queued prompts.

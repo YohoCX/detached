@@ -176,6 +176,7 @@ impl Session {
                 self.rules = take(&mut s.rules);
             }
             self.queue.append(&mut s.queue);
+            self.editing = s.editing.take();
             if s.restart_at.take().is_some() || self.renewal.replaces || s.is_passive() {
                 self.resume = take(&mut s.resume);
                 self.given = s.given.take();

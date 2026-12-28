@@ -215,7 +215,7 @@ fn another_model_takes_its_usual_effort_before_the_first_message(cx: &mut TestAp
     .unwrap();
     cx.update(crate::settings::refresh);
     wait_until(cx, |cx| {
-        let saved = Preset::read(Settings::get(cx)).providers;
+        let saved = Preset::read(crate::settings::Settings::get(cx)).providers;
         saved.contains_key("claude")
     });
     let chat = cx.update(|cx| local("ws".into(), MAIN.into(), ".".into(), 0, vec![], cx));

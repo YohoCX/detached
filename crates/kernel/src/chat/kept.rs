@@ -186,8 +186,6 @@ struct Begun {
 /// What `Chat::keep` has to know besides the queue.
 #[derive(Default)]
 pub(super) struct Keeping {
-    /// The message out of the queue to be changed, by its place.
-    pub(super) edited: Option<(u64, Message)>,
     /// What came back unheard, until a box takes it.
     returned: Vec<Submission>,
     /// What the last run left was read, and is on its way into the queue.
@@ -276,7 +274,6 @@ impl Chat {
         let held = self.start.iter().flat_map(|s| &s.held);
         let queued = run.into_iter().flat_map(Session::unheard);
         let mut queue: Vec<_> = held.chain(queued).map(|s| (s.place, s.into())).collect();
-        queue.extend(self.kept.edited.clone());
         queue.sort_by_key(|(place, _)| *place);
         let waits = run.is_some_and(|s| {
             let said = s.items.iter().any(Item::is_user_turn);
@@ -514,22 +511,6 @@ impl Chat {
         });
         if goes_on.is_some() && !live {
             self.reopen(cx);
-        }
-    }
-
-    /// Takes a message that waits out of the queue to change it.
-    pub fn take_queued(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Submission> {
-        let s = self.current()?.clone();
-        let taken = s.update(cx, |s, cx| s.take_queued(key, cx))?;
-        self.kept.edited = Some((taken.place, (&taken).into()));
-        Some(taken)
-    }
-
-    /// Keeps what is written over the message `take_queued` took.
-    pub fn keep_edit(&mut self, text: String, cx: &mut Context<Self>) {
-        if let Some((_, message)) = &mut self.kept.edited {
-            message.text = text;
-            self.keep(cx);
         }
     }
 

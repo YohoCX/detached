@@ -6,7 +6,6 @@ use detached_core::adapters::{self, Provider};
 use detached_core::backend::{Chip, Kind, Prompt, SlashCommand, Spec, Update, random};
 use detached_core::chat_index::Home;
 use detached_core::chat_settings::Choices;
-use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
 use detached_core::sessions::MAIN;
 use detached_core::trust::Project;
@@ -17,8 +16,7 @@ use serde_json::Value;
 
 use crate::blocking;
 use crate::calls::ScopeId;
-use crate::session::{self, End, Item, QueueEdit, Session, State as Run, Submission};
-use crate::settings::Settings;
+use crate::session::{self, End, Item, Session, State as Run, Submission};
 use crate::ui_state;
 use crate::workspace::Workspace;
 
@@ -26,6 +24,7 @@ mod feed;
 mod index;
 mod kept;
 mod prepare;
+mod queue;
 mod registry;
 mod renew;
 mod reopen;
@@ -451,60 +450,6 @@ impl Chat {
     pub fn queue(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
         self.submit(Submission::from(prompt.into()).waits(true), cx)
             .is_ok()
-    }
-
-    pub fn can_requeue(&self, cx: &App) -> bool {
-        !self.is_mirror()
-            && !self.terminal
-            && self.live(cx).is_none_or(|s| !s.read(cx).is_worker())
-            && (!self.is_new(cx)
-                || (Settings::ready(cx) && provider_config(cx).shows(self.provider)))
-    }
-
-    pub fn requeue(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
-        if !self.can_requeue(cx) {
-            return false;
-        }
-        self.kept
-            .edited
-            .take_if(|(place, _)| *place == submission.place);
-        let queues = |run: &Entity<Session>| {
-            let run = run.read(cx);
-            run.can_reinsert() || run.is_passive()
-        };
-        if let Some(run) = self.current().filter(|run| queues(run)).cloned() {
-            run.update(cx, |run, cx| run.reinsert_queued(submission, cx));
-            cx.notify();
-            true
-        } else {
-            self.submit(submission, cx).is_ok()
-        }
-    }
-
-    /// Changes the message `key` that waits.
-    pub(crate) fn edit_queue(
-        &mut self,
-        key: u64,
-        edit: QueueEdit,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let run = self.current().cloned();
-        let changed = match (run, edit) {
-            (Some(run), QueueEdit::Restore) if self.can_requeue(cx) => run
-                .update(cx, |run, _| run.take_removed(key))
-                .is_some_and(|back| self.requeue(back, cx)),
-            (Some(run), edit) => {
-                let sends = matches!(edit, QueueEdit::Send);
-                let changed = run.update(cx, |run, cx| run.edit_queue(key, edit, cx));
-                if changed && sends && self.live(cx).is_none() && !self.terminal {
-                    self.reopen(cx);
-                }
-                changed
-            }
-            (None, _) => false,
-        };
-        let gone = || Error::Other("The message no longer waits".into());
-        changed.then_some(()).ok_or_else(gone)
     }
 
     /// Gives the message back when the chat cannot take it.
