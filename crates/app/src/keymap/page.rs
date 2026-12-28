@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use detached_core::error::Result;
 use detached_core::settings::Keymap;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     Keystroke, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kit::Tone;
@@ -153,35 +154,16 @@ impl Page {
         let core = kernel::core(cx).clone();
         let taken = std::mem::take(&mut self.taken);
         let saved = blocking::run(cx, move || {
-            let current = (taken.into_iter()).try_fold(current, |now, other| {
-                core.write_keymap_override(&now, other, Some(""))
-            })?;
-            core.write_keymap_override(&current, id, chord.as_deref())
+            let taken = taken.into_iter().map(|other| (other, Some("")));
+            let changes: Vec<_> = taken.chain([(id, chord.as_deref())]).collect();
+            core.write_keymap_overrides(&current, &changes)
         });
-        self.saving = true;
-        self.error = None;
-        cx.notify();
-        let window = window.window_handle();
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let result = saved.await;
-            cx.update(|cx| {
-                if let Ok(keymap) = &result {
-                    bind_config(keymap, cx);
-                }
-                let _ = cx.update_window(window, |_, window, cx| {
-                    let _ = this.update(cx, |page, cx| {
-                        page.saving = false;
-                        match result {
-                            Ok(_) if page.editing == Some(id) => page.finish(window, cx),
-                            Ok(_) => page.error = None,
-                            Err(error) => page.error = Some(error.to_string()),
-                        }
-                        cx.notify();
-                    });
-                });
-            });
-        })
-        .detach();
+        let done = move |page: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if page.editing == Some(id) {
+                page.finish(window, cx);
+            }
+        };
+        self.shows(saved, done, window, cx);
     }
 
     fn toggle_terminal(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -195,6 +177,17 @@ impl Page {
         let next = toggle_terminal_keys(id, bound, MAC);
         let core = kernel::core(cx).clone();
         let saved = blocking::run(cx, move || core.write_keymap_terminal(&current, next));
+        self.shows(saved, |_, _, _| (), window, cx);
+    }
+
+    /// What became of a write: here, or in a notice once the page is closed.
+    fn shows(
+        &mut self,
+        saved: Task<Result<Keymap>>,
+        done: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.saving = true;
         self.error = None;
         cx.notify();
@@ -205,13 +198,22 @@ impl Page {
                 if let Ok(keymap) = &result {
                     bind_config(keymap, cx);
                 }
-                let _ = cx.update_window(window, |_, _, cx| {
-                    let _ = this.update(cx, |page, cx| {
+                let error = result.err().map(|e| e.to_string());
+                let shown = cx.update_window(window, |_, window, cx| {
+                    this.update(cx, |page, cx| {
                         page.saving = false;
-                        page.error = result.err().map(|e| e.to_string());
+                        page.error.clone_from(&error);
+                        if error.is_none() {
+                            done(page, window, cx);
+                        }
                         cx.notify();
-                    });
+                    })
                 });
+                if let Some(error) = error
+                    && !matches!(shown, Ok(Ok(())))
+                {
+                    kernel::activity::say(format!("Your keys were not saved. {error}"), true, cx);
+                }
             });
         })
         .detach();
