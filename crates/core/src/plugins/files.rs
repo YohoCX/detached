@@ -400,9 +400,9 @@ pub(super) fn parse_read_result(value: &Value, text: &str) -> Result<ReadResult>
             .take(MAX_LINE_NOTES)
             .collect(),
         variables: items(value, "variables")
-            .filter_map(|item| form::variable(item, inside))
             .take(MAX_LINE_NOTES)
-            .collect(),
+            .filter_map(|item| form::variable(item, inside).transpose())
+            .collect::<Result<Vec<_>>>()?,
         late: false,
     })
 }

@@ -201,14 +201,19 @@ pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result
         return match meta[..] {
             [_, _, stage] if stage != "0" => worktree(&env, repo, path),
             ["160000", sha, _] => Ok(Content::Submodule { commit: sha.into() }),
-            [_, sha, _] => {
+            [mode, sha, _] => {
                 if let Ok(size) = out(&env, repo, &["cat-file", "-s", sha], Kind::Read)
                     && let Ok(size) = size.trim().parse::<u64>()
                     && size > MAX_SIZE
                 {
                     return Ok(Content::TooLarge { size });
                 }
-                blob(state, repo, "HEAD", &format!(":0:{path}"))
+                let content = blob(state, repo, "HEAD", &format!(":0:{path}"))?;
+                Ok(if mode == "120000" {
+                    as_symlink(content)
+                } else {
+                    content
+                })
             }
             _ => Ok(Content::Missing),
         };
@@ -236,9 +241,16 @@ pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result
     };
     match meta.split_whitespace().collect::<Vec<_>>()[..] {
         ["160000", _, sha, ..] => Ok(Content::Submodule { commit: sha.into() }),
-        [_, "blob", _, size] => match size.parse::<u64>() {
+        [mode, "blob", _, size] => match size.parse::<u64>() {
             Ok(size) if size > MAX_SIZE => Ok(Content::TooLarge { size }),
-            _ => blob(state, repo, rev, &format!("{rev}:{path}")),
+            _ => {
+                let content = blob(state, repo, rev, &format!("{rev}:{path}"))?;
+                Ok(if mode == "120000" {
+                    as_symlink(content)
+                } else {
+                    content
+                })
+            }
         },
         _ => Ok(Content::Missing),
     }
@@ -366,6 +378,19 @@ pub fn loose_image(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= MAX_SIZE).then_some(bytes))
 }
 
+const NON_UTF8: &str = "Not UTF-8; opened read-only.";
+const SYMLINK: &str = "Symbolic link; opened read-only.";
+
+fn as_symlink(content: Content) -> Content {
+    match content {
+        Content::Text { text, .. } => Content::Text {
+            text,
+            fixed: Some(SYMLINK.into()),
+        },
+        c => c,
+    }
+}
+
 fn classify(bytes: Vec<u8>) -> Content {
     if bytes.len() as u64 > MAX_SIZE {
         return Content::TooLarge {
@@ -375,9 +400,12 @@ fn classify(bytes: Vec<u8>) -> Content {
     if bytes[..bytes.len().min(8192)].contains(&0) {
         return Content::Binary;
     }
-    Content::Text {
-        text: String::from_utf8(bytes)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    match String::from_utf8(bytes) {
+        Ok(text) => Content::Text { text, fixed: None },
+        Err(e) => Content::Text {
+            text: String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            fixed: Some(NON_UTF8.into()),
+        },
     }
 }
 
@@ -393,7 +421,9 @@ pub fn loose(path: &Path) -> Result<Content> {
     }
     let bytes = fs::read(path)?;
     Ok(match String::from_utf8(bytes) {
-        Ok(text) if !text.as_bytes()[..text.len().min(8192)].contains(&0) => Content::Text { text },
+        Ok(text) if !text.as_bytes()[..text.len().min(8192)].contains(&0) => {
+            Content::Text { text, fixed: None }
+        }
         _ => Content::Binary,
     })
 }
@@ -530,6 +560,7 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         let target = fs::read_link(&full)?;
         return Ok(Content::Text {
             text: target.to_string_lossy().into_owned(),
+            fixed: Some(SYMLINK.into()),
         });
     }
     if !meta.is_file() {
@@ -550,7 +581,7 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         Kind::Read,
     )?;
     Ok(match content {
-        Content::Text { text } if !unmerged.is_empty() => {
+        Content::Text { text, fixed: None } if !unmerged.is_empty() => {
             let has = |stage: &str| unmerged.contains(&format!(" {stage}\t"));
             let deleted = has("1") && !(has("2") && has("3"));
             Content::Conflicted { text, deleted }

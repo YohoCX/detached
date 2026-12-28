@@ -240,6 +240,8 @@ pub enum Side {
 pub enum Content {
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed: Option<String>,
     },
     Binary,
     TooLarge {

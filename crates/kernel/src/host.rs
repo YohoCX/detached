@@ -561,6 +561,13 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
     let plugins_ws =
         allow_plugins.then(|| (!scope.workspace.is_empty()).then(|| scope.workspace.clone()));
     let (councils, council_disk) = councils(cx, who, visible_repos);
+    let watcher = who
+        .session
+        .as_deref()
+        .filter(|_| who.can.contains(&"watch"));
+    let watches = watcher.map_or_else(Vec::new, |id| {
+        m.watches().filter(|w| w.watcher == id).cloned().collect()
+    });
     Snap {
         repos,
         knowledge,
@@ -576,6 +583,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         group: group.map_or(vec![], |(id, g)| {
             g.members.iter().filter(|x| *x != id).cloned().collect()
         }),
+        watches,
         councils,
         council_disk,
         env: None,

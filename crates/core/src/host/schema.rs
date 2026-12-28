@@ -22,13 +22,13 @@ const MISSION_ACTIONS: &str = " As the mission conductor, follow `{ playbook(nam
 const CONDUCTOR_READS: &str = " As the mission conductor, follow `{ playbook(name: \"conductor\") }`; \
      pass `repo` for a checkout's override, or omit it for the built-in.";
 
-const FORGE_ACTIONS: &str = " `forge` runs `open_mr` (branch must be pushed), `comment`, `reply`, \
-     `resolve`, `unresolve`, `retry_job` (needs `pipeline`), `cancel_pipeline`, `run_pipeline`, \
-     `approve` or `merge`.";
+const FORGE_ACTIONS: &str = " `forge` runs `open_mr` (branch must be pushed), `set_draft`, \
+     `close_mr`, `reopen_mr`, `comment`, `reply`, `resolve`, `unresolve`, `retry_job` (needs \
+     `pipeline`), `cancel_pipeline`, `run_pipeline`, `approve` or `merge`.";
 
 const READS: &str = "GraphQL reads of Detached's data: `workspace`, `repo` (status, diff, log, \
      search, `mrs`/`mr`, `issue`, `pipelines`, `docs(query)`, `skills`, `processes`), `agents`, \
-     `sessions`, `councils`, `inbox`/`inboxPage`, `group`, `trackerIssue`/`trackerSearch`/`trackerProjects` \
+     `sessions`, `councils`, `inbox`/`inboxPage`, `group`, `watches`, `trackerIssue`/`trackerSearch`/`trackerProjects` \
      (`jira*` aliases), `externalDocs`/`externalDoc`, `skills(query: \"...\")` and `usage`. \
      `{ schema }` lists every field; recipes: `{ playbook(name: \"cookbook\") }`. Queries only \
      (no fragments, variables, directives or introspection); max depth 8, 256 KB result.";
@@ -37,7 +37,7 @@ const WORKER_ACTS: &str = "`proc` starts, stops or restarts a defined process; \
      `define` creates or replaces one (refused if its owner closed it); \
      `gate` runs `check` and returns `passed`, `exitCode`, `summary` and `logQuery`; \
      `send` messages `group`; \
-     `watch` notifies `inbox` when ready or done; \
+     `watch` notifies `inbox` when ready or done, or cancels one with `stop`; \
      `title` titles this chat.";
 
 const ENV_ACT: &str = " `env` makes, changes or deletes an environment of variables for a repo or, at `level` \
@@ -55,7 +55,7 @@ const CHAT_ACTS: &str = "Council reports (`report_finding`, `report_verdict`, `r
      `gate` runs the `check` process where agents may work and returns `passed`, `exitCode`, `summary` \
      and `logQuery` for `detached_read`; \
      `send` messages a session of `group`; \
-     `watch` posts one inbox message when a process is ready or a pipeline ends; \
+     `watch` posts one inbox message when a process is ready or a pipeline ends, or cancels one with `stop`; \
      `council` starts a Council (same head, mode, depth, lenses and participants are reused; result arrives in \
      `inbox`; participants are refused); \
      `assemble` adds repo worktrees (`repos: []` lists workspace repos); \

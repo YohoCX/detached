@@ -150,10 +150,23 @@ impl Form<'_> {
     fn variable(&self, name: &str, others: impl Fn(&str) -> Vec<String>) -> Value {
         let requests = &self.doc.requests;
         let sets = |request: &&Request| {
-            let mut notes = request.notes();
-            notes.any(|notes| notes.sets.iter().chain(&notes.own).any(|own| own == name))
+            request
+                .notes()
+                .any(|notes| notes.sets.iter().any(|own| own == name))
         };
-        let maker = requests.iter().find(sets);
+        let own = |request: &&Request| {
+            request
+                .before
+                .iter()
+                .filter_map(|script| script.read.as_ref().ok())
+                .any(|notes| notes.own.iter().any(|own| own == name))
+        };
+        let maker = requests.iter().find(sets).or_else(|| {
+            let lacks = requests
+                .iter()
+                .any(|request| self.lacks(request).iter().any(|n| n == name));
+            (!lacks).then(|| requests.iter().find(own)).flatten()
+        });
         let place = |env: &super::fill::Env| {
             let place = env.places.get(name).map(String::as_str);
             let place = [place.unwrap_or_default(), &env.name];
@@ -168,12 +181,19 @@ impl Form<'_> {
             false => self.scope.filled(name).unwrap_or_else(|| text.to_owned()),
         };
         match (self.scope.find(name), maker) {
-            (Some(Found::File(_, text)), _) => {
-                json!({"state": "value", "text": value(text), "place": "In this file"})
-            }
-            (Some(Found::Value(env, text)), _) => {
-                json!({"state": "value", "text": value(text), "place": place(env)})
-            }
+            (Some(Found::File(line, text)), _) => json!({
+                "state": "value",
+                "text": value(text),
+                "source": text,
+                "place": "In this file",
+                "from": line,
+            }),
+            (Some(Found::Value(env, text)), _) => json!({
+                "state": "value",
+                "text": value(text),
+                "source": text,
+                "place": place(env),
+            }),
             (Some(Found::Secret(env)), _) => json!({"state": "secret", "place": place(env)}),
             (Some(Found::Script(text)), maker) => json!({
                 "state": "made",

@@ -19,10 +19,9 @@ pub(crate) fn upgrade(core: &AppState) -> Result<()> {
 }
 
 /// An action that is gone, and the one that does its work now.
-const MOVED: [(&str, &str); 7] = [
+pub const MOVED: [(&str, &str); 6] = [
     ("panel.panels", "chat.workers"),
     ("room.council", "chat.workers"),
-    ("panel.council", "chat.workers"),
     ("session.new", "mission.new"),
     ("panel.overview", "waiting.show"),
     ("pane.splitRight", "pane.splitDown"),
@@ -321,7 +320,7 @@ mod tests {
                 json!({"chat.workers": "Cmd+7"}),
             ),
             (
-                json!({"panel.council": "Cmd+7", "chat.workers": "Cmd+8"}),
+                json!({"room.council": "Cmd+7", "chat.workers": "Cmd+8"}),
                 json!({"chat.workers": "Cmd+8"}),
             ),
             (json!({"pane.splitRight": ""}), json!({})),
@@ -347,5 +346,16 @@ mod tests {
             assert!(!move_chords(&sb.state).unwrap());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn a_live_council_shortcut_is_not_moved_to_workers() {
+        let sb = Sandbox::new();
+        let file = sb.state.config_dir.join("keymap.json");
+        let before = json!({"panel.council": "Cmd+7"});
+        put(file.clone(), before.to_string());
+        assert!(!move_chords(&sb.state).unwrap());
+        let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(after, before);
     }
 }

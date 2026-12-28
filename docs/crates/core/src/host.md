@@ -32,8 +32,7 @@ ACP serve it through `host::http`, Streamable HTTP on 127.0.0.1 with a secret pa
 - `CouncilAct` carries the caller's `intent` and `focus` (required in the schema; `council::run::start_of`
   refuses a call without them), `criteria`, `paths`, `depth` (standard when left out) and `lenses`.
 - `ProcAct`, `DefineAct`, `GateAct`, `SendAct`, `WatchAct`, `CouncilAct`, `AssembleAct`, `WorkAct`,
-  `NameAct`, `FinishSessionAct` (force, goal, result, checks, remaining; also read as `finish`), `TitleAct`, `TrackerAct` / `JiraAct` (`op`: `transition`, `comment`, `assign`, `create`), `ForgeAct` (`ForgeOp`) — typed args; `define`, `gate`, `work`, `name`, `title`,
-  `finish_session`, `tracker`, `jira`, `forge` refuse unknown fields. `repo` is optional on `proc`, `define`, `gate`, `watch`,
+  `NameAct`, `FinishSessionAct` (force, goal, result, checks, remaining; also read as `finish`), `TitleAct`, `TrackerAct` / `JiraAct` (`op`: `transition`, `comment`, `assign`, `create`), `ForgeAct` (`ForgeOp`) — typed args; all typed acts refuse unknown fields by name. `repo` is optional on `proc`, `define`, `gate`, `watch`,
   `council`, `forge` and `work` (defaults to the session's sole repo in single-repo chats).
 - `Role` — `Chat`, which gets `tracker` / `jira` and `forge` and may `title` its own chat at any time; `Session` (any chat of a named session) adds `work`, `finish_session`;
   `Mission` (the session's own chat) adds `track`, `name` and the conductor's guidance and playbooks; `Worker` omits `define`, `council`, `assemble`, `tracker`, `jira` and `forge`.

@@ -815,3 +815,81 @@ fn a_branch_stands_by_the_newest_run_of_each_workflow_at_its_newest_commit() {
     assert_eq!(stands(&runs), (vec![9, 8], Some(9)));
     assert_eq!(stands(&[]), (vec![], None));
 }
+
+#[test]
+fn forge_act_sets_draft_closes_and_reopens_an_mr() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let repo = sb.path("repos/app");
+    std::fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "main"]);
+    let sha = sb.commit(&repo, "f", "x\n", "initial");
+    sb.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{}/group/app.git", forge.gitlab()),
+        ],
+    );
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Kind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![Mr {
+                number: 1,
+                title: "Add feature".into(),
+                description: String::new(),
+                author: "tester".into(),
+                state: MrState::Open,
+                draft: true,
+                source_branch: "feature".into(),
+                target_branch: "main".into(),
+                base_sha: sha.clone(),
+                head_sha: sha,
+                source: None,
+            }],
+            pipelines: vec![],
+            issues: vec![],
+            git: None,
+        }],
+    });
+    api::save_account(
+        &sb.state,
+        AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: "GitLab".into(),
+            token: Some("gitlab-token".into()),
+        },
+    )
+    .unwrap();
+
+    let path = repo.display().to_string();
+    let run_act = |args: Value| {
+        let act: ForgeAct = serde_json::from_value(args).unwrap();
+        let prep = prepare_act(&sb.state, &path, "app", &act).unwrap();
+        assert!(prep.danger().is_some(), "op {:?} must confirm", act.op);
+        run_prepared(&sb.state, &path, prep).unwrap()
+    };
+
+    run_act(json!({"op": "set_draft", "mr": 1, "draft": false}));
+    assert!(!core_forge::get_mr(&sb.state, &repo, 1).unwrap().draft);
+
+    run_act(json!({"op": "close_mr", "mr": 1}));
+    assert_eq!(
+        core_forge::get_mr(&sb.state, &repo, 1).unwrap().state,
+        types::MrState::Closed
+    );
+
+    run_act(json!({"op": "reopen_mr", "mr": 1}));
+    assert_eq!(
+        core_forge::get_mr(&sb.state, &repo, 1).unwrap().state,
+        types::MrState::Open
+    );
+}

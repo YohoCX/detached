@@ -873,3 +873,38 @@ fn private_files_are_written_and_listed() {
         json!({"files": [{"name": "health.demo", "path": path}]})
     );
 }
+
+#[test]
+fn http_request_variables_stay_scoped_to_their_own_request() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let plugin = http_plugin(&sb);
+    let file = repo.join("api.http");
+    let cancel = Cancel::default();
+    let state = |text: &str, name: &str| {
+        let mut reading = Host::reading(&sb.state, &plugin, &file, &cancel);
+        let mut serve = |method: &str, params: Value| reading.handle(method, params);
+        files::read(
+            &sb.state,
+            &plugin,
+            (&file, text),
+            None,
+            &cancel,
+            Some(&mut serve),
+        )
+        .unwrap()
+        .variables
+        .into_iter()
+        .find(|v| v.name == name)
+        .unwrap()
+        .state
+    };
+    let cross = "GET http://a.test/{{id}}\n\n###\n< {% request.variables.set('id', '1') %}\nGET http://a.test/{{id}}\n";
+    assert_eq!(state(cross, "id"), files::VariableState::Missing);
+
+    let after = "GET http://a.test/{{late}}\n\n> {% request.variables.set('late', '1') %}\n";
+    assert_eq!(state(after, "late"), files::VariableState::Missing);
+
+    let own = "< {% request.variables.set('local', '1') %}\nGET http://a.test/{{local}}\n";
+    assert_eq!(state(own, "local"), files::VariableState::Made);
+}

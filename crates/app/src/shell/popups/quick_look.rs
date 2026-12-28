@@ -491,11 +491,13 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
                         image: Arc::new(Image::from_bytes(format, bytes)),
                     }
                 }
-                Ok(FileData::Content(Content::Text { text })) if is_markdown(&path) => {
+                Ok(FileData::Content(Content::Text { text, fixed: None }))
+                    if is_markdown(&path) =>
+                {
                     RawLoaded::Markdown { links, text }
                 }
                 Ok(FileData::Content(
-                    Content::Text { text } | Content::Conflicted { text, .. },
+                    Content::Text { text, .. } | Content::Conflicted { text, .. },
                 )) => RawLoaded::Code {
                     lang: Language::of_path(&path).name,
                     text,

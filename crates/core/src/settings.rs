@@ -20,6 +20,7 @@ pub mod repo_defaults;
 mod upgrade;
 mod work_limit;
 pub use keymap::{Keymap, TerminalKeys};
+pub use upgrade::MOVED;
 pub(crate) use upgrade::{move_chords, upgrade};
 pub use work_limit::WorkLimit;
 

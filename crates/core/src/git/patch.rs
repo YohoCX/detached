@@ -56,7 +56,7 @@ pub fn file_patch(
 ) -> Result<FilePatch> {
     fn text(c: &Content) -> Option<&str> {
         match c {
-            Content::Text { text } | Content::Conflicted { text, .. } => Some(text),
+            Content::Text { text, fixed: None } | Content::Conflicted { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -359,6 +359,7 @@ mod tests {
         let sides = |left, right| FilePatch::Sides(FileDiff { left, right });
         let text = || Content::Text {
             text: "text now\n".into(),
+            fixed: None,
         };
 
         assert_eq!(
@@ -406,5 +407,25 @@ mod tests {
         assert_eq!(quote("b/", "naïve"), "b/naïve");
         assert_eq!(quote("a/", "x\ty\"z\\"), "\"a/x\\011y\\\"z\\\\\"");
         assert_eq!(quote("", "line\nbreak"), "\"line\\012break\"");
+    }
+
+    #[test]
+    fn non_utf8_byte_changes_are_not_reported_as_unchanged() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        std::fs::write(work.join("cp.txt"), b"a\x80\n").unwrap();
+        sb.git(&work, &["add", "cp.txt"]);
+        sb.git(&work, &["commit", "-qm", "cp"]);
+        std::fs::write(work.join("cp.txt"), b"a\x81\n").unwrap();
+        let p = file_patch(
+            &sb.state,
+            &work,
+            "cp.txt",
+            None,
+            &Side::Head,
+            &Side::Worktree,
+        )
+        .unwrap();
+        assert!(!matches!(p, FilePatch::Unchanged(_)), "{p:?}");
     }
 }

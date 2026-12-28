@@ -421,3 +421,113 @@ pub(super) fn merge(
         card,
     })
 }
+
+pub(super) fn set_draft(
+    core: &AppState,
+    path: &Path,
+    repo_path: &str,
+    act: &ForgeAct,
+) -> Result<Prepared, String> {
+    let mr = need_mr(act)?;
+    let draft = act
+        .draft
+        .ok_or_else(|| "set_draft needs `draft`.".to_string())?;
+    let m = core_forge::get_mr(core, path, mr).map_err(|e| e.to_string())?;
+    if m.state != MrState::Open {
+        return Err(format!("MR #{mr} is not open."));
+    }
+    let (verb, action) = match draft {
+        true => ("mark as draft", "mark merge request as draft"),
+        false => (
+            "mark ready for review",
+            "mark merge request ready for review",
+        ),
+    };
+    let card = forge_card(
+        format!("{verb} MR #{mr}"),
+        json!({
+            "op": "set_draft",
+            "repo": repo_path,
+            "mr": format!("#{mr}"),
+            "title": m.title,
+            "draft": draft,
+        }),
+    );
+    let danger = Danger::new(
+        Row::Main,
+        action,
+        "It changes the merge request's review state",
+    )
+    .repo(&asks::repository(core, path))
+    .what(format!(
+        "{} #{mr} {}",
+        if draft { "Mark as draft" } else { "Mark ready" },
+        m.title
+    ));
+    Ok(Prepared::SetDraft {
+        mr,
+        draft,
+        danger,
+        card,
+    })
+}
+
+pub(super) fn close_mr(
+    core: &AppState,
+    path: &Path,
+    repo_path: &str,
+    act: &ForgeAct,
+) -> Result<Prepared, String> {
+    let mr = need_mr(act)?;
+    let m = core_forge::get_mr(core, path, mr).map_err(|e| e.to_string())?;
+    if m.state != MrState::Open {
+        return Err(format!("MR #{mr} is not open."));
+    }
+    let card = forge_card(
+        format!("close MR #{mr}"),
+        json!({
+            "op": "close_mr",
+            "repo": repo_path,
+            "mr": format!("#{mr}"),
+            "title": m.title,
+        }),
+    );
+    let danger = Danger::new(
+        Row::Main,
+        "close merge requests",
+        "It closes the merge request",
+    )
+    .repo(&asks::repository(core, path))
+    .what(format!("Close #{mr} {}", m.title));
+    Ok(Prepared::CloseMr { mr, danger, card })
+}
+
+pub(super) fn reopen_mr(
+    core: &AppState,
+    path: &Path,
+    repo_path: &str,
+    act: &ForgeAct,
+) -> Result<Prepared, String> {
+    let mr = need_mr(act)?;
+    let m = core_forge::get_mr(core, path, mr).map_err(|e| e.to_string())?;
+    if m.state != MrState::Closed {
+        return Err(format!("MR #{mr} is not closed."));
+    }
+    let card = forge_card(
+        format!("reopen MR #{mr}"),
+        json!({
+            "op": "reopen_mr",
+            "repo": repo_path,
+            "mr": format!("#{mr}"),
+            "title": m.title,
+        }),
+    );
+    let danger = Danger::new(
+        Row::Main,
+        "reopen merge requests",
+        "It reopens the merge request",
+    )
+    .repo(&asks::repository(core, path))
+    .what(format!("Reopen #{mr} {}", m.title));
+    Ok(Prepared::ReopenMr { mr, danger, card })
+}

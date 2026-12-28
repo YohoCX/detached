@@ -849,7 +849,7 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     let w = WatchAct {
         repo: Some(f.repo.clone()),
         process: Some("dev".into()),
-        pipeline: None,
+        ..WatchAct::default()
     };
     let e = cx
         .update(|cx| crate::inbox::watch(cx, "w", &who, &w))

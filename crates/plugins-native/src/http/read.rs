@@ -129,7 +129,11 @@ fn unfilled(scope: Scope, path: &Path, doc: &HttpFile) -> Vec<Problem> {
     kept.extend(notes.flat_map(|notes| &notes.sets).map(blank));
     let mut problems = Vec::new();
     for request in &doc.requests {
-        let own = request.notes().flat_map(|notes| &notes.own);
+        let own = request
+            .before
+            .iter()
+            .filter_map(|script| script.read.as_ref().ok())
+            .flat_map(|notes| &notes.own);
         let scope = Scope {
             own: &own.map(blank).collect(),
             kept: &kept,

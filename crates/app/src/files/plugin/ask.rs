@@ -16,6 +16,7 @@ use kit::patterns::{tab, tabs};
 use kit::tokens::{self, height, space};
 
 use super::PluginFile;
+use crate::files::code::EditLine;
 use crate::files::form::{
     Fill, FillEvent, Filled, FormEvent, is_known, missing_for, named, variables,
 };
@@ -93,6 +94,11 @@ impl PluginFile {
             FillEvent::Run(line) => {
                 this.fill = None;
                 this.run_known(*line, cx);
+            }
+            FillEvent::EditLine(line) => {
+                this.fill = None;
+                cx.emit(EditLine(*line));
+                cx.notify();
             }
         });
         self.fill = Some((fill, events));

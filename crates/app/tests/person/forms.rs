@@ -314,3 +314,141 @@ fn a_table_is_walked_with_the_keys() {
     }
     me.sees("Copy selected row: Database db-59");
 }
+
+struct LocalHttp {
+    addr: std::net::SocketAddr,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LocalHttp {
+    fn start() -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen_c, stop_c) = (seen.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                if stop_c.load(Ordering::Relaxed) {
+                    break;
+                }
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut raw = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    raw.push_str(&line);
+                }
+                seen_c.lock().unwrap().push(raw);
+                let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                let _ = stream.write_all(reply);
+            }
+        });
+        Self {
+            addr,
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for LocalHttp {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(self.addr);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+everywhere!(
+    fill_keeps_long_and_referenced_values_intact_and_does_not_save_file_vars_to_env,
+    |place| {
+        let server = LocalHttp::start();
+        let token = "t".repeat(900);
+        let env = serde_json::json!({
+            "dev": {
+                "host": format!("http://{}", server.addr),
+                "endpoint": "{{host}}/check",
+                "payload": token,
+            }
+        });
+        let http = "@tag = from-file\n\n### Check\nGET {{endpoint}}\nX-Payload: {{payload}}\nX-Tag: {{tag}}\n";
+        let toml = "[[files]]\nextensions = [\"http\"]\n\n[mcp]\nrun = [\"detached-http\"]\ntools = [\"requests\", \"send\", \"save\"]\n";
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            common::write(
+                &api,
+                [
+                    ("flow.http", http),
+                    ("http-client.env.json", &env.to_string()),
+                ],
+            );
+            let bin = testutil::bin("detached-plugins-native", "detached-http");
+            installs(sb, "HTTP", ("detached-http", bin), toml);
+        });
+        me.sizes(1400., 1400.);
+        me.goes_to("Repositories");
+        me.press("api");
+        me.press("flow.http");
+        me.press_by(
+            "Choose an environment to fill in 2 variables",
+            "Environment",
+        );
+        me.press("dev");
+        me.sees("/check");
+        me.press("Variables and result");
+
+        me.press_page("payload");
+        me.finds_written(&token);
+        me.press("Save to dev");
+        me.sees_no("Save to dev");
+
+        me.press_page("endpoint");
+        me.finds_written("{{host}}/check");
+        me.press("Save to dev");
+        me.sees_no("Save to dev");
+
+        me.press_by("Check", "Send");
+        me.sees("200 OK");
+
+        let received = server.seen.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert!(
+            received.contains(&format!("x-payload: {token}")),
+            "server received truncated payload: {received}"
+        );
+        let saved: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(me.sb.path("repos/api/http-client.env.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["dev"]["payload"], token);
+        assert_eq!(saved["dev"]["endpoint"], "{{host}}/check");
+
+        me.press_tab("Variables");
+        me.press_page("tag");
+        let look = me.stands_still();
+        assert_eq!(
+            look.buttons("Save to dev"),
+            0,
+            "file variable @tag must not offer saving into the environment{}",
+            look.describe()
+        );
+        me.press("Edit in file");
+        me.finds_written("@tag = from-file");
+    }
+);

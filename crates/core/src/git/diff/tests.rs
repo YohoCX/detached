@@ -8,7 +8,7 @@ fn side(rev: &str) -> Side {
 
 fn text(c: Content) -> String {
     match c {
-        Content::Text { text } => text,
+        Content::Text { text, .. } => text,
         c => panic!("not text: {c:?}"),
     }
 }
@@ -335,6 +335,7 @@ fn repo_reads_keep_symlinks_at_the_checkout_boundary_and_skip_special_files() {
         read("linked.svg"),
         Content::Text {
             text: outside.join("secret.svg").display().to_string(),
+            fixed: Some(SYMLINK.into()),
         }
     );
     assert_eq!(
@@ -490,7 +491,13 @@ fn loose_files_are_text_binary_or_too_large() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("f");
     std::fs::write(&f, "hi").unwrap();
-    assert_eq!(loose(&f).unwrap(), Content::Text { text: "hi".into() });
+    assert_eq!(
+        loose(&f).unwrap(),
+        Content::Text {
+            text: "hi".into(),
+            fixed: None,
+        }
+    );
     std::fs::write(&f, [0xff, 0xfe]).unwrap();
     assert_eq!(loose(&f).unwrap(), Content::Binary);
     std::fs::write(&f, vec![b'x'; MAX_SIZE as usize + 1]).unwrap();

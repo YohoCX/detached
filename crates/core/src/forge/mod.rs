@@ -567,7 +567,7 @@ pub(crate) fn push_source(
         .find(|r| r.name == at.0)
         .ok_or_else(|| Error::Other("The push remote is not on a forge.".into()))?;
     let p = src.project()?;
-    if p.host != project.host || at.1 == target {
+    if p.host != project.host || (p == project && at.1 == target) {
         return Err(Error::Other(
             "Choose a source branch on the MR forge, distinct from its target.".into(),
         ));
