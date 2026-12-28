@@ -76,7 +76,7 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
 }
 
 /// Closes the window as the button of the system does.
-pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
+pub(super) fn close_window(window: &mut Window, cx: &mut App) {
     if confirm_window_close(window, cx) {
         window.remove_window();
     }

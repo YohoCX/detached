@@ -40,8 +40,8 @@ pub(crate) use backends::backend_for;
 use backends::{backend, backend_name_for, configured_name};
 mod chat_history;
 pub use chat_history::{
-    archive, archive_past, delete, forget_missions_of, history_policy, messages, missions_of,
-    owned, past, past_of, retitle, scoped_past, transcript,
+    archive, delete, forget_missions_of, history_policy, messages, missions_of, owned, past,
+    past_of, retitle, scoped_past, transcript,
 };
 pub(crate) use chat_history::{history, listed, read_transcript, wait_closed};
 mod events;
@@ -64,6 +64,7 @@ pub(crate) use recovery::{Retry, wake_target};
 mod renew;
 pub mod resources;
 mod snapshot;
+mod story;
 pub(crate) use snapshot::Snapshot;
 mod summary;
 pub(crate) use summary::Told;

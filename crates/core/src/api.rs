@@ -210,14 +210,8 @@ pub fn checkout(s: &AppState, repo: &str, target: &CheckoutTarget) -> Result<Che
     smart::checkout(s, Path::new(repo), target)
 }
 
-pub fn create_branch(
-    s: &AppState,
-    repo: &str,
-    name: &str,
-    start: &str,
-    checkout: bool,
-) -> Result<()> {
-    branches::create(s, Path::new(repo), name, start, checkout)
+pub fn create_branch(s: &AppState, repo: &str, name: &str, start: &str) -> Result<()> {
+    branches::create(s, Path::new(repo), name, start)
 }
 
 pub fn set_upstream(s: &AppState, repo: &str, branch: &str, upstream: Option<&str>) -> Result<()> {

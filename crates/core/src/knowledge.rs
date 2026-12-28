@@ -398,7 +398,7 @@ mod tests {
             )
             .unwrap_err(),
         );
-        check_ro(branches::create(&sb.state, &work, "b2", "HEAD", false).unwrap_err());
+        check_ro(branches::create(&sb.state, &work, "b2", "HEAD").unwrap_err());
         check_ro(branches::set_upstream(&sb.state, &work, "main", None).unwrap_err());
         check_ro(branches::delete(&sb.state, &work, "topic", false).unwrap_err());
         check_ro(
@@ -454,21 +454,13 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        check_ro(
-            crate::sessions::begin(
-                &sb.state,
-                &ws,
-                "s1",
-                "feat",
-                &[Request {
-                    repo: work_str.clone(),
-                    branch: "feat".into(),
-                    base: None,
-                }],
-            )
-            .unwrap_err(),
-        );
         let (_, mission) = crate::sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+        let request = Request {
+            repo: work_str.clone(),
+            branch: "feat".into(),
+            base: None,
+        };
+        check_ro(crate::sessions::begin_add(&sb.state, &ws, &mission.id, &request).unwrap_err());
         check_ro(
             crate::sessions::preview_assembly(
                 &sb.state,
@@ -537,7 +529,7 @@ mod tests {
 
         // Making writable restores write access.
         set_read_only(&sb.state, &ws, work_str, false).unwrap();
-        branches::create(&sb.state, &work, "b2", "HEAD", false).unwrap();
+        branches::create(&sb.state, &work, "b2", "HEAD").unwrap();
     }
 
     #[test]
@@ -561,7 +553,7 @@ mod tests {
         let (_, repos) = add_folder(&sb.state, Some(ws1.clone()), docs_str.clone(), false).unwrap();
         assert!(!repos[0].read_only);
         assert!(!is_read_only(&sb.state, &docs));
-        branches::create(&sb.state, &docs, "writable-ok", "HEAD", false).unwrap();
+        branches::create(&sb.state, &docs, "writable-ok", "HEAD").unwrap();
 
         // Exclude read-only repo in ws1, add writable in ws2 -> writable in ws2.
         set_read_only(&sb.state, &ws1, docs_str.clone(), true).unwrap();
@@ -575,7 +567,7 @@ mod tests {
             add_folder(&sb.state, Some(ws2.clone()), docs_str.clone(), false).unwrap();
         assert!(!repos2[0].read_only);
         assert!(!is_read_only(&sb.state, &docs));
-        branches::create(&sb.state, &docs, "ws2-ok", "HEAD", false).unwrap();
+        branches::create(&sb.state, &docs, "ws2-ok", "HEAD").unwrap();
 
         // Removing a workspace drops its knowledge block entry.
         set_read_only(&sb.state, &ws2, docs_str, true).unwrap();

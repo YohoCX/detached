@@ -27,7 +27,10 @@ pub(super) fn ensure_nerd(cx: &mut App) {
     }
     cx.set_global(NerdLoaded);
     if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(NERD)]) {
-        eprintln!("detached: the font of terminal icons did not load: {e}");
+        detached_core::logger::again(
+            "app",
+            format!("the font of terminal icons did not load: {e}"),
+        );
     }
 }
 

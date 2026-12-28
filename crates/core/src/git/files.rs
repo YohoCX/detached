@@ -195,18 +195,9 @@ pub fn change_hidden(state: &crate::state::AppState, pattern: String, add: bool)
     Ok(())
 }
 
-pub fn tree(
-    env: &Env,
-    repo: &Path,
-    rev: Option<&str>,
-    settings: &TreeSettings,
-) -> Result<Vec<FileEntry>> {
-    let hidden = settings.matcher();
+pub fn tree(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<FileEntry>> {
     if rev.is_some() {
-        return Ok(list_files(env, repo, rev)?
-            .into_iter()
-            .filter(|e| !hidden(&e.path))
-            .collect());
+        return list_files(env, repo, rev);
     }
     let mut files = vec![];
     let mut visible = HashSet::new();
@@ -224,7 +215,6 @@ pub fn tree(
         dir: &Path,
         dot: bool,
         visible: &HashSet<PathBuf>,
-        hidden: &impl Fn(&str) -> bool,
         entries: &mut Vec<FileEntry>,
     ) -> Result<()> {
         for e in std::fs::read_dir(dir)? {
@@ -236,9 +226,6 @@ pub fn tree(
                 continue;
             }
             let relative = slashed(&path.strip_prefix(repo).unwrap().to_string_lossy());
-            if hidden(&relative) {
-                continue;
-            }
             let dot = dot || name.starts_with('.');
             let ignored = !visible.contains(&path);
             if ignored && !dot {
@@ -256,7 +243,7 @@ pub fn tree(
                     lazy: ignored,
                 });
                 if !ignored {
-                    visit(repo, &path, dot, visible, hidden, entries)?;
+                    visit(repo, &path, dot, visible, entries)?;
                 }
             } else if ignored {
                 entries.push(FileEntry {
@@ -269,14 +256,13 @@ pub fn tree(
         }
         Ok(())
     }
-    entries.retain(|e| !hidden(&e.path));
-    visit(repo, repo, false, &visible, &hidden, &mut entries)?;
+    visit(repo, repo, false, &visible, &mut entries)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
 }
 
 /// One level beneath an ignored folder; descendants stay lazy.
-pub fn children(repo: &Path, dir: &str, settings: &TreeSettings) -> Result<Vec<FileEntry>> {
+pub fn children(repo: &Path, dir: &str) -> Result<Vec<FileEntry>> {
     let path = Path::new(dir);
     if !relative_path(path) {
         return Err(Error::Other("Invalid tree directory".into()));
@@ -288,7 +274,6 @@ pub fn children(repo: &Path, dir: &str, settings: &TreeSettings) -> Result<Vec<F
             return Ok(vec![]);
         }
     }
-    let hidden = settings.matcher();
     let mut entries = vec![];
     for e in std::fs::read_dir(folder)? {
         let e = e?;
@@ -297,9 +282,6 @@ pub fn children(repo: &Path, dir: &str, settings: &TreeSettings) -> Result<Vec<F
             continue;
         }
         let path = format!("{dir}/{}", name.to_string_lossy());
-        if hidden(&path) {
-            continue;
-        }
         let lazy = e.file_type()?.is_dir();
         if lazy && checkout(&e.path()) {
             continue;
@@ -354,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn dot_entries_include_ignored_folders_lazily_and_honor_hidden_names() {
+    fn dot_entries_include_ignored_folders_lazily_and_names_are_hidden_as_written() {
         let sb = Sandbox::new();
         let work = sb.clone_pair("work");
         sb.commit(
@@ -378,7 +360,7 @@ mod tests {
         }
         std::fs::create_dir(work.join(".empty")).unwrap();
         let env = sb.state.env();
-        let entries = tree(&env, &work, None, &Default::default()).unwrap();
+        let entries = tree(&env, &work, None).unwrap();
         for path in [".claude/worktrees/", ".revmux/tasks/"] {
             let e = entries.iter().find(|e| e.path == path).unwrap();
             assert!(e.ignored && e.lazy);
@@ -400,20 +382,10 @@ mod tests {
             || e.path == "build.log"
             || e.path.ends_with("a.json")
             || e.path == ".claude/worktrees/x/file"));
-        let kids = children(&work, ".claude/worktrees", &Default::default()).unwrap();
+        let kids = children(&work, ".claude/worktrees").unwrap();
         assert_eq!(kids.len(), 1);
         assert_eq!(kids[0].path, ".claude/worktrees/x/");
         assert!(kids[0].lazy && kids[0].ignored);
-        let hidden = TreeSettings {
-            hidden: vec![".claude".into(), "*.log".into()],
-            ..TreeSettings::default()
-        };
-        assert!(
-            tree(&env, &work, None, &hidden)
-                .unwrap()
-                .iter()
-                .all(|e| !e.path.starts_with(".claude") && !e.path.ends_with(".log"))
-        );
         let quick = paths(&env, &work, None).unwrap();
         assert!(
             !quick
@@ -463,9 +435,8 @@ mod tests {
             &work,
             &["worktree", "add", "--detach", ignored.to_str().unwrap()],
         );
-        let settings = TreeSettings::default();
         let env = sb.state.env();
-        let entries = tree(&env, &linked, None, &settings).unwrap();
+        let entries = tree(&env, &linked, None).unwrap();
         assert!(
             entries
                 .iter()
@@ -476,15 +447,8 @@ mod tests {
             paths(&env, &linked.join("nested"), None).unwrap(),
             [".gitignore", "f"]
         );
-        assert_eq!(
-            children(&linked, ".cache", &settings).unwrap()[0].path,
-            ".cache/a"
-        );
-        assert!(
-            children(&linked, ".cache/inside", &settings)
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(children(&linked, ".cache").unwrap()[0].path, ".cache/a");
+        assert!(children(&linked, ".cache/inside").unwrap().is_empty());
         let old: FileEntry = serde_json::from_str(r#"{"path":"f","change":null}"#).unwrap();
         assert!(!old.ignored && !old.lazy);
     }

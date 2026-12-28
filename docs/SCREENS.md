@@ -114,7 +114,6 @@ A new screen gets its row with the change that brings it. Which shape a thing ta
 | Archived mission | a row | the note of its finish, one chat, several, none, other workspace, reading, error, deleted, its machine away | page, Back |
 | Chats without a mission | History's `…` | none, some, closed tabs, clear | page, Back |
 | Erase a line, clear chats | History's `…` | – | confirm |
-| Usage | second tab | – | page |
 | Terminal under the chat | Terminal | closed, one, several, split, expanded, running hidden | under the chat |
 
 ## The chat

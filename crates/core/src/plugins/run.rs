@@ -17,6 +17,7 @@ use super::schema::{
 use super::validate::{bare, inside};
 use super::{MAX, Plugin, active, catalog, entry, home, load, log, other, setting_env_from};
 use crate::error::{Error, Result};
+use crate::logger;
 use crate::proc::{self, Proc};
 use crate::state::{AppState, Cancel};
 
@@ -460,7 +461,7 @@ pub(super) fn execute_timed(
         Ok(process) => process,
         Err(e) => {
             if !matches!(e, Error::Cancelled) {
-                log::line(
+                log::failed(
                     state,
                     &p.scope,
                     &p.manifest.id,
@@ -474,37 +475,27 @@ pub(super) fn execute_timed(
     let result = collect(process, None, timeout, cancel);
     let ms = started.elapsed().as_millis();
     let r = redactions(&redact);
+    let line = |text: String| log::line(state, &p.scope, &p.manifest.id, &text, &r);
+    let tell = |text: String| log::tell(&p.manifest.id, &text, &r);
     match &result {
         Ok(out) => {
             let status = out
                 .code
                 .map_or_else(|| "stopped".into(), |c| format!("exit {c}"));
-            log::line(
-                state,
-                &p.scope,
-                &p.manifest.id,
-                &format!("run {argv} -> {status} ({ms}ms)"),
-                &r,
-            );
+            line(format!("run {argv} -> {status} ({ms}ms)"));
             let stderr = out.stderr.trim();
             if !stderr.is_empty() {
-                log::line(
-                    state,
-                    &p.scope,
-                    &p.manifest.id,
-                    &format!("stderr: {stderr}"),
-                    &r,
-                );
+                line(format!("stderr: {stderr}"));
+            }
+            if out.code != Some(0) {
+                tell(format!("run {argv} -> {status}: {}", logger::last(stderr)));
             }
         }
         Err(e) => {
-            log::line(
-                state,
-                &p.scope,
-                &p.manifest.id,
-                &format!("run {argv} -> error ({ms}ms): {e}"),
-                &r,
-            );
+            line(format!("run {argv} -> error ({ms}ms): {e}"));
+            if !matches!(e, Error::Cancelled) {
+                tell(format!("run {argv} -> error: {e}"));
+            }
         }
     }
     result

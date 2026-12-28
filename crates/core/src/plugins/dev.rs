@@ -210,7 +210,7 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
                         ),
                         Err(e) => {
                             let redact = log::redactions(state, &scope, &id);
-                            log::line(
+                            log::failed(
                                 state,
                                 &scope,
                                 &id,
@@ -222,7 +222,7 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
                 }
             }
             Err(e) => {
-                log::line(state, &scope, &id, &format!("dev reload error: {e}"), &[]);
+                log::failed(state, &scope, &id, &format!("dev reload error: {e}"), &[]);
             }
         }
     }

@@ -24,7 +24,7 @@ pub(crate) use super::view::{register_tell, tell};
 use super::viewer::FocusDiff;
 use super::{RevealTargets, reveal_error, run_reveal};
 use crate::util::copy_path;
-pub use crate::util::set_reveal_runner;
+pub use crate::util::{REVEAL_LABEL, set_reveal_runner};
 use kernel::calls::Scope;
 use kernel::doc::Doc;
 pub use kernel::doc::{DiffDoc, DocRef, Location};
@@ -34,13 +34,6 @@ use kernel::workspace::Workspace;
 use kit::controls::{Item, Menu, item};
 use kit::diff::Line;
 use kit::markdown::Markdown;
-
-/// The OS-specific label for `file.reveal`.
-pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
-    "Reveal in Finder"
-} else {
-    "Show in Folder"
-};
 
 pub(crate) fn reveal_path(path: PathBuf, cx: &mut App) {
     let job = run_reveal(path, cx);

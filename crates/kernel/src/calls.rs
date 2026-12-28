@@ -202,8 +202,12 @@ impl Scope {
         name.clone_into(&mut self.name.borrow_mut());
     }
 
+    pub(crate) fn called(&self) -> String {
+        self.name.borrow().clone()
+    }
+
     pub(crate) fn away(&self) -> Error {
-        Error::Other(format!("{} cannot be reached now", self.name.borrow()))
+        Error::Other(format!("{} cannot be reached now", self.called()))
     }
 
     pub(crate) fn with_gate(mut self, gate: Gate) -> Self {
@@ -258,10 +262,6 @@ impl Scope {
             Reply::Status(status) => Ok(status),
             _ => Err(invalid()),
         })
-    }
-
-    pub fn working_line_counts(&self, cx: &App, repo: String) -> Task<Result<WorkingLineCounts>> {
-        self.compare_line_counts(cx, repo, None)
     }
 
     pub(crate) fn compare_line_counts(

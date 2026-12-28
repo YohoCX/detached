@@ -516,14 +516,9 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
         branch: "mission/topic".into(),
         base: None,
     };
-    let set = sessions::begin(
-        &f.core,
-        &ws,
-        "Mission",
-        &request.branch,
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set =
+        detached_core::testutil::mission(&f.core, &ws, "Mission", std::slice::from_ref(&request))
+            .unwrap();
     let cwd = sessions::chat_root(&f.core, &ws, &set.id)
         .unwrap()
         .join("chat");
@@ -620,14 +615,9 @@ fn assembly_chat_in(
         branch: "mission/continue".into(),
         base: None,
     };
-    let set = sessions::begin(
-        &f.core,
-        &ws,
-        "Continue",
-        &request.branch,
-        std::slice::from_ref(&request),
-    )
-    .unwrap();
+    let set =
+        detached_core::testutil::mission(&f.core, &ws, "Continue", std::slice::from_ref(&request))
+            .unwrap();
     let cwd = sessions::chat_root(&f.core, &ws, &set.id)
         .unwrap()
         .join("chat");

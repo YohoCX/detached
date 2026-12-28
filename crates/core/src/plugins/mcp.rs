@@ -358,7 +358,7 @@ pub fn tool_info(
 fn log_error(state: &AppState, plugin: &Plugin, text: &str) {
     let (scope, id) = (&plugin.scope, &plugin.manifest.id);
     let redact = log::redactions(state, scope, id);
-    log::line(state, scope, id, text, &redact);
+    log::failed(state, scope, id, text, &redact);
 }
 
 /// Calls `tool` on `plugin`'s MCP server and returns the raw MCP `tools/call` result.
@@ -426,11 +426,7 @@ pub fn call_tool_with_host(
             &[],
         ),
         Err(e) if !matches!(e, Error::Cancelled) => {
-            log_error(
-                state,
-                plugin,
-                &format!("mcp call {tool} -> error ({ms}ms): {e}"),
-            );
+            log_error(state, plugin, &format!("mcp call {tool} -> error: {e}"));
         }
         Err(_) => {}
     }

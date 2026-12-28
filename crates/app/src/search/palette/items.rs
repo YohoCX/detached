@@ -126,14 +126,8 @@ impl Palette {
                 let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
                 hits(&items, &query)
             }
-            Some(Mode::Checkout(_, writable)) => {
-                let repos: Vec<_> = Workspace::get(cx)
-                    .repos_at_hand()
-                    .iter()
-                    .filter(|repo| !writable || !repo.read_only)
-                    .cloned()
-                    .collect();
-                checkouts(repos, &query)
+            Some(Mode::Checkout(_)) => {
+                checkouts(Workspace::get(cx).repos_at_hand().to_vec(), &query)
             }
             Some(Mode::Session) => self.session_rows(query.trim(), cx),
             None => vec![],
@@ -401,9 +395,6 @@ impl Palette {
             }
             Item::Tab(_, id) => dock::select_tab(id, window, cx),
             Item::Recent(tab) => {
-                if matches!(tab.doc, Doc::Chat { .. }) {
-                    crate::sessions::set_expanded(&tab.session, true, cx);
-                }
                 crate::shell::enter_session(window, cx);
                 let w = Workspace::get(cx);
                 if w.session_id() == tab.session {
@@ -423,18 +414,10 @@ impl Palette {
                 crate::pages::new_work(work, window, cx)
             }
             Item::Chat(_, _, chat) => {
-                if let Some((_, id)) = &chat.tab.owner {
-                    crate::sessions::set_expanded(id, true, cx);
-                }
                 crate::shell::enter_session(window, cx);
                 chat.open(cx);
             }
-            Item::Waiting(_, entry) => {
-                if let Some((_, id)) = crate::waiting::owner(&entry, cx) {
-                    crate::sessions::set_expanded(&id, true, cx);
-                }
-                crate::waiting::open(&entry, cx);
-            }
+            Item::Waiting(_, entry) => crate::waiting::open(&entry, cx),
             Item::Mr { repo, number, .. } => {
                 crate::window::enter_session(window, cx);
                 dock::open_doc(Doc::Mr { repo, number }, true, window, cx);

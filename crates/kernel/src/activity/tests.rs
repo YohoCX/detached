@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+use detached_core::logger;
 use gpui::TestAppContext;
 
 use super::*;
@@ -233,24 +234,18 @@ fn toast_hover_pauses_auto_dismiss_and_failures_stay(cx: &mut TestAppContext) {
 fn the_log_keeps_200_and_drops_the_oldest(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
     record(LOG + 1, &activity, cx);
-    activity.update(cx, |a, cx| {
+    activity.read_with(cx, |a, _| {
         assert_eq!(a.log.len(), LOG);
-        assert_eq!(a.unread, LOG);
         assert_eq!(a.log[0].text, "1");
         assert_eq!(a.log[LOG - 1].text, LOG.to_string());
-
-        a.read_log(cx);
-        a.record(Level::Error, "new", cx);
-        assert_eq!(a.unread, 1);
     });
 }
 
 #[gpui::test]
-fn reading_by_level_leaves_the_others_and_later_entries_unread(cx: &mut TestAppContext) {
+fn a_warning_outlives_its_toast_and_a_repeat_is_one_row(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
-    let last = activity.update(cx, |a, cx| {
-        a.say("read error", true, cx);
-        a.read_log(cx);
+    activity.update(cx, |a, cx| {
+        a.say("failed", true, cx);
         a.notify(
             Notice {
                 level: Level::Warn,
@@ -260,61 +255,15 @@ fn reading_by_level_leaves_the_others_and_later_entries_unread(cx: &mut TestAppC
             },
             cx,
         );
-        a.record(Level::Error, "unread error", cx);
-        a.log.last().unwrap().id
     });
     cx.executor().advance_clock(Duration::from_secs(1));
-    activity.update(cx, |a, cx| {
-        assert_eq!(a.notices.len(), 1, "a failure stays");
-        assert_eq!(a.log.len(), 3, "the warning outlives its toast");
-        a.record(Level::Warn, "later warning", cx);
-        a.read_log_through(Some(Level::Warn), last, cx);
-        assert_eq!(a.unread, 2);
-        assert_eq!(
-            a.log
-                .iter()
-                .map(|e| (e.text.as_str(), e.unread))
-                .collect::<Vec<_>>(),
-            [
-                ("read error", false),
-                ("warning", false),
-                ("unread error", true),
-                ("later warning", true)
-            ]
-        );
-        assert!(a.log[3].id > last);
-
-        a.read_log_through(Some(Level::Warn), a.log[3].id, cx);
-        assert_eq!(a.unread, 1);
-        assert!(a.log[2].unread);
-        assert!(!a.log[3].unread);
-    });
-}
-
-#[gpui::test]
-fn unread_counts_until_the_log_is_read(cx: &mut TestAppContext) {
-    let (_dir, activity) = boot(cx);
-    record(2, &activity, cx);
-    activity.update(cx, |a, cx| a.say("failed", true, cx));
-    assert_eq!(activity.read_with(cx, |a, _| a.unread), 3);
-    activity.update(cx, |a, cx| a.read_log(cx));
-    assert_eq!(
-        activity.read_with(cx, |a, _| (a.unread, a.log.len())),
-        (0, 3)
-    );
-    record(1, &activity, cx);
-    let repeated = activity.read_with(cx, |a, _| (a.unread, a.log.len(), a.log[2].count));
-    assert_eq!(
-        repeated,
-        (0, 3, 2),
-        "a repeat of a read event is one read row"
-    );
-    activity.update(cx, |a, cx| a.say("failed again", true, cx));
-    assert_eq!(activity.read_with(cx, |a, _| a.unread), 1);
+    activity.update(cx, |a, cx| a.record(Level::Error, "failed", cx));
     cx.update(|cx| super::background("no one waits", cx));
     activity.read_with(cx, |a, _| {
-        assert_eq!((a.unread, a.log.len()), (1, 5));
-        assert_eq!(a.notices.last().unwrap().title, "failed again");
+        let rows: Vec<_> = a.log.iter().map(|e| (e.text.as_str(), e.count)).collect();
+        assert_eq!(rows, [("warning", 1), ("failed", 2), ("no one waits", 1)]);
+        let titles: Vec<_> = a.notices.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["failed"]);
     });
 }
 
@@ -326,6 +275,18 @@ fn actionable_info_notice_is_logged_while_plain_info_is_not(cx: &mut TestAppCont
             Notice {
                 level: Level::Info,
                 title: "Plain info".into(),
+                ..Notice::default()
+            },
+            cx,
+        );
+        let back = ToastAction::BringBack {
+            scope: ScopeId::local("w".into()),
+            id: "m".into(),
+        };
+        a.notify(
+            Notice {
+                title: "Words of a prompt is in History".into(),
+                action: Some(("Undo".into(), back)),
                 ..Notice::default()
             },
             cx,
@@ -415,21 +376,24 @@ fn notices_cap_at_50_dropping_the_oldest(cx: &mut TestAppContext) {
 #[gpui::test]
 fn log_persists_last_200_with_secrets_redacted_across_restart(cx: &mut TestAppContext) {
     let (_dir, activity) = boot(cx);
-    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_saved());
+    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_loaded());
     let state = cx.read(|cx| crate::core(cx).clone());
     activity.update(cx, |a, cx| {
         a.say("Auth failed: Bearer super-secret-token-9999", true, cx);
     });
-    crate::wait_until(cx, |cx| Activity::global(cx).read(cx).log_saved());
 
-    let disk = std::fs::read_to_string(app_log::path(&state.data_dir)).unwrap();
+    logger::flush();
+    let disk = std::fs::read_to_string(logger::path(&state.data_dir)).unwrap();
     assert!(!disk.contains("super-secret-token-9999"), "{disk}");
     assert!(disk.contains("Bearer [redacted]"), "{disk}");
 
+    // The next start reads what was said in a millisecond before its own.
+    let said = os::now_ms();
+    crate::wait_until(cx, |_| os::now_ms() > said);
     cx.update(|cx| crate::init(state, cx));
     crate::wait_until(cx, |cx| {
         let a = Activity::global(cx).read(cx);
-        a.log_saved() && !a.log.is_empty()
+        a.log_loaded() && !a.log.is_empty()
     });
     let entries = cx.read(|cx| Activity::global(cx).read(cx).log.clone());
     assert_eq!(entries.len(), 1);

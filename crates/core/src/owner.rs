@@ -210,7 +210,7 @@ impl Bound {
                                 .spawn(move || answer(conn, tab, &handle));
                         }
                         Err(e) => {
-                            eprintln!("owner socket: {e}");
+                            crate::logger::again("app", format!("owner socket: {e}"));
                             // Out of descriptors lasts a while: no busy loop meanwhile.
                             std::thread::sleep(std::time::Duration::from_millis(100));
                         }
@@ -260,10 +260,6 @@ pub fn bind(path: &Path) -> Result<Bound> {
         #[cfg(unix)]
         lock: Some(lock),
     })
-}
-
-pub fn serve(path: &Path, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
-    bind(path)?.serve(tabs, handle)
 }
 
 /// Whether `err` means another process already owns the socket.
@@ -513,6 +509,10 @@ use windows as sys;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn serve(path: &Path, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
+        bind(path)?.serve(tabs, handle)
+    }
 
     #[cfg(unix)]
     #[test]

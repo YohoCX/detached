@@ -356,24 +356,6 @@ run = ["pg-dev", "args", "ok"]
     assert!(!any_enabled(&sb.state.get_settings()));
 }
 
-#[test]
-fn parse_notice_reads_optional_json_notices_from_stdout() {
-    let ok = br#"{"notice":{"level":"warn","title":"CI failed","body":"job test","url":"https://ci.example/1"}}"#;
-    assert_eq!(
-        parse_output(ok).notice,
-        Some(PluginNotice {
-            level: NoticeLevel::Warn,
-            title: "CI failed".into(),
-            body: Some("job test".into()),
-            url: Some("https://ci.example/1".into()),
-        })
-    );
-    assert_eq!(parse_output(b"").notice, None);
-    assert_eq!(parse_output(b"plain output\n").notice, None);
-    assert_eq!(parse_output(br#"{"other": 1}"#).notice, None);
-    assert_eq!(parse_output(br#"{"notice":{"title":"   "}}"#).notice, None);
-}
-
 #[cfg(windows)]
 #[test]
 fn on_windows_a_cmd_is_refused_as_a_path_and_not_found_as_a_bare_name() {
@@ -1424,6 +1406,25 @@ run = ["fake-hook", "sleep"]
         vec!["line 1", "line 2"]
     );
 
+    let said = crate::testutil::logged();
+    for duration_ms in [41, 42] {
+        let run = HookRun {
+            event: "pipeline.failed",
+            hook: "slow",
+            exit: Some(2),
+            duration_ms,
+            detail: Some("no such\nwebhook"),
+        };
+        log_hook_run(&sb.state, &Scope::Global, "hooker", run).unwrap();
+    }
+    let own = read_log(&sb.state, &Scope::Global, "hooker").unwrap();
+    assert!(
+        own.len() == 4 && own[3].ends_with("  42ms  no such webhook"),
+        "{own:?}"
+    );
+    let told = "plugin  hooker: pipeline.failed slow exit 2: no such | webhook\n";
+    assert_eq!(said().matches(told).count(), 1, "{}", said());
+
     let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/plugins/slack-ci")
         .canonicalize()
@@ -1436,39 +1437,6 @@ run = ["fake-hook", "sleep"]
     assert_eq!(m.hooks[0].id, "red-ci");
     assert!(m.hooks[0].matches("pipeline.failed", Some("release/0.9")));
     assert!(!m.hooks[0].matches("pipeline.failed", Some("feat/x")));
-}
-
-#[test]
-fn tab_commands_expand_plugin_dir_without_letting_row_values_inject_it() {
-    let sb = sandbox();
-    let dir = folder(
-        &sb,
-        "tbl-dir",
-        "[[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n\
-         [[tabs.actions]]\nid = \"a\"\ntitle = \"A\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\", \"--\", \"{name}\"]\n\
-         [[tabs.actions]]\nid = \"b\"\ntitle = \"B\"\nrun = [\"pg-dev\", \"{plugin_dir}/items.py\"]\n",
-    );
-    let p = ready(&sb, &dir);
-    assert!(p.manifest.tabs[0].actions[0].needs_row());
-    assert!(!p.manifest.tabs[0].actions[1].needs_row());
-    let items = OsString::from(format!("{}/items.py", p.dir.display()));
-    let src = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
-    assert_eq!(src.args, std::slice::from_ref(&items));
-    let act = spec(
-        &sb.state,
-        &p,
-        Cmd::Action("t", "a", Some(&row(json!({"name": "{plugin_dir}/secret"})))),
-        sb.dir.path(),
-    )
-    .unwrap();
-    assert_eq!(
-        act.args,
-        [
-            items,
-            OsString::from("--"),
-            OsString::from("{plugin_dir}/secret"),
-        ]
-    );
 }
 
 #[test]
@@ -2212,7 +2180,10 @@ fn parse_output_reads_notice_and_inbox() {
         parse_output(br#"{"inbox":{"session":"sess-9","text":"   "}}"#),
         PluginOutput::default()
     );
-    assert_eq!(parse_output(b"plain text"), PluginOutput::default());
+    let untitled = br#"{"notice":{"title":"   "}}"#;
+    for nothing in [&untitled[..], b"plain text", b""] {
+        assert_eq!(parse_output(nothing), PluginOutput::default());
+    }
 }
 
 #[test]

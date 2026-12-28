@@ -1,6 +1,7 @@
 pub mod pty;
 
 pub(crate) mod agent_temp;
+mod story;
 pub use agent_temp::AgentTemp;
 
 pub(crate) mod leash;
@@ -322,20 +323,13 @@ impl Proc {
         temp: Option<AgentTemp>,
     ) -> Result<Proc> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let (cmd, control) = leash::command(spec, temp.as_ref().map(|dir| &dir.lease))?;
-            Self::start(spec, cmd, Some(control), exit_guard, temp, None, vec![])
-        }
+        let (cmd, control) = leash::command(spec, temp.as_ref().map(|dir| &dir.lease))
+            .map(|(cmd, control)| (cmd, Some(control)))?;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Self::start(
-            spec,
-            Self::command(spec),
-            None,
-            exit_guard,
-            temp,
-            None,
-            vec![],
-        )
+        let (cmd, control) = (Self::command(spec), None);
+        let proc = Self::start(spec, cmd, control, exit_guard, temp, None, vec![])?;
+        story::follow(spec, &proc);
+        Ok(proc)
     }
 
     fn start(

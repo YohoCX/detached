@@ -9,6 +9,7 @@ use detached_core::chat_settings::SecondOpinion;
 use detached_core::error::Result;
 use detached_core::host as tools;
 use detached_core::limits as quota;
+use detached_core::logger::Level;
 use detached_core::plugins::PluginFilter;
 use detached_core::run_record::LimitShare;
 use detached_core::sessions;
@@ -297,6 +298,9 @@ impl Session {
             let entity_id = cx.entity_id();
             let held = cx.on_release(move |s: &mut Session, cx| {
                 crate::keep_awake::session_active(cx, entity_id, false);
+                if !matches!(s.state, State::Ended(_)) {
+                    s.tell(Level::Info, "is let go");
+                }
                 s.cancel_plugins();
                 s.interrupt_run(cx);
                 if !s.replies.is_empty() {
@@ -351,9 +355,11 @@ impl Session {
             all.retain(|s| s.upgrade().is_some());
             all.push(s.downgrade());
         }
-        let mut told = Told::default();
+        let (mut told, mut state) = (Told::default(), "");
+        s.read(cx).tell_state(&mut state);
         cx.observe(&s, move |s, cx| {
             let live = s.read(cx);
+            live.tell_state(&mut state);
             let active =
                 !matches!(live.state, State::Ended(_)) && (live.busy() || !live.replies.is_empty());
             let sampling = live.is_working() && live.process_tree().is_some();

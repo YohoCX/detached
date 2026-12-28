@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use detached_core::error::{Error, Result};
 use detached_core::git::testutil::Sandbox;
+use detached_core::testutil;
 use detached_core::types::RepoInfo;
 use futures::channel::mpsc;
 use futures::{FutureExt, StreamExt};
@@ -310,6 +311,55 @@ fn a_silent_link_drops_calls_and_keeps_cached_state_until_the_host_is_down(
         let repo = Workspace::get(cx).repo_in(scope.id(), REPO).unwrap();
         assert_eq!(repo.read(cx).status, Some(Err("last".into())));
     });
+}
+
+#[gpui::test]
+fn the_log_file_says_why_a_machine_was_lost_and_when_it_is_back(cx: &mut TestAppContext) {
+    let said = testutil::logged();
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    cx.read(|cx| remote.read(cx).scope().call_machine("Attic"));
+    let foreground = cx.foreground_executor();
+    let comes = |pipes: &mut mpsc::UnboundedReceiver<Pipe>, stream| {
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        let first = snapshot("v", stream, REPO);
+        foreground.block_test(welcome(&mut feed, &ticket("boot", stream), first));
+        feed
+    };
+    let feed = comes(&mut pipes, 1);
+    assert!(said().contains("info  link    Connected to Attic in "));
+
+    tick(cx, SILENCE);
+    let lost = "warn  link    Lost Attic after 12.0 s: The other machine did not answer in time\n";
+    assert!(said().contains(lost), "{}", said());
+
+    drop(feed);
+    drop(foreground.block_test(pipes.next()).unwrap());
+    tick(cx, RETRY);
+    let _feed = comes(&mut pipes, 2);
+    let said = said();
+    assert!(said.contains("Attic not reached: "), "{said}");
+    assert!(
+        said.contains("info  link    Attic is back after "),
+        "{said}"
+    );
+}
+
+#[gpui::test]
+fn a_call_whose_line_broke_says_so_and_not_that_the_machine_is_old(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let first = snapshot("v", 1, REPO);
+    foreground.block_test(welcome(&mut feed, &ticket("boot", 1), first));
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let missions = cx.read(|cx| scope.ledger(cx));
+    drop(foreground.block_test(pipes.next()).unwrap());
+    let Err(error) = foreground.block_test(missions) else {
+        panic!("the list came over a broken line");
+    };
+    assert_eq!(error.to_string(), closed().to_string());
 }
 
 #[gpui::test]

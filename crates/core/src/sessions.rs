@@ -36,6 +36,7 @@ pub struct Workset {
     pub branch: Option<String>,
     #[serde(default)]
     pub archived: Option<i64>,
+    /// Begun by `begin`, and no worktree of it is made yet: it stays hidden.
     #[serde(default)]
     pub draft: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -695,6 +696,11 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
     let dir = parent.join(&set.id);
     fs::create_dir(&dir)?;
     crate::store::atomic(&dir.join(MANIFEST), &serde_json::to_vec_pretty(&set)?)?;
+    let told = provision::told(&set);
+    crate::logger::info(
+        "mission",
+        format!("{told} begins, of worktrees that were there"),
+    );
     Ok(set)
 }
 

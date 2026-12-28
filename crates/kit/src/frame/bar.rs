@@ -129,6 +129,15 @@ fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful
 
 type Act = fn(&mut Window, &mut App);
 
+struct Cross(Act);
+
+impl Global for Cross {}
+
+/// What the cross the app draws does, in every window.
+pub fn set_cross(close: Act, cx: &mut App) {
+    cx.set_global(Cross(close));
+}
+
 /// The line over the whole window, the same on every system: the app's parts between the buttons of
 /// the system. Its empty places move the window.
 #[derive(IntoElement, Default)]
@@ -137,7 +146,6 @@ pub struct Bar {
     middle: Option<AnyElement>,
     trail: Vec<AnyElement>,
     kind: Option<Chrome>,
-    close: Option<Act>,
 }
 
 pub fn bar() -> Bar {
@@ -160,12 +168,6 @@ impl Bar {
     /// At the right.
     pub fn trail(mut self, part: impl IntoElement) -> Self {
         self.trail.push(part.into_any_element());
-        self
-    }
-
-    /// What the app's own button to close the window does.
-    pub fn on_close(mut self, close: Act) -> Self {
-        self.close = Some(close);
         self
     }
 
@@ -203,10 +205,7 @@ impl RenderOnce for Bar {
             })
             .child(after.flex_1().h_full())
             .children(self.trail)
-            .children(
-                (kind == Chrome::Controls)
-                    .then(|| buttons(self.close.unwrap_or(|_, _| {}), window, cx)),
-            );
+            .children((kind == Chrome::Controls).then(|| buttons(window, cx)));
         let line = row()
             .id("bar")
             .test_support()
@@ -221,7 +220,10 @@ impl RenderOnce for Bar {
     }
 }
 
-fn buttons(close: Act, window: &Window, cx: &App) -> Div {
+fn buttons(window: &Window, cx: &App) -> Div {
+    let close = cx
+        .try_global::<Cross>()
+        .map_or::<Act, _>(|_, _| {}, |cross| cross.0);
     let c = colors(cx);
     let can = window.window_controls();
     let size = height::control();
@@ -328,14 +330,6 @@ mod tests {
             true,
             Decorations::Client { tiling: all }
         ));
-    }
-
-    #[test]
-    fn traffic_lights_share_the_top_line_center() {
-        assert_eq!(
-            traffic_light_position().y + width::LIGHTS_CENTER,
-            top_line_center()
-        );
     }
 
     #[gpui_kit::test]

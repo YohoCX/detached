@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, io, thread};
 
+use crate::logger;
+
 const KEEP: usize = 20;
 
 static SAVED: AtomicBool = AtomicBool::new(false);
@@ -30,6 +32,11 @@ pub fn save(config_dir: &Path, info: &PanicHookInfo) {
         return;
     }
     SAVED.store(true, Ordering::Relaxed);
+    let at = info.location().map_or("unknown".into(), |l| l.to_string());
+    // Its message may quote what it worked on.
+    let said = format!("Panic at {at}, reported in crashes");
+    logger::write(logger::Level::Error, "app", said);
+    logger::flush();
     let _ = write(
         &config_dir.join("crashes"),
         &report(message, info.location()),

@@ -66,7 +66,7 @@ pub fn start(cx: &mut gpui_kit::App) {
     kernel::update::serve_host(Installer, cx);
 
     if let Err(e) = notify(READY) {
-        eprintln!("detached: systemd notification: {e}");
+        detached_core::logger::again("app", format!("systemd notification: {e}"));
     }
     let core = core(cx).clone();
     kernel::spawn(cx, async move |cx| {
@@ -91,11 +91,10 @@ pub fn start(cx: &mut gpui_kit::App) {
                     status_text(*status)
                 };
                 if let Err(e) = notify(&format!("STATUS={message}")) {
-                    eprintln!("detached: systemd notification: {e}");
+                    detached_core::logger::again("app", format!("systemd notification: {e}"));
                 }
                 if *status != KeyringStatus::Available || key_error.is_some() {
                     let notice = key_error.as_deref().unwrap_or(message);
-                    eprintln!("detached: {notice}");
                     cx.update(|cx| kernel::activity::say(notice, true, cx));
                 }
                 previous = Some(current);

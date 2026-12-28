@@ -403,5 +403,6 @@ fn exit(said: &str, code: i32) -> ! {
         println!("{said}");
     }
     let _ = std::io::stdout().flush();
+    detached_core::logger::end(&format!("The session ends with code {code}"));
     std::process::exit(code)
 }

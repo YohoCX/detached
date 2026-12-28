@@ -133,16 +133,6 @@ impl Terminals {
     }
 }
 
-/// Types `line` into a shell in a new tab.
-pub fn run(line: &str, window: &mut Window, cx: &mut App) {
-    let cwd = dock::active_repo(cx).or_else(home);
-    if let Some(cwd) = cwd
-        && let Some(session) = open_local_tab(cwd, window, cx)
-    {
-        session.update(cx, |s, cx| s.write(format!("{line}\r").into_bytes(), cx));
-    }
-}
-
 pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) {
     pair_next_terminal(false, cx);
     open_current(Some(cwd), window, cx);

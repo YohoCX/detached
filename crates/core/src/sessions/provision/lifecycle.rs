@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use super::super::{
     Member, MemberState, Stage, Workset, chat_root, has_checkout_claim, lock, present,
 };
-use super::{Job, active, checkout, load, other_owner, path, position, repository, save};
+use super::{Job, active, checkout, load, other_owner, path, position, repository, save, told};
 use crate::error::{Error, Result};
 use crate::git::worktree;
+use crate::logger;
 use crate::said::{RECREATE, Refusal};
 use crate::state::{AppState, Cancel};
 
@@ -41,6 +42,7 @@ pub fn archive(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
         }
         set.archived = Some(crate::os::now());
         save(&path, &set)?;
+        logger::info("mission", format!("{} goes to History", told(&set)));
         (set, folders)
     };
     let _ = crate::chat_index::archive_session(core, ws, id, &folders);
@@ -172,6 +174,7 @@ pub fn finish_session(
         removed.push(member.path);
     }
     let set = archive(core, ws, id)?;
+    logger::info("mission", format!("{} is finished", told(&set)));
     Ok(FinishOutcome {
         set,
         removed,
@@ -401,6 +404,7 @@ pub fn resume(core: &AppState, ws: &str, id: &str, recreate: bool) -> Result<Wor
         (set, !missing)
     };
     if reopened {
+        logger::info("mission", format!("{} is back from History", told(&set)));
         let _ = crate::chat_index::unarchive_session(core, ws, id);
     }
     Ok(set)

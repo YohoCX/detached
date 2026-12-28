@@ -4,6 +4,7 @@ use std::time::Duration;
 use detached_core::api;
 use detached_core::backend::{self, Prompt};
 use detached_core::error::{Error, Result};
+use detached_core::logger::Level;
 use gpui::{App, Context, Entity, EntityId, Task, WeakEntity};
 
 use super::{Back, CONTINUE, End, Item, RestoreAction, Session, Sessions, State};
@@ -221,11 +222,13 @@ impl Session {
 
     pub(super) fn wait_to_retry(&mut self, retry: Retry, cx: &mut Context<Self>) {
         self.retry_at = Some(retry);
-        self.note(format!(
+        let said = format!(
             "{}'s servers did not answer. The turn is tried again at {}.",
             self.spec.provider.short_name,
             detached_core::limits::reset_time(retry.due)
-        ));
+        );
+        self.tell(Level::Warn, &said);
+        self.note(said);
         self.task(cx, async move |this, cx| {
             clock::until(retry.due, cx).await;
             this.update(cx, |s, cx| {
@@ -270,14 +273,20 @@ impl Session {
         self.restarts
             .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
         if self.restarts.len() >= RESTARTS {
-            return self.note(format!(
+            let said = format!(
                 "The agent exited {RESTARTS} times in {} minutes, so it stays stopped.",
                 RESTART_WINDOW.as_secs() / 60
-            ));
+            );
+            self.tell(Level::Warn, &said);
+            return self.note(said);
         }
         self.restarts.push(now);
         let delay = Duration::from_secs(5 << (self.restarts.len() - 1));
         (self.restart_at, self.resume) = (Some(now + delay), cut);
+        self.tell(
+            Level::Info,
+            &format!("its agent starts again in {} s", delay.as_secs()),
+        );
         self.note("The agent exited and starts again by itself.".into());
         self.task(cx, async move |this, cx| {
             cx.background_executor().timer(delay).await;

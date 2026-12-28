@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::logger;
 use detached_core::state::Cancel;
 use detached_core::update::{self, Install, Progress, Release};
 use gpui::{App, AppContext, Context, Entity, Global, Task};
@@ -125,6 +126,11 @@ pub enum State {
     Failed(String),
 }
 
+fn failed(what: &str, e: &Error) -> State {
+    logger::again("update", format!("{what} failed: {e}"));
+    State::Failed(e.to_string())
+}
+
 impl State {
     pub fn percent(&self) -> Option<u64> {
         match self {
@@ -207,9 +213,12 @@ impl Update {
             let found = found.await;
             this.update(cx, |u, cx| {
                 match found {
-                    Ok(Some(r)) => (u.state, u.release) = (State::Offered, Some(r)),
+                    Ok(Some(r)) => {
+                        logger::info("update", format!("{} is offered", r.version));
+                        (u.state, u.release) = (State::Offered, Some(r));
+                    }
                     Ok(None) => (u.state, u.release) = (State::UpToDate, None),
-                    Err(e) => u.state = State::Failed(e.to_string()),
+                    Err(e) => u.state = failed("The check", &e),
                 }
                 cx.notify();
             })
@@ -337,11 +346,12 @@ impl Update {
                 u.cancel = None;
                 u.state = match done {
                     Ok(package) => {
+                        logger::info("update", "It is downloaded and verified");
                         u.package = Some(package);
                         State::Ready
                     }
                     Err(Error::Cancelled) => State::Offered,
-                    Err(e) => State::Failed(e.to_string()),
+                    Err(e) => failed("The download", &e),
                 };
                 cx.notify();
             })
@@ -365,6 +375,7 @@ impl Update {
         let (Some(install), Some(package)) = (self.install.clone(), self.package.take()) else {
             return Task::ready(false);
         };
+        logger::info("update", "It is being installed");
         self.state = State::Installing;
         cx.notify();
         let applied = blocking::run(cx, move || install.apply(&package));
@@ -375,7 +386,7 @@ impl Update {
                 Ok(()) => true,
                 Err(e) => {
                     this.update(cx, |u, cx| {
-                        u.state = State::Failed(e.to_string());
+                        u.state = failed("The installation", &e);
                         cx.notify();
                     })
                     .ok();
@@ -383,17 +394,6 @@ impl Update {
                 }
             },
         )
-    }
-
-    /// Installs the ready package and quits, for the new version to start.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
-        let applied = self.apply_ready(cx);
-        crate::spawn(cx, async move |cx| {
-            if applied.await {
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
     }
 }
 

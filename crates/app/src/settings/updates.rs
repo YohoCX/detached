@@ -9,18 +9,30 @@ use gpui_kit::{
 };
 use kernel::blocking;
 use kernel::update::{self, State, Update};
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{Button, button};
 use kit::patterns::{Setting, banner, setting, settings, settings_page};
 
 use super::cli::{Cli, cli};
 use crate::window::confirm;
-use crate::{actions, dock, pages, terminal};
+use crate::{actions, dock, pages, terminal, util};
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
     let core = kernel::core(cx).clone();
     let git = blocking::run(cx, move || api::env_info(&core));
+    let scope = Workspace::get(cx).scope().clone();
+    let (here, host) = (scope.id().is_local(), scope.remote_info(cx));
     cx.new(|cx| {
+        kernel::spawn_entity(cx, async move |this: WeakEntity<Updates>, cx| {
+            let log = host.await.ok().and_then(|host| host.log);
+            this.update(cx, |this, cx| {
+                this.log_file = log.map(|log| (log, here));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         kernel::spawn_entity(cx, async move |this: WeakEntity<Updates>, cx| {
             let git = git.await;
             this.update(cx, |this, cx| {
@@ -35,6 +47,7 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
             cli: cli(cx),
             git: None,
             log: None,
+            log_file: None,
             _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
         }
     })
@@ -70,6 +83,8 @@ struct Updates {
     cli: Entity<Cli>,
     git: Option<EnvInfo>,
     log: Option<Entity<super::log::LogSheet>>,
+    /// The path of the file, and whether it is on this machine.
+    log_file: Option<(String, bool)>,
     _update: Subscription,
 }
 
@@ -178,6 +193,17 @@ fn git(env: Option<&EnvInfo>) -> Setting {
     }
 }
 
+/// The file that the log is written to, on the machine the window looks at.
+fn log_file((path, here): (String, bool)) -> Setting {
+    let row = setting("settings.log.file", "Log file").says("settings.log.path", path.clone());
+    row.when(here, |row| {
+        row.control(
+            button("settings.log.reveal", util::REVEAL_LABEL)
+                .on_click(move |_, _, cx| util::reveal(path.clone().into(), cx)),
+        )
+    })
+}
+
 /// A service is updated where the other machines are.
 fn machines() -> Setting {
     setting("settings.update.service", "Detached runs here as a service")
@@ -254,7 +280,8 @@ impl Render for Updates {
                     .child(self.cli.clone())
                     .child(first)
                     .child(tour)
-                    .child(log),
+                    .child(log)
+                    .children(self.log_file.clone().map(log_file)),
             )
             .children(self.log.clone())
     }

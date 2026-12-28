@@ -3,6 +3,7 @@
 use super::acceptance::ancestor;
 use super::*;
 use crate::git::runner::{Kind, Opts, run};
+use crate::logger;
 use crate::state::Cancel;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +166,7 @@ pub fn delete_record(core: &AppState, ws: &str, id: &str) -> Result<()> {
         if let Some(dir) = manifest.parent() {
             fs::remove_dir_all(dir)?;
         }
+        logger::info("mission", format!("{} is deleted", provision::told(&set)));
     }
     let folders: Vec<_> = chat_root(core, ws, id).into_iter().collect();
     let _ = crate::chat_index::archive_session(core, ws, id, &folders);

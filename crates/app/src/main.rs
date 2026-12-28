@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use detached_app::{actions, files, keymap, owner, shell};
+use detached_core::logger;
+use detached_core::owner::Bound;
 use detached_core::state::AppState;
+use detached_core::store::Tiers;
 use gpui_kit::{App, QuitMode, WindowingRequest};
 use kernel::host::{self, Identity};
 use kernel::ui_state;
@@ -56,37 +60,25 @@ fn main() {
     } else {
         files::cli_paths(&args)
     };
-    // Ownership is taken atomically before boot migrations; another launch hands off and exits.
-    let bound = if !smoke && !session {
-        let tiers = match detached_core::store::Tiers::detect() {
-            Ok(t) => t,
-            Err(e) => fail(e),
-        };
-        match owner::claim_or_handoff(&tiers.data, headless, &paths) {
-            Ok(Some(bound)) => Some(bound),
-            Ok(None) => return,
-            #[cfg(target_os = "linux")]
-            Err(e) if service && detached_core::owner::is_in_use(&e) => {
-                eprintln!("detached: {e}");
-                std::process::exit(owner::service::OWNER_IN_USE);
-            }
-            Err(e) => fail(e),
-        }
+    let kind = if smoke {
+        "a trial start"
+    } else if session {
+        "one session of the console"
+    } else if service {
+        "the host service"
+    } else if headless {
+        "a host without a window"
     } else {
-        None
+        "the app with its windows"
     };
-    #[cfg(target_os = "macos")]
-    if bound.is_some()
-        && let Some(exe) = detached_core::update::recover_running_app().unwrap_or_else(|e| fail(e))
-    {
-        use std::os::unix::process::CommandExt;
-        drop(bound);
-        fail(
-            std::process::Command::new(exe)
-                .args(std::env::args_os().skip(1))
-                .exec(),
-        );
-    }
+    let bound = if smoke || session {
+        start_log(kind);
+        None
+    } else if let Some(bound) = claim(kind, headless, service, &paths) {
+        Some(bound)
+    } else {
+        return;
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if bound.is_some()
         && let Ok(dir) = detached_core::paths::config_dir()
@@ -134,6 +126,8 @@ fn main() {
         }
     });
     app.run(move |cx: &mut App| {
+        cx.on_app_quit(|_| async { logger::end("Detached quits") })
+            .detach();
         gpui_kit::init(cx);
         cx.set_app_identity("com.w-devs.detached", "Detached");
         actions::init(cx);
@@ -204,6 +198,41 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+/// Takes the data directory before boot migrations, atomically. Another launch hands off to its owner, and gets None.
+fn claim(kind: &str, headless: bool, service: bool, paths: &[PathBuf]) -> Option<Bound> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = service;
+    let tiers = Tiers::detect().unwrap_or_else(|e| fail(e));
+    let bound = match owner::claim_or_handoff(&tiers.data, headless, paths) {
+        Ok(bound) => bound?,
+        #[cfg(target_os = "linux")]
+        Err(e) if service && detached_core::owner::is_in_use(&e) => {
+            eprintln!("detached: {e}");
+            std::process::exit(owner::service::OWNER_IN_USE);
+        }
+        Err(e) => fail(e),
+    };
+    start_log(kind);
+    #[cfg(target_os = "macos")]
+    if let Some(exe) = detached_core::update::recover_running_app().unwrap_or_else(|e| fail(e)) {
+        use std::os::unix::process::CommandExt;
+        drop(bound);
+        logger::end("The update was not finished: the version before it starts");
+        fail(
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .exec(),
+        );
+    }
+    Some(bound)
+}
+
+fn start_log(kind: &str) {
+    if let Ok(tiers) = Tiers::detect() {
+        logger::start(&tiers.data, kind);
+    }
 }
 
 /// Runs as the helper of one terminal, when started as one.
@@ -326,6 +355,8 @@ fn no_display() -> bool {
 
 fn fail(e: impl std::fmt::Display) -> ! {
     eprintln!("detached: {e}");
+    start_log("a start that failed");
+    logger::end(&format!("Detached cannot go on: {e}"));
     std::process::exit(1);
 }
 

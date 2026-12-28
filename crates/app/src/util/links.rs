@@ -62,6 +62,18 @@ pub(crate) fn outside(
     })
 }
 
+/// The OS-specific label for `file.reveal`.
+pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else {
+    "Show in Folder"
+};
+
+/// Shows the file at `path` in the file manager.
+pub(crate) fn reveal(path: PathBuf, cx: &mut App) {
+    notice_failure(outside(path, os::reveal_path, cx), cx);
+}
+
 /// Opens `folder` in the file manager.
 pub(crate) fn open_folder(folder: PathBuf, cx: &mut App) {
     notice_failure(outside(folder, os::open_path, cx), cx);

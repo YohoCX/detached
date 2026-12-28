@@ -2,8 +2,10 @@
 
 use std::fs;
 
+use detached_app::files::REVEAL_LABEL;
 use detached_core::adapters::CLAUDE;
 use detached_core::limits::{self, Limit};
+use detached_core::logger;
 
 use crate::common::{self, mission::topic};
 use crate::hand::{Person, Place, everywhere};
@@ -45,6 +47,23 @@ everywhere!(what_went_wrong_is_in_the_log, |place| {
     me.press("Clear");
     me.sees("Nothing has gone wrong.");
 });
+
+everywhere!(
+    the_log_file_is_found_on_the_machine_that_wrote_it,
+    |place| {
+        let me = &mut Person::at(place, |sb| drop(common::pushed(sb, "api")));
+        me.opens_settings("General", "Updates");
+        me.sees("Log file");
+        let file = logger::path(&me.sb.state.data_dir);
+        me.sees(&file.display().to_string());
+        if place == Place::OtherMachine {
+            me.sees_no(REVEAL_LABEL);
+        } else {
+            me.press(REVEAL_LABEL);
+            me.finder_shows("logs/detached.log");
+        }
+    }
+);
 
 everywhere!(the_menu_says_when_a_limit_is_near, |place| {
     let me = &mut Person::at(place, |sb| {

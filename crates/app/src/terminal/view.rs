@@ -1,26 +1,25 @@
-//! A session's screen: styled texts per row, the cursor and the selection as runs.
+//! A session's screen: its rows, the cursor and what lies over them, and the mouse.
 
 use std::time::Instant;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Bounds, Context, ElementInputHandler, Font, FontFallbacks, FontStyle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle,
-    Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, rgb, size, transparent_black,
+    App, Bounds, Context, ElementInputHandler, Font, FontFallbacks, Hsla, InteractiveElement,
+    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent, StatefulInteractiveElement,
+    Styled, Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, size,
 };
 use kernel::workspace::Workspace;
 use kit::basis::{panel, row, small, tiny};
 use kit::colors;
 use kit::controls::{Button, button};
-use kit::find::mark;
-use kit::theme::Colors;
-use kit::tokens::{HAIR, height, space, width};
+use kit::tokens::{height, space, width};
 
-use super::ghostty::{self, Cell, Cursor, Gesture, MatchSpan, Rgb, Shape, Term};
+use super::cells::{Piece, row_labels, rows};
+use super::ghostty::{self, Cursor, Gesture, Rgb};
 use super::links;
 use super::session::{Grid, Session};
+use super::shapes::Fills;
 use crate::{remote, util};
 
 pub const CONTEXT: &str = "Terminal";
@@ -69,13 +68,14 @@ impl Render for Session {
             ..font(mono.clone())
         };
         let font_size = super::font::size(self.font_offset);
-        let line = px((f32::from(font_size) * 1.35).round());
+        // Whole device pixels, as the layout makes each row.
+        let line = window.pixel_snap(px((f32::from(font_size) * 1.35).round()));
         let id = window.text_system().resolve_font(&font);
         let advance = window.text_system().advance(id, font_size, 'm');
         let cell = size(advance.map_or(font_size * 0.6, |a| a.width), line);
         let c = colors(cx);
         let a11y_active = window.is_a11y_active() || cx.is_test();
-        let (rows, cursor, accessible) = self.frame_data(window, cx, a11y_active);
+        let (rows, fills, cursor, accessible) = self.frame_data(window, cx, a11y_active);
         let caret = self.caret(cursor, cell, window, cx);
         let mut row_labels = row_labels(&rows, a11y_active).map(Vec::into_iter);
         if let Some(hovered) = &self.hovered_link
@@ -104,7 +104,8 @@ impl Render for Session {
         let this = cx.entity();
         let input = this.clone();
         let focus = self.focus.clone();
-        let paint_input = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+        let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+            fills.paint(bounds.origin, cell, window);
             window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx);
         };
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
@@ -155,7 +156,7 @@ impl Render for Session {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(canvas(measure, paint_input).absolute().size_full())
+                    .child(canvas(measure, paint).absolute().size_full())
                     .children(rows.into_iter().enumerate().map(|(i, pieces)| {
                         let label = row_labels.as_mut().and_then(Iterator::next);
                         div()
@@ -165,13 +166,11 @@ impl Render for Session {
                             .relative()
                             .h(line)
                             .whitespace_nowrap()
-                            .children(pieces.into_iter().map(|p| {
-                                let runs = p.runs.into_iter().map(|r| run(r, &font)).collect();
-                                div()
-                                    .absolute()
-                                    .left(cell.width * p.col as f32)
-                                    .child(StyledText::new(p.text).with_runs(runs))
-                            }))
+                            .children(
+                                pieces
+                                    .into_iter()
+                                    .filter_map(|p| p.drawn(cell.width, &font)),
+                            )
                     }))
                     .children(link_overlays)
                     .child(caret)
@@ -222,12 +221,12 @@ fn attach_a11y<E: StatefulInteractiveElement>(
 }
 
 type A11yOutput = (String, (usize, usize));
-type FrameData = (Vec<Vec<Piece>>, Option<Cursor>, Option<A11yOutput>);
+type FrameData = (Vec<Vec<Piece>>, Fills, Option<Cursor>, Option<A11yOutput>);
 
 impl Session {
     fn frame_data(&mut self, window: &Window, cx: &Context<Self>, a11y_active: bool) -> FrameData {
         let mut a11y_defer = None;
-        let (rows, cursor, find_status, accessible) = {
+        let (rows, fills, cursor, find_status, accessible) = {
             let mut term = super::lock(&self.term);
             let (find_status, matches) = if self.find.is_some() {
                 let status = term.search_refresh();
@@ -238,7 +237,7 @@ impl Session {
             };
             ghostty::Colors::get(cx).apply(&mut term);
             let focused = self.focus.is_focused(window);
-            let (rows, cursor) = rows(&mut term, focused, &matches, colors(cx));
+            let (rows, fills, cursor) = rows(&mut term, focused, &matches, colors(cx));
             let row_texts: Vec<String> = rows
                 .iter()
                 .map(|pieces| pieces.iter().map(|p| p.text.as_str()).collect())
@@ -251,7 +250,7 @@ impl Session {
                 a11y_defer = defer;
                 (snap.text.text().to_owned(), snap.selected_char_range())
             });
-            (rows, cursor, find_status, accessible)
+            (rows, fills, cursor, find_status, accessible)
         };
         match a11y_defer {
             Some(delay) if self.a11y_trailing.is_none() => {
@@ -269,7 +268,7 @@ impl Session {
         if let Some(status) = find_status {
             self.sync_find_count(status);
         }
-        (rows, cursor, accessible)
+        (rows, fills, cursor, accessible)
     }
 
     fn host_banner(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
@@ -534,173 +533,6 @@ fn number_of(b: MouseButton) -> u8 {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Style {
-    fg: Hsla,
-    bg: Option<Hsla>,
-    bold: bool,
-    italic: bool,
-    underline: bool,
-    strike: bool,
-}
-
-/// Cells from a column on, drawn as one text.
-struct Piece {
-    col: usize,
-    alone: bool,
-    text: String,
-    runs: Vec<(usize, Style)>,
-}
-
-/// Appends a cell to its row. A wide or non-ASCII one gets a piece of its own, so the cells after
-/// it keep their columns whatever its font's advance.
-fn push(row: &mut Vec<Piece>, col: usize, text: &str, style: Style, wide: bool) {
-    let alone = wide || !text.is_ascii();
-    if alone || row.last().is_none_or(|p| p.alone) {
-        row.push(Piece {
-            col,
-            alone,
-            text: String::new(),
-            runs: Vec::new(),
-        });
-    }
-    let Some(p) = row.last_mut() else {
-        return;
-    };
-    p.text.push_str(text);
-    match p.runs.last_mut() {
-        Some((n, s)) if *s == style => *n += text.len(),
-        _ => p.runs.push((text.len(), style)),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MatchKind {
-    None,
-    Hit,
-    Selected,
-}
-
-fn match_at(matches: &[MatchSpan], row: usize, col: usize) -> MatchKind {
-    let mut kind = MatchKind::None;
-    for m in matches {
-        if m.row == row && (m.start_col..=m.end_col).contains(&col) {
-            if m.selected {
-                return MatchKind::Selected;
-            }
-            kind = MatchKind::Hit;
-        }
-    }
-    kind
-}
-
-/// A cell's style; no background is the default one.
-fn style(c: &Cell, focused: bool, hit: MatchKind, t: Colors) -> Style {
-    let a = c.attrs;
-    let (mut fg, mut bg) = (c.fg.map_or(t.t1, hsla), c.bg.map(hsla));
-    if a.inverse {
-        (fg, bg) = (bg.unwrap_or(t.bg.blend(t.pane)), Some(fg));
-    }
-    if a.dim {
-        fg = fg.opacity(0.7);
-    }
-    if a.hidden {
-        fg = transparent_black();
-    }
-    match hit {
-        MatchKind::None => {}
-        MatchKind::Hit => bg = Some(mark(t.wait, false)),
-        MatchKind::Selected => bg = Some(mark(t.wait, true)),
-    }
-    if c.selected {
-        bg = Some(t.selection());
-    }
-    let shape = c.cursor.map(|c| c.shape);
-    if shape == Some(Shape::Block) && focused {
-        (fg, bg) = (bg.unwrap_or(t.bg.blend(t.pane)), Some(t.t1));
-    }
-    Style {
-        fg,
-        bg,
-        bold: a.bold,
-        italic: a.italic,
-        underline: a.underline || shape.is_some_and(|s| s == Shape::Underline || !focused),
-        strike: a.strike,
-    }
-}
-
-fn row_labels(rows: &[Vec<Piece>], active: bool) -> Option<Vec<String>> {
-    active.then(|| {
-        rows.iter()
-            .map(|pieces| {
-                let mut text: String = pieces.iter().map(|p| p.text.as_str()).collect();
-                text.truncate(text.trim_end().len());
-                text
-            })
-            .collect()
-    })
-}
-
-/// The screen's rows, wide characters at their columns.
-fn rows(
-    term: &mut Term,
-    focused: bool,
-    matches: &[MatchSpan],
-    t: Colors,
-) -> (Vec<Vec<Piece>>, Option<Cursor>) {
-    let mut cursor = None;
-    let mut rows: Vec<Vec<Piece>> = Vec::new();
-    term.screen(|c| {
-        cursor = cursor.or(c.cursor);
-        if rows.len() <= c.row {
-            rows.resize_with(c.row + 1, Vec::new);
-        }
-        let hit = match_at(matches, c.row, c.col);
-        push(
-            &mut rows[c.row],
-            c.col,
-            c.text,
-            style(&c, focused, hit, t),
-            c.wide,
-        );
-    });
-    (rows, cursor)
-}
-
-fn run((len, s): (usize, Style), font: &Font) -> TextRun {
-    TextRun {
-        len,
-        font: Font {
-            weight: if s.bold {
-                FontWeight::BOLD
-            } else {
-                FontWeight::NORMAL
-            },
-            style: if s.italic {
-                FontStyle::Italic
-            } else {
-                FontStyle::Normal
-            },
-            ..font.clone()
-        },
-        color: s.fg,
-        background_color: s.bg,
-        underline: s.underline.then_some(UnderlineStyle {
-            thickness: HAIR,
-            color: Some(s.fg),
-            wavy: false,
-        }),
-        strikethrough: s.strike.then_some(StrikethroughStyle {
-            thickness: HAIR,
-            color: Some(s.fg),
-        }),
-    }
-}
-
-fn hsla(c: Rgb) -> Hsla {
-    rgb(u32::from_be_bytes([0, c.r, c.g, c.b])).into()
-}
-
 pub(super) fn rgb_of(c: Hsla) -> Rgb {
     let Rgba { r, g, b, .. } = c.to_rgb();
     let u = |v: f32| (v * 255.).round() as u8;
@@ -713,29 +545,6 @@ pub(super) fn rgb_of(c: Hsla) -> Rgb {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn a_non_ascii_cell_and_the_one_after_it_start_at_their_columns() {
-        let style = Style {
-            fg: transparent_black(),
-            bg: None,
-            bold: false,
-            italic: false,
-            underline: false,
-            strike: false,
-        };
-        let mut row = Vec::new();
-        for (col, c) in ["a", "b", "│", "\u{f07b}", "c", "d"]
-            .into_iter()
-            .enumerate()
-        {
-            push(&mut row, col, c, style, false);
-        }
-        let got: Vec<_> = row.iter().map(|p| (p.col, p.text.as_str())).collect();
-        assert_eq!(got, [(0, "ab"), (2, "│"), (3, "\u{f07b}"), (4, "cd")]);
-    }
-
     #[test]
     fn a_folder_begins_with_its_repository() {
         let named = |root: &str, path: &str| super::named("api", root, path);
@@ -745,31 +554,5 @@ mod tests {
             "api · retry/src"
         );
         assert_eq!(named("/dev/api", "/dev/api/src"), "api/src");
-    }
-
-    #[test]
-    fn row_labels_only_build_when_a11y_is_active() {
-        let style = Style {
-            fg: transparent_black(),
-            bg: None,
-            bold: false,
-            italic: false,
-            underline: false,
-            strike: false,
-        };
-        let mut r0 = Vec::new();
-        for (col, c) in ["h", "i", " ", " "].into_iter().enumerate() {
-            push(&mut r0, col, c, style, false);
-        }
-        let mut r1 = Vec::new();
-        for (col, c) in ["o", "k"].into_iter().enumerate() {
-            push(&mut r1, col, c, style, false);
-        }
-        let grid = vec![r0, r1];
-        assert!(row_labels(&grid, false).is_none());
-        assert_eq!(
-            row_labels(&grid, true),
-            Some(vec!["hi".to_string(), "ok".to_string()])
-        );
     }
 }

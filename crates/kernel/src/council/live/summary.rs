@@ -20,7 +20,7 @@ pub fn title_of(mode: &str, s: &record::Subject) -> String {
     title_parts(mode, &s.branch, &over)
 }
 
-fn title_parts(mode: &str, branch: &str, over: &Over) -> String {
+pub(super) fn title_parts(mode: &str, branch: &str, over: &Over) -> String {
     let mut mode = mode.replace('-', " ");
     if let Some(c) = mode.get_mut(..1) {
         c.make_ascii_uppercase();

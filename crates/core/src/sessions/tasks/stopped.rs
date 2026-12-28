@@ -70,7 +70,9 @@ pub fn stop_old_plans(core: &AppState) -> Vec<Stopped> {
         for dir in directories(&store.local.join("loop")).unwrap_or_default() {
             match stop(core, &dir) {
                 Ok(plan) => stopped.extend(plan),
-                Err(e) => eprintln!("the plan in {}: {e}", dir.display()),
+                Err(e) => {
+                    crate::logger::again("mission", format!("the plan in {}: {e}", dir.display()))
+                }
             }
         }
     }

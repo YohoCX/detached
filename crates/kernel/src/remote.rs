@@ -3,6 +3,7 @@ pub mod devices;
 mod client;
 mod host;
 mod projection;
+mod story;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +15,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::logger;
 use futures::channel::oneshot;
 use futures::future::{Either, LocalBoxFuture, Shared, select};
 use futures::{FutureExt, StreamExt, pin_mut};
@@ -76,6 +78,9 @@ pub struct HostInfo {
     pub version: String,
     pub service_active: bool,
     pub network: NetEndpoint,
+    /// Where its log file is.
+    #[serde(default)]
+    pub log: Option<String>,
 }
 
 type InfoFn = Rc<dyn Fn(&App) -> HostInfo>;
@@ -119,13 +124,18 @@ pub fn serve_relay_enroll(
 }
 
 pub(crate) fn host_info(cx: &App) -> HostInfo {
-    if let Some(provider) = cx.try_global::<InfoProvider>() {
-        return (provider.0)(cx);
-    }
+    let log = logger::path(&crate::core(cx).data_dir);
+    let info = match cx.try_global::<InfoProvider>() {
+        Some(provider) => (provider.0)(cx),
+        None => HostInfo {
+            version: Version::current().build,
+            service_active: crate::update::serving_host(cx),
+            ..HostInfo::default()
+        },
+    };
     HostInfo {
-        version: Version::current().build,
-        service_active: crate::update::serving_host(cx),
-        ..HostInfo::default()
+        log: Some(log.display().to_string()),
+        ..info
     }
 }
 

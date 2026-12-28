@@ -90,7 +90,6 @@ pub struct View {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MessageAction {
-    Join(Option<String>),
     Wake(bool),
 }
 
@@ -267,13 +266,6 @@ fn leave(saved: &mut Saved, id: &str) {
     saved.groups.retain(|g| !g.members.is_empty());
 }
 
-/// Moves session `id` into group `name`, made if new, or out of its group with None; a group left
-/// empty goes.
-pub fn join(cx: &mut App, id: &str, name: Option<String>) {
-    let done = action(cx, id, MessageAction::Join(name));
-    save_in_background(cx, done);
-}
-
 /// Groups `worker` with `conductor`; `wake` also turns the conductor's wake on.
 pub(super) fn join_worker(
     cx: &App,
@@ -348,28 +340,34 @@ pub(crate) fn action(cx: &App, id: &str, action: MessageAction) -> Task<Result<(
     write(
         cx,
         move |saved| {
-            let name = match action {
-                MessageAction::Join(name) => name,
-                MessageAction::Wake(true) => return Ok(saved.wake.insert(id)),
-                MessageAction::Wake(false) => return Ok(saved.wake.remove(&id)),
-            };
-            if group(saved, &id).map(|g| &g.name) == name.as_ref() {
-                return Ok(false);
-            }
-            leave(saved, &id);
-            if let Some(name) = name {
-                match saved.groups.iter_mut().find(|g| g.name == name) {
-                    Some(g) => g.members.push(id),
-                    None => saved.groups.push(Group {
-                        name,
-                        members: vec![id],
-                    }),
-                }
-            }
-            Ok(true)
+            Ok(match action {
+                MessageAction::Wake(true) => saved.wake.insert(id),
+                MessageAction::Wake(false) => saved.wake.remove(&id),
+            })
         },
         None,
     )
+}
+
+/// Moves session `id` into group `name`, made if new, or out of its group with None.
+#[cfg(test)]
+pub(crate) fn join(cx: &mut App, id: &str, name: Option<String>) {
+    let id = id.to_string();
+    let edit = move |saved: &mut Saved| {
+        leave(saved, &id);
+        if let Some(name) = name {
+            match saved.groups.iter_mut().find(|g| g.name == name) {
+                Some(g) => g.members.push(id),
+                None => saved.groups.push(Group {
+                    name,
+                    members: vec![id],
+                }),
+            }
+        }
+        Ok(true)
+    };
+    let done = write(cx, edit, None);
+    save_in_background(cx, done);
 }
 
 pub fn set_wake(cx: &mut App, id: &str, on: bool) {
