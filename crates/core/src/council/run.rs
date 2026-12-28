@@ -854,23 +854,10 @@ pub fn repin(core: &AppState, p: &Prepared, run: &str) -> Result<()> {
 /// folder. The events say which branches stay.
 pub fn teardown(core: &AppState, p: &Prepared, run: &str) -> Vec<Event> {
     let repo = Path::new(&p.subject.repo);
-    let mut kept = vec![];
-    for f in &p.finders {
-        let Some(branch) = &f.branch else { continue };
-        match tree::finish(core, repo, &f.cwd, branch, &p.subject.head_sha) {
-            Ok(tree::Left::Nothing) => {}
-            Ok(left) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: branch.clone(),
-                dirty: left == tree::Left::Dirty,
-            }),
-            Err(e) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: format!("{branch} ({e})"),
-                dirty: true,
-            }),
-        }
-    }
+    let sha = &p.subject.head_sha;
+    let kept = (p.finders.iter())
+        .filter_map(|f| tree::leave(core, repo, (&f.cwd, &f.name), f.branch.as_ref()?, sha))
+        .collect();
     if p.trust.trusted {
         _ = tree::remove(core, repo, &p.pinned);
         tree::prune(core, run);

@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::record::Event;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Cred, Kind, Opts, out};
@@ -105,33 +106,53 @@ pub enum Left {
     Nothing,
     /// Commits and a clean tree: the branch kept.
     Branch,
-    /// Uncommitted changes: the worktree and the branch kept.
+    /// Work that is not on the branch: the worktree and the branch kept.
     Dirty,
 }
 
 /// A finder's tree at the run's end, against the subject's `sha`.
 pub fn finish(core: &AppState, repo: &Path, path: &Path, branch: &str, sha: &str) -> Result<Left> {
     let env = core.env();
-    let dirty = !out(
-        &env,
-        path,
-        &["status", "--porcelain", "--untracked-files=all"],
-        Kind::Read,
-    )?
-    .trim()
-    .is_empty();
-    if dirty {
+    if ahead(&env, path, branch)? {
         return Ok(Left::Dirty);
     }
-    let head = out(&env, path, &["rev-parse", "HEAD"], Kind::Read)?;
+    let tip = worktree::sha(&env, path, &format!("refs/heads/{branch}"))?;
     remove(core, repo, path)?;
-    if head.trim() != sha {
+    if tip != sha {
         return Ok(Left::Branch);
     }
     locked(core, repo, || {
         worktree::hookless(&env, repo, &["branch", "-D", branch])
     })?;
     Ok(Left::Nothing)
+}
+
+/// `finish`, as the event that says what stays; a tree that cannot be read stays as it is.
+pub fn leave(
+    core: &AppState,
+    repo: &Path,
+    (path, participant): (&Path, &str),
+    branch: &str,
+    sha: &str,
+) -> Option<Event> {
+    let left = finish(core, repo, path, branch, sha).unwrap_or_else(|e| {
+        crate::logger::warn("council", format!("{branch} stays: {e}"));
+        Left::Dirty
+    });
+    (left != Left::Nothing).then(|| Event::Kept {
+        participant: participant.into(),
+        branch: branch.into(),
+        dirty: left == Left::Dirty,
+    })
+}
+
+/// Whether a finder's tree has edits, or commits on a detached HEAD, that its branch does not.
+fn ahead(env: &Env, tree: &Path, branch: &str) -> Result<bool> {
+    let read = |args: &[&str]| out(env, tree, args, Kind::Read);
+    let branch = format!("refs/heads/{branch}");
+    let edits = read(&["status", "--porcelain", "--untracked-files=all"])?;
+    Ok(!edits.trim().is_empty()
+        || read(&["rev-list", "--count", "HEAD", "--not", &branch])?.trim() != "0")
 }
 
 /// A worktree's own state for the verifiers' check: HEAD, the index's entries and the status with
@@ -662,12 +683,27 @@ mod tests {
             ["idle", "work", "dirty"].map(|w| finder(st, &repo, "run1", w, &sha).unwrap());
         sb.commit(&work, "b.txt", "b\n", "work");
         fs::write(dirty.join("c.txt"), "c").unwrap();
+        // On its branch, then back at the start: the branch holds the commit.
+        let (back, b4) = finder(st, &repo, "run1", "back", &sha).unwrap();
+        sb.commit(&back, "e.txt", "e\n", "back");
+        sb.git(&back, &["switch", "-q", "--detach", &sha]);
+        // No branch holds this one.
+        let (loose, b5) = finder(st, &repo, "run1", "loose", &sha).unwrap();
+        sb.git(&loose, &["switch", "-q", "--detach"]);
+        sb.commit(&loose, "g.txt", "g\n", "loose");
+        assert_eq!(finish(st, &repo, &back, &b4, &sha).unwrap(), Left::Branch);
+        assert_eq!(finish(st, &repo, &loose, &b5, &sha).unwrap(), Left::Dirty);
         assert_eq!(finish(st, &repo, &idle, &b1, &sha).unwrap(), Left::Nothing);
         assert_eq!(finish(st, &repo, &work, &b2, &sha).unwrap(), Left::Branch);
         assert_eq!(finish(st, &repo, &dirty, &b3, &sha).unwrap(), Left::Dirty);
         let branches = sb.git(&repo, &["branch", "--format=%(refname:short)"]);
         assert!(!branches.contains("idle") && branches.contains(&b2) && branches.contains(&b3));
         assert!(!idle.exists() && !work.exists() && dirty.exists());
+        for (tree, branch, file) in [(&dirty, &b3, "c.txt"), (&loose, &b5, "g.txt")] {
+            let e = merge(st, &repo, "main", branch).unwrap_err().to_string();
+            assert!(e.contains("is not on its branch"), "{e}");
+            assert!(tree.join(file).exists());
+        }
         merge(st, &repo, "main", &b2).unwrap();
         assert!(
             sb.path("r/b.txt").is_file(),
@@ -678,7 +714,8 @@ mod tests {
         let e = merge(st, &repo, "main", &second.1).unwrap_err();
         assert!(e.to_string().contains("not a fast-forward"));
         discard(st, &repo, &b3).unwrap();
-        assert!(!dirty.exists());
+        discard(st, &repo, &b5).unwrap();
+        assert!(!dirty.exists() && !loose.exists());
         remove(st, &repo, &pin).unwrap();
         assert!(!pin.exists());
     }
