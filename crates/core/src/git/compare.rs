@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::arg;
+use crate::git::branches::split_remote;
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::said::Refusal;
 use crate::types::CompareBase;
@@ -23,7 +24,7 @@ pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
     let head = ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"];
     let origin = run(env, repo, &head, Kind::Read, Opts::default())?;
     Some(origin.text().trim().to_string())
-        .filter(|b| !b.is_empty())
+        .filter(|b| !b.is_empty() && exists(b))
         .or_else(|| {
             [
                 "refs/remotes/origin/dev",
@@ -38,6 +39,36 @@ pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
             .map(String::from)
         })
         .ok_or_else(|| Error::Other("no default branch found; type one to compare with".into()))
+}
+
+/// The name of the default branch, without its server.
+pub(crate) fn default_branch(env: &Env, repo: &Path) -> Result<String> {
+    let full = default_base(env, repo)?;
+    Ok(branch_in(env, repo, &full).unwrap_or(full))
+}
+
+fn branch_in(env: &Env, repo: &Path, full: &str) -> Option<String> {
+    if let Some(here) = full.strip_prefix("refs/heads/") {
+        return Some(here.into());
+    }
+    let there = full.strip_prefix("refs/remotes/")?;
+    let remotes = out(env, repo, &["remote"], Kind::Read).ok()?;
+    let remotes: Vec<_> = remotes.lines().collect();
+    let named = split_remote(there, &remotes).or_else(|| there.split_once('/'));
+    Some(named?.1.into())
+}
+
+/// The branch that `reference` names here or on a server, without the server; none for a tag or a commit.
+pub(crate) fn branch_of(env: &Env, repo: &Path, reference: &str) -> Result<Option<String>> {
+    let resolve = |name: &str| {
+        let full = ["rev-parse", "--symbolic-full-name", "--verify"];
+        let args = [&full[..], &["--end-of-options", name]].concat();
+        out(env, repo, &args, Kind::Read)
+    };
+    let full = resolve(&format!("refs/remotes/{reference}"))
+        .or_else(|_| resolve(&format!("refs/heads/{reference}")))
+        .or_else(|_| resolve(reference))?;
+    Ok(branch_in(env, repo, full.trim()))
 }
 
 /// `base`, or the remote's default branch, with its merge base against HEAD.
@@ -55,7 +86,7 @@ pub fn with_base(env: &Env, repo: &Path, base: Option<&str>) -> Result<CompareBa
     with(env, repo, name, &[&reference])
 }
 
-/// The refs `target` may be, on the server and here.
+/// The refs to watch for `target`, as far as its name alone tells: on the server and here.
 pub(crate) fn target_refs(target: &str) -> [String; 2] {
     let here = target.strip_prefix("origin/").unwrap_or(target);
     [
@@ -66,8 +97,12 @@ pub(crate) fn target_refs(target: &str) -> [String; 2] {
 
 /// What `target`, on the server or here, does not have of the work that began at `began`.
 pub fn with_target(env: &Env, repo: &Path, target: &str, began: &str) -> Result<CompareBase> {
-    let [there, here] = target_refs(target);
-    let args = ["for-each-ref", "--format=%(refname)", &there, &here];
+    let there = format!("refs/remotes/{target}");
+    let mut args = vec!["for-each-ref", "--format=%(refname)", &there];
+    // An old mission may go to `HEAD`, which in its worktree is the work itself.
+    let here = (target != "HEAD").then(|| branch_of(env, repo, target).ok()?);
+    let here = here.flatten().map(|branch| format!("refs/heads/{branch}"));
+    args.extend(here.as_deref());
     let found = out(env, repo, &args, Kind::Read)?;
     // They come by name; the server's leads.
     let bases: Vec<_> = found.lines().rev().chain([arg(began)?]).collect();
@@ -158,6 +193,37 @@ mod tests {
         assert_eq!(left("main"), (mine.clone(), 0));
         sb.git(&repo, &["push", "-q", "origin", "main"]);
         assert_eq!(left("origin/main"), (mine, 0));
+    }
+
+    #[test]
+    fn work_in_the_local_target_is_counted_however_the_target_is_named() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let began = sb.git(&repo, &["rev-parse", "HEAD"]);
+        sb.git(&repo, &["remote", "rename", "origin", "team/up"]);
+        sb.git(&repo, &["remote", "set-head", "team/up", "main"]);
+        sb.git(&repo, &["checkout", "-qb", "topic"]);
+        sb.commit(&repo, "mine", "one", "mine");
+        let left = |target: &str| {
+            let base = with_target(&sb.state.env(), &repo, target, &began).unwrap();
+            base.merge_base
+        };
+        let targets = ["team/up/HEAD", "team/up/main", "main"];
+        assert_eq!(targets.map(left), [&began; 3].map(String::clone));
+        let mine = sb.git(&repo, &["rev-parse", "HEAD"]);
+        sb.git(&repo, &["branch", "-f", "main", "topic"]);
+        assert_eq!(targets.map(left), [&mine; 3].map(String::clone));
+        assert_eq!(left("HEAD"), began, "that names no target");
+    }
+
+    #[test]
+    fn a_default_branch_gone_from_the_server_is_not_compared_with() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let head = "refs/remotes/origin/HEAD";
+        sb.git(&repo, &["symbolic-ref", head, "refs/remotes/origin/old"]);
+        let base = with_base(&sb.state.env(), &repo, None).unwrap();
+        assert_eq!(base.base, "origin/main");
     }
 
     #[test]

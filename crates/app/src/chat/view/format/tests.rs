@@ -314,3 +314,28 @@ fn a_call_of_our_own_tools_reads_as_what_it_does() {
         "Finish the mission"
     );
 }
+
+#[test]
+fn a_line_that_reads_as_a_head_of_a_patch_is_shown_within_a_hunk() {
+    use super::DiffLine::*;
+    let patch = "--- a.sql\n+++ a.sql\n@@ -1,2 +1,2 @@\n--- old\n+++ new\n b\n--- b.sql\n";
+    let tool = Tool {
+        kind: Some("edit".into()),
+        input: Some(json!({ "changes": [{ "path": "a.sql", "diff": patch }] })),
+        ..Tool::default()
+    };
+    let lines = super::ask_diff(&tool).unwrap();
+    let kinds: Vec<_> = lines.iter().map(|(kind, text)| (*kind, &**text)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (Header, "--- a.sql"),
+            (Header, "+++ a.sql"),
+            (Header, "@@ -1,2 +1,2 @@"),
+            (Removed, "-- old"),
+            (Added, "++ new"),
+            (Context, "b"),
+            (Header, "--- b.sql"),
+        ]
+    );
+}

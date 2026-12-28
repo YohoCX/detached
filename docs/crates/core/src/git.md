@@ -110,7 +110,7 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
   a symlinked folder or a nested checkout (`files::working_path`).
 - `default_base` tries `origin/HEAD`, then `dev`, `main`, `master` on origin, then local.
 - `save_text` serializes saves process-wide; a checked save compares the disk text's SHA-256 with
-  the base and keeps CRLF and the final newline.
+  the base and keeps CRLF and the final newline; mixed endings and an emptied text stay as given.
 - `log`: 7 to 40 hex characters filter by hash prefix only; text or author filters drop the
   graph; 100 000 rows truncate.
 - Discovery stops at a `.git`, skips dot folders and `node_modules`; the first folder wins a repo.

@@ -749,6 +749,7 @@ pub fn make_forge(sb: &Sandbox, at: &Path) -> (Forge, Seed) {
                 stage: "build".into(),
                 status: Status::Success,
                 log: format!("\x1b[32mbuilt\x1b[0m {xss}\n"),
+                downstream: false,
             };
             Project {
                 forge: kind,

@@ -1872,6 +1872,7 @@ fn forge_reads_return_mr_threads_diff_issue_and_pipeline_job_logs(cx: &mut TestA
                         stage: "check".into(),
                         status: FakeStatus::Success,
                         log: "lint ok\n".into(),
+                        downstream: false,
                     },
                     FakeJob {
                         id: 52,
@@ -1879,6 +1880,7 @@ fn forge_reads_return_mr_threads_diff_issue_and_pipeline_job_logs(cx: &mut TestA
                         stage: "test".into(),
                         status: FakeStatus::Failed,
                         log: "\x1b[32mline1\x1b[0m\nline2\n\x1b[31mFAIL: assertion\x1b[0m\n".into(),
+                        downstream: false,
                     },
                 ],
                 source: Some("push".into()),

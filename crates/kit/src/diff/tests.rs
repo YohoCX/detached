@@ -89,7 +89,7 @@ fn one_column_has_the_deleted_lines_before_the_added_ones() {
         let at = |side, ix: Option<usize>| ix.map_or(0, |ix| file.at(side, ix).number);
         let numbers = rows.iter().map(|row| match row {
             Row::Hidden(count) => (*count, *count),
-            Row::Code(pair) => (at(Side::Old, pair.old), at(Side::New, pair.new)),
+            Row::Code(pair, _) => (at(Side::Old, pair.old), at(Side::New, pair.new)),
         });
         numbers.collect::<Vec<_>>()
     };
