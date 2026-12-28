@@ -344,9 +344,8 @@ pub fn now() -> i64 {
 /// The events of `dir`'s log with their times; a torn line is skipped.
 pub fn read(dir: &Path) -> Result<Vec<(i64, Event)>> {
     let log = fs::read(dir.join("events.jsonl"))?;
-    let lines = log
-        .split(|b| *b == b'\n')
-        .filter_map(|l| serde_json::from_slice::<Line>(l).ok());
+    let lines = log.split(|b| *b == b'\n');
+    let lines = lines.filter_map(|l| serde_json::from_slice::<Line>(l).ok());
     Ok(lines
         .map(|l| (super::timestamp(&l.at).unwrap_or_default(), l.event))
         .collect())

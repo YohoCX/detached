@@ -114,6 +114,11 @@ fn optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// A number that a manifest lacks is zero there.
+fn known(n: u64, or: u64) -> u64 {
+    if n == 0 { or } else { n }
+}
+
 pub fn import(path: &Path) -> Result<Run> {
     let name = |p: &Path| {
         p.file_name()
@@ -181,12 +186,8 @@ pub fn import(path: &Path) -> Result<Run> {
         if run.participants.is_empty() {
             run.participants = m.agents;
         }
-        if m.duration_ms != 0 {
-            run.duration_ms = m.duration_ms;
-        }
-        if m.tokens != 0 {
-            run.tokens = m.tokens;
-        }
+        run.duration_ms = known(m.duration_ms, run.duration_ms);
+        run.tokens = known(m.tokens, run.tokens);
     }
     // Interrupted rounds may have only events, even with a populated manifest.
     if !has_report && let Some(events) = optional(&path.join("events.jsonl"))? {

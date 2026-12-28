@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
-/// Recorded after an agent acknowledges a stop requested through Finish work.
 /// In the folder of a workspace.
 pub(crate) const HISTORY: &str = "work-history.json";
+/// Recorded after an agent acknowledges a stop requested through Finish work.
 pub const AGENT_STOPPED_BY_OWNER: &str = "Stopped at the owner’s request from Finish work";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
