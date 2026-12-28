@@ -42,10 +42,13 @@ view keeps its emulator and scrollback across link drops.
 - A tab of a host saves the `HostedPty` in its document, so after a restart it attaches to the same
   shell, from its first kept output.
 - The hosted viewer has no VT reply callback: the host is the only responder.
+- Blocks, lines and Powerline marks (`terminal/shapes.rs`) and the ground of cells are painted under
+  the text to whole device pixels; the font draws the rest. The row keeps every character.
 - Only the chords in `PASS` leave a terminal; every other key goes to the shell.
 
 ## Tests
 
 `crates/app/tests/person/shells.rs` and `person/terminals.rs`: work in terminals here and on another
 machine, over a broken line and a restart. `crates/app/tests/terminal.rs`: drawing, input methods and
-replies to programs. Run `cargo test --workspace --test person -- shells:: terminals::`.
+replies to programs. The self-test of `crates/app/tests/drive.rs` looks for gaps in a picture of full
+blocks. Run `cargo test --workspace --test person -- shells:: terminals::`.

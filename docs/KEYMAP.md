@@ -145,9 +145,6 @@ scrolling or a focus change dismisses the labels.
 | `panel.usage` | Usage (over a mission, or page) | Cmd+Shift+Space Q | 0.9.4 | Usage |
 | `extDoc.attach` | Attach external document to chat | — | 0.9.4 | plugins |
 | `terminal.selectAll` | Select all in the focused terminal | — | 0.10.0 | V7 |
-| `terminal.fontIncrease` | Increase font size in the focused terminal | — | 0.10.0 | V7 |
-| `terminal.fontDecrease` | Decrease font size in the focused terminal | — | 0.10.0 | V7 |
-| `terminal.fontReset` | Reset font size in the focused terminal | — | 0.10.0 | V7 |
 | `terminal.find` | Find in the focused terminal | Cmd+F | 0.10.0 | V7 |
 | `terminal.findNext` | Find next (older) match in the focused terminal | Cmd+G | 0.10.0 | V7 |
 | `terminal.findPrev` | Find previous (newer) match in the focused terminal | Cmd+Shift+G | 0.10.0 | V7 |

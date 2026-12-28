@@ -62,24 +62,6 @@ pub(super) fn register_actions(cx: &mut App) -> Vec<Registration> {
         ),
         actions::register_with_context(
             cx,
-            "terminal.fontIncrease",
-            available,
-            on_focused(|s, cx| s.change_font(1, cx)),
-        ),
-        actions::register_with_context(
-            cx,
-            "terminal.fontDecrease",
-            available,
-            on_focused(|s, cx| s.change_font(-1, cx)),
-        ),
-        actions::register_with_context(
-            cx,
-            "terminal.fontReset",
-            available,
-            on_focused(Session::reset_font),
-        ),
-        actions::register_with_context(
-            cx,
             "terminal.find",
             active_available,
             on_active(Session::open_find),
