@@ -47,9 +47,6 @@ pub fn map(
     let path = format!(":(literal){file}");
     let args = [
         "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
         "--no-renames",
         "--no-relative",
         "--inter-hunk-context=0",
@@ -60,7 +57,8 @@ pub fn map(
         &path,
     ];
     let diff = runner::out(env, repo, &args, Kind::Read)?;
-    if diff.lines().any(|l| l == "+++ /dev/null") {
+    let mut head = diff.lines().take_while(|l| !l.starts_with("@@"));
+    if head.any(|l| l == "+++ /dev/null") {
         return Ok((None, true));
     }
     Ok(shift(&hunks(&diff), line, end))
