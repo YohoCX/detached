@@ -64,7 +64,7 @@ Council subject's trust, which `council::marks` decides
   accepts from any process all land; the key is the repo string the caller passes.
 
 ## Tests
-- `crates/core/src/trust.rs`: `lists_what_would_run_and_skips_what_runs_nothing`,
+- `crates/core/src/trust/tests.rs`: `lists_what_would_run_and_skips_what_runs_nothing`,
   `trust_holds_until_a_file_changes_or_appears`,
   `the_watch_sees_a_trust_file_in_a_folder_made_after_it_started`,
   `the_watch_names_trust_files_and_their_folders_alone`,
