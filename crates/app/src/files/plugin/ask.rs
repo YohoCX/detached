@@ -105,28 +105,36 @@ impl PluginFile {
             return;
         };
         let environment = self.selected_env.clone();
-        self.keep_task = cx.spawn(async move |this, cx| {
+        let asked = self.fill.as_ref().map(|(fill, _)| fill.entity_id());
+        let is_own = move |(fill, _): &mut (Entity<Fill>, _)| Some(fill.entity_id()) == asked;
+        kernel::spawn_entity(cx, async move |this, cx| {
             for Filled { name, value, to } in values {
                 let (path, environment) = (file.path.clone(), environment.clone());
                 let kept = cx.update(|cx| {
                     (file.scope).plugin_file_keep(cx, path, environment, (name, value), to)
                 });
                 if let Err(error) = kept.await {
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some((fill, _)) = &this.fill {
-                            fill.update(cx, |fill, cx| fill.fail(error.to_string(), cx));
+                    return crate::tell(&this, cx, error.to_string(), |this, why, cx| {
+                        let Some(own) = this.fill.as_mut() else {
+                            return false;
+                        };
+                        let shown = is_own(own);
+                        if shown {
+                            own.0.update(cx, |fill, cx| fill.fail(why.to_owned(), cx));
                         }
+                        shown
                     });
-                    return;
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                let fill = this.fill.take();
-                this.then = fill.and_then(|(fill, _)| fill.read(cx).then());
+                if let Some((fill, _)) = this.fill.take_if(is_own) {
+                    this.then = fill.read(cx).then();
+                }
                 this.read(cx);
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     pub(super) fn show_read(&mut self, read: Rc<ReadResult>, cx: &mut Context<Self>) {

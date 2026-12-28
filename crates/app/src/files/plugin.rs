@@ -71,7 +71,6 @@ pub(super) struct PluginFile {
     env_task: Task<()>,
     run_task: Task<()>,
     wait_task: Task<()>,
-    keep_task: Task<()>,
     _subs: [Subscription; 2],
 }
 
@@ -122,7 +121,6 @@ impl PluginFile {
             env_task: Task::ready(()),
             run_task: Task::ready(()),
             wait_task: Task::ready(()),
-            keep_task: Task::ready(()),
             _subs,
         }
     }
@@ -217,7 +215,6 @@ impl PluginFile {
         self.read = Rc::default();
         self.fill = None;
         self.then = None;
-        self.keep_task = Task::ready(());
         self.fresh = false;
         self.failure = None;
         self.wants_env = false;

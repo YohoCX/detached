@@ -191,6 +191,25 @@ everywhere!(
     }
 );
 
+everywhere!(values_are_kept_though_the_file_is_closed_at_once, |place| {
+    let me = &mut Person::at(place, |sb| seed(sb, FORM));
+    me.sizes(1400., 1400.);
+    opens(me);
+    me.press_by(
+        "Choose an environment to fill in 4 variables",
+        "Environment",
+    );
+    me.press("dev");
+    me.press_by("Create the run", "Send");
+    me.sees("Fill in 2 values");
+    me.types("orders");
+    me.key("enter");
+    me.types("hunter2");
+    me.keys_at_once(&["enter", "secondary-w"]);
+    me.press("flow.demo");
+    me.sees("client_secret, secret");
+});
+
 everywhere!(what_another_run_makes_is_made_first, |place| {
     let text = "form\nrun Get a token\nsets auth\nrun List the runs\nAuthorization: {{auth}}\n";
     let me = &mut Person::at(place, |sb| {
