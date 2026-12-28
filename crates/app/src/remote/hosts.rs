@@ -205,7 +205,7 @@ impl Hosts {
         let pending = self.saves.pending.clone();
         let (done, wait) = oneshot::channel();
         self.saves.done = Some(wait);
-        let save = blocking::run(cx, move || {
+        let save = blocking::save(cx, move || {
             let mut result = Ok(());
             loop {
                 let edits = {

@@ -182,7 +182,7 @@ pub(super) fn for_issue<T>(
         };
         match call(&client) {
             Ok((status, value)) if status < 400 => return parse(&client, value),
-            Ok((404, value)) => last_err = Some(jira_error(404, &value)),
+            Ok((status @ (401 | 403 | 404), value)) => last_err = Some(jira_error(status, &value)),
             Ok((status, value)) => return Err(jira_error(status, &value)),
             Err(e) => last_err = Some(e),
         }

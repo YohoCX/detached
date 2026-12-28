@@ -153,7 +153,7 @@ impl Page {
     ) {
         let core = kernel::core(cx).clone();
         let taken = std::mem::take(&mut self.taken);
-        let saved = blocking::run(cx, move || {
+        let saved = blocking::save(cx, move || {
             let taken = taken.into_iter().map(|other| (other, Some("")));
             let changes: Vec<_> = taken.chain([(id, chord.as_deref())]).collect();
             core.write_keymap_overrides(&current, &changes)
@@ -176,7 +176,7 @@ impl Page {
         let current = bound.config.clone();
         let next = toggle_terminal_keys(id, bound, MAC);
         let core = kernel::core(cx).clone();
-        let saved = blocking::run(cx, move || core.write_keymap_terminal(&current, next));
+        let saved = blocking::save(cx, move || core.write_keymap_terminal(&current, next));
         self.shows(saved, |_, _, _| (), window, cx);
     }
 

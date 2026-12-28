@@ -314,16 +314,14 @@ pub fn euid() -> u32 {
 pub fn host_name() -> Option<String> {
     let name = std::env::var("HOSTNAME")
         .ok()
-        .filter(|s| !s.trim().is_empty());
-    #[cfg(unix)]
-    let name = name.or_else(sys_hostname);
-    let name = name?;
+        .filter(|s| !s.trim().is_empty())
+        .or_else(sys_hostname)?;
     let name = name.trim();
     let name = name.strip_suffix(".local").unwrap_or(name);
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Raw OS hostname (keeping `.local` on macOS), falling back to `host_name` on non-Unix.
+/// Raw OS hostname (keeping `.local` on macOS).
 pub fn sys_hostname() -> Option<String> {
     #[cfg(unix)]
     {
@@ -342,7 +340,7 @@ pub fn sys_hostname() -> Option<String> {
     }
     #[cfg(not(unix))]
     {
-        host_name()
+        std::env::var("COMPUTERNAME").ok()
     }
 }
 
@@ -466,8 +464,11 @@ pub fn shell(script: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new("cmd");
-        // cmd parses its own line; Rust's quoting would reach it as literal quotes.
-        cmd.arg("/C").raw_arg(script);
+        // cmd parses its own line, and only the first one: Rust's quoting would reach it as literal
+        // quotes, and `/S` takes off the outer two.
+        let lines: Vec<_> = script.lines().filter(|l| !l.trim().is_empty()).collect();
+        cmd.args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{}\"", lines.join(" & ")));
         cmd
     }
 }

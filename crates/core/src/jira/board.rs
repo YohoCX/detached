@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use super::client::{Client, jira_error, json_id, parse_issue};
@@ -90,6 +92,15 @@ fn parse_board_columns(v: &Value) -> Vec<JiraBoardColumn> {
         .collect()
 }
 
+fn parse_sprint(v: &Value) -> Option<JiraSprint> {
+    Some(JiraSprint {
+        id: v["id"].as_u64()?,
+        name: v["name"].as_str().unwrap_or_default().to_string(),
+        start_date: v["startDate"].as_str().map(String::from),
+        end_date: v["endDate"].as_str().map(String::from),
+    })
+}
+
 pub fn board_issues(
     state: &AppState,
     account_id: Option<&str>,
@@ -103,32 +114,26 @@ pub fn board_issues(
             if status >= 400 {
                 return Err(jira_error(status, &sv));
             }
-            let Some(first) = sv["values"].as_array().and_then(|a| a.first()) else {
-                return Ok(JiraBoardIssues {
-                    sprint: None,
-                    issues: Vec::new(),
-                });
-            };
-            let Some(sprint_id) = first["id"].as_u64() else {
-                return Ok(JiraBoardIssues {
-                    sprint: None,
-                    issues: Vec::new(),
-                });
-            };
-            let sprint = JiraSprint {
-                id: sprint_id,
-                name: first["name"].as_str().unwrap_or_default().to_string(),
-                start_date: first["startDate"].as_str().map(String::from),
-                end_date: first["endDate"].as_str().map(String::from),
-            };
-            let issues = paginate_agile_issues(
-                &client,
-                &format!("/sprint/{sprint_id}/issue?fields={AGILE_FIELDS}"),
-            )?;
-            Ok(JiraBoardIssues {
-                sprint: Some(sprint),
-                issues,
-            })
+            let active = sv["values"].as_array().into_iter().flatten();
+            let sprints: Vec<_> = active.filter_map(parse_sprint).collect();
+            let mut issues: Vec<JiraIssue> = Vec::new();
+            for sprint in &sprints {
+                // Jira Cloud is to move these addresses to /rest/software/1.0.
+                let path = format!(
+                    "/board/{}/sprint/{}/issue?fields={AGILE_FIELDS}",
+                    board.id, sprint.id
+                );
+                issues.extend(paginate_agile_issues(&client, &path)?);
+            }
+            let mut seen = HashSet::new();
+            issues.retain(|i| seen.insert(i.key.clone()));
+            let sprint = sprints.into_iter().reduce(|all, next| JiraSprint {
+                name: format!("{}, {}", all.name, next.name),
+                start_date: None,
+                end_date: None,
+                ..all
+            });
+            Ok(JiraBoardIssues { sprint, issues })
         }
         JiraBoardType::Kanban => {
             let jql = forge::enc(KANBAN_JQL);
