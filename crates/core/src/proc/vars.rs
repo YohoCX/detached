@@ -84,7 +84,10 @@ pub fn parent(env: &Env) -> impl Fn(&str) -> Option<OsString> + '_ {
 
 /// An API key alone would move a subscriber to paying by use.
 pub(super) fn login<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
-    let get = |name| (env.login.iter().find(|(k, _)| k == name)).map(|(_, v)| v.as_str());
+    let get = |name| {
+        let mut set = env.login.iter().filter(|(k, v)| k == name && !v.is_empty());
+        set.next().map(|(_, v)| v.as_str())
+    };
     get(name).filter(|_| name != "ANTHROPIC_API_KEY" || get("ANTHROPIC_BASE_URL").is_some())
 }
 

@@ -13,13 +13,9 @@ use serde_json::Value;
 pub fn home(core: &AppState) -> Option<PathBuf> {
     let env = core.env();
     let var = proc::parent(&env);
-    var("CODEX_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            var(key).map(PathBuf::from).map(|p| p.join(".codex"))
-        })
+    let dir = |key: &str| var(key).filter(|p| !p.is_empty()).map(PathBuf::from);
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    dir("CODEX_HOME").or_else(|| Some(dir(home)?.join(".codex")))
 }
 
 pub(crate) fn rollouts(

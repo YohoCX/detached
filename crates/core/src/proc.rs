@@ -72,8 +72,7 @@ pub(crate) fn toolchains(
         "JAVA_HOME",
     ] {
         let configured = get(key).filter(|value| !value.is_empty());
-        let configured = configured.or_else(|| login(&env, key).map(Into::into));
-        if let Some(value) = configured.filter(|value| !value.is_empty()) {
+        if let Some(value) = configured.or_else(|| login(&env, key).map(Into::into)) {
             vars.retain(|(name, _)| name != key);
             vars.push((key.into(), value));
         }

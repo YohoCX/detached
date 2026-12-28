@@ -971,7 +971,25 @@ fn a_codex_chat_turns_off_each_server_of_the_user_s_config_and_the_project_layer
     let (acp, sb) = (Acp::default(), codex());
     let user = "model = \"x\"\n[mcp_servers.mine]\ncommand = \"srv\"\n\
         [mcp_servers.mine.env]\nTOKEN = \"secret\"\n[mcp_servers.both]\nurl = \"https://x.test\"\n";
-    std::fs::write(sb.path("codex-home/config.toml"), user).unwrap();
+    let home = sb.path("person");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(home.join(".codex/config.toml"), user).unwrap();
+    let mut env = sb.state.env.write().unwrap();
+    let homes = ["CODEX_HOME", "HOME", "USERPROFILE"];
+    env.vars.retain(|(k, _)| !homes.contains(&k.as_str()));
+    // Windows sets no HOME.
+    let (set, unset) = match cfg!(windows) {
+        true => ("USERPROFILE", "HOME"),
+        false => ("HOME", "USERPROFILE"),
+    };
+    for (key, value) in [
+        ("CODEX_HOME", ""),
+        (unset, ""),
+        (set, home.to_str().unwrap()),
+    ] {
+        env.vars.push((key.into(), value.into()));
+    }
+    drop(env);
     let layer = sb.dir.path().join(".codex");
     std::fs::create_dir_all(&layer).unwrap();
     let project = "[mcp_servers.repo]\ncommand = \"r\"\n[mcp_servers.both]\nenabled = true\n";
