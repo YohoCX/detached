@@ -119,8 +119,8 @@ fn silent_remote_win(sb: &Sandbox) -> (PathBuf, PathBuf) {
         &script,
         format!(
             "$PID | Set-Content -LiteralPath '{0}.tmp'\r\n\
-                 Move-Item -LiteralPath '{0}.tmp' -Destination '{0}'\r\n\
-                 Start-Sleep -Seconds 60\r\n",
+             Move-Item -LiteralPath '{0}.tmp' -Destination '{0}'\r\n\
+             Start-Sleep -Seconds 60\r\n",
             pid.display()
         ),
     )
@@ -211,10 +211,10 @@ fn a_stalled_write_is_terminated_gracefully_and_reports_uncertainty() {
     std::fs::write(work.join("edit"), "edited").unwrap();
     sb.git(&work, &["add", "edit"]);
     sb.hook(
-            &work,
-            "pre-commit",
-            "trap 'echo stopped > hook-stopped; exit 1' TERM\necho ready >&2\nwhile :; do sleep 30; done",
-        );
+        &work,
+        "pre-commit",
+        "trap 'echo stopped > hook-stopped; exit 1' TERM\necho ready >&2\nwhile :; do sleep 30; done",
+    );
     let lines = Mutex::new(Vec::<String>::new());
     let progress = |l: &str| lines.lock().unwrap().push(l.to_string());
     let start = Instant::now();
@@ -273,10 +273,10 @@ fn a_cancelled_write_reports_stopping_and_releases_the_repo_lock_on_exit() {
     std::fs::write(work.join("edit"), "edited").unwrap();
     sb.git(&work, &["add", "edit"]);
     sb.hook(
-            &work,
-            "pre-commit",
-            "trap 'echo stopped > hook-stopped; exit 1' TERM\necho ready >&2\nwhile :; do sleep 30; done",
-        );
+        &work,
+        "pre-commit",
+        "trap 'echo stopped > hook-stopped; exit 1' TERM\necho ready >&2\nwhile :; do sleep 30; done",
+    );
     let cancel = Cancel::default();
     let lines = Mutex::new(Vec::<String>::new());
     let progress = |l: &str| {

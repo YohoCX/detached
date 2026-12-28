@@ -132,7 +132,7 @@ fn create_copies_installs_and_remove_tears_down_and_keeps_the_branch() {
         &repo,
         &format!(
             "copies = [\".env\", \".env.local\"]\ninstall = \"echo installed> install.log\"\n\
-                 teardown = 'echo down> \"{}\"'\n",
+             teardown = 'echo down> \"{}\"'\n",
             torn.display()
         ),
     );
