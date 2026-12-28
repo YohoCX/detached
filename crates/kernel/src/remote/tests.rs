@@ -313,6 +313,23 @@ fn a_silent_link_drops_calls_and_keeps_cached_state_until_the_host_is_down(
 }
 
 #[gpui::test]
+fn a_call_whose_line_broke_says_so_and_not_that_the_machine_is_old(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let first = snapshot("v", 1, REPO);
+    foreground.block_test(welcome(&mut feed, &ticket("boot", 1), first));
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let missions = cx.read(|cx| scope.ledger(cx));
+    drop(foreground.block_test(pipes.next()).unwrap());
+    let Err(error) = foreground.block_test(missions) else {
+        panic!("the list came over a broken line");
+    };
+    assert_eq!(error.to_string(), closed().to_string());
+}
+
+#[gpui::test]
 fn dropping_the_host_closes_its_active_subscription(cx: &mut TestAppContext) {
     let mut host = cx.new_app();
     let _dir = crate::boot(&mut host);

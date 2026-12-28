@@ -27,8 +27,6 @@ use crate::workset::{self, Change, Except};
 use crate::workspace::Workspace;
 use crate::{chat, session};
 
-const NO_LEDGER: &str = "The host sent no history. Update Detached there to see it here.";
-
 type Inspection<T> = std::result::Result<T, String>;
 pub type InspectWorktrees = Vec<(Member, Inspection<Cleanup>)>;
 
@@ -237,32 +235,25 @@ impl Scope {
     }
 
     pub fn preview_delete(&self, cx: &App, ids: Vec<String>) -> Task<Result<Vec<Plan>>> {
-        let task = self.workset_query(cx, WorksetQuery::DeletePreview(ids), |reply| match reply {
+        self.workset_query(cx, WorksetQuery::DeletePreview(ids), |reply| match reply {
             WorksetReply::Deletions(plans) => Some(plans),
             _ => None,
-        });
-        let text = "The host could not check the deletion. If it runs an older Detached, update it to delete archived sessions.";
-        let remote = !self.id.is_local();
-        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, text)))
+        })
     }
 
     /// Every mission of the machine, deleted ones included, whatever the workspace.
     pub fn ledger(&self, cx: &App) -> Task<Result<Vec<Line>>> {
-        let task = self.workset_query(cx, WorksetQuery::Ledger, |reply| match reply {
+        self.workset_query(cx, WorksetQuery::Ledger, |reply| match reply {
             WorksetReply::Ledger(lines) => Some(lines),
             _ => None,
-        });
-        let remote = !self.id.is_local();
-        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, NO_LEDGER)))
+        })
     }
 
     pub fn usage(&self, cx: &App, period: Period) -> Task<Result<Report>> {
-        let task = self.workset_query(cx, WorksetQuery::Usage(period), |reply| match reply {
+        self.workset_query(cx, WorksetQuery::Usage(period), |reply| match reply {
             WorksetReply::Usage(report) => Some(*report),
             _ => None,
-        });
-        let remote = !self.id.is_local();
-        cx.spawn(async move |_| task.await.map_err(|e| older_host(e, remote, NO_LEDGER)))
+        })
     }
 
     pub fn seen_models(&self, cx: &App) -> Task<Result<Vec<String>>> {
@@ -564,14 +555,6 @@ fn apply(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>
             Ok(Reply::Workset(WorksetReply::Saved(set)))
         },
     )
-}
-
-/// A host that predates the call drops the pipe on a request it cannot decode.
-fn older_host(error: Error, remote: bool, text: &str) -> Error {
-    match error {
-        Error::Link(_) if remote => Error::Other(text.into()),
-        error => error,
-    }
 }
 
 fn check_idle(
