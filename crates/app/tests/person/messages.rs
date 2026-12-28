@@ -504,10 +504,14 @@ fn a_message_the_agent_has_is_not_sent_again_after_its_machine_restarts() {
     me.news_is_late();
     me.goes_to("Retry payments");
     me.answers_are_lost(true);
-    me.types("Refunds too\nfake: say They go; first heard say ok");
+    me.types("Refunds too\nfake: say They go");
     me.key("enter");
     me.sees("It may not have arrived");
-    me.agent_makes("heard");
+    // Its app may read the answer later than the agent gives it.
+    me.over_there(|me| {
+        me.goes_to("Retry payments");
+        me.hears("They go");
+    });
     me.answers_are_lost(false);
     me.starts_anew_there();
     me.goes_to("Retry payments");

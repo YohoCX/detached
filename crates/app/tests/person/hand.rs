@@ -133,6 +133,12 @@ pub struct Look {
 }
 
 impl Look {
+    /// Whether `words` are written in a field.
+    pub fn holds(&self, words: &str) -> bool {
+        let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
+        self.things.iter().any(holds)
+    }
+
     pub fn of(cx: &mut VisualTestContext) -> Self {
         cx.update(Self::drawn)
     }
@@ -613,8 +619,7 @@ impl Person {
     #[track_caller]
     pub fn finds_written(&mut self, words: &str) {
         self.until(&format!("no field holds {words:?}"), |l| {
-            let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
-            l.things.iter().any(holds).then_some(())
+            l.holds(words).then_some(())
         });
     }
 
