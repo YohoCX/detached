@@ -71,7 +71,7 @@ Read the current branch's pipelines (or `pipelines(all: true)`) with jobs and fa
 ```
 By default `log` returns the last 200 lines of failed jobs and `null` for others; pass `log(tail: 500)` or `log(page: 1)` for more. After fixing or for a flake, retry the job (or `cancel_pipeline` / `run_pipeline`) and watch for completion:
 ```json
-{"action": "forge", "args": {"op": "retry_job", "repo": "<repo path>", "job": 42}}
+{"action": "forge", "args": {"op": "retry_job", "repo": "<repo path>", "pipeline": 123, "job": 42}}
 ```
 ```json
 {"action": "watch", "args": {"repo": "<repo path>"}}

@@ -133,7 +133,7 @@ pub struct Verdict {
     pub verdict: Judged,
     pub quote: String,
     pub body: Option<String>,
-    /// The `ref` of the earlier finding its brief shows that this one is the same issue as.
+    /// The `id` of the earlier finding its brief shows that this one is the same issue as.
     pub same_as: Option<String>,
 }
 

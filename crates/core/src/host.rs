@@ -15,7 +15,9 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use serde_json::{Value, json};
 
 pub use actions::*;
+#[cfg(test)]
 use schema::tools;
+use schema::tools_for;
 
 use crate::backend::Tools;
 
@@ -33,8 +35,10 @@ pub enum Role {
     Session,
     /// The session's own chat, which conducts its mission.
     Mission,
-    /// A worker or draft chat: no `define`, `council`, `tracker`, `jira` or `forge`.
+    /// A worker: no `council`, `tracker`, `jira` or `forge`.
     Worker,
+    /// A draft chat: read-only, no actions.
+    Draft,
     /// A task's worker: `proc`, `report_step` and `ask_lead` alone.
     Step,
     /// A Council participant or untrusted role: reports alone.
@@ -173,8 +177,17 @@ pub fn server_with(
     plugins: Option<Arc<dyn PluginHost>>,
     answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
 ) -> Tools {
+    server_for(role, None, plugins, answer)
+}
+
+pub fn server_for(
+    role: Role,
+    can: Option<&'static [&'static str]>,
+    plugins: Option<Arc<dyn PluginHost>>,
+    answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
+) -> Tools {
     let step = role == Role::Step;
-    let allow_plugins = role != Role::Participant;
+    let allow_plugins = !matches!(role, Role::Participant | Role::Draft);
     let has_plugins = allow_plugins && plugins.is_some();
     let notifier = has_plugins.then(|| Arc::new(Notifier::default()));
     let addr = Arc::new(OnceLock::new());
@@ -189,7 +202,13 @@ pub fn server_with(
         let p = &m["params"];
         let result = match m["method"].as_str().unwrap_or_default() {
             "initialize" => init_result(step, has_plugins, p),
-            "tools/list" => list_result(role, allow_plugins, plugins.as_deref(), notify.as_ref()),
+            "tools/list" => list_result(
+                role,
+                can,
+                allow_plugins,
+                plugins.as_deref(),
+                notify.as_ref(),
+            ),
             "prompts/list" if !step => match prompts_list(&answer) {
                 Ok(v) => v,
                 Err((code, message)) => {
@@ -263,11 +282,12 @@ fn init_result(step: bool, list_changed: bool, params: &Value) -> Value {
 
 fn list_result(
     role: Role,
+    can: Option<&[&str]>,
     allow_plugins: bool,
     plugins: Option<&dyn PluginHost>,
     notifier: Option<&Arc<Notifier>>,
 ) -> Value {
-    let mut listed = tools(role);
+    let mut listed = tools_for(role, can);
     if allow_plugins
         && let Some(plugins) = plugins
         && let Some(arr) = listed["tools"].as_array_mut()
@@ -316,6 +336,11 @@ fn call_builtin(
             )
         {
             return Err("This worker can only call proc, report_step or ask_lead.".into());
+        }
+        if role == Role::Draft
+            && let Call::Act(a) = &call
+        {
+            return Err(format!("This session cannot {}.", a.name()));
         }
         if matches!(role, Role::Participant | Role::Worker)
             && matches!(

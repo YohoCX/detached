@@ -240,7 +240,7 @@ fn stage_entry(data: &Path, entry: &Entry, cancel: &Cancel) -> Result<Staged> {
         return Err(Error::Other("The archive has no plugin.toml".into()));
     };
     let (files, links) = crate::store::read_capped(&folder, MAX)?;
-    let m = super::manifest(&files, &links)?;
+    let m = super::manifest_to_install(&files, &links)?;
     if m.id != entry.id {
         return Err(Error::Other(format!(
             "The archive holds plugin {}, expected {}",

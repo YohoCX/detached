@@ -95,18 +95,18 @@ impl Lines {
 /// `line` without terminal escapes and the control characters but tab and carriage return.
 pub(super) fn strip(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                Some('[') => _ = chars.find(|c| ('@'..='~').contains(c)),
-                Some(']') => _ = chars.find(|&c| c == '\x07' || c == '\x1b'),
-                _ => {}
-            },
-            '\t' | '\r' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
+    let mut i = 0;
+    while i < line.len() {
+        let rest = &line[i..];
+        if rest.starts_with('\x1b') {
+            i += crate::ansi::escape_len(rest);
+            continue;
         }
+        let c = rest.chars().next().unwrap();
+        if matches!(c, '\t' | '\r') || !c.is_control() {
+            out.push(c);
+        }
+        i += c.len_utf8();
     }
     out
 }

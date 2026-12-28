@@ -515,6 +515,14 @@ impl Manifest {
             self.mcp.as_ref().map_or(&self.binary, |m| &m.binary)
         }
     }
+
+    /// Warning for an already-installed tracker whose runner is unpinned; install and update refuse it.
+    pub fn tracker_warning(&self) -> Option<String> {
+        let run = self.tracker.as_ref()?.run.as_deref()?;
+        super::check_runner(run, "[tracker]")
+            .err()
+            .map(|e| e.to_string())
+    }
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {

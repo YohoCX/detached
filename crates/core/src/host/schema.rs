@@ -48,9 +48,10 @@ const STEP_ACTS: &str = "Manage a defined process with proc, report the committe
 
 const PARTICIPANT_ACTS: &str = "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work.";
 
-const CHAT_ACTS: &str = "Council reports (`report_finding`, `report_verdict`, `report_group`, \
-     `report_outcome`, `report_synthesis`, `report_idea`, `report_rank`, `done`); \
-     `proc` starts, stops or restarts a defined process; \
+const ASSEMBLE_ACTION: &str =
+    " `assemble` adds repo worktrees (`repos: []` lists workspace repos).";
+
+const CHAT_ACTS: &str = "`proc` starts, stops or restarts a defined process; \
      `define` creates or replaces one (both refused if its owner closed it to agents); \
      `gate` runs the `check` process where agents may work and returns `passed`, `exitCode`, `summary` \
      and `logQuery` for `detached_read`; \
@@ -58,12 +59,11 @@ const CHAT_ACTS: &str = "Council reports (`report_finding`, `report_verdict`, `r
      `watch` posts one inbox message when a process is ready or a pipeline ends, or cancels one with `stop`; \
      `council` starts a Council (same head, mode, depth, lenses and participants are reused; result arrives in \
      `inbox`; participants are refused); \
-     `assemble` adds repo worktrees (`repos: []` lists workspace repos); \
      `tracker` (alias `jira`) runs `transition`, `comment`, `assign` or `create` and returns `key` \
      and `status`; \
      `title` titles this chat.";
 
-const REPORTS: [&str; 8] = [
+const REPORTS: &[&str] = &[
     "report_finding",
     "report_verdict",
     "report_group",
@@ -74,99 +74,139 @@ const REPORTS: [&str; 8] = [
     "done",
 ];
 
-fn reports() -> Vec<Value> {
-    vec![
-        args::finding(),
-        args::verdict(),
-        args::group(),
-        args::outcome(),
-        args::synthesis(),
-        args::idea(),
-        args::rank(),
-        args::done(),
-    ]
-}
+const WORKER_LIST: &[&str] = &["proc", "define", "env", "gate", "send", "watch", "title"];
+const STEP_LIST: &[&str] = &["proc", "report_step", "ask_lead"];
+const CHAT_LIST: &[&str] = &[
+    "proc", "define", "env", "gate", "send", "watch", "council", "title", "tracker", "jira",
+    "forge",
+];
+const SESSION_LIST: &[&str] = &[
+    "proc",
+    "define",
+    "env",
+    "gate",
+    "send",
+    "watch",
+    "council",
+    "assemble",
+    "title",
+    "tracker",
+    "jira",
+    "forge",
+    "answer",
+    "finish_session",
+    "work",
+];
+const MISSION_LIST: &[&str] = &[
+    "proc",
+    "define",
+    "env",
+    "gate",
+    "send",
+    "watch",
+    "council",
+    "assemble",
+    "title",
+    "tracker",
+    "jira",
+    "forge",
+    "answer",
+    "finish_session",
+    "track",
+    "name",
+];
 
-pub(super) fn tools(role: Role) -> Value {
-    match role {
-        Role::Step => step(),
-        Role::Participant => listed(READS, PARTICIPANT_ACTS, args::act(&REPORTS, reports())),
-        Role::Worker => worker(),
-        Role::Chat | Role::Session | Role::Mission => chat(role),
+fn arg_schema(action: &str) -> Value {
+    match action {
+        "report_finding" => args::finding(),
+        "report_verdict" => args::verdict(),
+        "report_group" => args::group(),
+        "report_outcome" => args::outcome(),
+        "report_synthesis" => args::synthesis(),
+        "report_idea" => args::idea(),
+        "report_rank" => args::rank(),
+        "done" => args::done(),
+        "proc" => args::proc(),
+        "define" => args::define(),
+        "env" => args::env(),
+        "gate" => args::gate(),
+        "send" => args::send(),
+        "watch" => args::watch(),
+        "council" => args::council(),
+        "assemble" => args::assemble(),
+        "title" => args::title(),
+        "tracker" | "jira" => args::tracker(),
+        "forge" => args::forge(),
+        "answer" => args::answer(),
+        "finish_session" => args::finish_session(),
+        "work" => args::work(),
+        "track" => args::track(),
+        "name" => args::name(),
+        "report_step" => args::report(),
+        "ask_lead" => args::ask_lead(),
+        other => unreachable!("unknown action schema: {other}"),
     }
 }
 
-fn listed(reads: &str, acts: &str, act: Value) -> Value {
-    json!({"tools": [
-        {"name": READ, "inputSchema": args::read(), "description": reads},
-        {"name": ACT, "inputSchema": act, "description": acts},
-    ]})
+#[cfg(test)]
+pub(super) fn tools(role: Role) -> Value {
+    tools_for(role, None)
 }
 
-fn step() -> Value {
-    let act = args::object(
-        json!({"action": args::one_of(&["proc", "report_step", "ask_lead"]),
-            "args": {"anyOf": [args::proc(), args::report(), args::ask_lead()]}}),
-        &["action", "args"],
-    );
-    json!({"tools": [{"name": ACT, "inputSchema": act, "description": STEP_ACTS}]})
-}
-
-fn worker() -> Value {
-    let actions = ["proc", "define", "env", "gate", "send", "watch", "title"];
-    let args = vec![
-        args::proc(),
-        args::define(),
-        args::env(),
-        args::gate(),
-        args::send(),
-        args::watch(),
-        args::title(),
-    ];
-    listed(
-        READS,
-        &[WORKER_ACTS, ENV_ACT].concat(),
-        args::act(&actions, args),
-    )
-}
-
-fn chat(role: Role) -> Value {
-    let mut actions = REPORTS.to_vec();
-    actions.extend([
-        "proc", "define", "env", "gate", "send", "watch", "council", "assemble", "title",
-        "tracker", "jira", "forge",
-    ]);
-    let mut args = reports();
-    args.extend([
-        args::proc(),
-        args::define(),
-        args::env(),
-        args::gate(),
-        args::send(),
-        args::watch(),
-        args::council(),
-        args::assemble(),
-        args::title(),
-        args::tracker(),
-        args::tracker(),
-        args::forge(),
-    ]);
+pub(super) fn tools_for(role: Role, can: Option<&[&str]>) -> Value {
+    let base = match role {
+        Role::Draft => &[][..],
+        Role::Step => STEP_LIST,
+        Role::Participant => REPORTS,
+        Role::Worker => WORKER_LIST,
+        Role::Chat => CHAT_LIST,
+        Role::Session => SESSION_LIST,
+        Role::Mission => MISSION_LIST,
+    };
+    let actions: Vec<&str> = base
+        .iter()
+        .copied()
+        .filter(|a| can.is_none_or(|c| c.contains(a)))
+        .collect();
+    if role == Role::Step {
+        let tools = if actions.is_empty() {
+            vec![]
+        } else {
+            let args = actions.iter().map(|a| arg_schema(a)).collect();
+            vec![
+                json!({"name": ACT, "inputSchema": args::act(&actions, args), "description": STEP_ACTS}),
+            ]
+        };
+        return json!({"tools": tools});
+    }
     let mut reads = READS.to_owned();
-    let mut acts = [CHAT_ACTS, ENV_ACT, FORGE_ACTIONS].concat();
+    if role == Role::Mission {
+        reads.push_str(CONDUCTOR_READS);
+    }
+    let read_tool = json!({"name": READ, "inputSchema": args::read(), "description": reads});
+    if actions.is_empty() {
+        return json!({"tools": [read_tool]});
+    }
+    let mut acts = match role {
+        Role::Participant => PARTICIPANT_ACTS.to_owned(),
+        Role::Worker => [WORKER_ACTS, ENV_ACT].concat(),
+        Role::Chat | Role::Session | Role::Mission => [CHAT_ACTS, ENV_ACT, FORGE_ACTIONS].concat(),
+        Role::Draft | Role::Step => String::new(),
+    };
+    if actions.contains(&"assemble") {
+        acts.push_str(ASSEMBLE_ACTION);
+    }
     if matches!(role, Role::Session | Role::Mission) {
-        actions.extend(["answer", "finish_session"]);
-        args.extend([args::answer(), args::finish_session()]);
         acts.push_str(SESSION_ACTIONS);
     }
     if role == Role::Session {
-        actions.push("work");
-        args.push(args::work());
         acts.push_str(WORKER_ACTIONS);
     } else if role == Role::Mission {
-        actions.extend(["track", "name"]);
-        args.extend([args::track(), args::name()]);
         acts.push_str(MISSION_ACTIONS);
-        reads.push_str(CONDUCTOR_READS);
     }
-    listed(&reads, &acts, args::act(&actions, args))
+    let args = actions.iter().map(|a| arg_schema(a)).collect();
+    json!({"tools": [
+        read_tool,
+        {"name": ACT, "inputSchema": args::act(&actions, args), "description": acts},
+    ]})
 }

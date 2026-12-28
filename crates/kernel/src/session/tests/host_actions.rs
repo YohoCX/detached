@@ -585,14 +585,146 @@ fn host_tools_hides_forge_from_workers_and_draft_chats(cx: &mut TestAppContext) 
             .unwrap()
             .iter()
             .find(|t| t["name"] == "detached_act")
-            .unwrap()["inputSchema"]["properties"]["action"]["enum"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|a| a == "forge")
+            .is_some_and(|t| {
+                t["inputSchema"]["properties"]["action"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a == "forge")
+            })
     };
     assert!(has_forge(Identity::of(Kind::Chat, &f.repo)));
     assert!(!has_forge(Identity::fix()));
     assert!(!has_forge(Identity::of(Kind::Draft, &f.repo)));
     assert!(!has_forge(Identity::subject(&f.repo, None)));
+}
+
+#[gpui::test]
+fn host_tools_advertises_only_actions_the_identity_can_run(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = open(&f, Kind::Chat, cx);
+    let me = chat.downgrade();
+    let (tx, _rx) = mpsc::unbounded();
+    let mut session = Identity::of(Kind::Chat, &f.repo);
+    session.workset = Some(("ws".into(), "s".into()));
+    session.can = &[
+        "proc",
+        "define",
+        "env",
+        "gate",
+        "send",
+        "watch",
+        "council",
+        "assemble",
+        "work",
+        "answer",
+        "finish_session",
+        "title",
+        "jira",
+        "tracker",
+        "forge",
+    ];
+    let mut mission = session.clone();
+    mission.can = &[
+        "proc",
+        "define",
+        "env",
+        "gate",
+        "send",
+        "watch",
+        "council",
+        "assemble",
+        "work",
+        "answer",
+        "track",
+        "name",
+        "finish",
+        "finish_session",
+        "title",
+        "jira",
+        "tracker",
+        "forge",
+    ];
+    let mut step = Identity::fix();
+    step.can = &["proc", "report_step", "ask_lead"];
+    let scope = crate::host::Scope {
+        run: "r1".into(),
+        participant: "p1".into(),
+        finding: None,
+    };
+    let cases = [
+        ("chat", Identity::of(Kind::Chat, &f.repo)),
+        ("session", session),
+        ("mission", mission),
+        ("worker", Identity::fix()),
+        ("step", step),
+        ("draft", Identity::of(Kind::Draft, &f.repo)),
+        ("subject", Identity::subject(&f.repo, None)),
+        (
+            "finder",
+            Identity::participant(&f.repo, scope, &["report_finding", "done"]),
+        ),
+    ];
+    for (name, who) in cases {
+        let (can, has_workset) = (who.can, who.workset.is_some());
+        let tools = super::host_tools(who, me.clone(), tx.clone(), None, None);
+        let listed = tools(json!({"id": 1, "method": "tools/list"}))["result"]["tools"].clone();
+        let act = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "detached_act");
+        if can.is_empty() {
+            assert!(
+                act.is_none(),
+                "{name} has no actions but advertised {act:?}"
+            );
+            continue;
+        }
+        let act = act.unwrap_or_else(|| panic!("{name} missing detached_act"));
+        let actions: Vec<&str> = act["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        let schemas = act["inputSchema"]["properties"]["args"]["anyOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            schemas.len(),
+            actions.len(),
+            "{name} schema/action mismatch"
+        );
+        for a in &actions {
+            assert!(
+                can.contains(a),
+                "{name} advertised forbidden {a:?} ({can:?})"
+            );
+            assert!(*a != "assemble" || has_workset, "{name} lacks workset");
+        }
+        let desc = act["description"].as_str().unwrap();
+        assert_eq!(
+            desc.contains("`assemble`"),
+            actions.contains(&"assemble"),
+            "{name}: {desc}"
+        );
+        assert!(
+            can.contains(&"report_finding") || !desc.contains("Council reports"),
+            "{name}: {desc}"
+        );
+        match name {
+            "chat" => assert!(actions.contains(&"forge") && !actions.contains(&"assemble")),
+            "session" => assert!(actions.contains(&"assemble") && actions.contains(&"work")),
+            "mission" => {
+                assert!(
+                    actions.contains(&"assemble")
+                        && actions.contains(&"track")
+                        && !actions.contains(&"work")
+                );
+            }
+            "finder" => assert_eq!(actions, vec!["report_finding", "done"]),
+            _ => {}
+        }
+    }
 }

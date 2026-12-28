@@ -893,3 +893,122 @@ fn forge_act_sets_draft_closes_and_reopens_an_mr() {
         types::MrState::Open
     );
 }
+
+#[test]
+fn cookbook_forge_examples_pass_prepare() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let repo = sb.path("repos/app");
+    std::fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "main"]);
+    let sha = sb.commit(&repo, "f", "x\n", "initial");
+    sb.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{}/group/app.git", forge.gitlab()),
+        ],
+    );
+    sb.git(&repo, &["checkout", "-q", "-b", "feature"]);
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Kind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![Mr {
+                number: 1,
+                title: "Add feature".into(),
+                description: String::new(),
+                author: "tester".into(),
+                state: MrState::Open,
+                draft: false,
+                source_branch: "feature".into(),
+                target_branch: "main".into(),
+                base_sha: sha.clone(),
+                head_sha: sha.clone(),
+                source: None,
+            }],
+            pipelines: vec![FakePipeline {
+                id: 123,
+                r#ref: "feature".into(),
+                sha: sha.clone(),
+                status: Status::Failed,
+                jobs: vec![Job {
+                    id: 42,
+                    name: "test".into(),
+                    stage: "test".into(),
+                    status: Status::Failed,
+                    log: "boom\n".into(),
+                    downstream: false,
+                }],
+                source: Some("push".into()),
+            }],
+            issues: vec![],
+            git: None,
+        }],
+    });
+    api::save_account(
+        &sb.state,
+        AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: "GitLab".into(),
+            token: Some("gitlab-token".into()),
+        },
+    )
+    .unwrap();
+    let path = repo.display().to_string();
+    api::mr_action(
+        &sb.state,
+        &path,
+        1,
+        &MrAction::LineComment {
+            body: "Please handle nil".into(),
+            path: "a.rs".into(),
+            old_path: "a.rs".into(),
+            old_line: None,
+            new_line: Some(1),
+            base_sha: sha.clone(),
+            start_sha: sha.clone(),
+            head_sha: sha,
+        },
+    )
+    .unwrap();
+    let thread_id = api::mr_threads(&sb.state, &path, 1).unwrap()[0].id.clone();
+
+    let book = detached_core::playbooks::load("cookbook", None).unwrap();
+    let mut checked = 0;
+    for block in book
+        .split("```json\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+    {
+        let mut call: Value = serde_json::from_str(block).unwrap();
+        if call["action"] != "forge" {
+            continue;
+        }
+        if let Some(args) = call["args"].as_object_mut() {
+            for val in args.values_mut() {
+                if let Some(s) = val.as_str() {
+                    *val = Value::String(
+                        s.replace("<repo path>", &path)
+                            .replace("<thread id>", &thread_id),
+                    );
+                }
+            }
+        }
+        let act: ForgeAct = serde_json::from_value(call["args"].clone()).unwrap();
+        prepare_act(&sb.state, &path, "app", &act)
+            .unwrap_or_else(|e| panic!("cookbook forge example failed prepare: {block}\n{e}"));
+        checked += 1;
+    }
+    assert!(
+        checked >= 3,
+        "expected at least 3 forge examples, got {checked}"
+    );
+}

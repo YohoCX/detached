@@ -888,3 +888,271 @@ fn readme_files_section_is_short_and_every_json_block_parses() {
         assert!(seen_methods.contains(method), "missing {method} in guide");
     }
 }
+
+fn full_schema_toml(sha: &str) -> String {
+    format!(
+        r#"detached = 3
+id = "all-fields"
+name = "All Fields"
+description = "Every field"
+version = "1.0.0"
+themes = ["theme.json"]
+[[tabs]]
+id = "rows"
+title = "Rows"
+icon = "database"
+source = ["python3", "{{plugin_dir}}/run.py"]
+columns = [["name", "Name"]]
+detail = "info"
+url = "link"
+poll_secs = 15
+[[tabs.actions]]
+id = "act"
+title = "Act"
+run = ["python3", "{{plugin_dir}}/run.py"]
+confirm = "Run?"
+[[tabs]]
+id = "term"
+title = "Term"
+icon = "square-terminal"
+tui = ["python3", "{{plugin_dir}}/run.py"]
+[[actions]]
+id = "global"
+title = "Global"
+run = ["python3", "{{plugin_dir}}/run.py"]
+confirm = "Go?"
+output = "notice"
+[[schedules]]
+id = "sched"
+every_secs = 60
+run = ["python3", "{{plugin_dir}}/run.py"]
+[worktree]
+install = ["python3", "{{plugin_dir}}/run.py"]
+teardown = ["python3", "{{plugin_dir}}/run.py"]
+profile = "dev"
+base = "main"
+copies = [".env"]
+removes = "tmp"
+[tracker]
+run = ["python3", "{{plugin_dir}}/run.py"]
+[mcp]
+run = ["python3", "{{plugin_dir}}/run.py"]
+prefix = "af"
+tools = ["ping"]
+always_confirm = ["ping"]
+exposure = "direct"
+[docs]
+run = ["python3", "{{plugin_dir}}/run.py"]
+[[files]]
+extensions = ["csv"]
+names = ["Makefile"]
+run = ["python3", "{{plugin_dir}}/run.py"]
+private = "Data"
+[[secrets]]
+name = "API_KEY"
+title = "Key"
+description = "Desc"
+required = true
+default = "x"
+[[hooks]]
+id = "hk"
+on = ["pipeline.failed"]
+branches = ["main"]
+run = ["python3", "{{plugin_dir}}/run.py"]
+[[settings]]
+key = "mode"
+title = "Mode"
+kind = "enum"
+options = ["a", "b"]
+default = "a"
+[binary.linux-x86_64]
+url = "https://example.test/bin"
+sha256 = "{sha}"
+size = 12
+"#
+    )
+}
+
+#[test]
+fn check_accepts_every_schema_field_and_validates_tab_icons() {
+    use crate::plugins::{
+        Action, Binary, DaemonDef, Docs, FileHandler, GlobalAction, Hook, Mcp, Schedule, Secret,
+        SettingDef, Tab, Worktree,
+    };
+
+    let sha = "a".repeat(64);
+    let full = full_schema_toml(&sha);
+
+    // compile-time coverage for every manifest and section field
+    let m: Manifest = toml::from_str(&full).unwrap();
+    let Manifest {
+        detached,
+        id,
+        name,
+        description,
+        version,
+        themes,
+        tabs,
+        actions,
+        schedules,
+        worktree,
+        tracker,
+        mcp,
+        docs,
+        files,
+        secrets,
+        hooks,
+        settings,
+        binary,
+    } = &m;
+    assert_eq!(*detached, 3);
+    assert!(
+        !id.is_empty()
+            && !name.is_empty()
+            && !description.is_empty()
+            && !version.is_empty()
+            && !themes.is_empty()
+    );
+    let Tab {
+        id: _,
+        title: _,
+        source,
+        columns,
+        actions: tacts,
+        tui,
+        detail,
+        url,
+        poll_secs,
+        icon,
+    } = &tabs[0];
+    assert!(
+        source.is_some()
+            && tui.is_none()
+            && !columns.is_empty()
+            && detail.is_some()
+            && url.is_some()
+            && poll_secs.is_some()
+    );
+    assert_eq!(icon.as_deref(), Some("database"));
+    assert!(tabs[1].tui.is_some() && tabs[1].icon.as_deref() == Some("square-terminal"));
+    let Action {
+        id: _,
+        title: _,
+        run,
+        confirm,
+    } = &tacts[0];
+    assert!(!run.is_empty() && confirm.is_some());
+    let GlobalAction {
+        id: _,
+        title: _,
+        run,
+        confirm,
+        output: _,
+    } = &actions[0];
+    assert!(!run.is_empty() && confirm.is_some());
+    let Schedule {
+        id: _,
+        every_secs,
+        run,
+    } = &schedules[0];
+    assert!(*every_secs >= 60 && !run.is_empty());
+    let Worktree {
+        install,
+        teardown,
+        profile,
+        base,
+        copies,
+        removes,
+    } = worktree.as_ref().unwrap();
+    assert!(
+        !install.is_empty()
+            && !teardown.is_empty()
+            && profile.is_some()
+            && base.is_some()
+            && !copies.is_empty()
+            && removes.is_some()
+    );
+    let DaemonDef { run } = tracker.as_ref().unwrap();
+    assert!(run.is_some());
+    let Mcp {
+        run,
+        prefix,
+        tools,
+        always_confirm,
+        exposure: _,
+        binary: _,
+    } = mcp.as_ref().unwrap();
+    assert!(!run.is_empty() && prefix.is_some() && tools.is_some() && !always_confirm.is_empty());
+    let Docs { run } = docs.as_ref().unwrap();
+    assert!(run.is_some());
+    let FileHandler {
+        extensions,
+        names,
+        run,
+        private,
+    } = &files[0];
+    assert!(!extensions.is_empty() && !names.is_empty() && run.is_some() && private.is_some());
+    let Secret {
+        name: _,
+        title: _,
+        description: _,
+        required,
+        default,
+    } = &secrets[0];
+    assert!(*required && default.is_some());
+    let Hook {
+        id: _,
+        on,
+        branches,
+        run,
+    } = &hooks[0];
+    assert!(!on.is_empty() && !branches.is_empty() && !run.is_empty());
+    let SettingDef {
+        key: _,
+        title: _,
+        kind: _,
+        options,
+        default,
+    } = &settings[0];
+    assert!(!options.is_empty() && default.is_some());
+    let Binary { url, sha256, size } = binary.values().next().unwrap();
+    assert!(!url.is_empty() && sha256.len() == 64 && *size > 0);
+
+    let dir = tempfile::tempdir().unwrap();
+    put(&dir.path().join("plugin.toml"), &full);
+    put(&dir.path().join("run.py"), "");
+    put(&dir.path().join("theme.json"), "{}");
+    assert!(check(dir.path()).is_empty(), "{:?}", check(dir.path()));
+
+    let mcp_bin = tempfile::tempdir().unwrap();
+    put(
+        &mcp_bin.path().join("plugin.toml"),
+        &format!(
+            "detached = 2\nid = \"mb\"\nname = \"MB\"\n[mcp]\nrun = [\"{{binary}}\"]\n\
+             [mcp.binary.linux-x86_64]\nurl = \"https://example.test/m\"\nsha256 = \"{sha}\"\nsize = 8\n"
+        ),
+    );
+    assert!(
+        check(mcp_bin.path()).is_empty(),
+        "{:?}",
+        check(mcp_bin.path())
+    );
+
+    let bad_icon = tempfile::tempdir().unwrap();
+    put(
+        &bad_icon.path().join("plugin.toml"),
+        "detached = 2\nid = \"bad-icon\"\nname = \"Bad Icon\"\n\
+         [[tabs]]\nid = \"t\"\ntitle = \"T\"\nicon = \"bogus\"\nsource = [\"python3\"]\n",
+    );
+    let problems = check(bad_icon.path());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.key == "tabs[0].icon" && p.message.contains("no icon bogus")),
+        "{problems:?}"
+    );
+    assert!(
+        !problems.iter().any(|p| p.message.contains("unknown key")),
+        "{problems:?}"
+    );
+}

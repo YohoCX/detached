@@ -2308,3 +2308,75 @@ fn files_manifest_validation_consent_and_version_gate() {
         assert!(got.contains(why), "{toml}\n{got}");
     }
 }
+
+#[test]
+fn tracker_runner_pinning_blocks_check_install_and_update_but_keeps_installed_working() {
+    let sb = sandbox();
+    fs::copy(
+        crate::testutil::fake_pg(),
+        sb.path("bin").join(format!("uvx{EXE_SUFFIX}")),
+    )
+    .unwrap();
+
+    for (id, run, why) in [
+        (
+            "uvx-unpinned",
+            r#"["uvx", "my-tracker"]"#,
+            "Pin the uvx package version",
+        ),
+        (
+            "npx-unpinned",
+            r#"["npx", "my-tracker"]"#,
+            "Pin the npx package version",
+        ),
+    ] {
+        let src = folder(&sb, id, &format!("[tracker]\nrun = {run}\n"));
+        let problems = check::check(&src);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.key == "tracker.run" && p.message.contains(why)),
+            "{id}: {problems:?}"
+        );
+        let got = err(install(&sb.state, &src, &Scope::Global));
+        assert!(got.contains(why), "{id}: {got}");
+    }
+
+    let pinned_uvx = folder(
+        &sb,
+        "pinned-tracker",
+        "[tracker]\nrun = [\"uvx\", \"my-tracker==1.0.0\"]\n",
+    );
+    let pinned_npx = folder(
+        &sb,
+        "pinned-npx",
+        "[tracker]\nrun = [\"npx\", \"my-tracker@1.0.0\"]\n",
+    );
+    assert!(check::check(&pinned_uvx).is_empty());
+    assert!(check::check(&pinned_npx).is_empty());
+
+    let installed = ready(&sb, &pinned_uvx);
+    put(
+        &pinned_uvx.join("plugin.toml"),
+        "detached = 1\nid = \"pinned-tracker\"\nname = \"P\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
+    );
+    let got = err(update(&sb.state, &installed, &pinned_uvx));
+    assert!(got.contains("Pin the uvx package version"), "{got}");
+
+    // already-installed unpinned tracker keeps loading and running
+    put(
+        &sb.path("config/plugins/legacy-tracker/plugin.toml"),
+        "detached = 2\nid = \"legacy-tracker\"\nname = \"Legacy Tracker\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
+    );
+    let legacy = find(&sb, None, &Scope::Global, "legacy-tracker");
+    assert!(
+        !matches!(legacy.state, State::Broken(_)),
+        "{:?}",
+        legacy.state
+    );
+    set_on(&sb.state, &legacy, true).unwrap();
+    accept(&sb.state, &legacy).unwrap();
+    let legacy = find(&sb, None, &Scope::Global, "legacy-tracker");
+    assert_eq!(legacy.state, State::On);
+    assert!(spec(&sb.state, &legacy, Cmd::Tracker, sb.dir.path()).is_ok());
+}

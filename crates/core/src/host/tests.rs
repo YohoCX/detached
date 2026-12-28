@@ -162,7 +162,7 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
 
 #[test]
 fn assemble_lists_its_schema_and_passes_the_requested_branch_overrides() {
-    let tools = server(|call| match call {
+    let tools = server_as(Role::Session, |call| match call {
         Call::Act(act @ Act::Assemble(_)) => Ok(json!(act)),
         _ => Err("Expected assemble".into()),
     });
@@ -1381,4 +1381,17 @@ fn forge_lifecycle_ops_and_watch_stop_are_advertised_and_parsed() {
             "{valid}"
         );
     }
+}
+
+#[test]
+fn verdict_same_as_names_id_as_the_brief_does() {
+    let listed = tools(Role::Participant);
+    let act = &listed["tools"][1]["inputSchema"]["properties"];
+    let names = act["action"]["enum"].as_array().unwrap();
+    let i = names.iter().position(|n| n == "report_verdict").unwrap();
+    let desc = act["args"]["anyOf"][i]["properties"]["same_as"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(desc.contains("`id`"), "{desc}");
+    assert!(!desc.contains("`ref`"), "{desc}");
 }

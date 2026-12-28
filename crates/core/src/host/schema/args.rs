@@ -4,11 +4,11 @@ fn text(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
 
-pub(super) fn one_of(values: &[&str]) -> Value {
+fn one_of(values: &[&str]) -> Value {
     json!({"type": "string", "enum": values})
 }
 
-pub(super) fn object(props: Value, required: &[&str]) -> Value {
+fn object(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
@@ -39,7 +39,7 @@ pub(super) fn verdict() -> Value {
         json!({"finding": text("The finding's id"),
             "verdict": one_of(&["confirmed", "refined", "rejected", "immaterial", "pre_existing"]),
             "quote": text("The code as it is"), "body": text("Why"),
-            "same_as": text("When the brief shows earlier findings: the `ref` of the one this is the \
+            "same_as": text("When the brief shows earlier findings: the `id` of the one this is the \
                 same issue as; left out when it is none of them")}),
         &["finding", "verdict", "quote"],
     )
