@@ -505,15 +505,18 @@ impl Agents {
     ) -> Task<Result<Reply>> {
         let core = crate::core(cx).clone();
         let puts = self.puts;
-        let done = blocking::run(cx, move || {
-            core.change_block(BLOCK, edit)?;
-            Ok(scan(&core, true))
-        });
+        let state = core.clone();
+        let saved = blocking::save(cx, move || state.change_block(BLOCK, edit));
         crate::spawn_entity_or(
             cx,
             || Err(crate::app_closed()),
             async move |this, cx| {
-                let done: Result<(Scan, bool)> = done.await;
+                let done = match saved.await {
+                    Ok(_) => Ok(cx
+                        .update(|cx| blocking::run(cx, move || scan(&core, true)))
+                        .await),
+                    Err(e) => Err(e),
+                };
                 this.update(cx, |a, cx| {
                     let result = match done {
                         Ok((scan, limits_updated)) => {
@@ -608,7 +611,7 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
                 }
                 Edit::KeepAwake(mode) => {
                     let core = crate::core(cx).clone();
-                    return Ok(blocking::run(cx, move || {
+                    return Ok(blocking::save(cx, move || {
                         core.set_block(detached_core::os::KeepAwake::BLOCK, mode)?;
                         Ok(Reply::Written)
                     }));
@@ -770,7 +773,7 @@ impl Agents {
 
 fn save_council(cx: &App, start: CouncilStart) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
-    blocking::run(cx, move || {
+    blocking::save(cx, move || {
         core.change_block(BLOCK, |c: &mut Config| c.council = start)
             .map(|_| Reply::Written)
     })

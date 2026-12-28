@@ -44,7 +44,7 @@ pub use chat::{
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
-use dispatch::{StreamOutput, dispatch, dispatch_write};
+use dispatch::{StreamOutput, dispatch, dispatch_write, keep};
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
 pub use forge::{
     ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, PipelineHosts, PipelineRunOptions,
@@ -600,11 +600,14 @@ impl Scope {
     ) -> Task<WriteOutcome<T>> {
         if self.id.is_local() && boot.is_none() {
             let scope = self.id.clone();
+            let begun = keep(call, &scope, cx);
             return crate::spawn_or(
                 cx,
                 || WriteOutcome::Unknown,
                 async move |cx| {
-                    let done = cx.update(|cx| dispatch_write(call, &scope, false, cx));
+                    let done = begun.unwrap_or_else(|call| {
+                        cx.update(|cx| dispatch_write(*call, &scope, false, cx))
+                    });
                     match done.await.and_then(result) {
                         Ok(value) => WriteOutcome::Confirmed(value),
                         Err(error) => WriteOutcome::Refused(error),
