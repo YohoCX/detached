@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Context, Entity, EntityId, Global, Subscription,
-    SystemNotification, SystemNotificationAction,
+    App, AppContext, Context, Entity, EntityId, Global, Subscription, SystemNotification,
+    SystemNotificationAction, WindowHandle,
 };
 use kernel::calls::ScopeId;
 use kernel::remote::Remote;
@@ -14,7 +14,7 @@ use kernel::waiting::Waiting;
 use kernel::workset::tasks::{self, Tasks};
 use kernel::workspace::Workspace;
 
-use super::ask_window::{self, is_ask};
+use super::ask_window::{self, AskWindow, is_ask};
 use crate::sessions::attention::{self, Attention};
 use crate::settings::{Tell, answers_over_apps, tell};
 use crate::shell::main_window;
@@ -27,7 +27,7 @@ struct Desktop {
     waiting: HashSet<String>,
     snapshots: HashMap<ScopeId, (EntityId, u64)>,
     alerts: HashMap<String, String>,
-    window: Option<AnyWindowHandle>,
+    window: Option<WindowHandle<AskWindow>>,
     /// Of every workspace, so that the count is right for those not opened yet too.
     tasks: HashMap<ScopeId, Interest<Tasks>>,
     _watch: [Subscription; 4],

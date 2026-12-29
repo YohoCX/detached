@@ -1,7 +1,6 @@
 //! The terminal strip under the chat: its tabs and up to two shells, side by side where both can
 //! be read.
 
-use crate::util::presses;
 use gpui_kit::{
     AnyElement, App, Axis, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
@@ -213,13 +212,7 @@ fn tab_item(
             (false, _) => d.text_color(c.t2).hover(|s| s.bg(c.hov).text_color(c.t1)),
         })
         .when(!is_renaming, |d| {
-            d.on_key_down(move |e, w, cx| {
-                if focus.is_focused(w) && presses(e) {
-                    pick(ix, w, cx);
-                    cx.stop_propagation();
-                }
-            })
-            .on_click(move |e, w, cx| {
+            d.on_click(move |e, w, cx| {
                 pick(ix, w, cx);
                 if e.click_count() == 2 {
                     terminal::start_rename(dbl_tab.clone(), w, cx);

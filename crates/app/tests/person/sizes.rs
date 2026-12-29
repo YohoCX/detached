@@ -197,7 +197,7 @@ fn tabs_get_their_names_back_when_the_text_is_small_again() {
     me.comes_to("no name at a tab with room", named);
     let line = me.line("frame");
     let from = line.at.center();
-    me.drags(from, point(line.whole.right() - px(420.), from.y));
+    me.drags(from, point(line.whole.right() - px(360.), from.y));
     me.comes_to("the names have no room", |look| !named(look));
     me.key("secondary-0");
     me.comes_to("the names are not back", named);

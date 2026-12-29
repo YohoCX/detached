@@ -492,11 +492,6 @@ fn display_segments(path: &str, sep: char) -> Vec<String> {
     segs
 }
 
-/// Whether the key presses what has the focus, as it does a button.
-pub(crate) fn presses(e: &gpui_kit::KeyDownEvent) -> bool {
-    !e.keystroke.modifiers.modified() && matches!(e.keystroke.key.as_str(), "enter" | "space")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

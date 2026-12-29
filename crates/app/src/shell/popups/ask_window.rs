@@ -1,10 +1,9 @@
 //! The small window over other apps where an agent's ask is answered.
 
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowKind,
-    WindowOptions, div, point, size,
+    AnyElement, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, size,
 };
 use kernel::waiting::{Kind, Waiting};
 use kit::basis::{Icon, row, small, tiny};
@@ -28,7 +27,7 @@ pub(super) fn is_ask(need: &Need) -> bool {
 }
 
 /// Opens it with the ask `key`, in the corner where the system's notifications come.
-pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
+pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<AskWindow>> {
     let display = cx.primary_display();
     let bounds = display.as_ref().map(|display| {
         let screen = display.visible_bounds();
@@ -49,8 +48,7 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<AnyWindowHandl
         display_id: display.map(|d| d.id()),
         ..WindowOptions::default()
     };
-    // Of the kit, for Tab to go round in it.
-    let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
+    cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -65,8 +63,7 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<AnyWindowHandl
                 _waiting: waiting,
             }
         })
-    })?;
-    Ok(window)
+    })
 }
 
 impl AskWindow {
@@ -78,8 +75,11 @@ impl AskWindow {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" {
-            return window.remove_window();
+        match event.keystroke.key.as_str() {
+            "escape" => return window.remove_window(),
+            "tab" if event.keystroke.modifiers.shift => return window.focus_prev(cx),
+            "tab" => return window.focus_next(cx),
+            _ => {}
         }
         let (asks, at) = self.asks(cx);
         if let Some(What::Entry(entry)) = asks.get(at).map(|need| &need.what)

@@ -216,7 +216,8 @@ fn an_ask_is_answered_over_the_other_apps() {
     me.looks_away();
     me.in_the_small_window(|me| {
         me.key("1");
-        me.press("Allow once");
+        me.walks_to("tab", "Allow once");
+        me.key("enter");
     });
     me.sees("picked allow");
     me.says("fake: question");

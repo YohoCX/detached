@@ -6,7 +6,6 @@ use crate::actions;
 use crate::keymap::act_item;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf};
-use crate::util::presses;
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
@@ -175,7 +174,6 @@ impl Group {
         let drag_title = l.title.clone();
         let cache_key = tab_key(id, l, inline_close, (badge.is_some(), says.as_ref()));
         let (pressed, menu_select, menu_closed) = (select.clone(), select.clone(), closed.clone());
-        let (key_focus, key_select) = (tab_focus.clone(), select.clone());
         let kept = l.doc.clone();
         let tool = l
             .doc
@@ -193,12 +191,6 @@ impl Group {
 
         let face = tab_shell(l, strip, look, cx)
             .track_focus(&tab_focus)
-            .on_key_down(move |e, window, cx| {
-                if key_focus.is_focused(window) && presses(e) {
-                    key_select(window, cx);
-                    cx.stop_propagation();
-                }
-            })
             // On press: a click that slips past GPUI's 2px drag threshold is never a click.
             .on_mouse_down(MouseButton::Left, move |_, window, cx| pressed(window, cx))
             .on_click(move |e, window, cx| {
