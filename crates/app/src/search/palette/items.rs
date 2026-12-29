@@ -225,6 +225,16 @@ impl Palette {
         {
             there.append(&mut about);
         }
+        let mut branches = few(hits(&self.branches, query));
+        for repo in &self.branch_errors {
+            branches.push(Row {
+                item: Item::Notice {
+                    text: format!("Branches of {} could not be read", w.name_of(repo)),
+                    error: true,
+                },
+                indices: vec![],
+            });
+        }
         let mut rows = listed(vec![
             ("Missions", missions),
             ("Repositories", repositories),
@@ -232,7 +242,7 @@ impl Palette {
             ("Actions", few(hits(&actions, query))),
             ("Settings", few(about)),
             ("Files", self.files.clone()),
-            ("Branches", few(hits(&self.branches, query))),
+            ("Branches", branches),
             ("Merge requests", self.merge_requests(query, cx)),
             ("Plugins", few(hits(&plugins, query))),
         ]);

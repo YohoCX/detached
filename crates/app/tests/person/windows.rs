@@ -921,10 +921,17 @@ fn closing_a_window_while_a_chat_opens_does_not_hijack_another_window() {
     me.is_taken_to("Other");
     drop(busy);
     common::wait_until(&mut me.cx, |cx| cx.read(kernel::blocking::idle));
+    me.sees("Late mission");
     me.sees("Nothing needs you");
+    let edge = me.line("menu.edge").at.left();
     let look = me.stands_still();
+    let on_home = me.cx.update(|w, cx| pages::is_open(pages::TODAY, w, cx));
+    let in_main = look
+        .texts
+        .iter()
+        .any(|t| t.visible() && t.bounds().right() > edge && t.text() == "Late");
     assert!(
-        !look.answers("Late") && look.said("Late mission") == 0,
+        on_home && !in_main && look.said("Late mission") == 0 && look.says("Nothing needs you"),
         "{}",
         look.describe()
     );
@@ -1007,4 +1014,31 @@ fn local_chat_names_survive_when_active_window_is_on_another_machine() {
     me.goes_to("Home");
     me.sees("Default › Retry payments");
     host.quit();
+}
+
+#[test]
+fn switching_between_two_windows_does_not_fire_app_activation() {
+    let me = &mut two();
+    let count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let hits = count.clone();
+    let _sub = me.cx.update(|_, cx| {
+        kernel::invalidate::on_activated_app(cx, move |_| hits.set(hits.get() + 1))
+    });
+
+    me.goes_to_the_window_of("Default");
+    me.goes_to_the_window_of("Other");
+    me.goes_to_the_window_of("Default");
+    assert_eq!(
+        count.get(),
+        0,
+        "switching between two Detached windows triggered app activation"
+    );
+
+    me.looks_away();
+    me.goes_to_the_window_of("Other");
+    assert_eq!(
+        count.get(),
+        1,
+        "returning from another app did not trigger app activation"
+    );
 }

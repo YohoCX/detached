@@ -7,6 +7,7 @@ use gpui_kit::{
     App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, div,
 };
+use kernel::resource::Known;
 use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 use kit::basis::row;
@@ -32,18 +33,23 @@ fn names<'a>(repos: impl Iterator<Item = &'a str>, cx: &App) -> String {
 }
 
 /// Whether it can go, in words.
-fn how(rows: Option<&[Row]>) -> String {
-    let Some(rows) = rows else {
-        return "looking at its branches".into();
+fn how(preview: Known<'_, [Row]>) -> String {
+    let rows = match preview {
+        Known::Reading => return "looking at its branches".into(),
+        Known::Failed(_) => return "its branches could not be read".into(),
+        Known::Is(rows, _) => rows,
     };
     let merged = |r: &Row| {
         r.commit.is_ok() && matches!(r.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged))
     };
-    let mut left = rows.iter().filter(|r| !merged(r));
-    if let Some(step) = left.clone().flat_map(next_steps).next() {
+    let left: Vec<&Row> = rows.iter().filter(|r| !merged(r)).collect();
+    if left.is_empty() {
+        return "merged".into();
+    }
+    if let Some(step) = left.iter().copied().flat_map(next_steps).next() {
         return step;
     }
-    match left.all(|r| matches!(r.gate, Ok(Status::Passed))) {
+    match left.iter().all(|r| matches!(r.gate, Ok(Status::Passed))) {
         true => "checks passed".into(),
         false => "can be merged".into(),
     }
@@ -85,9 +91,27 @@ impl Today {
         let run = acceptance::peek(cx, scope.id(), &set.id);
         let running = run.is_some_and(|run| run.running);
         let rows = acceptance::loaded_preview(cx, set);
+        let key = format!("{}\0{:?}", set.id, set.members);
+        let preview = match rows {
+            Some(rows) => Known::Is(rows, None),
+            None if running || !scope.is_connected() => Known::Reading,
+            None => match self.previews.get(&key).map(|p| p.read(cx).known()) {
+                Some(Known::Failed(why) | Known::Is(_, Some(why))) => Known::Failed(why),
+                _ => Known::Reading,
+            },
+        };
         let failed = run.and_then(|run| run.failure(rows)).map(str::to_owned);
         let go: Vec<_> = rows.into_iter().flatten().filter_map(lands).collect();
         let asked = self.confirm.as_ref() == Some(&set.id) && !go.is_empty();
+        let no_merge = (!running && go.is_empty()).then(|| match &preview {
+            Known::Reading => "Looking at its branches…".into(),
+            Known::Failed(_) => "Its branches could not be read".into(),
+            Known::Is(rows, _) => rows
+                .iter()
+                .flat_map(next_steps)
+                .next()
+                .unwrap_or_else(|| "Nothing can be merged yet".into()),
+        });
         let under = match (failed, asked) {
             (_, true) => {
                 let go = rows.into_iter().flatten().filter(|r| lands(r).is_some());
@@ -95,17 +119,9 @@ impl Today {
                 format!("Merge into the main branch of {go}?")
             }
             (Some(why), _) => why,
-            _ => format!("{} · {}", repos(set, cx), how(rows)),
+            _ => format!("{} · {}", repos(set, cx), how(preview)),
         };
         let id = set.id.clone();
-        let no_merge = (!running && go.is_empty()).then(|| match rows {
-            None => "Looking at its branches…".into(),
-            Some(rows) => rows
-                .iter()
-                .flat_map(next_steps)
-                .next()
-                .unwrap_or_else(|| "Nothing can be merged yet".into()),
-        });
         let merge = button(SharedString::from(format!("today.merge.{id}")), "Merge")
             .busy(running)
             .grey(no_merge)
@@ -163,4 +179,69 @@ fn next(set: &Workset, step: Option<Step>, cx: &App) -> (String, Vec<Button>) {
     });
     let buttons = step.button.map(open).into_iter().chain(merge);
     (under, buttons.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use detached_core::sessions::ComparisonBase;
+    use detached_core::sessions::acceptance::Commit;
+
+    use super::*;
+
+    fn row(merge: Merge, gate: Status) -> Row {
+        let merged = matches!(merge, Merge::AlreadyMerged);
+        Row {
+            repo: "/r".into(),
+            checkout: "/w".into(),
+            base: ComparisonBase::Unavailable(String::new()),
+            commit: Ok(Commit {
+                branch: "topic".into(),
+                sha: "abc".into(),
+                ahead: Ok(1),
+                clean: true,
+            }),
+            gate: Ok(gate),
+            gate_log: None,
+            target: Ok("main".into()),
+            behind: Some(Ok(0)),
+            merge: Ok(merge),
+            staged: Ok(None),
+            merged,
+            loose: false,
+            barred: None,
+        }
+    }
+
+    #[test]
+    fn ready_summary_distinguishes_reading_failed_merged_and_passed() {
+        let ff = || Merge::FastForward {
+            head: "000".into(),
+            tree: None,
+        };
+        assert_eq!(how(Known::Reading), "looking at its branches");
+        assert_eq!(how(Known::Failed("boom")), "its branches could not be read");
+        assert_eq!(how(Known::Is(&[], None)), "merged");
+        assert_eq!(
+            how(Known::Is(
+                &[
+                    row(Merge::AlreadyMerged, Status::Unconfigured),
+                    row(Merge::NoCommits, Status::Unconfigured),
+                ],
+                None,
+            )),
+            "merged"
+        );
+        assert_eq!(
+            how(Known::Is(&[row(ff(), Status::Passed)], None)),
+            "checks passed"
+        );
+        assert_eq!(
+            how(Known::Is(&[row(ff(), Status::Unconfigured)], None)),
+            "can be merged"
+        );
+        assert_eq!(
+            how(Known::Is(&[row(ff(), Status::Needed)], None)),
+            "Run the repository check"
+        );
+    }
 }

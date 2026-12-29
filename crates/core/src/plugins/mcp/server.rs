@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,17 +25,14 @@ pub(in crate::plugins) struct Server {
     asks: Arc<Asks>,
     turn: Mutex<()>,
     dead: Arc<AtomicBool>,
+    timeouts: AtomicU32,
     next_id: AtomicU64,
     pub(super) started_at: Instant,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // Closing stdin lets a well-behaved stdio server exit cleanly before a kill.
-        self.outbox.close();
-        if self.proc.wait(Duration::from_millis(200)).is_none() {
-            self.proc.kill();
-        }
+        self.stop();
     }
 }
 
@@ -105,6 +102,7 @@ impl Server {
             asks,
             turn: Mutex::new(()),
             dead,
+            timeouts: AtomicU32::new(0),
             next_id: AtomicU64::new(1),
             started_at: Instant::now(),
         };
@@ -123,11 +121,17 @@ impl Server {
         Ok((server, init_result))
     }
 
-    pub(in crate::plugins) fn finish(self) -> String {
+    pub(super) fn stop(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        // Closing stdin lets a well-behaved stdio server exit cleanly before a kill.
         self.outbox.close();
         if self.proc.wait(Duration::from_millis(200)).is_none() {
             self.proc.kill();
         }
+    }
+
+    pub(in crate::plugins) fn finish(self) -> String {
+        self.stop();
         self.proc.stderr_after_exit()
     }
 
@@ -182,9 +186,11 @@ impl Server {
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": call.method, "params": call.params});
         let sent = self.outbox.send(&msg);
         let reply = sent.map(|()| pipe::wait(&rx, &self.outbox, call.timeout, &stopped, host));
-        if let Ok(Err(_)) = &reply {
+        if let Ok(Err(broken)) = &reply {
             let _ = self.notify("notifications/cancelled", Some(json!({"requestId": id})));
-            if call.alone && !pipe::settles(&rx, &self.outbox) {
+            let repeated_timeout = matches!(broken, Broken::TimedOut)
+                && self.timeouts.fetch_add(1, Ordering::SeqCst) + 1 >= 2;
+            if repeated_timeout || (call.alone && !pipe::settles(&rx, &self.outbox)) {
                 self.dead.store(true, Ordering::SeqCst);
                 self.proc.kill();
             }
@@ -193,7 +199,10 @@ impl Server {
         self.pending.lock().unwrap().remove(&id);
         pipe::refuse_rest(&rx, &self.outbox);
         let broken = match reply {
-            Ok(Ok(Ok(reply))) => return pipe::without_secrets(result_of(&reply), &self.redact),
+            Ok(Ok(Ok(reply))) => {
+                self.timeouts.store(0, Ordering::SeqCst);
+                return pipe::without_secrets(result_of(&reply), &self.redact);
+            }
             Ok(Ok(Err(e))) => return Err(self.exit_error(&e.to_string())),
             Ok(Err(broken)) => broken,
             Err(e) => return Err(self.exit_error(&format!("Failed to write to MCP server: {e}"))),
@@ -282,5 +291,101 @@ fn read_stdout(
     let waiters: Vec<_> = pending.lock().unwrap().drain().map(|(_, tx)| tx).collect();
     for tx in waiters {
         let _ = tx.send(Incoming::Reply(Err(Error::Other(reason.into()))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env::consts::EXE_SUFFIX;
+    use std::fs;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use crate::git::testutil::Sandbox;
+    use crate::plugins::mcp::{call_tool, test as mcp_test};
+    use crate::plugins::{Scope, accept, install, list, set_on};
+    use crate::state::Cancel;
+
+    #[test]
+    fn test_restarts_a_hung_server_and_two_timeouts_in_a_row_stop_it() {
+        let sb = Sandbox::new();
+        let bin = sb.path("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::copy(
+            crate::testutil::fake_mcp(),
+            bin.join(format!("fake-mcp{EXE_SUFFIX}")),
+        )
+        .unwrap();
+        sb.state.env.write().unwrap().path = bin.display().to_string();
+        let src = sb.path("src").join("hang-test");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("plugin.toml"),
+            "detached = 2\nid = \"hang-test\"\nname = \"Hang Test\"\n[mcp]\nrun = [\"fake-mcp\"]\n",
+        )
+        .unwrap();
+        let p = install(&sb.state, &src, &Scope::Global).unwrap();
+        set_on(&sb.state, &p, true).unwrap();
+        accept(&sb.state, &p).unwrap();
+        let p = list(&sb.state, None)
+            .unwrap()
+            .into_iter()
+            .find(|x| x.manifest.id == "hang-test")
+            .unwrap();
+
+        sb.state
+            .plugin_mcp
+            .set_timeout(crate::testutil::scaled(Duration::from_millis(250)));
+        sb.state
+            .plugin_mcp
+            .set_backoff_base(Duration::from_millis(10));
+        let cancel = Cancel::default();
+        let call = |key: &str| call_tool(&sb.state, &p, "read_item", json!({"key": key}), &cancel);
+        let pid = || -> u32 {
+            call("pid").unwrap()["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+
+        let pid1 = pid();
+        assert!(call("hang").unwrap_err().to_string().contains("timed out"));
+
+        // Try its tools replaces the hung server with a new process.
+        let tools = mcp_test(&sb.state, &p, &cancel).unwrap();
+        assert_eq!(tools.len(), 2);
+        let pid2 = pid();
+        assert_ne!(pid2, pid1);
+        crate::testutil::eventually("hung server stopped by test", || {
+            !crate::testutil::alive(pid1)
+        });
+
+        // A good reply resets consecutive timeouts so isolated slow calls keep the server.
+        assert!(
+            call("wait_cancel")
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+        assert_eq!(pid(), pid2);
+        assert!(
+            call("wait_cancel")
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+        assert_eq!(pid(), pid2);
+
+        // Two timeouts in a row stop the hung server so the next call starts a fresh one.
+        assert!(call("hang").unwrap_err().to_string().contains("timed out"));
+        assert!(call("pid").unwrap_err().to_string().contains("timed out"));
+        crate::testutil::eventually("hung server killed after two timeouts", || {
+            !crate::testutil::alive(pid2)
+        });
+        let pid3 = pid();
+        assert_ne!(pid3, pid2);
+        sb.state.stop_plugins();
     }
 }

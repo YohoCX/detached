@@ -263,18 +263,9 @@ impl Page {
                 cx.notify();
                 return;
             }
-            let mut taken = bindings_for(&current.overrides, Platform::CURRENT);
-            taken.retain(|(other, keys)| {
-                *other != id && !disjoint_scopes(id, other) && conflict(&candidate, keys)
-            });
+            let taken = conflicts(id, &[candidate], &current);
             if !taken.is_empty() {
-                self.error = Some(clashes(&taken));
-                self.taken.clear();
-                for (other, _) in taken {
-                    if !self.taken.contains(&other) {
-                        self.taken.push(other);
-                    }
-                }
+                self.set_conflicts(taken);
                 cx.notify();
                 return;
             }
@@ -282,11 +273,21 @@ impl Page {
         self.write_override(id, current, Some(chord), window, cx);
     }
 
-    /// Gives the recorded keys to this action, and none to those that had them.
+    fn set_conflicts(&mut self, taken: Vec<(&'static str, Chord)>) {
+        self.error = Some(clashes(&taken));
+        self.taken.clear();
+        for (other, _) in taken {
+            if !self.taken.contains(&other) {
+                self.taken.push(other);
+            }
+        }
+    }
+
+    /// Gives the recorded keys, or the default on Reset, to this action, and none to those that had them.
     fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.editing.filter(|_| !self.saving) {
-            let chord = self.recorded.join(" ");
-            self.write_override(id, saved_keys(cx), Some(chord), window, cx);
+            let chord = (!self.recorded.is_empty()).then(|| self.recorded.join(" "));
+            self.write_override(id, saved_keys(cx), chord, window, cx);
         }
     }
 
@@ -294,28 +295,24 @@ impl Page {
         if self.saving {
             return;
         }
-        if self.editing.is_some() {
-            self.cancel_edit();
-            self.return_focus = None;
-        }
         let current = saved_keys(cx);
         if !current.overrides.contains_key(id) {
             return;
         }
-        let active = bindings_for(&current.overrides, Platform::CURRENT);
-        let restored = bindings_for(&BTreeMap::new(), Platform::CURRENT);
-        if let Some((other, other_chord)) = restored
-            .iter()
-            .filter(|(action, _)| *action == id)
-            .find_map(|(_, candidate)| {
-                active.iter().find(|(other, keys)| {
-                    *other != id && !disjoint_scopes(id, other) && conflict(candidate, keys)
-                })
-            })
-        {
-            self.error = Some(clash(other, other_chord));
+        let restored: Vec<_> = bindings_for(&BTreeMap::new(), Platform::CURRENT)
+            .into_iter()
+            .filter_map(|(action, chord)| (action == id).then_some(chord))
+            .collect();
+        let taken = conflicts(id, &restored, &current);
+        if !taken.is_empty() {
+            self.start(id, window, cx);
+            self.set_conflicts(taken);
             cx.notify();
             return;
+        }
+        if self.editing.is_some() {
+            self.cancel_edit();
+            self.return_focus = None;
         }
         self.write_override(id, current, None, window, cx);
     }
@@ -351,6 +348,16 @@ impl Page {
 fn saved_keys(cx: &App) -> Keymap {
     cx.try_global::<Bound>()
         .map_or_else(Keymap::default, |b| b.config.clone())
+}
+
+fn conflicts(id: &str, candidates: &[Chord], current: &Keymap) -> Vec<(&'static str, Chord)> {
+    let mut taken = bindings_for(&current.overrides, Platform::CURRENT);
+    taken.retain(|(other, keys)| {
+        *other != id
+            && !disjoint_scopes(id, other)
+            && candidates.iter().any(|candidate| conflict(candidate, keys))
+    });
+    taken
 }
 
 fn clash(other: &str, keys: &Chord) -> String {

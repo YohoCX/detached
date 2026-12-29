@@ -93,7 +93,21 @@ impl JiraView {
             .map(|(col_ix, vc)| self.render_column(col_ix, vc, &col_names, &linked, cx))
             .collect::<Vec<_>>();
         let handle = self.board.columns.clone();
+        let left = Pixels::ZERO - handle.offset().x;
         let hidden = handle.max_offset().x + handle.offset().x;
+        let earlier = (left > px(1.)).then(|| {
+            let handle = handle.clone();
+            div().absolute().left(space::SM).bottom(space::SM).child(
+                button("jira.board.earlier", "Earlier columns").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        let at = handle.offset();
+                        let step = handle.bounds().size.width / 2.;
+                        handle.set_offset(point(at.x + step.min(left), at.y));
+                        cx.notify();
+                    },
+                )),
+            )
+        });
         let more = (hidden > px(1.)).then(|| {
             div().absolute().right(space::SM).bottom(space::SM).child(
                 button("jira.board.more", "More columns").on_click(cx.listener(
@@ -122,6 +136,7 @@ impl JiraView {
             .min_w_0()
             .min_h_0()
             .child(columns)
+            .children(earlier)
             .children(more)
             .into_any_element()
     }

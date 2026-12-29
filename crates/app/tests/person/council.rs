@@ -1131,12 +1131,10 @@ fn a_paused_council_does_not_hide_a_chats_limit_or_next_agent_banner() {
     me.sees("The budget of 50 tokens is reached");
 
     me.goes_into("Message");
-    me.types("Check\nfake: limited-until 4070908800");
+    me.types("Check\nfake: say Checked");
     me.key("enter");
-    me.sees("Claude's limit is out until ");
-    me.sees("Try now");
-    me.sees("Go on with Codex");
-    me.sees("The budget of 50 tokens is reached");
+    me.hears("Checked");
+    me.sees_no("Working 1");
 
     me.press("Default model");
     me.press("Agent");
@@ -1146,7 +1144,15 @@ fn a_paused_council_does_not_hide_a_chats_limit_or_next_agent_banner() {
     me.sees("The budget of 50 tokens is reached");
 
     me.press("Keep Claude");
+    me.sees_no("Codex goes on from your next message");
+    me.sees("The budget of 50 tokens is reached");
+
+    me.goes_into("Message");
+    me.types("Again\nfake: limited-until 4070908800");
+    me.key("enter");
     me.sees("Claude's limit is out until ");
+    me.sees("Try now");
+    me.sees("Go on with Codex");
     me.sees("The budget of 50 tokens is reached");
 }
 

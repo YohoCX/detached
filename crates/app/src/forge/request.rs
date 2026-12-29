@@ -95,6 +95,7 @@ pub(super) struct Form {
     suggested: Option<String>,
     jira: jira::JiraKeyCache,
     jira_move: Option<JiraMove>,
+    jira_error: Option<(String, String)>,
     pub pending: bool,
     _typed: [Subscription; 2],
     _workspace: Subscription,
@@ -207,6 +208,7 @@ impl Form {
             suggested,
             jira: jira::JiraKeyCache::default(),
             jira_move: None,
+            jira_error: None,
             pending: false,
             _typed: [
                 cx.subscribe(&title, move |this, _, e, cx| typed(this, e, cx)),
@@ -464,7 +466,7 @@ impl Form {
             match went {
                 Ok(mr) => {
                     self.lines.retain(|line| line.repo != *repo);
-                    if !shown {
+                    if !shown || several {
                         created(&self.scope, &self.session, repo, mr, several, cx);
                     }
                 }
@@ -472,7 +474,7 @@ impl Form {
                     if let Some(line) = self.lines.iter_mut().find(|line| line.repo == *repo) {
                         line.error = Some(why.clone());
                     }
-                    if stale {
+                    if !shown || stale {
                         failed_to_create(why, cx);
                     }
                 }
@@ -480,9 +482,6 @@ impl Form {
         }
         cx.notify();
         if failed {
-            if !shown && !stale {
-                window::float(FORM, cx.entity(), window, cx);
-            }
             return;
         }
         ui_state::remove(&self.key, cx);
@@ -549,15 +548,24 @@ impl Form {
         let scope = self.scope.clone();
         let Some((key, chip)) = self.jira.key_for(&scope, of, cx) else {
             self.jira_move = None;
+            self.jira_error = None;
             return;
         };
         if self.jira_move.as_ref().is_some_and(|to| to.key == key) {
+            self.jira_error = None;
             return;
         }
         self.jira_move = None;
-        let Some(detail) = chip.detail.filter(|d| !d.transitions.is_empty()) else {
+        self.jira_error = None;
+        let Some(detail) = chip.detail else {
             return;
         };
+        if detail.transitions.is_empty() {
+            if let Some(err) = detail.transitions_error {
+                self.jira_error = Some((key, err));
+            }
+            return;
+        }
         let project = detail.issue.project.clone();
         let last = Settings::in_scope(cx, scope.id())
             .and_then(|s| core_jira::remembered_mr_transition(s, &project));

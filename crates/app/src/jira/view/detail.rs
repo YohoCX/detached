@@ -95,7 +95,7 @@ impl IssueView {
             scope,
             source,
             key,
-            detail: Interest::view(res, cx),
+            detail: Interest::shared_view(res, cx),
             description_md: None,
             comment_mds: Vec::new(),
             avatars: CapMap::default(),
@@ -124,7 +124,7 @@ impl IssueView {
 
     pub(in super::super) fn web_url(&self, cx: &App) -> Option<String> {
         let detail = self.detail.read(cx).value.as_ref()?;
-        Some(detail.issue.web_url.clone())
+        Some(detail.issue.web_url.clone()).filter(|u| !u.is_empty())
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -358,6 +358,13 @@ impl IssueView {
         self.sync_avatars(&issue, cx);
 
         let header = self.detail_header(&issue, &detail.transitions);
+        let transitions_error = detail.transitions_error.map(|e| {
+            said(
+                "jira.detail.transitions_error",
+                format!("Transitions could not be read: {e}"),
+                Tone::Bad,
+            )
+        });
         let people = self.detail_people(&issue, cx);
         let desc_md = self.description_md.as_ref().map(|(_, md)| md.clone());
         let comments = self.detail_comments(&issue, cx);
@@ -371,6 +378,7 @@ impl IssueView {
                 .gap(space::LG)
                 .children(stale.map(|e| said("jira.detail.stale", e, Tone::Bad)))
                 .child(header)
+                .children(transitions_error)
                 .child(
                     div()
                         .id("jira.detail.summary")

@@ -10,9 +10,9 @@ use gpui_kit::{
 use kernel::calls::{ChatAction, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::session::{self, QueueEdit};
-use kit::basis::{Icon, On, column, panel, row, small, tiny};
+use kit::basis::{Icon, On, column, on_escape, panel, row, small, tiny};
 use kit::controls::{AreaState, button, field, go_on, icon_button};
-use kit::input::{Enter, Escape, InputEvent};
+use kit::input::{Enter, InputEvent};
 use kit::patterns::{list_row, movable};
 use kit::tokens::{space, width};
 
@@ -116,9 +116,13 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(key), None) = (queued.key, &self.queue_edit) else {
+        let Some(key) = queued.key else {
             return;
         };
+        if self.queue_edit.is_some() {
+            self.finish_queued_then(true, Some(key), window, cx);
+            return;
+        }
         let here = !self.session.read(cx).is_mirror();
         if here && !self.session.update(cx, |c, cx| c.take_queued(key, cx)) {
             return;
@@ -144,6 +148,21 @@ impl ChatView {
             _typed: typed,
         });
         cx.notify();
+    }
+
+    fn open_queued_by_key(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_edit.is_some() {
+            return;
+        }
+        let queued = self.session.read(cx).current().and_then(|run| {
+            run.read(cx)
+                .queue_shown()
+                .into_iter()
+                .find(|q| q.key == Some(key))
+        });
+        if let Some(queued) = queued {
+            self.edit_queued(&queued, window, cx);
+        }
     }
 
     /// Closes the editor of a message that went to the box meanwhile.
@@ -177,6 +196,16 @@ impl ChatView {
     }
 
     fn finish_queued(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_queued_then(save, None, window, cx);
+    }
+
+    fn finish_queued_then(
+        &mut self,
+        save: bool,
+        next: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(edit) = &self.queue_edit else {
             return;
         };
@@ -202,7 +231,12 @@ impl ChatView {
             // Without an answer it stays open, as nobody knows what the message says.
             return crate::spawn_entity_in(window, cx, async move |this, cx| {
                 if done.await {
-                    _ = this.update_in(cx, |this, window, cx| this.close_editor(key, window, cx));
+                    _ = this.update_in(cx, |this, window, cx| {
+                        this.close_editor(key, window, cx);
+                        if let Some(next) = next {
+                            this.open_queued_by_key(next, window, cx);
+                        }
+                    });
                 }
             })
             .detach();
@@ -212,6 +246,9 @@ impl ChatView {
             self.put_back_edited(if save { text } else { edit.was.text.clone() }, cx);
         }
         self.close_editor(key, window, cx);
+        if let Some(next) = next {
+            self.open_queued_by_key(next, window, cx);
+        }
     }
 
     fn close_editor(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -434,7 +471,7 @@ impl ChatView {
         let cancel = button("chat.queue.cancel", "Cancel")
             .quiet()
             .on_click(cx.listener(|this, _, window, cx| this.finish_queued(false, window, cx)));
-        column()
+        let editor = column()
             .id("chat.queue.editor")
             .test_support()
             .aria_label("Edit queued message")
@@ -446,10 +483,6 @@ impl ChatView {
                     cx.stop_propagation();
                     this.finish_queued(true, window, cx);
                 }
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                cx.stop_propagation();
-                this.finish_queued(false, window, cx);
             }))
             .child(
                 row()
@@ -475,8 +508,13 @@ impl ChatView {
                         .test_support()
                         .child(tiny(files.join(", ")).dim()),
                 )
-            })
-            .into_any_element()
+            });
+        let me = self.me.clone();
+        on_escape(editor, move |window, cx| {
+            me.update(cx, |this, cx| this.finish_queued(false, window, cx))
+                .is_ok()
+        })
+        .into_any_element()
     }
 
     pub(super) fn queue_removed_toasts(&self, cx: &Context<Self>) -> Option<AnyElement> {

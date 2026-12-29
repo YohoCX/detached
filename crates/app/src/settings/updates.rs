@@ -1,19 +1,24 @@
 //! Updates: the running version and what the updater does, git, the command line, first start, the tour.
 
+use std::collections::HashSet;
+
 use detached_core::api;
 use detached_core::types::EnvInfo;
-use detached_core::update::{Install, RELEASES};
+use detached_core::update::{self as core_update, Install, RELEASES};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription,
     WeakEntity, Window, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::calls::Machine;
 use kernel::chat::Chats;
 use kernel::council::live;
 use kernel::inbox::Messages;
 use kernel::proc;
 use kernel::pty::Shells;
+use kernel::remote::devices::Access;
+use kernel::remote::{LinkState, Remote};
 use kernel::update::{self, State, Update};
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -69,15 +74,70 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
-/// Installs the update that is ready, asking first when that ends something.
+/// Installs the update that is ready, asking first when that ends work or may cut off paired machines.
 pub(crate) fn restart_asking(w: &mut Window, cx: &mut App) {
-    let live = running(cx);
-    if live.is_empty() {
+    let Some(says) = restart_warning(cx) else {
         return restart(w, cx);
-    }
-    let says = format!("Restarting ends {}.", live.join(", "));
+    };
     let go = ("Restart anyway", restart);
     confirm("update.live", "Restart Detached?", says, go).show(w, cx);
+}
+
+fn next_version(cx: &App) -> Option<String> {
+    let u = Update::global(cx).read(cx);
+    let packaged = u.install.as_ref().is_some_and(Install::packaged);
+    u.installed
+        .as_deref()
+        .filter(|_| packaged)
+        .map(str::to_owned)
+        .or_else(|| u.release.as_ref().map(|r| r.version.to_string()))
+}
+
+fn older_machines(next: Option<&str>, cx: &App) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for remote in Remote::all(cx) {
+        let r = remote.read(cx);
+        let scope = r.scope();
+        let Machine::Host(id) = &scope.id().machine else {
+            continue;
+        };
+        let skip = match r.state() {
+            LinkState::Refused(Access::Revoked | Access::Gone) => true,
+            LinkState::Incompatible { client, host } if host.protocol > client.protocol => true,
+            LinkState::Online => next
+                .zip(scope.host_build())
+                .is_some_and(|(next, host)| !core_update::is_newer(next, &host)),
+            _ => false,
+        };
+        if skip || !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = scope.called();
+        names.push(if name.is_empty() { id.clone() } else { name });
+    }
+    names.sort();
+    names
+}
+
+fn restart_warning(cx: &App) -> Option<String> {
+    let live = running(cx);
+    let hosts = older_machines(next_version(cx).as_deref(), cx);
+    if live.is_empty() && hosts.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !live.is_empty() {
+        parts.push(format!("Restarting ends {}.", live.join(", ")));
+    }
+    if !hosts.is_empty() {
+        let who = hosts.join(", ");
+        let pron = if hosts.len() == 1 { "it" } else { "they" };
+        parts.push(format!(
+            "Update {who} first, or {pron} may not reconnect if the protocol changes."
+        ));
+    }
+    Some(parts.join(" "))
 }
 
 fn restart(w: &mut Window, cx: &mut App) {
@@ -127,9 +187,9 @@ impl Updates {
             button(id, label).on_click(move |_, _, cx| Update::global(cx).update(cx, f))
         };
         let ask = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            match running(cx).is_empty() {
-                true => restart(w, cx),
-                false => this.asking = true,
+            match restart_warning(cx) {
+                None => restart(w, cx),
+                Some(_) => this.asking = true,
             }
             cx.notify();
         };
@@ -176,11 +236,12 @@ impl Updates {
         acts.into_iter().fold(row, Setting::control)
     }
 
-    fn warning(&self, live: Vec<String>, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        if live.is_empty() {
-            return None;
-        }
-        let text = format!("Restarting ends {}.", live.join(", "));
+    fn warning(
+        &self,
+        text: Option<String>,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let text = text?;
         let answer = |id: &'static str, label: &'static str, go: bool| {
             button(id, label).on_click(cx.listener(move |this, _, w, cx| {
                 this.asking = false;
@@ -301,18 +362,18 @@ impl Render for Updates {
         let u = Update::global(cx).read(cx);
         let ready = u.state == State::Ready
             || u.installed.is_some() && u.install.as_ref().is_some_and(Install::packaged);
-        let live = if self.asking && ready {
-            running(cx)
+        let warn = if self.asking && ready {
+            restart_warning(cx)
         } else {
-            vec![]
+            None
         };
-        if self.asking && (!ready || live.is_empty()) {
+        if self.asking && warn.is_none() {
             self.asking = false;
         }
         settings_page("settings.updates", "Updates", [])
             .child(match update::serving_host(cx) {
                 true => settings().child(machines()),
-                false => (settings().child(self.version(cx))).children(self.warning(live, cx)),
+                false => (settings().child(self.version(cx))).children(self.warning(warn, cx)),
             })
             .child(
                 settings()

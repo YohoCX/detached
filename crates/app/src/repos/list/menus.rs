@@ -1,10 +1,12 @@
 //! What can be done with a repository, a folder of them, and all of them.
 
-use gpui_kit::{App, ClipboardItem, Window};
+use gpui_kit::{App, ClipboardItem, SharedString, Window};
 use kernel::calls::{Scope, WorkspaceEdit};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
-use kit::controls::{Item, Menu, item, menu};
+use kit::Tone;
+use kit::controls::{Item, Menu, button, item, menu};
+use kit::patterns::{ListRow, list_row};
 
 use super::can_pull;
 use super::rows::Row;
@@ -27,10 +29,30 @@ fn edit(scope: &Scope, edit: WorkspaceEdit, cx: &mut App) {
     workspace_then(scope, edit, cx, |_, _| {}).detach();
 }
 
-pub(super) fn put_back(path: String, cx: &mut App) {
+fn put_back(path: String, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     let workspace = scope.id().workspace.clone();
     edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
+}
+
+pub(super) fn removed_row(row: &Row, local: bool, missing: bool) -> ListRow {
+    let (path, shown) = (row.path.clone(), crate::util::shown_path(&row.path, local));
+    let label = if missing { "Forget" } else { "Put back" };
+    let act = button("put-back", label)
+        .quiet()
+        .on_click(move |_, _, cx| put_back(path.clone(), cx));
+    let item = list_row(
+        SharedString::from(format!("repository:{}", row.path)),
+        row.name.clone(),
+    )
+    .tone(Tone::Dim)
+    .tip(row.path.clone())
+    .aside(shown)
+    .action(act);
+    match missing {
+        true => item.under("Not on disk"),
+        false => item,
+    }
 }
 
 fn read_only(scope: Scope, path: String, now: bool) -> impl Fn(&mut Window, &mut App) + 'static {

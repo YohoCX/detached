@@ -125,6 +125,12 @@ pub(crate) fn project(scope: &ScopeId, boot: String, shells: Vec<Shell>, cx: &mu
     all.insert(scope.clone(), (boot, shells));
 }
 
+pub(crate) fn clear_scope(scope: &ScopeId, cx: &mut App) {
+    if cx.has_global::<Shells>() {
+        cx.global_mut::<Shells>().0.remove(scope);
+    }
+}
+
 /// Ends the shells that are `gone` with their mission or their folder, side by side: each may take
 /// its time.
 pub(crate) fn close_where(cx: &App, gone: impl Fn(&Place) -> bool) {
@@ -311,5 +317,40 @@ impl Ptys {
         place.name = name;
         state.tell();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::calls::Machine;
+    use crate::remote::Remote;
+
+    #[gpui::test]
+    fn remote_forget_clears_projected_shells_for_the_scope(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let far = ScopeId {
+            machine: Machine::Host("home".into()),
+            workspace: "ws".into(),
+        };
+        let keep = ScopeId {
+            machine: Machine::Host("other".into()),
+            workspace: "ws".into(),
+        };
+        let sample = Shell {
+            id: Id(1),
+            place: Place::new("ws".into(), PathBuf::from("/repo")),
+            work: Some(Work::Idle),
+        };
+        cx.update(|cx| {
+            project(&far, "b1".into(), vec![sample.clone()], cx);
+            project(&keep, "b2".into(), vec![sample], cx);
+            assert!(shells(&far, cx).is_some());
+            Remote::forget(&far, cx);
+            assert!(shells(&far, cx).is_none());
+            assert!(shells(&keep, cx).is_some());
+        });
     }
 }

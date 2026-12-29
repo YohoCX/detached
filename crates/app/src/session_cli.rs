@@ -2,12 +2,12 @@
 //! as lines on stdout, its asks and, with no prompt, its prompts read from stdin. Between turns
 //! stdin also takes `/mode`, `/model` and `/stop <task id>`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 
 use detached_core::adapters;
-use detached_core::backend::{Kind, Setting, Spec, Tool};
+use detached_core::backend::{Kind, Question, Setting, Spec, Tool};
 use detached_core::state::AppState;
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -122,6 +122,13 @@ pub fn run(core: Arc<AppState>, args: &[String]) -> ! {
     exit("", 0)
 }
 
+#[derive(Default)]
+struct Stdin {
+    lines: VecDeque<String>,
+    eof: bool,
+    pending: Option<(String, BTreeMap<String, String>)>,
+}
+
 fn chat(spec: Spec, run: Run, cx: &mut App) {
     let s = Session::open(spec, run.resume.clone(), cx);
     let (tx, mut rx) = mpsc::unbounded();
@@ -138,13 +145,13 @@ fn chat(spec: Spec, run: Run, cx: &mut App) {
     });
     let one_shot = run.prompt.is_some();
     let (mut prompt, mut feed) = (run.prompt, Feed::default());
-    let (mut lines, mut eof, mut opened, mut due) = (VecDeque::new(), false, false, false);
+    let (mut stdin, mut opened, mut due) = (Stdin::default(), false, false);
     let (mut config, mut tasks) = (vec![], vec![]);
     kernel::spawn(cx, async move |cx| {
         while let Some(input) = rx.next().await {
             match input {
-                Input::Line(Some(l)) => lines.push_back(l),
-                Input::Line(None) => eof = true,
+                Input::Line(Some(l)) => stdin.lines.push_back(l),
+                Input::Line(None) => stdin.eof = true,
                 Input::Changed => {}
             }
             cx.update(|cx| {
@@ -172,8 +179,9 @@ fn chat(spec: Spec, run: Run, cx: &mut App) {
                         let code = i32::from(end != End::Closed);
                         exit(&format!("[ended] {end:?}"), code)
                     }
-                    State::Running => answer(&s, &mut lines, eof, cx),
+                    State::Running => answer(&s, &mut stdin, cx),
                     State::Idle => {
+                        stdin.pending = None;
                         // The limits come just after the turn's end.
                         due |= ended;
                         if due && !s.read(cx).limits_settled() {
@@ -182,15 +190,19 @@ fn chat(spec: Spec, run: Run, cx: &mut App) {
                         if std::mem::take(&mut due) {
                             report(s.read(cx));
                         }
-                        while lines.front().is_some_and(|l| command(&s, l, cx)) {
-                            lines.pop_front();
+                        while stdin.lines.front().is_some_and(|l| command(&s, l, cx)) {
+                            stdin.lines.pop_front();
                         }
-                        let next = prompt
-                            .take()
-                            .or_else(|| if one_shot { None } else { lines.pop_front() });
+                        let next = prompt.take().or_else(|| {
+                            if one_shot {
+                                None
+                            } else {
+                                stdin.lines.pop_front()
+                            }
+                        });
                         match next {
                             Some(p) => s.update(cx, |s, cx| s.prompt(p, cx)),
-                            None if one_shot || eof => s.update(cx, |s, cx| s.end(cx)),
+                            None if one_shot || stdin.eof => s.update(cx, |s, cx| s.end(cx)),
                             None => {}
                         }
                     }
@@ -227,38 +239,174 @@ fn command(s: &Entity<Session>, line: &str, cx: &mut App) -> bool {
     true
 }
 
-/// Answers the waiting ask with the next line: y once, a always, n reject; another line asks
-/// again, and stdin's end cancels.
-fn answer(s: &Entity<Session>, lines: &mut VecDeque<String>, eof: bool, cx: &mut App) {
+/// Answers the waiting ask: y/a/n for permissions, one line per question for question asks;
+/// stdin's end cancels.
+fn answer(s: &Entity<Session>, stdin: &mut Stdin, cx: &mut App) {
     let waiting = s.read(cx).items.iter().find_map(|i| match i {
         Item::Ask {
             id,
             answer: Answer::Waiting,
+            questions,
             ..
-        } => Some(id.clone()),
+        } => Some((id.clone(), questions.clone())),
         _ => None,
     });
-    let Some(id) = waiting else {
+    let Some((id, questions)) = waiting else {
+        stdin.pending = None;
         return;
     };
+    if !questions.is_empty() {
+        return answer_questions(s, &id, &questions, stdin, cx);
+    }
+    stdin.pending = None;
     // Cyrillic у and а look like y and a and come from a Russian layout.
-    let answer = loop {
-        match lines.pop_front().as_deref().map(str::trim) {
-            Some("y" | "у") => break Answer::Once,
-            Some("a" | "а") => break Answer::Always,
-            Some("n") => break Answer::Rejected,
+    loop {
+        let choice = match stdin.lines.pop_front().as_deref().map(str::trim) {
+            Some("y" | "у") => Answer::Once,
+            Some("a" | "а") => Answer::Always,
+            Some("n") => Answer::Rejected,
             Some(other) => {
                 println!(
                     "[ask] \"{}\": y once, a always, n reject",
                     other.escape_default()
-                )
+                );
+                continue;
             }
-            None if eof => break Answer::Gone,
+            None if stdin.eof => Answer::Gone,
             None => return,
+        };
+        match s.update(cx, |s, cx| s.answer(&id, choice, cx)) {
+            Ok(()) => {
+                println!("[answer] {choice:?}");
+                return;
+            }
+            Err(e) => {
+                println!("[refused] {e}");
+                if choice == Answer::Gone || !still_waiting(s.read(cx), &id) {
+                    return;
+                }
+            }
         }
+    }
+}
+
+fn still_waiting(s: &Session, id: &str) -> bool {
+    s.items
+        .iter()
+        .any(|i| matches!(i, Item::Ask { id: a, answer: Answer::Waiting, .. } if a == id))
+}
+
+fn answer_questions(
+    s: &Entity<Session>,
+    id: &str,
+    questions: &[Question],
+    stdin: &mut Stdin,
+    cx: &mut App,
+) {
+    if stdin.pending.as_ref().is_none_or(|(at, _)| at != id) {
+        stdin.pending = Some((id.to_owned(), BTreeMap::new()));
+    }
+    loop {
+        let next = {
+            let Some((_, picked)) = &stdin.pending else {
+                return;
+            };
+            questions.iter().find(|q| !picked.contains_key(&q.question))
+        };
+        let Some(q) = next else {
+            let answers = stdin.pending.take().map_or_default(|(_, a)| a);
+            let shown = questions
+                .iter()
+                .filter_map(|q| answers.get(&q.question).map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("; ");
+            match s.update(cx, |s, cx| s.answer_questions(id, answers, cx)) {
+                Ok(()) => println!("[answer] {shown}"),
+                Err(e) => println!("[refused] {e}"),
+            }
+            return;
+        };
+        let Some(line) = stdin.lines.pop_front() else {
+            if !stdin.eof {
+                return;
+            }
+            stdin.pending = None;
+            match s.update(cx, |s, cx| s.answer(id, Answer::Gone, cx)) {
+                Ok(()) => println!("[answer] Gone"),
+                Err(e) => println!("[refused] {e}"),
+            }
+            return;
+        };
+        let trimmed = line.trim();
+        if trimmed == "n" && !q.options.iter().any(|o| o.label.eq_ignore_ascii_case("n")) {
+            stdin.pending = None;
+            match s.update(cx, |s, cx| s.answer(id, Answer::Rejected, cx)) {
+                Ok(()) => println!("[answer] Rejected"),
+                Err(e) => println!("[refused] {e}"),
+            }
+            return;
+        }
+        match pick_answer(q, trimmed) {
+            Ok(value) => {
+                if let Some((_, picked)) = &mut stdin.pending {
+                    picked.insert(q.question.clone(), value);
+                }
+            }
+            Err(why) => println!("[refused] {why}"),
+        }
+    }
+}
+
+fn pick_answer(q: &Question, raw: &str) -> Result<String, &'static str> {
+    if raw.is_empty() {
+        return Err("Enter an answer");
+    }
+    let resolve = |part: &str| {
+        part.parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| q.options.get(i))
+            .map_or_else(|| part.to_owned(), |o| o.label.clone())
     };
-    println!("[answer] {answer:?}");
-    let _ = s.update(cx, |s, cx| s.answer(&id, answer, cx));
+    let value = if q.multi {
+        let parts: Vec<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(resolve)
+            .collect();
+        if parts.is_empty() {
+            return Err("Enter an answer");
+        }
+        parts.join(", ")
+    } else {
+        resolve(raw)
+    };
+    if let Some(why) = q.kind.invalid(&value) {
+        return Err(why);
+    }
+    Ok(value)
+}
+
+fn format_questions(questions: &[Question]) -> String {
+    let mut lines = Vec::new();
+    for (i, q) in questions.iter().enumerate() {
+        let head = if q.header.is_empty() {
+            String::new()
+        } else {
+            format!("[{}] ", q.header)
+        };
+        lines.push(format!("[ask] {}. {head}{}", i + 1, q.question));
+        for (j, o) in q.options.iter().enumerate() {
+            if o.description.is_empty() {
+                lines.push(format!("  {}) {}", j + 1, o.label));
+            } else {
+                lines.push(format!("  {}) {} - {}", j + 1, o.label, o.description));
+            }
+        }
+    }
+    lines.push("[ask] answer each question on its own line (number, text, or n to reject)".into());
+    lines.join("\n")
 }
 
 /// What the session reports after a turn.
@@ -363,6 +511,11 @@ fn line(item: &Item) -> String {
                 .unwrap_or_default();
             format!("[tool] {} ({status}){out}", tool(t))
         }
+        Item::Ask {
+            answer: Answer::Waiting,
+            questions,
+            ..
+        } if !questions.is_empty() => format_questions(questions),
         Item::Ask {
             tool: t,
             answer: Answer::Waiting,

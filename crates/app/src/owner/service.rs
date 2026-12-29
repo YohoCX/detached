@@ -9,13 +9,23 @@ const UNIT: &str = "detached.service";
 const READY: &str = "READY=1\nSTATUS=Running (checking Secret Service)";
 
 #[cfg(target_os = "linux")]
-pub fn starts_at_login() -> Result<bool> {
-    let output = std::process::Command::new("systemctl")
+pub fn starts_at_login() -> Result<Option<bool>> {
+    let output = match std::process::Command::new("systemctl")
         .args(["--user", "is-enabled", UNIT])
-        .output()?;
-    match String::from_utf8_lossy(&output.stdout).trim() {
-        "enabled" => Ok(true),
-        "disabled" | "enabled-runtime" | "masked" | "masked-runtime" | "not-found" => Ok(false),
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    parse_login_state(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_login_state(stdout: &str) -> Result<Option<bool>> {
+    match stdout.trim() {
+        "enabled" => Ok(Some(true)),
+        "disabled" | "enabled-runtime" | "masked" | "masked-runtime" => Ok(Some(false)),
+        "" | "not-found" => Ok(None),
         _ => Err(Error::Other(
             "Could not read detached.service startup status.".into(),
         )),
@@ -39,11 +49,12 @@ pub fn set_start_at_login(enabled: bool) -> Result<()> {
 }
 
 fn set_enabled(enabled: bool, run: impl Fn(&str, &[&str]) -> Result<()>) -> Result<()> {
+    let action = if enabled { "enable" } else { "disable" };
+    run("systemctl", &["--user", action, UNIT])?;
     if enabled {
         run("loginctl", &["enable-linger"])?;
     }
-    let action = if enabled { "enable" } else { "disable" };
-    run("systemctl", &["--user", action, UNIT])
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -148,7 +159,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn boot_setup_enables_linger_before_enabling_the_unit() {
+    fn boot_setup_enables_the_unit_before_linger_and_hides_missing_units() {
+        assert_eq!(parse_login_state("enabled\n").unwrap(), Some(true));
+        for state in ["disabled", "enabled-runtime", "masked", "masked-runtime"] {
+            assert_eq!(parse_login_state(state).unwrap(), Some(false), "{state}");
+        }
+        for absent in ["", "  \n", "not-found\n"] {
+            assert_eq!(parse_login_state(absent).unwrap(), None, "{absent:?}");
+        }
+        assert!(parse_login_state("static").is_err());
+
         let calls = RefCell::new(vec![]);
         let run = |program: &str, args: &[&str]| {
             calls
@@ -161,16 +181,16 @@ mod tests {
         assert_eq!(
             calls.into_inner(),
             [
-                "loginctl enable-linger",
                 "systemctl --user enable detached.service",
+                "loginctl enable-linger",
                 "systemctl --user disable detached.service",
             ],
         );
         let refused = set_enabled(true, |program, _| {
-            assert_eq!(program, "loginctl");
-            Err(Error::Other("linger refused".into()))
+            assert_eq!(program, "systemctl");
+            Err(Error::Other("unit not found".into()))
         });
-        assert_eq!(refused.unwrap_err().to_string(), "linger refused");
+        assert_eq!(refused.unwrap_err().to_string(), "unit not found");
     }
 
     #[test]

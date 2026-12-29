@@ -194,14 +194,22 @@ fn issue_menu(key: &str, about: &str, state: &JiraChipState, scope: &Scope) -> M
         return all;
     };
     let url = detail.issue.web_url.clone();
-    let mut all = all.item(
-        item("issue.browser", "Open in browser")
-            .on_click(move |_, cx| open_in_browser(url.clone(), cx)),
-    );
+    let mut all = all;
+    if !url.is_empty() {
+        all = all.item(
+            item("issue.browser", "Open in browser")
+                .on_click(move |_, cx| open_in_browser(url.clone(), cx)),
+        );
+    }
     if !detail.transitions.is_empty() {
         all = all.line().group("Move to");
+        all = move_items(all, key, state.source.as_ref(), scope, &detail.transitions);
+    } else if let Some(err) = &detail.transitions_error {
+        all = all
+            .line()
+            .item(item("issue.move.error", "Transitions could not be read").off(Some(err.clone())));
     }
-    move_items(all, key, state.source.as_ref(), scope, &detail.transitions)
+    all
 }
 
 /// `all` with a line for each status the issue can move to.

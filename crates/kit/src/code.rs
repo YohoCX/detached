@@ -27,7 +27,7 @@ pub use gpui_kit::base::input::EditorState;
 pub use card::{Card, Lines, card, lines};
 pub(crate) use complete::init;
 pub use complete::{Word, Words};
-pub use log::log;
+pub use log::{LogList, log};
 pub use plugin::{ColorSpan, Mark, Notes, ProblemNote};
 
 use crate::controls::{Menu, More, edits, look};
@@ -46,6 +46,7 @@ pub struct Code {
     name: SharedString,
     state: Entity<EditorState>,
     editable: bool,
+    open_find: bool,
     fold_mark: Option<FoldMark>,
     finding: Option<&'static str>,
     notes: Option<Rc<Notes>>,
@@ -63,6 +64,7 @@ pub fn code(name: impl Into<SharedString>, state: &Entity<EditorState>) -> Code 
         name: name.into(),
         state: state.clone(),
         editable: false,
+        open_find: false,
         fold_mark: None,
         finding: None,
         notes: None,
@@ -83,6 +85,12 @@ impl Code {
 
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
+        self
+    }
+
+    /// Opens the bar that finds words and puts the keyboard in it.
+    pub fn open_find(mut self, open: bool) -> Self {
+        self.open_find = open;
         self
     }
 
@@ -195,6 +203,9 @@ impl RenderOnce for Code {
         let finder = window.use_keyed_state(("finder", id), cx, |window, cx| {
             Finder::new(&self.state, self.finding.map(Into::into), window, cx)
         });
+        if self.open_find {
+            finder.update(cx, |finder, cx| finder.open(window, cx));
+        }
         let gutter = (self.notes.as_ref())
             .and_then(|notes| gutter(&self.state, notes, self.on_run.as_ref(), cx));
         let editor_box = found_in(&finder, text, self.editable, window, cx);

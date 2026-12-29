@@ -71,6 +71,7 @@ pub(super) struct Code {
     compare: Option<Entity<DiffState>>,
     _compare: Task<()>,
     reload_requested: bool,
+    open_find: bool,
     /// Whether the history of its lines can be shown.
     history: bool,
     plugin: Entity<PluginFile>,
@@ -116,6 +117,7 @@ impl Code {
             compare: None,
             _compare: Task::ready(()),
             reload_requested: false,
+            open_find: false,
             history: false,
             plugin,
             _subs: [change, plugin_sub, pane, edit_line],
@@ -190,6 +192,7 @@ impl Code {
     /// Another file comes in the place of this one.
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.edit = None;
+        self.open_find = false;
         self.set_editable(false, cx);
         self.set_file(None);
         self.detach_plugin(cx);
@@ -211,6 +214,11 @@ impl Code {
             let line = self.line_in_sight(cx);
             self.plugin.update(cx, |p, cx| p.show_line(line, cx));
         }
+        cx.notify();
+    }
+
+    pub(super) fn open_find(&mut self, cx: &mut Context<Self>) {
+        self.open_find = true;
         cx.notify();
     }
 
@@ -454,7 +462,7 @@ impl Code {
         window.focus(&self.input_focus(cx), cx);
     }
 
-    /// Only while there is something to save.
+    /// Only while there is something to save or a save is running.
     pub(super) fn save_button(
         code: &Entity<Self>,
         resource: &Entity<Resource<TabContent>>,
@@ -462,8 +470,11 @@ impl Code {
         cx: &App,
     ) -> Option<Button> {
         let state = code.read(cx);
-        if !state.editable || !state.dirty || state.saving || state.reload_requested {
+        if !state.editable || state.reload_requested || (!state.dirty && !state.saving) {
             return None;
+        }
+        if state.saving {
+            return Some(button("file.save", "Saving…").main().busy(true));
         }
         let resource = resource.clone();
         let save = window.listener_for(code, move |c, _, _, cx| {
@@ -597,13 +608,14 @@ impl Code {
         self.form(cx)?.read(cx).line()
     }
 
-    fn text_view(&self, cx: &Context<Self>) -> AnyElement {
+    fn text_view(&self, open_find: bool, cx: &Context<Self>) -> AnyElement {
         let p = self.plugin.read(cx);
         let (run, press) = (self.plugin.clone(), self.plugin.clone());
         let history = self.history;
         let mut editor = code("Text of the file", &self.editor)
             .file(self.path.clone())
             .editable(self.editing())
+            .open_find(open_find)
             .notes(p.notes())
             .menu(move |menu, cx| {
                 let menu = menu.item(keymap::act_item("find.here", "Find", cx));
@@ -684,6 +696,8 @@ impl Render for Code {
                 }
             }
         }
+        let open_find =
+            self.compare.is_none() && form.is_none() && std::mem::take(&mut self.open_find);
         let shown = match &self.compare {
             Some(state) => div()
                 .id("code.diff")
@@ -702,7 +716,7 @@ impl Render for Code {
                         }
                         form.into_any_element()
                     }
-                    None => self.text_view(cx),
+                    None => self.text_view(open_find, cx),
                 };
                 PluginFile::beside(&self.plugin, view, cx)
             }

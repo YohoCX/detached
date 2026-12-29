@@ -944,6 +944,7 @@ fn a_context_menu_in_settings_blocks_page_navigation() {
     );
     me.key("escape");
     me.sees_no("Select all");
+    me.key("backspace");
     me.key("j");
     me.sees("While Detached is in the background");
 }
@@ -1036,4 +1037,77 @@ fn environments_page_waits_for_settings_and_blocks_new_on_invalid_block() {
     me.press("Try again");
     me.sees("prod");
     me.sees("TOKEN");
+}
+
+#[test]
+fn escape_in_settings_sheets_leaves_settings_open() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+
+    me.opens_settings("Connections", "Accounts");
+    me.press("Add account");
+    me.sees("New account");
+    me.walks_to("tab", "Cancel");
+    me.key("escape");
+    me.sees_no("New account");
+    me.sees("Add account");
+
+    me.press_tab("Plugins");
+    me.goes_to("Catalog");
+    me.press("From Git");
+    me.sees("Plugin from Git");
+    me.key("escape");
+    me.sees_no("Plugin from Git");
+    me.sees("Not in the catalog");
+
+    me.press_tab("General");
+    me.goes_to("Updates");
+    me.press("Open the log");
+    me.sees("Nothing has gone wrong.");
+    me.key("escape");
+    me.sees_no("Nothing has gone wrong.");
+    me.sees("Open the log");
+
+    me.key("escape");
+    me.sees_no("Open the log");
+}
+
+#[test]
+fn repository_check_waits_for_its_definitions_and_retries_errors() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+        let bad = sb.path("repos/api/.detached");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("processes"), "not a folder").unwrap();
+    });
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Set up");
+    me.types("make check");
+    me.key("enter");
+    me.has_set("Check", "make check");
+
+    let held = me.has_no_free_thread();
+    me.press("Add an exception…");
+    me.press("web");
+    me.sees("Reading…");
+    assert_eq!(me.stands_still().buttons("Change"), 1);
+    drop(held);
+    me.comes_to("web check became editable after reading", |look| {
+        look.buttons("Change") == 2
+    });
+
+    me.press("Add an exception…");
+    me.press("api");
+    me.sees("Try again");
+    assert_eq!(me.stands_still().buttons("Change"), 2);
+
+    let procs = me.sb.path("repos/api/.detached/processes");
+    std::fs::remove_file(&procs).unwrap();
+    std::fs::create_dir_all(&procs).unwrap();
+    std::fs::write(procs.join("check.toml"), "command = \"cargo test\"\n").unwrap();
+    me.press("Try again");
+    me.sees("Accept it on the Sharing page first.");
+    me.sees_no("Try again");
+    assert_eq!(me.stands_still().buttons("Change"), 2);
 }

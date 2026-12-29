@@ -108,7 +108,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             workspace::closed(id, cx);
             Activity::global(cx).update(cx, |a, cx| a.window_closed(id, cx));
             popups::alerts::left(cx);
+            controls::app_activation(false, cx);
             pages::window_closed(id, cx);
+            window::window_closed(id, cx);
             if workspace::windows(cx).is_empty() {
                 // Without a window all goes on as with one on screen.
                 invalidate::set_visible(cx, true);
@@ -176,19 +178,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             let Some(shell) = shell(w, cx) else {
                 return;
             };
-            let waiting = !keymap::navigating(w)
+            let leave = !keymap::navigating(w)
                 || w.context_stack()
                     .iter()
                     .any(|c| c.contains("Palette") || c.contains("Chooser"));
             shell.update(cx, |s, cx| {
-                if waiting {
+                if leave {
                     w.focus(&s.focus, cx);
-                    s.open_labels = true;
-                    cx.notify();
-                } else {
-                    s.labels.open(w, cx);
-                    w.refresh();
                 }
+                s.open_labels = true;
+                cx.notify();
             });
         }),
     ]
@@ -412,12 +411,12 @@ impl Shell {
                 window.refresh();
             }
             popups::alerts::left(cx);
-            return invalidate::deactivated(cx);
+            return controls::app_activation(false, cx);
         }
         if workspace::came_forward(window.window_handle().window_id(), cx) {
             cx.refresh_windows();
         }
-        invalidate::activated(cx);
+        controls::app_activation(true, cx);
         popups::alerts::came(cx);
         cx.defer(dock::sync_chat_visibility);
     }
@@ -429,6 +428,7 @@ impl Shell {
         let workspace = Workspace::global(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        controls::set_app_active(window.is_window_active(), cx);
         popups::alerts::came(cx);
         dock::new_window(window, cx);
         let scope = workspace.read(cx).view(cx).scope().clone();

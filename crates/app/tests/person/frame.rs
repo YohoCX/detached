@@ -315,7 +315,7 @@ fn all_repositories_without_a_chat_hides_the_panel_toggle_and_keeps_the_panel() 
     assert_eq!(look.buttons("Hide the panel"), 0, "{}", look.describe());
     assert_eq!(look.buttons("Show the panel"), 0, "{}", look.describe());
 
-    me.press("This half");
+    me.press("Add a tool");
     me.cannot_as("Close", "no chat to show instead");
     me.key("escape");
     me.key("secondary-shift-w");

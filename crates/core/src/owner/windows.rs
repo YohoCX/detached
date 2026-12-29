@@ -90,6 +90,14 @@ pub fn connect(path: &Path) -> io::Result<Conn> {
     open()
 }
 
+pub fn set_timeouts(
+    _conn: &Conn,
+    _read: Option<std::time::Duration>,
+    _write: Option<std::time::Duration>,
+) -> io::Result<()> {
+    Ok(())
+}
+
 impl Listener {
     pub fn accept(&mut self) -> io::Result<(Conn, Option<u32>)> {
         let ok = unsafe { ConnectNamedPipe(self.pipe, null_mut()) };

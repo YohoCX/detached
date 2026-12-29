@@ -487,18 +487,28 @@ fn a_long_repo_menu_keeps_its_keys_in_palette_and_find() {
             .filter(|e| e.role() == Some(Role::ListBoxOption) && e.label() == Some("needle.txt"))
             .count()
     };
+    let menu_has = |l: &Look, name: &str| {
+        l.things.iter().any(|e| {
+            e.visible()
+                && matches!(e.role(), Some(Role::MenuItem | Role::MenuItemCheckBox))
+                && e.label() == Some(name)
+        })
+    };
 
     me.key("secondary-p");
     me.types("needle");
     me.comes_to("two needle files", |l| needle_rows(l) == 2);
     me.press("All repos");
-    me.sees("item-01");
+    me.comes_to("repo menu opened", |l| menu_has(l, "item-01"));
     me.key("escape");
     me.sees("Go to file");
-    me.sees_no("item-01");
+    me.comes_to("repo menu closed", |l| !menu_has(l, "item-01"));
     me.press("All repos");
+    me.comes_to("repo menu opened again", |l| menu_has(l, "item-01"));
     me.types("zebra");
-    me.sees_no("item-01");
+    me.comes_to("repo menu filtered", |l| {
+        !menu_has(l, "item-01") && menu_has(l, "zebra-one")
+    });
     me.key("down");
     me.key("enter");
     me.comes_to("repo button switched to zebra-two", |l| {
@@ -514,13 +524,16 @@ fn a_long_repo_menu_keeps_its_keys_in_palette_and_find() {
     me.sees("1 match in 1 file");
     me.sees("needle-two");
     me.press("zebra-two");
-    me.sees("item-01");
+    me.comes_to("find repo menu opened", |l| menu_has(l, "item-01"));
     me.key("escape");
     me.sees("Find in files");
-    me.sees_no("item-01");
+    me.comes_to("find repo menu closed", |l| !menu_has(l, "item-01"));
     me.press("zebra-two");
+    me.comes_to("find repo menu opened again", |l| menu_has(l, "item-01"));
     me.types("zebra");
-    me.sees_no("item-01");
+    me.comes_to("find repo menu filtered", |l| {
+        !menu_has(l, "item-01") && menu_has(l, "zebra-one")
+    });
     me.key("down");
     me.key("up");
     me.key("enter");
@@ -578,3 +591,29 @@ fn loading_and_failed_searches_never_claim_empty_or_offer_new_mission() {
     let look = me.stands_still();
     assert_eq!(look.times("New mission"), 0, "{}", look.describe());
 }
+
+everywhere!(
+    a_failed_repo_reports_its_branches_while_other_repos_show,
+    |place| {
+        let me = &mut Person::at(place, two);
+        let config = me.sb.path("repos/web/.git/config");
+        let saved = fs::read(&config).unwrap();
+        fs::write(&config, "[broken\n").unwrap();
+
+        me.taps_shift_twice();
+        me.types("api-next");
+        me.sees("api-next");
+        me.sees("Branches of web could not be read");
+        me.key("secondary-a");
+        me.types("web-next");
+        me.sees("Branches of web could not be read");
+        assert!(me.stands_still().called("web-next").is_empty());
+        me.key("escape");
+
+        fs::write(&config, saved).unwrap();
+        me.taps_shift_twice();
+        me.types("web-next");
+        me.sees("web-next");
+        me.sees_no("Branches of web could not be read");
+    }
+);

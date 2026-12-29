@@ -388,3 +388,22 @@ fn error_label_matches_source_and_shows_on_busy_or_dirty_repos() {
         assert_eq!(badge.tone, Tone::Bad);
     }
 }
+
+#[test]
+fn removed_group_skips_exclusions_outside_workspace_folders() {
+    let ws = settings::Workspace {
+        id: "w1".into(),
+        name: "Default".into(),
+        folders: vec!["/ws".into()],
+        excluded_repos: vec!["/ws/kept".into(), "/gone/orphan".into()],
+        active: true,
+        ..Default::default()
+    };
+    let grouped = groups(&[], Some(&ws), &[], None, |a, b| a == b, |_| None);
+    let removed = grouped
+        .iter()
+        .find(|g| g.kind == Kind::Removed)
+        .expect("removed group");
+    let paths: Vec<_> = removed.rows.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/ws/kept"]);
+}

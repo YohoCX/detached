@@ -1031,8 +1031,8 @@ fn a_context_menu_on_the_board_blocks_board_shortcuts() {
 }
 
 everywhere!(paging_keeps_prev_and_updates_detail, |place| {
-    let (me, tracker) = &mut issues(place, |seed| {
-        for n in 1..=105 {
+    let add = |seed: &mut JiraSeed, count: usize| {
+        for n in 1..=count {
             let mut more = seed.issues[1].clone();
             (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Small thing {n}."));
             more.updated = "2026-11-15T14:00:00.000+0000".into();
@@ -1048,13 +1048,16 @@ everywhere!(paging_keeps_prev_and_updates_detail, |place| {
             }
             seed.issues.push(more);
         }
-    });
+    };
+    let (me, tracker) = &mut issues(place, |seed| add(seed, 105));
     me.sees("Raise timeout");
     me.press("Next");
     me.sees("On the second page.");
     me.sees_no("Raise timeout");
 
-    tracker.seed_jira(JiraSeed::sample());
+    let mut two_pages = JiraSeed::sample();
+    add(&mut two_pages, 55);
+    tracker.seed_jira(two_pages);
     me.press("Next");
     me.sees("No issues found");
     me.sees_no("On the second page.");
@@ -1146,3 +1149,201 @@ fn a_commit_issue_chip_recovers_after_a_lost_line_without_spinning() {
     me.has_the_line_again();
     me.sees("DET-101 In Progress");
 }
+
+#[test]
+fn a_late_board_transition_menu_does_not_pop_after_leaving_issues() {
+    let (me, tracker) = &mut issues(Place::Here, |seed| {
+        seed.boards[0].columns[1].status_ids = vec!["3".into(), "4".into()];
+    });
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.comes_to("DET-102 is not marked", |look| {
+        look.called("DET-102")
+            .into_iter()
+            .next()
+            .is_some_and(|card| card.selected() == Some(true))
+    });
+    tracker.holds(Some("/transitions"));
+    me.key("shift-right");
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    tracker.holds(None);
+    me.sees("DET-102 was not moved: its board was left too early");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("Move DET-102 to In Progress"),
+        0,
+        "late board transition menu popped over Home{}",
+        look.describe()
+    );
+}
+
+#[test]
+fn arrow_steps_in_the_issue_list_load_only_where_selection_rests() {
+    let (me, tracker) = &mut issues(Place::Here, |seed| {
+        for n in 1..=4 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Row {n}"));
+            more.updated = format!("2026-12-14T14:0{n}:00.000+0000");
+            more.description_adf = json!({
+                "version": 1,
+                "type": "doc",
+                "content": [{
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": format!("Body of row {n}") }]
+                }]
+            });
+            seed.issues.push(more);
+        }
+    });
+    me.sees("Raise timeout");
+    me.stands_still();
+    let issue_reads = |tracker: &Forge| {
+        tracker
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.contains("/issue/"))
+            .map(|r| r.path)
+            .collect::<Vec<_>>()
+    };
+    let before = issue_reads(tracker).len();
+
+    for _ in 0..4 {
+        me.key("down");
+        let _ = crate::hand::Look::of(&mut me.cx);
+    }
+    let look = crate::hand::Look::of(&mut me.cx);
+    assert!(
+        look.called("Row 3")
+            .into_iter()
+            .next()
+            .is_some_and(|row| row.selected() == Some(true)),
+        "selection should mark the target row immediately{}",
+        look.describe()
+    );
+    assert_eq!(
+        issue_reads(tracker).len(),
+        before,
+        "stepping rapidly with arrows must not load intermediate issues"
+    );
+
+    me.waits(1);
+    me.sees("Body of row 3");
+    let loaded = &issue_reads(tracker)[before..];
+    assert!(
+        loaded.iter().any(|p| p.contains("/issue/DET-203")),
+        "resting issue did not load: {loaded:?}"
+    );
+    for skipped in ["DET-102", "DET-201", "DET-202"] {
+        assert!(
+            !loaded.iter().any(|p| p.contains(skipped)),
+            "skipped issue {skipped} was fetched: {loaded:?}"
+        );
+    }
+}
+
+#[test]
+fn plugin_issues_without_web_url_hide_browser_actions_and_board_clear_and_scroll_work() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        on_branch(sb, "api", "ENG-1-pty");
+        let p = plugin_with(sb, "linear", "Linear", &Scope::Global, "--no-web-url");
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.press("New chat");
+    me.press("ENG-1 In Progress");
+    me.sees("Open");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.sees("Fix PTY leak");
+    me.sees("Steps to reproduce:");
+    me.menu_of("Fix PTY leak");
+    me.sees("Copy key");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+
+    me.press("Board");
+    me.sees("ENG-1");
+    me.menu_of("ENG-1");
+    me.sees("Copy key");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    // Clicking Clear restores focus to the board for keyboard navigation.
+    me.press("Only mine");
+    me.sees_no("ENG-2");
+    me.press("Clear");
+    me.sees("ENG-2");
+    me.key("left");
+    me.comes_to("board did not regain focus after Clear", |look| {
+        look.called("ENG-2")
+            .into_iter()
+            .next()
+            .is_some_and(|e| e.selected() == Some(true))
+    });
+
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+
+    // Opening detail view and pressing `o` also stays silent without web_url.
+    me.key("enter");
+    me.sees("Filter cards by text.");
+    me.sees_no("Open in browser");
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+}
+
+#[test]
+fn a_wide_board_can_scroll_back_to_earlier_columns() {
+    let (me, _tracker) = &mut issues(Place::Here, |seed| {
+        for n in 1..=5 {
+            let mut more = seed.boards[0].columns[0].clone();
+            (more.name, more.status_ids) = (format!("Extra {n}"), vec![format!("9{n}")]);
+            seed.boards[0].columns.push(more);
+        }
+    });
+    me.press("Board");
+    me.sees_no("Earlier columns");
+    me.press("More columns");
+    me.sees("Earlier columns");
+    while me.stands_still().buttons("Earlier columns") > 0 {
+        me.press("Earlier columns");
+    }
+    me.sees_no("Earlier columns");
+    me.sees("DET-102");
+}
+
+everywhere!(
+    a_failed_transition_lookup_shows_its_error_instead_of_none_available,
+    |place| {
+        let (me, tracker) = &mut tracked(place, |_, tracker, _| tracker.fail("/transitions"));
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.sees("Raise timeout");
+        me.sees("Transitions could not be read");
+        me.sees("500");
+
+        me.press("Board");
+        me.sees("DET-101");
+        me.drags_to("DET-101", "DET-102");
+        me.sees("Could not move DET-101");
+        me.sees("500");
+        assert_eq!(me.stands_still().times("No available transition"), 0);
+
+        tracker.fail("");
+        me.press("List");
+        me.press("Refresh");
+        me.sees_no("Transitions could not be read");
+    }
+);

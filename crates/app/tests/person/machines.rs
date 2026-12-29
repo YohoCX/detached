@@ -989,8 +989,8 @@ fn machines_waits_for_listing_sums_workspaces_and_skips_archived_missions() {
         .cx
         .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
     comes_home(me);
-    me.sees("1 repository");
-    assert_eq!(me.stands_still().times("1 mission"), 0);
+    me.sees("1 mission, 2 repositories");
+    assert_eq!(me.stands_still().times("2 missions"), 0);
 
     me.key("secondary-o");
     me.press_line("Extra");
@@ -1019,7 +1019,9 @@ fn machines_waits_for_listing_sums_workspaces_and_skips_archived_missions() {
 #[test]
 fn network_settings_holds_access_toggle_while_devices_are_unknown() {
     let me = &mut Person::at(Place::Here, |sb| {
-        std::fs::write(sb.state.data_dir.join("remote-devices.json"), "{broken").unwrap();
+        let broken = r#"{"enabled":"broken"}"#;
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
+        std::fs::write(sb.state.data_dir.join("remote-devices.json"), broken).unwrap();
     });
     me.opens_settings("Connections", "Network");
     me.sees("Could not be read");
@@ -1028,6 +1030,7 @@ fn network_settings_holds_access_toggle_while_devices_are_unknown() {
 
     let me = &mut Person::at(Place::Here, |sb| {
         let enabled = r#"{"enabled":true,"revision":1,"paired":{},"revoked":[]}"#;
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
         std::fs::write(sb.state.data_dir.join("remote-devices.json"), enabled).unwrap();
     });
     me.key("secondary-,");
@@ -1140,4 +1143,42 @@ fn remote_network_check_reports_not_connected_and_keeps_remote_latencies() {
     let look = me.stands_still();
     assert_eq!(look.times("Good"), 0, "{}", look.describe());
     assert_eq!(look.times("99 ms"), 0, "{}", look.describe());
+}
+
+#[test]
+fn an_incompatible_older_machine_can_be_updated_and_non_service_shows_its_version() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    comes_home(me);
+    me.sees(&format!("Detached {}", env!("CARGO_PKG_VERSION")));
+    me.sees("Update it on that machine");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("not running as a host service"),
+        0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.buttons("Restart"), 0, "{}", look.describe());
+
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let (calls, called) = channel();
+    let base = server.base.clone();
+    me.over_there(|me| {
+        me.cx.update(|_, cx| {
+            Update::global(cx).update(cx, |update, _| {
+                update.install = Some(Install::Deb);
+                update.feed.base = base;
+                update.feed.key = key;
+            });
+            serve_host(Installer(calls), cx);
+        });
+    });
+    me.speaks_another_protocol_there(true, true);
+    me.sees("Home is older");
+    me.sees("Detached 9.9.9 is available");
+    me.press("Update");
+    me.press("Update and restart");
+    me.sees("Fake package manager refused");
+    assert_eq!(called.try_recv(), Ok("install"));
 }

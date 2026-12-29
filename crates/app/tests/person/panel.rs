@@ -929,6 +929,8 @@ everywhere!(
         let mut of = None;
         let me = &mut Person::at(place, |sb| {
             let topic = asked(sb, &[("lint", Status::Failed)]);
+            let fake = r#"{"prompt_script":"say Fixed"}"#;
+            fs::write(sb.path("claude/fake.json"), fake).unwrap();
             let mut big = String::with_capacity(4_500_000);
             big.push_str("MIDDLE_MARKER_BEFORE_4MB\n");
             let pad = "\x1b[31mnoise padding line 0123456789abcdef0123456789abcdef\x1b[0m\n";

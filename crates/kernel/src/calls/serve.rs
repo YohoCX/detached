@@ -149,11 +149,11 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         cx.update(|cx| remote::host_connection(ticket, &scope, peer.as_deref(), cx))
     });
     let local = peer.is_none() && ticket.is_none();
-    let bound = connection.is_some();
+    let across = call.across_protocols() && ticket.is_none();
+    let bound = connection.is_some() || across;
     let refusal = match check() {
         Err(access) => Some(Error::from(access).to_string()),
-        Ok(()) if !version.compatible() => Some(version.mismatch(&Version::current())),
-        Ok(()) => refused(&call, &scope, local, bound, cx),
+        Ok(()) => refused(&call, &version, &scope, local, bound, cx),
     };
     if let Some(message) = refusal {
         let reply = refuse(&serde_json::to_value(&call)?, peer.as_deref(), message);
@@ -211,11 +211,15 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
 /// Why `call` is refused of a caller let in: a `local` one needs no subscription to read.
 fn refused(
     call: &Call,
+    version: &Version,
     scope: &ScopeId,
     local: bool,
     subscribed: bool,
     cx: &AsyncApp,
 ) -> Option<String> {
+    if !version.compatible() && !call.across_protocols() {
+        return Some(version.mismatch(&Version::current()));
+    }
     let reports = matches!(call, Call::ReportManifest(_) | Call::ReportChunk { .. });
     if !subscribed && (!local || call.is_write() || reports) {
         return Some("The link between the machines was renewed. Try again.".into());

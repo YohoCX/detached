@@ -483,10 +483,12 @@ fn tab_context_menu(
         item(id, label).grey(none).on_click(close)
     };
     let (select, show) = (select.clone(), select.clone());
-    let below = item("tab.below", "Second tool under this one").on_click(move |w, cx| {
-        select(w, cx);
-        actions::dispatch(w, cx, "pane.splitDown");
-    });
+    let below = item("tab.below", "Second tool under this one")
+        .grey(panes::split_blocked(cx))
+        .on_click(move |w, cx| {
+            select(w, cx);
+            actions::dispatch(w, cx, "pane.splitDown");
+        });
     let mut all = menu()
         .item(close.on_click(move |w, cx| closed(w, cx)))
         .item(many("tab.closeOthers", "Close the others", &targets.others))

@@ -547,6 +547,7 @@ impl AppState {
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
             w.folders.retain(|f| crate::any_path::trimmed(f) != trimmed);
+            w.excluded_repos.retain(|p| covers_folder(&w.folders, p));
             crate::knowledge::prune_folder(s, &id, &trimmed);
             Ok(())
         })?;
@@ -592,6 +593,7 @@ impl AppState {
                 w.exclude(from.clone());
             }
             if was_folder {
+                w.excluded_repos.retain(|p| covers_folder(&w.folders, p));
                 crate::knowledge::prune_folder(s, &id, &from);
             }
             Ok(())
@@ -731,6 +733,13 @@ impl Lock<'_> {
     pub(crate) fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
         AppState::update_locked(self, f, || {})
     }
+}
+
+fn covers_folder(folders: &[String], path: &str) -> bool {
+    let target = norm(Path::new(path));
+    folders.iter().any(|f| {
+        crate::any_path::inside(path, f).is_some() || target.starts_with(norm(Path::new(f)))
+    })
 }
 
 fn check_block_name(name: &str) -> Result<()> {

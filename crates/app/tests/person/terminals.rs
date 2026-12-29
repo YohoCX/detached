@@ -316,8 +316,6 @@ fn reopening_the_window_keeps_remote_terminals_controllable_and_forgets_exited_o
 
     let reopened = app.update(|cx| detached_app::shell::open(cx).unwrap());
     me.cx = gpui_kit::VisualTestContext::from_window(reopened, &app);
-    me.goes_to("Machines");
-    me.press_by("Home", "Open");
     me.press("Terminal");
     me.sees("before-42");
     me.sees_no("Take terminal control");
@@ -353,13 +351,12 @@ fn a_command_that_fails_keeps_its_tab_open_while_a_clean_exit_closes_it() {
 
     let me = &mut begins_to(Place::Here, "Mend it\nfake: say Done", "{}");
     me.hears("Done");
-    let set_cli = |me: &Person, name: &str, body: &str| {
+    let set_cli = |me: &mut Person, name: &str, body: &str| {
         let path = me.sb.path(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        me.sb
-            .state
-            .set_block(
+        me.another_saves(|core| {
+            core.set_block(
                 detached_core::adapters::BLOCK,
                 detached_core::adapters::Config {
                     cli: [(
@@ -372,6 +369,7 @@ fn a_command_that_fails_keeps_its_tab_open_while_a_clean_exit_closes_it() {
                 },
             )
             .unwrap();
+        });
     };
 
     set_cli(me, "bad-cli", "printf 'cli-boom-err\\n'; exit 1");

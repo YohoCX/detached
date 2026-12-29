@@ -561,31 +561,12 @@ fn end_chat_is_disabled_while_offline() {
     me.sees("Zebra question is in History");
 }
 
-#[cfg(unix)]
 #[test]
 fn end_chat_is_disabled_while_in_a_terminal() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let me = &mut begins_to(Place::Here, "Mend it\nfake: say Done", "{}");
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    chats(me, "Mend it\nfake: say Done");
     me.hears("Done");
-    let hold = me.sb.path("hold-cli");
-    std::fs::write(&hold, "#!/bin/sh\nsleep 60\n").unwrap();
-    std::fs::set_permissions(&hold, std::fs::Permissions::from_mode(0o755)).unwrap();
-    me.sb
-        .state
-        .set_block(
-            detached_core::adapters::BLOCK,
-            detached_core::adapters::Config {
-                cli: [(
-                    detached_core::adapters::CLAUDE.id.into(),
-                    hold.display().to_string(),
-                )]
-                .into(),
-                codex: false,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    me.sees_no("Working 1");
     me.press_by("/", "More");
     me.press("Continue in a terminal");
     me.sees("Opened in a terminal");
@@ -593,9 +574,12 @@ fn end_chat_is_disabled_while_in_a_terminal() {
     me.cannot("End chat");
     me.sees("The conversation is in a terminal now");
     me.key("escape");
-    me.press("Close hold-cli");
+    me.press("Close fake_claude");
     me.press_by("Cancel", "Close");
     me.sees_no("Opened in a terminal");
+    me.menu_of("Mend it");
+    me.press("End chat");
+    me.sees("Mend it is in History");
 }
 
 #[test]
@@ -651,4 +635,69 @@ fn gone_folder_chat_does_not_open_in_another_mission_switched_to_meanwhile() {
         me.cx.read(|cx| Workspace::get(cx).session_id().to_owned()),
         web_id
     );
+}
+
+#[test]
+fn a_late_new_chat_leaves_what_one_types_and_settings_alone() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let wait_host = |me: &mut Person, want: usize| {
+        me.over_there(|host| {
+            let cx = host.cx.clone();
+            host.comes_to("the host did not open the chat", |_| {
+                cx.read(|cx| {
+                    let scope = kernel::workspace::Workspace::get(cx).scope().id();
+                    kernel::chat::all(scope, cx).count() >= want
+                })
+            });
+        });
+        common::settle(&me.cx);
+    };
+    chats(me, "First\nfake: say First answer");
+    me.hears("First answer");
+
+    me.news_is_late();
+    me.press_by("/", "More");
+    me.press("New chat");
+    me.press_field("Message");
+    me.types("hello");
+    wait_host(me, 2);
+    me.news_comes();
+    me.sees("New chat");
+    me.sees("First answer");
+    me.types(" world");
+    me.finds_written("hello world");
+
+    me.goes_to("New chat");
+    me.sees("What should we work on");
+    me.says("Second\nfake: say Second answer");
+    me.hears("Second answer");
+
+    me.news_is_late();
+    me.press_by("/", "More");
+    me.press("New chat");
+    me.key("secondary-,");
+    me.sees("Appearance");
+    me.key("/");
+    wait_host(me, 3);
+    me.news_comes();
+    me.stands_still();
+    me.types("keys");
+    me.finds_written("keys");
+    me.key("escape");
+    me.key("escape");
+    me.sees("New chat");
+
+    me.goes_to("New chat");
+    me.sees("What should we work on");
+    me.says("Third\nfake: say Third answer");
+    me.hears("Third answer");
+
+    me.news_is_late();
+    me.press_by("/", "More");
+    me.press("New chat");
+    wait_host(me, 4);
+    me.news_comes();
+    me.sees("What should we work on");
+    me.types("fresh");
+    me.finds_written("fresh");
 }

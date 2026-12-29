@@ -3,8 +3,9 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -184,17 +185,53 @@ pub struct Bound {
     lock: Option<std::fs::File>,
 }
 
+const ASK_TIMEOUT: Duration = Duration::from_secs(15);
+/// `Ask::Env` waits for the owner to approve in the window.
+const ENV_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_FRAME: u64 = 1 << 20;
+const MAX_CONNS: usize = 32;
+
+struct Active(Arc<AtomicUsize>);
+
+impl Active {
+    fn try_acquire(count: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        count
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(count.clone()))
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Bound {
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn serve(mut self, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
+    pub fn serve(self, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
+        self.serve_with(tabs, handle, MAX_CONNS, ASK_TIMEOUT)
+    }
+
+    fn serve_with(
+        mut self,
+        tabs: Arc<Tabs>,
+        handle: Handler,
+        max_conns: usize,
+        timeout: Duration,
+    ) -> Result<Server> {
         let mut listener = self.listener.take().expect("bound listener");
         #[cfg(unix)]
         let lock = self.lock.take();
         let path = std::mem::take(&mut self.path);
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicUsize::new(0));
         let (handle, stopped) = (Arc::new(handle), stop.clone());
         let spawned = std::thread::Builder::new()
             .name("owner socket".into())
@@ -206,15 +243,24 @@ impl Bound {
                     }
                     match accepted {
                         Ok((conn, pid)) => {
+                            let Some(slot) = Active::try_acquire(&active, max_conns) else {
+                                crate::logger::again(
+                                    "app",
+                                    "owner socket: too many concurrent connections",
+                                );
+                                continue;
+                            };
                             let tab = pid.and_then(|p| tabs.of(p));
                             let handle = handle.clone();
-                            let _ = std::thread::Builder::new()
-                                .spawn(move || answer(conn, tab, &handle));
+                            let _ = std::thread::Builder::new().spawn(move || {
+                                let _slot = slot;
+                                answer(conn, tab, &handle, timeout);
+                            });
                         }
                         Err(e) => {
                             crate::logger::again("app", format!("owner socket: {e}"));
                             // Out of descriptors lasts a while: no busy loop meanwhile.
-                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            std::thread::sleep(Duration::from_millis(100));
                         }
                     }
                 }
@@ -283,18 +329,20 @@ impl Drop for Server {
     }
 }
 
-fn answer(conn: sys::Conn, tab: Option<u64>, handle: &Handler) {
-    let mut reader = BufReader::new((&conn).take(1 << 20));
+fn answer(conn: sys::Conn, tab: Option<u64>, handle: &Handler, timeout: Duration) {
+    if sys::set_timeouts(&conn, Some(timeout), Some(timeout)).is_err() {
+        return;
+    }
+    let mut reader = BufReader::new((&conn).take(MAX_FRAME));
     let mut line = String::new();
-    let ask = reader
-        .read_line(&mut line)
-        .map_err(Error::from)
-        .and_then(|_| {
-            if !line.ends_with('\n') {
-                return Err(Error::Other("Incomplete owner request".into()));
-            }
-            Ok(serde_json::from_str::<Ask>(&line)?)
-        });
+    if matches!(reader.read_line(&mut line), Ok(0) | Err(_)) {
+        return;
+    }
+    let ask = if !line.ends_with('\n') {
+        Err(Error::Other("Incomplete owner request".into()))
+    } else {
+        serde_json::from_str::<Ask>(&line).map_err(Error::from)
+    };
     let reply = match (tab, ask) {
         #[cfg(unix)]
         (_, Ok(ask @ (Ask::Recovery(_) | Ask::PluginDev(_)))) => {
@@ -344,13 +392,33 @@ pub fn listener_pid(path: &Path) -> io::Result<Option<u32>> {
     }
 }
 
+fn ask_timeout(ask: &Ask) -> Duration {
+    match ask {
+        Ask::Env(_) => ENV_TIMEOUT,
+        _ => ASK_TIMEOUT,
+    }
+}
+
 /// Sends `ask` to the app listening at `path`.
 pub fn ask(path: &Path, ask: &Ask) -> Result<Value> {
+    ask_with(path, ask, ask_timeout(ask), ASK_TIMEOUT)
+}
+
+fn ask_with(
+    path: &Path,
+    ask: &Ask,
+    read_timeout: Duration,
+    write_timeout: Duration,
+) -> Result<Value> {
     let conn =
         sys::connect(path).map_err(|e| Error::Other(format!("Detached is not running ({e}).")))?;
+    sys::set_timeouts(&conn, Some(read_timeout), Some(write_timeout))?;
     (&conn).write_all((serde_json::to_string(ask)? + "\n").as_bytes())?;
     let mut line = String::new();
-    BufReader::new(&conn).read_line(&mut line)?;
+    BufReader::new((&conn).take(MAX_FRAME)).read_line(&mut line)?;
+    if !line.ends_with('\n') {
+        return Err(Error::Other("Incomplete owner reply".into()));
+    }
     serde_json::from_str::<std::result::Result<Value, String>>(&line)?.map_err(Error::Other)
 }
 
@@ -386,17 +454,14 @@ pub fn control(path: &Path, ask: &Ask) -> std::result::Result<Value, ControlErro
         }
         _ => ControlError::Refused(e.to_string()),
     })?;
-    let timeout = Some(std::time::Duration::from_secs(15));
-    conn.set_read_timeout(timeout)
-        .map_err(ControlError::Temporary)?;
-    conn.set_write_timeout(timeout)
+    sys::set_timeouts(&conn, Some(ASK_TIMEOUT), Some(ASK_TIMEOUT))
         .map_err(ControlError::Temporary)?;
     let mut sent = serde_json::to_vec(ask).map_err(|e| ControlError::Refused(e.to_string()))?;
     sent.push(b'\n');
     let unknown = |e: io::Error| ControlError::Unconfirmed(e.to_string());
     (&conn).write_all(&sent).map_err(unknown)?;
     let mut line = String::new();
-    BufReader::new((&conn).take(1 << 20))
+    BufReader::new((&conn).take(MAX_FRAME))
         .read_line(&mut line)
         .map_err(unknown)?;
     if !line.ends_with('\n') {

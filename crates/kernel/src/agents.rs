@@ -21,10 +21,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::blocking;
 use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
+use crate::clock;
 use crate::pty::{Place, Ptys};
 use scan::{Scan, scan};
 
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const VERSIONS: Duration = Duration::from_secs(10 * 60);
 
 pub struct Agents {
@@ -136,13 +136,7 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
-    crate::spawn(cx, async move |cx| {
-        loop {
-            agents.update(cx, |a, cx| a.check(cx));
-            cx.background_executor().timer(DAY).await;
-        }
-    })
-    .detach();
+    clock::daily(cx, move |cx| agents.update(cx, Agents::check_task));
 }
 
 impl Agents {
@@ -269,8 +263,12 @@ impl Agents {
 
     /// Fetches the catalog and schedules updates for installed adapters past their cool-down.
     pub fn check(&mut self, cx: &mut Context<Self>) {
+        self.check_task(cx).detach();
+    }
+
+    fn check_task(&mut self, cx: &mut Context<Self>) -> Task<bool> {
         if self.checking {
-            return;
+            return Task::ready(true);
         }
         self.checking = true;
         cx.notify();
@@ -289,38 +287,43 @@ impl Agents {
             });
             (fetched.err(), stored, config, installed)
         });
-        crate::spawn_entity(cx, async move |this, cx| {
-            let (error, catalog, config, installed) = done.await;
-            this.update(cx, |a, cx| {
-                a.checking = false;
-                a.error = error.map(|e| e.to_string());
-                a.catalog = catalog.or(a.catalog.take());
-                if seen.1 != a.saves {
-                    // An agent may be off since, and is not to be updated.
-                    return a.load_with(true, cx);
-                }
-                if seen.0 == a.puts {
-                    (a.rows.iter_mut().zip(installed)).for_each(|(row, it)| row.installed = it);
-                }
-                let today = adapters::today();
-                let due: Vec<_> = (a.rows.iter())
-                    .filter(|r| !r.busy())
-                    .filter(|r| config.shows(r.provider))
-                    .filter_map(|r| {
-                        let adapter = config.adapter(r.provider)?;
-                        let catalog = a.catalog.as_ref()?;
-                        let e = catalog.auto(adapter, &a.app, &r.installed, today)?;
-                        Some((r.provider.id, e.clone()))
-                    })
-                    .collect();
-                for (id, entry) in due {
-                    a.install_entry(id, entry, cx);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        crate::spawn_entity_or(
+            cx,
+            || true,
+            async move |this, cx| {
+                let (error, catalog, config, installed) = done.await;
+                let ok = error.is_none();
+                this.update(cx, |a, cx| {
+                    a.checking = false;
+                    a.error = error.map(|e| e.to_string());
+                    a.catalog = catalog.or(a.catalog.take());
+                    if seen.1 != a.saves {
+                        // An agent may be off since, and is not to be updated.
+                        return a.load_with(true, cx);
+                    }
+                    if seen.0 == a.puts {
+                        (a.rows.iter_mut().zip(installed)).for_each(|(row, it)| row.installed = it);
+                    }
+                    let today = adapters::today();
+                    let due: Vec<_> = (a.rows.iter())
+                        .filter(|r| !r.busy())
+                        .filter(|r| config.shows(r.provider))
+                        .filter_map(|r| {
+                            let adapter = config.adapter(r.provider)?;
+                            let catalog = a.catalog.as_ref()?;
+                            let e = catalog.auto(adapter, &a.app, &r.installed, today)?;
+                            Some((r.provider.id, e.clone()))
+                        })
+                        .collect();
+                    for (id, entry) in due {
+                        a.install_entry(id, entry, cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
+                ok
+            },
+        )
     }
 
     fn install_entry(&mut self, id: &'static str, entry: Entry, cx: &mut Context<Self>) {

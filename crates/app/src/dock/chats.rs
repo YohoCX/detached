@@ -112,8 +112,10 @@ pub(crate) fn add(doc: Doc, cx: &mut App) {
     let tab = DocTab::new(doc, kind, panes::Open::Keep, cx);
     let key = layout_key(cx);
     let chats = own::<Layouts>(cx).chats.entry(key).or_default();
+    if chats.tabs.is_empty() {
+        chats.shown = 0;
+    }
     chats.tabs.push(tab);
-    chats.shown = chats.tabs.len() - 1;
     super::save_current(cx);
 }
 

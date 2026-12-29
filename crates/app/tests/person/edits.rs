@@ -82,6 +82,19 @@ everywhere!(what_is_typed_during_a_save_is_saved_by_the_next, |place| {
     });
 });
 
+everywhere!(saving_shows_saving_while_the_write_waits, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    writes_into(me, "notes.txt", "My ");
+    let held = me.work_waits();
+    me.press("Save");
+    me.cannot("Saving…");
+    drop(held);
+    me.sees_no("Saving…");
+    me.sees_no("not saved");
+    holds(me, "notes.txt", "My one\n");
+});
+
 everywhere!(one_writes_where_one_has_read_to, |place| {
     let me = &mut Person::at(place, |sb| {
         let api = seed(sb);

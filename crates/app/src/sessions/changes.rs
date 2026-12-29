@@ -18,7 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px, relative,
 };
 use kernel::calls::FileStamp;
-use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::doc::DiffDoc;
 use kernel::invalidate;
 use kernel::own::{Own, set_own};
 use kernel::repo::Repo;
@@ -26,27 +26,24 @@ use kernel::resource::Interest;
 use kernel::workspace::{self, Workspace};
 use kit::Tone;
 use kit::basis::{Icon, column, filter_keys, row, scroll};
-use kit::controls::{
-    FieldEvent, FieldState, Menu, button, icon_button, item, menu, search, segmented, select,
-};
+use kit::controls::{FieldEvent, FieldState, button, icon_button, search, segmented, select};
 use kit::frame::split;
 use kit::patterns::{ListRow, Section, banner, empty, section, tab, tabs};
 use kit::tokens::{ICON_SMALL, files as file_size, space};
 
 use super::changed::{Changed, ChangedFile};
 use super::mission;
-use crate::keymap::act_item;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
 use crate::sizes;
-use crate::util::{MANY, fuzzy};
+use crate::util::{MANY, Status, fuzzy, status_of};
 use crate::{chat, files};
 use pane::Pane;
 
 pub(super) const NAME: &str = "changes";
 
-const LIST_HIDDEN: &str = "changes.list.hidden";
+pub(super) const LIST_HIDDEN: &str = "changes.list.hidden";
 const LIST_WIDTH: &str = "size.changes.tree";
 /// Letters of the first choice, with a branch in it, that three words side by side have room for.
 const SEGMENT_MOST: usize = 22;
@@ -369,7 +366,10 @@ impl Changes {
         }
         let already = mark && doc.is_some() && self.pane.read(cx).shown(cx) == doc.as_ref();
         self.auto_see = if mark && !already { doc.clone() } else { None };
-        self.pane.update(cx, |pane, cx| pane.show(doc, cx));
+        let deleted = file
+            .as_ref()
+            .is_some_and(|f| status_of(&f.change) == Status::Deleted);
+        self.pane.update(cx, |pane, cx| pane.show(doc, deleted, cx));
         if already && let Some(file) = &file {
             self.see(file, true, cx);
         }
@@ -380,7 +380,7 @@ impl Changes {
         cx.notify();
     }
 
-    fn narrow(&self) -> bool {
+    pub(super) fn narrow(&self) -> bool {
         self.width > px(0.) && self.width < file_size::tree() + file_size::code_least()
     }
 
@@ -417,7 +417,7 @@ impl Changes {
                 .passing(self.passing.as_ref() == Some(doc))
         });
         let (view_pick, view_close, view_keep) = (cx.entity(), cx.entity(), cx.entity());
-        let view_move = cx.entity();
+        let (view_move, view_menu) = (cx.entity(), cx.entity());
         let strip = tabs("changes.tabs", faces)
             .picked(at)
             .on_pick(move |ix, _, cx| {
@@ -440,7 +440,8 @@ impl Changes {
             })
             .on_move(move |from, to, _, cx| {
                 view_move.update(cx, |this, cx| this.move_tab(from, to, cx));
-            });
+            })
+            .menu(move |ix, cx| view_menu.read(cx).tab_menu(ix, cx));
         row()
             .flex_none()
             .w_full()
@@ -468,7 +469,12 @@ impl Changes {
     ) -> ListRow {
         let is_seen = self.is_seen(file, seen, cx);
         let picked = self.picked.as_ref() == Some(&file.doc);
-        let (one, doc, of) = (file.clone(), file.doc.clone(), file.doc.clone());
+        let (one, doc, of, change) = (
+            file.clone(),
+            file.doc.clone(),
+            file.doc.clone(),
+            file.change.clone(),
+        );
         let text = self.pane.read(cx).text(cx).filter(|_| picked);
         let mark = match is_seen {
             true => ("Mark as not seen", Icon::EyeOff),
@@ -489,8 +495,11 @@ impl Changes {
         row.leading(check)
             .picked(picked)
             .action(mark)
-            .menu(move |cx| acts(&of, text.clone(), cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(doc.clone()), true, cx)))
+            .menu(move |cx| files::changed_menu(&of, &change, text.clone(), cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick(Some(doc.clone()), true, cx);
+                this.focus_list(window, cx);
+            }))
     }
 
     fn repo(
@@ -647,29 +656,6 @@ impl Changes {
     }
 }
 
-/// What can be done with a changed file.
-/// `text` has the keyboard of its diff when that is in sight.
-fn acts(doc: &DiffDoc, text: Option<FocusHandle>, cx: &App) -> Menu {
-    let at = Location {
-        repo: doc.repo.clone(),
-        rev: None,
-        path: doc.path.clone(),
-        line: None,
-        doc: None,
-    };
-    let edit = item("edit", "Edit")
-        .on_click(move |window, cx| panel::open_doc(Doc::File(at.clone()), window, cx));
-    let find = text.map(|text| {
-        act_item("find.here", "Find in the diff", cx)
-            .on_click(move |window, cx| kit::find::open_at(text.clone(), window, cx))
-    });
-    let all = find.into_iter().fold(menu().item(edit), Menu::item);
-    let all = all.item(files::history_item(&doc.repo, &doc.path)).line();
-    let full = crate::util::checkout_path(&doc.repo, &doc.path);
-    let reveal = doc.right == files::Side::Worktree;
-    files::path_items(all, Some(&doc.path), &full, reveal, cx)
-}
-
 impl Render for Changes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.anew) {
@@ -677,8 +663,7 @@ impl Render for Changes {
         }
         let has_diff = self.picked.is_some();
         let narrow = self.narrow();
-        let hidden = workspace::kept(LIST_HIDDEN, cx).unwrap_or(false);
-        let list_shown = if narrow { self.over } else { !hidden };
+        let list_shown = self.list_shown(cx);
         let beside = has_diff && !narrow && list_shown;
         let seen = self.seen(cx);
         let repos: Vec<_> = (0..self.repos.len())
@@ -777,7 +762,7 @@ impl Render for Changes {
                         "up" if listed => this.step(-1, cx),
                         "j" => this.step(1, cx),
                         "k" => this.step(-1, cx),
-                        "escape" => this.pick(None, false, cx),
+                        "escape" if this.close_picked(cx) => this.focus_list(window, cx),
                         _ => return,
                     }
                     cx.stop_propagation();

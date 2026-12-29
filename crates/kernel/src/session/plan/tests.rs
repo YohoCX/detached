@@ -1532,3 +1532,146 @@ fn stopping_the_lead_pauses_a_list_whose_tasks_wait_in_next(cx: &mut TestAppCont
     m.until(1, TaskState::Done, cx);
     assert!(m.has("a.txt"));
 }
+
+#[gpui::test]
+fn policy_and_step_by_step_holds_do_not_poll_and_wake_on_change(cx: &mut TestAppContext) {
+    use detached_core::settings::WorkLimit;
+
+    let m = mission("true", cx);
+    m.chat
+        .update(cx, |s, _| s.set(Setting::Mode(Mode::Ask.as_str().into())))
+        .unwrap();
+    wait_until(cx, |cx| !m.chat.read(cx).free());
+
+    m.track(
+        json!({"items": [item("Ask held", "a.txt", "write a.txt a; commit a; report-step Done")]}),
+        cx,
+    );
+    wait_until(cx, |cx| {
+        m.task(1)
+            .why
+            .as_deref()
+            .is_some_and(|w| w.contains("step by step"))
+            && plans(cx).passes.is_empty()
+    });
+    cx.read(|cx| {
+        assert!(!plans(cx).held.contains(&m.owner));
+        assert!(plans(cx).parked.contains(&m.owner));
+    });
+    cx.executor().advance_clock(LOOK * 3);
+    cx.run_until_parked();
+    assert_eq!(m.task(1).state, TaskState::Next);
+    assert!(!cx.read(|cx| plans(cx).held.contains(&m.owner)));
+
+    m.chat
+        .update(cx, |s, _| s.set(Setting::Mode(Mode::Auto.as_str().into())))
+        .unwrap();
+    m.until(1, TaskState::Done, cx);
+    m.idle(cx);
+    assert!(m.has("a.txt"));
+
+    WorkLimit::None.save(&m.f.core).unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| work::policy(cx).is_err());
+
+    m.track(
+        json!({"items": [item("Policy held", "b.txt", "write b.txt b; commit b; report-step Two")]}),
+        cx,
+    );
+    wait_until(cx, |cx| {
+        m.task(2).why.is_some() && plans(cx).passes.is_empty()
+    });
+    cx.read(|cx| {
+        assert!(!plans(cx).held.contains(&m.owner));
+        assert!(plans(cx).parked.contains(&m.owner));
+    });
+    cx.executor().advance_clock(LOOK * 3);
+    cx.run_until_parked();
+    assert_eq!(m.task(2).state, TaskState::Next);
+    assert!(!cx.read(|cx| plans(cx).held.contains(&m.owner)));
+
+    WorkLimit::NoLimit.save(&m.f.core).unwrap();
+    cx.update(crate::settings::refresh);
+    m.until(2, TaskState::Done, cx);
+    m.idle(cx);
+    assert!(m.has("b.txt"));
+}
+
+#[gpui::test]
+fn in_flight_plan_claims_reserve_room_against_concurrent_workers(cx: &mut TestAppContext) {
+    use std::sync::{Condvar, Mutex as StdMutex};
+
+    struct Hold {
+        gate: Arc<(StdMutex<(usize, bool)>, Condvar)>,
+        _jobs: Vec<Task<()>>,
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            let (lock, cvar) = &*self.gate;
+            lock.lock().unwrap().1 = true;
+            cvar.notify_all();
+        }
+    }
+
+    let hold_pool = |cx: &mut TestAppContext| {
+        let gate = Arc::new((StdMutex::new((0usize, false)), Condvar::new()));
+        let jobs: Vec<_> = (0..blocking::THREADS)
+            .map(|_| {
+                let gate = gate.clone();
+                cx.update(|cx| {
+                    blocking::run(cx, move || {
+                        let (lock, cvar) = &*gate;
+                        let mut state = lock.lock().unwrap();
+                        state.0 += 1;
+                        cvar.notify_all();
+                        while !state.1 {
+                            state = cvar.wait(state).unwrap();
+                        }
+                    })
+                })
+            })
+            .collect();
+        let (lock, cvar) = &*gate;
+        let mut state = lock.lock().unwrap();
+        while state.0 < blocking::THREADS {
+            state = cvar.wait(state).unwrap();
+        }
+        drop(state);
+        Hold { gate, _jobs: jobs }
+    };
+
+    let m = mission("true", cx);
+    detached_core::settings::WorkLimit::Most(1)
+        .save(&m.f.core)
+        .unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| work::room(cx) == 1);
+
+    let held = hold_pool(cx);
+    cx.update(|cx| look(cx, m.owner.clone()));
+    wait_until(cx, |cx| plans(cx).claims.try_lock().is_none());
+    assert_eq!(
+        cx.read(work::room),
+        0,
+        "in-flight plan pass must reserve room"
+    );
+    drop(held);
+    wait_until(cx, |cx| plans(cx).passes.is_empty());
+    assert_eq!(cx.read(work::room), 1);
+    assert_eq!(cx.read(|cx| plans(cx).reserved), 0);
+
+    detached_core::settings::WorkLimit::None
+        .save(&m.f.core)
+        .unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| work::room(cx) == usize::MAX);
+
+    let held = hold_pool(cx);
+    cx.update(|cx| look(cx, m.owner.clone()));
+    wait_until(cx, |cx| plans(cx).claims.try_lock().is_none());
+    assert_eq!(cx.read(work::room), usize::MAX);
+    drop(held);
+    wait_until(cx, |cx| plans(cx).passes.is_empty());
+    assert_eq!(cx.read(|cx| plans(cx).reserved), 0);
+}

@@ -361,6 +361,16 @@ pub(crate) fn refresh(cx: &mut App) {
             let shared = settings::repo_defaults::BLOCK;
             let checks_changed = snapshot.read(cx).other.get(shared) != value.other.get(shared);
             let changes = extension_changes(snapshot.read(cx), &value);
+            let was_broken = crate::session::work::settings_broken_in(snapshot.read(cx));
+            let now_broken = crate::session::work::settings_broken_in(&value);
+            let work_changed = was_broken != now_broken
+                || snapshot.read(cx).other.get(detached_core::adapters::BLOCK)
+                    != value.other.get(detached_core::adapters::BLOCK)
+                || snapshot
+                    .read(cx)
+                    .other
+                    .get(detached_core::council::marks::BLOCK)
+                    != value.other.get(detached_core::council::marks::BLOCK);
             snapshot.update(cx, |s, cx| {
                 s.value = value;
                 s.revision = Some(revision);
@@ -373,6 +383,11 @@ pub(crate) fn refresh(cx: &mut App) {
             }
             if checks_changed {
                 crate::invalidate::checks_changed(cx);
+            }
+            if was_broken && !now_broken {
+                crate::session::plan::recover(cx);
+            } else if work_changed {
+                crate::session::plan::settings_changed(cx);
             }
             let checkouts = |repo: &String| crate::invalidate::checkouts_of(cx, repo);
             let checkouts: BTreeSet<_> = remotes.iter().flat_map(checkouts).collect();

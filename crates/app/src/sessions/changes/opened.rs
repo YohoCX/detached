@@ -2,17 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use gpui_kit::{App, Context};
+use gpui_kit::{App, Context, Window};
 use kernel::calls::FileStamp;
 use kernel::doc::DiffDoc;
 use kernel::own::take_own;
 use kernel::repo::Repo;
 use kernel::ui_state;
-use kernel::workspace::Workspace;
+use kernel::workspace::{self, Workspace};
+use kit::controls::{Menu, menu};
 use kit::fmt::natural;
 use serde::{Deserialize, Serialize};
 
-use super::{Changes, From, Want, mission_key, place};
+use super::{Changes, From, LIST_HIDDEN, Want, mission_key, place};
 use crate::files;
 use crate::sessions::changed::ChangedFile;
 
@@ -238,6 +239,7 @@ impl Changes {
             return;
         }
         let closed = self.opened.remove(ix);
+        self.passing.take_if(|passing| *passing == closed);
         if self.picked.as_ref() == Some(&closed) {
             let next = self
                 .opened
@@ -250,6 +252,31 @@ impl Changes {
         }
     }
 
+    pub(super) fn close_picked(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(picked) = self.picked.clone() else {
+            return false;
+        };
+        match self.opened.iter().position(|d| *d == picked) {
+            Some(ix) => self.close_tab(ix, cx),
+            None => self.pick(None, false, cx),
+        }
+        true
+    }
+
+    pub(super) fn list_shown(&self, cx: &App) -> bool {
+        if self.narrow() {
+            self.over
+        } else {
+            !workspace::kept(LIST_HIDDEN, cx).unwrap_or(false)
+        }
+    }
+
+    pub(super) fn focus_list(&self, window: &mut Window, cx: &mut App) {
+        if self.picked.is_none() || self.list_shown(cx) {
+            window.focus(&self.list, cx);
+        }
+    }
+
     pub(super) fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if from != to && from.max(to) < self.opened.len() {
             let doc = self.opened.remove(from);
@@ -257,5 +284,17 @@ impl Changes {
             self.opened.insert(to, doc);
             cx.notify();
         }
+    }
+
+    pub(super) fn tab_menu(&self, ix: usize, cx: &App) -> Menu {
+        let Some(doc) = self.opened.get(ix) else {
+            return menu();
+        };
+        let Some(file) = self.all(cx).into_iter().find(|f| f.doc == *doc) else {
+            return menu();
+        };
+        let picked = self.picked.as_ref() == Some(doc);
+        let text = self.pane.read(cx).text(cx).filter(|_| picked);
+        files::changed_menu(doc, &file.change, text, cx)
     }
 }

@@ -2,15 +2,14 @@ use detached_core::plugins::{Plugin, Scope as PluginScope};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, ClipboardItem, Context, Div,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder,
+    InteractiveElement, IntoElement, ParentElement, Render, Stateful, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
 use kernel::resource::{Interest, Known};
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, tiny};
-use kit::code::log;
+use kit::code::LogList;
 use kit::controls::{button, icon_button, tag};
 use kit::patterns::{banner, empty};
 use kit::tokens::{height, space};
@@ -23,9 +22,7 @@ pub(super) struct LogView {
     lines: Vec<String>,
     widest: usize,
     raw: String,
-    scroll: UniformListScrollHandle,
-    stick: bool,
-    offset: Pixels,
+    scroll: LogList,
     _sub: Option<Subscription>,
 }
 
@@ -50,9 +47,7 @@ pub(super) fn view(
             lines: vec![],
             widest: 0,
             raw: String::new(),
-            scroll: UniformListScrollHandle::new(),
-            stick: true,
-            offset: Pixels::ZERO,
+            scroll: LogList::new(),
             _sub: Some(sub),
         };
         view.sync(cx);
@@ -109,9 +104,7 @@ impl LogView {
             .enumerate()
             .max_by_key(|(_, line)| line.len())
             .map_or(0, |(i, _)| i);
-        if self.stick && !self.lines.is_empty() {
-            self.scroll.scroll_to_bottom();
-        }
+        self.scroll.sync(self.lines.len());
         cx.notify();
     }
 
@@ -126,7 +119,9 @@ impl LogView {
                 .child(line)
         });
         let size = (self.lines.len(), self.widest);
-        log("plugin.log.lines", size, &self.scroll, line, cx).into_any_element()
+        self.scroll
+            .view("plugin.log.lines", size, line, cx)
+            .into_any_element()
     }
 
     fn head(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -150,8 +145,7 @@ impl LogView {
                 d.child(said("plugin.log.dev", "In development").child(tag("In development")))
             });
         let follow = cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.stick = true;
-            this.scroll.scroll_to_bottom();
+            this.scroll.follow();
             cx.notify();
         });
         let refresh = cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -168,7 +162,7 @@ impl LogView {
             .min_h(height::control())
             .px(space::ROW)
             .child(named)
-            .child(match self.stick {
+            .child(match self.scroll.following() {
                 true => said("plugin.log.following", "Following")
                     .child(tiny("Following").dim())
                     .into_any_element(),
@@ -195,13 +189,7 @@ fn said(id: &'static str, words: &'static str) -> ObservedElement<Stateful<Div>>
 
 impl Render for LogView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (at, max) = {
-            let s = self.scroll.0.borrow();
-            (s.base_handle.offset().y, s.base_handle.max_offset().y)
-        };
-        if at != self.offset {
-            (self.offset, self.stick) = (at, -at >= max - space::XS);
-        }
+        self.scroll.track();
         let known = self.log.as_ref().map(|l| match l.read(cx).known() {
             Known::Reading => Ok(None),
             Known::Failed(err) => Err(err.to_owned()),

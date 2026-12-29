@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, small};
 use kit::controls::{dot, icon_button, segmented, tip};
-use kit::diff::{Line, Pressed, Side as Half, State, diff};
+use kit::diff::{Line, Pressed, State, diff};
 use kit::patterns::empty;
 use kit::tokens::{space, width};
 
@@ -57,7 +57,7 @@ pub struct DiffView {
     /// The next text that lands puts the cursor on its first change.
     reveal: bool,
     /// The dock viewer that requested keyboard focus when this diff is ready.
-    pub(super) focus_viewer: Option<EntityId>,
+    pub(super) focus_viewer: Option<(EntityId, crate::window::Since)>,
     hovered: Option<Line>,
     /// Made on the first render, since `on_add` needs the window.
     _numbers: Option<Subscription>,
@@ -357,7 +357,20 @@ impl DiffView {
                     code.update(cx, |c, cx| c.reveal(line, col, true, window, cx));
                 }
                 (Goto::To(line, _), None) => {
-                    this.move_to(Line::new(Half::New, line as usize), cx);
+                    let (target, found) = {
+                        let state = this.lines(cx).read(cx);
+                        let target = Line::new(state.default_side(), line as usize);
+                        (target, state.has_line(target))
+                    };
+                    if found {
+                        this.move_to(target, cx);
+                    } else {
+                        kernel::activity::say(
+                            format!("Line {line} is not in this diff"),
+                            false,
+                            cx,
+                        );
+                    }
                     this.focus_body(window, cx);
                 }
                 (Goto::Back, _) => this.focus_body(window, cx),
@@ -453,8 +466,9 @@ impl DiffView {
         }
         let ready = self.patch.read(cx).of.is_some();
         if (ready && (self.is_diff(cx) || self.conflicted(cx).is_some()))
-            && let Some(viewer) = self.focus_viewer.take()
-            && crate::dock::can_focus_doc_view(viewer, cx)
+            && let Some((viewer, since)) = self.focus_viewer.take()
+            && since.quiet(window, cx)
+            && crate::dock::can_focus_doc_view(viewer, window, cx)
         {
             self.focus_body(window, cx);
         }
