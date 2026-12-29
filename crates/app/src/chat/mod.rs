@@ -32,13 +32,6 @@ fn close_late(cx: &mut App) {
     close_docs_where(view::is_settled, cx);
 }
 
-fn track_all(cx: &mut App) {
-    let all = model::locals(cx).chain(model::mirrors(cx));
-    for chat in all.cloned().collect::<Vec<_>>() {
-        session::track(&chat, cx);
-    }
-}
-
 pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::settings::register_page_after(cx, "agents", "chat", "New missions", settings::page);
     register_dock(cx);
@@ -73,11 +66,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }
     })
     .detach();
-    track_all(cx);
-    // Every chat tells its end; what it is when it first comes is no news.
+    // A mission of another machine tells its end too; what it is when it first comes is no news.
     cx.observe_global::<Chats>(|cx| {
         unmount_where(view::outdated, cx);
-        track_all(cx);
+        for chat in model::mirrors(cx).cloned().collect::<Vec<_>>() {
+            session::track(&chat, cx);
+        }
     })
     .detach();
     cx.on_system_notification_response(notification_response);

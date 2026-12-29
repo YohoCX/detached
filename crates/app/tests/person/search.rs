@@ -236,14 +236,16 @@ fn late_rows_keep_the_picked_item_under_enter() {
         })
     };
     for _ in 0..20 {
+        me.key("down");
         if lit(&me.stands_still_for(50)) {
             break;
         }
-        me.key("down");
     }
+    me.comes_to("the arrows do not come to it", lit);
     fs::write(me.sb.path("claude/gate"), "").unwrap();
     me.sees("Permission requested");
-    assert!(lit(&me.stands_still()));
+    me.stands_still();
+    me.comes_to("another row is lit", lit);
     me.key("enter");
     me.sees("Second ready");
 }
