@@ -93,12 +93,32 @@ pub(super) fn stopped(env: &Env, cmd: &Cmd) -> Vec<u32> {
     let pids = |text: &str| -> Vec<u32> {
         text.split_whitespace()
             .filter_map(|w| w.parse().ok())
+            // `kill 0` is for the script's own group.
+            .filter(|pid| *pid != 0)
             .collect()
     };
     match cmd.words[0].as_str() {
         // Git's shell on Windows counts its programs by numbers of its own.
         "kill" if cfg!(windows) || cmd.has(&["-0", "-l", "-L"]) => vec![],
-        "taskkill" => args().flat_map(pids).collect(),
+        "taskkill" => {
+            let is_name = |w: &str| w.trim_start_matches('/').eq_ignore_ascii_case("im");
+            let named = args().zip(args().skip(1)).filter(|(flag, _)| is_name(flag));
+            let running = named.filter_map(|(_, name)| {
+                let name = format!("IMAGENAME eq {name}");
+                probe(
+                    env,
+                    &cmd.dir,
+                    "tasklist",
+                    &["/FI", &name, "/FO", "CSV", "/NH"],
+                )
+            });
+            // `"node.exe","1234","Console",…`
+            let of = |list: String| -> Vec<u32> {
+                let pid = |l: &str| l.split("\",\"").nth(1)?.parse().ok();
+                list.lines().filter_map(pid).collect()
+            };
+            args().flat_map(pids).chain(running.flat_map(of)).collect()
+        }
         "kill" => {
             let mut args = args();
             let (mut found, mut signaled) = (vec![], false);

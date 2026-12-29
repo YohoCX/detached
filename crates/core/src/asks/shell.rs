@@ -2,6 +2,7 @@
 //! an agent wrote is about to do.
 
 mod loops;
+mod nested;
 mod place;
 mod runner;
 
@@ -24,8 +25,11 @@ pub(super) struct Cmd {
     pub or: Option<PathBuf>,
     /// A here-document or here-string.
     pub stdin: String,
-    /// The files its output goes to.
+    /// The files its output goes to, and those its input comes from.
     pub writes: Vec<String>,
+    pub reads: Vec<String>,
+    /// The script itself says which docker or project it speaks to.
+    pub elsewhere: bool,
     /// The script fails when this command does.
     pub decides: bool,
 }
@@ -59,12 +63,22 @@ pub(super) fn name(program: &str) -> String {
         true => name.to_lowercase(),
         false => name.into(),
     };
-    name.trim_end_matches(".exe").into()
+    let name = name.trim_end_matches(".exe");
+    match cfg!(windows) {
+        true => name.trim_end_matches(".cmd").into(),
+        false => name.into(),
+    }
 }
 
 /// `word` as a path from `dir`.
 pub(super) fn path(dir: &Path, word: &str) -> PathBuf {
-    match (word.strip_prefix('~'), crate::os::home_dir()) {
+    let rest = ["~", "%USERPROFILE%", "$env:USERPROFILE"]
+        .iter()
+        .find_map(|home| {
+            let (start, rest) = word.split_at_checked(home.len())?;
+            start.eq_ignore_ascii_case(home).then_some(rest)
+        });
+    match (rest, crate::os::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest.trim_start_matches(std::path::is_separator)),
         _ => dir.join(word),
     }
@@ -82,7 +96,11 @@ pub(super) fn commands(script: &str, dir: &Path) -> Vec<Cmd> {
     }
     p.run();
     let mut decides = !p.next.contains(&Next::Or);
+    let elsewhere = ["DOCKER_HOST", "DOCKER_CONTEXT", "context use", "COMPOSE_"]
+        .iter()
+        .any(|said| script.contains(said));
     for (cmd, next) in p.out.iter_mut().zip(&p.next).rev() {
+        cmd.elsewhere = elsewhere;
         decides &= matches!(next, Next::And | Next::End);
         cmd.decides = decides;
     }
@@ -429,10 +447,12 @@ impl Parser {
         }
         if self.peek(0) == '&' {
             self.at += 1;
-            while self.peek(0).is_ascii_digit() || self.peek(0) == '-' {
-                self.at += 1;
+            if matches!(self.peek(0), '0'..='9' | '-') {
+                while matches!(self.peek(0), '0'..='9' | '-') {
+                    self.at += 1;
+                }
+                return;
             }
-            return;
         }
         while matches!(self.peek(0), ' ' | '\t') {
             self.at += 1;
@@ -449,7 +469,7 @@ impl Parser {
         match (here, c) {
             (true, _) => self.cmd.stdin = word,
             (_, '>') => self.cmd.writes.push(word),
-            _ => {}
+            _ => self.cmd.reads.push(word),
         }
     }
 
@@ -471,7 +491,7 @@ impl Parser {
             self.keyword(&word, began);
         }
         self.head(&cmd.words);
-        if cmd.words.is_empty() && cmd.writes.is_empty() {
+        if cmd.words.is_empty() && cmd.writes.is_empty() && cmd.reads.is_empty() {
             return;
         }
         let by = std::mem::replace(&mut self.by, next);
@@ -493,7 +513,9 @@ impl Parser {
                 None => cmd.words.push(format!("$({from})")),
             }
         } else if cmd.stdin.is_empty() {
-            cmd.stdin = from;
+            let is_shell = |w: &String| SHELLS.contains(&&*name(w));
+            let script = (cmd.words.first().is_some_and(is_shell)).then(|| self.printed(&from));
+            cmd.stdin = script.flatten().unwrap_or(from);
         }
         run.dirs.extend(git_folders(&mut cmd.words));
         let outside = (!run.dirs.is_empty()).then(|| self.place.clone());
@@ -511,7 +533,7 @@ impl Parser {
     fn command(&mut self, mut cmd: Cmd, next: Next, passed_over: bool) {
         (cmd.dir, cmd.or) = (self.place.at.dir.clone(), self.place.at.or.clone());
         let Some(program) = cmd.words.first_mut() else {
-            if !cmd.writes.is_empty() || !cmd.via.is_empty() {
+            if !cmd.writes.is_empty() || !cmd.reads.is_empty() || !cmd.via.is_empty() {
                 self.push(cmd, next);
             }
             return;
@@ -544,36 +566,6 @@ impl Parser {
     fn push(&mut self, cmd: Cmd, next: Next) {
         self.out.push(cmd);
         self.next.push(next);
-    }
-
-    /// `sh -c script`, a script on its input, or a script's file.
-    fn shell(&mut self, mut cmd: Cmd, next: Next) {
-        let flags = cmd.words[1..].iter().take_while(|w| w.starts_with('-'));
-        let script = 1 + flags.clone().count();
-        let inline = flags
-            .clone()
-            .any(|w| !w.starts_with("--") && w.contains('c'));
-        match cmd.words.get(script).cloned() {
-            Some(text) if inline => _ = self.nest_at(&text, next, cmd.via),
-            Some(file) => {
-                cmd.words.drain(..script);
-                cmd.words[0] = file.rsplit('/').next().unwrap_or(&file).to_string();
-                self.push(cmd, next);
-            }
-            None => _ = self.nest_at(&cmd.stdin, next, cmd.via),
-        }
-    }
-
-    /// `cmd /c script` and `powershell -Command script`.
-    fn windows_shell(&mut self, cmd: Cmd, next: Next) {
-        let takes = |word: &String| {
-            let flag = word.trim_start_matches(['/', '-']);
-            flag != word && ["c", "k", "command"].contains(&flag.to_lowercase().as_str())
-        };
-        match cmd.words.iter().position(takes) {
-            Some(at) => _ = self.nest_at(&cmd.words[at + 1..].join(" "), next, cmd.via),
-            None => self.push(cmd, next),
-        }
     }
 
     /// Takes the leading `NAME=value` words off; alone they set the script's variables.
@@ -677,7 +669,7 @@ mod tests {
                 vec!["git push", "ls"],
             ),
             ("pwsh -c 'git push'", vec!["git push"]),
-            ("pwsh build.ps1", vec!["pwsh build.ps1"]),
+            ("pwsh -ep Bypass -File x/build.ps1 a", vec!["build.ps1 a"]),
             ("./deploy.sh prod", vec!["deploy.sh prod"]),
             ("bash scripts/deploy.sh prod", vec!["deploy.sh prod"]),
             ("command -v dropdb", vec!["command -v dropdb"]),

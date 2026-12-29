@@ -106,6 +106,12 @@ pub(super) fn enter(words: &mut Vec<String>, via: &mut Vec<String>) -> bool {
     true
 }
 
+/// The words of a `docker compose` call that name its project: all before what it does.
+pub(super) fn project(cmd: &Cmd) -> &[String] {
+    let own = 1 + usize::from(cmd.words[0] != "docker-compose");
+    &cmd.words[1..own + flags(&cmd.words[own..], COMPOSE)]
+}
+
 /// Whether the command runs in a container.
 pub(super) fn inside(cmd: &Cmd) -> bool {
     cmd.via.iter().any(|w| w == "exec")

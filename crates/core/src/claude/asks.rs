@@ -4,7 +4,7 @@ use super::*;
 use crate::said::Rule;
 
 /// The tools whose acts may be on the list of those that always ask.
-const GUARDED: &str = "Bash|Monitor|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit";
+const GUARDED: &str = "Bash|Monitor|PowerShell|Read|Grep|Write|Edit|MultiEdit|NotebookEdit";
 /// In seconds: a hook that times out lets the call through, and the owner may be asleep.
 const GUARD_WAIT: u64 = 7 * 24 * 3600;
 

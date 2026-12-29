@@ -6,8 +6,9 @@ use super::command::{Scene, listed};
 use super::shell::{self, Cmd};
 
 /// Programs that change every file they are given; those of `ONTO` only the last one.
-const CHANGES: &str = "rm, rmdir, mkdir, touch, truncate, tee, mv, chmod, chown, dd, sed";
-const ONTO: &str = "cp, ln, install, rsync";
+const CHANGES: &str = "rm, rmdir, mkdir, touch, truncate, tee, mv, chmod, chown, dd, sed, del, move, \
+    set-content, add-content, clear-content, out-file, new-item, move-item, remove-item";
+const ONTO: &str = "cp, ln, install, rsync, copy, copy-item";
 /// Flags of a program whose value is no file.
 const VALUED: &[(&str, &str)] = &[
     ("truncate", "-s"),
