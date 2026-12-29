@@ -171,6 +171,9 @@ impl Since {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, TestAppContext,
@@ -209,9 +212,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn double_click_and_lone_modifier_do_not_break_quiet(cx: &mut TestAppContext) {
-        let sb = detached_core::git::testutil::Sandbox::new();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
-            kernel::init(sb.state.clone(), cx);
+            kernel::init(Arc::new(state), cx);
             crate::window::register(cx);
         });
         let window = cx.add_empty_window();
@@ -257,9 +260,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn closed_menu_hold_does_not_block_but_newer_hold_and_settings_do(cx: &mut TestAppContext) {
-        let sb = detached_core::git::testutil::Sandbox::new();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
-            kernel::init(sb.state.clone(), cx);
+            kernel::init(Arc::new(state), cx);
             crate::window::register(cx);
         });
         let handle = cx.add_window(|_, _| HoldView {
@@ -326,9 +329,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn quiet_entered_rejects_other_mission_on_mission_page(cx: &mut TestAppContext) {
-        let sb = detached_core::git::testutil::Sandbox::new();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
-            kernel::init(sb.state.clone(), cx);
+            kernel::init(Arc::new(state), cx);
             crate::window::register(cx);
         });
         let window = cx.add_empty_window();

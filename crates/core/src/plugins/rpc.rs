@@ -223,7 +223,7 @@ impl Daemon {
     }
 
     fn alive(&self) -> bool {
-        !self.dead.load(Ordering::SeqCst)
+        !self.dead.load(Ordering::SeqCst) && self.proc.lock().unwrap().running()
     }
 
     #[cfg(test)]
@@ -268,7 +268,10 @@ impl Daemon {
                 return pipe::without_secrets(reply, &self.redact);
             }
             Ok(Err(broken)) => broken,
-            Err(e) => return Err(Error::Other(format!("{}: {e}", call.method))),
+            Err(e) => {
+                self.stop();
+                return Err(Error::Other(format!("{}: {e}", call.method)));
+            }
         };
         self.stop();
         Err(match broken {
