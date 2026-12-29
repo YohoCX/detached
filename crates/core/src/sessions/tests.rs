@@ -147,7 +147,10 @@ fn a_mission_is_named_once_and_never_over_the_owner() {
     let named = |label| name_mission(&sb.state, &ws, &set.id, label, None).map(|n| n.name);
     assert!(named(" ").is_err());
     assert_eq!(named(" Faster search ").unwrap(), "Faster search");
-    assert!(named("Again").is_err());
+    assert_eq!(
+        named("Again").unwrap_err().to_string(),
+        "You named this session; keep its name."
+    );
     let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
     rename(&sb.state, &ws, &other.id, "Owner's").unwrap();
     let refused = name_mission(&sb.state, &ws, &other.id, "Agent's", None).unwrap_err();

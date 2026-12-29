@@ -406,13 +406,10 @@ pub(super) fn merge(
     if let Some(why) = &m.blocking {
         return Err(format!("MR #{mr} cannot be merged: {why}."));
     }
-    let method = m
-        .merge_methods
-        .first()
-        .cloned()
-        .unwrap_or(MergeMethod::Merge);
+    let method = m.method();
     let delete_source_branch = m.can_delete_source_branch
-        && core_forge::delete_source_branch_on_merge(&core.get_settings());
+        && (m.delete_source_branch
+            || core_forge::delete_source_branch_on_merge(&core.get_settings()));
     let card = forge_card(
         format!("merge MR #{mr}"),
         json!({

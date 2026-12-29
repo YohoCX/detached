@@ -36,41 +36,28 @@ pub(crate) fn define(
     };
     let (repo_path, shown) = (resolved.path, resolved.name);
     act.repo = Some(repo_path.clone());
-    let def = Definition {
-        name: act.name.clone(),
-        command: act.command.clone(),
-        folder: act.folder.clone().unwrap_or_default(),
-        profile: act.profile.clone(),
-        ready: act.ready.clone(),
-        agents: Agents::Start,
-    };
-    if let Err(e) = processes::check(&def) {
-        return Task::ready(Err(e.to_string()));
-    }
     let core = crate::core(cx).clone();
-    let (repo, asked) = (repo_path.clone(), def.clone());
+    let (repo, asked) = (repo_path.clone(), act.clone());
     let ws = scope.workspace.clone();
     let read = blocking::run(cx, move || {
         let was = existing(&core, (&ws, &repo), &asked.name)?;
-        Ok((
-            was,
-            danger(&core, &asked, Path::new(&repo), guard.as_deref()),
-        ))
+        if was.as_ref().is_some_and(|was| was.agents != Agents::Start) {
+            return Err(Error::Other(format!(
+                "The owner closed {} in {repo} to agents, so it stays as it is.",
+                asked.name
+            )));
+        }
+        let def = merged(&asked, was.clone().unwrap_or_default());
+        processes::check(&def)?;
+        let danger = danger(&core, &def, Path::new(&repo), guard.as_deref());
+        Ok((was, def, danger))
     });
     crate::spawn_or(
         cx,
         || Err("The definition request ended.".into()),
         async move |cx| {
-            let (was, danger) = read.await.map_err(|e: Error| e.to_string())?;
-            let name = def.name.clone();
-            if let Some(access) = was
-                && access != Agents::Start
-            {
-                return Err(format!(
-                    "The owner closed {name} in {repo_path} to agents, so it stays as it is."
-                ));
-            }
-            let tool = card(&act, &shown);
+            let (was, def, danger) = read.await.map_err(|e: Error| e.to_string())?;
+            let tool = card(&act, &shown, was.as_ref());
             let card = tool.id.clone();
             let asked = cx.update(|cx| ask(cx, &me, at, tool, danger));
             let (answer, decided) = asked.await.map_err(|_| "The definition request ended.")?;
@@ -79,7 +66,9 @@ pub(crate) fn define(
                     let saved = cx.update(|cx| {
                         let (core, repo) = (crate::core(cx).clone(), repo_path.clone());
                         let ws = scope.workspace.clone();
-                        blocking::run(cx, move || save_definition(&core, (&ws, &repo), &def, was))
+                        blocking::run(cx, move || {
+                            save_definition(&core, (&ws, &repo), &def, was.as_ref())
+                        })
                     });
                     saved
                         .await
@@ -160,11 +149,36 @@ fn settle(
     result
 }
 
-fn card(act: &DefineAct, repo: &str) -> Tool {
+/// What the act leaves out stays as it `was`; an empty text clears it.
+fn merged(act: &DefineAct, was: Definition) -> Definition {
+    let new = |given: &Option<String>, was: Option<String>| {
+        given.clone().or(was).filter(|text| !text.is_empty())
+    };
+    Definition {
+        name: act.name.clone(),
+        command: act.command.clone(),
+        folder: act.folder.clone().unwrap_or(was.folder),
+        profile: new(&act.profile, was.profile),
+        ready: new(&act.ready, was.ready),
+        agents: Agents::Start,
+    }
+}
+
+/// Of a process that is there it shows the command and what else changes.
+fn card(act: &DefineAct, repo: &str, was: Option<&Definition>) -> Tool {
+    let mut act = act.clone();
+    if let Some(was) = was {
+        act.folder.take_if(|folder| *folder == was.folder);
+        act.profile
+            .take_if(|profile| Some(&*profile) == was.profile.as_ref());
+        act.ready
+            .take_if(|ready| Some(&*ready) == was.ready.as_ref());
+    }
+    let does = was.map_or("Define", |_| "Change");
     Tool {
         id: backend::random(),
         kind: Some(DEFINE.into()),
-        title: Some(format!("Define the process {} in {repo}", act.name)),
+        title: Some(format!("{does} the process {} in {repo}", act.name)),
         input: Some(serde_json::json!(act)),
         ..Default::default()
     }
@@ -186,15 +200,11 @@ fn save_definition(
     core: &AppState,
     at: (&str, &str),
     def: &Definition,
-    was: Option<Agents>,
+    was: Option<&Definition>,
 ) -> Result<String> {
-    if existing(core, at, &def.name)? != was {
-        return Err(Error::Other(format!("{} changed meanwhile.", def.name)));
-    }
-    if was.is_none() {
-        processes::create(core, at, def)?;
-    } else {
-        processes::save(core, at, def)?;
+    match was {
+        None => processes::create(core, at, def)?,
+        Some(was) => processes::change(core, at, was, def)?,
     }
     let status = match processes::entry(core, at, &def.name) {
         Ok(Some(e)) if !e.item.trusted => "Awaiting acceptance in Sharing.".into(),
@@ -217,13 +227,8 @@ fn save_definition(
     ))
 }
 
-/// What agents may do with `name`'s definition, `None` when there is none.
-fn existing(core: &AppState, at: (&str, &str), name: &str) -> Result<Option<Agents>> {
+fn existing(core: &AppState, at: (&str, &str), name: &str) -> Result<Option<Definition>> {
     processes::entry(core, at, name)?
-        .map(|e| {
-            e.def
-                .map(|d| d.agents)
-                .map_err(|e| Error::Other(format!("{name}: {e}")))
-        })
+        .map(|e| e.def.map_err(|e| Error::Other(format!("{name}: {e}"))))
         .transpose()
 }

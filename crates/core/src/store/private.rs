@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{RepoStore, Scope, atomic, component, copy_move, no_links, read, writable};
+use super::{RepoStore, Scope, atomic, component, copy_move, no_links, read, trash_dir, writable};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
@@ -131,6 +131,14 @@ impl RepoStore {
             fs::create_dir_all(parent)?;
         }
         no_links(&target)?;
+        if target.try_exists()? {
+            let old = fs::read(&target)?;
+            if !old.is_empty() && old != text.as_bytes() {
+                let trash = trash_dir(&self.local.join("trash"))?;
+                fs::write(trash.path().join(name), old)?;
+                let _ = trash.keep();
+            }
+        }
         atomic(&target, text.as_bytes())?;
         Ok(target)
     }
@@ -174,6 +182,24 @@ impl RepoStore {
 mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn a_private_file_written_over_leaves_its_old_text_in_the_trash() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let store = RepoStore::open(&sb.state, &repo).unwrap();
+        store.new_private(&sb.state, "Requests", "a.http").unwrap();
+        for text in ["GET http://a\n", "GET http://a\n", "GET http://b\n"] {
+            store
+                .write_private(&sb.state, "Requests", "a.http", text)
+                .unwrap();
+        }
+        let kept: Vec<_> = fs::read_dir(store.local.join("trash"))
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path().join("a.http")).unwrap())
+            .collect();
+        assert_eq!(kept, ["GET http://a\n"]);
+    }
 
     #[test]
     fn private_items_write_list_share_make_local_and_check_names() {

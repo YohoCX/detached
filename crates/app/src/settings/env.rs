@@ -278,7 +278,8 @@ impl Page {
             self.error = fault.map(Into::into);
             return cx.notify();
         }
-        let edit = EnvEdit::save(self.place(), profile, vars, f.profile.is_none());
+        let was = f.profile.as_ref().map(|_| f.original.clone());
+        let edit = EnvEdit::save(self.place(), profile, vars, was);
         self.run(self.route.clone(), edit, cx);
     }
 

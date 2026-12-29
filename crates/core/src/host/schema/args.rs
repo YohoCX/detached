@@ -222,7 +222,7 @@ pub(super) fn define() -> Value {
         json!({"repo": text("The repo's path; this session's when left out"),
             "name": text("The process's name: letters, digits, '.', '_' or '-'"),
             "command": text("The shell command that runs it"),
-            "folder": text("Where it runs, relative to the repo; the repo when left out"),
+            "folder": text("Where it runs, relative to the repo; the repo when empty"),
             "ready": text("A regex: the first line of output it matches makes the process ready"),
             "profile": text("The env profile it runs with")}),
         &["name", "command"],

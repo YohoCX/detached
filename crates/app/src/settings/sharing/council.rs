@@ -1,7 +1,7 @@
 //! The branches agents may work on besides the usual ones, and the versions said yes to.
 
 use detached_core::council::marks::Council;
-use detached_core::settings::repo_defaults::{DefaultEdit, ExceptionEdit, TrustSetting, effective};
+use detached_core::settings::repo_defaults::{DefaultEdit, ExceptionEdit, TrustPart, effective};
 use detached_core::store;
 use gpui_kit::{Context, IntoElement, ParentElement, SharedString};
 use kernel::calls::SettingsEdit;
@@ -20,8 +20,8 @@ impl Page {
     fn own_remote(
         &self,
         (name, of): (String, String),
-        trust: TrustSetting,
-        edit: impl Fn(TrustSetting) -> SettingsEdit + 'static,
+        remote: Option<&String>,
+        edit: impl Fn(TrustPart) -> SettingsEdit + 'static,
         remotes: Option<&[String]>,
         cx: &Context<Self>,
     ) -> Setting {
@@ -29,17 +29,14 @@ impl Page {
         let none = remotes.is_some_and(<[_]>::is_empty);
         let remotes = remotes.unwrap_or_default().to_vec();
         let names = std::iter::once("Default (origin)".to_owned()).chain(remotes.iter().cloned());
-        let at = (trust.remote.as_ref()).map(|own| remotes.iter().position(|r| r == own));
+        let at = remote.map(|own| remotes.iter().position(|r| r == own));
         let scope = self.scope.clone();
         let pick = select(id("remote"), "Remote", names.collect::<Vec<_>>())
             .picked(at.map_or(Some(0), |at| at.map(|n| n + 1)))
             .disabled(self.waits(cx) || remotes.is_empty())
             .on_pick(move |n: usize, _, cx| {
                 let remote = n.checked_sub(1).map(|n| remotes[n].clone());
-                let edit = edit(TrustSetting {
-                    remote,
-                    ..trust.clone()
-                });
+                let edit = edit(TrustPart::Remote(remote));
                 notice_failure(scope.edit_settings(cx, edit), cx);
             });
         setting(id("row"), name)
@@ -79,18 +76,18 @@ impl Page {
                         format!("workspace.{}", w.name),
                     ),
                 };
-                let edit = move |trust| match own {
+                let edit = move |part| match own {
                     true => SettingsEdit::RepoException {
                         workspace: workspace.clone(),
                         repo: repo.clone(),
-                        edit: ExceptionEdit::Trust(Some(trust)),
+                        edit: ExceptionEdit::TrustPart(part),
                     },
                     false => SettingsEdit::RepoDefault {
                         workspace: workspace.clone(),
-                        edit: DefaultEdit::Trust(trust),
+                        edit: DefaultEdit::TrustPart(part),
                     },
                 };
-                self.own_remote((name, of), trust.value, edit, remotes, cx)
+                self.own_remote((name, of), trust.value.remote.as_ref(), edit, remotes, cx)
             })
             .take(if own { 1 } else { usize::MAX });
         let marks: Vec<_> = marks.collect();

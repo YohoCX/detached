@@ -70,6 +70,19 @@ everywhere!(a_request_is_merged_the_way_one_chooses, |place| {
     assert_eq!(how[1]["merge_method"], "merge");
 });
 
+everywhere!(a_request_is_merged_as_its_author_asked, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    forge.ask_tidy("group/app", 1, true);
+    lists(me);
+    me.press("gitlab · !1");
+    me.press("Merge…");
+    me.press("Merge");
+    me.sees("Merged");
+    let how = &sent(forge, "/merge")[0];
+    assert_eq!(how["squash"], true);
+    assert_eq!(how["should_remove_source_branch"], true);
+});
+
 everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);

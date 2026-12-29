@@ -36,7 +36,7 @@ const READS: &str = "GraphQL reads of Detached's data: `workspace`, `repo` (stat
      (no fragments, variables, directives or introspection); max depth 8, 256 KB result.";
 
 const WORKER_ACTS: &str = "`proc` starts, stops or restarts a defined process; \
-     `define` creates or replaces one (refused if its owner closed it); \
+     `define` creates one, or changes of it what you give (refused if its owner closed it); \
      `gate` runs `check` and returns `passed`, `exitCode`, `summary` and `logQuery`; \
      `send` messages `group`; \
      `watch` notifies `inbox` when ready or done, or cancels one with `stop`; \
@@ -51,7 +51,7 @@ const STEP_ACTS: &str = "Manage a defined process with proc, report the committe
 const PARTICIPANT_ACTS: &str = "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work.";
 
 const CHAT_ACTS: &str = "`proc` starts, stops or restarts a defined process; \
-     `define` creates or replaces one (both refused if its owner closed it to agents); \
+     `define` creates one, or changes of it what you give (both refused if its owner closed it to agents); \
      `gate` runs the `check` process where agents may work and returns `passed`, `exitCode`, `summary` \
      and `logQuery` for `detached_read`; \
      `send` messages a session of `group`; \

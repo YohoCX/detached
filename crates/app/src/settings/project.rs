@@ -10,7 +10,7 @@ use detached_core::secrets::Profiles;
 use detached_core::sessions::tasks::Goes;
 use detached_core::settings::repo_defaults::{
     self, DefaultEdit, DefaultsResolved, Effective, ExceptionEdit, Resolver, SkillsSetting,
-    TrustSetting,
+    TrustPart,
 };
 use detached_core::types::RepoInfo;
 use gpui_kit::base::TestSupportExt;
@@ -211,7 +211,7 @@ impl Page {
             .map(|s| repo_defaults::defaults_of(s, &self.scope.id().workspace).trust)
             .unwrap_or_default();
         if cur.trusted && cur.remote != remote {
-            self.edit_default(DefaultEdit::Trust(TrustSetting { remote, ..cur }), cx);
+            self.edit_default(DefaultEdit::TrustPart(TrustPart::Remote(remote)), cx);
         }
     }
 
@@ -226,7 +226,7 @@ impl Page {
         if cur.trusted && cur.remote != remote {
             self.edit_exception(
                 repo,
-                ExceptionEdit::Trust(Some(TrustSetting { remote, ..cur })),
+                ExceptionEdit::TrustPart(TrustPart::Remote(remote)),
                 cx,
             );
         }
@@ -252,17 +252,10 @@ impl Page {
         .on_pick(cx.processor(|page, n, _, cx| {
             page.edit_default(DefaultEdit::WorkGoes(PLACES[n]), cx);
         }));
-        let cur_trust = defaults.trust.clone();
         let trust = toggle("repos.default.trust", trust::NAME)
-            .on(cur_trust.trusted)
-            .on_change(cx.processor(move |page, on, _, cx| {
-                page.edit_default(
-                    DefaultEdit::Trust(TrustSetting {
-                        trusted: on,
-                        ..cur_trust.clone()
-                    }),
-                    cx,
-                );
+            .on(defaults.trust.trusted)
+            .on_change(cx.processor(|page, on, _, cx| {
+                page.edit_default(DefaultEdit::TrustPart(TrustPart::Trusted(on)), cx);
             }));
         let remote_state = sync_remote_field(
             &mut self.default_remote,
@@ -271,7 +264,6 @@ impl Page {
             window,
             cx,
         );
-        let cur_trust = defaults.trust.clone();
         let trust_details = trust_detail_rows(
             TrustIds {
                 forks_row: "repos.default.forks.row".into(),
@@ -282,15 +274,7 @@ impl Page {
             },
             &defaults.trust,
             &remote_state,
-            move |page, on, cx| {
-                page.edit_default(
-                    DefaultEdit::Trust(TrustSetting {
-                        forks: on,
-                        ..cur_trust.clone()
-                    }),
-                    cx,
-                );
-            },
+            |page, on, cx| page.edit_default(DefaultEdit::TrustPart(TrustPart::Forks(on)), cx),
             |page, remote, cx| page.save_default_remote(remote, cx),
             cx,
         );

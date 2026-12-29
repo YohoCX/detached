@@ -399,9 +399,9 @@ impl Processes {
         cx.notify();
     }
 
-    fn save(&mut self, def: Definition, cx: &mut Context<Self>) {
-        let name = def.name.clone();
-        self.edit_process(Edit::Save { name, def }, true, cx);
+    fn save(&mut self, def: Definition, was: Definition, cx: &mut Context<Self>) {
+        let (name, was) = (def.name.clone(), Some(was));
+        self.edit_process(Edit::Save { name, def, was }, true, cx);
     }
 
     fn profiles(&self, cx: &App) -> Profiles {

@@ -169,6 +169,17 @@ impl Forge {
         live.reviewers.push(user.into());
     }
 
+    /// Whether a merge request on GitLab asks to be squashed and to delete its branch.
+    pub fn ask_tidy(&self, path: &str, mr: u64, tidy: bool) {
+        let mut s = lock(&self.state);
+        let mut projects = s.projects.iter();
+        let p = projects.position(|p| p.forge == Kind::Gitlab && p.path == path);
+        s.live
+            .entry((p.expect("project exists"), mr))
+            .or_default()
+            .tidy = tidy;
+    }
+
     /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
     pub fn set_mr_meta(
         &self,

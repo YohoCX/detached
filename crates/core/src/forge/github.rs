@@ -179,6 +179,8 @@ impl GitHub {
             .into_iter()
             .filter_map(|(ok, m)| ok.then_some(m))
             .collect(),
+            squash: false,
+            delete_source_branch: false,
             can_delete_source_branch: src["permissions"]["push"] == true
                 && src["default_branch"] != v["head"]["ref"],
             auto_merge: !v["auto_merge"].is_null(),
@@ -265,6 +267,8 @@ impl Forge for GitHub {
                     has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
+                    squash: false,
+                    delete_source_branch: false,
                     can_delete_source_branch: false,
                     auto_merge: false,
                     pipeline: rollup.as_str().map(|r| match r {

@@ -13,6 +13,6 @@ crates/core/src/tracker.rs src 1074
 crates/kernel/src/inbox.rs src 850
 crates/kernel/src/jira.rs src 813
 crates/kernel/src/plugins.rs src 1491
-crates/kernel/src/proc.rs src 895
+crates/kernel/src/proc.rs src 816
 crates/kernel/src/pty.rs src 1246
 crates/kernel/src/remote/devices.rs src 959
