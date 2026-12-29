@@ -86,8 +86,10 @@ impl Form<'_> {
         let mut texts: Vec<&str> = request.url.iter().map(|(_, part)| part.as_str()).collect();
         let headers = request.headers.iter();
         texts.extend(headers.flat_map(|(_, name, value)| [name.as_str(), value]));
-        if let Body::Text(lines) = &request.body {
-            texts.extend(lines.iter().map(|(_, line)| line.as_str()));
+        match &request.body {
+            Body::None => {}
+            Body::File(_, file) => texts.push(file.as_str()),
+            Body::Text(lines) => texts.extend(lines.iter().map(|(_, line)| line.as_str())),
         }
         let mut names: Vec<_> = texts.into_iter().flat_map(names_in).collect();
         let before = request

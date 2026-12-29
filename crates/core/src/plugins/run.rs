@@ -332,7 +332,7 @@ where
             Cmd::Action(..) | Cmd::GlobalAction(..) => {
                 argv[1..].iter().map(OsString::from).collect()
             }
-            Cmd::Mcp | Cmd::Docs | Cmd::Hook(_) | Cmd::Files(_) => argv[1..]
+            Cmd::Mcp | Cmd::Docs | Cmd::Hook(_) | Cmd::Files(_) | Cmd::Tracker => argv[1..]
                 .iter()
                 .map(|a| expand_plugin_dir(a, &dir))
                 .collect(),

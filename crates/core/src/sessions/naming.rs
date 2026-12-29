@@ -60,7 +60,7 @@ pub fn name_mission(
 ) -> Result<Named> {
     name(label)?;
     let words = branch.or(label.is_ascii().then_some(label));
-    let named = name_branch(core, ws, id, words)?;
+    let named = name_branch(core, ws, id, words, branch.is_some())?;
     let retitled = retitle(core, ws, id, label, By::Agent);
     let set = provision::get(core, ws, id)?;
     match retitled {
@@ -106,7 +106,13 @@ pub fn waits_for_name(core: &AppState, ws: &str, id: &str) -> bool {
 }
 
 /// Whether the branch was waiting for a name and got the one of `words`.
-fn name_branch(core: &AppState, ws: &str, id: &str, words: Option<&str>) -> Result<bool> {
+fn name_branch(
+    core: &AppState,
+    ws: &str,
+    id: &str,
+    words: Option<&str>,
+    explicit: bool,
+) -> Result<bool> {
     let _lock = lock(core)?;
     let path = provision::path(core, ws, id)?;
     let mut set = provision::load(&path)?;
@@ -117,7 +123,8 @@ fn name_branch(core: &AppState, ws: &str, id: &str, words: Option<&str>) -> Resu
         let why = "Name the branch too, in two to four English words";
         return Err(Error::Other(why.into()));
     };
-    let name = match words.contains('/') {
+    let keep = explicit && words.contains('/') && !words.chars().any(char::is_whitespace);
+    let name = match keep {
         true => words.into(),
         false => branch_for(words),
     };
@@ -342,6 +349,30 @@ mod tests {
             sb.git(tree, &["push", "-q", "origin", &branch]);
             let act = Act::read(&json!({"command": delete}), tree);
             assert_eq!(guard.check("call", &act), None, "{}", member.repo);
+        }
+    }
+
+    #[test]
+    fn a_slash_in_a_title_or_spaced_branch_is_slugified_while_an_explicit_branch_stays() {
+        let (sb, ws) = office();
+        for (label, branch, want) in [
+            ("Fix UI/UX spacing", None, "feature/fix-ui-ux-spacing"),
+            ("UI/UX", None, "feature/ui-ux"),
+            (
+                "Fix login",
+                Some("fix/login page"),
+                "feature/fix-login-page",
+            ),
+            ("Fix login", Some("fix/login"), "fix/login"),
+        ] {
+            let set = mission(&sb, &ws, None);
+            let named = name_mission(&sb.state, &ws, &set.id, label, branch).unwrap();
+            assert_eq!(named.name, label);
+            assert_eq!(
+                named.branch.as_deref(),
+                Some(want),
+                "{label:?} / {branch:?}"
+            );
         }
     }
 }

@@ -337,5 +337,6 @@ after it: say one line and stop.
   session's chat adds `assemble`, `work`, `answer`, `finish_session`; a mission conductor has
   `track` and `name` in place of `work`; a worker has no `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task has `proc`, `report_step` and
   `ask_lead` alone, and no reads.
-- No action but `track` commits, pushes, moves a ref or edits a file: do those with your own tools, within the
-  owner's permission mode and your brief.
+- Only `track`, `name`, `assemble`, `forge` `merge` and `finish_session` change git (branches, worktrees or
+  merges); do all other git work and file edits with your own tools, within the owner's permission mode and your
+  brief.

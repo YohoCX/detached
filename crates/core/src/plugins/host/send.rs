@@ -29,6 +29,8 @@ const TICK: Duration = Duration::from_millis(50);
 #[derive(Deserialize)]
 pub(in crate::plugins) struct Params {
     #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
     environment: Option<String>,
     method: String,
     url: String,
@@ -73,13 +75,25 @@ impl Host<'_> {
     pub(super) fn send(&mut self, params: Value) -> Result<Value> {
         let params: Params =
             serde_json::from_value(params).map_err(|e| Error::Other(format!("host/send: {e}")))?;
-        let envs = env::load_all(self.state, self.at())?;
+        if let Some(path) = params.path.as_deref().filter(|p| !p.is_empty()) {
+            self.place = self.place_of(&json!({ "path": path }))?;
+        }
+        let is_agent = matches!(self.caller, Caller::Agent { .. });
         let name = params.environment.as_deref().unwrap_or_default();
+        let (envs, env_err) = match env::load_all(self.state, self.at()) {
+            Ok(envs) => (envs, None),
+            // agents need the env files to hide secrets in the answer
+            Err(e) if is_agent || !name.is_empty() => return Err(e),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         let env = envs.iter().find(|env| env.name == name);
         if env.is_none() && !name.is_empty() {
             return Err(Error::Other(format!("There is no environment `{name}`")));
         }
-        let request = prepare(&params, env, matches!(self.caller, Caller::Agent { .. }))?;
+        let request = match prepare(&params, env, is_agent) {
+            Ok(request) => request,
+            Err(e) => return Err(env_err.unwrap_or(e)),
+        };
         let origin = Origin::parse(&request.url)?;
         self.authorize(&request, &origin)?;
 

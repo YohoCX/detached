@@ -27,7 +27,7 @@ mod providers;
 mod reach;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
-mod verify;
+pub(crate) mod verify;
 
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,

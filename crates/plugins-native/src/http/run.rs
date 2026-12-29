@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::fill::{Env, Scope, plain};
+use super::fill::{Env, Scope, placeholders, plain};
 use super::parse::{Body, HttpFile, Problem, Request, parse};
 use super::script::{Around, Made, Response, Script};
 use super::server::Host;
@@ -40,6 +40,32 @@ pub fn environments(host: &mut dyn Host, path: &Path) -> Result<Vec<Env>, String
     Ok(Env::list(&host.call("host/environments", params)?))
 }
 
+fn scripts_use_env(doc: &HttpFile, request: &Request) -> bool {
+    let vars_have_refs = doc.variables.values().any(|(_, v)| v.contains("{{"));
+    request.before.iter().chain(&request.after).any(|s| {
+        s.read.is_ok()
+            && (s.text.contains("request.environment")
+                || (vars_have_refs && s.text.contains("request.variables")))
+    })
+}
+
+fn run_scripts<'a>(
+    scripts: &[Script],
+    base: Scope<'a>,
+    envs: &'a [Env],
+    response: Option<&Response>,
+    made: &mut Made,
+) -> bool {
+    let around = Around {
+        scope: Scope { envs, ..base },
+        response,
+    };
+    scripts
+        .iter()
+        .filter(|script| script.read.is_ok())
+        .all(|script| script.run(around, made))
+}
+
 /// Runs a request with its scripts; an error is one that kept it from being sent.
 pub fn send(
     state: &mut State,
@@ -48,18 +74,25 @@ pub fn send(
     (doc, request): (&HttpFile, &Request),
     environment: Option<&str>,
 ) -> Result<Sent, String> {
-    let broken = doc
+    let broken: Vec<_> = doc
         .problems
         .iter()
-        .filter(|p| p.error && request.lines.contains(&p.line));
-    let broken: Vec<_> = broken.map(in_words).collect();
+        .filter(|p| p.error && request.lines.contains(&p.line))
+        .map(in_words)
+        .collect();
     if !broken.is_empty() {
         return Err(broken.join("\n"));
     }
 
     let name = environment.unwrap_or_default();
-    let all = environments(host, path)?;
-    let (envs, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|env| env.name == name);
+    let partition = |all: Vec<Env>| -> (Vec<Env>, Vec<Env>) {
+        all.into_iter().partition(|env| env.name == name)
+    };
+    let loaded = environment.is_some() || scripts_use_env(doc, request);
+    let (mut envs, mut others) = match loaded {
+        true => partition(environments(host, path)?),
+        false => (Vec::new(), Vec::new()),
+    };
     if environment.is_some() && envs.is_empty() {
         return Err(format!("There is no environment `{name}`"));
     }
@@ -68,18 +101,12 @@ pub fn send(
         globals: kept.clone(),
         ..Made::default()
     };
-    let scope = Scope {
+    let script_base = Scope {
         variables: &doc.variables,
         kept: &kept,
-        envs: &envs,
         ..Scope::default()
     };
-    let run_all = |scripts: &[Script], response: Option<&Response>, made: &mut Made| {
-        let around = Around { scope, response };
-        let mut known = scripts.iter().filter(|script| script.read.is_ok());
-        known.all(|script| script.run(around, made))
-    };
-    let goes_on = run_all(&request.before, None, &mut made);
+    let goes_on = run_scripts(&request.before, script_base, &envs, None, &mut made);
     state.keep(path, made.globals.clone());
     if !goes_on {
         return Ok(Sent {
@@ -89,12 +116,39 @@ pub fn send(
         });
     }
 
-    let filled = Scope {
+    let base = Scope {
         own: &made.own,
+        variables: &doc.variables,
         kept: &made.globals,
-        ..scope
+        envs: &[],
     };
-    let mut call = prepare(filled, path, request).map_err(|problems| {
+    let mut prepared = prepare(
+        Scope {
+            envs: &envs,
+            ..base
+        },
+        path,
+        request,
+    );
+    if let Err(problems) = &prepared
+        && !loaded
+        && problems
+            .iter()
+            .any(|p| p.text.starts_with("Unknown variable "))
+    {
+        (envs, others) = partition(environments(host, path)?);
+        if !envs.is_empty() {
+            prepared = prepare(
+                Scope {
+                    envs: &envs,
+                    ..base
+                },
+                path,
+                request,
+            );
+        }
+    }
+    let mut call = prepared.map_err(|problems| {
         let mut words: Vec<_> = problems.iter().map(in_words).collect();
         if environment.is_none() && !others.is_empty() {
             let names: Vec<_> = others.iter().map(|env| env.name.as_str()).collect();
@@ -102,6 +156,9 @@ pub fn send(
         }
         words.join("\n")
     })?;
+    if !path.as_os_str().is_empty() {
+        call["path"] = json!(path);
+    }
     if environment.is_some() {
         call["environment"] = json!(name);
     }
@@ -109,17 +166,46 @@ pub fn send(
     if let Ok(answer) = &answer
         && !request.after.is_empty()
     {
-        run_all(&request.after, Some(&answer.response()), &mut made);
+        run_scripts(
+            &request.after,
+            script_base,
+            &envs,
+            Some(&answer.response()),
+            &mut made,
+        );
         state.keep(path, made.globals.clone());
     }
     Ok(Sent { call, answer, made })
+}
+
+pub(super) fn fill_body_path(
+    scope: Scope,
+    line: usize,
+    file: &str,
+) -> Result<String, Vec<Problem>> {
+    let mut problems = Vec::new();
+    let filled = scope.text(line, file, &mut problems);
+    for (_, name) in placeholders(&filled) {
+        problems.push(Problem {
+            line,
+            error: true,
+            text: format!("Secret `{name}` cannot be used in a file path"),
+            name: Some(name.to_owned()),
+        });
+    }
+    if problems.is_empty() {
+        Ok(filled)
+    } else {
+        Err(problems)
+    }
 }
 
 /// What `host/send` takes: all names are filled but those of secrets.
 fn prepare(scope: Scope, path: &Path, request: &Request) -> Result<Value, Vec<Problem>> {
     let mut filled = scope.request(request)?;
     if let Body::File(line, file) = &request.body {
-        let text = read_body(path, file).map_err(|text| {
+        let file = fill_body_path(scope, *line, file)?;
+        let text = read_body(path, &file).map_err(|text| {
             vec![Problem {
                 line: *line,
                 error: true,

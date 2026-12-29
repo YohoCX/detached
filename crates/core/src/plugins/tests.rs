@@ -809,7 +809,7 @@ run = [\"pg-dev\", \"{plugin_dir}/run.py\", \"{name}\"]
     let tracker = spec(&sb.state, &p, Cmd::Tracker, sb.dir.path()).unwrap();
     assert_eq!(
         tracker.args,
-        vec![OsString::from(format!("{dir}/tracker.py"))]
+        vec![p.dir.join("tracker.py").into_os_string()]
     );
 
     let source = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
@@ -2379,4 +2379,72 @@ fn tracker_runner_pinning_blocks_check_install_and_update_but_keeps_installed_wo
     let legacy = find(&sb, None, &Scope::Global, "legacy-tracker");
     assert_eq!(legacy.state, State::On);
     assert!(spec(&sb.state, &legacy, Cmd::Tracker, sb.dir.path()).is_ok());
+}
+
+#[test]
+fn stored_plugin_catalog_verifies_its_signature_on_disk() {
+    let sb = Sandbox::new();
+    let f = catalog::testutil::Fixture::new();
+    let toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.1.0\"\n\
+        [mcp]\nrun = [\"fake-mcp\"]\n";
+    let entry = f.entry(
+        "demo",
+        "Demo",
+        "Demo plugin",
+        "0.1.0",
+        &[("plugin.toml", toml.as_bytes())],
+    );
+    f.publish(2, &[entry]);
+    catalog::fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
+
+    let dir = sb.state.data_dir.join("plugins");
+    let json_path = dir.join("catalog.json");
+    let sig_path = dir.join("catalog.json.minisig");
+    let orig_json = fs::read(&json_path).unwrap();
+
+    let tampered = String::from_utf8(orig_json.clone())
+        .unwrap()
+        .replace("Demo plugin", "Tampered");
+    fs::write(&json_path, tampered).unwrap();
+    assert!(catalog::stored(&sb.state.data_dir).is_none());
+    assert!(
+        catalog::stage(
+            &sb.state.data_dir,
+            "demo",
+            &catalog::Version::new(0, 1, 0),
+            &Cancel::default(),
+        )
+        .is_err()
+    );
+
+    fs::write(&json_path, &orig_json).unwrap();
+    let orig_sig = fs::read(&sig_path).expect("catalog.json.minisig saved");
+    fs::remove_file(&sig_path).unwrap();
+    assert!(catalog::stored(&sb.state.data_dir).is_none());
+
+    fs::write(&sig_path, catalog::testutil::other_signer()(&orig_json)).unwrap();
+    assert!(catalog::stored(&sb.state.data_dir).is_none());
+
+    fs::write(&sig_path, &orig_sig).unwrap();
+    assert_eq!(catalog::stored(&sb.state.data_dir).unwrap().serial, 2);
+}
+
+#[test]
+fn tracker_spec_expands_plugin_dir_as_path_and_keeps_checkout_cwd() {
+    let sb = sandbox();
+    let body = "[tracker]\nrun = [\"pg-dev\", \"{plugin_dir}/tracker.py\", \
+        \"{plugin_dir}\\\\tracker.py\", \"{plugin_dir}/sub//tracker.py\"]\n";
+    let p = ready(&sb, &folder(&sb, "trk-dir", body));
+    let checkout = sb.path("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    let s = spec(&sb.state, &p, Cmd::Tracker, &checkout).unwrap();
+    assert_eq!(s.cwd, checkout);
+    assert_eq!(
+        s.args,
+        vec![
+            p.dir.join("tracker.py").into_os_string(),
+            p.dir.join("tracker.py").into_os_string(),
+            p.dir.join("sub").join("tracker.py").into_os_string(),
+        ]
+    );
 }

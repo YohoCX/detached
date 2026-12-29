@@ -11,7 +11,7 @@ use super::fill::{BUILTINS, Env, Scope, placeholders};
 use super::form::{Form, is_json};
 use super::parse::{Body, HttpFile, Kind, Problem, Request};
 use super::parse::{SEPARATOR, comment, is_method, lines, parse, without_version};
-use super::run::{body_path, environments, name_of};
+use super::run::{body_path, environments, fill_body_path, name_of};
 use super::script::{Kind as Word, lex};
 use super::server::Host;
 
@@ -134,23 +134,30 @@ fn unfilled(scope: Scope, path: &Path, doc: &HttpFile) -> Vec<Problem> {
             .iter()
             .filter_map(|script| script.read.as_ref().ok())
             .flat_map(|notes| &notes.own);
-        let scope = Scope {
+        let req_scope = Scope {
             own: &own.map(blank).collect(),
             kept: &kept,
             ..scope
         };
-        if let Err(found) = scope.request(request) {
+        if let Err(found) = req_scope.request(request) {
             problems.extend(found);
         }
-        if let Body::File(line, file) = &request.body
-            && let Err(text) = body_path(path, file)
-        {
-            problems.push(Problem {
-                line: *line,
-                error: true,
-                text,
-                name: None,
-            });
+        if let Body::File(line, file) = &request.body {
+            match fill_body_path(req_scope, *line, file) {
+                Err(found) => problems.extend(found),
+                Ok(_) => {
+                    if let Ok(filled) = fill_body_path(scope, *line, file)
+                        && let Err(text) = body_path(path, &filled)
+                    {
+                        problems.push(Problem {
+                            line: *line,
+                            error: true,
+                            text,
+                            name: None,
+                        });
+                    }
+                }
+            }
         }
     }
     problems
