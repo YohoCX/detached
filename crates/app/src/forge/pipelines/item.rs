@@ -325,21 +325,15 @@ impl Pipelines {
             .error
             .as_ref()
             .filter(|_| self.scope.is_connected() || jobs.value.is_none());
-        let rows: Vec<AnyElement> = match (&jobs.value, error) {
-            (_, Some(e)) => vec![
-                sub()
-                    .child(
-                        div()
-                            .id(("jobs.error", p.id))
-                            .flex_1()
-                            .min_w_0()
-                            .tooltip(tip(e.clone()))
-                            .child(small(e.clone()).tone(Tone::Bad)),
-                    )
-                    .into_any_element(),
-            ],
-            (None, None) => vec![sub().child(small("Loading…").dim()).into_any_element()],
-            (Some(stages), None) if stages.is_empty() => vec![
+        let error = error.map(|e| {
+            let words = div().id(("jobs.error", p.id)).flex_1().min_w_0();
+            let words = words.tooltip(tip(e.clone()));
+            sub().child(words.child(small(e.clone()).tone(Tone::Bad)))
+        });
+        let rows: Vec<AnyElement> = match &jobs.value {
+            None if error.is_some() => vec![],
+            None => vec![sub().child(small("Loading…").dim()).into_any_element()],
+            Some(stages) if stages.is_empty() => vec![
                 sub()
                     .id(("jobs.empty", p.id))
                     .test_support()
@@ -347,7 +341,7 @@ impl Pipelines {
                     .child(small("No jobs yet").dim())
                     .into_any_element(),
             ],
-            (Some(stages), None) => stages
+            Some(stages) => stages
                 .iter()
                 .enumerate()
                 .flat_map(|(i, g)| {
@@ -389,6 +383,7 @@ impl Pipelines {
             .gap_0()
             .pl(space::LG)
             .pb(space::XS)
+            .children(error)
             .children(rows)
     }
 }

@@ -116,7 +116,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `log`: 7 to 40 hex characters filter by hash prefix only; text or author filters drop the
   graph; 100 000 rows truncate.
 - Discovery stops at a `.git`, skips dot folders and `node_modules`; the first folder wins a repo.
-- `branches::delete_remote` is `git push <remote> --delete <name>`.
+- `branches::delete_remote` is `git push <remote> --delete <name>` with a lease on what the last fetch saw;
+  without `force` it names the commits that only that branch holds.
 
 ## Tests
 - `runner.rs`: `cancel_stops_the_whole_group_and_leaves_no_lock`,

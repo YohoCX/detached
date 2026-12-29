@@ -15,6 +15,7 @@ use crate::{
     error::{Error, Result},
     sessions,
     state::AppState,
+    store,
 };
 
 pub const CHUNK_SIZE: usize = 128 * 1024;
@@ -294,46 +295,25 @@ pub fn publish(stage: Stage, folder: &Path, manifest: &Manifest) -> Result<PathB
         .extension()
         .and_then(|part| part.to_str())
         .unwrap_or("html");
-    let single = manifest.parts.len() == 1;
-    let mut file = if single {
-        Some(TempPath::try_from_path(stage.path().join(name))?)
-    } else {
-        None
+    let mut single = match manifest.parts.len() {
+        1 => Some(TempPath::try_from_path(stage.path().join(name))?),
+        _ => None,
     };
-    for version in 1..=1000 {
-        let candidate = if version == 1 {
-            stem.to_string()
-        } else {
-            format!("{stem} ({version})")
-        };
-        if let Some(staged) = file.take() {
-            let target = folder.join(format!("{candidate}.{ext}"));
-            match staged.persist_noclobber(&target) {
-                Ok(()) => return Ok(target),
-                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    file = Some(e.path)
-                }
-                Err(e) => return Err(e.error.into()),
-            }
-        } else {
-            let reservation = folder.join(candidate);
-            match fs::create_dir(&reservation) {
-                Ok(()) => {
-                    let target = reservation.join("Report");
-                    if let Err(error) = fs::rename(stage.path(), &target) {
-                        let _ = fs::remove_dir(&reservation);
-                        return Err(error.into());
-                    }
-                    return Ok(target.join(name));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
+    store::under_free_name(stem, |free| {
+        if let Some(staged) = single.take() {
+            let target = folder.join(format!("{free}.{ext}"));
+            let placed = staged.persist_noclobber(&target).map_err(|e| {
+                single = Some(e.path);
+                e.error
+            });
+            return placed.map(|()| target);
         }
-    }
-    Err(Error::Other(
-        "Too many copies use this name. Pick another folder.".into(),
-    ))
+        let taken = folder.join(free);
+        fs::create_dir(&taken)?;
+        let target = taken.join("Report");
+        fs::rename(stage.path(), &target).inspect_err(|_| _ = fs::remove_dir(&taken))?;
+        Ok(target.join(name))
+    })
 }
 
 #[cfg(test)]

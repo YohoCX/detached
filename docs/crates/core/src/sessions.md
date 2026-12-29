@@ -36,13 +36,15 @@ provisions, archives, resumes and removes members.
 - `preview_assembly`/`assemble`: a mission's worktrees from an `AssembleAct`; `assemble` replans
   under the lock, refuses a plan that differs from the approved `Assembly`, then provisions.
 - `provision(core, Job, override_branch)` creates, recreates or finishes one member's checkout.
-- `archive` keeps the worktrees; `resume(.., recreate)` reopens, or marks missing ones Removed.
+- `archive` keeps the worktrees; `resume(.., recreate)` reopens, or marks missing ones Removed. A worktree
+  that was out of reach while its mission was archived comes back with it, by its generation.
 - `cleanup_preview` reports what removal would lose; `remove`/`remove_checked` remove a worktree
   (and optionally the member); `drop_member` forgets a member; `discard_draft` an unowned draft.
-- `delete_preview` plans an archived session's deletion (`Plan`: per member `Tree` Gone, Clean or Kept,
-  and whether its branch is merged, as `git branch -d` reads it). `delete_checkouts` removes the clean
-  worktrees, then the merged branches whose worktree is gone, and returns the plan left; the kernel
-  then deletes the session's own chats and `delete_record` removes the session folder. A kept worktree
+- `delete_preview` plans a session's deletion (`Plan`: per member `Tree` Gone, Clean or Kept, whether its
+  branch is merged or only pushed, what git ignores there; the files its agent wrote beside the
+  worktrees, and the worktrees of its tasks). `delete_checkouts` removes the clean worktrees, then the
+  branches that hold nothing of their own, then the worktrees of its tasks, and returns the plan left;
+  the kernel, which archives a live one first, then deletes the session's own chats and `delete_record` removes the session folder. A kept worktree
   keeps the record and chats. `work-history.json` keeps the note of the finish.
 - `chat_repos` lists a live session's usable members as repos; `worker_checkout` picks one only
   if its branch is trusted by Council's marks (`council::marks::checkout`).

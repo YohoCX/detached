@@ -200,6 +200,7 @@ everywhere!(
         // What another mission has merged there.
         me.sb
             .commit(&repos[2], "other.txt", "other", "Another mission");
+        me.sees("main, 1 to push");
         me.press("Merge");
         me.sees("Merge into the main branch of api, ui?");
         me.press("Not now");
@@ -519,6 +520,26 @@ fn half_a_task_goes_along_to_another_machine() {
     me.press_item(common::HERE);
     me.finds_written("Half a task");
 }
+
+everywhere!(
+    a_mission_with_an_unreadable_repository_is_not_ready,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+            let index = sb.git(&topic.trees[1], &at);
+            let whole = fs::read(&index).unwrap();
+            fs::write(&index, "no index").unwrap();
+            of = Some((topic, index, whole));
+        });
+        let (_topic, index, whole) = of.unwrap();
+        me.sees("1/2 checked · Unavailable");
+        assert_eq!(me.stands_still().times("Ready to ship"), 0);
+        fs::write(index, whole).unwrap();
+        me.sees("Ready to ship");
+    }
+);
 
 #[test]
 fn work_that_waits_for_the_agents_is_given_back() {

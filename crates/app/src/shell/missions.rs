@@ -692,7 +692,7 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
         .iter()
         .any(|m| broken(m) || m.stage != Stage::Ready)
     {
-        let gone = set.members.iter().filter(|m| broken(m));
+        let gone = set.members.iter().filter(|m| m.state.is_gone());
         let gone: Vec<_> = gone.map(|m| m.repo.clone()).collect();
         if !gone.is_empty() {
             let id = set.id.clone();

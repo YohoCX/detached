@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
+use detached_core::state::AppState;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -501,6 +502,20 @@ impl Person {
         let save = move |cx: &mut App| kernel::blocking::save(cx, move || _ = gate.recv()).detach();
         self.cx.update(|_, cx| save(cx));
         go
+    }
+
+    /// Meanwhile another window of the app that has the work saves something.
+    pub fn another_saves(&mut self, save: impl FnOnce(&AppState)) {
+        let app = self
+            .host
+            .as_mut()
+            .map_or(&mut self.cx, |host| &mut host.app);
+        app.update(|_, cx| {
+            save(kernel::core(cx));
+            // The settings are read again after any work.
+            kernel::blocking::run(cx, || ()).detach();
+        });
+        common::settle(&self.cx);
     }
 
     /// Whether a shell of the other machine keeps silent when it is asked for its screen.

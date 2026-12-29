@@ -227,18 +227,15 @@ impl Archive {
             parts.push(pick_chat(all.clone(), open, cx));
         }
         let failed = errors(chats, cx);
-        if open.past.is_none() && !failed.is_empty() {
-            return parts.into_iter().chain(failed).collect();
-        }
+        let whole = failed.is_empty();
         parts.extend(failed);
-        parts.push(match &open.past {
-            Some(past) => div()
-                .flex_1()
-                .min_h_0()
-                .child(past.clone())
-                .into_any_element(),
-            None if chats.loading(cx) => empty("Reading its chats…").into_any_element(),
-            None => empty("It has no saved chats.").into_any_element(),
+        parts.extend(match &open.past {
+            Some(past) => {
+                let past = div().flex_1().min_h_0().child(past.clone());
+                Some(past.into_any_element())
+            }
+            None if chats.loading(cx) => Some(empty("Reading its chats…").into_any_element()),
+            None => whole.then(|| empty("It has no saved chats.").into_any_element()),
         });
         parts
     }

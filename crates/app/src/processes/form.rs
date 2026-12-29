@@ -145,8 +145,8 @@ impl Processes {
             ready: some(text(&f.ready)),
             agents: old.map(|d| d.agents).unwrap_or_default(),
         };
-        if old.is_some() {
-            self.save(def, cx);
+        if let Some(was) = old.cloned() {
+            self.save(def, was, cx);
         } else {
             let name = def.name.clone();
             self.edit_process(Edit::Create { name, def }, true, cx);

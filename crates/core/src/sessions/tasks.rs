@@ -306,7 +306,9 @@ pub fn all(core: &AppState, workspace: &str) -> Result<BTreeMap<String, List>> {
             continue;
         };
         match read(&dir.join(FILE)) {
-            Ok(list) if !list.tasks.is_empty() || !list.decided.is_empty() => {
+            Ok(list)
+                if !(list.tasks.is_empty() && list.decided.is_empty() && list.over.is_empty()) =>
+            {
                 all.insert(id.to_owned(), list);
             }
             Ok(_) => {}

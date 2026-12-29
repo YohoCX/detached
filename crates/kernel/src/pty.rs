@@ -34,7 +34,7 @@ pub(crate) use input::{Budget, Charge};
 pub use input::{INPUT_BYTES, Input, Io};
 pub use shell::{ShellScripts, hostname};
 pub use shells::{Place, Shell, Shells, Work, install, shells, told};
-pub(crate) use shells::{capture, close_where, project};
+pub(crate) use shells::{capture, close_where, project, told_in};
 
 const BROKER_ID: u64 = 1 << 63;
 /// The app waits for its shells in a row as it quits, and has little time.

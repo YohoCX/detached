@@ -74,6 +74,19 @@ everywhere!(a_request_is_merged_the_way_one_chooses, |place| {
     assert_eq!(how[1]["merge_method"], "merge");
 });
 
+everywhere!(a_request_is_merged_as_its_author_asked, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    forge.ask_tidy("group/app", 1, true);
+    lists(me);
+    me.press("gitlab · !1");
+    me.press("Merge…");
+    me.press("Merge");
+    me.sees("Merged");
+    let how = &sent(forge, "/merge")[0];
+    assert_eq!(how["squash"], true);
+    assert_eq!(how["should_remove_source_branch"], true);
+});
+
 everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);
@@ -483,4 +496,31 @@ everywhere!(an_account_is_connected_where_it_is_missed, |place| {
     me.press("Second");
     me.goes_to("Merge requests");
     me.sees("!1");
+});
+
+everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.sees("Ready to merge");
+    me.goes_into("The comment");
+    me.types("Still reading");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert_eq!(me.stands_still().buttons("Approve"), 1);
+    me.finds_written("Still reading");
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.press("Changes");
+    me.sees("README.md");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert!(me.stands_still().times("README.md") > 0);
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.sees("README.md");
 });

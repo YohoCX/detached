@@ -96,6 +96,12 @@ impl Sheet {
         let what = match (&pending, rows.is_empty()) {
             _ if idle => "There are no missions to finish.",
             (Some(_), _) if !self.busy => "It stopped on the way.",
+            (None, true) if self.history.is_none() && self.error.is_some() => {
+                "What is left could not be read."
+            }
+            (None, true) if self.history.is_none() || !self.stock.ready(&self.scope, cx) => {
+                "Still looking at what is left…"
+            }
             (None, true) => "Nothing is left. The mission goes to History.",
             _ => "This is still left:",
         };
@@ -108,6 +114,7 @@ impl Sheet {
         .child(small(what).dim())
         .child(column().gap_0().mx(-space::SM).children(rows))
         .when(self.stock.trees() > 0, |d| d.child(trees))
+        .children(self.goes(cx).map(|goes| small(goes).dim().wraps()))
         .map(|d| match (&pending, self.says) {
             _ if idle => d,
             (Some(_), _) => d,

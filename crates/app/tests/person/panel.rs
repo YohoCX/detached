@@ -376,6 +376,16 @@ everywhere!(a_mission_says_which_other_conflicts_with_it, |place| {
     me.comes_to_rest();
     // Other lines of a file are no conflict.
     me.sees_no("Changed elsewhere too");
+
+    if place == Place::OtherMachine {
+        me.loses_the_line();
+        me.waits(31);
+        me.press("Read saved chats");
+        me.comes_back();
+        me.sees("Could not be compared");
+        me.has_the_line_again();
+        me.sees_no("Could not be compared");
+    }
 });
 
 everywhere!(agents_say_what_they_use_and_one_is_stopped, |place| {
@@ -523,6 +533,55 @@ everywhere!(a_note_being_written_stays_on_its_line, |place| {
     me.press("Send 1 note");
     me.sees("Please address these notes on the changes");
     me.sees("Cap it at a minute");
+});
+
+everywhere!(
+    failed_checks_do_not_call_a_request_ready_to_merge,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = asked(sb, &[("lint", Status::Success)]);
+            topic.forge.fail("/pipelines");
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.sees("!142");
+        assert_eq!(me.stands_still().times("Ready to merge"), 0);
+        me.sees("The checks could not be read");
+        me.press("Add a tool");
+        me.press_item("Checks");
+        me.sees("500");
+        assert_eq!(me.stands_still().times("No checks have run"), 0);
+        topic.forge.fail("");
+        me.press("Try again");
+        me.sees("lint");
+        me.sees_no("500");
+        me.press_tab("Mission");
+        me.sees("Checks passed, ready to merge");
+        topic.forge.fail("/pipelines");
+        looks_again(me);
+        me.press_tab("Checks");
+        me.sees("500");
+        me.sees("lint");
+    }
+);
+
+everywhere!(checks_need_an_account, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        let other = "https://code.example/team/api.git";
+        sb.git(&topic.trees[0], &["remote", "set-url", "origin", other]);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press("Add a tool");
+    me.press_item("Checks");
+    me.sees("Connect GitLab or GitHub to see checks");
+    assert_eq!(me.stands_still().times("No checks have run"), 0);
+    me.press("Connect…");
+    me.sees("Connections");
 });
 
 everywhere!(a_message_to_a_worker_names_the_worker, |place| {
