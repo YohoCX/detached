@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use detached_core::adapters::{LoginStatus, Provider};
+use detached_core::adapters::Provider;
 use detached_core::backend::{Account, Limit, Model, effort_label, model_label};
 use detached_core::chat_settings::Preset;
 use gpui_kit::{App, SharedString, Window};
@@ -266,20 +266,13 @@ impl Who {
         let config = kernel::chat::provider_config_in(&self.scope, cx);
         let rows = agents.rows.iter().map(|r| {
             let p = r.provider;
+            if !config.shows(p) && r.cli.is_some() {
+                let scope = self.scope.clone();
+                return item(self.id("provider", p.id), format!("Turn on {}", p.name))
+                    .on_click(move |_, cx| settings::turn_on(&scope, p, cx));
+            }
             let row = item(self.id("provider", p.id), p.name).checked(p.id == self.provider.id);
-            let off = match r.cli.as_ref().map(|c| c.login) {
-                Some(_) if !config.shows(p) => {
-                    let scope = self.scope.clone();
-                    return item(self.id("provider", p.id), format!("Turn on {}", p.name))
-                        .on_click(move |_, cx| settings::turn_on(&scope, p, cx));
-                }
-                _ if !config.shows(p) => Some("off"),
-                _ if !agents.loaded() => self.scope.is_local().then_some("checking"),
-                _ => agents.hindrance(p, &config).or_else(|| {
-                    (r.cli.as_ref().map(|c| c.login) == Some(LoginStatus::LoggedOut))
-                        .then_some("not logged in")
-                }),
-            };
+            let off = agents.hindrance(p, &config).map(|h| h.short());
             let who = self.clone();
             row.grey(off)
                 .on_click(move |window, cx| (who.on_pick)(Picked::Agent(p), window, cx))
@@ -288,5 +281,45 @@ impl Who {
             .on_click(|_, cx| settings::open(cx, "agents"));
         let head = means.map_or_else(menu, |means| menu().group(means));
         rows.fold(head, Menu::item).line().item(manage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use detached_core::adapters::{Config, PROVIDERS};
+    use detached_core::git::testutil::Sandbox;
+    use gpui_kit::TestAppContext;
+    use kernel::calls::{Machine, ScopeId};
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn remote_unloaded_agents_are_marked_checking(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        cx.update(|cx| {
+            kernel::init(Arc::new(state), cx);
+            let remote = ScopeId {
+                machine: Machine::Host("studio".into()),
+                workspace: "w1".into(),
+            };
+            let agents = Agents::in_scope(cx, &remote);
+            let agents = agents.read(cx);
+            assert!(!agents.loaded());
+            let mut config = Config::default();
+            for p in PROVIDERS {
+                config.set_enabled(p, true);
+            }
+            for p in PROVIDERS {
+                assert_eq!(
+                    agents.hindrance(p, &config).map(|h| h.short()),
+                    Some("checking"),
+                    "{}",
+                    p.id
+                );
+            }
+        });
     }
 }

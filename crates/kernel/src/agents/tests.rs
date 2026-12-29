@@ -546,3 +546,133 @@ fn missing_is_true_when_the_required_adapter_is_not_installed(cx: &mut TestAppCo
     assert_eq!(version(CODEX.id, cx).as_deref(), Some("0.1.0"));
     cx.read(|cx| assert!(!agents.read(cx).missing(&CODEX, &config)));
 }
+
+#[gpui::test]
+fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_codex(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::{Cli, CliRule, LoginStatus};
+
+    let _dir = crate::boot(cx);
+    let agents = cx.read(Agents::global);
+    let ver = |s: &str| s.parse::<Version>().unwrap();
+    let config = Config {
+        claude: true,
+        codex: true,
+        codex_acp: false,
+        antigravity: false,
+        ..Config::default()
+    };
+
+    // Unloaded enabled agents report Checking, off agents report Off.
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(a.hindrance(&CLAUDE, &config), Some(Hindrance::Checking));
+        assert_eq!(
+            a.hindrance(&CLAUDE, &config).map(|h| h.short()),
+            Some("checking")
+        );
+        assert_eq!(
+            a.hindrance(&detached_core::adapters::ANTIGRAVITY, &config),
+            Some(Hindrance::Off)
+        );
+        assert!(a.available(&config).is_none());
+    });
+
+    // Loaded with no CLIs: NoCli, missing = true.
+    agents.update(cx, |a, _| a.loaded = true);
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(a.hindrance(&CLAUDE, &config), Some(Hindrance::NoCli(None)));
+        assert!(a.missing(&CLAUDE, &config));
+        assert_eq!(a.available(&config), Some(vec![]));
+    });
+
+    // Custom missing path shows its path in why().
+    let mut with_path = config.clone();
+    with_path.cli.insert(CODEX.id.into(), "/nope/codex".into());
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        let h = a.hindrance(&CODEX, &with_path).unwrap();
+        assert_eq!(h, Hindrance::NoCli(Some("/nope/codex".into())));
+        assert_eq!(h.why(&CODEX), "Nothing at /nope/codex");
+    });
+
+    // Broken CLI (no version) is unusable and excluded from available(), not missing.
+    agents.update(cx, |a, _| {
+        a.row_mut(CLAUDE.id).unwrap().cli = Some(CliInfo {
+            path: PathBuf::from("/bin/claude"),
+            version: None,
+            login: LoginStatus::Unknown,
+        });
+    });
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert!(matches!(
+            a.hindrance(&CLAUDE, &config),
+            Some(Hindrance::BrokenCli(_))
+        ));
+        assert!(!a.missing(&CLAUDE, &config));
+        assert!(a.usable(&CLAUDE, &config).is_none());
+        assert_eq!(a.available(&config), Some(vec![]));
+    });
+
+    // Direct Codex checks the signed catalog in Row::verdict, usable() and hindrance().
+    let catalog = Catalog {
+        serial: 1,
+        adapters: vec![],
+        cli: vec![CliRule {
+            name: CODEX.cli.into(),
+            min_cli: Some(ver("0.166.0")),
+            blocked_cli: vec![ver("0.170.0")],
+        }],
+    };
+    agents.update(cx, |a, _| {
+        a.catalog = Some(catalog);
+        a.row_mut(CODEX.id).unwrap().cli = Some(CliInfo {
+            path: PathBuf::from("/bin/codex"),
+            version: Some(ver("0.170.0")),
+            login: LoginStatus::LoggedIn,
+        });
+    });
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(
+            a.row(CODEX.id)
+                .unwrap()
+                .verdict(&config, a.catalog.as_ref()),
+            Some(Cli::Blocked)
+        );
+        assert!(a.usable(&CODEX, &config).is_none());
+        assert_eq!(
+            a.hindrance(&CODEX, &config),
+            Some(Hindrance::BlockedCli(ver("0.170.0")))
+        );
+        assert_eq!(a.available(&config), Some(vec![]));
+    });
+
+    // Logged-out agent is used only when no logged-in ready agent exists.
+    agents.update(cx, |a, _| {
+        a.row_mut(CLAUDE.id).unwrap().cli = Some(CliInfo {
+            path: PathBuf::from("/bin/claude"),
+            version: Some(ver("2.1.400")),
+            login: LoginStatus::LoggedOut,
+        });
+        a.row_mut(CODEX.id).unwrap().cli = Some(CliInfo {
+            path: PathBuf::from("/bin/codex"),
+            version: Some(ver("0.180.0")),
+            login: LoginStatus::LoggedIn,
+        });
+    });
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(a.hindrance(&CLAUDE, &config), Some(Hindrance::LoggedOut));
+        assert_eq!(a.hindrance(&CODEX, &config), None);
+        assert_eq!(a.available(&config), Some(vec![&CODEX]));
+        let only_claude = Config {
+            codex: false,
+            ..config.clone()
+        };
+        assert_eq!(a.available(&only_claude), Some(vec![&CLAUDE]));
+    });
+}

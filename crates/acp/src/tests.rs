@@ -2599,3 +2599,70 @@ fn missing_adapter_names_installed_agents_page() {
     assert!(err.contains("Installed agents"), "{err}");
     assert!(!err.contains("the Agents page"), "{err}");
 }
+
+#[test]
+fn acp_below_the_floor_or_blocked_warns_a_chat_and_refuses_a_participant() {
+    use detached_core::adapters::CliRule;
+    use detached_core::adapters::testutil::Fixture;
+
+    let rule = |cli: &str, min: &str, blocked: &[&str]| CliRule {
+        name: cli.into(),
+        min_cli: Some(min.parse().unwrap()),
+        blocked_cli: blocked.iter().map(|v| v.parse().unwrap()).collect(),
+    };
+
+    let sb = antigravity();
+    let repo = sb.dir.path().display().to_string();
+    let catalog = Fixture::new();
+    catalog.publish_cli(1, &[rule(ANTIGRAVITY.cli, "2.1.500", &[])]);
+    adapters::fetch(&catalog.url(), &catalog.key, &sb.state.data_dir).unwrap();
+    let mut spec = Spec::new(&ANTIGRAVITY, &repo, Kind::Chat);
+    (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
+    let (tx, rx) = mpsc::channel();
+    let open = Acp::default()
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+    let opened = until(&rx, |e| match e {
+        backend::Event::Opened(o) => Some(o),
+        _ => None,
+    });
+    let note = opened.note.unwrap();
+    assert!(
+        note.contains("2.1.500 or newer")
+            && note.contains("2.1.400")
+            && note.contains("Installed agents"),
+        "{note}"
+    );
+    drop(open);
+    let verifier = Spec::new(&ANTIGRAVITY, &repo, Kind::Verifier);
+    let err = Acp::default()
+        .start(&sb.state, &verifier, None, Box::new(|_| {}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("2.1.500 or newer"), "{err}");
+
+    let sb = sandbox();
+    let repo = sb.dir.path().display().to_string();
+    catalog.publish_cli(2, &[rule(CODEX.cli, "2.1.300", &["2.1.400"])]);
+    adapters::fetch(&catalog.url(), &catalog.key, &sb.state.data_dir).unwrap();
+    let mut spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    spec.trusted = true;
+    let (tx, rx) = mpsc::channel();
+    let open = Acp::default()
+        .start(&sb.state, &spec, None, Box::new(move |e| _ = tx.send(e)))
+        .unwrap();
+    let opened = until(&rx, |e| match e {
+        backend::Event::Opened(o) => Some(o),
+        _ => None,
+    });
+    assert!(opened.note.is_some_and(|n| n.contains("2.1.400")));
+    drop(open);
+    let verifier = Spec::new(&CODEX, &repo, Kind::Verifier);
+    let err = Acp::default()
+        .start(&sb.state, &verifier, None, Box::new(|_| {}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("blocked"), "{err}");
+}

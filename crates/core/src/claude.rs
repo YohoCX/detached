@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::adapters::{self, Cli, Provider, Version};
+use crate::adapters::{self, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
     self, Account, Answer, Ask, Backend, Caps, Choice, Config, Event, Events, Exit, Failure, Kind,
@@ -264,28 +264,8 @@ fn start_in(
 ) -> Result<Live> {
     let p = spec.provider;
     let catalog = adapters::stored(&core.data_dir);
-    let note = match adapters::check_own_cli(p, catalog.as_ref(), &has) {
-        Cli::Ok => None,
-        Cli::Old(need) if spec.kind != Kind::Chat => {
-            let e = format!(
-                "{} needs {} {need} or newer; this one is {has}",
-                p.name, p.cli
-            );
-            return Err(Error::Other(e));
-        }
-        Cli::Old(need) => Some(format!(
-            "{} needs {} {need} or newer; this one is {has}. Update it: see Installed agents in Settings.",
-            p.name, p.cli
-        )),
-        Cli::Blocked if spec.kind != Kind::Chat => {
-            let e = format!("{} {has} is blocked for {}: update it", p.cli, p.name);
-            return Err(Error::Other(e));
-        }
-        Cli::Blocked => Some(format!(
-            "{} {has} has known problems with {}: update it",
-            p.cli, p.name
-        )),
-    };
+    let verdict = adapters::check_own_cli(p, catalog.as_ref(), &has);
+    let note = adapters::check_launch(p, verdict, &has, spec.kind)?;
     let id = resume.map_or_else(uuid, String::from);
     // Read before the CLI holds the file.
     let history = resume.map(|id| place(spec, env.clone()).read(id, false));

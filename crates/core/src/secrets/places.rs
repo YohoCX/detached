@@ -81,6 +81,27 @@ impl Place {
         .unwrap_or_default()
     }
 
+    /// Why the environments saved at this place cannot be read; None when they are readable.
+    pub fn unreadable(&self, settings: &Settings) -> Option<String> {
+        if let Some(problem) = settings.file_problem().filter(|p| p.backup.is_none()) {
+            return Some(format!("Could not read settings.json: {}", problem.error));
+        }
+        match self {
+            Self::Everywhere if settings.invalid::<Profiles>(BLOCK) => {
+                Some(format!("Could not read \"{BLOCK}\" in settings.json"))
+            }
+            Self::Workspace(_) | Self::Repository(..)
+                if settings.invalid::<Block>(repo_defaults::BLOCK) =>
+            {
+                Some(format!(
+                    "Could not read \"{}\" in settings.json",
+                    repo_defaults::BLOCK
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// Names the variables of `profile`; without any it goes.
     pub(super) fn name(
         &self,
@@ -88,6 +109,9 @@ impl Place {
         profile: &str,
         vars: Vec<String>,
     ) -> Result<()> {
+        if let Some(why) = self.unreadable(settings) {
+            return Err(Error::Other(why));
+        }
         let mut names = self.names(settings);
         match vars.is_empty() {
             true => names.remove(profile),

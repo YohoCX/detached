@@ -300,6 +300,17 @@ pub(crate) fn reload(cx: &mut App) {
     refresh(cx);
 }
 
+/// Re-reads local `settings.json` from disk and reloads the snapshot.
+pub fn reload_from_disk(cx: &mut App) {
+    let core = crate::core(cx).clone();
+    let task = blocking::run(cx, move || core.reload_settings());
+    crate::spawn(cx, async move |cx| {
+        task.await;
+        cx.update(reload);
+    })
+    .detach();
+}
+
 /// Reloads the snapshot when core's revision moved since its last load.
 pub(crate) fn refresh(cx: &mut App) {
     let Some(snapshot) = cx.try_global::<Snapshot>().map(|s| s.0.clone()) else {

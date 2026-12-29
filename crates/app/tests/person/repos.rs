@@ -981,7 +981,7 @@ fn first_repositories_on_a_fresh_machine_keep_their_workspace() {
         sb.clone_pair("cloned");
         std::fs::create_dir_all(sb.path("parent")).unwrap();
     });
-    let link = format!("file://{}", sb_b.path("cloned.git").display());
+    let link = format!("file://{}", sb_b.path("origin.git").display());
     let parent = sb_b.path("parent").display().to_string();
     me.goes_to("Repositories");
     me.press("Add");

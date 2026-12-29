@@ -84,11 +84,17 @@ pub(crate) fn tool_summary_in(
 
 const ASK_FOLD_LINES: usize = 6;
 const ASK_FOLD_CHARS: usize = 480;
+pub(super) const COUNCIL_BLOCKED: &str =
+    "Its agent settings are not accepted: accept them in the Council form first.";
 
 /// The ask's whole input for the card, and whether it is never folded (shell commands).
 pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     let input = tool.input.as_ref().filter(|v| !v.is_null())?;
     let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
+    if tool.kind.as_deref() == Some(kernel::council::launch::KIND) {
+        let lines = council_lines(tool, None);
+        return (!lines.is_empty()).then(|| (lines.join("\n"), true));
+    }
     if tool.kind.as_deref() == Some(kernel::workset::assembly::KIND) {
         return Some((assembly_lines(tool).join("\n"), true));
     }
@@ -361,9 +367,7 @@ pub(super) fn council_lines(t: &Tool, shown_repo: Option<&str>) -> Vec<String> {
     });
     let on = |k: &str| get(k).and_then(|w| w.as_bool()) == Some(true);
     if on("blocked") {
-        lines.push(
-            "Its agent settings are not accepted: accept them in the Council form first.".into(),
-        );
+        lines.push(COUNCIL_BLOCKED.into());
     } else if on("unaccepted") {
         lines.push(detached_core::council::mode::UNACCEPTED_STANDIN.into());
     }

@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, tiny};
 use kit::code::log;
@@ -202,17 +202,29 @@ impl Render for LogView {
         if at != self.offset {
             (self.offset, self.stick) = (at, -at >= max - space::XS);
         }
-        let error = self.log.as_ref().and_then(|l| l.read(cx).error.clone());
-        let body = if let Some(error) = error {
-            banner("plugin.log.error", error)
-                .tone(Tone::Bad)
-                .into_any_element()
-        } else if self.lines.is_empty() {
-            empty("Nothing in the log yet.")
+        let known = self.log.as_ref().map(|l| match l.read(cx).known() {
+            Known::Reading => Ok(None),
+            Known::Failed(err) => Err(err.to_owned()),
+            Known::Is(_, err) => Ok(Some(err.map(str::to_owned))),
+        });
+        let lines = |this: &Self, cx: &mut Context<Self>| match this.lines.is_empty() {
+            true => empty("Nothing in the log yet.")
                 .id("plugin.log.empty")
-                .into_any_element()
-        } else {
-            self.lines_el(cx)
+                .into_any_element(),
+            false => this.lines_el(cx),
+        };
+        let body = match known {
+            Some(Ok(None)) => empty("Loading…").id("plugin.log.empty").into_any_element(),
+            Some(Err(error)) => banner("plugin.log.error", error)
+                .tone(Tone::Bad)
+                .into_any_element(),
+            Some(Ok(Some(Some(error)))) => column()
+                .flex_1()
+                .min_h_0()
+                .child(banner("plugin.log.error", error).tone(Tone::Bad))
+                .child(div().flex_1().min_h_0().child(lines(self, cx)))
+                .into_any_element(),
+            Some(Ok(Some(None))) | None => lines(self, cx),
         };
         column()
             .id("plugin.log")

@@ -29,7 +29,7 @@ mod reach;
 pub mod testutil;
 pub(crate) mod verify;
 
-pub use cli::find_cli;
+pub use cli::{check_cli_for, check_launch, find_cli};
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
     parse_antigravity_limits,

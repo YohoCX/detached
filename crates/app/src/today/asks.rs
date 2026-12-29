@@ -144,24 +144,21 @@ fn open(key: &str, cx: &mut App) {
 
 /// What went wrong with `chat`, and what was said of it.
 fn went_wrong(chat: &chat::Chat, cx: &App) -> (&'static str, Option<String>) {
-    use kernel::session::{End, Item, State};
+    use kernel::session::{End, State};
     if let Some(error) = chat.preparing().and_then(|p| p.error.clone()) {
         return ("The mission could not begin", Some(error));
     }
     let run = chat.current().map(|s| s.read(cx));
     let said = run.and_then(|s| match &s.state {
-        State::Ended(End::Crashed(said) | End::Failed(said)) => Some(said),
+        State::Ended(End::Crashed(said) | End::Failed(said)) => Some(said.clone()),
         State::Ended(_) => None,
-        _ => s.items.iter().rev().find_map(|item| match item {
-            Item::Error(said) => Some(said),
-            _ => None,
-        }),
+        _ => s.failure_reason(),
     });
     let title = match run.map(|s| &s.state) {
         Some(State::Ended(_)) | None => "The agent stopped",
         Some(_) => "The agent could not answer",
     };
-    (title, said.cloned())
+    (title, said)
 }
 
 fn failed(i: usize, entity: &Entity<chat::Chat>, open: Button, cx: &App) -> Ask {

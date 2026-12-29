@@ -110,6 +110,9 @@ fn asks(tool: Tool, questions: Vec<Question>) -> Item {
         questions,
         danger: None,
         answer: Answer::Waiting,
+        by_lead: false,
+        reason: None,
+        answers: Default::default(),
     }
 }
 

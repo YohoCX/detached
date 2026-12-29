@@ -316,6 +316,13 @@ impl AppState {
         self.settings.lock().unwrap().clone()
     }
 
+    /// Re-reads `settings.json` from disk, e.g. after a broken file or block was fixed.
+    pub fn reload_settings(&self) {
+        let next = Settings::load(&self.config_dir);
+        *self.settings.lock().unwrap() = next;
+        self.settings_changed();
+    }
+
     /// Memory keeps the old settings when the save fails.
     pub(crate) fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
         lock(self)?.update(f)

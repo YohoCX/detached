@@ -12,7 +12,6 @@ use kernel::calls::{AskAnswer, ChatAction};
 use kernel::chat::Chat;
 use kernel::repo::Repo;
 use kernel::session::{Answer, Item};
-use kernel::waiting::{Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
 use kit::basis::{code, small};
 use kit::controls::button;
@@ -147,14 +146,14 @@ impl ChatView {
     }
 
     pub(super) fn reply(chat: &Entity<Chat>, id: &str, answer: AskAnswer, cx: &mut App) {
-        let scope = chat.read(cx).scope();
-        let run = Waiting::get(cx)
-            .ask_in(scope, id)
-            .and_then(|e| match &e.kind {
-                WaitingKind::Ask { session, .. } => session.upgrade(),
-                _ => None,
-            });
-        if let Some(run) = run.filter(|s| chat.read(cx).sessions.contains(s)) {
+        let run = chat
+            .read(cx)
+            .sessions
+            .iter()
+            .rev()
+            .find(|s| super::card::ask_item(s.read(cx), id).is_some())
+            .cloned();
+        if let Some(run) = run {
             crate::chat::answer(&run, id.into(), answer, cx);
         } else {
             kernel::activity::say("The ask is no longer waiting.", true, cx);

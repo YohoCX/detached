@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use detached_core::store;
-use detached_core::usage::{BLOCK, Period, Report, SessionRow, today_iso};
+use detached_core::usage::{BLOCK, Period, Pricing, Report, SessionRow, today_iso};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use gpui_kit::base::TestSupportExt;
@@ -35,7 +35,7 @@ use super::table::{Group, Order};
 use super::{chart, table};
 use crate::repos::{RepoScope, repo_menu};
 use crate::settings;
-use combine::{Slot, combine_reports};
+use combine::combine_reports;
 
 const PERIODS: [(&str, Option<Period>); 5] = [
     ("Today", Some(Period::Today)),
@@ -346,12 +346,12 @@ impl UsageView {
                 CallMachine::Host(id) => Some(id.clone()),
             };
             scopes.push(m.scope);
-            slots.push((idx, host_id, m.name, Slot::Pending));
+            slots.push((idx, host_id, m.name, None));
             pending.push(async move { (idx, task.await) });
         }
         let core = kernel::core(cx).clone();
         // Those that its button "Prices" opens.
-        let prices = Settings::in_scope(cx, Workspace::get(cx).scope().id())
+        let prices: Pricing = Settings::in_scope(cx, Workspace::get(cx).scope().id())
             .and_then(|s| s.block(BLOCK))
             .unwrap_or_default();
         self.generation += 1;
@@ -361,7 +361,7 @@ impl UsageView {
             while let Some((idx, res)) = pending.next().await {
                 let connected = scopes[idx].is_connected();
                 let has_host = slots[idx].1.is_some();
-                slots[idx].3 = Slot::Done(res.map_err(|e| {
+                slots[idx].3 = Some(res.map_err(|e| {
                     let away = matches!(e, detached_core::error::Error::Link(_))
                         || (has_host && !connected);
                     (away, e.to_string())

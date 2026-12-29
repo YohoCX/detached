@@ -35,11 +35,12 @@ use crate::pages::{self, Work};
 use crate::util::{folder_name, repo_folders};
 use crate::who::{Chosen, OnPick, Picked, Who};
 use crate::window::elsewhere;
-use crate::{jira, remote, repos, settings, util};
+use crate::{jira, remote, settings, util};
 
 const ASK: &str = "What should we work on?";
 const NO_AGENT: &str = "No agent here yet";
 const NONE: &str = "Add a repository to start working";
+const READ_ONLY: &str = "All repositories are read only";
 /// Repositories that stand beside the field; the rest is behind a menu.
 const NEAR: usize = 5;
 
@@ -273,13 +274,10 @@ impl Field {
         .detach();
     }
 
-    /// The agents installed on the machine; none until it has said.
+    /// The agents that can start work on the machine; none until it has said.
     fn here(&self, cx: &App) -> Option<Vec<&'static Provider>> {
-        let agents = self.agents.read(cx);
         let config = kernel::chat::provider_config_in(&self.scope, cx);
-        let rows = agents.rows.iter().filter(|r| r.cli.is_some());
-        let shown = rows.map(|r| r.provider).filter(|p| config.shows(p));
-        agents.loaded().then(|| shown.collect())
+        self.agents.read(cx).available(&config)
     }
 
     /// No agent can work here.
@@ -694,12 +692,21 @@ impl Field {
 impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let takes = takes(&self.scope, cx);
-        let none = takes.is_empty() && Workspace::get(cx).loaded();
+        let w = Workspace::get(cx);
+        let none = takes.is_empty() && w.loaded();
+        let read_only = none
+            && w.repos_in(&self.scope)
+                .iter()
+                .any(|r| r.worktree_of.is_none());
         let starting = self.starting || self.asked;
         let off = none || starting;
         let bare = self.bare(cx);
         self.text.update(cx, |text, cx| {
-            let words = if none { NONE } else { ASK };
+            let words = match (read_only, none) {
+                (true, _) => READ_ONLY,
+                (_, true) => NONE,
+                _ => ASK,
+            };
             if text.presentation().placeholder().as_ref() != words {
                 text.set_placeholder(words, window, cx);
             }
@@ -709,17 +716,10 @@ impl Render for Field {
         });
         // Out to the field's own edges, past the room the composer leaves over it.
         let place = row().gap(space::XS).flex_wrap().mx(-space::SM);
-        let place = match none {
-            true => place.child(
-                button("today.addRepo", "Add a repository")
-                    .main()
-                    .icon(Icon::Plus)
-                    .on_click(|_, window, cx| {
-                        first::come_back(pages::TODAY, window, cx);
-                        repos::open_add(window, cx);
-                    }),
-            ),
-            false => place.children(self.repo_buttons(&takes, cx)),
+        let place = if none {
+            place.children(first::repo_help(read_only, READ_ONLY))
+        } else {
+            place.children(self.repo_buttons(&takes, cx))
         };
         let wrong = self
             .wrong(cx)
@@ -735,15 +735,14 @@ impl Render for Field {
                     .disabled(starting)
                     .on_click(move |_, window, cx| settings::show_sharing(&repo, window, cx))
             });
+            let line = div()
+                .flex_1()
+                .min_w_0()
+                .child(said("today.wrong", why.clone(), Tone::Bad));
             row()
                 .gap(space::SM)
                 .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(said("today.wrong", why.clone(), Tone::Bad)),
-                )
+                .child(line)
                 .children(trust)
         });
         let unused = (!none && wrong.is_none() && self.branch_unused()).then(|| {
@@ -758,16 +757,16 @@ impl Render for Field {
             .child(place)
             .children(notice)
             .children(unused);
-        let why = match bare {
-            true => Some("It starts once an agent is set up".into()),
-            false => wrong.map(|(why, _)| why),
-        };
-        let who = match bare {
-            true => self.agent_help(cx),
-            false => row()
+        let why = bare
+            .then(|| "It starts once an agent is set up".into())
+            .or_else(|| wrong.map(|(why, _)| why));
+        let who = if bare {
+            self.agent_help(cx)
+        } else {
+            row()
                 .gap_0()
                 .children(self.agent_buttons(cx))
-                .into_any_element(),
+                .into_any_element()
         };
         let this = self.me.clone();
         composer("today.field", &self.text, |_| {

@@ -979,3 +979,61 @@ fn remote_repository_and_workspace_settings_lock_when_offline() {
     me.has_the_line_again();
     me.sees_no("It is not connected, so nothing changes here until it is back");
 }
+
+#[test]
+fn environments_page_waits_for_settings_and_blocks_new_on_invalid_block() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let next = me.closes();
+    let mut held = None;
+    me.opens_and(next, |cx| held = Some(crate::hand::no_free_thread(cx)));
+    me.opens_settings("Connections", "Environments");
+    me.sees("Reading…");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("New"), 0, "{}", look.describe());
+    assert_eq!(
+        look.times("An environment is a set of variables"),
+        0,
+        "{}",
+        look.describe()
+    );
+    drop(held);
+    me.sees("An environment is a set of variables");
+    assert_eq!(me.stands_still().buttons("New"), 1);
+
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let file = sb.state.config_dir.join("settings.json");
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|_| "{}".into());
+        let mut raw: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&text).unwrap();
+        raw.insert("envProfiles".into(), serde_json::json!("broken"));
+        std::fs::write(&file, serde_json::Value::Object(raw).to_string()).unwrap();
+    });
+    let core = me.cx.update(|_, cx| kernel::core(cx).clone());
+    assert!(
+        secrets::save(&core, "dev", &[("TOKEN".into(), "secret".into())]).is_err(),
+        "saving over an unreadable envProfiles block must fail"
+    );
+    me.opens_settings("Connections", "Environments");
+    me.sees("Could not read \"envProfiles\" in settings.json");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("New"), 0, "{}", look.describe());
+    assert_eq!(
+        look.times("An environment is a set of variables"),
+        0,
+        "{}",
+        look.describe()
+    );
+
+    let file = me.sb.state.config_dir.join("settings.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
+    raw.insert(
+        "envProfiles".into(),
+        serde_json::json!({ "prod": ["TOKEN"] }),
+    );
+    std::fs::write(&file, serde_json::Value::Object(raw).to_string()).unwrap();
+    me.press("Try again");
+    me.sees("prod");
+    me.sees("TOKEN");
+}

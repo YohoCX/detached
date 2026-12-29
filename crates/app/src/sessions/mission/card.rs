@@ -78,7 +78,7 @@ impl Mission {
         let bg = if c.grounded { c.hov } else { c.code };
         let held = self.held(next, cx);
         let head = self.headline(next, held.as_deref(), cx);
-        let held = head.as_ref().and_then(|_| held);
+        let held = head.as_ref().and(held);
         let tone = match held {
             Some(_) => Tone::Waits,
             None => next.act.tone(),

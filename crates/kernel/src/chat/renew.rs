@@ -9,7 +9,7 @@ use gpui::{App, Context, Entity};
 use super::registry::Chats;
 use super::settings::choices;
 use super::{Chat, locals, provider_config, provider_config_in};
-use crate::agents::Agents;
+use crate::agents::{Agents, Hindrance};
 use crate::calls::Machine;
 use crate::session::Session;
 use crate::settings::Settings;
@@ -70,8 +70,8 @@ pub struct Next {
 }
 
 impl Chat {
-    /// What keeps the next message's agent from starting here, when it lacks a CLI or adapter.
-    pub fn agent_hindrance(&self, cx: &App) -> Option<&'static str> {
+    /// What keeps the next message's agent from starting here.
+    pub fn agent_hindrance(&self, cx: &App) -> Option<Hindrance> {
         if self.next.is_none() && self.live(cx).is_some() {
             return None;
         }
@@ -81,7 +81,7 @@ impl Chat {
 
     /// Whether nothing can start here, as the agent of the next message lacks its CLI or adapter.
     pub fn agent_missing(&self, cx: &App) -> bool {
-        self.agent_hindrance(cx).is_some()
+        self.agent_hindrance(cx).is_some_and(|h| h.is_missing())
     }
 
     pub(super) fn lacks(&self, p: &Provider, cx: &App) -> bool {

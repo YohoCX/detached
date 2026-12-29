@@ -534,3 +534,47 @@ fn a_long_repo_menu_keeps_its_keys_in_palette_and_find() {
     me.key("escape");
     me.sees_no("Find in files");
 }
+
+#[test]
+fn loading_and_failed_searches_never_claim_empty_or_offer_new_mission() {
+    let me = &mut Person::at(Place::Here, two);
+    me.key("secondary-shift-f");
+    me.types("zzzz-none");
+    let look = Look::of(&mut me.cx);
+    assert!(
+        !look.says("No matches"),
+        "Find showed No matches during debounce{}",
+        look.describe()
+    );
+    me.sees("No matches");
+    me.press(".*");
+    me.key("secondary-a");
+    me.types("(");
+    me.sees("unclosed group");
+    assert_eq!(me.stands_still().times("No matches"), 0);
+    me.key("escape");
+
+    // Seed one recent file so `nav::recent` checks it asynchronously on the blocking pool.
+    me.key("secondary-p");
+    me.types("Retry.rs");
+    me.press_line("Retry.rs");
+    me.finds_written("fn retry()");
+    let held = me.has_no_free_thread();
+    me.key("secondary-p");
+    me.sees("Loading…");
+    assert_eq!(me.stands_still().times("No recent files"), 0);
+    me.types("zzzz-none");
+    me.sees("Searching…");
+    assert_eq!(me.stands_still().times("Nothing found"), 0);
+    drop(held);
+    me.sees("Nothing found");
+    me.key("escape");
+
+    let me = &mut Person::at(Place::OtherMachine, two);
+    me.loses_the_line();
+    me.key("secondary-k");
+    me.types("!123");
+    me.sees_no("Looking up the merge request…");
+    let look = me.stands_still();
+    assert_eq!(look.times("New mission"), 0, "{}", look.describe());
+}

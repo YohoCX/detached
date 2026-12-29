@@ -175,9 +175,7 @@ impl Session {
             if self.renewal.fresh.is_none() {
                 (self.usage, self.parts) = (s.usage, s.parts.clone());
             }
-            if self.renewal.replaces {
-                self.rules = take(&mut s.rules);
-            }
+            self.rules = take(&mut s.rules);
             self.queue.append(&mut s.queue);
             self.editing = s.editing.take();
             if s.restart_at.take().is_some() || self.renewal.replaces || s.is_passive() {

@@ -236,3 +236,40 @@ everywhere!(a_new_branch_goes_from_where_its_sheet_was_opened, |place| {
     let at = |of: &str| git(me, &["rev-parse", of]);
     assert_eq!(at("later"), at("main"));
 });
+
+#[test]
+fn cached_branches_show_no_branches_match_after_a_refresh_error() {
+    let me = &mut Person::at(crate::hand::Place::Here, seed);
+    opens(me);
+    me.press_tab("Branches");
+    me.sees("spike");
+
+    let config = me.sb.path("repos/api/.git/config");
+    let saved = std::fs::read(&config).unwrap();
+    std::fs::write(&config, "[broken").unwrap();
+    me.cx.update(|_, cx| {
+        let w = kernel::workspace::Workspace::get(cx);
+        let scope = w.scope().clone();
+        let repo = w
+            .repos()
+            .iter()
+            .find(|r| r.name == "api")
+            .unwrap()
+            .path
+            .clone();
+        let branches = kernel::repo::branches(cx, &scope, &repo);
+        branches.update(cx, |r, cx| r.refresh(cx));
+    });
+    me.sees("Could not refresh branches");
+    me.sees("spike");
+
+    me.goes_into("Find a branch");
+    me.types("zzzz-none");
+    me.sees("No branches match.");
+    assert_eq!(me.stands_still().times("The branches could not be read"), 0);
+
+    std::fs::write(&config, saved).unwrap();
+    me.press("Try again");
+    me.sees_no("Could not refresh branches");
+    me.sees("No branches match.");
+}

@@ -1,12 +1,13 @@
 //! What a mission is at right now, shared by the menu, Home and readiness checks.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use detached_core::processes::gate::Status;
-use detached_core::sessions::acceptance::Merge;
+use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::tasks::State as TaskState;
 use detached_core::sessions::{MAIN, Member, MemberState, Workset};
-use gpui_kit::App;
+use gpui_kit::{App, Entity, Global};
+use kernel::calls::ScopeId;
 use kernel::council::owner::{council_mission, fix_mission};
 use kernel::council::{fixes, live};
 use kernel::repo::Repo;
@@ -53,17 +54,76 @@ pub(crate) fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
         .any(|m| m.state.usable() && kernel::workset::has_commits_ahead(cx, m))
 }
 
-/// All of it is in the main branches of this machine, which the remote's may not have yet, or a
-/// check has failed.
-fn landed_or_failed(set: &Workset, cx: &App) -> bool {
-    let rows = kernel::workset::acceptance::loaded_preview(cx, set);
-    rows.is_some_and(|rows| {
-        rows.iter()
-            .all(|row| matches!(row.merge, Ok(Merge::AlreadyMerged | Merge::NoCommits)))
-            || rows
-                .iter()
-                .any(|row| matches!(row.gate, Ok(Status::Failed(_))))
-    })
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Preview {
+    Unknown,
+    Ready,
+    NotReady,
+}
+
+type Stamp = Vec<(String, String, String, Option<String>)>;
+
+/// Last acceptance verdict per mission, keyed by its members' checkout and main heads.
+#[derive(Default)]
+struct Previews(HashMap<(ScopeId, String), (Stamp, Preview)>);
+
+impl Global for Previews {}
+
+pub(super) fn verdict_of(rows: &[Row]) -> Preview {
+    let landed = !rows.is_empty()
+        && rows
+            .iter()
+            .all(|row| matches!(row.merge, Ok(Merge::AlreadyMerged | Merge::NoCommits)));
+    let failed = rows
+        .iter()
+        .any(|row| matches!(row.gate, Ok(Status::Failed(_))));
+    if rows.is_empty() || landed || failed {
+        Preview::NotReady
+    } else {
+        Preview::Ready
+    }
+}
+
+fn stamp(set: &Workset, cx: &App) -> Option<Stamp> {
+    set.members
+        .iter()
+        .filter(|m| m.state.usable())
+        .map(|m| {
+            let head = Repo::get(cx, &m.path)?.status()?.head.clone()?;
+            let main = Repo::get(cx, &m.repo)
+                .and_then(Repo::status)
+                .and_then(|s| s.head.clone());
+            Some((m.repo.clone(), m.path.clone(), head, main))
+        })
+        .collect()
+}
+
+/// Keeps the last acceptance verdict of `set` for its current heads; whether that is news.
+pub(super) fn keep_preview(set: &Workset, at: Preview, cx: &mut App) -> bool {
+    let Some(stamp) = stamp(set, cx) else {
+        return false;
+    };
+    let key = (Workspace::get(cx).scope().id().clone(), set.id.clone());
+    let new = (stamp, at);
+    cx.default_global::<Previews>()
+        .0
+        .insert(key, new.clone())
+        .as_ref()
+        != Some(&new)
+}
+
+fn preview(set: &Workset, cx: &App) -> Preview {
+    if let Some(rows) = kernel::workset::acceptance::loaded_preview(cx, set) {
+        return verdict_of(rows);
+    }
+    let Some(stamp) = stamp(set, cx) else {
+        return Preview::Unknown;
+    };
+    let key = (Workspace::get(cx).scope().id().clone(), set.id.clone());
+    cx.try_global::<Previews>()
+        .and_then(|seen| seen.0.get(&key))
+        .filter(|(at, _)| *at == stamp)
+        .map_or(Preview::Unknown, |(_, verdict)| *verdict)
 }
 
 /// All that goes on in a mission.
@@ -164,13 +224,13 @@ fn work(set: Option<&Workset>, id: &str, cx: &App) -> Work {
             continue;
         }
         let run = chat.current().map(|s| s.read(cx));
+        chats.extend(run.map(|s| s.entry_id()));
         match chat.state(cx) {
             chat::State::Failed => work.chats_failed += 1,
             chat::State::Waiting => {}
             // A message it has not read yet wakes it.
             at if at == chat::State::Working || run.is_some_and(|s| !s.quiet()) => {
                 work.agents += 1;
-                chats.extend(run.map(|s| s.entry_id()));
             }
             _ => {}
         }
@@ -178,7 +238,11 @@ fn work(set: Option<&Workset>, id: &str, cx: &App) -> Work {
     let workers = kernel::inbox::workers(scope, cx).filter(|s| {
         let s = s.read(cx);
         s.workspace() == scope
-            && (s.who.workset.as_ref()).is_some_and(|(_, session)| session == id)
+            && s.who
+                .workset
+                .as_ref()
+                .map_or(MAIN, |(_, session)| session.as_str())
+                == id
             && s.busy()
             && !chats.contains(s.entry_id())
     });
@@ -211,7 +275,129 @@ fn finished(set: &Workset, cx: &App) -> bool {
         && !set.worktrees_gone()
         && set.members.iter().all(calm)
         && has_commits_ahead(set, cx)
-        && !landed_or_failed(set, cx)
+        && preview(set, cx) == Preview::Ready
+}
+
+/// What a loose chat on MAIN is at, including pending wakes, its workers and its Councils.
+pub(crate) fn chat_state(live: Option<&Entity<chat::Chat>>, key: &str, cx: &App) -> MissionState {
+    let scope = Workspace::get(cx).scope().id();
+    let mut work = Work::default();
+    let mut own = None;
+    if let Some(chat) = live {
+        let c = chat.read(cx);
+        let run = c.current().map(|s| s.read(cx));
+        own = run.map(|s| s.entry_id());
+        match c.state(cx) {
+            chat::State::Waiting => work.asks += 1,
+            chat::State::Failed => work.chats_failed += 1,
+            at if at == chat::State::Working || run.is_some_and(|s| !s.quiet()) => {
+                work.agents += 1;
+            }
+            _ => {}
+        }
+    }
+    let messages = kernel::inbox::Messages::in_scope(scope, cx);
+    for worker in kernel::inbox::workers(scope, cx) {
+        let s = worker.read(cx);
+        if s.workspace() != scope || own == Some(s.entry_id()) {
+            continue;
+        }
+        let wid = s.id.as_deref().unwrap_or(s.entry_id());
+        let mine = messages
+            .and_then(|m| m.saved.dispatches.get(wid))
+            .is_some_and(|d| d.conductor == key);
+        if !mine {
+            continue;
+        }
+        if s.is_waiting() {
+            work.asks += 1;
+        } else if s.busy() {
+            work.agents += 1;
+        }
+    }
+    for run in live::all_in(scope, cx) {
+        let c = run.read(cx);
+        if !c.askers.iter().any(|a| a == key) {
+            continue;
+        }
+        if council_paused(c) {
+            work.councils_paused += 1;
+        } else if council_active(c) {
+            work.councils.push(council_progress(c));
+        }
+    }
+    work.state(|| false)
+}
+
+/// Non-chat work on MAIN (tasks, Councils, fixes, or unowned workers) not already shown on a
+/// loose chat row in the menu.
+pub(crate) fn main_extra_state(chats: &[chat::SessionChat], cx: &App) -> MissionState {
+    let scope = Workspace::get(cx).scope().id();
+    let keys: HashSet<String> = chats.iter().map(|c| c.key(cx)).collect();
+    let entries: HashSet<&str> = chats
+        .iter()
+        .filter_map(|c| Some(c.tab.chat.as_ref()?.read(cx).current()?.read(cx).entry_id()))
+        .collect();
+    let messages = kernel::inbox::Messages::in_scope(scope, cx);
+    let owned_worker = |id: &str| {
+        messages
+            .and_then(|m| m.saved.dispatches.get(id))
+            .is_some_and(|d| keys.contains(&d.conductor))
+    };
+    let mut work = Work::default();
+    for entry in waits_in(&scope.workspace, MAIN, cx) {
+        match &entry.kind {
+            Kind::Ask { session, .. } => {
+                let shown = session.upgrade().is_some_and(|s| {
+                    let s = s.read(cx);
+                    entries.contains(s.entry_id())
+                        || owned_worker(s.id.as_deref().unwrap_or(s.entry_id()))
+                });
+                if !shown {
+                    work.asks += 1;
+                }
+            }
+            Kind::Fix { .. } => work.fixes_ready += 1,
+            Kind::Council { count, .. } => work.findings += *count,
+        }
+    }
+    for run in live::all_in(scope, cx) {
+        let c = run.read(cx);
+        if council_mission(scope, c, cx).0 != MAIN || c.askers.iter().any(|a| keys.contains(a)) {
+            continue;
+        }
+        if council_paused(c) {
+            work.councils_paused += 1;
+        } else if council_active(c) {
+            work.councils.push(council_progress(c));
+        }
+    }
+    for s in kernel::inbox::workers(scope, cx) {
+        let s = s.read(cx);
+        let wid = s.id.as_deref().unwrap_or(s.entry_id());
+        if s.workspace() == scope
+            && s.who.workset.as_ref().map_or(MAIN, |(_, id)| id.as_str()) == MAIN
+            && s.busy()
+            && !entries.contains(s.entry_id())
+            && !owned_worker(wid)
+        {
+            work.agents += 1;
+        }
+    }
+    let fixes = fixes::all_in(scope, cx).map(|fix| fix.read(cx));
+    work.fixes = fixes
+        .filter(|f| f.phase.active() && fix_mission(scope, f, cx).0 == MAIN)
+        .count();
+    let tasks = kernel::workset::tasks::loaded(cx, scope, MAIN);
+    for task in tasks.into_iter().flat_map(|list| &list.tasks) {
+        match task.state {
+            TaskState::Now => work.tasks += 1,
+            TaskState::Waiting => work.tasks_waiting += 1,
+            TaskState::Next | TaskState::Stuck => work.tasks_left += 1,
+            TaskState::Later | TaskState::Done => {}
+        }
+    }
+    work.state(|| false)
 }
 
 /// What `id` is at in the current workspace, in order: waiting, failed, working, ready, quiet.
@@ -369,5 +555,139 @@ mod tests {
                 "{name}, with nothing to ship"
             );
         }
+    }
+
+    #[test]
+    fn verdict_of_distinguishes_ready_from_failed_and_already_landed() {
+        use detached_core::processes::Unusable;
+        use detached_core::sessions::ComparisonBase;
+        use detached_core::sessions::acceptance::Commit;
+
+        let row = |merge: Merge, gate: Result<Status, Unusable>| super::Row {
+            repo: "/r/api".into(),
+            checkout: "/w/api".into(),
+            base: ComparisonBase::Unavailable(String::new()),
+            commit: Ok(Commit {
+                branch: "retry".into(),
+                sha: "abc".into(),
+                ahead: Ok(1),
+                clean: true,
+            }),
+            gate,
+            gate_log: None,
+            target: Ok("main".into()),
+            behind: None,
+            merge: Ok(merge),
+            staged: Ok(None),
+            merged: false,
+            loose: false,
+            barred: None,
+        };
+        let ready = || row(Merge::FastForward, Ok(Status::Passed));
+        assert_eq!(super::verdict_of(&[]), super::Preview::NotReady);
+        assert_eq!(super::verdict_of(&[ready()]), super::Preview::Ready);
+        assert_eq!(
+            super::verdict_of(&[row(Merge::FastForward, Err(Unusable::NotAccepted))]),
+            super::Preview::Ready
+        );
+        assert_eq!(
+            super::verdict_of(&[row(Merge::FastForward, Ok(Status::Failed("lint".into())))]),
+            super::Preview::NotReady
+        );
+        assert_eq!(
+            super::verdict_of(&[row(Merge::AlreadyMerged, Ok(Status::Passed))]),
+            super::Preview::NotReady
+        );
+        assert_eq!(
+            super::verdict_of(&[row(Merge::AlreadyMerged, Ok(Status::Passed)), ready()]),
+            super::Preview::Ready
+        );
+    }
+
+    #[gpui_kit::test]
+    fn unheld_preview_requires_known_ready_and_keeps_last_verdict_while_running(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::sync::Arc;
+
+        use detached_core::git::testutil::Sandbox;
+        use detached_core::{api, sessions};
+
+        cx.executor().allow_parking();
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let (ws, _) = api::add_folder_in(&sb.state, None, repo.display().to_string()).unwrap();
+        let tree = sb.path("retry");
+        let checkout = tree.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "retry", &checkout]);
+        sb.commit(&tree, "work.txt", "done\n", "Work");
+        let set = sessions::adopt(&sb.state, &ws, "Retry", &[checkout.clone()]).unwrap();
+        let clean = api::repo_status(&sb.state, &checkout).unwrap();
+        let main_status = api::repo_status(&sb.state, &repo.display().to_string()).unwrap();
+
+        cx.update(|cx| {
+            kernel::init(Arc::new(sb.state), cx);
+            let scope = kernel::calls::Scope::remote("host".into(), ws, std::future::pending);
+            let w = kernel::workspace::Workspace::global(cx);
+            let mut work = detached_core::types::RepoInfo::at(&checkout);
+            work.name = "api".into();
+            work.worktree_of = Some(repo.display().to_string());
+            let mut base = detached_core::types::RepoInfo::at(&repo.display().to_string());
+            base.name = "api".into();
+            let listed = vec![base, work];
+            w.update(cx, |w, cx| {
+                w.open_scope(scope.clone(), cx);
+                w.project(
+                    scope.clone(),
+                    listed,
+                    Default::default(),
+                    vec![set.clone()],
+                    cx,
+                );
+                w.project_status(scope.id(), &checkout, Ok(clean.clone()), cx);
+                w.project_status(scope.id(), &repo.display().to_string(), Ok(main_status), cx);
+            });
+            // Without any preview loaded or kept, the mission is Quiet, not Ready.
+            assert_eq!(
+                super::mission_state(Some(&set), &set.id, cx),
+                MissionState::Quiet
+            );
+
+            // A failed or landed verdict stays NotReady when preview is unheld or while a run goes on.
+            assert!(super::keep_preview(&set, super::Preview::NotReady, cx));
+            assert_eq!(
+                super::mission_state(Some(&set), &set.id, cx),
+                MissionState::Quiet
+            );
+            let run = kernel::workset::acceptance::run(cx, scope.id(), &set.id);
+            run.update(cx, |r, _| r.running = true);
+            assert_eq!(
+                super::mission_state(Some(&set), &set.id, cx),
+                MissionState::Quiet
+            );
+
+            // A known Ready verdict holds across unheld preview and while a merge runs.
+            assert!(super::keep_preview(&set, super::Preview::Ready, cx));
+            assert_eq!(
+                super::mission_state(Some(&set), &set.id, cx),
+                MissionState::Ready
+            );
+            run.update(cx, |r, _| r.running = false);
+            assert_eq!(
+                super::mission_state(Some(&set), &set.id, cx),
+                MissionState::Ready
+            );
+
+            // Moving HEAD invalidates the kept Ready verdict until a new preview is read.
+            let mut moved = clean;
+            moved.head = Some("new-commit-sha".into());
+            w.update(cx, |w, cx| {
+                w.project_status(scope.id(), &checkout, Ok(moved), cx);
+            });
+            assert_eq!(
+                super::mission_state(Some(&set), &set.id, cx),
+                MissionState::Quiet
+            );
+        });
     }
 }

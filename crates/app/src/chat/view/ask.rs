@@ -6,6 +6,8 @@ mod questions;
 mod review;
 mod shown;
 
+use std::collections::BTreeMap;
+
 use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
 use detached_core::said::Rule;
@@ -46,6 +48,9 @@ pub(super) struct Asked<'a> {
     pub(super) always: Option<&'a Rule>,
     pub(super) questions: &'a [Question],
     danger: Option<&'a Danger>,
+    pub(super) by_lead: bool,
+    pub(super) reason: Option<&'a str>,
+    pub(super) answers: &'a BTreeMap<String, String>,
 }
 
 impl<'a> Asked<'a> {
@@ -58,6 +63,9 @@ impl<'a> Asked<'a> {
                 always,
                 questions,
                 danger,
+                by_lead,
+                reason,
+                answers,
             } => Some(Self {
                 id,
                 tool,
@@ -65,6 +73,9 @@ impl<'a> Asked<'a> {
                 always: always.as_ref(),
                 questions,
                 danger: danger.as_deref(),
+                by_lead: *by_lead,
+                reason: reason.as_deref(),
+                answers,
             }),
             _ => None,
         }
@@ -475,6 +486,10 @@ impl ChatView {
                     .aria_label(place)
                     .child(tiny(words).faint().wraps())
             });
+            let reason = asked
+                .reason
+                .filter(|why| !why.is_empty())
+                .map(|why| small(why.to_owned()).dim().wraps());
             let parts = match kind {
                 Kind::Questions => self.answered_questions(asked, cx),
                 _ => self.ask_parts(i, asked, kind, title, cx),
@@ -482,6 +497,7 @@ impl ChatView {
             column()
                 .pl(CHEVRON + space::XS)
                 .pb(space::SM)
+                .children(reason)
                 .children(place)
                 .children(parts)
         });

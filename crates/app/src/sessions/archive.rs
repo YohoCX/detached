@@ -111,6 +111,9 @@ struct Shelf {
     record: Interest<Record>,
 }
 
+/// Id, name and when it was archived.
+type SeenMission = (String, String, Option<i64>);
+
 pub(super) struct Archive {
     shelves: Vec<Shelf>,
     words: Entity<FieldState>,
@@ -120,7 +123,7 @@ pub(super) struct Archive {
     wanted: Option<(Scope, String, AnyWindowHandle)>,
     /// The missions of the active workspace as last seen; a change in the same workspace reads the
     /// lines again.
-    seen: Option<(ScopeId, Vec<(String, String, Option<i64>)>)>,
+    seen: Option<(ScopeId, Vec<SeenMission>)>,
     shown: bool,
     _subs: [Subscription; 5],
 }
@@ -217,7 +220,7 @@ impl Archive {
                 && *was_scope == next.0
             {
                 self.reload(cx);
-                let stands = |all: &[(String, String, Option<i64>)], id: &str, archived| {
+                let stands = |all: &[SeenMission], id: &str, archived| {
                     all.iter()
                         .any(|(at, _, when)| at == id && when.is_some() == archived)
                 };

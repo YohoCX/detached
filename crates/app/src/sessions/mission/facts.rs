@@ -132,7 +132,7 @@ impl Facts {
                 holders: HashSet::new(),
                 _subscriptions: [
                     Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
-                    acceptance::observe_all(cx, |_, cx| cx.notify()),
+                    acceptance::observe_all(cx, |this: &mut Self, cx| this.follow(cx)),
                 ],
             };
             this.follow(cx);
@@ -244,6 +244,13 @@ impl Facts {
             if let Some(at) = repo.pipeline(cx) {
                 moved |= pipeline::keep(&repo.path, at, cx);
             }
+        }
+        let preview = self.rows.as_ref().and_then(|(set, _)| {
+            let rows = acceptance::loaded_preview(cx, set)?;
+            Some((set.clone(), super::super::state::verdict_of(rows)))
+        });
+        if let Some((set, at)) = preview {
+            moved |= super::super::state::keep_preview(&set, at, cx);
         }
         if moved {
             cx.refresh_windows();

@@ -47,14 +47,15 @@ fn branches(state: Entity<BranchState>, cx: &App) -> Level {
         let typed = typed.trim();
         let s = state.read(cx);
         let Some((local, remote)) = &s.branches else {
-            return vec![group("Loading…")];
+            let line = s.error.clone().unwrap_or_else(|| "Loading…".into());
+            return vec![group(line)];
         };
-        if let Some(error) = &s.error {
-            return vec![group(error.clone())];
-        }
         if typed.is_empty() {
             let recent = s.recent(cx);
             let mut lines = Vec::new();
+            if let Some(error) = &s.error {
+                lines.push(group(error.clone()));
+            }
             for (name, some) in [("Recent", &recent), ("Local", local), ("Remote", remote)] {
                 if !some.is_empty() {
                     lines.push(group(name));

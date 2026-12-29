@@ -76,7 +76,13 @@ pub(crate) fn checkout(at: usize, repo: &RepoInfo, open: Open, cx: &App) -> List
         .leading(Icon::Repo.size(ICON_SMALL))
         .on_click(move |_, w, cx| open(shown.clone(), w, cx));
     let status = match Repo::get(cx, path).and_then(|r| r.status.as_ref()) {
-        None => return row,
+        None => {
+            let state = match Workspace::get(cx).scope().is_connected() {
+                true => "Reading…",
+                false => "Offline",
+            };
+            return row.under(state);
+        }
         Some(Err(error)) => {
             let error = crate::util::first_line(error);
             return row.tone(Tone::Bad).under(error.to_string());
@@ -84,6 +90,9 @@ pub(crate) fn checkout(at: usize, repo: &RepoInfo, open: Open, cx: &App) -> List
         Some(Ok(status)) => status,
     };
     let row = row.under(words(status));
+    if repo.read_only {
+        return row;
+    }
     let Some(step) = step(status) else {
         return row;
     };

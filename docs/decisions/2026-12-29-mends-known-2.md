@@ -108,6 +108,21 @@ was loading or unreadable.
   `machines::network_settings_holds_access_toggle_while_devices_are_unknown`.
 - To look at: workspaces on a remote machine that have not been opened on this computer are not counted in `work_on`.
 
+## Guard environments, Home feeds, and remote checks
+
+Broken env blocks offered `New`; Home hid review errors and extra trackers; offline checks fell through to local `Good`.
+- `Place::unreadable` blocks writes over broken env blocks; `env::Page` shows `Reading…` or error + `Try again`
+  (`reload_from_disk`), offering `New` only once read; `PluginFile::head_controls` puts env errors in its tip.
+- `today::issues::Issues` queries every tracker (grouped when >1) with errors and `Try again`; `reviews::section_of`
+  adds one dim error row (unconfigured stay silent); `check::verdict` says `Not connected` offline and `Check::net`
+  scopes latencies. Rejected: overwriting broken blocks or falling back to local UDP/latencies or the first tracker.
+- Held by: `Place::unreadable`, `env::Page::loaded`, `today::issues::Issues`, `reviews::section_of`, `check::verdict`.
+- Watched by: `settings::environments_page_waits_for_settings_and_blocks_new_on_invalid_block`, `plugin/tests.rs`,
+  `issues::home_from_an_issue_groups_every_tracker_and_shows_errors_with_retry`,
+  `requests::home_shows_failed_review_fetches_with_retry_and_keeps_unconfigured_repos_silent`, and
+  `machines::remote_network_check_reports_not_connected_and_keeps_remote_latencies`.
+- To look at: `Try again` on Environments reloads local `settings.json`; remote hosts recover on snapshot/reconnect.
+
 ## Small ones
 
 - Refuse closing a mission's sole chat tab in `DocTab::closable` via `dock::chats::only_chat` (leaving second chats and
@@ -120,3 +135,6 @@ was loading or unreadable.
   `git::diff::tests::folders_read_as_folder_instead_of_missing`).
 - Drop `!rows.loading()` from `plugins::tab::View::selected` and delete `selected_for_display` so row actions, Copy,
   and Enter stay live during polling refreshes (`plugins::a_polling_plugin_table_keeps_row_actions_live_during_refresh`).
+- Reading/error states replace empty copy in `Find`, `Palette`, `Worktrees` (+Enter), `Agents` details, `LogView`,
+  `BranchesTab` (cached filter after refresh error), and `repo_settings`; loading repos stay on Home (`Reading…`) and
+  read-only repos offer no Commit/Push/Pull; `api::find_repos` checks `metadata`/`read_dir` on the chosen folder.

@@ -453,6 +453,15 @@ pub(crate) fn open(
 }
 
 fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
+    let scope = scope.clone();
+    kernel::spawn_or(
+        cx,
+        || RawLoaded::Placeholder(String::new()),
+        async move |cx| read_file(scope, source, cx).await,
+    )
+}
+
+async fn read_file(scope: Scope, source: FileSource, cx: &mut gpui_kit::AsyncApp) -> RawLoaded {
     let (path, links, image) = match &source {
         FileSource::Repo { repo, rev, path } => (
             path.clone(),
@@ -461,64 +470,66 @@ fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
                 rev: rev.clone(),
                 path: path.clone(),
             },
-            image_ext(path)
-                .map(|_| scope.inline_image(cx, repo.clone(), rev.clone(), path.clone())),
+            image_ext(path).map(|_| {
+                let (repo, rev, path) = (repo.clone(), rev.clone(), path.clone());
+                cx.update(|cx| scope.inline_image(cx, repo, rev, path))
+            }),
         ),
         FileSource::Loose(path) => (path.clone(), Links::Loose { path: path.into() }, None),
     };
     let loose_image = image.is_none() && image_ext(&path).is_some();
-    let scope = scope.clone();
-    kernel::spawn_or(
-        cx,
-        || RawLoaded::Placeholder(String::new()),
-        async move |cx| {
-            if let Some(image) = image
-                && let Ok(Some(url)) = image.await
-            {
-                let decoded = cx.update(|cx| blocking::run(cx, move || data_image(&url)));
-                if let Some(image) = decoded.await {
-                    return RawLoaded::Image {
-                        ext: image_ext(&path).unwrap_or_default().into(),
-                        image,
-                    };
-                }
-            }
-            let read = cx.update(|cx| scope.read_file(cx, source, loose_image));
-            match read.await.map(|file| file.data) {
-                Ok(FileData::Image(bytes)) if let Some(format) = image_format(Path::new(&path)) => {
-                    RawLoaded::Image {
-                        ext: image_ext(&path).unwrap_or_default().into(),
-                        image: Arc::new(Image::from_bytes(format, bytes)),
-                    }
-                }
-                Ok(FileData::Content(Content::Text { text, .. })) if is_markdown(&path) => {
-                    RawLoaded::Markdown { links, text }
-                }
-                Ok(FileData::Content(
-                    Content::Text { text, .. } | Content::Conflicted { text, .. },
-                )) => RawLoaded::Code {
-                    lang: Language::of_path(&path).name,
-                    text,
-                },
-                Ok(FileData::Image(_) | FileData::Content(Content::Binary)) => {
-                    RawLoaded::Placeholder("Binary file — cannot preview.".into())
-                }
-                Ok(FileData::Content(Content::TooLarge { size })) => {
-                    RawLoaded::Placeholder(format!(
-                        "File too large to preview ({}).",
-                        kit::fmt::human_bytes(size)
-                    ))
-                }
-                Ok(FileData::Content(Content::Missing)) => {
-                    RawLoaded::Placeholder("File is no longer present.".into())
-                }
-                Ok(FileData::Content(Content::Submodule { commit })) => RawLoaded::Placeholder(
-                    format!("Submodule at {}", kit::fmt::short_sha(&commit, 7)),
-                ),
-                Err(e) => RawLoaded::Placeholder(e.to_string()),
-            }
+    let url = match image {
+        Some(image) => image.await.ok().flatten(),
+        None => None,
+    };
+    if let Some(url) = url {
+        let decoded = cx.update(|cx| blocking::run(cx, move || data_image(&url)));
+        if let Some(image) = decoded.await {
+            return RawLoaded::Image {
+                ext: image_ext(&path).unwrap_or_default().into(),
+                image,
+            };
+        }
+    }
+    let read = cx.update(|cx| scope.read_file(cx, source, loose_image));
+    let data = match read.await {
+        Ok(file) => file.data,
+        Err(e) => return RawLoaded::Placeholder(e.to_string()),
+    };
+    match data {
+        FileData::Image(bytes) => match image_format(Path::new(&path)) {
+            Some(format) => RawLoaded::Image {
+                ext: image_ext(&path).unwrap_or_default().into(),
+                image: Arc::new(Image::from_bytes(format, bytes)),
+            },
+            None => RawLoaded::Placeholder("Binary file — cannot preview.".into()),
         },
-    )
+        FileData::Content(Content::Text { text, .. }) if is_markdown(&path) => {
+            RawLoaded::Markdown { links, text }
+        }
+        FileData::Content(Content::Text { text, .. } | Content::Conflicted { text, .. }) => {
+            RawLoaded::Code {
+                lang: Language::of_path(&path).name,
+                text,
+            }
+        }
+        FileData::Content(Content::Binary) => {
+            RawLoaded::Placeholder("Binary file — cannot preview.".into())
+        }
+        FileData::Content(Content::TooLarge { size }) => RawLoaded::Placeholder(format!(
+            "File too large to preview ({}).",
+            kit::fmt::human_bytes(size)
+        )),
+        FileData::Content(Content::Missing) => {
+            RawLoaded::Placeholder("File is no longer present.".into())
+        }
+        FileData::Content(Content::Folder) => {
+            RawLoaded::Placeholder("Folder — cannot preview.".into())
+        }
+        FileData::Content(Content::Submodule { commit }) => {
+            RawLoaded::Placeholder(format!("Submodule at {}", kit::fmt::short_sha(&commit, 7)))
+        }
+    }
 }
 
 fn image_ext(path: &str) -> Option<&str> {

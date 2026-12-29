@@ -537,3 +537,32 @@ everywhere!(words_for_a_request_that_is_open_already_stay, |place| {
     me.sees("!7 is open already for this branch");
     me.finds_written("Payments wait longer");
 });
+
+everywhere!(
+    home_shows_failed_review_fetches_with_retry_and_keeps_unconfigured_repos_silent,
+    |place| {
+        let mut of = None;
+        let mut me = Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            topic.open_mr(sb, 0, 7, &[]);
+            topic.more_mrs(0, &["Refund twice", "Round the total"]);
+            let path = topic.seed.projects[0].path.clone();
+            let forge = topic.seed.projects[0].forge;
+            topic.forge.ask_review(forge, &path, 9, "tester");
+            topic.forge.fail("/merge_requests");
+            crate::common::repo(sb, "plain");
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.goes_to("Home");
+        me.sees("Waiting for your review");
+        me.sees("api could not be read");
+        me.sees("Try again");
+        assert_eq!(me.stands_still().times("plain could not be read"), 0);
+
+        topic.forge.fail("");
+        me.press("Try again");
+        me.sees("Round the total");
+        me.sees_no("api could not be read");
+    }
+);

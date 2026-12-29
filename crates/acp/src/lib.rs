@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::DeleteSessionRequest;
-use detached_core::adapters::{self, ANTIGRAVITY, BLOCK, CODEX, Cli, Launch, Provider, RepoTrust};
+use detached_core::adapters::{self, ANTIGRAVITY, BLOCK, CODEX, Launch, Provider, RepoTrust};
 use detached_core::backend::codex_isolation::{codex_home, home, isolate};
 use detached_core::backend::{
     self, Backend, Caps, Events, Kind, Mode, Opened, Past, Piece, Spec, Update,
@@ -271,7 +271,11 @@ impl Acp {
                 let entry = catalog.as_ref().and_then(|c| c.entry(name, &version));
                 vars.push((cli_var.into(), cli.into()));
                 let program = adapters::exe(&core.data_dir, name, &version);
-                (program, vec![], adapters::check_cli(p, entry, &has))
+                (
+                    program,
+                    vec![],
+                    adapters::check_cli_for(p, entry, catalog.as_ref(), &has),
+                )
             }
             Launch::AcpCli { args } => (
                 cli,
@@ -285,24 +289,7 @@ impl Acp {
         if let Some(flag) = wants_full_flag(spec) {
             args.push(flag.into());
         }
-        let note = match verdict {
-            Cli::Ok => None,
-            Cli::Old(need) => {
-                let e = format!(
-                    "{} needs {} {need} or newer; this one is {has}",
-                    p.name, p.cli
-                );
-                return Err(Error::Other(e));
-            }
-            Cli::Blocked if spec.kind != Kind::Chat => {
-                let e = format!("{} {has} is blocked for {}: update it", p.cli, p.name);
-                return Err(Error::Other(e));
-            }
-            Cli::Blocked => Some(format!(
-                "{} {has} has known problems with {}: update it",
-                p.cli, p.name
-            )),
-        };
+        let note = adapters::check_launch(p, verdict, &has, spec.kind)?;
         if p.id == CODEX.id {
             let owner = home(core);
             if spec.kind == Kind::Untrusted {

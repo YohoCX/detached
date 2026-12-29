@@ -1,5 +1,6 @@
 //! The welcome tour over the real window.
 
+use detached_core::adapters::{BLOCK, CLAUDE, Config, PROVIDERS};
 use detached_core::api;
 use gpui_kit::Bounds;
 
@@ -77,4 +78,47 @@ fn the_first_start_ends_with_a_tour_that_does_not_come_again() {
     begins(me);
     me.sees("Nothing needs you");
     assert_eq!(me.stands_still().times("Start a mission"), 0);
+}
+
+#[test]
+fn empty_folder_unusable_agent_and_read_only_repos_tell_the_truth() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let broken = sb.path("broken-cli");
+        std::fs::write(&broken, "").unwrap();
+        let mut config = Config {
+            cli: PROVIDERS
+                .map(|p| (p.id.into(), "/nowhere/agent".into()))
+                .into(),
+            ..Config::default()
+        };
+        config
+            .cli
+            .insert(CLAUDE.id.into(), broken.display().to_string());
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    me.cx.cx.update(detached_app::today::welcome);
+    me.sees("It starts with one repository, or a machine that has some");
+    me.sees("None here yet");
+    me.cannot("Start");
+    let look = me.stands_still();
+    assert_eq!(look.times("1 repository here"), 0, "{}", look.describe());
+    assert_eq!(look.times("can work here"), 0, "{}", look.describe());
+
+    let extra = me.sb.path("extra/api");
+    std::fs::create_dir_all(&extra).unwrap();
+    me.sb.git(&extra, &["init", "-q"]);
+    me.sb.commit(&extra, "README.md", "hi\n", "Initial");
+
+    me.press_by("An agent", "Add");
+    me.press("Choose…");
+    me.cx.simulate_path_prompt_response(|_| Some(vec![extra]));
+    me.press("Read only");
+    me.press("Add 1");
+    me.sees("1 repository here");
+    me.press("Start");
+    me.press("Skip tour");
+    me.sees("All repositories are read only");
+    me.sees("No agent here yet");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Add a repository"), 0, "{}", look.describe());
 }

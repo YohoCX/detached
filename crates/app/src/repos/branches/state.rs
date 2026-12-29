@@ -274,7 +274,6 @@ impl BranchState {
         }
         self.read = read.clone();
         let Some(b) = read else {
-            self.branches = Some((vec![], vec![]));
             return;
         };
         let (scope, known) = (self.scope.clone(), self.jira.known_projects(cx));

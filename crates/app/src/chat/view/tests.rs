@@ -224,6 +224,9 @@ fn find_unfolds_refused_first_work_and_resolved_asks_and_keeps_reveal_focus(
             always: None,
             questions: vec![],
             danger: None,
+            by_lead: false,
+            reason: None,
+            answers: BTreeMap::new(),
         },
         Item::Ask {
             id: "a2".into(),
@@ -238,6 +241,9 @@ fn find_unfolds_refused_first_work_and_resolved_asks_and_keeps_reveal_focus(
                 kind: Default::default(),
             }],
             danger: None,
+            by_lead: false,
+            reason: None,
+            answers: BTreeMap::new(),
         },
     ];
     let (window, view, session) = opened(cx, items);
@@ -463,6 +469,104 @@ fn unread_scroll_restore_tracks_visibility_and_streaming_text(cx: &mut TestAppCo
             !shown.iter().any(|t| t.contains("Fast end")),
             "fast return jumped past unread text: {shown:?}"
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn resolved_asks_show_lead_decision_reason_and_stored_question_answers(cx: &mut TestAppContext) {
+    use detached_core::backend::Question;
+    use gpui_kit::base::test_support::texts;
+    use kernel::session::Answer;
+
+    let items = vec![
+        Item::Ask {
+            id: "a1".into(),
+            tool: Tool {
+                id: "t1".into(),
+                kind: Some("execute".into()),
+                title: Some("echo hi".into()),
+                ..Tool::default()
+            },
+            answer: Answer::Once,
+            always: None,
+            questions: vec![],
+            danger: None,
+            by_lead: true,
+            reason: None,
+            answers: BTreeMap::new(),
+        },
+        Item::Ask {
+            id: "a2".into(),
+            tool: Tool {
+                id: "t2".into(),
+                kind: Some("execute".into()),
+                title: Some("rm -rf build".into()),
+                ..Tool::default()
+            },
+            answer: Answer::Rejected,
+            always: None,
+            questions: vec![],
+            danger: None,
+            by_lead: true,
+            reason: Some("Use the tests folder".into()),
+            answers: BTreeMap::new(),
+        },
+        Item::Ask {
+            id: "a3".into(),
+            tool: Tool::default(),
+            answer: Answer::Once,
+            always: None,
+            questions: vec![
+                Question {
+                    question: "Which one?".into(),
+                    header: "Pick".into(),
+                    multi: false,
+                    options: vec![],
+                    kind: Default::default(),
+                },
+                Question {
+                    question: "And then?".into(),
+                    header: "Then".into(),
+                    multi: false,
+                    options: vec![],
+                    kind: Default::default(),
+                },
+            ],
+            danger: None,
+            by_lead: false,
+            reason: None,
+            answers: BTreeMap::from([
+                ("Which one?".into(), "Right".into()),
+                ("And then?".into(), "Up".into()),
+            ]),
+        },
+    ];
+    let (window, view, _) = opened(cx, items);
+    view.update(cx, |v, cx| {
+        v.open_resolved_asks.insert("a3".into());
+        cx.notify();
+    });
+    render(cx, window);
+
+    cx.update_window(window, |_, w, _| {
+        let shown: Vec<_> = texts(w).into_iter().map(|t| t.text().to_owned()).collect();
+        assert!(
+            shown.iter().any(|t| t == "The main chat allowed"),
+            "{shown:?}"
+        );
+        assert!(
+            shown.iter().any(|t| t == "The main chat said no to"),
+            "{shown:?}"
+        );
+        assert!(
+            shown.iter().any(|t| t.contains("Use the tests folder")),
+            "{shown:?}"
+        );
+        assert!(!shown.iter().any(|t| t == "You allowed"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "You said no to"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Right"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Up"), "{shown:?}");
     })
     .unwrap();
 }

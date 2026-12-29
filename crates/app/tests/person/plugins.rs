@@ -1046,3 +1046,19 @@ run = ["pg-dev", "args", "{name}"]
         me.sees("beta");
     }
 );
+
+#[test]
+fn plugin_log_tab_says_loading_while_reading() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "bases", DATABASES);
+    });
+    me.opens_settings("Plugins", "Installed");
+    me.press("Details");
+    let held = me.has_no_free_thread();
+    me.press("Log");
+    me.sees("Loading…");
+    assert_eq!(me.stands_still().times("Nothing in the log yet."), 0);
+    drop(held);
+    me.sees("Nothing in the log yet.");
+}

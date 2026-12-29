@@ -635,9 +635,6 @@ fn paused_host_does_not_say_connected_now_or_ask_to_pair_again() {
 
 #[test]
 fn offline_host_does_not_say_connected_now_on_its_devices() {
-    use kernel::calls::{Request, serve};
-    use kernel::remote::Version;
-
     let me = &mut Person::at(Place::OtherMachine, |_| ());
     over_there(me, Command::SetEnabled(true));
     let code = match over_there(me, Command::Invite) {
@@ -661,14 +658,10 @@ fn offline_host_does_not_say_connected_now_on_its_devices() {
                 .clone()
         });
         host.cx
-            .update(|_, cx| serve(cx, server, "desk".into()).detach());
-        let sub = Request::Subscribe {
-            workspace: ws,
-            version: Version::current(),
-        };
+            .update(|_, cx| kernel::calls::serve(cx, server, "desk".into()).detach());
         host.cx
             .foreground_executor()
-            .block_test(client.send(&sub))
+            .block_test(kernel::subscribe(&mut client, ws))
             .unwrap();
         common::wait_until(&mut host.cx, |cx| {
             cx.read(|cx| devices::snapshot(cx).is_some_and(|d| d.online.contains("desk")))

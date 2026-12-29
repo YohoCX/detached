@@ -404,3 +404,27 @@ fn a_line_that_reads_as_a_head_of_a_patch_is_shown_within_a_hunk() {
         ]
     );
 }
+
+#[test]
+fn ask_input_formats_blocked_council_without_raw_json() {
+    let tool = Tool {
+        kind: Some(kernel::council::launch::KIND.into()),
+        input: Some(json!({
+            "repo": "api",
+            "subject": "Question: Why?",
+            "budget": 5000,
+            "trusted": true,
+            "why": "marked",
+            "blocked": true,
+            "unaccepted": true,
+        })),
+        ..Tool::default()
+    };
+    let (text, whole) = ask_input(&tool).unwrap();
+    assert!(whole);
+    assert!(text.contains("Repo: api"), "{text}");
+    assert!(text.contains("Question: Why?"), "{text}");
+    assert!(text.contains(super::COUNCIL_BLOCKED), "{text}");
+    assert!(!text.contains("blocked:"), "{text}");
+    assert!(!text.contains("\"blocked\""), "{text}");
+}

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use detached_core::sessions::{MAIN, Stage, Workset};
+use detached_core::sessions::{MAIN, MAIN_NAME, Stage, Workset};
 use gpui_kit::base::{Button as BaseButton, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, Context, Entity, Focusable, InteractiveElement, IntoElement,
@@ -71,6 +71,8 @@ struct Moved {
 
 enum Of {
     Mission(Workset),
+    /// Non-chat work on All repositories.
+    Main,
     /// A chat begun without a mission.
     Chat(SessionChat),
 }
@@ -79,6 +81,7 @@ impl Of {
     fn id(&self) -> String {
         match self {
             Self::Mission(set) => set.id.clone(),
+            Self::Main => MAIN.into(),
             Self::Chat(chat) => chat_id(&chat.tab.repo, chat.tab.n),
         }
     }
@@ -86,6 +89,7 @@ impl Of {
     fn name(&self, cx: &App) -> String {
         match self {
             Self::Mission(set) => set.name.clone(),
+            Self::Main => MAIN_NAME.into(),
             Self::Chat(chat) => chat.title(cx),
         }
     }
@@ -93,6 +97,7 @@ impl Of {
     fn touched(&self, cx: &App) -> Option<i64> {
         match self {
             Self::Mission(set) => data::touched(&set.id, cx),
+            Self::Main => data::touched(MAIN, cx),
             Self::Chat(chat) => data::chat_touched(chat.tab.chat.as_ref()?.read(cx), cx),
         }
     }
@@ -100,6 +105,7 @@ impl Of {
     fn open(&self, window: &mut Window, cx: &mut App) {
         match self {
             Self::Mission(set) => sessions::resume(&set.id, window, cx),
+            Self::Main => sessions::select(MAIN, window, cx),
             Self::Chat(chat) => {
                 super::enter_session(window, cx);
                 chat.open(cx);
@@ -138,7 +144,6 @@ fn place(state: State) -> u8 {
 struct Entry {
     of: Of,
     id: String,
-    state: State,
     place: u8,
     meta: data::SessionRowMeta,
 }
@@ -278,18 +283,9 @@ pub(super) fn rename_current(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn state(signal: Tone) -> State {
-    match signal {
-        Tone::Waits | Tone::Bad => State::Waiting,
-        Tone::Runs => State::Running,
-        Tone::Good => State::Ready,
-        _ => State::Quiet,
-    }
-}
-
 pub(super) fn mark_of(id: &str, cx: &App) -> State {
     let sets = Workspace::get(cx).sessions();
-    state(data::session_signal(cx, sets.iter().find(|set| set.id == id)).signal)
+    data::session_signal(cx, sets.iter().find(|set| set.id == id)).state()
 }
 
 fn order_key(scope: &ScopeId) -> String {
@@ -387,14 +383,21 @@ fn plan(shell: &mut Shell, whole: bool, window: &Window, cx: &App) -> Plan {
     let mut counts = [0; 3];
     let mut all = Vec::with_capacity(order.len());
     let missions = order.into_iter().map(|ix| Of::Mission(newest[ix].clone()));
-    let chats = chat::chats_of(&scope, MAIN, cx).into_iter();
-    let chats = chats.filter(SessionChat::can_end).map(Of::Chat);
-    for of in missions.chain(chats) {
+    let chats: Vec<_> = chat::chats_of(&scope, MAIN, cx)
+        .into_iter()
+        .filter(SessionChat::can_end)
+        .collect();
+    let mut main_meta = data::main_extra(&chats, cx);
+    let main = main_meta.is_some().then_some(Of::Main);
+    for of in missions.chain(main).chain(chats.into_iter().map(Of::Chat)) {
         let meta = match &of {
             Of::Mission(set) => data::session_signal(cx, Some(set)),
+            Of::Main => main_meta
+                .take()
+                .unwrap_or_else(|| data::session_signal(cx, None)),
             Of::Chat(chat) => data::chat_signal(chat, cx),
         };
-        let at = state(meta.signal);
+        let at = meta.state();
         match at {
             State::Waiting => counts[0] += 1,
             State::Running => counts[1] += 1,
@@ -404,7 +407,6 @@ fn plan(shell: &mut Shell, whole: bool, window: &Window, cx: &App) -> Plan {
         all.push(Entry {
             id: of.id(),
             of,
-            state: at,
             place: place(at),
             meta,
         });
@@ -423,7 +425,7 @@ fn plan(shell: &mut Shell, whole: bool, window: &Window, cx: &App) -> Plan {
     }
     all.sort_by_key(|row| row.place);
     let has_any = !all.is_empty();
-    let fits = |entry: &Entry| filter.is_none_or(|filter| entry.state == filter.state());
+    let fits = |entry: &Entry| filter.is_none_or(|f| entry.meta.state() == f.state());
     let rows = all.into_iter().filter(fits).collect();
     Plan {
         counts,
@@ -572,18 +574,18 @@ fn mission(
     let Entry {
         of,
         id,
-        state: at_state,
         place,
         meta,
     } = entry;
+    let at_state = meta.state();
     let name = SharedString::from(of.name(cx));
     if let Some(name) = shell.name_field(&id, Spot::Menu, cx) {
         return name.into_any_element();
     }
-    let since = of
+    let aside = of
         .touched(cx)
+        .filter(|_| meta.work.is_none())
         .map(|at| util::age((util::now() - at / 1000).max(0)));
-    let aside = since.filter(|_| meta.work.is_none());
     let row = list_row(
         SharedString::from(format!("sessions.row.{id}")),
         name.clone(),
@@ -593,30 +595,9 @@ fn mission(
     .leading(mark(at_state))
     .picked(picked == Some(id.as_str()))
     .unread(matches!(at_state, State::Waiting | State::Ready));
-    let row = match aside {
-        Some(aside) => row.aside(aside),
-        None => row,
-    };
-    let tasks = kernel::workset::tasks::progress(cx, &id);
-    let under = tasks
-        .filter(|(done, total)| done < total)
-        .map(|(done, total)| format!("{done} of {total}"));
-    let under = [meta.work.clone(), under, meta.now.clone()]
-        .into_iter()
-        .flatten();
-    let under = under.collect::<Vec<_>>().join(" · ");
-    let row = row.under(match under.is_empty() {
-        true => meta.repositories.clone(),
-        false => under,
-    });
-    let about = tasks
-        .map(|(done, total)| format!("{done} of {total} tasks done"))
-        .into_iter()
-        .chain(meta.work)
-        .chain(meta.now)
-        .chain([meta.repositories])
-        .collect::<Vec<_>>()
-        .join("\n");
+    let row = aside.map_or(row, |aside| row.aside(aside));
+    let (under, about) = meta.lines(kernel::workset::tasks::progress(cx, &id));
+    let row = row.under(under);
     let of = Rc::new(of);
     let open = of.clone();
     let shell = cx.entity().downgrade();
@@ -626,6 +607,7 @@ fn mission(
         .on_click(move |_, window, cx| open.open(window, cx))
         .right_click(move |cx| match &*of {
             Of::Mission(set) => acts(set, Spot::Menu, shell.clone(), cx),
+            Of::Main => menu(),
             Of::Chat(chat) => chat.menu(cx),
         });
     if !is_mission {

@@ -69,14 +69,11 @@ impl HostUpdates {
             return;
         }
         let this = cx.entity().downgrade();
-        super::api::confirm_host_restart(
-            move |_, cx| {
-                this.update(cx, |host, cx| host.apply(action, target, cx))
-                    .unwrap_or_else(|_| Task::ready(false))
-            },
-            window,
-            cx,
-        );
+        let apply = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |host, cx| host.apply(action, target, cx))
+                .unwrap_or_else(|_| Task::ready(false))
+        };
+        window.defer(cx, |w, cx| super::api::confirm_host_restart(apply, w, cx));
     }
 
     fn apply(

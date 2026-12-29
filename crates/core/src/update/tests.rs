@@ -97,7 +97,7 @@ fn a_missing_file_or_a_bad_signature_is_an_error_and_leaves_no_file() {
         url: format!("{}/missing", server.base),
         ..release
     };
-    assert!(fetch(&missing, &key, dir.path()).is_err());
+    assert!(fetch(&missing, &key, dir.path()).0.is_err());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 

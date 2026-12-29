@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::base::ElementExt;
 use gpui_kit::{
-    Context, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Window, div,
-    prelude::FluentBuilder,
+    Context, Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Window, div, prelude::FluentBuilder,
 };
 use kit::controls::field;
 use kit::input::{Enter, Escape, MoveDown, MoveUp};
@@ -28,14 +28,37 @@ fn hint(rows: &[Row], sel: usize) -> Option<&'static str> {
 }
 
 impl Palette {
-    fn nothing(&self, mode: Mode, typed: bool) -> &'static str {
+    fn nothing(&self, mode: Mode, typed: bool) -> SharedString {
         match mode {
-            Mode::File | Mode::Recent if !typed => "No recent files",
-            Mode::Session if self.mr.as_ref().is_some_and(|mr| mr.matches.is_none()) => {
-                "Looking up the merge request…"
+            Mode::Recent if self.recent_load.is_some() => "Loading…".into(),
+            Mode::File | Mode::Recent if !typed => if self.recent_load.is_some() {
+                "Loading…"
+            } else {
+                "No recent files"
             }
-            _ if self.ext_docs_load.is_some() => "Searching…",
-            _ => "Nothing found",
+            .into(),
+            Mode::File if self.file_load.is_some() => "Searching…".into(),
+            Mode::File => self
+                .file_error
+                .as_deref()
+                .map(|e| crate::util::first_line(e).to_owned().into())
+                .unwrap_or_else(|| "Nothing found".into()),
+            Mode::Session => match self.mr.as_ref().map(|mr| &mr.matches) {
+                Some(None) => "Looking up the merge request…".into(),
+                Some(Some(Err(e))) => crate::util::first_line(e).to_owned().into(),
+                _ => "Nothing found".into(),
+            },
+            Mode::Everywhere
+                if (!typed && self.recent_load.is_some())
+                    || (typed
+                        && (self.file_load.is_some()
+                            || self.load.is_some()
+                            || self.ext_docs_load.is_some())) =>
+            {
+                "Searching…".into()
+            }
+            _ if self.ext_docs_load.is_some() => "Searching…".into(),
+            _ => "Nothing found".into(),
         }
     }
 
