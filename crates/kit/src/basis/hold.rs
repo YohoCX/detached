@@ -10,7 +10,7 @@ use gpui_kit::{
 #[derive(Default)]
 struct Active {
     last: u64,
-    windows: HashMap<WindowId, Vec<u64>>,
+    windows: HashMap<WindowId, Vec<(u64, bool)>>,
 }
 
 #[derive(Default)]
@@ -29,7 +29,17 @@ pub fn held(window: WindowId, after: u64, cx: &App) -> bool {
         h.0.borrow()
             .windows
             .get(&window)
-            .is_some_and(|ids| ids.iter().any(|&id| id > after))
+            .is_some_and(|ids| ids.iter().any(|&(id, _)| id > after))
+    })
+}
+
+/// Whether `window` holds a modal sheet, overlay or palette over the page.
+pub fn modal_held(window: WindowId, cx: &App) -> bool {
+    cx.try_global::<Held>().is_some_and(|h| {
+        h.0.borrow()
+            .windows
+            .get(&window)
+            .is_some_and(|ids| ids.iter().any(|&(_, modal)| modal))
     })
 }
 
@@ -51,7 +61,7 @@ impl Drop for Hold {
         if let Some(active) = self.active.upgrade() {
             let mut active = active.borrow_mut();
             let empty = active.windows.get_mut(&self.window).is_some_and(|ids| {
-                ids.retain(|&id| id != self.number);
+                ids.retain(|&(id, _)| id != self.number);
                 ids.is_empty()
             });
             if empty {
@@ -115,6 +125,26 @@ pub fn hold(
     window: &mut Window,
     cx: &mut App,
 ) -> FocusHandle {
+    hold_as(id, first, false, window, cx)
+}
+
+/// Like [`hold`], for a modal sheet, overlay or palette over the page.
+pub(crate) fn hold_modal(
+    id: impl Into<ElementId>,
+    first: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    hold_as(id, first, true, window, cx)
+}
+
+fn hold_as(
+    id: impl Into<ElementId>,
+    first: Option<FocusHandle>,
+    modal: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
     let active = cx.default_global::<Held>().0.clone();
     let hold = window.use_keyed_state(id, cx, |window, cx: &mut Context<Hold>| {
         let win = window.window_handle().window_id();
@@ -122,7 +152,7 @@ pub fn hold(
             let mut active = active.borrow_mut();
             active.last += 1;
             let number = active.last;
-            active.windows.entry(win).or_default().push(number);
+            active.windows.entry(win).or_default().push((number, modal));
             number
         };
         let own = cx.focus_handle();

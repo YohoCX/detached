@@ -553,7 +553,7 @@ pub fn works(window: &Window, cx: &App, id: &str) -> bool {
     let Some(state) = gate(window, cx) else {
         return true;
     };
-    let held = kit::basis::held(window.window_handle().window_id(), 0, cx);
+    let held = kit::basis::modal_held(window.window_handle().window_id(), cx);
     allows(id, state, held)
 }
 

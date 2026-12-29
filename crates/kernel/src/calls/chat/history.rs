@@ -9,6 +9,8 @@ use super::{HistoryEdit, error, provider};
 use crate::calls::{Reply, ScopeId};
 use crate::{chat, session, workset};
 
+pub const UNARCHIVE_GONE: &str = "Its folder is gone, the conversation can only be read";
+
 /// Archive and Delete stop the agent first.
 pub(in crate::calls) fn history_edit(
     edit: HistoryEdit,
@@ -42,9 +44,7 @@ pub(in crate::calls) fn history_edit(
                 return Ok(chat_index::owned(&core, &id, provider.id));
             }
             if archived == Some(false) && !std::path::Path::new(&repo).is_dir() {
-                return Err(error(
-                    "Its folder is gone, the conversation can only be read",
-                ));
+                return Err(error(UNARCHIVE_GONE));
             }
             let spec = Spec::new(provider, &repo, Kind::Chat);
             session::listed(&core, &spec).map(|past| past.iter().any(|p| p.id == id && p.owned))

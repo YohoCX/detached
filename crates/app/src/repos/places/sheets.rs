@@ -222,6 +222,15 @@ pub(crate) fn delete_workspace(
 }
 
 fn delete(target: ScopeId, window: &mut Window, cx: &mut App) {
+    let terminals = dock::open_terminals(&target, cx);
+    if !terminals.is_empty() {
+        kernel::activity::say(
+            format!("Close its terminals first: {}", terminals.join(", ")),
+            true,
+            cx,
+        );
+        return;
+    }
     dock::confirm_leave(
         vec![target.clone()],
         Some(("Delete workspace and stop live work?", "Delete")),
