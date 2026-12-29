@@ -267,6 +267,15 @@ impl Preset {
         Self::edit(core, false, edit)
     }
 
+    /// The edit on a copy of the settings, before it is saved.
+    pub fn show(settings: &mut Settings, edit: impl FnOnce(&mut Self)) {
+        let mut preset = Self::read(settings);
+        edit(&mut preset);
+        if let Ok(block) = serde_json::to_value(preset) {
+            settings.other.insert(BLOCK.into(), block);
+        }
+    }
+
     fn edit(core: &AppState, recover: bool, edit: impl FnOnce(&mut Self)) -> Result<Settings> {
         core.edit_block(BLOCK, |raw| {
             let mut preset = match raw.map(Self::deserialize).transpose() {

@@ -426,12 +426,16 @@ fn the_agent_picked_for_the_next_turn_sets_what_one_can_do(cx: &mut TestAppConte
     });
     let commands = chat.read_with(cx, |c, cx| c.commands(cx)).unwrap();
     assert_eq!(commands, [command("compact")]);
-    let saved = chat.read_with(cx, |c, cx| c.save_defaults(cx));
+    let saved = chat.update(cx, |c, cx| c.save_defaults(cx));
+    let usual = |preset: Preset| {
+        assert_eq!(preset.provider, CODEX.id);
+        let model = &preset.providers[CODEX.id].model;
+        assert_eq!(model.as_deref(), Some("gpt-5.5"));
+    };
+    // A mission begun before they are on the disk has them too.
+    usual(cx.read(|cx| Preset::read(crate::settings::Settings::get(cx))));
     cx.foreground_executor().block_test(saved).unwrap();
-    let preset = cx.read(|cx| Preset::read(&crate::core(cx).get_settings()));
-    assert_eq!(preset.provider, CODEX.id);
-    let model = &preset.providers[CODEX.id].model;
-    assert_eq!(model.as_deref(), Some("gpt-5.5"));
+    usual(cx.read(|cx| Preset::read(&crate::core(cx).get_settings())));
     let sent = shows(cx, "r1");
     assert!(matches!(sent, WriteOutcome::Confirmed(())), "{sent:?}");
 }

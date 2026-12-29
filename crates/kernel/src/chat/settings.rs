@@ -259,7 +259,8 @@ impl Chat {
         Ok(())
     }
 
-    pub(crate) fn save_defaults(&self, cx: &App) -> Task<Result<()>> {
+    /// What this chat works with becomes the usual.
+    fn as_defaults(&self, cx: &App) -> impl FnOnce(&mut Preset) + Clone + Send + 'static {
         let p = self.agent().id;
         let (model, effort, mode) = match &self.next {
             Some(next) => (
@@ -286,16 +287,30 @@ impl Chat {
         let model = choice("model", model).filter(|m| m != "default");
         let effort = choice("effort", effort);
         let opened = opened.is_some();
-        let core = crate::core(cx).clone();
-        blocking::run(cx, move || {
-            Preset::save(&core, move |preset| {
-                let effort =
-                    effort.filter(|e| opened || preset.takes_effort(p, model.as_deref(), e));
-                preset.provider = p.into();
-                let choices = preset.choices(p);
-                (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
-            })
-            .map(drop)
+        move |preset| {
+            let effort = effort.filter(|e| opened || preset.takes_effort(p, model.as_deref(), e));
+            preset.provider = p.into();
+            let choices = preset.choices(p);
+            (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
+        }
+    }
+
+    /// A mission begun before the defaults are saved starts with them too.
+    pub fn show_defaults(&self, cx: &mut App) {
+        let edit = self.as_defaults(cx);
+        Settings::show(cx, &self.scope, |settings| Preset::show(settings, edit));
+    }
+
+    pub(crate) fn save_defaults(&self, cx: &mut App) -> Task<Result<()>> {
+        self.show_defaults(cx);
+        let (core, edit) = (crate::core(cx).clone(), self.as_defaults(cx));
+        let saved = blocking::save(cx, move || Preset::save(&core, edit).map(drop));
+        cx.spawn(async move |cx| {
+            let saved = saved.await;
+            if saved.is_err() {
+                cx.update(crate::settings::reload);
+            }
+            saved
         })
     }
 

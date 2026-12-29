@@ -47,14 +47,17 @@ pub(crate) fn ask_command(
     action: ChatAction,
     cx: &mut App,
 ) -> Task<WriteOutcome<()>> {
-    let chat = chat.read(cx);
-    let Some(scope) = route(chat.scope(), cx) else {
+    let of = chat.read(cx);
+    let Some(scope) = route(of.scope(), cx) else {
         let away = "Host workspace is unavailable";
         kernel::activity::say(away, true, cx);
         return Task::ready(WriteOutcome::Refused(Error::Other(away.into())));
     };
     let save_defaults = matches!(action, ChatAction::SaveDefaults);
-    let done = scope.chat_action(cx, chat.id().into(), action);
+    let done = scope.chat_action(cx, of.id().into(), action);
+    if save_defaults && of.is_mirror() {
+        chat.update(cx, |chat, cx| chat.show_defaults(cx));
+    }
     kernel::spawn_or(
         cx,
         || WriteOutcome::Unknown,
