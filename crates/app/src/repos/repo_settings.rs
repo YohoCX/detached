@@ -1,9 +1,10 @@
 //! Settings that belong to one repository alone, on its own page under the Settings tab.
 
+use detached_core::accounts;
 use detached_core::settings::repo_defaults;
 use detached_core::store::Kind;
 use detached_core::types::Account;
-use gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, Task, Window};
+use gpui_kit::{App, Context, IntoElement, ParentElement, Render, Styled, Task, Window};
 use kernel::calls::{Scope, SettingsEdit, SettingsPage, WorkspaceEdit};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -135,7 +136,7 @@ impl SettingsTab {
         )
     }
 
-    fn accounts(&self) -> impl IntoElement + use<> {
+    fn accounts(&self, cx: &App) -> impl IntoElement + use<> {
         let data = self.data.as_ref();
         let accounts = data.map_or(&[][..], |d| &d.accounts);
         let scope = &self.scope;
@@ -161,7 +162,9 @@ impl SettingsTab {
         let hosts = data.map_or(&[][..], |d| &d.hosts);
         let git: Vec<_> = (hosts.iter().enumerate())
             .map(|(n, h)| {
-                let fits = accounts.iter().filter(|a| a.base_url.contains(&h.host));
+                let fits = accounts.iter().filter(|a| {
+                    accounts::parse_remote(&a.base_url).is_some_and(|b| b.host == h.host)
+                });
                 let first = if h.ambiguous {
                     "Choose an account"
                 } else {
@@ -184,7 +187,7 @@ impl SettingsTab {
             let remotes: Vec<_> = (forge.hosts.iter())
                 .flat_map(|h| h.remotes.clone())
                 .collect();
-            let chosen = data.settings.mr_remotes.get(repo);
+            let chosen = settings::kept_for(&data.settings.mr_remotes, repo, cx).next();
             let at = chosen.and_then(|c| remotes.iter().position(|r| r == c));
             let names = std::iter::once(found).chain(remotes.clone());
             let of = (scope.clone(), repo.to_owned());
@@ -202,7 +205,7 @@ impl SettingsTab {
                     .about("The remote they are read from")
                     .control(remote),
             );
-            let own = data.settings.forge_accounts.get(repo);
+            let own = &data.settings.forge_accounts;
             mrs.extend(forge.hosts.iter().enumerate().map(|(n, h)| {
                 let auto = accounts
                     .iter()
@@ -218,7 +221,7 @@ impl SettingsTab {
                     account,
                 };
                 let id = ("settings.forgeAccount", n);
-                let chosen = own.and_then(|c| c.get(&h.host));
+                let chosen = settings::kept_for(own, repo, cx).find_map(|c| c.get(&h.host));
                 let select = pick(id, &h.host, first, accounts.iter().collect(), chosen, set);
                 setting(("settings.forge", n), format!("Merge requests, {}", h.host))
                     .about("Read and answered as this account")
@@ -260,7 +263,7 @@ impl Render for SettingsTab {
         let inner = column()
             .gap(space::XL)
             .child(self.overview(cx))
-            .child(self.accounts())
+            .child(self.accounts(cx))
             .child(settings().child(self.remove_row()));
         page_body("repository.settings", inner)
     }

@@ -6,6 +6,7 @@ use super::*;
 use crate::git::testutil::Sandbox;
 use crate::processes;
 use crate::secrets::{self, Place};
+use crate::settings::kept;
 
 const FILE: &str = "settings.json";
 
@@ -477,5 +478,72 @@ fn a_computer_on_0_11_3_reads_a_closed_check_and_an_open_one_it_wrote() {
     assert_eq!(
         serde_json::from_value::<CheckSpec>(old).unwrap(),
         check(Agents::Start)
+    );
+}
+
+#[test]
+fn what_is_chosen_for_a_repository_holds_in_its_worktrees() {
+    let sb = Sandbox::new();
+    let repo = repos(&sb, 1).remove(0);
+    sb.commit(&repo, "a.txt", "a", "a");
+    let trees = ["one", "two"].map(|branch| {
+        let tree = sb.path(&format!("trees/{branch}"));
+        sb.git(&repo, &["worktree", "add", "-qb", branch, &name(&tree)]);
+        tree
+    });
+    let (main, host) = (name(&repo), "git.example.com");
+    let id = |id: &str| Some(id.to_owned());
+    let set = |repo: &Path, account: Option<&str>| {
+        let (repo, account) = (name(repo), account.map(str::to_owned));
+        (sb.state.set_repo_account(repo.clone(), account.clone())).unwrap();
+        (sb.state.set_mr_remote(repo.clone(), account.clone())).unwrap();
+        (sb.state.set_forge_account(repo, host.into(), account)).unwrap();
+    };
+    let of = |repo: &Path| {
+        let s = sb.state.get_settings();
+        let hosts = kept(&s.forge_accounts, repo).find_map(|hosts| hosts.get(host).cloned());
+        let all = [&s.repo_accounts, &s.mr_remotes].map(|all| kept(all, repo).next().cloned());
+        assert!(all.iter().all(|one| *one == hosts), "{all:?} and {hosts:?}");
+        hosts
+    };
+    assert_eq!(of(&trees[0]), None);
+    set(&repo, Some("a"));
+    assert_eq!(
+        [&repo, &trees[0], &trees[1]].map(|r| of(r)),
+        [id("a"), id("a"), id("a")]
+    );
+
+    // What an earlier version kept for one worktree stays there until the next choice.
+    sb.state
+        .update(|s| {
+            let tree = name(&trees[0]);
+            s.repo_accounts.insert(tree.clone(), "own".into());
+            s.mr_remotes.insert(tree.clone(), "own".into());
+            let hosts = [(host, "own"), ("other.example.com", "else")];
+            let hosts = hosts.map(|(host, id)| (host.to_owned(), id.to_owned()));
+            s.forge_accounts.insert(tree, hosts.into());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        [&repo, &trees[0], &trees[1]].map(|r| of(r)),
+        [id("a"), id("own"), id("a")]
+    );
+    set(&trees[1], Some("b"));
+    assert_eq!(
+        [&repo, &trees[0], &trees[1]].map(|r| of(r)),
+        [id("b"), id("b"), id("b")]
+    );
+    let s = sb.state.get_settings();
+    assert_eq!(s.repo_accounts.keys().collect::<Vec<_>>(), [&main]);
+    let other = &s.forge_accounts[&name(&trees[0])];
+    assert_eq!(
+        other.iter().collect::<Vec<_>>(),
+        [(&"other.example.com".into(), &"else".into())]
+    );
+    set(&trees[0], None);
+    assert_eq!(
+        [&repo, &trees[0], &trees[1]].map(|r| of(r)),
+        [None, None, None]
     );
 }

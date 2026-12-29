@@ -465,7 +465,7 @@ impl<'a, P: AsRef<Path> + ?Sized> From<(&'a str, &'a P)> for At<'a> {
 }
 
 /// The checkout that holds `path` and the main one of its repository, both real.
-fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
+pub(super) fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
     let path = norm(path);
     let dir = path
         .ancestors()
@@ -474,6 +474,11 @@ fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
     let main = discovery::worktree_of(dir, &dir.join(".git"));
     let main = main.map_or_else(|| dir.to_owned(), |m| norm(Path::new(&m)));
     (dir.to_owned(), main)
+}
+
+/// The real path of the main checkout of the repository that `path` is in.
+pub(crate) fn main_checkout(path: &Path) -> PathBuf {
+    checkouts(path).1
 }
 
 /// The real path `at` as the workspace's list of repositories spells it.

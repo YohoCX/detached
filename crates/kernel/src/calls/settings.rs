@@ -171,7 +171,11 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             let repos = Workspace::all(cx).flat_map(|w| w.repos_in(w.local_id()));
             repos.map(|r| r.path.clone()).collect()
         }
-        SettingsEdit::ForgeAccount { repo, .. } => vec![repo.clone()],
+        SettingsEdit::ForgeAccount { repo, .. } | SettingsEdit::RepoAccount { repo, .. } => {
+            crate::invalidate::checkouts_of(cx, repo)
+                .into_iter()
+                .collect()
+        }
         _ => Vec::new(),
     };
     let asks = edit.is_of_account();

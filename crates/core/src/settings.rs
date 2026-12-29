@@ -14,7 +14,9 @@ use crate::sessions::finish::HISTORY;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
+mod kept;
 mod keymap;
+pub use kept::kept;
 pub mod remote_nat;
 pub mod repo_defaults;
 mod upgrade;
@@ -558,7 +560,7 @@ impl AppState {
 
     pub fn set_repo_account(&self, repo: String, account_id: Option<String>) -> Result<Settings> {
         self.update_field("repoAccounts", |s| {
-            put(&mut s.repo_accounts, repo, account_id)
+            put_for(&mut s.repo_accounts, repo, account_id)
         })
     }
 
@@ -569,16 +571,17 @@ impl AppState {
         account_id: Option<String>,
     ) -> Result<Settings> {
         self.update_field("forgeAccounts", |s| {
-            let hosts = s.forge_accounts.entry(repo.clone()).or_default();
-            put(hosts, host, account_id);
-            if hosts.is_empty() {
-                s.forge_accounts.remove(&repo);
+            let (key, others) = kept::keys(&s.forge_accounts, repo);
+            for other in others {
+                s.forge_accounts.entry(other).or_default().remove(&host);
             }
+            put(s.forge_accounts.entry(key).or_default(), host, account_id);
+            s.forge_accounts.retain(|_, hosts| !hosts.is_empty());
         })
     }
 
     pub fn set_mr_remote(&self, repo: String, remote: Option<String>) -> Result<Settings> {
-        self.update_field("mrRemotes", |s| put(&mut s.mr_remotes, repo, remote))
+        self.update_field("mrRemotes", |s| put_for(&mut s.mr_remotes, repo, remote))
     }
 
     pub fn set_git_path(&self, path: Option<String>) -> Result<EnvInfo> {
@@ -676,6 +679,13 @@ fn check_block_name(name: &str) -> Result<()> {
         return Err(Error::Other(format!("{name} is not a block")));
     }
     Ok(())
+}
+
+/// `put` for the repository of `repo`, in place of what any checkout of it had.
+fn put_for<T>(map: &mut BTreeMap<String, T>, repo: String, value: Option<T>) {
+    let (key, others) = kept::keys(map, repo);
+    map.retain(|k, _| !others.contains(k));
+    put(map, key, value);
 }
 
 fn put<T>(map: &mut BTreeMap<String, T>, key: String, value: Option<T>) {

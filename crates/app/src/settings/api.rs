@@ -1,5 +1,6 @@
 //! What features call to add a Settings page and to open Settings at one.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use detached_core::adapters::Provider;
@@ -220,13 +221,23 @@ pub fn open_repo(cx: &mut App, id: &'static str, repo: String) {
 }
 
 /// Maps a worktree checkout path to its main repository; passes other paths through.
-pub(super) fn project_of(repo: String, cx: &App) -> String {
+pub(crate) fn project_of(repo: String, cx: &App) -> String {
     Workspace::get(cx)
         .repos()
         .iter()
         .find(|r| r.path == repo)
         .and_then(|r| r.worktree_of.clone())
         .unwrap_or(repo)
+}
+
+/// What `all` has for the checkout `repo` itself, then what for its repository.
+pub(crate) fn kept_for<'a, T>(
+    all: &'a BTreeMap<String, T>,
+    repo: &str,
+    cx: &App,
+) -> impl Iterator<Item = &'a T> {
+    let keys = [repo.to_owned(), project_of(repo.to_owned(), cx)];
+    keys.into_iter().filter_map(|key| all.get(&key))
 }
 
 /// Opens the page of a repository with a tab of it in sight, and gives what the tab shows.

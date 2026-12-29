@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::forge;
 use crate::git::runner::Cred;
 use crate::said::{Denied, NO_TOKEN};
+use crate::settings::kept;
 use crate::state::AppState;
 use crate::types::{Account, AccountInput, HostAccount, VerifyResult};
 
@@ -202,7 +203,7 @@ pub fn credentials(state: &AppState, repo: &Path, remote_urls: &[String]) -> Res
 
 fn repo_override(state: &AppState, repo: &Path) -> Option<String> {
     let s = state.settings.lock().unwrap();
-    s.repo_accounts.get(repo.to_str()?).cloned()
+    kept(&s.repo_accounts, repo).next().cloned()
 }
 
 /// A remote URL's host and path (`/group/app.git`). The host is lowercased and keeps its port for
