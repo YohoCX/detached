@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use detached_core::drafts::{Draft, Key};
 use detached_core::error::{Error, Result};
+use detached_core::sessions::MAIN;
 use detached_core::sessions::finish::{Outcome, Record};
 use gpui_kit::{App, AsyncWindowContext, Entity, Task, Window};
 use kernel::activity::{Notice, ToastAction};
@@ -118,10 +119,10 @@ pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
 
 pub(in crate::sessions) fn say_kept(file: PathBuf, cx: &mut App) {
     let path = file.display().to_string();
-    let w = Workspace::get(cx);
     let open = ToastAction::Doc {
-        scope: w.scope().id().clone(),
-        session: w.session_id().into(),
+        scope: Workspace::get(cx).scope().id().clone(),
+        // Its own mission is over.
+        session: MAIN.into(),
         doc: Doc::Loose(path.clone()),
     };
     let notice = Notice {
