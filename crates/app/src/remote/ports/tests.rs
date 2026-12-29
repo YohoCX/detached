@@ -60,7 +60,8 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     let addr = EndpointAddr::new(SecretKey::generate().public());
     let host_id = addr.id.to_string();
 
-    let last = Rc::new(RefCell::new(None));
+    // Whether the last forward has closed.
+    let last: Rc<RefCell<Option<Box<dyn Fn() -> bool>>>> = Rc::default();
     let gate: Rc<RefCell<Option<oneshot::Receiver<()>>>> = Rc::default();
     let entered = Arc::new(AtomicBool::new(false));
     let (opener_gate, opener_entered, opener_link, opener_addr) =
@@ -70,10 +71,8 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
             move |_host, remote, local, cx| {
                 let last = last.clone();
                 let first = last.borrow().is_none();
-                // The task that listens holds the sender.
-                let closed = |old: &watch::Receiver<usize>| old.has_changed().is_err();
                 assert!(
-                    last.borrow().as_ref().is_none_or(closed),
+                    last.borrow().as_ref().is_none_or(|closed| closed()),
                     "new forward started before the old one closed"
                 );
                 let wait = opener_gate.borrow_mut().take();
@@ -90,7 +89,9 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
                         let forward = forward.map_err(|e| Error::Other(e.to_string()))?;
                         // A child that another test forks can hold the port for a moment.
                         if first || forward.local == local {
-                            last.replace(Some(forward.active.clone()));
+                            // The task that listens holds the sender.
+                            let active = forward.active.clone();
+                            last.replace(Some(Box::new(move || active.has_changed().is_err())));
                             return Ok(forward);
                         }
                         forward.close().await;
