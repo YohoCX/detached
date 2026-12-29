@@ -43,6 +43,8 @@ pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
 fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
     if dev_dirs(cx) != dirs {
         cx.set_global(DevDirs(dirs));
+        // Who asks whether there is a tracker looks again.
+        Settings::global(cx).update(cx, |_, cx| cx.notify());
     }
 }
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {

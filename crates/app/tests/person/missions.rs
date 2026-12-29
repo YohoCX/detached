@@ -347,20 +347,17 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
 #[test]
 fn no_tip_comes_over_the_menu_of_a_mission() {
     let me = &mut Person::at(Place::Here, |sb| _ = topic(sb, &["api"]));
-    let tips = |me: &mut Person| {
-        me.waits(1);
-        let look = Look::of(&mut me.cx);
+    let has_tip = |look: &Look| {
         let is_tip = |words: &str| words.starts_with("Retry payments\n");
-        look.texts
-            .iter()
-            .filter(|t| t.visible() && is_tip(t.text()))
-            .count()
+        let mut texts = look.texts.iter();
+        texts.any(|t| t.visible() && is_tip(t.text()))
     };
     me.points_at("Retry payments");
-    assert_eq!(tips(me), 1);
+    me.comes_to("its tip", has_tip);
     me.menu_of("Retry payments");
     me.sees("Archive");
-    assert_eq!(tips(me), 0);
+    me.waits(1);
+    assert!(!has_tip(&Look::of(&mut me.cx)));
 }
 
 #[test]

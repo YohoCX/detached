@@ -1232,7 +1232,9 @@ impl Person {
     #[track_caller]
     pub fn press_item(&mut self, name: &str) {
         self.press_one(name, |look| {
-            look.called_among(name, |e| e.role() == Some(Role::MenuItem))
+            look.called_among(name, |e| {
+                matches!(e.role(), Some(Role::MenuItem | Role::MenuItemCheckBox))
+            })
         });
     }
 
