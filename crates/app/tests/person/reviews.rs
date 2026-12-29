@@ -72,7 +72,7 @@ everywhere!(a_request_is_merged_the_way_one_chooses, |place| {
 
 everywhere!(a_request_is_merged_as_its_author_asked, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
-    forge.ask_tidy("group/app", 1);
+    forge.ask_tidy("group/app", 1, true);
     lists(me);
     me.press("gitlab · !1");
     me.press("Merge…");

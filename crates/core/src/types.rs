@@ -543,8 +543,8 @@ pub struct MergeRequest {
     pub blocking: Option<Hold>,
     pub merge_methods: Vec<MergeMethod>,
     /// Whether the request itself asks to be squashed, and to delete its branch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub squash: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub squash: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delete_source_branch: bool,
     pub can_delete_source_branch: bool,
@@ -559,16 +559,12 @@ pub struct MergeRequest {
 }
 
 impl MergeRequest {
-    /// How it is merged until somebody picks: as it asks itself where the project allows that.
+    /// How it is merged until somebody picks: squashed when it asks for that and may be.
     pub fn method(&self) -> MergeMethod {
-        let asked = self.squash.map(|squash| match squash {
+        match self.squash && self.merge_methods.contains(&MergeMethod::Squash) {
             true => MergeMethod::Squash,
-            false => MergeMethod::Merge,
-        });
-        asked
-            .filter(|asked| self.merge_methods.contains(asked))
-            .or_else(|| self.merge_methods.first().cloned())
-            .unwrap_or(MergeMethod::Merge)
+            false => (self.merge_methods.first().cloned()).unwrap_or(MergeMethod::Merge),
+        }
     }
 }
 
