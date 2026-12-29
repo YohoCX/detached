@@ -292,3 +292,24 @@ fn custom_dates_hold_refresh_while_invalid() {
     me.sees("$0.40");
     me.press("Refresh");
 }
+
+#[test]
+fn save_as_csv_says_counting_while_loading_and_error_when_unreadable() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "today", "claude", 0, Some(0.12));
+    });
+    me.goes_to("Usage");
+    me.sees("$0.12");
+    let held = me.work_waits();
+    me.press("Today");
+    me.cannot_as("Save as CSV", "Counting…");
+    drop(held);
+    me.sees("$0.12");
+    me.press("Custom");
+    me.goes_into("From");
+    me.key("secondary-a");
+    me.types("not-a-date");
+    me.press("Show");
+    me.cannot_as("Save as CSV", "Usage could not be read");
+}

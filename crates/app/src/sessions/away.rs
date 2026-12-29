@@ -11,9 +11,13 @@ use super::{forget_session, provision};
 
 /// Puts the current mission in History, or says what still works in it.
 pub fn archive(window: &mut Window, cx: &mut App) {
-    let Some(set) = provision::selected(cx) else {
-        return;
-    };
+    if let Some(set) = provision::selected(cx) {
+        archive_set(set, window, cx);
+    }
+}
+
+/// Puts `set` in History without changing the active mission.
+pub(crate) fn archive_set(set: Workset, window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     match at_work(&scope, &set, cx) {
         None => archive_now(set, window, cx),

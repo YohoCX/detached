@@ -36,27 +36,59 @@ pub(super) fn settled(cx: &mut App) {
     _ = cx.default_global::<Shells>();
 }
 
+/// Why closing `doc` cannot reach its shell now; none for local shells or when connected.
+pub(super) fn cant_close(doc: &Doc, scope: &ScopeId, cx: &App) -> Option<String> {
+    let Doc::Terminal { id, .. } = doc else {
+        return None;
+    };
+    if let Some(session) = super::docked_session(*id, cx) {
+        let s = session.read(cx);
+        if s.ended {
+            return None;
+        }
+        let remote = s.away()?;
+        return (!remote.is_connected()).then(|| format!("{} is not connected", remote.called()));
+    }
+    let shell = shell_of(doc)?;
+    if shell.is_local() {
+        return None;
+    }
+    match Workspace::get(cx).scope_in(scope) {
+        Some(remote) if remote.is_connected() => None,
+        Some(remote) => Some(format!("{} is not connected", remote.called())),
+        None => Some("Its machine is not connected".into()),
+    }
+}
+
 /// Ends `shell`. The strips forget it at once, and take it back when it could not be ended.
 pub(super) fn end(scope: &Scope, shell: HostedPty, cx: &mut App) -> Task<()> {
+    let machine = (!scope.id().is_local()).then(|| scope.called());
     let done = match scope.id().is_local() {
         // At once: the app may be closing.
         true => {
             let (ptys, id) = (Ptys::get(cx).clone(), shell.id);
             let workspace = scope.id().workspace.clone();
             let end = blocking::run(cx, move || ptys.close(&workspace, id));
-            cx.spawn(async move |_| end.await.is_ok())
+            cx.spawn(async move |_| end.await.err().map(|e| e.to_string()))
         }
         false => {
             let end = scope.close_pty(cx, &shell);
-            cx.spawn(async move |_| matches!(end.await, WriteOutcome::Confirmed(())))
+            cx.spawn(async move |_| match end.await {
+                WriteOutcome::Confirmed(()) => None,
+                WriteOutcome::Refused(e) => Some(e.to_string()),
+                WriteOutcome::Unknown => Some("the host did not confirm closing it".into()),
+            })
         }
     };
     cx.default_global::<Asked>().ended.push(shell.clone());
     kernel::spawn(cx, async move |cx| {
-        if !done.await {
+        if let Some(why) = done.await {
             cx.update(|cx| {
                 let ended = &mut cx.default_global::<Asked>().ended;
                 ended.retain(|s| !s.same(&shell));
+                if let Some(machine) = machine {
+                    kernel::activity::say(format!("Still open on {machine}: {why}"), true, cx);
+                }
                 settled(cx);
             });
         }

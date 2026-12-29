@@ -42,19 +42,17 @@ use crate::notices::Notices;
 use crate::sessions::keep_of_ended;
 use crate::terminal::catch_up;
 use crate::{appearance, dock, keymap, pages, repos, window};
+use dock::{HostView, ShellHost, can_hide_panel};
 use kit::frame::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
 pub(crate) use crate::window::{active_view, main_active};
 pub(crate) use controls::{
-    current_view, enter_session, label_key, menu_shown, set_menu, show_labels_after_palette,
-    show_overview,
+    current_view, enter_session, label_key, menu_shown, set_menu, show_overview,
 };
 use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
 fn register_hosts(cx: &mut App) {
-    use dock::{HostView, ShellHost};
-
     actions::set_gate(cx, |w, cx| actions::GateState {
         covered: window::covered(w, cx),
         tour: crate::tour::runs(w, cx),
@@ -147,11 +145,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         }),
         view(cx, "panel.sessions", toggle_menu),
         view(cx, "menu.customize", menu::customize::start),
-        view(cx, "panel.rightRail", toggle_panel),
+        actions::register_when(cx, "panel.rightRail", can_hide_panel, toggle_panel),
         actions::register_when(
             cx,
             "session.rename",
-            |cx| Workspace::get(cx).session_id() != detached_core::sessions::MAIN,
+            |cx| {
+                let w = Workspace::get(cx);
+                w.session_id() != detached_core::sessions::MAIN && w.scope().is_connected()
+            },
             missions::rename_current,
         ),
         view(cx, "session.chatOnly", toggle_chat_alone),
@@ -169,13 +170,26 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             },
         ),
         actions::register(cx, "hints.open", |w, cx| {
-            if keymap::navigating(w)
-                && !cx.has_active_drag()
-                && let Some(shell) = shell(w, cx)
-            {
-                shell.update(cx, |s, cx| s.labels.open(w, cx));
-                w.refresh();
+            if cx.has_active_drag() || w.has_active_prompt() {
+                return;
             }
+            let Some(shell) = shell(w, cx) else {
+                return;
+            };
+            let waiting = !keymap::navigating(w)
+                || w.context_stack()
+                    .iter()
+                    .any(|c| c.contains("Palette") || c.contains("Chooser"));
+            shell.update(cx, |s, cx| {
+                if waiting {
+                    w.focus(&s.focus, cx);
+                    s.open_labels = true;
+                    cx.notify();
+                } else {
+                    s.labels.open(w, cx);
+                    w.refresh();
+                }
+            });
         }),
     ]
 }
@@ -288,7 +302,7 @@ pub fn dismiss_alerts(cx: &mut App) {
 
 pub struct Shell {
     labels: Labels,
-    labels_after_palette: bool,
+    open_labels: bool,
     which_pending: bool,
     /// The page of the last frame.
     page: pages::Page,
@@ -492,7 +506,7 @@ impl Shell {
         };
         Shell {
             labels: Labels::default(),
-            labels_after_palette: false,
+            open_labels: false,
             which_pending: false,
             page: pages::Page::new(pages::TODAY),
             menu_over: None,

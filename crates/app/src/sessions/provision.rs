@@ -18,7 +18,7 @@ use kit::controls::{FieldEvent, FieldState};
 use super::away::{archive_now, at_work};
 
 mod view;
-pub(crate) use super::away::archive;
+pub(crate) use super::away::{archive, archive_set};
 
 /// A sheet for each workspace: one at work does not stand in the way of another.
 #[derive(Default)]
@@ -106,6 +106,10 @@ pub fn add(window: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
         form(set, window, cx);
     }
+}
+
+pub(crate) fn add_to(set: Workset, window: &mut Window, cx: &mut App) {
+    form(set, window, cx);
 }
 
 pub(super) fn selected(cx: &App) -> Option<Workset> {

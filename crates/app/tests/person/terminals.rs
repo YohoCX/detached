@@ -290,3 +290,30 @@ fn what_is_typed_while_connecting_to_a_controlled_terminal_is_not_dropped_silent
     me.sees("Take terminal control");
     assert_eq!(me.stands_still().times("dropped-42"), 0);
 }
+
+#[test]
+fn closing_a_remote_terminal_offline_says_so_and_keeps_the_tab() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types(&says_42("alive"));
+    me.key("enter");
+    me.sees("alive-42");
+    me.orders("Rename terminal tab");
+    me.types("server");
+    me.key("enter");
+    me.sees("server");
+
+    me.loses_the_line();
+    me.waits(15);
+    me.cannot_as("Close server", "Home is not connected");
+    me.menu_of("server");
+    me.cannot_as("Close", "Home is not connected");
+    me.key("escape");
+    me.orders("Close tab");
+    me.sees("Cannot close tab: Home is not connected");
+    me.sees("alive-42");
+
+    me.has_the_line_again();
+    me.press("Close server");
+    me.sees_no("alive-42");
+}

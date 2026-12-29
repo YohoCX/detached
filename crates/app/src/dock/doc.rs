@@ -63,6 +63,10 @@ pub trait DocKind {
     fn running(&self, _: &Doc, _: Option<&AnyView>, _: &App) -> Option<String> {
         None
     }
+    /// Why this tab cannot be closed right now.
+    fn close_blocked(&self, _: &Doc, _: &ScopeId, _: &App) -> Option<String> {
+        None
+    }
     fn closing(&self, _: &Doc, _: &ScopeId, _: &str, _: &mut App) {}
     /// As `closing`, for a tab that has no view: it was not looked at since the start.
     fn closing_unseen(&self, _: &Doc, _: &ScopeId, _: &mut App) {}
@@ -398,6 +402,16 @@ impl Render for DocTab {
                 d.child(div().p(space::MD).child(small(message).dim().wraps()))
             })
             .children(self.view.clone())
+    }
+    pub(crate) fn close_blocked(&self, cx: &App) -> Option<String> {
+        if self.archived {
+            return None;
+        }
+        let scope = ScopeId {
+            machine: self.machine.clone(),
+            workspace: self.workspace.clone().unwrap_or_default(),
+        };
+        self.kind.close_blocked(&self.doc, &scope, cx)
     }
 }
 

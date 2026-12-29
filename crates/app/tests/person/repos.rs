@@ -874,3 +874,14 @@ everywhere!(
         me.sees("api");
     }
 );
+
+#[test]
+fn empty_workspace_menus_give_honest_reasons() {
+    let me = &mut Person::at(Place::Here, |_| {});
+    me.goes_to("Repositories");
+    me.press_by("Add", "More");
+    me.cannot_as("Forget branches gone from the servers", "no repositories");
+    me.key("escape");
+    me.opens_settings("Repositories", "Repositories");
+    me.cannot_as("Add an exception…", "No repositories in this workspace");
+}
