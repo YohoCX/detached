@@ -7,7 +7,7 @@ use crate::common::{
     self,
     mission::{topic, workspace},
 };
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Person, everywhere};
 use crate::work::begins_over;
 
 /// The lead gives a task to a worker, which ends each turn without a report.

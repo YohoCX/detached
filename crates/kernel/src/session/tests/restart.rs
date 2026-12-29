@@ -806,7 +806,12 @@ fn a_crashed_auto_chat_restarts_after_app_restart_within_its_cap(cx: &mut TestAp
 
     send(&chat, "fake: first c1 die", cx);
     wait_until(cx, |cx| {
-        current(&chat, cx).read(cx).crash_restart().is_some()
+        chat.read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .crash_restart()
+            .is_some()
     });
     restart_known(&f, &chat, cx);
     let waiting = |cx: &App| {
@@ -838,7 +843,12 @@ fn a_crashed_auto_chat_restarts_after_app_restart_within_its_cap(cx: &mut TestAp
     // Crash cap carries across app restarts so a failing agent stops after three restarts.
     send(&chat, "fake: first c2 die", cx);
     wait_until(cx, |cx| {
-        current(&chat, cx).read(cx).crash_restart().is_some()
+        chat.read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .crash_restart()
+            .is_some()
     });
     restart_known(&f, &chat, cx);
     wait_until(cx, |cx| waiting(cx).is_some());
@@ -850,7 +860,12 @@ fn a_crashed_auto_chat_restarts_after_app_restart_within_its_cap(cx: &mut TestAp
 
     send(&chat, "fake: first c3 die", cx);
     wait_until(cx, |cx| {
-        current(&chat, cx).read(cx).crash_restart().is_some()
+        chat.read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .crash_restart()
+            .is_some()
     });
     cx.executor().advance_clock(Duration::from_secs(21));
     wait_until(cx, |cx| {
@@ -891,7 +906,9 @@ fn a_woken_turn_keeps_wake_mode_over_limit_retry_crash_and_take_over(cx: &mut Te
         inbox::set_wake(cx, &id, true);
         inbox::report_as(cx, inbox::DETACHED, &id, "r1".into(), "report".into()).detach();
     });
-    wait_until(cx, |cx| current(&chat, cx).read(cx).retry_at.is_some());
+    wait_until(cx, |cx| {
+        chat.read(cx).current().unwrap().read(cx).retry_at.is_some()
+    });
     assert!(current(&chat, cx).read_with(cx, |s, _| s.retry_at.unwrap().wake));
     restart_known(&f, &chat, cx);
     let retrying = |cx: &App| {
@@ -930,19 +947,26 @@ fn a_woken_turn_keeps_wake_mode_over_limit_retry_crash_and_take_over(cx: &mut Te
         inbox::set_wake(cx, &id, true);
         inbox::report_as(cx, inbox::DETACHED, &id, "r2".into(), "report".into()).detach();
     });
-    wait_until(cx, |cx| current(&chat, cx).read(cx).resume_at.is_some());
+    wait_until(cx, |cx| {
+        chat.read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .resume_at
+            .is_some()
+    });
     assert!(current(&chat, cx).read_with(cx, |s, _| s.resume_wakes));
     // Another report upgrades wake_due to Report, so takeover must carry resume_wakes itself.
     cx.update(|cx| {
         inbox::report_as(cx, inbox::DETACHED, &id, "r2b".into(), "second".into()).detach();
     });
     wait_until(cx, |cx| {
-        current(&chat, cx).read(cx).wake_due == Some(crate::inbox::Wake::Report)
+        chat.read(cx).current().unwrap().read(cx).wake_due == Some(crate::inbox::Wake::Report)
     });
     let before = current(&chat, cx);
     before.update(cx, Session::renew_now);
     wait_until(cx, |cx| {
-        let cur = current(&chat, cx);
+        let cur = chat.read(cx).current().unwrap();
         cur.entity_id() != before.entity_id()
             && cur.read(cx).state == State::Idle
             && cur.read(cx).resume_at.is_some()
@@ -983,7 +1007,12 @@ fn a_woken_turn_keeps_wake_mode_over_limit_retry_crash_and_take_over(cx: &mut Te
         inbox::report_as(cx, inbox::DETACHED, &id, "r3".into(), "report".into()).detach();
     });
     wait_until(cx, |cx| {
-        current(&chat, cx).read(cx).crash_restart().is_some()
+        chat.read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .crash_restart()
+            .is_some()
     });
     restart_known(&f, &chat, cx);
     let crashing = |cx: &App| {

@@ -28,7 +28,7 @@ pub(super) enum How {
 
 /// When it goes on by itself, in ms since the epoch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct GoesOn {
+pub(in crate::chat) struct GoesOn {
     pub(super) at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     how: Option<How>,

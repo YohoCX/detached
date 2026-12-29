@@ -269,6 +269,7 @@ impl From<Location> for Doc {
                 id,
                 name,
             },
+            Some(DocRef::CheckLog { repo, id, name }) => Doc::CheckLog { repo, id, name },
             None => Doc::File(loc),
         }
     }
