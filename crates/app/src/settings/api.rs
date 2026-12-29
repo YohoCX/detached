@@ -138,12 +138,14 @@ pub(crate) fn on_host(id: &'static str, scope: &ScopeId, cx: &App) -> Vec<AnyEle
     lines.map(IntoElement::into_any_element).collect()
 }
 
+/// Why a machine cannot be changed while disconnected.
+pub(crate) fn away(scope: &Scope) -> Option<&'static str> {
+    (!scope.is_connected()).then_some(AWAY)
+}
+
 /// Why the settings of its machine do not change from here now.
 pub(crate) fn locked(scope: &Scope) -> Option<&'static str> {
-    match scope.is_connected() {
-        true => scope.is_older().then_some(OLDER),
-        false => Some(AWAY),
-    }
+    away(scope).or_else(|| scope.is_older().then_some(OLDER))
 }
 
 pub(crate) fn accounts_in(data: &SettingsPage) -> usize {

@@ -14,7 +14,7 @@ use kit::controls::{Menu, button, item, menu, menu_button};
 use kit::fmt::count;
 use kit::patterns::{said, setting, settings, settings_page};
 
-use super::on_host;
+use super::{away, on_host};
 use crate::actions;
 use crate::repos::{self, workspace_then};
 use crate::util::shown_path;
@@ -50,6 +50,7 @@ fn folders(n: usize) -> String {
 
 /// The workspaces of the machine of `scope`, marking the one here and any open in another window.
 fn list(all: &[Saved], scope: &Scope, cx: &App) -> impl IntoElement + use<> {
+    let off = away(scope);
     let rows = all.iter().enumerate().map(|(n, w)| {
         let target = ScopeId {
             machine: scope.id().machine.clone(),
@@ -71,23 +72,26 @@ fn list(all: &[Saved], scope: &Scope, cx: &App) -> impl IntoElement + use<> {
             .control(
                 button("rename", "Rename")
                     .quiet()
+                    .grey(off)
                     .on_click(move |_, window, cx| {
                         let (machine, id, name) = renamed.clone();
                         repos::rename_workspace(machine, id, &name, window, cx);
                     }),
             )
             .when(!current, |row| {
-                row.control(button("use", use_label).on_click(move |_, _, cx| {
-                    repos::switch_only(target.clone(), cx);
-                }))
-                .control(
-                    button("delete", "Delete")
-                        .quiet()
-                        .on_click(move |_, window, cx| {
-                            let (machine, id, name) = deleted.clone();
-                            repos::delete_workspace(machine, id, &name, window, cx);
+                row.control(
+                    button("use", use_label)
+                        .grey((!elsewhere).then_some(off).flatten())
+                        .on_click(move |_, _, cx| {
+                            repos::switch_only(target.clone(), cx);
                         }),
                 )
+                .control(button("delete", "Delete").quiet().grey(off).on_click(
+                    move |_, window, cx| {
+                        let (machine, id, name) = deleted.clone();
+                        repos::delete_workspace(machine, id, &name, window, cx);
+                    },
+                ))
             })
     });
     settings().children(rows.collect::<Vec<_>>())
@@ -95,6 +99,7 @@ fn list(all: &[Saved], scope: &Scope, cx: &App) -> impl IntoElement + use<> {
 
 /// The repositories that are only read, and a menu that adds one of the others.
 fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
+    let off = away(scope);
     let set = |scope: &Scope, path: &str, read_only: bool, cx: &App| {
         let path = path.to_owned();
         edit(scope, WorkspaceEdit::SetReadOnly { path, read_only }, cx);
@@ -102,7 +107,7 @@ fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
     let (read, others): (Vec<&RepoInfo>, Vec<&RepoInfo>) = mains.iter().partition(|r| r.read_only);
     let rows = read.into_iter().enumerate().map(|(n, r)| {
         let (scope, path) = (scope.clone(), r.path.clone());
-        let remove = button("remove", "Remove").quiet();
+        let remove = button("remove", "Remove").quiet().grey(off);
         setting(("settings.workspace.base", n), r.name.clone())
             .about(shown_path(&r.path, scope.id().is_local()))
             .control(remove.on_click(move |_, _, cx| set(&scope, &path, false, cx)))
@@ -111,7 +116,7 @@ fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
     let scope = scope.clone();
     let add = button("settings.workspace.base.add", "Add")
         .opens()
-        .grey(others.is_empty().then_some("All are there already"));
+        .grey(off.or_else(|| others.is_empty().then_some("All are there already")));
     let add = menu_button(add, move |_| {
         let items = others.iter().enumerate().map(|(n, r)| {
             let (scope, path) = (scope.clone(), r.path.clone());
@@ -152,12 +157,16 @@ impl Render for Page {
             .collect();
         let none = (repos.is_empty())
             .then(|| said("settings.workspace.empty", "No repositories yet", Tone::Dim));
-        let add = button("settings.workspace.add", "Add a folder").on_click(|_, window, cx| {
-            super::close(cx);
-            repos::open_add(window, cx);
-        });
-        let adopt =
-            button("settings.workspace.adopt.go", "Adopt worktrees…").on_click(|_, window, cx| {
+        let off = away(&scope);
+        let add = button("settings.workspace.add", "Add a folder")
+            .grey(off)
+            .on_click(|_, window, cx| {
+                super::close(cx);
+                repos::open_add(window, cx);
+            });
+        let adopt = button("settings.workspace.adopt.go", "Adopt worktrees…")
+            .grey(off)
+            .on_click(|_, window, cx| {
                 super::close(cx);
                 actions::dispatch(window, cx, "session.adopt");
             });
@@ -182,10 +191,12 @@ impl Render for Page {
             .map(|(n, (ws, path))| {
                 let (of, scope) = (ws.id.clone(), scope.clone());
                 let to = path.clone();
-                let back = button("restore", "Put back").on_click(move |_, _, cx| {
-                    let (workspace, path) = (of.clone(), to.clone());
-                    edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
-                });
+                let back = button("restore", "Put back")
+                    .grey(off)
+                    .on_click(move |_, _, cx| {
+                        let (workspace, path) = (of.clone(), to.clone());
+                        edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
+                    });
                 setting(("settings.excluded", n), shown_path(path, local))
                     .when(all.len() > 1, |row| row.about(ws.name.clone()))
                     .control(back)
@@ -194,6 +205,7 @@ impl Render for Page {
 
         let machine = scope.id().machine.clone();
         let new = button("settings.workspace.new", "New workspace")
+            .grey(off)
             .on_click(move |_, window, cx| repos::new_workspace(machine.clone(), window, cx));
         settings_page("settings.workspace", "Workspaces", [new])
             .children(host)

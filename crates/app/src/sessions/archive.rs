@@ -12,9 +12,9 @@ use detached_core::sessions::ledger::Record;
 use detached_core::usage::SessionRow;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Empty, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div,
+    AnyView, AnyWindowHandle, App, AppContext, Context, Empty, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::calls::{Earlier, Scope, ScopeId};
 use kernel::doc::Doc;
@@ -102,6 +102,8 @@ pub(super) struct Archive {
     words: Entity<FieldState>,
     filter: missions::Filter,
     open: Option<reader::Open>,
+    /// A mission clicked from Usage before its machine's ledger was read.
+    wanted: Option<(Scope, String, AnyWindowHandle)>,
     /// The missions of the active workspace as last seen; a change reads the lines again.
     seen: Vec<(String, String, Option<i64>)>,
     shown: bool,
@@ -128,6 +130,7 @@ impl Archive {
             words,
             filter: missions::Filter::default(),
             open: None,
+            wanted: None,
             seen: vec![],
             shown: true,
         };
@@ -142,6 +145,8 @@ impl Archive {
         self.shown = shown;
         if shown {
             self.sync(cx);
+        } else {
+            self.wanted = None;
         }
         for shelf in &mut self.shelves {
             shelf.record.hold(shown, cx);
@@ -173,7 +178,7 @@ impl Archive {
                     );
                     Shelf {
                         machine: machine.clone(),
-                        record: Interest::observe_view(record, true, Self::prune_filter, cx),
+                        record: Interest::observe_view(record, true, Self::shelf_changed, cx),
                     }
                 })
                 .collect();
@@ -204,7 +209,45 @@ impl Archive {
         }
         self.sync_open(cx);
         self.prune_filter(cx);
+        self.resolve_wanted(cx);
         cx.notify();
+    }
+
+    fn shelf_changed(&mut self, cx: &mut Context<Self>) {
+        self.prune_filter(cx);
+        self.resolve_wanted(cx);
+    }
+
+    fn shelf_loading(&self, machine: &kernel::calls::Machine, cx: &App) -> bool {
+        self.shelves
+            .iter()
+            .any(|s| s.machine.scope.id().machine == *machine && s.record.read(cx).loading())
+    }
+
+    fn resolve_wanted(&mut self, cx: &mut Context<Self>) {
+        let found = {
+            let Some((scope, id, _)) = &self.wanted else {
+                return;
+            };
+            let of =
+                |e: &missions::Entry| e.scope.machine == scope.id().machine && e.line.id == *id;
+            self.entries(cx).into_iter().find(of)
+        };
+        if let Some(entry) = found {
+            if let Some((_, _, handle)) = self.wanted.take() {
+                let this = cx.entity();
+                cx.defer(move |cx| {
+                    _ = handle.update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| this.pick(entry, window, cx));
+                    });
+                });
+            }
+        } else if let Some((scope, _, _)) = &self.wanted
+            && !self.shelf_loading(&scope.id().machine, cx)
+            && let Some((scope, id, _)) = self.wanted.take()
+        {
+            self.read_mission(scope, &id, cx);
+        }
     }
 
     fn machines(&self) -> Vec<Machine> {
@@ -219,10 +262,24 @@ impl Archive {
 
     /// Opens the mission `id` of a machine wherever it stands.
     fn find(&mut self, scope: &Scope, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = None;
         let of = |e: &missions::Entry| e.scope.machine == scope.id().machine && e.line.id == id;
-        match self.entries(cx).into_iter().find(of) {
-            Some(entry) => self.pick(entry, window, cx),
-            None => self.read_mission(scope.clone(), id, cx),
+        if let Some(entry) = self.entries(cx).into_iter().find(of) {
+            return self.pick(entry, window, cx);
+        }
+        if let Some(shelf) = self
+            .shelves
+            .iter()
+            .find(|s| s.machine.scope.id().machine == scope.id().machine)
+        {
+            if !shelf.record.read(cx).loading() {
+                shelf.record.refresh(cx);
+            }
+            self.open = None;
+            self.wanted = Some((scope.clone(), id.to_owned(), window.window_handle()));
+            cx.notify();
+        } else {
+            self.read_mission(scope.clone(), id, cx);
         }
     }
 }
@@ -349,6 +406,7 @@ fn open_usage_chat(scope: &Scope, row: &SessionRow, window: &mut Window, cx: &mu
     }
     let scope = scope.clone();
     with(window, cx, |this, _, cx| {
+        this.wanted = None;
         this.open = None;
         this.read_chat(scope, chat, at, cx)
     });
@@ -371,6 +429,7 @@ fn open_usage_mission(scope: &Scope, id: &str, window: &mut Window, cx: &mut App
 /// Opens History on its list.
 pub(super) fn open(window: &mut Window, cx: &mut App) {
     with(window, cx, |this, window, cx| {
+        this.wanted = None;
         this.open = None;
         this.words.update(cx, |words, cx| words.focus(window, cx));
         cx.notify();
@@ -401,7 +460,7 @@ impl Render for Archive {
             .min_h_0()
             .gap(space::MD)
             .pt(space::XL);
-        if self.open.is_some() {
+        if self.open.is_some() || self.wanted.is_some() {
             return page.child(middle(self.reader(cx)).flex_1().min_h_0().pb(space::XL));
         }
         let head = div().flex_none().px(space::XL).child(title("History"));

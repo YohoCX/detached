@@ -4,7 +4,6 @@ pub(super) mod customize;
 mod order;
 mod places;
 
-use detached_core::update::Install;
 use gpui_kit::{App, Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use kernel::update::{State as UpdateState, Update};
 use kit::basis::{Icon, On, column, row};
@@ -89,9 +88,9 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     }
     let update = Update::global(cx).read(cx);
     let version = update.release.as_ref()?.version.to_string();
-    let packaged = update.install.as_ref().is_some_and(Install::packaged);
-    let ready = !packaged && update.state == UpdateState::Ready;
-    let label = update_label(packaged, &update.state, &version);
+    let manual = !update.can_update_in_place();
+    let ready = !manual && update.state == UpdateState::Ready;
+    let label = update_label(manual, &update.state, &version);
     let line = action_row("update", label, Icon::Refresh, |_, cx| {
         settings::open(cx, "updates");
     });

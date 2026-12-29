@@ -290,3 +290,61 @@ fn what_is_typed_while_connecting_to_a_controlled_terminal_is_not_dropped_silent
     me.sees("Take terminal control");
     assert_eq!(me.stands_still().times("dropped-42"), 0);
 }
+
+#[test]
+fn closing_a_remote_terminal_offline_says_so_and_keeps_the_tab() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types(&says_42("alive"));
+    me.key("enter");
+    me.sees("alive-42");
+    me.orders("Rename terminal tab");
+    me.types("server");
+    me.key("enter");
+    me.sees("server");
+
+    me.loses_the_line();
+    me.waits(15);
+    me.cannot_as("Close server", "Home is not connected");
+    me.menu_of("server");
+    me.cannot_as("Close", "Home is not connected");
+    me.key("escape");
+    me.orders("Close tab");
+    me.sees("Cannot close tab: Home is not connected");
+    me.sees("alive-42");
+
+    me.has_the_line_again();
+    me.press("Close server");
+    me.sees_no("alive-42");
+}
+
+#[cfg(unix)]
+everywhere!(a_large_paste_arrives_whole_and_in_order, |place| {
+    let body = "0123456789abcdef".repeat(19 * 1024);
+    let total = 6 + body.len() + 6 + 5;
+    let script = format!(
+        "stty raw -echo\n\
+         printf '\\033[?2004hREADY\\r\\n'\n\
+         head -c {total} > \"$1\"\n\
+         stty sane\n\
+         printf '\\033[?2004lPASTE-DONE\\r\\n'\n"
+    );
+    let me = &mut Person::at(place, |sb| {
+        _ = common::pushed(sb, "api");
+        std::fs::write(sb.path("recv.sh"), script).unwrap();
+    });
+    let sh = me.sb.path("recv.sh");
+    let out = me.sb.path("pasted.bin");
+    me.press("Terminal");
+    me.types(&format!("/bin/sh '{}' '{}'", sh.display(), out.display()));
+    me.key("enter");
+    me.sees("READY");
+    me.pastes_in_a_shell(&body);
+    me.types("after");
+    me.sees("PASTE-DONE");
+    assert_eq!(me.stands_still().times("Terminal input queue is full"), 0);
+    let got = std::fs::read(&out).unwrap();
+    assert!(got.starts_with(b"\x1b[200~"));
+    assert!(got.ends_with(b"\x1b[201~after"));
+    assert_eq!(&got[6..got.len() - 11], body.as_bytes());
+});

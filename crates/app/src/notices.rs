@@ -32,6 +32,11 @@ pub(crate) struct ChatBack(pub BringBack);
 
 impl Global for ChatBack {}
 
+/// How a notice opens a workspace or mission; `repos` fills it in.
+pub(crate) struct OpenPlace(pub fn(ScopeId, Option<String>, &mut Window, &mut App));
+
+impl Global for OpenPlace {}
+
 type Open = fn(&str, &mut Window, &mut App);
 
 /// What notices open, by the feature that has it.
@@ -209,7 +214,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             session,
             doc,
         } => {
-            if crate::chat::route(&scope, cx).is_none() {
+            if !scope.is_local() && Workspace::get(cx).scope_in(&scope).is_none() {
                 return kernel::activity::say("Host workspace is unavailable", true, cx);
             }
             Workspace::global(cx).update(cx, |w, cx| {
@@ -219,6 +224,11 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
         ToastAction::Open { what, of } => {
             if let Some(open) = cx.global::<Opens>().0.get(what).copied() {
                 open(&of, window, cx);
+            }
+        }
+        ToastAction::Place { scope, session } => {
+            if let Some(open) = cx.try_global::<OpenPlace>() {
+                (open.0)(scope, session, window, cx);
             }
         }
         ToastAction::BringBack { scope, id } => {

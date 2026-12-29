@@ -15,6 +15,7 @@ const DUP_MIN_BODY_LINES: usize = 4;
 const APP_ORDER: &[&str] = &[
     // frame
     "util",
+    "seen",
     "sizes",
     "actions",
     "pages",

@@ -502,17 +502,12 @@ impl FileView {
     }
 
     fn show_body(&mut self, body: Body, cx: &mut Context<Self>) {
-        self.body = body;
-        self.goto = None;
-        self.preview = None;
-        cx.notify();
+        head::show_body(&mut self.body, body, &mut self.goto, &mut self.preview, cx);
     }
 
     /// Shows the source and finds words there.
     fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.take().is_some() && self.can_edit(cx) {
-            self.code.update(cx, |c, cx| c.set_edit(true, cx));
-        }
+        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(cx), cx);
         cx.notify();
         kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
     }
@@ -522,9 +517,7 @@ impl FileView {
             return;
         }
         // Go to Line shows the source without changing what a markdown file opens in.
-        if self.preview.take().is_some() && self.can_edit(cx) {
-            self.code.update(cx, |c, cx| c.set_edit(true, cx));
-        }
+        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(cx), cx);
         let goto = cx.new(|cx| GotoLine::new(window, cx));
         let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
             this.goto = None;

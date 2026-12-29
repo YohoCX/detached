@@ -21,6 +21,9 @@ use super::{
 };
 
 pub fn close_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
+    if let Some(why) = tab.read(cx).close_blocked(cx) {
+        return kernel::activity::say(format!("Cannot close tab: {why}"), true, cx);
+    }
     if tab.read(cx).closable(cx)
         && let Some(area) = current_area(cx)
     {

@@ -52,7 +52,7 @@ pub fn listen(mut urls: mpsc::UnboundedReceiver<Vec<String>>, cx: &mut App) {
 pub(super) enum OpenFrom {
     System,
     Link(Scope, Option<u32>),
-    AddedRepo(Scope, String, String, gpui_kit::AnyWindowHandle),
+    AddedRepo(Scope, String, Option<(String, gpui_kit::AnyWindowHandle)>),
 }
 
 pub fn open_paths(cx: &mut App, paths: Vec<PathBuf>) {
@@ -87,12 +87,9 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
     let (scope, line, added, replace) = match from {
         OpenFrom::System => (None, None, None, None),
         OpenFrom::Link(scope, line) => (Some(scope), line, None, None),
-        OpenFrom::AddedRepo(scope, repo, old, win) => (
-            Some(scope),
-            None,
-            Some((MAIN.into(), repo)),
-            Some((old, win)),
-        ),
+        OpenFrom::AddedRepo(scope, repo, replace) => {
+            (Some(scope), None, Some((MAIN.into(), repo)), replace)
+        }
     };
     let from_os = scope.is_none();
     let here = |w: View| (w.scope_id().clone(), w.session_id().to_owned());
@@ -147,7 +144,9 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
                     let replace = replace.clone();
                     cx.update(|cx| {
                         let w = workspace.read(cx).view(cx);
-                        if !from_os && here(w) != clicked {
+                        let stayed = here(w) == clicked
+                            || (clicked.0.workspace.is_empty() && w.scope_id() == &scopes[0]);
+                        if !from_os && !stayed {
                             return;
                         }
                         let id = scopes.iter().find(|id| holds(id, &target, cx));

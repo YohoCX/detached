@@ -59,6 +59,11 @@ pub enum ToastAction {
         what: &'static str,
         of: String,
     },
+    /// Goes to a workspace of any machine, and there to `session` if given.
+    Place {
+        scope: crate::calls::ScopeId,
+        session: Option<String>,
+    },
     /// Takes the mission back out of History.
     BringBack {
         scope: crate::calls::ScopeId,

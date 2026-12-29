@@ -6,7 +6,7 @@ use kernel::own::{set_own, take_own};
 use kernel::workspace;
 
 use super::{Shell, ShellView};
-use crate::dock::{self, Fill, chat_comes, set_place};
+use crate::dock::{self, Fill, can_hide_panel, set_place};
 use crate::{keymap, pages};
 
 const MENU_HIDDEN: &str = "menu.hidden";
@@ -14,16 +14,6 @@ const MENU_HIDDEN: &str = "menu.hidden";
 pub(super) fn shell(window: &Window, cx: &App) -> Option<Entity<Shell>> {
     let root = window.root::<Root>()??;
     root.read(cx).view().clone().downcast().ok()
-}
-
-pub(crate) fn show_labels_after_palette(window: &mut Window, cx: &mut App) {
-    if let Some(shell) = shell(window, cx) {
-        shell.update(cx, |shell, cx| {
-            window.focus(&shell.focus, cx);
-            shell.labels_after_palette = true;
-            cx.notify();
-        });
-    }
 }
 
 pub(crate) fn label_key(key: &gpui_kit::Keystroke, w: &mut Window, cx: &mut App) {
@@ -115,7 +105,7 @@ pub(super) fn toggle_panel(window: &mut Window, cx: &mut App) {
         super::mission::room(menu_beside(window, cx), window, cx),
         cx,
     );
-    if columns.panel.is_some() && (dock::chat(cx).is_some() || chat_comes(cx)) {
+    if columns.panel.is_some() && can_hide_panel(cx) {
         dock::hide_panel(window, cx);
     } else {
         dock::show_panel(window, cx);

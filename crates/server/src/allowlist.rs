@@ -90,13 +90,12 @@ impl Allowlist {
         lock.try_lock().context("Relay state is already in use")?;
         let path = directory.join("allowlist.json");
         let directory = File::open(directory)?;
-        let (saved, printed_code) = match fs::read(&path) {
-            Ok(bytes) => (serde_json::from_slice(&bytes)?, None),
+        let saved: Saved = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                let code = SecretKey::generate().to_bytes();
                 let saved = Saved {
                     relay: SecretKey::generate().public(),
-                    code: Some(code),
+                    code: Some(SecretKey::generate().to_bytes()),
                     host: None,
                     snapshot: None,
                     invite_floor: 0,
@@ -104,10 +103,11 @@ impl Allowlist {
                 };
                 save(&path, &saved)?;
                 directory.sync_all()?;
-                (saved, Some(code))
+                saved
             }
             Err(error) => return Err(error.into()),
         };
+        let printed_code = saved.code.filter(|_| saved.host.is_none());
         Ok((
             Self {
                 relay: saved.relay,
@@ -176,12 +176,11 @@ impl Allowlist {
         Ok(None)
     }
 
-    pub(crate) fn reserve(&self, message: Message<Signed>, now: u64) -> Reply {
-        let grant = message
-            .body
+    pub(crate) fn verify_grant(&self, grant: &Signed, now: u64) -> Reply<Grant> {
+        let grant = grant
             .verify::<Grant>(self.relay, GRANT_DOMAIN)
             .ok_or(StatusCode::FORBIDDEN)?;
-        let mut state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap();
         if state.saved.host != Some(grant.endpoint) {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -202,22 +201,36 @@ impl Allowlist {
         if grant.revision < state.saved.invite_floor || grant.revision > snapshot.revision {
             return Err(StatusCode::CONFLICT);
         }
+        Ok(grant)
+    }
+
+    pub(crate) fn reserve_grant(&self, endpoint: EndpointId, grant: Grant, now: u64) -> Reply {
+        let mut state = self.state.lock().unwrap();
+        let snapshot = state
+            .saved
+            .snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.enabled)
+            .ok_or(StatusCode::FORBIDDEN)?;
+        if grant.revision < state.saved.invite_floor || grant.revision > snapshot.revision {
+            return Err(StatusCode::CONFLICT);
+        }
 
         let mut next = state.saved.clone();
         next.admissions
             .retain(|admission| admission.grant.expires_at > now);
-        if next.allows(message.endpoint) {
+        if next.allows(endpoint) {
             return Err(StatusCode::CONFLICT);
         }
         for admission in &next.admissions {
             if admission.grant.nonce == grant.nonce {
-                return if admission.endpoint == message.endpoint && !admission.used {
+                return if admission.endpoint == endpoint && !admission.used {
                     self.sync_directory()
                 } else {
                     Err(StatusCode::CONFLICT)
                 };
             }
-            if admission.endpoint == message.endpoint && !admission.used {
+            if admission.endpoint == endpoint && !admission.used {
                 return Err(StatusCode::CONFLICT);
             }
         }
@@ -226,10 +239,16 @@ impl Allowlist {
         }
         next.admissions.push(Admission {
             grant,
-            endpoint: message.endpoint,
+            endpoint,
             used: false,
         });
         self.commit(&mut state, next)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reserve(&self, message: Message<Signed>, now: u64) -> Reply {
+        let grant = self.verify_grant(&message.body, now)?;
+        self.reserve_grant(message.endpoint, grant, now)
     }
 
     fn admit(&self, endpoint: EndpointId, connection: ConnectionId, now: u64) -> Reply {
@@ -524,5 +543,25 @@ mod tests {
             relay.state.lock().unwrap().connections[&conn].1,
             Permission::Revoked
         ));
+    }
+
+    #[test]
+    fn pending_enrollment_code_is_returned_on_reopen_until_enrolled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay");
+        let (relay, first) = Allowlist::open(&path).unwrap();
+        let id = relay.relay;
+        let code = first.unwrap();
+        drop(relay);
+
+        let (relay, second) = Allowlist::open(&path).unwrap();
+        assert_eq!(relay.relay, id);
+        assert_eq!(second, Some(code));
+        enroll(&relay, code, SecretKey::generate().public());
+        drop(relay);
+
+        let (relay, third) = Allowlist::open(&path).unwrap();
+        assert_eq!(relay.relay, id);
+        assert!(third.is_none());
     }
 }

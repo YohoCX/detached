@@ -260,19 +260,14 @@ impl Loose {
     }
 
     fn show_body(&mut self, body: Body, cx: &mut Context<Self>) {
-        self.body = body;
-        self.goto = None;
-        self.preview = None;
-        cx.notify();
+        head::show_body(&mut self.body, body, &mut self.goto, &mut self.preview, cx);
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.body, Body::Text) {
             return;
         }
-        if self.preview.take().is_some() && self.can_edit() {
-            self.code.update(cx, |c, cx| c.set_edit(true, cx));
-        }
+        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(), cx);
         let goto = cx.new(|cx| GotoLine::new(window, cx));
         let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
             this.goto = None;
@@ -292,9 +287,7 @@ impl Loose {
 
     /// Shows the source and finds words there.
     fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.take().is_some() && self.can_edit() {
-            self.code.update(cx, |c, cx| c.set_edit(true, cx));
-        }
+        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(), cx);
         cx.notify();
         kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
     }
@@ -357,23 +350,43 @@ impl Render for Loose {
             if (Workspace::get(cx).repo_in(self.scope.id(), &root)).is_some() {
                 return None;
             }
-            let old = self.path.clone();
+            let loose = self.path.clone();
             let path = PathBuf::from(&self.path);
             let scope = self.scope.clone();
             let add = button("loose.add", format!("Add {}", folder_name(&root)))
                 .tip("Adds the repository it is in to the workspace")
                 .on_click(move |_, window, cx| {
-                    let (old, path, target, repo) =
-                        (old.clone(), path.clone(), scope.clone(), root.clone());
+                    let (loose, path, target, repo) =
+                        (loose.clone(), path.clone(), scope.clone(), root.clone());
                     let win = window.window_handle();
                     crate::repos::workspace_then(
                         &scope,
                         WorkspaceEdit::AddFolder(root.clone()),
                         cx,
                         move |id, cx| {
-                            let id = id.filter(|_| target.id().is_local());
-                            let scope = id.map_or(target, Scope::local);
-                            open_in(cx, vec![path], OpenFrom::AddedRepo(scope, repo, old, win));
+                            let Some(id) = id else {
+                                return open_in(
+                                    cx,
+                                    vec![path],
+                                    OpenFrom::AddedRepo(target, repo, Some((loose, win))),
+                                );
+                            };
+                            let old = target.id().clone();
+                            let ready = crate::repos::ready_workspace(&target, id.clone(), cx);
+                            kernel::spawn(cx, async move |cx| match ready.await {
+                                Ok(next) => cx.update(|cx| {
+                                    if Workspace::get(cx).scope().id() == &old {
+                                        crate::repos::select_workspace(&next, id, cx);
+                                    }
+                                    open_in(cx, vec![path], OpenFrom::AddedRepo(next, repo, None));
+                                }),
+                                Err(error) => {
+                                    cx.update(|cx| {
+                                        kernel::activity::say(error.to_string(), true, cx)
+                                    });
+                                }
+                            })
+                            .detach();
                         },
                     )
                     .detach();

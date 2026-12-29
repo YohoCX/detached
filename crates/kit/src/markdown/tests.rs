@@ -59,6 +59,38 @@ fn agent_drops_hidden_html_before_escaping() {
 }
 
 #[test]
+fn a_hidden_tag_in_prose_does_not_cut_into_code_or_across_paragraphs() {
+    let opts = agent_options(false);
+    let with_fence = "Use <script> like this:\n\n```html\n<script>1</script>\n```\n\nAfter.";
+    assert_eq!(
+        opts.prepare(with_fence),
+        "Use &lt;script&gt; like this:\n\n```html\n<script>1</script>\n```\n\nAfter."
+    );
+    let tight_fence = "Use <script> like this:\n```html\n<script>1</script>\n```\nAfter.";
+    assert_eq!(
+        opts.prepare(tight_fence),
+        "Use &lt;script&gt; like this:\n```html\n<script>1</script>\n```\nAfter."
+    );
+    let across_fence = "Open <script> then:\n```html\nbody\n```\nand close </script>.";
+    assert_eq!(
+        opts.prepare(across_fence),
+        "Open &lt;script&gt; then:\n```html\nbody\n```\nand close &lt;/script&gt;."
+    );
+    let two_paras = "Add <title> in head.\n\nClose </title> later.";
+    assert_eq!(
+        opts.prepare(two_paras),
+        "Add &lt;title&gt; in head.\n\nClose &lt;/title&gt; later."
+    );
+    let inline_close = "Use <style> and `</style>` in text.";
+    assert_eq!(
+        opts.prepare(inline_close),
+        "Use &lt;style&gt; and `</style>` in text."
+    );
+    assert_eq!(opts.prepare("<script>\nalert(1)\n</script>"), "");
+    assert_eq!(opts.prepare("a<title>x</titlebar>y</title>b"), "ab");
+}
+
+#[test]
 fn agent_images_are_links_and_never_load() {
     let opts = agent_options(true);
     let source = "![inline](https://example.invalid/a.png)\n\n![reference][r]\n\n[r]: https://example.invalid/b.png\n\n<img src=\"https://example.invalid/c.png\">";

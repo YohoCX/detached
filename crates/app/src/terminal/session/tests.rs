@@ -102,6 +102,43 @@ fn what_waits_for_the_shell_has_a_bound_and_goes_when_it_never_comes(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn large_paste_chunks_queues_later_input_and_stops_on_close(cx: &mut TestAppContext) {
+    let Sandbox { dir, state } = Sandbox::new();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        kernel::ui_state::init(dir.path(), cx);
+        kernel::init(Arc::new(state), cx);
+        let (screen, _io) = Screen::local().unwrap();
+        let session = cx.new(|cx| {
+            let s = Session::with_screen(screen, PathBuf::new(), None, None, Task::ready(()), cx);
+            super::super::lock(&s.term).advance(b"\x1b[?2004h");
+            s
+        });
+        let body = "a".repeat(pty::INPUT_BYTES + 40 * 1024);
+        cx.write_to_clipboard(ClipboardItem::new_string(body));
+        session.update(cx, |s, cx| {
+            s.paste(cx);
+            s.input(b"after".to_vec(), cx);
+            assert!(s._drain_input.is_some());
+            assert_eq!(s.pending_input.len(), 2);
+            assert!(s.pending_input[0].ends_with(b"\x1b[201~"));
+            assert_eq!(s.pending_input[1], b"after");
+        });
+        assert!(
+            kernel::activity::Activity::global(cx)
+                .read(cx)
+                .notices
+                .is_empty()
+        );
+        session.update(cx, |s, cx| {
+            s.close(cx);
+            assert!(s.pending_input.is_empty());
+            assert!(s._drain_input.is_none());
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn a_console_named_by_its_program_keeps_our_name(cx: &mut TestAppContext) {
     let Sandbox { dir, state } = Sandbox::new();
     cx.executor().allow_parking();

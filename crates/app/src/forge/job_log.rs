@@ -126,16 +126,13 @@ impl JobLog {
         self.fetch(true, cx);
     }
 
-    fn cached_job(&self, cx: &mut App) -> Option<Job> {
-        let pipeline = self.pipeline?;
-        let jobs = forge::jobs(cx, self.scope.clone(), &self.repo, &self.project, pipeline);
-        jobs.read(cx)
-            .value
-            .as_ref()?
-            .iter()
-            .flat_map(|stage| &stage.jobs)
-            .find(|job| job.id == self.id)
-            .cloned()
+    /// The job as the list of its pipeline has it.
+    fn known_job(&self, cx: &mut App) -> Option<Job> {
+        let scope = self.scope.clone();
+        let jobs = forge::jobs(cx, scope, &self.repo, &self.project, self.pipeline?);
+        let stages = jobs.read(cx).value.as_ref()?;
+        let mut all = stages.iter().flat_map(|stage| &stage.jobs);
+        all.find(|job| job.id == self.id).cloned()
     }
 
     fn apply_chunk(
@@ -182,7 +179,7 @@ impl JobLog {
             self.id,
             self.pipeline,
         );
-        if let Some(job) = self.cached_job(cx) {
+        if let Some(job) = self.known_job(cx) {
             self.job = Some(job);
         }
         cx.notify();

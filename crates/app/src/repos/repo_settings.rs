@@ -121,6 +121,7 @@ impl SettingsTab {
         let of = (self.scope.clone(), repo.to_owned());
         let base = toggle("settings.repo.knowledge", "Read only")
             .on(read_only)
+            .disabled(settings::away(&self.scope).is_some())
             .on_change(move |read_only, _, cx| {
                 let edit = WorkspaceEdit::SetReadOnly {
                     path: of.1.clone(),
@@ -141,6 +142,7 @@ impl SettingsTab {
         let accounts = data.map_or(&[][..], |d| &d.accounts);
         let scope = &self.scope;
         let repo = self.repo.as_str();
+        let off = settings::away(scope).is_some();
         let pick = |id: (&'static str, usize),
                     host: &str,
                     first: String,
@@ -153,6 +155,7 @@ impl SettingsTab {
             let of = (scope.clone(), repo.to_owned(), host.to_owned());
             select(id, "Account", names.collect::<Vec<_>>())
                 .picked(at.map_or(0, |n| n + 1))
+                .disabled(off)
                 .on_pick(move |n, _, cx| {
                     let account = n.checked_sub(1).map(|n| ids[n].clone());
                     let edit = edit(of.1.clone(), of.2.clone(), account);
@@ -195,6 +198,7 @@ impl SettingsTab {
             let of = (scope.clone(), repo.to_owned());
             let remote = select("settings.mrRemote", "Remote", names.collect::<Vec<_>>())
                 .picked(at.map_or(0, |n| n + 1))
+                .disabled(off)
                 .on_pick(move |n, _, cx| {
                     let edit = SettingsEdit::MrRemote {
                         repo: of.1.clone(),
@@ -250,11 +254,13 @@ impl SettingsTab {
 
     fn remove_row(&self) -> Setting {
         let (of, out) = (self.scope.clone(), self.repo.clone());
+        let off = settings::away(&self.scope);
         setting("project.remove.row", "Take it off the list")
             .about("Its folder stays on the disk")
             .control(
                 button("project.remove", "Remove")
                     .quiet()
+                    .grey(off)
                     .on_click(move |_, window, cx| {
                         take_off(&of, out.clone(), cx);
                         pages::open(pages::REPOSITORIES, window, cx);
@@ -265,8 +271,10 @@ impl SettingsTab {
 
 impl Render for SettingsTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let host = settings::on_host("repository.settings.host", self.scope.id(), cx);
         let inner = column()
             .gap(space::XL)
+            .children(host)
             .child(self.overview(cx))
             .child(self.accounts(cx))
             .child(settings().child(self.remove_row()));
