@@ -25,7 +25,6 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::controls::Button;
 
-use crate::pages::{self, Work};
 use crate::util::in_folder;
 
 /// Moves the branch of `repo` forward to what its server has, and says how it went.
@@ -49,11 +48,7 @@ pub(crate) fn observe_sync<V: 'static>(cx: &mut Context<V>) -> Subscription {
 
 /// Home, with `repo` picked for the new mission.
 pub(super) fn start_mission(repo: String, window: &mut Window, cx: &mut App) {
-    let work = Work {
-        repos: vec![repo],
-        ..Work::default()
-    };
-    pages::new_work(work, window, cx);
+    crate::pages::new_work_over(Some(repo), window, cx);
 }
 
 /// Smart checkout with its dialogs and notices; the task ends after the repo's status refresh.

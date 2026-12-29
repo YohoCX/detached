@@ -167,6 +167,17 @@ pub struct Run {
     pub notes: Vec<String>,
 }
 
+impl Run {
+    /// Takes out the notes that its worker has.
+    pub fn told(&mut self, notes: &[String]) {
+        for note in notes {
+            if let Some(at) = self.notes.iter().position(|n| n == note) {
+                self.notes.remove(at);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     pub text: String,

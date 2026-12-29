@@ -2,6 +2,7 @@
 
 use gpui_kit::{ClipboardItem, Context, ScrollStrategy, Window};
 use kernel::calls::CommitComparison;
+use kernel::workspace::Workspace;
 use kit::controls::{Menu, item, menu};
 
 use super::Log;
@@ -34,6 +35,7 @@ impl Log {
         if !self.sel.contains(sha) {
             self.choose(i, Pick::One, false, cx);
         }
+        let read_only = Workspace::get(cx).is_read_only_in(self.scope.id(), &repo);
         let sha = sha.to_string();
         let scope = self.scope.id().clone();
         let log = cx.weak_entity();
@@ -62,9 +64,13 @@ impl Log {
             )),
             _ => all,
         };
-        all.item(act("log.browse", "Open in browser", Self::browse))
-            .item(act("log.copy", "Copy hash", Self::copy))
-            .line()
+        let all = all
+            .item(act("log.browse", "Open in browser", Self::browse))
+            .item(act("log.copy", "Copy hash", Self::copy));
+        if read_only {
+            return all;
+        }
+        all.line()
             .item(act(
                 "log.newBranch",
                 "New branch from here…",

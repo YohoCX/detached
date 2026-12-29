@@ -253,6 +253,12 @@ fn text_hash_and_author_filters_have_no_graph() {
     );
     assert_eq!(filtered(None, Some("Other")), [r.c.as_str()]);
     assert_eq!(filtered(Some("ADD"), Some("Test")), [r.a.as_str()]);
+    let odd = r.sb.commit(&r.path, "odd.txt", "1", "[Fix] a.b\\c* (1)");
+    for typed in ["[fix", "a.b\\", "* (1", "[fix] a.b\\c"] {
+        assert_eq!(filtered(Some(typed), None), [odd.as_str()], "{typed}");
+    }
+    assert!(filtered(Some("a.b.c"), None).is_empty());
+    assert!(filtered(None, Some("te[st")).is_empty());
 }
 
 #[test]

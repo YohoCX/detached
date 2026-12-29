@@ -41,7 +41,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   without start snapshots, so actions, Stop, queue, wakes and the `Item::End` work as in a
   prompted turn ([decision](../../../decisions/2026-12-11-self-started-turns.md)).
 - `set_visible` drives hibernation; `take_over(previous)` carries a wake, restarts, queue, cut
-  turn and how full the context is into the session that goes on. The chat index keeps the last for a restart.
+  turn, the message that was not heard (`given`) and how full the context is into the session that goes on. The chat index keeps the last for a restart.
 - `append_transcript`, `discard_replayed`: rows added after a terminal handoff; drop replayed history.
 - `reserve_terminal(id)`, `release_terminal(id)`: hold a conversation for a CLI tab.
 - `all(cx)`: live sessions. `State`, `End`, `Answer`, `Back`, `Item`, `PromptState`, `Seat`.

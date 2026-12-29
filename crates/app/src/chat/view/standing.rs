@@ -149,7 +149,7 @@ impl ChatView {
         let go = button(id, "Go on").grey(self.out_of_reach(cx));
         go.on_click(move |_, window, cx| {
             me.update(cx, |this, cx| {
-                this.give("Go on from where you stopped.".into(), cx);
+                this.give("Go on from where you stopped.".into(), vec![], cx);
                 this.focus(window, cx);
             })
             .ok();

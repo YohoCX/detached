@@ -4,7 +4,7 @@ use super::*;
 use crate::said::Rule;
 
 /// The tools whose acts may be on the list of those that always ask.
-const GUARDED: &str = "Bash|Monitor|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit";
+const GUARDED: &str = "Bash|Monitor|PowerShell|Read|Grep|Write|Edit|MultiEdit|NotebookEdit";
 /// In seconds: a hook that times out lets the call through, and the owner may be asleep.
 const GUARD_WAIT: u64 = 7 * 24 * 3600;
 
@@ -82,6 +82,9 @@ impl Client {
     fn guarded(self: &Arc<Self>, rid: Value, call: &Value) {
         let (id, input) = (text(&call["tool_use_id"]), &call["tool_input"]);
         let act = Act::read(input, Path::new(&text(&call["cwd"])));
+        if let Some(why) = self.guard.as_ref().and_then(|g| g.refuses(&act)) {
+            return self.decide(&rid, "deny", &why);
+        }
         let Some(danger) = self.guard.as_ref().and_then(|g| {
             g.begin(&id, &act);
             g.check(&id, &act)
@@ -101,14 +104,18 @@ impl Client {
                 guard.pass(&id);
             }
             if let Some(c) = me.upgrade() {
-                c.respond(
-                    &rid,
-                    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                    "permissionDecision": decision, "permissionDecisionReason": why}}),
-                );
+                c.decide(&rid, decision, &why);
             }
         });
         self.emit(Event::Ask(Box::new(ask), reply));
+    }
+
+    fn decide(&self, rid: &Value, decision: &str, why: &str) {
+        self.respond(
+            rid,
+            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+            "permissionDecision": decision, "permissionDecisionReason": why}}),
+        );
     }
 
     fn ask(self: &Arc<Self>, rid: Value, r: &Value) {

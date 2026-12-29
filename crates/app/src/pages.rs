@@ -405,6 +405,22 @@ pub fn new_work(work: Work, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
+/// Opens Home with `repo`, or the main one of a worktree, picked for the work.
+pub(crate) fn new_work_over(repo: Option<String>, window: &mut Window, cx: &mut App) {
+    let main = repo.map(|path| {
+        let repo = kernel::workspace::Workspace::get(cx)
+            .repos()
+            .iter()
+            .find(|r| r.path == path);
+        repo.and_then(|r| r.worktree_of.clone()).unwrap_or(path)
+    });
+    let work = Work {
+        repos: main.into_iter().collect(),
+        ..Work::default()
+    };
+    new_work(work, window, cx);
+}
+
 /// The work Home was opened for, once.
 pub fn take_work(cx: &mut App) -> Option<Work> {
     take_own(cx)

@@ -1,11 +1,15 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use detached_core::adapters::{self, Config, PROVIDERS, Provider, default_provider};
+use detached_core::adapters::{self, Config, PROVIDERS, Provider, RepoTrust, default_provider};
 use detached_core::backend::{Mode, Setting, SlashCommand};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
+use detached_core::state::AppState;
 use detached_core::trust::{self, Project};
+use detached_core::types::RepoInfo;
+use detached_core::{knowledge, sessions};
 use gpui::{App, Context, Entity, Task};
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,15 +17,49 @@ use serde_json::Value;
 use super::Chat;
 use crate::blocking;
 use crate::calls::ScopeId;
-use crate::session::{End, Session, State};
+use crate::session::{Session, State};
 use crate::settings::Settings;
 use crate::ui_state;
 use crate::workspace::Workspace;
 
 pub(super) const COMMANDS: &str = "chat.commands";
 
-/// A trust check's number, what it read, and whether that is trusted.
-type Check = (u64, Project, bool);
+/// What a trust check read.
+struct Check {
+    n: u64,
+    /// The chat's own repo, and whether it is trusted.
+    own: Option<(Project, bool)>,
+    /// Of the mission's checkouts those not trusted.
+    others: Vec<(String, Project)>,
+}
+
+/// The checkouts of a mission whose settings are not trusted, each as the repo a yes is kept for:
+/// the main one when it has the same settings, so that the next mission has the yes too.
+fn untrusted(
+    core: &AppState,
+    (ws, id): &(String, String),
+    provider: &Provider,
+) -> Vec<(String, Project)> {
+    let settings = core.get_settings();
+    let repos = sessions::chat_repos(core, ws, id).unwrap_or_default();
+    let of = |repo: RepoInfo| {
+        let (path, main) = (Path::new(&repo.path), repo.worktree_of.as_deref());
+        if knowledge::is_read_only_in(&settings, ws, path, None) {
+            return None;
+        }
+        let p = trust::project(&core.env(), path).ok()?;
+        if p.refuses(provider.trust).is_some()
+            || trust::trusted_worktree(core, &repo.path, main, &p)
+        {
+            return None;
+        }
+        Some(match trust::same_in(core, main, &p) {
+            Some((main, own)) => (main.to_owned(), own),
+            None => (repo.path, p),
+        })
+    };
+    repos.into_iter().filter_map(of).collect()
+}
 
 pub(super) fn init(cx: &mut App) {
     cx.observe(&Settings::global(cx), |_, cx| {
@@ -261,29 +299,48 @@ impl Chat {
         })
     }
 
-    /// Reads the repo's own settings and whether the user trusts them.
+    /// Reads the settings of the repo and of the mission's checkouts, and whether the user trusts them.
     fn check(&mut self, cx: &mut Context<Self>) -> Task<Option<Check>> {
         self.checks += 1;
         let n = self.checks;
         let core = crate::core(cx).clone();
-        let repo = self.repo.clone();
+        let (repo, provider) = (self.repo.clone(), self.provider);
+        let worker = self.current().is_some_and(|s| s.read(cx).is_worker());
+        let mission = self.owner.clone().filter(|_| !worker);
         blocking::run(cx, move || {
-            let p = trust::project(&core.env(), Path::new(&repo)).ok()?;
-            let trusted = trust::trusted(&core.config_dir, &repo, &p);
-            Some((n, p, trusted))
+            let own = trust::project(&core.env(), Path::new(&repo)).ok().map(|p| {
+                let trusted = trust::trusted(&core.config_dir, &repo, &p);
+                (p, trusted)
+            });
+            let mut others = mission.map_or(vec![], |of| untrusted(&core, &of, provider));
+            others.retain(|(path, _)| *path != repo);
+            (own.is_some() || !others.is_empty()).then_some(Check { n, own, others })
         })
     }
 
-    /// Shows the repo's settings for review until they are trusted or put off.
-    fn saw(&mut self, (n, p, trusted): Check) {
+    /// Shows the settings not trusted for review until they are or are put off.
+    fn saw(&mut self, Check { n, own, others }: Check) {
         if n < self.seen {
             return;
         }
         self.seen = n;
-        let trusted = trusted || self.accepted.as_ref() == Some(&p.key);
-        self.untrusted = !trusted;
-        let asked_before = self.dismissed.as_ref() == Some(&p.key);
-        self.review = (!trusted && !asked_before).then_some(p);
+        let known = |all: &BTreeSet<_>, repo: &str, p: &Project| {
+            all.contains(&(repo.into(), p.key.clone()))
+        };
+        if let Some((p, trusted)) = &own {
+            self.untrusted = !(*trusted || known(&self.accepted, &self.repo, p));
+        }
+        // An agent that runs nowhere else has to ask again.
+        let again = self.provider.repo_trust == RepoTrust::RequireTrust;
+        let own = own
+            .filter(|(p, _)| self.untrusted && (again || !known(&self.dismissed, &self.repo, p)));
+        let mut others = others.into_iter().filter(|(repo, p)| {
+            !known(&self.accepted, repo, p) && !known(&self.dismissed, repo, p)
+        });
+        (self.review, self.review_of) = match own {
+            Some((p, _)) => (Some(p), None),
+            None => others.next().map(|(repo, p)| (p, repo)).unzip(),
+        };
     }
 
     pub fn check_trust(&mut self, cx: &mut Context<Self>) {
@@ -319,17 +376,23 @@ impl Chat {
         if self.is_mirror() {
             return Task::ready(Err(stale()));
         }
+        let p = p.clone();
+        let other = self.review_of.take();
+        let own = other.is_none();
+        let repo = other.unwrap_or_else(|| self.repo.clone());
+        let answered = (repo.clone(), p.key.clone());
+        self.review = None;
         if !accept {
-            self.dismissed = Some(p.key.clone());
-            self.review = None;
+            self.dismissed.insert(answered);
+            if !own {
+                self.check_trust(cx);
+            }
             cx.notify();
             return Task::ready(Ok(()));
         }
         let core = crate::core(cx).clone();
-        let repo = self.repo.clone();
-        let p = p.clone();
-        self.accepted = Some(p.key.clone());
-        (self.review, self.untrusted) = (None, false);
+        self.accepted.insert(answered.clone());
+        self.untrusted &= !own;
         let saved = blocking::run(cx, move || {
             let current = trust::project(&core.env(), Path::new(&repo))?;
             if current.key != p.key {
@@ -346,17 +409,20 @@ impl Chat {
                 let saved = saved.await;
                 this.update(cx, |c, cx| {
                     if saved.is_ok() {
-                        if let Some(s) = c.live(cx).filter(|s| !s.read(cx).spec.trusted) {
+                        let live = c.live(cx);
+                        if let Some(s) = live.filter(|s| !own || !s.read(cx).spec.trusted) {
                             s.update(cx, |s, cx| {
                                 s.note(
                                     "Trusted: the repo's settings load from the next message."
                                         .into(),
                                 );
-                                s.wind_up(End::Closed, cx);
+                                s.end_after_turn(cx);
                             });
                         }
                     } else {
-                        c.accepted = None;
+                        c.accepted.remove(&answered);
+                    }
+                    if !own || saved.is_err() {
                         c.check_trust(cx);
                     }
                     cx.notify();

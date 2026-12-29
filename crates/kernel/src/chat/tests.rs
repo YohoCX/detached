@@ -215,7 +215,7 @@ fn another_model_takes_its_usual_effort_before_the_first_message(cx: &mut TestAp
     .unwrap();
     cx.update(crate::settings::refresh);
     wait_until(cx, |cx| {
-        let saved = Preset::read(Settings::get(cx)).providers;
+        let saved = Preset::read(crate::settings::Settings::get(cx)).providers;
         saved.contains_key("claude")
     });
     let chat = cx.update(|cx| local("ws".into(), MAIN.into(), ".".into(), 0, vec![], cx));
@@ -382,7 +382,7 @@ fn the_agent_picked_for_the_next_turn_sets_what_one_can_do(cx: &mut TestAppConte
     });
     cx.update(crate::settings::refresh);
     wait_until(cx, |cx| {
-        let known = Preset::read(Settings::get(cx)).providers;
+        let known = Preset::read(crate::settings::Settings::get(cx)).providers;
         provider_config(cx).shows(&CODEX) && known.contains_key(CODEX.id)
     });
 

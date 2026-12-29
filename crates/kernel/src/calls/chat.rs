@@ -689,8 +689,7 @@ fn send(chat: &mut Chat, mut submission: Submission, cx: &mut gpui::Context<Chat
     submission.prompt.chips.clear();
     check(chat, &submission.prompt, cx)?;
     chat.submit(submission, cx)
-        .then_some(())
-        .ok_or_else(|| error("The chat cannot accept a prompt"))
+        .map_err(|_| error("The chat cannot accept a prompt"))
 }
 
 pub(super) fn answer(

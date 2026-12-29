@@ -252,7 +252,12 @@ fn a_chat_that_waits_says_so_while_the_person_is_away() {
 
 /// A person at a chat in a repository that is a folder of its own, whose settings run `hi`.
 fn alone(place: Place) -> Person {
+    alone_with(place, |_| ())
+}
+
+fn alone_with(place: Place, more: impl FnOnce(&Sandbox)) -> Person {
     let mut me = Person::at(place, |sb| {
+        more(sb);
         let alone = sb.path("alone");
         std::fs::rename(common::repo(sb, "api"), &alone).unwrap();
         std::fs::create_dir(alone.join(".claude")).unwrap();
@@ -264,10 +269,69 @@ fn alone(place: Place) -> Person {
     me
 }
 
-fn runs(sb: &Sandbox, command: &str) {
+fn hook(command: &str) -> String {
     let hook = json!({"type": "command", "command": command});
-    let all = json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string();
-    std::fs::write(sb.path("alone/.claude/settings.json"), all).unwrap();
+    json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string()
+}
+
+fn runs(sb: &Sandbox, command: &str) {
+    std::fs::write(sb.path("alone/.claude/settings.json"), hook(command)).unwrap();
+}
+
+everywhere!(
+    what_the_repository_of_a_mission_runs_waits_until_it_is_trusted,
+    |place| {
+        let words = "Retry payments\nfake: repos";
+        let me = &mut begins_over(place, words, "{}", |sb, api| {
+            std::fs::create_dir(api.join(".claude")).unwrap();
+            sb.commit(api, ".claude/settings.json", &hook("echo hi"), "Hooks");
+            sb.git(api, &["push", "-q"]);
+        });
+        me.sees("Trust the agent settings of api?");
+        me.sees("Hook Stop: echo hi");
+        me.hears("given 0 repositories");
+        me.press("Not now");
+        me.sees_no("Hook Stop");
+        me.says("Look\nfake: say Two done");
+        me.hears("Two done");
+        me.sees_no("Hook Stop");
+        match place {
+            Place::OtherMachine => me.starts_anew_there(),
+            _ => me.restarts(),
+        }
+        me.goes_to("Retry payments");
+        me.press("Trust");
+        me.sees_no("Hook Stop");
+        me.says("Look\nfake: repos");
+        me.hears("given 1 repositories");
+        me.key("secondary-n");
+        me.press("api");
+        me.key("secondary-n");
+        me.types("Refunds\nfake: repos");
+        me.key("enter");
+        me.hears("given 1 repositories");
+        me.sees_no("Hook Stop");
+    }
+);
+
+#[test]
+fn an_agent_that_needs_trust_asks_until_it_has_it() {
+    for place in [Place::Here, Place::OtherMachine] {
+        let me = &mut alone_with(place, common::codex);
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.press("Not now");
+        me.sees_no("Hook Stop");
+        me.says("Look\nacp: say Here I am");
+        me.sees("Hook Stop: echo hi");
+        me.press("Trust");
+        if place == Place::OtherMachine {
+            me.press("Put back in the box");
+        }
+        me.key("enter");
+        me.hears("Here I am");
+    }
 }
 
 #[test]
@@ -276,8 +340,12 @@ fn what_a_repository_runs_waits_until_it_is_trusted() {
         let me = &mut alone(place);
         me.says("fake: settings");
         me.hears("project settings off");
+        me.says("fake: wait gate; say It goes on");
+        me.sees("Working");
         me.press("Trust");
         me.sees_no("Hook Stop");
+        std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+        me.hears("It goes on");
         me.says("fake: settings");
         me.hears("project settings on");
     }
