@@ -26,8 +26,8 @@ pub enum RepoScope {
     Workspace,
 }
 
-/// Main workspace repositories not already represented in the current mission.
-fn extra_workspace_repos<'a>(w: View<'a>) -> Vec<&'a RepoInfo> {
+/// Workspace repositories not already in the current mission.
+fn workspace_extras<'a>(w: View<'a>) -> Vec<&'a RepoInfo> {
     let mut seen = HashSet::new();
     for r in w.session_repos() {
         seen.insert(w.path_key(&r.path));
@@ -46,9 +46,10 @@ fn workspace_repos<'a>(w: View<'a>) -> Vec<&'a RepoInfo> {
     if w.session_id() == MAIN || w.session_repos().is_empty() {
         return w.repos_at_hand().iter().collect();
     }
-    let mut out: Vec<&RepoInfo> = w.session_repos().iter().collect();
-    out.extend(extra_workspace_repos(w));
-    out
+    w.session_repos()
+        .iter()
+        .chain(workspace_extras(w))
+        .collect()
 }
 
 impl RepoScope {
@@ -346,7 +347,7 @@ pub fn repo_menu(
         };
         if in_mission {
             all = builder.append_grouped(all, w.session_repos(), &[], None, cx);
-            let extras: Vec<RepoInfo> = extra_workspace_repos(w).into_iter().cloned().collect();
+            let extras: Vec<RepoInfo> = workspace_extras(w).into_iter().cloned().collect();
             if !extras.is_empty() {
                 all = all.line();
                 all = builder.append_grouped(all, &extras, &[], Some("Workspace"), cx);

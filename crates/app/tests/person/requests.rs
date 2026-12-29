@@ -259,6 +259,10 @@ everywhere!(
             ("Pipelines", "No pipelines"),
         ] {
             me.goes_to(page);
+            if page == "Pipelines" {
+                me.sees("This branch is not pushed");
+                me.press("All branches");
+            }
             me.sees("web: 404");
             me.sees("ui: 404");
             assert_eq!(me.stands_still().times(empty), 0);

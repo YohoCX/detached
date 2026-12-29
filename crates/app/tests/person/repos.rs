@@ -1088,9 +1088,10 @@ everywhere!(
             std::fs::write(main.join(".git/HEAD"), "broken\n").unwrap();
         });
         let checks = |me: &Person| {
+            // Broken main fails before git branch is traced; log -g runs in the worktree.
             me.gits()
                 .into_iter()
-                .filter(|c| c.starts_with("git branch -a --contains"))
+                .filter(|c| c.starts_with("git log -g "))
                 .count()
         };
         me.goes_to("Repositories");

@@ -1492,7 +1492,7 @@ fn transitions_name_their_state_in_menus_notices_and_chats() {
     me.press("Move DET-102 to");
     me.press("Next state");
     me.sees("In Review (Send to QA)");
-    me.press("In Review (Send to QA)");
+    me.press_item("In Review (Send to QA)");
     me.press_by("Cancel", "Create");
     me.sees("Moved DET-102 to In Review");
     me.sees_no("Moved DET-102 to Send to QA");

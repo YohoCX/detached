@@ -98,7 +98,7 @@ impl Chat {
 
     /// Whether nothing can start here, as the agent of the next message lacks its CLI or adapter.
     pub fn agent_missing(&self, cx: &App) -> bool {
-        self.agent_hindrance(cx).is_some_and(|h| h.is_missing())
+        (self.next.is_some() || self.live(cx).is_none()) && self.lacks(self.agent(), cx)
     }
 
     pub(super) fn lacks(&self, p: &Provider, cx: &App) -> bool {

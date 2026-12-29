@@ -886,7 +886,7 @@ fn machines_actions_for_this_computer_act_locally_from_a_remote_window() {
 
     me.goes_to("Machines");
     me.sees("Other devices cannot connect to it");
-    me.press("Turn on…");
+    me.press_by(detached_app::util::LOCAL_NAME, "Turn on…");
     me.sees("Let other computers in");
     me.sees_no("Network of Home");
     assert!(me.cx.read(|cx| Workspace::get(cx).scope().id().is_local()));

@@ -821,8 +821,19 @@ fn switching_mission_or_workspace_while_a_local_mission_starts_stays_there() {
     me.sees("What should we work on in api work?");
     drop(held);
     created(me, 1);
+    let current = me
+        .cx
+        .read(|cx| Workspace::get(cx).session_name().to_owned());
+    assert_eq!(current, "api work");
     me.sees("What should we work on in api work?");
-    assert_eq!(me.stands_still().times("First answer"), 0);
+    // the sidebar row for First late previews its last answer
+    let edge = me.line("menu.edge").at.center().x;
+    let look = me.stands_still();
+    let shown = look
+        .texts
+        .iter()
+        .any(|t| t.visible() && t.bounds().left() >= edge && t.text().contains("First answer"));
+    assert!(!shown, "{}", look.describe());
 
     let held = start_late(me, "Second late", "Second answer");
     me.key("secondary-o");

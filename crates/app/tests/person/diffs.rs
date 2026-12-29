@@ -806,12 +806,12 @@ everywhere!(
         me.sees("number 1");
         me.sees_no("number 150");
         me.key("secondary-l");
-        me.sees("Line and column");
+        me.stands_at("Line and column");
         me.types("150");
         me.key("enter");
         me.sees("number 150");
         me.key("secondary-l");
-        me.sees("Line and column");
+        me.stands_at("Line and column");
         me.types("999");
         me.key("enter");
         me.sees("Line 999 is not in this diff");
@@ -945,9 +945,14 @@ everywhere!(
         me.sees_no("Where the work began");
         me.press_line("The main branch");
         me.sees("Against main");
+        me.sees("first.txt");
         me.goes_to("Repositories");
         me.press("web");
+        me.sees("web_note.txt");
         me.goes_to("Repositories");
+        me.cx.update(|w, cx| {
+            detached_app::pages::forget(detached_app::pages::REPOSITORY, w, cx);
+        });
         me.press("api");
         me.sees("part_2.txt");
         me.sees_no("first.txt");
