@@ -535,15 +535,8 @@ impl DocKind for ChatDocs {
         Some(view.read(cx).input_focus(cx))
     }
 
-    /// Shown again, it keeps its view and takes the cursor.
-    fn replace(
-        &self,
-        view: &AnyView,
-        old: &Doc,
-        new: &Doc,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
+    /// Shown again, it keeps its view.
+    fn replace(&self, view: &AnyView, old: &Doc, new: &Doc, _: &mut Window, cx: &mut App) -> bool {
         if old != new {
             return false;
         }
@@ -556,11 +549,7 @@ impl DocKind for ChatDocs {
         let Ok(view) = view.clone().downcast::<view::ChatView>() else {
             return false;
         };
-        if !view.read(cx).shows(&chat) {
-            return false;
-        }
-        view.update(cx, |v, cx| v.focus(window, cx));
-        true
+        view.read(cx).shows(&chat)
     }
 }
 
