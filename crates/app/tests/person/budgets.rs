@@ -500,6 +500,7 @@ fn editing_one_file_leaves_hidden_tree_and_other_open_tabs_alone() {
     me.key("secondary-d");
     me.sees("a.txt (diff)");
     me.sees("a0");
+    me.press_tab("Files");
     me.press_tab("b.txt");
     me.finds_written("b1");
     me.comes_to_rest();
