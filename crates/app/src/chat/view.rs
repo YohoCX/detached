@@ -270,6 +270,12 @@ impl ChatView {
             })
             .ok();
         });
+        let ready = cx.weak_entity();
+        list.set_item_measurement_readiness(move |ix, cx| {
+            ready
+                .upgrade()
+                .is_none_or(|view| view.read(cx).row_ready(ix, cx))
+        });
         list
     }
 

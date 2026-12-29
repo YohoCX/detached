@@ -405,6 +405,24 @@ impl ChatView {
         );
     }
 
+    pub(super) fn row_ready(&self, ix: usize, cx: &App) -> bool {
+        let Some(transcript) = self.placed.as_ref() else {
+            return true;
+        };
+        let Some(&(k, i)) = transcript.rows.get(ix).and_then(|row| match row {
+            Row::Item(i) | Row::Answer(i, _) => transcript.items.get(*i),
+            _ => None,
+        }) else {
+            return true;
+        };
+        let Some(session) = self.session.read(cx).sessions.get(k) else {
+            return true;
+        };
+        self.texts
+            .get(&(session.entity_id(), i))
+            .is_none_or(|entry| entry.md.read(cx).is_ready(cx))
+    }
+
     pub(super) fn transcript(&mut self, cx: &App) -> Rc<Transcript> {
         let chat = self.session.read(cx);
         if let Some(transcript) = &self.transcript

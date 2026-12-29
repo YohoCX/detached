@@ -317,6 +317,12 @@ impl Markdown {
         &self.links
     }
 
+    pub fn is_ready(&self, cx: &App) -> bool {
+        self.preparing.is_none()
+            && self.pending.is_none()
+            && self.state.read(cx).rendered_text().source().len() == self.fed
+    }
+
     /// True once when a secondary click at `at` already opened a link menu.
     pub fn took_link_menu(&mut self, at: Point<Pixels>) -> bool {
         self.link_menu_at.take() == Some(at)
