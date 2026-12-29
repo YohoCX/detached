@@ -136,12 +136,14 @@ fn is_single_file(env: &Env, repo: &Path, refs: &LogRefs, path: &str) -> bool {
     .unwrap_or(true)
 }
 
-fn log_args(
-    env: &Env,
-    repo: &Path,
-    q: &LogQuery,
-    cancel: &Cancel,
-) -> Result<(Vec<String>, Option<usize>, Option<String>, bool)> {
+struct LogArgs {
+    args: Vec<String>,
+    head: Option<usize>,
+    hash: Option<String>,
+    graph: bool,
+}
+
+fn log_args(env: &Env, repo: &Path, q: &LogQuery, cancel: &Cancel) -> Result<LogArgs> {
     let ranged = matches!(&q.refs, LogRefs::Lines { .. });
     let follow = !ranged
         && q.path
@@ -238,7 +240,12 @@ fn log_args(
         args.push("--".into());
         args.extend(q.path.clone());
     }
-    Ok((args, head, hash, follow))
+    Ok(LogArgs {
+        args,
+        head,
+        hash,
+        graph: !ranged && !follow && text.is_none() && author.is_none(),
+    })
 }
 
 /// Whether the cap cut the history short.
@@ -262,15 +269,11 @@ fn stream_with(
     (cap, flush_after): (usize, Duration),
     emit: &(dyn Fn(LogEvent) + Sync),
 ) -> Result<bool> {
-    let (args, head, hash, follow) = log_args(env, repo, q, cancel)?;
-    let ranged = matches!(&q.refs, LogRefs::Lines { .. });
-    let text = q.text.as_deref().filter(|t| !ranged && !t.is_empty());
-    let author = q.author.as_deref().filter(|a| !ranged && !a.is_empty());
-    let graph = (!ranged && !follow && text.is_none() && author.is_none()).then(Graph::default);
+    let spec = log_args(env, repo, q, cancel)?;
     let st = Mutex::new(Batch {
         query_id,
-        hash,
-        graph,
+        hash: spec.hash,
+        graph: spec.graph.then(Graph::default),
         rows: Vec::new(),
         read: 0,
         cap,
@@ -282,7 +285,7 @@ fn stream_with(
     });
     let on_line = |l: &[u8]| st.lock().unwrap().push(l);
     let on_tick = || st.lock().unwrap().flush_if_due();
-    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
     let run_log = |args: &[&str]| -> Result<()> {
         let opts = Opts {
             cancel: Some(cancel),
@@ -304,7 +307,7 @@ fn stream_with(
             }
             Err(err)
         };
-        let Some(head) = head.filter(|_| !cancel.load(Ordering::SeqCst)) else {
+        let Some(head) = spec.head.filter(|_| !cancel.load(Ordering::SeqCst)) else {
             return flush_err(error);
         };
         let unborn = out(
