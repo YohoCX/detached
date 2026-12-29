@@ -702,7 +702,7 @@ fn run(
         (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
         p.workspace = ws.clone();
         p.busy += 1;
-        p.log.clear();
+        (p._drain, p.log) = (None, VecDeque::new());
         p.log_revision += 1;
         changed(cx);
     });

@@ -445,6 +445,7 @@ impl Chat {
             s.update(cx, |s, cx| s.limit_out(at, cx));
         }
         let begun = kept.begun;
+        let (was, chosen) = (self.runs(cx), self.chosen());
         let read = blocking::run(cx, move || {
             let read = |all: Vec<Message>| all.into_iter().map(Message::read).unzip();
             (read(kept.queue), read(kept.returned))
@@ -460,9 +461,19 @@ impl Chat {
                     crate::activity::say(gone, true, cx);
                 }
                 let empty = |s: &Submission| s.prompt.text.is_empty() && s.prompt.parts.is_empty();
-                let queue = queue.into_iter().filter(|s| !empty(s)).collect();
+                let queue: Vec<_> = queue.into_iter().filter(|s| !empty(s)).collect();
+                // A chat that began something else meanwhile keeps it; the messages wait in its box.
                 match begun {
-                    Some(begun) => chat.begin_again(begun, queue, cx),
+                    _ if chat.runs(cx) != was => chat.kept.returned.extend(queue),
+                    Some(begun) => {
+                        if chat.chosen() == chosen {
+                            chat.provider = provider(&begun.provider);
+                            (chat.mode, chat.model, chat.effort) =
+                                (begun.mode, begun.model, begun.effort);
+                        }
+                        // Goes on with the worktrees the app was making when it closed.
+                        chat.prepare_with(begun.begin, queue, cx);
+                    }
                     None => chat.bring_back(queue, goes_on, cx),
                 }
                 chat.kept.returned.splice(0..0, returned);
@@ -491,11 +502,15 @@ impl Chat {
         })
     }
 
-    /// Goes on with the worktrees the app was making when it closed.
-    fn begin_again(&mut self, begun: Begun, held: Vec<Submission>, cx: &mut Context<Self>) {
-        self.provider = provider(&begun.provider);
-        (self.mode, self.model, self.effort) = (begun.mode, begun.model, begun.effort);
-        self.prepare_with(begun.begin, held, cx);
+    /// The conversation it shows, and whether its worktrees are being made.
+    fn runs(&self, cx: &App) -> (Option<String>, bool) {
+        let id = self.conversation(cx).map(|id| id.to_string());
+        (id, self.start.is_some())
+    }
+
+    fn chosen(&self) -> (&'static str, [Option<String>; 3]) {
+        let settings = [&self.mode, &self.model, &self.effort];
+        (self.provider.id, settings.map(Clone::clone))
     }
 
     pub(super) fn bring_back(
