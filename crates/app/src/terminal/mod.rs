@@ -40,7 +40,7 @@ use gpui_kit::{
 use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind, enter_session, has_terminals, hide_terminal, show_terminal};
 use crate::remote;
-use kernel::calls::{Machine, Scope, ScopeId};
+use kernel::calls::{HostedPty, Machine, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::pty::{Ptys, Work};
 use kernel::workspace::Workspace;
@@ -196,13 +196,24 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     regs
 }
 
+fn live_shell(doc: &Doc, cx: &App) -> Option<HostedPty> {
+    let here = &Workspace::get(cx).local_id().workspace;
+    shared::shell_of(doc).filter(|s| !s.is_local() || Ptys::get(cx).keeps(here, s.id))
+}
+
 /// A shell in a tab of its own.
 struct TerminalDocs;
 
 impl DocKind for TerminalDocs {
+    fn keeps(&self, doc: &Doc, cx: &App) -> bool {
+        Workspace::get(cx).scope().id().is_local()
+            || docked_doc(doc, cx).is_some()
+            || live_shell(doc, cx).is_some()
+    }
+
     fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
         let existing = docked_doc(doc, cx).cloned();
-        let shell = shared::shell_of(doc);
+        let lives = live_shell(doc, cx);
         let Doc::Terminal { id, cwd, .. } = doc else {
             unreachable!()
         };
@@ -213,8 +224,6 @@ impl DocKind for TerminalDocs {
         );
         let local = scope.id().is_local();
         let cwd = PathBuf::from(&*cwd);
-        let lives =
-            shell.filter(|s| !s.is_local() || Ptys::get(cx).keeps(&here.id().workspace, s.id));
         let session = if let Some(s) = existing {
             Some(s)
         } else if let Some(shell) = lives {

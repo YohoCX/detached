@@ -93,11 +93,10 @@ fn workspace(cx: &App) -> impl IntoElement + use<> {
         .child(tiny(letter).strong());
     let choose = agent("workspaces", name.to_owned(), "")
         .on_click(|_, w, cx| actions::dispatch(w, cx, "workspace.switch"));
-    row().gap(space::XS).child(logo).child(
+    row().min_w_auto().gap(space::XS).child(logo).child(
         div()
             .relative()
             .flex()
-            .min_w_0()
             .max_w(width::tag())
             .child(choose)
             .child(anchor("workspaces")),
