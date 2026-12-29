@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use detached_core::adapters::testutil::Fixture;
+use detached_core::adapters::testutil::{Fixture, Member};
 use detached_core::adapters::{self, ANTIGRAVITY, BLOCK, CODEX, Config};
 use detached_core::backend::Limit;
 use kernel::agents::Agents;
@@ -357,3 +357,66 @@ fn the_adapter_of_an_agent_is_put_in_renewed_and_put_back() {
     me.press("Back to 0.1.0");
     me.sees("Version 0.1.0");
 }
+
+#[test]
+fn a_chat_whose_adapter_is_missing_offers_install_instead_of_restart() {
+    let me = &mut begins_over(Place::Here, WORDS, "{}", |sb, _| common::codex(sb));
+    me.hears("Payments wait");
+    me.press("Default model");
+    me.press("Agent");
+    me.press("Codex");
+    me.says("Start\nacp: say Ready");
+    me.hears("Ready");
+
+    let next = me.closes();
+    std::fs::remove_dir_all(me.sb.state.data_dir.join("adapters")).unwrap();
+    me.opens(next);
+    let shop = Fixture::new();
+    let (url, key) = (shop.url(), shop.key.clone());
+    me.cx
+        .update(|_, cx| Agents::global(cx).update(cx, |a, _| (a.url, a.key) = (url, key)));
+    let codex = CODEX.adapter().unwrap();
+    let fake = detached_core::testutil::bin("detached-fakes", "fake_acp");
+    let exe = format!("{codex}{}", std::env::consts::EXE_SUFFIX);
+    let bin = Member::file(&exe, &std::fs::read(&fake).unwrap());
+    shop.publish(1, &[shop.entry_with(codex, "0.1.0", &[bin])]);
+
+    me.goes_to("Retry payments");
+    me.sees("Codex has no adapter installed");
+    me.sees("Install");
+    me.sees_no("Restart");
+    me.sees_no("the Agents page");
+    me.says("Again\nacp: say Back");
+    me.press("Install");
+    me.sees("Installed agents");
+    me.press("Check for updates");
+    me.press_by("Use Codex", "Install");
+    me.sees("Version 0.1.0");
+    me.press("Back");
+    me.sees_no("Install");
+    me.hears("Back");
+}
+
+everywhere!(
+    login_state_refreshes_after_a_login_error_window_focus_and_settings,
+    |place| {
+        let me = &mut begins_to(place, WORDS, "{}");
+        me.hears("Payments wait");
+        let out = me.sb.path("claude/fake-logged-out");
+        std::fs::write(&out, "").unwrap();
+        me.says("Check\nfake: api-error 401 Not logged in · Please run /login");
+        me.sees("Claude is not logged in");
+        me.sees("Log in");
+
+        std::fs::remove_file(&out).unwrap();
+        me.comes_back();
+        me.sees_no("Claude is not logged in");
+
+        me.opens_settings("Agents", "Installed agents");
+        me.sees("2.1.400 · Logged in");
+        me.press("Back");
+        std::fs::write(&out, "").unwrap();
+        me.opens_settings("Agents", "Installed agents");
+        me.sees("2.1.400 · Not logged in");
+    }
+);

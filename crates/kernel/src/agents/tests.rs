@@ -276,3 +276,43 @@ fn a_look_begun_before_a_choice_was_saved_does_not_undo_it(cx: &mut TestAppConte
     wait_until(cx, |cx| !agents.read(cx).loading);
     agents.read_with(cx, |a, _| assert_eq!(found(a).as_ref(), Some(&cli)));
 }
+
+#[gpui::test]
+fn missing_is_true_when_the_required_adapter_is_not_installed(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    let cli = dir.path().join("codex");
+    std::fs::write(&cli, "").unwrap();
+    let config = Config {
+        cli: [(CODEX.id.into(), cli.to_string_lossy().into())].into(),
+        codex: true,
+        codex_acp: true,
+        ..Config::default()
+    };
+    cx.read(|cx| crate::core(cx).set_block(BLOCK, &config))
+        .unwrap();
+    let agents = cx.read(Agents::global);
+    agents.update(cx, |a, cx| a.load(cx));
+    wait_until(cx, |cx| Agents::global(cx).read(cx).loaded());
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert!(a.missing(&CODEX, &config));
+        let native = Config {
+            codex_acp: false,
+            ..config.clone()
+        };
+        assert!(!a.missing(&CODEX, &native));
+    });
+    let kept = Installed {
+        current: "0.1.0".parse().ok(),
+        ..Installed::default()
+    };
+    agents.update(cx, |a, cx| a.finish(CODEX.id, Task::ready(Ok(kept)), cx));
+    wait_until(cx, |cx| {
+        Agents::global(cx)
+            .read(cx)
+            .row(CODEX.id)
+            .is_some_and(|r| r.installed.current.is_some())
+    });
+    assert_eq!(version(CODEX.id, cx).as_deref(), Some("0.1.0"));
+    cx.read(|cx| assert!(!agents.read(cx).missing(&CODEX, &config)));
+}

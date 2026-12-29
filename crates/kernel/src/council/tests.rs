@@ -2485,3 +2485,62 @@ fn ended_runs_past_the_cap_leave_councils_and_stay_queryable_from_disk(cx: &mut 
     };
     assert_eq!(query(other, &q, cx)["data"]["councils"], json!([]));
 }
+
+#[gpui::test]
+fn a_gate_ignores_a_dismissed_finding_unless_its_severity_rose(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    mode(&f, "gate", &["find", "verify", "gate"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    role(
+        &f,
+        "verifier",
+        &format!("fake: {};{}", verdict("f1-1", "confirmed"), done()),
+    );
+    let r1 = start(&f, "review", cx);
+    let _ = ended(&r1, cx);
+    let (task, run1) = r1.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
+    let rec = record::Record {
+        dir: record_dir(&f, &task, &run1),
+    };
+    rec.append(
+        record::now(),
+        &record::Event::Disposition {
+            finding: "f1-1".into(),
+            disposition: record::Disposition::Dismissed,
+            reason: Some("intended".into()),
+        },
+    )
+    .unwrap();
+
+    let same = format!(
+        "act {}",
+        json!({"action": "report_verdict", "args": {"finding": "f1-1", "verdict": "confirmed", "quote": LINE, "same_as": "e1"}})
+    );
+    role(&f, "verifier", &format!("fake: {};{}", same, done()));
+    let r2 = start(&f, "gate", cx);
+    let s2 = ended(&r2, cx);
+    assert_eq!(
+        s2.ended,
+        Some(End::Done {
+            gate: Some(Gate::Ship)
+        })
+    );
+    let text = live::summary("r2", "Gate `feat`", &s2, None, true);
+    assert!(
+        text.contains("dismissed before"),
+        "summary should mark the dismissed finding: {text}"
+    );
+
+    let critical = finding(1, LINE).replace("\"major\"", "\"critical\"");
+    role(&f, "f1", &format!("fake: {};{}", critical, done()));
+    let r3 = start(&f, "gate", cx);
+    let s3 = ended(&r3, cx);
+    assert_eq!(
+        s3.ended,
+        Some(End::Done {
+            gate: Some(Gate::Block)
+        })
+    );
+}

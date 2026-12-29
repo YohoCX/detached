@@ -95,15 +95,26 @@ pub(crate) fn summary(
         }
         return text + &details;
     }
+    findings_summary(&mut text, s, &details);
+    text + &details
+}
+
+fn findings_summary(text: &mut String, s: &State, details: &str) {
     let heads: Vec<&Found> = s.heads().collect();
+    let dismissed: Vec<&Found> = heads
+        .iter()
+        .copied()
+        .filter(|f| f.unverified.is_none() && s.dismissed_before(f))
+        .collect();
     let judged = |of: &[Judged]| {
         let is = |f: &&Found| {
             f.unverified.is_none()
+                && !s.dismissed_before(f)
                 && (f.verdict.as_ref()).is_some_and(|(v, _)| of.contains(&v.verdict))
         };
         heads.iter().copied().filter(is).collect::<Vec<_>>()
     };
-    let mut counted = 0;
+    let mut counted = dismissed.len();
     let verdicts: [(&str, &[Judged]); 4] = [
         ("confirmed", &[Judged::Confirmed]),
         ("refined", &[Judged::Refined]),
@@ -126,25 +137,34 @@ pub(crate) fn summary(
         };
         text.push_str(&format!("{name}: {}{by}\n", these.len()));
     }
+    if !dismissed.is_empty() {
+        text.push_str(&format!("dismissed before: {}\n", dismissed.len()));
+    }
     if heads.len() > counted {
         text.push_str(&format!("unverified: {}\n", heads.len() - counted));
     }
     let mut top = judged(&[Judged::Confirmed, Judged::Refined]);
     top.sort_by_key(|f| f.finding.severity as u8);
-    let lines: Vec<String> = (top.into_iter())
-        .map(|f| {
-            let at = &f.finding;
-            format!(
-                "{} {}:{} {}\n",
-                word(at.severity),
-                at.file,
-                at.line,
-                cut(&at.title, 160)
-            )
-        })
+    let line = |f: &Found, note: &str| {
+        let at = &f.finding;
+        format!(
+            "{} {}:{} {}{note}\n",
+            word(at.severity),
+            at.file,
+            at.line,
+            cut(&at.title, 160)
+        )
+    };
+    let lines: Vec<String> = top
+        .into_iter()
+        .map(|f| line(f, ""))
+        .chain(
+            dismissed
+                .into_iter()
+                .map(|f| line(f, " (dismissed before)")),
+        )
         .collect();
-    push_lines(&mut text, lines, &details);
-    text + &details
+    push_lines(text, lines, details);
 }
 
 fn debate_summary(text: &mut String, s: &State, details: &str) {

@@ -617,7 +617,7 @@ impl State {
         }
         let blocks = |f: &&Found| {
             let sev = serde_json::to_value(f.finding.severity).unwrap_or_default();
-            block.iter().any(|b| sev == b.as_str()) && verified(f)
+            block.iter().any(|b| sev == b.as_str()) && verified(f) && !self.dismissed_before(f)
         };
         if self.heads().any(|f| blocks(&f)) {
             Gate::Block

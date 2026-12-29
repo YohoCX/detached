@@ -19,6 +19,7 @@ use crate::git::runner::{self, Kind, out};
 use crate::sessions::Workset;
 use crate::state::{AppState, Cancel};
 use crate::types::*;
+pub use gitlab::strip_draft;
 use project::Remote;
 pub(crate) use project::pushes_to;
 
@@ -240,7 +241,7 @@ pub fn get_mr(state: &AppState, repo: &Path, number: u64) -> Result<MergeRequest
     }
     let (f, p) = open(state, &r)?;
     let m = f.mr(&p, number)?;
-    if m.state != MrState::Open {
+    if m.state == MrState::Merged {
         state.forge.done.lock().unwrap().insert(key, m.clone());
     }
     Ok(m)
@@ -472,8 +473,9 @@ pub(crate) fn mr_action_on(
         ));
     }
     let key = done_key(&r, number)?;
+    let res = f.act(&p, number, action);
     state.forge.done.lock().unwrap().remove(&key);
-    f.act(&p, number, action)
+    res
 }
 
 pub fn new_mr(state: &AppState, repo: &Path) -> Result<NewMr> {

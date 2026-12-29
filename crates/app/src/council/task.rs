@@ -271,12 +271,19 @@ impl TaskView {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let major = |c: Option<&Counts>| c.map_or(0, |c| c.major);
-        let facts = format!(
-            "{} · majors {} → {}",
-            kit::fmt::count(task.rounds.len(), "round", "rounds"),
-            major(task.counts.first()),
-            major(task.counts.last())
-        );
+        let last = task
+            .rounds
+            .last()
+            .and_then(|r| rounds.records.get(&(self.task.clone(), r.clone())));
+        let count = kit::fmt::count(task.rounds.len(), "round", "rounds");
+        let facts = match last.is_none_or(detached_core::council::record::State::seeks_findings) {
+            true => format!(
+                "{count} · majors {} → {}",
+                major(task.counts.first()),
+                major(task.counts.last())
+            ),
+            false => count,
+        };
         // An issue's or a document's task has no loop: no round gates it.
         let track = task
             .track
@@ -315,9 +322,9 @@ impl TaskView {
     fn round_row(
         &self,
         run: &Run,
-        counts: Counts,
+        record: Option<&detached_core::council::record::State>,
         ending: Option<Ending>,
-        most: usize,
+        (counts, most): (Counts, usize),
         cx: &Context<Self>,
     ) -> ListRow {
         let name = &run.round;
@@ -327,7 +334,7 @@ impl TaskView {
             0 => "–".into(),
             at => crate::util::ago_text(at / 1000, crate::util::now()),
         };
-        let found = finding::result(counts, ending);
+        let found = finding::result(counts, record, ending);
         let who = who(run);
         let label = format!("{name} · {who} · {found} · {time}");
         let mark = match ending {
@@ -384,7 +391,8 @@ impl TaskView {
         let at = (run.task.clone(), name.clone());
         let scope = self.scope.id();
         let live = kernel::council::live::find_in(scope, cx, &self.repo, &self.task, name);
-        let ending = finding::ending(run, rounds.records.get(&at), live.is_some());
+        let record = rounds.records.get(&at);
+        let ending = finding::ending(run, record, live.is_some());
         let findings = run.findings.iter().filter(|_| self.expanded(name, cx));
         let findings = findings.map(|f| {
             let fate = fate(task, i, &f.id);
@@ -410,7 +418,7 @@ impl TaskView {
         column()
             .min_w_0()
             .gap_0()
-            .child(self.round_row(run, task.counts[i], ending, most, cx))
+            .child(self.round_row(run, record, ending, (task.counts[i], most), cx))
             .child(
                 column()
                     .gap_0()

@@ -86,7 +86,16 @@ impl MergeWidget {
     /// Opens the sheet; none once the merge is set to follow the pipeline.
     pub fn button(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> Option<Button> {
         let held = mr.blocking.is_some() && !running(mr);
-        let ready = !held && mr.pipeline != Some(PipelineStatus::Failed);
+        let ready = !held
+            && matches!(
+                mr.pipeline,
+                None | Some(
+                    PipelineStatus::Success
+                        | PipelineStatus::Skipped
+                        | PipelineStatus::Pending
+                        | PipelineStatus::Running
+                )
+            );
         (!mr.auto_merge).then(|| {
             button("merge.open", "Merge…")
                 .when(ready, Button::main)
@@ -101,13 +110,31 @@ impl MergeWidget {
 
     /// Whether it can be merged now, and why not.
     pub fn status(&self, mr: &MergeRequest) -> AnyElement {
-        let (tone, status) = match (mr.auto_merge, &mr.blocking) {
-            (true, _) => (Tone::Runs, "Merges when the pipeline passes".into()),
-            (_, Some(why)) => (Tone::Waits, format!("Cannot merge: {}", held(why))),
-            _ if mr.pipeline == Some(PipelineStatus::Failed) => {
+        let (tone, status) = match (mr.auto_merge, &mr.blocking, &mr.pipeline) {
+            (true, _, _) => (Tone::Runs, "Merges when the pipeline passes".into()),
+            (_, Some(why), _) => (Tone::Waits, format!("Cannot merge: {}", held(why))),
+            (_, None, Some(PipelineStatus::Failed)) => {
                 (Tone::Waits, "Can be merged, but its pipeline failed".into())
             }
-            _ => (Tone::Good, "Ready to merge".to_string()),
+            (_, None, Some(PipelineStatus::Cancelled)) => (
+                Tone::Waits,
+                "Can be merged, but its pipeline was cancelled".into(),
+            ),
+            (_, None, Some(PipelineStatus::Manual)) => (
+                Tone::Waits,
+                "Can be merged, but its pipeline starts by hand".into(),
+            ),
+            (
+                _,
+                None,
+                None
+                | Some(
+                    PipelineStatus::Success
+                    | PipelineStatus::Skipped
+                    | PipelineStatus::Pending
+                    | PipelineStatus::Running,
+                ),
+            ) => (Tone::Good, "Ready to merge".to_string()),
         };
         row()
             .id("merge.status")

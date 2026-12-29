@@ -22,7 +22,7 @@ The serving kernel owns catalog checks, adapter files, settings edits and intera
 
 ## Flow
 
-1. The Agents page sends `Edit::Scan` on its first render while connected (finding a CLI runs it).
+1. The Agents page sends `Edit::Scan` each time it is shown while connected (finding a CLI runs it).
    The serving kernel reads installed adapters and finds the CLIs on a worker.
 2. A catalog check fetches the signed catalog (falling back to the stored one) and auto-updates
    an installed adapter whose newer version is past its cool-down. It never installs a first one.

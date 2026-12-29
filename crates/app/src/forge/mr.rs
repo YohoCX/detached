@@ -35,13 +35,13 @@ pub fn number(mr: &MergeRequest) -> String {
     mr.label()
 }
 
-/// The title without a draft's `Draft:`, `[draft]` or `(draft)`.
+/// The title without a draft's prefix (`Draft:`, `[draft]`, `(draft)`, `WIP:`, `[WIP]`).
 pub fn bare_title(mr: &MergeRequest) -> &str {
-    let lower = mr.title.to_ascii_lowercase();
-    let prefix = ["draft:", "[draft]", "(draft)"]
-        .into_iter()
-        .find(|d| mr.draft && lower.starts_with(d));
-    prefix.map_or(&mr.title, |d| mr.title[d.len()..].trim_start())
+    if mr.draft {
+        detached_core::forge::strip_draft(&mr.title)
+    } else {
+        &mr.title
+    }
 }
 
 pub(super) fn page(repo: &str, number: u64) -> Page {
@@ -163,6 +163,14 @@ mod tests {
             (number(&mr("x", false)), number(&github)),
             ("!7".into(), "#7".into())
         );
+    }
+
+    #[test]
+    fn strips_legacy_wip_prefixes_of_drafts_only() {
+        assert_eq!(bare_title(&mr("WIP: Add x", true)), "Add x");
+        assert_eq!(bare_title(&mr("[WIP]  Add x", true)), "Add x");
+        assert_eq!(bare_title(&mr("wip: Add x", true)), "Add x");
+        assert_eq!(bare_title(&mr("WIP: Add x", false)), "WIP: Add x");
     }
 
     #[test]

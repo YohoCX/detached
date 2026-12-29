@@ -1,7 +1,6 @@
 //! The Council tool: a repository's tasks.
 
 use detached_core::council::Run;
-use detached_core::council::record::Ending;
 use kit::basis::{scroll, small, tiny};
 use kit::controls::{dot, icon_button};
 use kit::patterns::{ListRow, banner, empty, list_row, section};
@@ -65,22 +64,6 @@ impl List {
     }
 }
 
-/// How the latest round of a task stands.
-pub(crate) fn stands(run: &Run, ending: Option<Ending>) -> (&'static str, Tone) {
-    let counts = run.counts();
-    match ending {
-        None => ("Running", Tone::Runs),
-        Some(Ending::Done | Ending::Incomplete) if finding::troubled(run) => {
-            ("An agent failed or gave a warning", Tone::Waits)
-        }
-        Some(Ending::Done | Ending::Incomplete) if counts.critical + counts.major > 0 => {
-            ("Critical or major findings", Tone::Bad)
-        }
-        Some(Ending::Done) => ("No critical or major findings", Tone::Good),
-        Some(ending) => finding::ended(ending),
-    }
-}
-
 impl List {
     /// The latest round of each task with how many there are, the newest first.
     fn tasks(rounds: &Rounds) -> Vec<(&Run, usize)> {
@@ -117,11 +100,13 @@ impl List {
         let at = (run.task.clone(), run.round.clone());
         let scope = Workspace::get(cx).scope().id();
         let live = kernel::council::live::find_in(scope, cx, &repo, &run.task, &run.round);
-        let ending = finding::ending(run, rounds.records.get(&at), live.is_some());
+        let record = rounds.records.get(&at);
+        let track = rounds.tasks.get(&run.task).and_then(|t| t.track.as_ref());
+        let ending = finding::ending(run, record, live.is_some());
         let name = finding::name_of(rounds, &run.task);
-        let found = format!("{}{ago}", finding::result(run.counts(), ending));
+        let found = format!("{}{ago}", finding::result(run.counts(), record, ending));
         let rounds = kit::fmt::count(n, "round", "rounds");
-        let (state, tone) = stands(run, ending);
+        let (state, tone) = finding::stands(run, record, track, ending);
         let task = run.task.clone();
         list_row(
             SharedString::from(format!("council.task.{task}")),
@@ -277,12 +262,14 @@ fn day(ms: i64, now: i64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use detached_core::council::record::Ending;
+
     use super::*;
 
     #[test]
     fn only_a_round_that_came_to_its_end_is_good() {
         let run = Run::default();
-        let stands = |ending| stands(&run, ending);
+        let stands = |ending| finding::stands(&run, None, None, ending);
         assert_eq!(stands(None), ("Running", Tone::Runs));
         for (ending, words, tone) in [
             (Ending::Done, "No critical or major findings", Tone::Good),
@@ -304,7 +291,7 @@ mod tests {
                 warnings: vec![warning.into()],
                 ..Run::default()
             };
-            stands(&run, Some(Ending::Done)).1
+            finding::stands(&run, None, None, Some(Ending::Done)).1
         };
         let note = "Agents may work here (marked): they run without a sandbox";
         assert_eq!(tone(note), Tone::Good);
