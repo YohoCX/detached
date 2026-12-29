@@ -1424,9 +1424,16 @@ fn github_list_is_one_graphql_request_filtered_like_rest() {
     one["commits"] = json!({"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]});
     let mut two = pr(2, "me", "MERGED");
     two["assignees"] = json!({"nodes": [{"login": "me"}]});
-    let nodes = json!([one, two, pr(3, "bob", "CLOSED")]);
+    let nodes = json!([one.clone(), two.clone(), pr(3, "bob", "CLOSED")]);
     let page = json!({"data": {"repository": {"pullRequests": {"nodes": nodes}}}});
-    let t = github(vec![route("POST /ghe/api/graphql", 200, page)]);
+    let found = |n: Value| json!({"data": {"search": {"nodes": [n]}}});
+    let t = github(vec![
+        route("POST /ghe/api/graphql", 200, page.clone()),
+        route("POST /ghe/api/graphql", 200, found(two.clone())),
+        route("POST /ghe/api/graphql", 200, found(one)),
+        route("POST /ghe/api/graphql", 200, found(two)),
+        route("POST /ghe/api/graphql", 200, page),
+    ]);
     let numbers = |f| -> Vec<u64> {
         let mrs = list_mrs(&t.sb.state, &t.repo, f).unwrap();
         mrs.iter().map(|m| m.number).collect()
@@ -1438,13 +1445,23 @@ fn github_list_is_one_graphql_request_filtered_like_rest() {
     assert_eq!(numbers(Assigned), [2]);
     assert_eq!(numbers(All), [1, 2, 3]);
     let reqs = t.fake.reqs();
-    let states: Vec<Value> = reqs
-        .iter()
-        .map(|r| r.json()["variables"]["states"].take())
-        .collect();
-    let open = json!(["OPEN"]);
-    let all = json!(["OPEN", "CLOSED", "MERGED"]);
-    assert_eq!(states, [&open, &open, &open, &open, &all].map(Value::clone));
+    assert_eq!(reqs[0].json()["variables"]["states"], json!(["OPEN"]));
+    assert_eq!(
+        reqs[1].json()["variables"]["q"],
+        json!("repo:owner/app is:pr is:open author:me")
+    );
+    assert_eq!(
+        reqs[2].json()["variables"]["q"],
+        json!("repo:owner/app is:pr is:open user-review-requested:me")
+    );
+    assert_eq!(
+        reqs[3].json()["variables"]["q"],
+        json!("repo:owner/app is:pr is:open assignee:me")
+    );
+    assert_eq!(
+        reqs[4].json()["variables"]["states"],
+        json!(["OPEN", "CLOSED", "MERGED"])
+    );
     assert!(t.fake.reqs().iter().all(|r| r.path == "/ghe/api/graphql"));
     let mrs = list_mrs(&t.sb.state, &t.repo, All).unwrap();
     let base = &t.fake.base;
@@ -2305,4 +2322,140 @@ fn no_request_is_made_without_the_commits_that_are_only_here() {
     let error = err(create_mr_from(&t.sb.state, &t.repo, &input, &new));
     assert!(error.contains("unpushed commits"), "{error}");
     assert!(t.fake.writes().is_empty());
+}
+
+#[test]
+fn a_refused_side_question_leaves_a_request_readable() {
+    let t = gitlab(vec![
+        get(&format!("{GL}/merge_requests/1"), gl_mr(1, 8)),
+        route(
+            &format!("GET {GL}/merge_requests/1/approvals"),
+            403,
+            json!({"message": "403 Forbidden"}),
+        ),
+        route(
+            "GET /gitlab/api/v4/projects/8",
+            404,
+            json!({"message": "404 Project Not Found"}),
+        ),
+        get(GL, gl_project()),
+        get(
+            &format!("{GL}/merge_requests/1/pipelines"),
+            json!([{"id": 9, "project_id": 8, "status": "success", "ref": "feature", "sha": "bbb",
+                    "source": "merge_request_event", "created_at": T0, "web_url": "{base}/p/9"}]),
+        ),
+    ]);
+    let mr = get_mr(&t.sb.state, &t.repo, 1).unwrap();
+    assert_eq!(mr.number, 1);
+    assert!(!mr.approved && mr.approved_by.is_empty() && mr.approvals_required.is_none());
+    assert!(mr.source_project.path.is_empty() && !mr.can_delete_source_branch);
+    let runs = mr_pipelines(&t.sb.state, &t.repo, 1).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].project.path.is_empty());
+
+    let t = github(vec![
+        get(&format!("{GH}/pulls/1"), gh_pr(1, "other/app")),
+        route(
+            &format!("GET {GH}/actions/runs"),
+            403,
+            json!({"message": "Forbidden"}),
+        ),
+        route(
+            &format!("GET {GH}/pulls/1/reviews"),
+            401,
+            json!({"message": "Unauthorized"}),
+        ),
+        route(
+            "GET /ghe/api/v3/repos/other/app",
+            404,
+            json!({"message": "Not Found"}),
+        ),
+        get(GH, gh_repo("owner/app", true)),
+    ]);
+    let mr = get_mr(&t.sb.state, &t.repo, 1).unwrap();
+    assert_eq!(mr.number, 1);
+    assert!(!mr.approved && mr.approved_by.is_empty() && mr.pipeline.is_none());
+    assert!(mr.source_project.path.is_empty() && !mr.can_delete_source_branch);
+
+    let t = gitlab(vec![
+        get(&format!("{GL}/merge_requests/1"), gl_mr(1, 8)),
+        route(
+            &format!("GET {GL}/merge_requests/1/approvals"),
+            500,
+            json!({}),
+        ),
+        get(GL, gl_project()),
+    ]);
+    assert!(get_mr(&t.sb.state, &t.repo, 1).is_err());
+    let t = gitlab(vec![
+        route(&format!("GET {GL}/merge_requests/1"), 404, json!({})),
+        get(GL, gl_project()),
+    ]);
+    assert!(get_mr(&t.sb.state, &t.repo, 1).is_err());
+    let t = github(vec![
+        get(&format!("{GH}/pulls/1"), gh_pr(1, "other/app")),
+        route(&format!("GET {GH}/actions/runs"), 500, json!({})),
+        get(&format!("{GH}/pulls/1/reviews"), json!([])),
+        get(GH, gh_repo("owner/app", true)),
+    ]);
+    assert!(get_mr(&t.sb.state, &t.repo, 1).is_err());
+    let t = github(vec![
+        route(&format!("GET {GH}/pulls/1"), 404, json!({})),
+        get(GH, gh_repo("owner/app", true)),
+    ]);
+    assert!(get_mr(&t.sb.state, &t.repo, 1).is_err());
+}
+
+#[test]
+fn github_filtered_lists_use_search_and_match_logins_without_case() {
+    let pr = |n: u64, author: &str| {
+        json!({"number": n, "title": format!("PR {n}"), "state": "OPEN", "isDraft": false,
+            "headRefName": "feature", "baseRefName": "main", "updatedAt": "2026-10-01T10:00:00Z",
+            "url": format!("{{base}}/ghe/owner/app/pull/{n}"), "author": {"login": author},
+            "headRepository": null, "assignees": {"nodes": []}, "reviewRequests": {"nodes": []},
+            "latestOpinionatedReviews": {"nodes": [{"state": "APPROVED", "author": {"login": author}}]},
+            "commits": {"nodes": []}})
+    };
+    let search = |node: Value| json!({"data": {"search": {"nodes": [node]}}});
+    let pulls = |node: Value| json!({"data": {"repository": {"pullRequests": {"nodes": [node]}}}});
+    let t = github(vec![
+        route("POST /ghe/api/graphql", 200, search(pr(1, "ME"))),
+        route("POST /ghe/api/graphql", 200, search(pr(2, "alice"))),
+        route("POST /ghe/api/graphql", 200, search(pr(3, "alice"))),
+        route("POST /ghe/api/graphql", 200, pulls(pr(51, "bob"))),
+        route("POST /ghe/api/graphql", 200, pulls(pr(51, "bob"))),
+    ]);
+    use MrFilter::*;
+    let mine = list_mrs(&t.sb.state, &t.repo, Mine).unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_eq!((mine[0].number, mine[0].approved), (1, true));
+    let review = list_mrs(&t.sb.state, &t.repo, ReviewRequested).unwrap();
+    assert_eq!(review.iter().map(|m| m.number).collect::<Vec<_>>(), [2]);
+    let assigned = list_mrs(&t.sb.state, &t.repo, Assigned).unwrap();
+    assert_eq!(assigned.iter().map(|m| m.number).collect::<Vec<_>>(), [3]);
+    let open = list_mrs(&t.sb.state, &t.repo, Open).unwrap();
+    assert_eq!(open.iter().map(|m| m.number).collect::<Vec<_>>(), [51]);
+    let all = list_mrs(&t.sb.state, &t.repo, All).unwrap();
+    assert_eq!(all.iter().map(|m| m.number).collect::<Vec<_>>(), [51]);
+
+    let reqs = t.fake.reqs();
+    for (i, qualifier) in ["author:me", "user-review-requested:me", "assignee:me"]
+        .into_iter()
+        .enumerate()
+    {
+        let body = reqs[i].json();
+        let q = body["query"].as_str().unwrap_or_default();
+        let vars = body["variables"].to_string();
+        assert!(q.contains("search("), "{q}");
+        for part in ["repo:owner/app", "is:pr", "is:open", qualifier] {
+            assert!(vars.contains(part), "{vars} missing {part}");
+        }
+    }
+    for i in [3, 4] {
+        let q = reqs[i].json()["query"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(q.contains("pullRequests("), "{q}");
+    }
 }

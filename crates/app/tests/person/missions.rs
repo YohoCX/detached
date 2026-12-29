@@ -6,6 +6,7 @@ use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
 use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
+use detached_forge_fake::Status;
 use kernel::workspace::Workspace;
 
 use crate::common;
@@ -497,3 +498,56 @@ fn a_mission_on_a_slow_machine_opens_when_it_comes() {
     me.news_comes();
     me.sees("Payments wait");
 }
+
+everywhere!(
+    unpushed_commits_on_a_request_wait_to_be_pushed_before_checks_pass,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+            of = Some(topic);
+        });
+        let topic = &mut of.unwrap();
+        me.press("Retry payments");
+        me.sees("Checks passed, ready to merge");
+
+        let new_head = me.sb.commit(&topic.trees[0], "more.txt", "more\n", "More");
+        me.comes_to("card asks to push", |look| look.buttons("Push") == 1);
+        me.sees("1 commit to push");
+        assert_eq!(me.stands_still().times("ready to merge"), 0);
+        me.goes_to("Home");
+        assert_eq!(me.stands_still().times("Ready to ship"), 0);
+        assert_eq!(me.stands_still().times("ready to merge"), 0);
+
+        me.goes_to("Retry payments");
+        let asked = |part: &str| {
+            topic
+                .forge
+                .requests()
+                .iter()
+                .filter(|r| r.path.contains(part))
+                .count()
+        };
+        let (mrs, pipes) = (asked("/merge_requests"), asked("/pipelines"));
+        me.press("Push");
+        me.comes_to("the forge is asked again after push", |_| {
+            asked("/merge_requests") > mrs && asked("/pipelines") > pipes
+        });
+        me.sees("Reading the checks");
+        assert_eq!(me.stands_still().times("ready to merge"), 0);
+        let server = me.sb.git(&me.sb.path("api.git"), &["rev-parse", "retry"]);
+        assert_eq!(server, new_head);
+
+        topic.seed.projects[0].mrs[0].head_sha = new_head;
+        topic.seed.projects[0].pipelines[0].r#ref = "refs/merge-requests/142/merge".into();
+        topic.seed.projects[0].pipelines[0].sha = "merge-commit-sha".into();
+        topic.forge.reset(topic.seed.clone());
+        me.press("What else can be done");
+        me.press("Look again");
+        me.sees("Checks passed, ready to merge");
+        me.goes_to("Home");
+        me.sees("Ready to ship");
+        me.sees("Checks passed, ready to merge");
+    }
+);
