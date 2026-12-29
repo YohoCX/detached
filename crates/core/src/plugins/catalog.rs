@@ -670,10 +670,17 @@ mod tests {
             path
         );
 
-        // Tampering with the cached file on disk is caught before spawn.
+        // A damaged cached file is removed and re-downloaded; a bad server leaves nothing.
         fs::write(&path, b"#!/bin/sh\necho NO\n").unwrap();
         let err = ensure_binary(&sb.state, &good, &Cancel::default(), None).unwrap_err();
-        assert!(err.to_string().contains("verification"), "{err}");
+        assert!(err.to_string().contains("wrong size"), "{err}");
+        assert!(!path.exists());
+        f.server.put("/bin/server", payload.to_vec());
+        let got = ensure_binary(&sb.state, &good, &Cancel::default(), None).unwrap();
+        assert_eq!(got, path);
+        fs::write(&path, b"#!/bin/sh\necho NO\n").unwrap();
+        let got = ensure_binary(&sb.state, &good, &Cancel::default(), None).unwrap();
+        assert_eq!((got, fs::read(&path).unwrap()), (path, payload.to_vec()));
     }
 
     #[test]

@@ -1974,6 +1974,30 @@ fn forge_reads_return_mr_threads_diff_issue_and_pipeline_job_logs(cx: &mut TestA
     assert_eq!(test_p["log"], "line2\nFAIL: assertion");
     assert_eq!(test_p["p"], "line1\nline2\nFAIL: assertion");
 
+    // A cut page and a cut tail end with a line naming how many lines were omitted.
+    let big: String = (0..60)
+        .map(|n| format!("big-{n:02}-{}\n", "y".repeat(1017)))
+        .collect();
+    forge.append(ForgeKind::Gitlab, "group/app", 52, &big, None);
+    let q_cut = format!(
+        r#"{{ repo(path: {path:?}) {{ pipelines(all: true) {{ jobs {{ name p: log(page: 1) t: log(tail: 60) }} }} }} }}"#
+    );
+    let out_cut = ask(cx, &who, &q_cut);
+    assert!(out_cut.get("errors").is_none(), "{out_cut}");
+    let jobs_cut = out_cut["data"]["repo"]["pipelines"][0]["jobs"]
+        .as_array()
+        .unwrap();
+    let test_cut = jobs_cut.iter().find(|j| j["name"] == "test").unwrap();
+    let p_last = test_cut["p"].as_str().unwrap().lines().last().unwrap();
+    assert!(p_last.contains("lines of page 1 omitted"), "{p_last}");
+    assert!(p_last.contains("tail:"), "{p_last}");
+    let t_last = test_cut["t"].as_str().unwrap().lines().last().unwrap();
+    assert!(
+        t_last.contains("earlier lines of this tail omitted"),
+        "{t_last}"
+    );
+    assert!(t_last.contains("page: 1"), "{t_last}");
+
     // Subject scoping: a participant for MR 2 cannot read MR 1.
     let other = ask(
         cx,

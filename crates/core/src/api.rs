@@ -602,8 +602,13 @@ pub fn create_mr_from(
     forge::create_mr_from(s, Path::new(repo), input, source)
 }
 
-pub fn list_pipelines(s: &AppState, repo: &str, all: bool) -> Result<Vec<Pipeline>> {
-    forge::list_pipelines(s, Path::new(repo), all)
+pub fn list_pipelines(
+    s: &AppState,
+    repo: &str,
+    all: bool,
+    branch: Option<&str>,
+) -> Result<Vec<Pipeline>> {
+    forge::list_pipelines(s, Path::new(repo), all, branch)
 }
 
 pub fn mr_pipelines(s: &AppState, repo: &str, number: u64) -> Result<Vec<Pipeline>> {

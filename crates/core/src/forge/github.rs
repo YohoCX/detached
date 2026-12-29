@@ -15,7 +15,7 @@ const THREADS: &str = "query($owner:String!,$name:String!,$number:Int!,$after:St
 repository(owner:$owner,name:$name){pullRequest(number:$number){\
 reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}\
 nodes{id isResolved isOutdated path line originalLine diffSide \
-comments(first:100){nodes{databaseId body createdAt author{login}}}}}}}}";
+comments(first:100){pageInfo{hasNextPage}nodes{databaseId body createdAt author{login}}}}}}}}";
 
 const PR_FIELDS: &str = "number title state isDraft headRefName baseRefName \
 updatedAt url author{login} headRepository{nameWithOwner} assignees(first:100){nodes{login}} \
@@ -74,6 +74,7 @@ fn one(v: &Value, time_key: &str) -> Thread {
             body: s(&v["body"]),
             time: time(&v[time_key]),
         }],
+        more: false,
     }
 }
 
@@ -467,6 +468,7 @@ impl Forge for GitHub {
                         outdated: x["isOutdated"] == true,
                     }),
                     notes,
+                    more: x["comments"]["pageInfo"]["hasNextPage"] == true,
                 });
             }
             if t["pageInfo"]["hasNextPage"] != true {
@@ -637,17 +639,9 @@ impl Forge for GitHub {
         Ok(self.mr(p, number).unwrap_or_else(made))
     }
 
-    fn pipelines(
-        &self,
-        p: &Project,
-        branch: Option<(&str, Option<&str>)>,
-    ) -> Result<Vec<Pipeline>> {
+    fn pipelines(&self, p: &Project, branch: Option<&str>) -> Result<Vec<Pipeline>> {
         let q = match branch {
-            Some((b, sha)) => format!(
-                "&branch={}{}",
-                enc(b),
-                sha.map(|s| format!("&head_sha={s}")).unwrap_or_default()
-            ),
+            Some(b) => format!("&branch={}", enc(b)),
             None => String::new(),
         };
         self.runs(p, &format!("per_page=20{q}"))

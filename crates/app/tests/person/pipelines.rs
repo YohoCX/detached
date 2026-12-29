@@ -866,7 +866,9 @@ everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
     me.goes_to("Repositories");
     me.sees("no branch");
     me.goes_to("Pipelines");
-    picks(me, "github", "gitlab");
+    me.press("github");
+    me.press("gitlab");
+    me.sees("This branch is not pushed");
     me.press("Run…");
     me.sees("Run pipeline");
     me.cannot_as("Run", "Choose a branch");
@@ -1345,5 +1347,66 @@ everywhere!(
         me.sees("The check `lint` failed in api");
         me.sees("error: bad lint");
         assert_eq!(me.stands_still().times("The check `pipeline` failed"), 0);
+    }
+);
+
+everywhere!(
+    branch_filtering_asks_the_forge_and_names_an_unpushed_branch,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let (forge, mut seed) = common::make_forge(sb, &sb.path("repos"));
+            let job = |id, name: &str| Job {
+                id,
+                name: name.into(),
+                stage: name.into(),
+                status: Status::Failed,
+                log: format!("{name} failed\n"),
+                downstream: false,
+            };
+            for (project, job_name) in seed.projects.iter_mut().zip(["gl-lint", "gh-lint"]) {
+                let sha = project.pipelines[0].sha.clone();
+                let mut list: Vec<Pipeline> = (1..=25)
+                    .map(|n| Pipeline {
+                        id: 300 + n,
+                        r#ref: "other".into(),
+                        sha: sha.clone(),
+                        status: Status::Success,
+                        jobs: vec![],
+                        source: None,
+                    })
+                    .collect();
+                list.push(Pipeline {
+                    id: 50,
+                    r#ref: "main".into(),
+                    sha,
+                    status: Status::Failed,
+                    jobs: vec![job(51, job_name)],
+                    source: None,
+                });
+                project.pipelines = list;
+            }
+            forge.reset(seed);
+            sb.git(&sb.path("repos/gitlab"), &["switch", "-qc", "local-only"]);
+            of = Some(forge);
+        });
+        let _forge = of.unwrap();
+        me.goes_to("More");
+        me.goes_to("Pipelines");
+        me.press("Current branch");
+        me.press_line("main");
+        me.sees("gh-lint failed");
+        me.sees_no("No matching pipelines");
+
+        me.press("github");
+        me.press("gitlab");
+        me.sees("This branch is not pushed");
+        me.sees_no("other");
+        me.press("All branches");
+        me.sees("other");
+        me.press("All branches");
+        me.press_line("main");
+        me.sees("gl-lint failed");
+        me.sees_no("No matching pipelines");
     }
 );

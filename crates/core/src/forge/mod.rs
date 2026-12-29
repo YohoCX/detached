@@ -89,9 +89,8 @@ pub trait Forge: Sync {
         branch: &str,
         input: &CreateMr,
     ) -> Result<MergeRequest>;
-    /// One branch's pipelines, at its remote-tracking SHA when known, or every branch's.
-    fn pipelines(&self, p: &Project, branch: Option<(&str, Option<&str>)>)
-    -> Result<Vec<Pipeline>>;
+    /// One branch's pipelines, or every branch's.
+    fn pipelines(&self, p: &Project, branch: Option<&str>) -> Result<Vec<Pipeline>>;
     fn mr_pipelines(&self, p: &Project, n: u64) -> Result<Vec<Pipeline>>;
     fn jobs(&self, p: &Project, id: u64) -> Result<Vec<Stage>>;
     fn pipeline_action(&self, p: &Project, id: u64, a: PipelineAction) -> Result<()>;
@@ -568,18 +567,33 @@ pub fn default_branch(state: &AppState, repo: &Path) -> Option<String> {
     crate::git::compare::default_branch(&state.env(), repo).ok()
 }
 
-/// The source project's pipelines of the current branch, or of every branch. Without an
-/// upstream, the MR project's pipelines of every branch.
-pub fn list_pipelines(state: &AppState, repo: &Path, all: bool) -> Result<Vec<Pipeline>> {
+/// The source project's pipelines of the current branch, a named branch, or every branch.
+/// Without an upstream on the current branch, returns empty.
+pub fn list_pipelines(
+    state: &AppState,
+    repo: &Path,
+    all: bool,
+    branch: Option<&str>,
+) -> Result<Vec<Pipeline>> {
+    if let Some(branch) = branch {
+        let at = project::source_ref(&state.env(), repo, &format!("refs/heads/{branch}"))?;
+        if let Some((r, s)) = on_remote(state, repo, at)? {
+            let (f, p) = open(state, &r)?;
+            return f.pipelines(&p, Some(s.branch.as_str()));
+        }
+        let (f, p) = mr_forge(state, repo)?;
+        return f.pipelines(&p, Some(branch));
+    }
     match source(state, repo)? {
         Some((r, s)) => {
             let (f, p) = open(state, &r)?;
-            f.pipelines(&p, (!all).then_some((s.branch.as_str(), s.sha.as_deref())))
+            f.pipelines(&p, (!all).then_some(s.branch.as_str()))
         }
-        None => {
+        None if all => {
             let (f, p) = mr_forge(state, repo)?;
             f.pipelines(&p, None)
         }
+        None => Ok(vec![]),
     }
 }
 

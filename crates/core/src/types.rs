@@ -639,6 +639,8 @@ pub struct Thread {
     pub reply_to: String,
     pub position: Option<Position>,
     pub notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -197,9 +197,14 @@ pub fn pipelines(
     repo: &str,
     mr: Option<u64>,
     all: bool,
+    branch: Option<String>,
 ) -> Entity<Resource<Vec<Pipeline>>> {
-    let all = mr.is_none() && all;
-    let key = format!("pipelines\0{repo}\0{mr:?}\0{all}");
+    let branch = mr.is_none().then_some(branch).flatten();
+    let all = mr.is_none() && (all || branch.is_some());
+    let key = match &branch {
+        Some(branch) => format!("pipelines\0{repo}\0branch\0{branch}"),
+        None => format!("pipelines\0{repo}\0{mr:?}\0{all}"),
+    };
     let mut on = vec![On::MrRemote(repo.into()), On::Pipelines(repo.into())];
     if mr.is_none() && !all {
         on.push(On::Head(repo.into()));
@@ -209,7 +214,11 @@ pub fn pipelines(
         scope.forge_read(
             cx,
             repo.clone(),
-            ForgeRead::Pipelines { mr, all },
+            ForgeRead::Pipelines {
+                mr,
+                all,
+                branch: branch.clone(),
+            },
             |view| match view {
                 ForgeView::Pipelines(list) => Some(list),
                 _ => None,
@@ -324,22 +333,30 @@ mod tests {
         cx.update(|_| {});
         assert!(mr_weak.upgrade().is_none());
 
-        let mr_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, Some(7), false));
+        let mr_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, Some(7), false, None));
         let mr_pipe_weak = mr_pipe.downgrade();
         let mr_pipe_held = cx.update(|cx| Interest::new(mr_pipe, cx));
         drop(mr_pipe_held);
         cx.update(|_| {});
         assert!(mr_pipe_weak.upgrade().is_none());
 
-        let all_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, true));
+        let all_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, true, None));
         let all_pipe_weak = all_pipe.downgrade();
         let all_pipe_held = cx.update(|cx| Interest::new(all_pipe, cx));
         drop(all_pipe_held);
         cx.update(|_| {});
         assert!(all_pipe_weak.upgrade().is_none());
 
+        let named_pipe =
+            cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false, Some("main".into())));
+        let named_pipe_weak = named_pipe.downgrade();
+        let named_pipe_held = cx.update(|cx| Interest::new(named_pipe, cx));
+        drop(named_pipe_held);
+        cx.update(|_| {});
+        assert!(named_pipe_weak.upgrade().is_none());
+
         // Active-branch pipelines stay retained so `loaded_pipelines_in` can read them without an active view.
-        let branch_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false));
+        let branch_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false, None));
         let branch_held = cx.update(|cx| Interest::new(branch_pipe, cx));
         drop(branch_held);
         cx.update(|_| {});

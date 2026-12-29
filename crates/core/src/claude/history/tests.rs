@@ -108,6 +108,10 @@ fn a_subagent_shows_as_its_tool_call_and_its_sidechain_is_skipped() {
 fn a_compacted_session_starts_at_its_boundary() {
     let dir = laid("compaction", "/tmp/h4c/transcripts-compaction/repo");
     let h = read(dir.path(), COMPACTION, false).unwrap();
+    let turn = Update::PastTurn(TurnConfig {
+        model: Some("claude-opus-5-5".into()),
+        effort: None,
+    });
     assert_eq!(
         h,
         [
@@ -115,10 +119,24 @@ fn a_compacted_session_starts_at_its_boundary() {
             Update::Break,
             Update::Text("one".into()),
             Update::Break,
-            Update::PastTurn(TurnConfig {
-                model: Some("claude-opus-5-5".into()),
-                effort: None,
-            }),
+            turn.clone(),
+        ]
+    );
+    let whole = read(dir.path(), COMPACTION, true).unwrap();
+    assert_eq!(
+        whole,
+        [
+            Update::User("first".into()),
+            Update::Break,
+            Update::Text("one".into()),
+            Update::Break,
+            turn.clone(),
+            Update::Note("The conversation was compacted here".into()),
+            Update::User("after".into()),
+            Update::Break,
+            Update::Text("one".into()),
+            Update::Break,
+            turn,
         ]
     );
 }
