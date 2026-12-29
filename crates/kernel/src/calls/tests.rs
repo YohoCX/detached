@@ -336,7 +336,7 @@ fn an_accepted_write_survives_a_lost_ack_and_reconnect_without_replay(cx: &mut T
             cx,
         )
     });
-    let foreground = cx.foreground_executor();
+    let foreground = cx.foreground_executor().clone();
     let pipe = foreground.block_test(pipes.next()).unwrap();
     let feed = host.update(|cx| serve_local(cx, pipe));
     crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
