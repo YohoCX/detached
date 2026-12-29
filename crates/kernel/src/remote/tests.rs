@@ -1420,7 +1420,7 @@ fn cancel_in_reports_refused_and_unknown_host_cancel(cx: &mut TestAppContext) {
     let foreground = cx.foreground_executor();
     let mut feed = foreground.block_test(pipes.next()).unwrap();
     let mut snap = snapshot("", 1, REPO);
-    snap.rest.ops.push(Op {
+    Arc::make_mut(&mut snap.rest).ops.push(Op {
         id: 7,
         tag: None,
         repo: REPO.into(),
