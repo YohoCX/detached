@@ -1,7 +1,7 @@
 //! How the worktrees of a mission came out, and what can be done where one did not.
 
 use detached_core::said::Step;
-use detached_core::sessions::{Member, Stage, Workset};
+use detached_core::sessions::{Member, MemberState, Stage, Workset};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Context, Div, Entity, ParentElement, Styled, Window};
 use kernel::calls::{RunWorkset, Scope};
@@ -132,15 +132,19 @@ impl Sheet {
             .filter(|_| m.stage == Stage::Pending);
         let other =
             input.map(|input| named(("sessions.retry.branch", i), "Another branch name", input));
-        let retry = self.retry(i, m, input.cloned(), scope, set, cx);
-        let acts = row().flex_wrap().gap(space::SM).child(retry);
+        // Nothing is to be made for these: the worktree is there, or belongs to another.
+        let made = matches!(m.state, MemberState::Conflict | MemberState::Unavailable);
+        let retry = (!made).then(|| self.retry(i, m, input.cloned(), scope, set, cx));
+        let acts = row().flex_wrap().gap(space::SM).children(retry);
         let acts = match m.state.usable() {
             true => acts
                 .when(scope.id().is_local(), |d| {
                     d.child(terminal(i, m, scope, set, cx))
                 })
                 .child(remove(i, m, scope, set, cx)),
-            false if set.archived.is_none() => acts.child(drop_out(i, m, set, cx)),
+            false if set.archived.is_none() || m.state.is_gone() => {
+                acts.child(drop_out(i, m, set, cx))
+            }
             false => acts,
         };
         column().w_full().children(other).child(acts)

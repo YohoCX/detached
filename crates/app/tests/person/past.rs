@@ -245,6 +245,63 @@ everywhere!(a_mission_is_deleted_once_nothing_runs_in_it, |place| {
     me.finds_written("Wait longer. ");
 });
 
+/// A mission in whose chat a person `does` something, deleted but for a worktree with a change and
+/// brought back.
+fn deleted_and_back(place: Place, does: impl FnOnce(&mut Person)) -> Person {
+    let mut of = None;
+    let mut me = Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        fs::write(topic.trees[1].join("draft.txt"), "keep").unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    does(&mut me);
+    me.menu_of("Retry payments");
+    me.press("Delete…");
+    me.sees("web: stays with its branch");
+    me.press("Delete");
+    me.sees_no("web: stays with its branch");
+    let trees = of.unwrap().trees;
+    assert!(!trees[0].exists() && trees[1].join("draft.txt").exists());
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.press("Bring back");
+    me.sees("api: its worktree is made again from retry.");
+    me.press_by("Cancel", "Bring back");
+    me
+}
+
+everywhere!(
+    what_waits_in_a_mission_outlives_a_deletion_that_leaves_a_worktree,
+    |place| {
+        let mut me = deleted_and_back(place, |me| {
+            me.types("Mend it\nfake: wait never");
+            me.key("enter");
+            me.sees("Thinking");
+            me.types("Then wait longer");
+            me.key("enter");
+            me.sees("Then wait longer");
+        });
+        // The stop gave it back to the box; no one has a box on the other machine.
+        match place {
+            Place::OtherMachine => me.sees("Then wait longer"),
+            _ => me.finds_written("Then wait longer"),
+        }
+    }
+);
+
+everywhere!(
+    what_was_typed_and_never_sent_outlives_such_a_deletion,
+    |place| {
+        let mut me = deleted_and_back(place, |me| {
+            me.types("Look at the docs");
+            me.finds_written("Look at the docs");
+        });
+        me.finds_written("Look at the docs");
+    }
+);
+
 everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     let mut broken = PathBuf::new();
     let me = &mut Person::at(place, |sb| {

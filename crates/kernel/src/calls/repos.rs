@@ -88,6 +88,9 @@ pub enum BranchEdit {
     DeleteRemote {
         remote: String,
         name: String,
+        /// Whether commits that only it holds are answered instead.
+        #[serde(default)]
+        asks: bool,
     },
 }
 
@@ -305,15 +308,15 @@ pub(super) fn edit_branch(
                 cx,
             )
         })
-    } else if let BranchEdit::DeleteRemote { remote, name } = edit {
+    } else if let BranchEdit::DeleteRemote { remote, name, asks } = edit {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.run_op_in(
                 scope.clone(),
                 &repo,
                 &format!("Delete {remote}/{name}"),
                 move |core, id, progress| {
-                    api::delete_remote_branch(core, &path, &remote, &name, id, progress)
-                        .map(|()| BranchResult::Done)
+                    api::delete_remote_branch(core, &path, (&remote, &name), !asks, id, progress)
+                        .map(BranchResult::Deleted)
                 },
                 cx,
             )

@@ -327,6 +327,7 @@ fn main() {
                         Some(json!({"still_queued": []}))
                     }
                     "stop_task" => {
+                        log("stop_task");
                         let id = r["task_id"].as_str().unwrap_or_default();
                         if s.tasks.iter().any(|(t, _)| t == id) {
                             s.tasks.retain(|(t, _)| t != id);
