@@ -166,7 +166,7 @@ impl Render for Page {
         let limit = saved.map_or(WorkLimit::NoLimit, WorkLimit::read);
         let locked = locked(scope).is_some();
         let at = (shown.iter().position(|p| p.id == preset.provider)).unwrap_or(0);
-        let works = preset.works(shown[at].id);
+        let of = shown[at];
         let ids: Vec<_> = shown.iter().map(|p| p.id).collect();
         let on = scope.clone();
         let first = select(
@@ -177,19 +177,18 @@ impl Render for Page {
         .picked(at)
         .disabled(locked)
         .on_pick(move |n, _, cx| save(&on, PresetEdit::Provider(ids[n].into()), cx));
-        let works_at = WORKS.iter().position(|w| w.0 == works).unwrap_or(0);
+        let mode = (preset.providers.get(of.id)).and_then(|c| c.mode.as_deref());
+        let mode = of.works_in(mode.unwrap_or(Mode::Auto.as_str()), false);
+        // A mode that is neither of the two is called by its name, and either can be picked.
+        let works_at = WORKS.iter().position(|w| w.0.mode() == mode);
         let on = scope.clone();
         let how = segmented("chat.defaults.works", "Works", WORKS.map(|w| w.1))
-            .picked(works_at)
+            .picked(works_at.unwrap_or(WORKS.len()))
             .disabled(locked)
             .on_pick(move |n, _, cx| save(&on, PresetEdit::Works(WORKS[n].0), cx));
-        // A finer mode kept from earlier is neither of the two: it is called by its name.
-        let mode = (preset.providers.get(shown[at].id))
-            .and_then(|c| Mode::parse(c.mode.as_deref()?))
-            .unwrap_or(works.mode());
-        let about = match mode == works.mode() {
-            true => kit::fmt::capitalize(about(mode)),
-            false => format!("{}: {}", mode.name(), about(mode)),
+        let about = match works_at {
+            Some(_) => kit::fmt::capitalize(about(mode)),
+            None => format!("{}: {}", mode.name(), about(mode)),
         };
         page.child(
             settings()

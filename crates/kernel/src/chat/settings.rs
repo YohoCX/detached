@@ -514,25 +514,17 @@ pub fn provider(id: &str) -> &'static Provider {
         .unwrap_or_else(default_provider)
 }
 
-fn preferred_provider(preset: &Preset, config: &Config) -> Option<&'static Provider> {
-    let mut providers = PROVIDERS.into_iter().filter(|p| config.shows(p));
-    providers
-        .clone()
-        .find(|p| p.id == preset.provider)
-        .or_else(|| providers.next())
-}
-
 pub fn default_provider_in(scope: &ScopeId, cx: &App) -> Option<&'static Provider> {
     let settings = Settings::in_scope(cx, scope)?;
     if scope.is_local() && !Settings::ready(cx) {
         return None;
     }
-    preferred_provider(&Preset::read(settings), &provider_config_in(scope, cx))
+    Preset::read(settings).agent(&provider_config_in(scope, cx))
 }
 
 pub(super) fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
     let preset = Preset::read(Settings::get(cx));
-    let p = preferred_provider(&preset, &provider_config(cx))?;
+    let p = preset.agent(&provider_config(cx))?;
     Some((p, choices(&preset, p)))
 }
 
