@@ -600,3 +600,141 @@ fn enter_after_an_answer_on_home_begins_no_mission() {
     me.stands_still();
     me.comes_to("the draft has begun", |look| look.holds("Half written"));
 }
+
+everywhere!(
+    questions_answered_on_home_keep_answers_and_blocked_council_says_why,
+    |place| {
+        let words = "Retry payments\nfake: question multi-two; say One done";
+        let me = &mut begins_over(place, words, "{}", |sb, api| {
+            common::step_by_step(sb);
+            common::mark_trusted(sb, api);
+            std::fs::create_dir(api.join(".claude")).unwrap();
+            sb.commit(api, ".claude/settings.json", &hook("echo hi"), "Hooks");
+            sb.git(api, &["push", "-q"]);
+        });
+        me.sees("Which one?");
+        me.goes_to("Home");
+        me.sees("Which one?");
+        if place == Place::OtherMachine {
+            me.loses_the_line();
+            me.sees("Its machine cannot be reached");
+            me.sees_no("In my own words");
+            me.press("Left");
+            assert!(
+                me.stands_still()
+                    .called("Left")
+                    .iter()
+                    .all(|e| e.checked() != Some(true))
+            );
+            me.has_the_line_again();
+            me.sees("Send answer");
+        }
+        me.press_by("Which one?", "In my own words");
+        me.types("Custom");
+        me.finds_written("Custom");
+        me.press_by("Which one?", "In my own words");
+        me.comes_to("own words stayed checked on Home", |l| {
+            !l.holds("Custom")
+                && l.called("In my own words")
+                    .iter()
+                    .all(|e| e.checked() != Some(true))
+        });
+        me.press("Left");
+        me.press("Up");
+        me.press("Send answer");
+        me.sees("Nothing needs you");
+        me.goes_to("Retry payments");
+        me.hears("One done");
+        me.press("You answered");
+        me.comes_to("answered choices missing", |l| {
+            l.answers("Left") && l.answers("Up")
+        });
+
+        me.press("Not now");
+        me.sees_no("Hook Stop");
+        let api = me.tree("feature/mission");
+        let council = json!({"action": "council", "args": {"repo": api, "mode": "dialectic",
+            "over": {"question": "Why?"}, "intent": "i", "focus": "f"}});
+        me.goes_into("Message");
+        me.says(&format!("Check\nfake: act {council}; say Council done"));
+        me.sees("Start a Council?");
+        me.goes_to("Home");
+        me.sees("Start a Council?");
+        me.sees("Its agent settings are not accepted: accept them in the Council form first.");
+        me.sees("Question: Why?");
+        me.sees_no("blocked:");
+        let look = me.stands_still();
+        assert_eq!(look.times("Its agent settings are not accepted"), 1);
+        me.press("Not now");
+        me.goes_to("Retry payments");
+        me.hears("Council done");
+    }
+);
+
+#[test]
+fn own_words_and_digits_work_across_multi_and_two_questions() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question multi");
+    me.sees("Which one?");
+    me.press("In my own words");
+    me.types("Mine");
+    me.finds_written("Mine");
+    me.press("In my own words");
+    me.comes_to("own words stayed checked in chat", |l| {
+        !l.holds("Mine")
+            && l.called("In my own words")
+                .iter()
+                .all(|e| e.checked() != Some(true))
+    });
+    me.press("Skip");
+    me.sees("answered null");
+
+    common::start_alerts(&mut me.cx, true);
+    me.says("fake: question two");
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.press_by("Which one?", "In my own words");
+        me.types("Both");
+        me.key("enter");
+        me.key("1");
+    });
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Both"}"#);
+
+    me.says("fake: question multi-two");
+    me.in_the_small_window(|me| {
+        me.sees("Down");
+        me.key("1");
+        me.comes_to("digit did not pick second question", |l| {
+            l.called("Up").iter().any(|e| e.checked() == Some(true))
+        });
+        me.key("1");
+        me.comes_to("digit did not pick first question", |l| {
+            l.called("Left").iter().any(|e| e.checked() == Some(true))
+        });
+        me.press("Send answer");
+    });
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Left"}"#);
+}
+
+everywhere!(
+    a_worker_ask_is_answered_in_its_own_chat_during_lead_handoff,
+    |place| {
+        let words = "Retry payments\nfake: say Payments wait\nfake-wake: say Let owner decide";
+        let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+        me.hears("Payments wait");
+        let api = me.tree("feature/mission");
+        let brief = "Clean it\nfake: ask; say Cleaned";
+        let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
+        let act = act.to_string().replace(';', "\\u003b");
+        me.says(&format!("Share it out\nfake: act {act}; say Shared"));
+        me.hears("Let owner decide");
+        me.shows_the_panel();
+        me.press("Add a tool");
+        me.press_by("Checks", "Agents");
+        me.press_page("Clean it");
+        me.sees("Allow once");
+        me.press("Allow once");
+        me.sees_no("no longer waiting");
+        me.hears("Cleaned");
+        me.sees("You allowed");
+    }
+);

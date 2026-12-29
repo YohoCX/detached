@@ -1379,3 +1379,178 @@ fn a_long_command_and_its_watch_outlive_the_agent(cx: &mut TestAppContext) {
         got.any(|m| m.text.contains("build") && m.text.ends_with("exited with code 0."))
     });
 }
+
+#[gpui::test]
+fn always_allow_rules_survive_crash_restart_and_hibernation(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, cx| c.set_visible(true, cx));
+
+    send(&chat, "ask", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Waiting);
+    let first = current(&chat, cx);
+    let ask_id = first.read_with(cx, |s, _| s.replies.keys().next().unwrap().clone());
+    first
+        .update(cx, |s, cx| s.answer(&ask_id, Answer::Always, cx))
+        .unwrap();
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+
+    // Crash and manual restart keep per-session Always rules.
+    send(&chat, "die", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    let crashed = current(&chat, cx);
+    chat.update(cx, |c, cx| c.restart(cx));
+    wait_until(cx, |cx| {
+        chat.read(cx)
+            .current()
+            .is_some_and(|s| s != &crashed && s.read(cx).state == State::Idle)
+    });
+    let after_crash = current(&chat, cx);
+    let from = after_crash.read_with(cx, |s, _| s.items.len());
+    send(&chat, "ask", cx);
+    wait_until(cx, |cx| {
+        matches!(
+            chat.read(cx).state(cx),
+            ChatState::Done | ChatState::Waiting
+        )
+    });
+    assert_eq!(chat_state(&chat, cx), ChatState::Done);
+    assert!(after_crash.read_with(cx, |s, _| {
+        s.items[from..].iter().any(|i| {
+            matches!(
+                i,
+                Item::Ask {
+                    answer: Answer::Always,
+                    ..
+                }
+            )
+        })
+    }));
+
+    // 30-minute hibernation and wake also keep per-session Always rules.
+    let before_sleep = current(&chat, cx);
+    chat.update(cx, |c, cx| c.set_visible(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1801));
+    wait_until(cx, |cx| {
+        before_sleep.read(cx).state == State::Ended(End::Hibernated)
+    });
+    chat.update(cx, |c, cx| c.set_visible(true, cx));
+    wait_until(cx, |cx| {
+        chat.read(cx)
+            .current()
+            .is_some_and(|s| s != &before_sleep && s.read(cx).state == State::Idle)
+    });
+    let after_sleep = current(&chat, cx);
+    let from = after_sleep.read_with(cx, |s, _| s.items.len());
+    send(&chat, "ask", cx);
+    wait_until(cx, |cx| {
+        matches!(
+            chat.read(cx).state(cx),
+            ChatState::Done | ChatState::Waiting
+        )
+    });
+    assert_eq!(chat_state(&chat, cx), ChatState::Done);
+    assert!(after_sleep.read_with(cx, |s, _| {
+        s.items[from..].iter().any(|i| {
+            matches!(
+                i,
+                Item::Ask {
+                    answer: Answer::Always,
+                    ..
+                }
+            )
+        })
+    }));
+}
+
+#[gpui::test]
+fn a_worker_ask_can_be_answered_from_its_own_chat_during_the_lead_handoff(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let (worker, ask) = asking_worker(&conductor, &checkout, "fake: ask", cx);
+    wait_until(cx, |cx| {
+        asked(&conductor, cx) && conductor.read(cx).state == State::Idle
+    });
+    assert!(cx.read(|cx| Waiting::get(cx).ask(&ask).is_none()));
+
+    let (ws, entry) = worker.read_with(cx, |s, _| {
+        (s.workspace().workspace.clone(), s.entry_id().to_owned())
+    });
+    let answered = cx.read(|cx| {
+        Scope::local(ws).answer_ask(
+            cx,
+            entry,
+            ask.clone(),
+            crate::calls::AskAnswer::Permission(Answer::Once),
+        )
+    });
+    cx.foreground_executor().block_test(answered).unwrap();
+    wait_until(cx, |cx| {
+        report(&conductor, cx).is_some_and(|text| text.contains("picked allow"))
+    });
+    let late = turn(&conductor, &answer_act(&ask, false, Some("no")), cx);
+    assert!(late.contains("waits for that answer"), "{late}");
+    cx.executor().advance_clock(Duration::from_secs(125));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| Waiting::get(cx).ask(&ask).is_none()));
+    worker.read_with(cx, |s, _| {
+        let got = s.items.iter().find_map(|item| match item {
+            Item::Ask {
+                id,
+                answer,
+                by_lead,
+                reason,
+                ..
+            } if *id == ask => Some((*answer, *by_lead, reason.clone())),
+            _ => None,
+        });
+        assert_eq!(got, Some((Answer::Once, false, None)));
+    });
+}
+
+#[gpui::test]
+fn a_lead_answer_records_by_lead_and_reason_without_an_extra_note(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    for (brief, allow, reason, want_answer, picked) in [
+        ("fake: ask", true, None, Answer::Once, "picked allow"),
+        (
+            "fake: ask Bash {}",
+            false,
+            Some("Use the tests folder"),
+            Answer::Rejected,
+            "picked deny",
+        ),
+    ] {
+        let (worker, ask) = asking_worker(&conductor, &checkout, brief, cx);
+        wait_until(cx, |cx| {
+            asked(&conductor, cx) && conductor.read(cx).state == State::Idle
+        });
+        let said = turn(&conductor, &answer_act(&ask, allow, reason), cx);
+        assert!(said.contains("answered"), "{said}");
+        wait_until(cx, |cx| {
+            report(&conductor, cx).is_some_and(|text| text.contains(picked))
+        });
+        worker.read_with(cx, |s, _| {
+            let got = s.items.iter().find_map(|item| match item {
+                Item::Ask {
+                    id,
+                    answer,
+                    by_lead,
+                    reason,
+                    ..
+                } if *id == ask => Some((*answer, *by_lead, reason.clone())),
+                _ => None,
+            });
+            assert_eq!(got, Some((want_answer, true, reason.map(String::from))));
+            assert!(
+                !s.items
+                    .iter()
+                    .any(|i| matches!(i, Item::Note(n) if n.contains("main chat"))),
+                "{:?}",
+                s.items
+            );
+        });
+    }
+}

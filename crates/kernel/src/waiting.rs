@@ -370,12 +370,16 @@ pub(crate) fn ask_session(
     entry: &str,
     cx: &App,
 ) -> Option<Entity<Session>> {
-    let Kind::Ask { session, .. } = &Waiting::get(cx).asks.get(id)?.kind else {
-        return None;
+    let fits = |s: &Entity<Session>| {
+        let run = s.read(cx);
+        run.workspace() == scope && run.entry_id() == entry
     };
-    let s = session.upgrade()?;
-    let run = s.read(cx);
-    (run.workspace() == scope && run.entry_id() == entry).then_some(s)
+    if let Some(entry) = Waiting::get(cx).asks.get(id)
+        && let Kind::Ask { session, .. } = &entry.kind
+    {
+        return session.upgrade().filter(fits);
+    }
+    session::all(cx).find(|s| fits(s) && s.read(cx).waits_on(id))
 }
 
 pub(crate) fn session_wait_counts(scope: &ScopeId, cx: &App) -> HashMap<String, usize> {

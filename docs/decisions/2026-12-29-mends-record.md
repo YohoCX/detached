@@ -140,6 +140,33 @@ minute, including first run (rejected: full wait on first run). Holds: `plugins:
 `plugins::tests::a_daily_schedule_counts_time_since_its_last_run_across_restarts`.
 To look at: brand-new schedules run after one minute; cancelled runs do not update the saved timestamp.
 
+## Item::Ask records lead answers and submitted question answers
+Worker chats showed "You allowed" / "You said no to" for the lead's decision beside an extra note, and expanding
+questions answered from Home, another window, or another machine showed blank answers.
+Decided: add `by_lead`, `reason`, and `answers` (`serde(default)`, skipped when empty) to `Item::Ask`; set them in
+`Session::answer_by_lead` (dropping the extra note) and `Session::answer_questions`; render lead wording and stored
+answers in `kinds.rs` and `questions.rs` (falling back to local picks only on `Answer::Once`). Rejected: a separate
+answer store or keeping extra notes. Holds: `Item::Ask` (`session.rs`), `Session::answer_by_lead`,
+`Session::answer_questions`, `Kind::answered`, `ChatView::answered_questions`. Watched:
+`resilience::a_lead_answer_records_by_lead_and_reason_without_an_extra_note`,
+`chat::view::tests::resolved_asks_show_lead_decision_reason_and_stored_question_answers`,
+`asks::questions_answered_on_home_keep_answers_and_blocked_council_says_why`.
+To look at: `ChatView` keeps `self.picked` for in-progress edits; older hosts omit the new fields and fall back.
+
+## Answers resolve by chat session and AskPicks handles multi, Enter, and offline
+Answering a worker's ask in its own chat failed for two minutes while the lead decided; multi-select "In my own words"
+could not uncheck, digits stalled on multi-select, Enter stayed in field one, and offline cards stayed editable.
+Decided: let `ChatView::reply` resolve the run from `chat.sessions` and `waiting::ask_session` fall back to live
+`session::all` while keeping the 2-minute delay off Home; in `AskPicks`, toggle multi-select own words off, track
+`typing` via focus/blur so Enter advances to the next unanswered question, aim digits at single-choice questions first,
+and pass `online` to `choices` (with matching guards in `questions.rs`). Rejected: putting worker asks into `Waiting`
+immediately (would alert Home). Holds: `ChatView::reply` (`ask/review.rs`), `waiting::ask_session` (`waiting.rs`),
+`AskPicks` (`ask/card.rs`). Watched:
+`resilience::a_worker_ask_can_be_answered_from_its_own_chat_during_the_lead_handoff`,
+`asks::a_worker_ask_is_answered_in_its_own_chat_during_lead_handoff`,
+`asks::own_words_and_digits_work_across_multi_and_two_questions`.
+To look at: `ChatView::refuse` keeps its "Refused by you" note for owner refusals.
+
 ## Small ones
 - Call `session::plan::look` from `workset::publish` for local unarchived missions so tasks waiting on a worktree or
   archived mission start when ready, with read-only early exits in `tasks::claim` and `tasks::idle_news`
@@ -148,3 +175,11 @@ To look at: brand-new schedules run after one minute; cancelled runs do not upda
   run without pausing the list (`session::plan::tests::closing_a_starting_task_does_not_pause_the_list`).
 - Make `List::idle` in `tasks/claim.rs` require no `Waiting`, `Stuck`, or `Next` tasks so `idle_news` never wakes the
   lead prematurely (`sessions::tasks::tests::idle_news_waits_while_tasks_are_waiting_stuck_or_blocked_in_next`).
+- Pause lists with `Next` tasks led by stopped chats in `plan::halt` via `pause_led` (serialized on `claims`), even
+  when no run is live (`session::plan::tests::stopping_the_lead_pauses_a_list_whose_tasks_wait_in_next`).
+- Always carry `s.rules` in `Session::take_over` so per-session "Always allow" rules survive crash-restart and
+  hibernation (`resilience::always_allow_rules_survive_crash_restart_and_hibernation`). To look at: persisting rules
+  across app restart in `Kept` is left open for an owner choice.
+- Format `council::launch::KIND` in `ask_input` with `council_lines` as whole text and show `COUNCIL_BLOCKED` as the
+  card reason on Home (`format::tests::ask_input_formats_blocked_council_without_raw_json`,
+  `asks::questions_answered_on_home_keep_answers_and_blocked_council_says_why`).

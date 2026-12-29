@@ -136,10 +136,12 @@ impl Kind {
         let asks = self == Kind::Questions;
         let words = match asked.answer {
             Answer::Once if asks => "You answered",
+            Answer::Once if asked.by_lead => "The main chat allowed",
             Answer::Once => "You allowed",
             Answer::Always => "You always allow",
             Answer::Auto => "Allowed by itself",
             Answer::Rejected if asks => "You skipped",
+            Answer::Rejected if asked.by_lead => "The main chat said no to",
             Answer::Rejected => "You said no to",
             Answer::Gone | Answer::Waiting => "Not answered",
         };
@@ -162,6 +164,10 @@ impl Kind {
             Kind::Finish => "finishing the mission".into(),
             Kind::Tracker => format!("a change in {}", tracker(asked.tool)),
         };
+        let what = match asked.reason.filter(|why| !why.is_empty()) {
+            Some(why) => format!("{what} · {why}"),
+            None => what,
+        };
         (words, what)
     }
 
@@ -177,14 +183,19 @@ impl Kind {
                 "started; agents start a Council without asking from now on"
             }
             Answer::Rejected if refuses => "declined",
+            Answer::Once if asked.by_lead => "allowed by the main chat",
             Answer::Once => "allowed",
             Answer::Always => "always allowed",
+            Answer::Rejected if asked.by_lead => "refused by the main chat",
             Answer::Rejected => "denied",
             Answer::Gone => "no answer",
             Answer::Auto => "allowed automatically",
         };
         if self != Kind::Process {
-            return state.into();
+            return match asked.reason.filter(|why| !why.is_empty()) {
+                Some(why) => format!("{state}: {why}"),
+                None => state.into(),
+            };
         }
         let receipt = asked.tool.output.as_ref();
         let source = match asked.answer {

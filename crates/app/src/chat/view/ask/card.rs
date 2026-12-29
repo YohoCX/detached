@@ -21,7 +21,7 @@ use kit::patterns::{Ask, ask, choice};
 use kit::tokens::{height, space};
 
 use super::super::ChatView;
-use super::super::format::{ask_diff_in, ask_input, diff_text, tool_title_in};
+use super::super::format::{COUNCIL_BLOCKED, ask_diff_in, ask_input, diff_text, tool_title_in};
 use super::kinds::Kind;
 use super::shown;
 use crate::chat::SessionChat;
@@ -35,6 +35,7 @@ const LINES: usize = 12;
 struct Picked {
     options: Vec<usize>,
     own: Option<(Entity<FieldState>, Subscription)>,
+    typing: bool,
 }
 
 impl Picked {
@@ -99,7 +100,7 @@ impl AskPicks {
         match picked.options.iter().position(|x| *x == o) {
             Some(at) if many => _ = picked.options.remove(at),
             _ if many => picked.options.push(o),
-            _ => (picked.options, picked.own) = (vec![o], None),
+            _ => (picked.options, picked.own, picked.typing) = (vec![o], None, false),
         }
     }
 
@@ -113,6 +114,12 @@ impl AskPicks {
     ) {
         let (q, many) = at;
         let picked = self.picked(ask, q);
+        if many && picked.own.is_some() {
+            (picked.own, picked.typing) = (None, false);
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
         if !many {
             picked.options.clear();
         }
@@ -123,20 +130,88 @@ impl AskPicks {
                 &text,
                 window,
                 move |this: &mut V, _, event, window, cx| match event {
-                    FieldEvent::Change => cx.notify(),
-                    FieldEvent::PressEnter { .. } => {
-                        if let Some(entry) = Waiting::get(cx).ask(&id).cloned()
-                            && get(this).send(&entry, cx)
-                        {
-                            window.focus(&get(this).focus, cx);
+                    FieldEvent::Focus | FieldEvent::Blur => {
+                        let typing = matches!(event, FieldEvent::Focus);
+                        if let Some(p) = get(this).asks.get_mut(&id).and_then(|p| p.get_mut(q)) {
+                            p.typing = typing;
                         }
+                        cx.notify();
                     }
+                    FieldEvent::Change => cx.notify(),
+                    FieldEvent::PressEnter { .. } => get(this).enter(&id, q, get, window, cx),
                     _ => {}
                 },
             );
             (text, typed)
         });
+        let text = text.clone();
+        picked.typing = true;
         text.update(cx, |text, cx| text.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Enter in one's own words sends all answers, or moves on to the next unanswered question.
+    fn enter<V: 'static>(
+        &mut self,
+        ask: &str,
+        q: usize,
+        get: fn(&mut V) -> &mut Self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let Some(entry) = Waiting::get(cx).ask(ask).cloned() else {
+            return;
+        };
+        let Waits::Ask { session, .. } = &entry.kind else {
+            return;
+        };
+        let Some(session) = session.upgrade().filter(|_| entry_online(&entry, cx)) else {
+            return;
+        };
+        let Some(questions) = ask_item(session.read(cx), ask).map(|(_, _, q)| q.to_vec()) else {
+            return;
+        };
+        let valid = questions.get(q).is_some_and(|qu| {
+            self.asks
+                .get(ask)
+                .and_then(|p| p.get(q))
+                .is_some_and(|p| p.words(qu, cx).is_some() && p.invalid(qu, cx).is_none())
+        });
+        if !valid {
+            return;
+        }
+        if self.send(&entry, cx) {
+            window.focus(&self.focus, cx);
+            return;
+        }
+        let answered = |i: usize| {
+            self.asks
+                .get(ask)
+                .and_then(|p| p.get(i))
+                .is_some_and(|p| p.words(&questions[i], cx).is_some())
+        };
+        let mut rest = (q + 1..questions.len()).chain(0..q);
+        let Some(next) = rest.find(|&i| !answered(i)) else {
+            return;
+        };
+        if let Some(p) = self.asks.get_mut(ask).and_then(|p| p.get_mut(q)) {
+            p.typing = false;
+        }
+        let existing = self
+            .asks
+            .get(ask)
+            .and_then(|p| p.get(next))
+            .and_then(|p| p.own.as_ref().map(|(text, _)| text.clone()));
+        if let Some(text) = existing {
+            if let Some(p) = self.asks.get_mut(ask).and_then(|p| p.get_mut(next)) {
+                p.typing = true;
+            }
+            text.update(cx, |text, cx| text.focus(window, cx));
+        } else if questions[next].options.is_empty() {
+            self.own_words(ask, (next, questions[next].multi), get, window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -149,20 +224,24 @@ impl AskPicks {
         all.iter().enumerate().map(answer).collect()
     }
 
-    /// The question that digits answer: the first without an answer, else the first that takes
-    /// several, unless words are being written.
+    /// The question that digits answer: the first single-choice without an answer, else the sole
+    /// multi-choice question, unless words are being typed.
     fn at_hand(&self, ask: &str, questions: &[Question], cx: &App) -> Option<usize> {
         let picks = self.asks.get(ask).map_or(&[][..], Vec::as_slice);
-        if !self.digits || picks.iter().any(|p| p.own.is_some()) {
+        if !self.digits || picks.iter().any(|p| p.typing) {
             return None;
         }
         let open = |&q: &usize| {
             let picked = picks.get(q);
             picked.and_then(|p| p.words(&questions[q], cx)).is_none()
         };
-        let mut all = 0..questions.len();
-        let several = questions.iter().position(|q| q.multi);
-        all.find(open).or(several)
+        let one = (0..questions.len()).find(|q| !questions[*q].multi && open(q));
+        let many = || {
+            let mut multi = (0..questions.len()).filter(|&q| questions[q].multi);
+            let first = multi.next()?;
+            multi.next().is_none().then_some(first)
+        };
+        one.or_else(many)
     }
 
     /// Picks the option of a digit; the last pick sends the answers when each question has but one.
@@ -193,7 +272,7 @@ impl AskPicks {
         let Waits::Ask { id, session, .. } = &entry.kind else {
             return false;
         };
-        let Some(session) = session.upgrade() else {
+        let Some(session) = session.upgrade().filter(|_| entry_online(entry, cx)) else {
             return false;
         };
         let answers = ask_item(session.read(cx), id)
@@ -355,7 +434,7 @@ pub(crate) fn ask_card<V: 'static>(
         Some(why) => card.why(why),
         None => card,
     };
-    let card = match exactly(tool, &entry.repo) {
+    let card = match exactly(tool, &entry.repo, online) {
         Some(exactly) => card.exactly(exactly),
         None => card,
     };
@@ -371,7 +450,7 @@ pub(crate) fn ask_card<V: 'static>(
     let yes = said
         .yes
         .map(|(_, yes)| act("allow", yes, Answer::Once).main());
-    let always = always.map(|rule| {
+    let always = always.filter(|_| said.yes.is_some()).map(|rule| {
         act("always", "Always allow", Answer::Always)
             .tip(format!("From now on allows {rule}, with no question"))
     });
@@ -401,7 +480,7 @@ fn question_card<V: 'static>(
             let words = small(question.question.clone()).strong().wraps();
             card = card.child(div().px(space::SM).pt(space::SM).child(words));
         }
-        let at = (ask_id, q, at_hand == Some(q));
+        let at = (ask_id, q, at_hand == Some(q), online);
         card = card.children(choices(slot, at, question, picks, get, cx));
     }
     if !online {
@@ -439,14 +518,14 @@ fn question_card<V: 'static>(
 
 fn choices<V: 'static>(
     slot: (&'static str, usize),
-    at: (&str, usize, bool),
+    at: (&str, usize, bool, bool),
     question: &Question,
     picks: &AskPicks,
     get: fn(&mut V) -> &mut AskPicks,
     cx: &mut Context<V>,
 ) -> Vec<AnyElement> {
     let (prefix, i) = slot;
-    let (ask_id, q, digits) = at;
+    let (ask_id, q, digits, online) = at;
     let picked = picks.asks.get(ask_id).and_then(|p| p.get(q));
     let many = question.multi;
     let line = |name: String, label: String, on: bool| {
@@ -470,37 +549,44 @@ fn choices<V: 'static>(
         } else {
             row
         };
-        let ask = ask_id.to_owned();
-        let row = row.on_click(cx.listener(move |this, _, _, cx| {
-            get(this).toggle(&ask, q, o, many);
-            cx.notify();
-        }));
+        let row = match online {
+            true => {
+                let ask = ask_id.to_owned();
+                row.on_click(cx.listener(move |this, _, _, cx| {
+                    get(this).toggle(&ask, q, o, many);
+                    cx.notify();
+                }))
+            }
+            false => row,
+        };
         rows.push(row.into_any_element());
     }
-    let own = picked.and_then(|p| p.own.as_ref());
-    let ask = ask_id.to_owned();
-    let row = line(
-        format!("{prefix}.own.{i}.{q}"),
-        "In my own words".into(),
-        own.is_some(),
-    );
-    let row = row.on_click(cx.listener(move |this, _, window, cx| {
-        get(this).own_words(&ask, (q, many), get, window, cx);
-    }));
-    rows.push(row.into_any_element());
-    if let Some((text, _)) = own {
-        let words = SharedString::from(format!("{prefix}.words.{i}.{q}"));
-        let text = field(words, text, "Your answer");
-        let fault = picked.and_then(|p| p.invalid(question, cx));
-        rows.push(
-            column()
-                .gap(space::XS)
-                .px(space::SM)
-                .pt(space::XS)
-                .child(text)
-                .children(fault.map(|why| small(why).tone(Tone::Bad).wraps()))
-                .into_any_element(),
+    if online {
+        let own = picked.and_then(|p| p.own.as_ref());
+        let ask = ask_id.to_owned();
+        let row = line(
+            format!("{prefix}.own.{i}.{q}"),
+            "In my own words".into(),
+            own.is_some(),
         );
+        let row = row.on_click(cx.listener(move |this, _, window, cx| {
+            get(this).own_words(&ask, (q, many), get, window, cx);
+        }));
+        rows.push(row.into_any_element());
+        if let Some((text, _)) = own {
+            let words = SharedString::from(format!("{prefix}.words.{i}.{q}"));
+            let text = field(words, text, "Your answer");
+            let fault = picked.and_then(|p| p.invalid(question, cx));
+            rows.push(
+                column()
+                    .gap(space::XS)
+                    .px(space::SM)
+                    .pt(space::XS)
+                    .child(text)
+                    .children(fault.map(|why| small(why).tone(Tone::Bad).wraps()))
+                    .into_any_element(),
+            );
+        }
     }
     rows
 }
@@ -517,10 +603,17 @@ fn clipped(text: &str) -> String {
     }
 }
 
-fn exactly(tool: &Tool, repo: &str) -> Option<String> {
+fn exactly(tool: &Tool, repo: &str, online: bool) -> Option<String> {
     let diff = ask_diff_in(tool, Some(repo)).map(|lines| clipped(&diff_text(&lines)));
     let input = || {
         let (text, whole) = ask_input(tool)?;
+        let text = if online && tool.kind.as_deref() == Some(kernel::council::launch::KIND) {
+            text.strip_suffix(COUNCIL_BLOCKED)
+                .map_or(text.as_str(), str::trim_end)
+                .to_owned()
+        } else {
+            text
+        };
         Some(if whole { text } else { clipped(&text) })
     };
     let text = diff
@@ -531,6 +624,11 @@ fn exactly(tool: &Tool, repo: &str) -> Option<String> {
 
 /// What the agent says it is for; a command's card has it as its title.
 fn why(tool: &Tool) -> Option<String> {
+    if tool.kind.as_deref() == Some(kernel::council::launch::KIND)
+        && tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true)
+    {
+        return Some(COUNCIL_BLOCKED.into());
+    }
     if tool.is_command() {
         return None;
     }
