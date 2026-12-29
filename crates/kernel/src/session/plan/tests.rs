@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use detached_core::adapters::CLAUDE;
-use detached_core::backend::{Kind, Mode, Setting, Spec};
+use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
+use detached_core::backend::{self, Kind, Mode, Prompt, Setting, Spec, SteerAck, SteerOutcome};
 use detached_core::chat_settings::Preset;
 use detached_core::git::runner::{Kind as Git, out};
 use detached_core::sessions;
@@ -225,6 +225,90 @@ fn a_question_waits_for_the_lead_alone(cx: &mut TestAppContext) {
     assert!(m.has("paint"));
 }
 
+/// An agent that takes no message into its turn.
+struct Refuses(Box<dyn backend::Session>);
+
+impl backend::Session for Refuses {
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        self.0.process_tree()
+    }
+    fn prompt(&self, prompt: &Prompt) -> detached_core::error::Result<()> {
+        self.0.prompt(prompt)
+    }
+    fn steer(&self, _: &Prompt, ack: SteerAck) -> detached_core::error::Result<bool> {
+        ack(SteerOutcome::Rejected);
+        Ok(true)
+    }
+    fn cancel(&self) {
+        self.0.cancel();
+    }
+    fn kill(&self) {
+        self.0.kill();
+    }
+    fn set_with_ack(
+        &self,
+        setting: Setting,
+        ack: Option<backend::SettingAck>,
+    ) -> detached_core::error::Result<()> {
+        self.0.set_with_ack(setting, ack)
+    }
+    fn stop_task(&self, id: &str) {
+        self.0.stop_task(id);
+    }
+}
+
+/// The worker of task 1 once its turn runs.
+fn worker_at_work(m: &Mission, cx: &mut TestAppContext) -> Entity<Session> {
+    let worker = |cx: &App| {
+        let run = plans(cx).runs.get(&(m.owner.1.clone(), 1))?;
+        let worker = run.worker.as_ref()?.upgrade()?;
+        worker.read(cx).turn_at().is_some().then_some(worker)
+    };
+    wait_until(cx, |cx| worker(cx).is_some());
+    cx.read(worker).unwrap()
+}
+
+#[gpui::test]
+fn a_note_that_a_running_worker_does_not_take_goes_in_its_next_turn(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let script = "wait go; write one 1; commit one; report-step One";
+    m.track(json!({"items": [item("Paint", "one", script)]}), cx);
+    let worker = worker_at_work(&m, cx);
+    worker.update(cx, |s, _| {
+        let open = s.open.take().unwrap();
+        s.open = Some(Box::new(Refuses(open)));
+    });
+    let note = "fake: write two 2; commit two; report-step Two";
+    m.track(json!({"items": [{"id": 1, "note": note}]}), cx);
+    cx.run_until_parked();
+    m.release("go");
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("one") && m.has("two"));
+}
+
+#[gpui::test]
+fn a_worker_gets_each_note_once(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let ask = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    m.track(json!({"items": [item("Paint", "paint", &ask)]}), cx);
+    wait_until(cx, |cx| m.woken("Red or blue?", cx) == 1);
+    let note = |note: &str| json!({"items": [{"id": 1, "note": note}]});
+    m.track(note("fake: wait go; write paint blue; commit p"), cx);
+    let worker = worker_at_work(&m, cx);
+    m.track(note("fake: write more 1; commit m; report-step Blue"), cx);
+    let said = |worker: &Entity<Session>, text: &str, cx: &App| {
+        let items = worker.read(cx).items.iter();
+        items
+            .filter(|i| matches!(i, Item::User(said) if said.contains(text)))
+            .count()
+    };
+    m.release("go");
+    wait_until(cx, |cx| said(&worker, "write more", cx) == 1);
+    assert_eq!(cx.read(|cx| said(&worker, "write paint", cx)), 1);
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("paint") && m.has("more"));
+}
+
 #[gpui::test]
 fn the_owner_changes_the_list_while_it_runs(cx: &mut TestAppContext) {
     let m = mission("true", cx);
@@ -255,6 +339,36 @@ fn the_owner_changes_the_list_while_it_runs(cx: &mut TestAppContext) {
     ] {
         assert_eq!(said.matches(news).count(), 1, "{said}");
     }
+}
+
+#[gpui::test]
+fn a_task_at_work_holds_a_rebase_and_what_it_leaves_out_is_told(cx: &mut TestAppContext) {
+    use detached_core::sessions::acceptance::{Action, review};
+
+    let m = mission("true", cx);
+    let hang = "write a.txt a; wait never; report-step Never";
+    m.track(json!({"items": [item("Slow", "a.txt", hang)]}), cx);
+    wait_until(cx, |_| {
+        let run = m.task(1).run.filter(|run| !run.tree.is_empty());
+        run.is_some_and(|run| Path::new(&run.tree).join("a.txt").exists())
+    });
+    let (ws, id) = m.owner.clone();
+    let set = sessions::get(&m.f.core, &ws, &id).unwrap();
+    let rows = review(&m.f.core, &ws, &set);
+    let rows = rows.iter().filter_map(|row| row.selection()).collect();
+    let scope = Scope::local(ws);
+    let rebase = cx.read(|cx| scope.accept_session(cx, id, rows, Action::Rebase));
+    let refused = cx.foreground_executor().block_test(rebase).unwrap_err();
+    assert!(
+        refused.to_string().contains("on the task \"Slow\""),
+        "{refused}"
+    );
+
+    m.edit(Edit::set_state(1, TaskState::Done), cx);
+    m.idle(cx);
+    let told = "Slow: its work was not brought in, it is on detached-task/";
+    wait_until(cx, |cx| m.woken(told, cx) == 1);
+    assert!(!m.has("a.txt"));
 }
 
 #[gpui::test]
@@ -493,6 +607,57 @@ fn the_owner_s_limit_holds_tasks_and_a_waiting_one_gives_its_place_back(cx: &mut
     cx.executor().advance_clock(LOOK);
     m.until(1, TaskState::Done, cx);
     assert!(m.has("a.txt") && m.has("b.txt"));
+}
+
+#[gpui::test]
+fn tasks_that_wait_take_the_model_picked_in_the_chat_since(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    m.edit(Edit::pause(true), cx);
+    let script = "write a.txt a; commit a; report-step Done";
+    m.track(json!({"items": [item("Try", "a.txt", script)]}), cx);
+    let haiku = || Some("haiku".to_owned());
+    assert_ne!(m.list().lead.unwrap().model, haiku());
+    m.chat
+        .update(cx, |s, _| s.set(Setting::Model("haiku".into())))
+        .unwrap();
+    wait_until(cx, |_| m.list().lead.unwrap().model == haiku());
+}
+
+#[gpui::test]
+fn a_mission_given_to_another_agent_gives_it_the_tasks_too(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let home = m.f.core.data_dir.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    {
+        let mut env = m.f.core.env.write().unwrap();
+        env.vars.retain(|(k, _)| k != "CODEX_HOME");
+        env.vars
+            .push(("CODEX_HOME".into(), home.display().to_string()));
+    }
+    let codex = detached_core::testutil::codex::fake().display().to_string();
+    let on = |c: &mut Config| _ = c.cli.insert(CODEX.id.into(), codex);
+    m.f.core.change_block(BLOCK, on).unwrap();
+    cx.update(crate::settings::refresh);
+    let ask = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    m.track(json!({"items": [item("Paint", "paint", &ask)]}), cx);
+    wait_until(cx, |cx| {
+        m.woken("Red or blue?", cx) == 1 && m.chat.read(cx).state == State::Idle
+    });
+    let of = |m: &Mission| {
+        let run = m.task(1).run.unwrap_or_default();
+        (run.provider.unwrap_or_default(), run.worker)
+    };
+    let (agent, first) = of(&m);
+    assert_eq!(agent, CLAUDE.id);
+    let moved = m.chat.update(cx, |s, cx| {
+        s.spec.provider = &CODEX;
+        lead_moved(cx, s, s.id.clone().unwrap())
+    });
+    cx.foreground_executor().block_test(moved).unwrap();
+    assert_eq!(m.list().lead.unwrap().provider, CODEX.id);
+    m.track(json!({"items": [{"id": 1, "note": "Blue"}]}), cx);
+    wait_until(cx, |_| of(&m).0 == CODEX.id);
+    assert!(first.is_some() && of(&m).1 != first);
 }
 
 #[gpui::test]

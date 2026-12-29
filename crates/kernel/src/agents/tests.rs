@@ -485,3 +485,24 @@ fn logging_in_to_another_account_updates_account_and_limits(cx: &mut TestAppCont
         s.0.as_deref() == Some("three@example.com") && s.2 == Some(false) && s.3 == Some(CLAUDE.id)
     });
 }
+
+#[gpui::test]
+fn a_look_begun_before_a_choice_was_saved_does_not_undo_it(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    let cli = dir.path().join("codex");
+    std::fs::write(&cli, "").unwrap();
+    let agents = cx.read(Agents::global);
+    let old = cx.read(|cx| scan(crate::core(cx), false).0);
+    let before = agents.read_with(cx, |a, _| a.seen());
+    let path = cli.to_string_lossy().into_owned();
+    let saved = agents.update(cx, |a, cx| {
+        a.save(None, cx, move |c| _ = c.cli.insert(CODEX.id.into(), path))
+    });
+    saved.detach();
+    let found = |a: &Agents| Some(a.row(CODEX.id)?.cli.as_ref()?.path.clone());
+    wait_until(cx, |cx| found(agents.read(cx)).as_ref() == Some(&cli));
+    agents.update(cx, |a, cx| a.apply(old, before, None, cx));
+    agents.read_with(cx, |a, _| assert_eq!(found(a).as_ref(), Some(&cli)));
+    wait_until(cx, |cx| !agents.read(cx).loading);
+    agents.read_with(cx, |a, _| assert_eq!(found(a).as_ref(), Some(&cli)));
+}

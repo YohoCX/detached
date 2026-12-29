@@ -97,7 +97,8 @@ fn call_fails_immediately_after_pending_is_closed() {
     let err = daemon
         .call("tracker/verify", json!({}), CALL_TIMEOUT)
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(5), "{err}");
+    let limit = crate::testutil::scaled(Duration::from_secs(5));
+    assert!(started.elapsed() < limit, "{err}");
 }
 
 #[test]
@@ -240,6 +241,31 @@ fn closed_error_and_finish_redact_secrets_from_stderr() {
     let stderr = direct.finish();
     assert!(stderr.contains("[redacted]"), "{stderr}");
     assert!(!stderr.contains(secret), "{stderr}");
+}
+
+#[test]
+fn what_a_plugin_refuses_with_has_no_secret_in_it() {
+    let sb = Sandbox::new();
+    let plugin = install_fake_tracker(&sb, "echoes", "");
+    let secret = "super-secret-token-xyz";
+    let redact = crate::processes::redactions([secret]);
+    let spec = plugins::spec(&sb.state, &plugin, Cmd::Tracker, &plugin.dir).unwrap();
+    let daemon = Daemon::spawn(&spec, plugin.hash.clone(), redact.clone()).unwrap();
+    let refused = daemon.call(secret, json!({}), CALL_TIMEOUT).unwrap_err();
+    assert_eq!(refused.to_string(), "Unknown method [redacted]");
+    let fine = daemon.call("tracker/verify", json!({}), CALL_TIMEOUT);
+    assert_eq!(fine.unwrap()["ok"], true);
+
+    let program = crate::testutil::fake_mcp();
+    let spec = crate::proc::Spec { program, ..spec };
+    let (cancel, stop) = Default::default();
+    let (server, _) =
+        plugins::mcp::Server::start_with(&spec, None, redact, CALL_TIMEOUT, &cancel, &stop)
+            .unwrap();
+    let call = |method| server.request(method, json!({}), CALL_TIMEOUT, &cancel, None);
+    let refused = call(secret).unwrap_err().to_string();
+    assert!(refused.contains("No method [redacted]"), "{refused}");
+    assert!(call("tools/list").is_ok());
 }
 
 #[test]
@@ -474,4 +500,28 @@ fn the_time_the_host_takes_is_not_the_plugins() {
     };
     pool.call_with(&sb.state, &plugin, Cmd::Files(0), call, Some(&mut host))
         .unwrap();
+}
+
+/// Windows moves no folder that a program runs in.
+#[test]
+fn a_program_of_a_plugin_ends_before_its_folder_moves() {
+    let sb = Sandbox::new();
+    let plugin = install_fake_tracker(&sb, "moves", "");
+    let from = sb.path("src-moves");
+    for update in [true, false] {
+        let pool = &sb.state.plugin_rpc;
+        let answer = pool.call(&sb.state, &plugin, Cmd::Tracker, "tracker/pid", json!({}));
+        let pid = answer.unwrap()["pid"].as_u64().unwrap() as u32;
+        thread::scope(|s| {
+            // Nothing moves while the settings are locked.
+            let held = crate::settings::lock(&sb.state).unwrap();
+            let moved = s.spawn(|| match update {
+                true => plugins::update(&sb.state, &plugin, &from),
+                false => plugins::remove(&sb.state, &plugin),
+            });
+            crate::testutil::eventually("its program ended", || !crate::testutil::alive(pid));
+            drop(held);
+            moved.join().unwrap().unwrap();
+        });
+    }
 }

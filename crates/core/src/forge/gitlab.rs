@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::http::Api;
 use super::log::chunk_reply;
 use super::*;
+use crate::logger;
 use crate::said::Hold;
 
 pub struct GitLab {
@@ -50,7 +51,7 @@ fn mr_state(s: &str) -> MrState {
     }
 }
 
-fn draft_title(t: &str, draft: bool) -> String {
+pub(super) fn draft_title(t: &str, draft: bool) -> String {
     let lower = t.to_ascii_lowercase();
     let bare = ["draft:", "[draft]", "(draft)"]
         .iter()
@@ -65,6 +66,11 @@ fn draft_title(t: &str, draft: bool) -> String {
 
 fn pipeline(p: &Project, v: &Value) -> Pipeline {
     let st = s(&v["status"]);
+    let (created, started) = (time(&v["created_at"]), opt_time(&v["started_at"]));
+    // A list has no times of the run itself.
+    let ended = ["success", "failed", "canceled"].contains(&st.as_str());
+    let whole = started.is_none() && ended;
+    let whole = whole.then(|| opt_time(&v["updated_at"])).flatten();
     Pipeline {
         id: v["id"].as_u64().unwrap_or_default(),
         workflow_id: None,
@@ -73,9 +79,9 @@ fn pipeline(p: &Project, v: &Value) -> Pipeline {
         ref_: s(&v["ref"]),
         sha: s(&v["sha"]),
         source: s(&v["source"]),
-        created: time(&v["created_at"]),
-        started: opt_time(&v["started_at"]),
-        finished: opt_time(&v["finished_at"]),
+        created,
+        started: started.or(whole.map(|_| created)),
+        finished: opt_time(&v["finished_at"]).or(whole),
         web_url: s(&v["web_url"]),
         cancellable: ACTIVE.contains(&st.as_str()),
         retryable: matches!(st.as_str(), "failed" | "canceled"),
@@ -167,6 +173,8 @@ impl GitLab {
                 Some("default_on") => vec![Squash, Merge],
                 _ => vec![Merge, Squash],
             },
+            squash: v["squash"] == true,
+            delete_source_branch: v["force_remove_source_branch"] == true,
             can_delete_source_branch,
             auto_merge: v["merge_when_pipeline_succeeds"] == true,
             pipeline: v["head_pipeline"]["status"].as_str().map(status),
@@ -227,6 +235,8 @@ impl GitLab {
                     has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
+                    squash: false,
+                    delete_source_branch: false,
                     can_delete_source_branch: false,
                     auto_merge: false,
                     pipeline: v["headPipeline"]["status"]
@@ -542,7 +552,12 @@ impl Forge for GitLab {
         let v = self
             .api
             .send("POST", &format!("{}/merge_requests", pr(source)), Some(b))?;
-        self.mr(p, v["iid"].as_u64().unwrap_or_default())
+        let number = v["iid"].as_u64().unwrap_or_default();
+        let made = |_| {
+            let at = (number, &v["web_url"]);
+            made(&self.api.account, (p, source), branch, input, at)
+        };
+        Ok(self.mr(p, number).unwrap_or_else(made))
     }
 
     fn pipelines(
@@ -574,12 +589,22 @@ impl Forge for GitLab {
     }
 
     fn jobs(&self, p: &Project, id: u64) -> Result<Vec<Stage>> {
-        let path = format!("{}/pipelines/{id}/jobs?per_page=100", pr(p));
-        let mut jobs = self.api.list(&path, None, usize::MAX)?;
-        // Jobs are created stage by stage, so ids give the stage order.
-        jobs.sort_by_key(|j| j["id"].as_u64());
+        let list = |of: &str| {
+            let path = format!("{}/pipelines/{id}/{of}per_page=100", pr(p));
+            self.api.list(&path, None, usize::MAX)
+        };
+        let tries = list("jobs?include_retried=true&")?;
+        let bridges = list("bridges?").unwrap_or_else(|e| {
+            logger::again("forge", format!("Which pipelines it started: {e}"));
+            vec![]
+        });
+        let mut jobs: Vec<(&Value, bool)> = tries.iter().map(|j| (j, false)).collect();
+        jobs.extend(bridges.iter().map(|j| (j, true)));
+        // Jobs are created stage by stage, so the ids of their first tries give the stage order.
+        jobs.sort_by_key(|(j, _)| j["id"].as_u64());
         let mut stages: Vec<Stage> = vec![];
-        for j in &jobs {
+        for (j, downstream) in jobs {
+            let child = &j["downstream_pipeline"]["web_url"];
             let st = s(&j["status"]);
             let job = Job {
                 id: j["id"].as_u64().unwrap_or_default(),
@@ -587,16 +612,24 @@ impl Forge for GitLab {
                 status: status(&st),
                 duration: j["duration"].as_f64().map(|d| d as u64),
                 allow_failure: j["allow_failure"] == true,
-                cancellable: ACTIVE.contains(&st.as_str()),
-                playable: st == "manual",
-                retryable: matches!(st.as_str(), "failed" | "canceled" | "success"),
-                live_log: true,
-                web_url: s(&j["web_url"]),
+                cancellable: !downstream && ACTIVE.contains(&st.as_str()),
+                playable: !downstream && st == "manual",
+                retryable: !downstream && matches!(&*st, "failed" | "canceled" | "success"),
+                live_log: !downstream,
+                downstream,
+                web_url: s(if child.is_string() {
+                    child
+                } else {
+                    &j["web_url"]
+                }),
                 steps: vec![],
             };
             let name = s(&j["stage"]);
             match stages.iter_mut().find(|s| s.name == name) {
-                Some(s) => s.jobs.push(job),
+                Some(s) => match s.jobs.iter_mut().find(|j| j.name == job.name) {
+                    Some(tried) => *tried = job,
+                    None => s.jobs.push(job),
+                },
                 None => stages.push(Stage {
                     name,
                     status: PipelineStatus::Skipped,
@@ -652,7 +685,7 @@ impl Forge for GitLab {
         Ok(vec![])
     }
 
-    fn run(&self, input: &RunPipeline) -> Result<Pipeline> {
+    fn run(&self, input: &RunPipeline) -> Result<Option<Pipeline>> {
         let variables: Vec<Value> = input
             .variables
             .iter()
@@ -664,6 +697,6 @@ impl Forge for GitLab {
             &format!("{}/pipeline", pr(&input.project)),
             Some(body),
         )?;
-        Ok(pipeline(&input.project, &v))
+        Ok(Some(pipeline(&input.project, &v)))
     }
 }

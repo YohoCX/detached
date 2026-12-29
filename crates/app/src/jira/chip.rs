@@ -135,7 +135,7 @@ impl JiraKeyCache {
                 let r = interest.read(cx);
                 JiraChipState {
                     detail: r.value.clone(),
-                    source,
+                    source: source.or_else(|| r.value.as_ref()?.source.clone()),
                     loading: r.loading(),
                     error: r.error.clone(),
                 }

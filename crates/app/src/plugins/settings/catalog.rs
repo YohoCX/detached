@@ -1,6 +1,5 @@
 //! Where plugins come from: the signed catalog, Git, a folder.
 
-use detached_core::adapters;
 use detached_core::plugins::Scope;
 use detached_core::plugins::catalog::Entry;
 use gpui_kit::{
@@ -75,7 +74,7 @@ impl Page {
             .busy(self.catalog_loading)
             .disabled(self.busy)
             .on_click(cx.listener(|page, _, _, cx| page.load_catalog(cx)));
-        let app = adapters::app_version();
+        let app = self.scope.app_version();
         let entries = self.catalog.as_ref().map(|c| c.compatible(&app));
         let note = match (&self.catalog_error, &entries) {
             (Some(e), _) => Some(("plugins.catalog.error", e.clone(), Tone::Bad)),
@@ -111,7 +110,7 @@ impl Page {
         let installed = self.list.read(cx).value.as_deref().unwrap_or(&[]);
         let into = self.chosen_scope();
         let have = (installed.iter()).find(|p| p.scope == into && p.manifest.id == entry.id);
-        let app = adapters::app_version();
+        let app = self.scope.app_version();
         let next = have.and_then(|p| self.catalog.as_ref()?.update_for(p, &app));
         let act = |what: &str, label: &'static str, change: Change| {
             button(id(what), label)

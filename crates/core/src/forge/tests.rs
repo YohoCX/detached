@@ -419,6 +419,40 @@ fn gitlab_jobs_group_by_stage_with_flags() {
 }
 
 #[test]
+fn gitlab_stages_keep_their_order_after_a_retry_and_hold_the_runs_they_start() {
+    let job = |id: u64, name: &str, stage: &str, status: &str| json!({"id": id, "name": name, "stage": stage, "status": status, "allow_failure": false});
+    let mut child = job(73, "child", "test", "failed");
+    child["downstream_pipeline"] = json!({"id": 9, "web_url": "https://child"});
+    let t = gitlab(vec![
+        get(
+            &format!("{GL}/pipelines/5/jobs"),
+            json!([
+                job(75, "build", "build", "success"),
+                job(72, "unit", "test", "success"),
+                job(71, "build", "build", "failed"),
+            ]),
+        ),
+        get(&format!("{GL}/pipelines/5/bridges"), json!([child])),
+    ]);
+    let stages = pipeline_jobs(&t.sb.state, &t.repo, &t.project("group/app"), 5).unwrap();
+    assert!(
+        t.fake
+            .reqs()
+            .iter()
+            .any(|r| r.path.contains("include_retried=true"))
+    );
+    let ids = stages
+        .iter()
+        .map(|s| s.jobs.iter().map(|j| j.id).collect::<Vec<_>>());
+    assert_eq!(ids.collect::<Vec<_>>(), [vec![75], vec![72, 73]]);
+    use PipelineStatus::*;
+    assert_eq!((&stages[0].status, &stages[1].status), (&Success, &Failed));
+    let child = &stages[1].jobs[1];
+    assert!(child.downstream && !child.retryable && !child.live_log);
+    assert_eq!(child.web_url, "https://child");
+}
+
+#[test]
 fn gitlab_line_comment_positions_and_write_bodies() {
     let mut routes = gl_mr_routes(1);
     for v in ["17.11.2-ee", "16.5.1-ee"] {
@@ -782,7 +816,7 @@ fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_p
     let routes = vec![get(
         &format!("{fork}/pipelines"),
         json!([{"id": 5, "iid": 1, "project_id": 8, "sha": "bbb", "ref": "feature", "status": "failed",
-                "source": "push", "created_at": T0, "updated_at": T0, "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
+                "source": "push", "created_at": T0, "updated_at": "2026-10-01T10:02:00Z", "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
     )];
     let t = forked(false, routes);
     let sha = t.sb.git(&t.repo, &["rev-parse", "HEAD"]);
@@ -796,6 +830,10 @@ fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_p
     assert_eq!(
         (p.status.clone(), p.retryable, p.cancellable, p.created),
         (PipelineStatus::Failed, true, false, T0_SECS)
+    );
+    assert_eq!(
+        p.finished.zip(p.started).map(|(end, from)| end - from),
+        Some(120)
     );
     list_pipelines(&t.sb.state, &t.repo, true).unwrap();
     assert_eq!(
@@ -1166,11 +1204,14 @@ fn github_threads_from_graphql_comments_and_reviews() {
     let next = format!("<{{base}}{}&page=2>; rel=\"next\"", &comments[4..]);
     let t1 = thread("PRRT_1", json!(3), "RIGHT", false, 101, 2);
     let t2 = thread("PRRT_2", Value::Null, "LEFT", true, 201, 4);
+    let mut whole = thread("PRRT_3", Value::Null, "RIGHT", false, 301, 5);
+    whole["originalLine"] = Value::Null;
     let gql = "POST /ghe/api/graphql";
     let mut routes = gh_pr_routes(1, "owner/app");
     routes.extend([
         route(gql, 200, page(t1, true)),
-        route(gql, 200, page(t2, false)),
+        route(gql, 200, page(t2, true)),
+        route(gql, 200, page(whole, false)),
         route(&comments, 200, comment(31, "2026-10-01T10:00:30Z")).with("Link", &next),
         route(
             &format!("{comments}&page=2"),
@@ -1182,14 +1223,17 @@ fn github_threads_from_graphql_comments_and_reviews() {
     let t = github(routes);
     let th = mr_threads(&t.sb.state, &t.repo, 1).unwrap();
     let ids: Vec<&str> = th.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["IC_31", "PRR_1", "PRRT_1", "PRRT_2", "IC_32"]);
+    assert_eq!(
+        ids,
+        ["IC_31", "PRR_1", "PRRT_1", "PRRT_2", "PRRT_3", "IC_32"]
+    );
     let gql: Vec<Req> = t
         .fake
         .reqs()
         .into_iter()
         .filter(|r| r.method == "POST")
         .collect();
-    assert_eq!(gql.len(), 2);
+    assert_eq!(gql.len(), 3);
     assert_eq!(gql[0].path, "/ghe/api/graphql");
     assert_eq!(
         gql[0].json()["variables"],
@@ -1197,6 +1241,8 @@ fn github_threads_from_graphql_comments_and_reviews() {
     );
     assert_eq!(gql[1].json()["variables"]["after"], "c1");
     assert!(!t.fake.reqs().iter().any(|r| r.path.contains("elsewhere")));
+    let whole = th[4].position.as_ref().unwrap();
+    assert_eq!((whole.path.as_str(), whole.line), ("src/a.rs", 0));
     let (c, r) = (&th[0], &th[1]);
     assert!(!c.resolvable && !c.replyable && c.position.is_none());
     assert_eq!(
@@ -1568,9 +1614,7 @@ fn a_forge_that_does_not_answer_is_not_read_again_for_a_minute() {
     let read = |n| get_mr(state, &t.repo, n);
     let slow = std::thread::scope(|s| {
         let slow = s.spawn(|| err(read(1)));
-        while t.fake.reqs().is_empty() {
-            std::thread::yield_now();
-        }
+        crate::testutil::eventually("the slow read asks", || !t.fake.reqs().is_empty());
         read(2).unwrap();
         slow.join().unwrap()
     });
@@ -1733,7 +1777,7 @@ fn github_run_dispatches_and_returns_the_new_run() {
         workflow: Some("3".into()),
         variables: vec![("env".into(), "staging".into())],
     };
-    let p = run_pipeline(&t.sb.state, &t.repo, &input).unwrap();
+    let p = run_pipeline(&t.sb.state, &t.repo, &input).unwrap().unwrap();
     assert_eq!(
         (p.id, p.status, p.cancellable),
         (12, PipelineStatus::Pending, true)
@@ -1742,6 +1786,32 @@ fn github_run_dispatches_and_returns_the_new_run() {
         t.fake.writes()[0].2,
         json!({"ref": "feature", "inputs": {"env": "staging"}})
     );
+}
+
+#[test]
+fn github_says_in_plain_words_that_a_workflow_takes_no_start_by_hand() {
+    let runs = "runs?event=workflow_dispatch&branch=feature&per_page=1";
+    let wf = format!("{GH}/actions/workflows/3");
+    let t = github(vec![
+        route(
+            &format!("GET {wf}/{runs}"),
+            200,
+            json!({ "workflow_runs": [] }),
+        ),
+        route(
+            &format!("POST {wf}/dispatches"),
+            422,
+            json!({"message": "Workflow does not have 'workflow_dispatch' trigger"}),
+        ),
+    ]);
+    let input = RunPipeline {
+        project: t.project("owner/app"),
+        branch: "feature".into(),
+        workflow: Some("3".into()),
+        variables: vec![],
+    };
+    let error = run_pipeline(&t.sb.state, &t.repo, &input).unwrap_err();
+    assert_eq!(error.to_string(), "This workflow cannot be started by hand");
 }
 
 fn acc(id: &str, base_url: &str) -> Account {
@@ -2109,4 +2179,130 @@ fn issue_comments_and_metadata_work_on_gitlab_and_github() {
     assert_eq!(i.labels, ["crash"]);
     comment_issue(&t.sb.state, &t.repo, 4, "Fixed").unwrap();
     assert_eq!(t.fake.writes()[0].2, json!({"body": "Fixed"}));
+}
+
+#[test]
+fn a_limit_of_one_account_does_not_hold_back_another() {
+    let limit = route(&format!("GET {GL}/merge_requests/1"), 429, json!({}));
+    let mut routes = vec![limit.with("Retry-After", "60")];
+    routes.extend(gl_mr_routes(1));
+    let t = gitlab(routes);
+    assert!(err(get_mr(&t.sb.state, &t.repo, 1)).starts_with("Rate limited"));
+    let first = crate::accounts::load(&t.sb.state.config_dir)
+        .unwrap()
+        .remove(0);
+    crate::accounts::remove(&t.sb.state, &first.id).unwrap();
+    let other = AccountInput {
+        id: None,
+        provider: first.provider,
+        base_url: first.base_url,
+        username: "other".into(),
+        label: "Other".into(),
+        token: Some("tok".into()),
+    };
+    crate::accounts::save(&t.sb.state, other).unwrap();
+    assert_eq!(get_mr(&t.sb.state, &t.repo, 1).unwrap().number, 1);
+}
+
+#[test]
+fn what_the_server_did_stands_though_the_next_step_fails() {
+    let input = CreateMr {
+        title: "T".into(),
+        description: "D".into(),
+        target_branch: "main".into(),
+        draft: true,
+    };
+    // Neither request can be read back.
+    for (github, answer) in [(false, json!({"iid": 5})), (true, json!({"number": 5}))] {
+        let (key, path) = match github {
+            true => (format!("POST {GH}/pulls"), "owner/app"),
+            false => (format!("POST {GL}/merge_requests"), "group/app"),
+        };
+        let remotes = [("origin", path)];
+        let t = setup(
+            github,
+            vec![route(&key, 201, answer)],
+            &remotes,
+            Some("origin/feature"),
+        );
+        let mr = create_mr(&t.sb.state, &t.repo, &input).unwrap();
+        assert_eq!((mr.number, mr.title.as_str(), mr.draft), (5, "T", true));
+        assert_eq!(
+            (&*mr.source_branch, &*mr.target_branch),
+            ("feature", "main")
+        );
+    }
+
+    let mut routes = gh_pr_routes(1, "owner/app");
+    routes.extend([
+        route(
+            &format!("PUT {GH}/pulls/1/merge"),
+            200,
+            json!({"merged": true}),
+        ),
+        get(GH, gh_repo("owner/app", true)),
+        get(
+            &format!("{GH}/git/ref/heads/feature"),
+            json!({"object": {"sha": "bbb"}}),
+        ),
+        route(
+            &format!("DELETE {GH}/git/refs/heads/feature"),
+            403,
+            json!({"message": "Protected branch"}),
+        ),
+    ]);
+    let t = github(routes);
+    let merge = MrAction::Merge {
+        method: MergeMethod::Merge,
+        delete_source_branch: true,
+        auto_merge: false,
+        head_sha: "bbb".into(),
+    };
+    mr_action(&t.sb.state, &t.repo, 1, &merge).unwrap();
+    assert_eq!(t.fake.writes().len(), 2);
+
+    let query = "event=workflow_dispatch&branch=feature&per_page=1";
+    let runs = format!("GET {GH}/actions/workflows/3/runs?{query}");
+    let t = github(vec![
+        route(&runs, 200, json!({ "workflow_runs": [] })),
+        route(&runs, 502, json!({"message": "Bad gateway"})),
+        route(
+            &format!("POST {GH}/actions/workflows/3/dispatches"),
+            204,
+            Value::Null,
+        ),
+    ]);
+    let input = RunPipeline {
+        project: t.project("owner/app"),
+        branch: "feature".into(),
+        workflow: Some("3".into()),
+        variables: vec![],
+    };
+    run_pipeline(&t.sb.state, &t.repo, &input).unwrap();
+    assert_eq!(t.fake.writes().len(), 1);
+}
+
+#[test]
+fn no_request_is_made_without_the_commits_that_are_only_here() {
+    let t = gitlab(vec![]);
+    t.sb.commit(&t.repo, "f", "y\n", "Only here");
+    let input = CreateMr {
+        title: "T".into(),
+        description: String::new(),
+        target_branch: "main".into(),
+        draft: false,
+    };
+    let (_, target_project, source_project, source_branch) =
+        new_from(&t.sb.state, &t.repo).unwrap();
+    let new = NewMr {
+        open: None,
+        title: String::new(),
+        target_branch: "main".into(),
+        target_project,
+        source_project,
+        source_branch,
+    };
+    let error = err(create_mr_from(&t.sb.state, &t.repo, &input, &new));
+    assert!(error.contains("unpushed commits"), "{error}");
+    assert!(t.fake.writes().is_empty());
 }

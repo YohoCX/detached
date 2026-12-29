@@ -400,3 +400,37 @@ fn log_persists_last_200_with_secrets_redacted_across_restart(cx: &mut TestAppCo
     assert_eq!(entries[0].text, "Auth failed: Bearer [redacted]");
     assert_eq!(entries[0].level, Level::Error);
 }
+
+#[gpui::test]
+fn the_same_failure_stands_once(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let fail = |body: &str| Notice {
+        level: Level::Error,
+        title: "Fetched 0 of 1 repositories".into(),
+        body: Some(body.into()),
+        ..Notice::default()
+    };
+    activity.update(cx, |a, cx| {
+        for body in ["api: offline", "api: offline", "web: offline"] {
+            a.notify_with_details(fail(body), Some("fatal: no such host".into()), cx);
+        }
+        let signal = Some(ToastSignal::Fail);
+        for _ in 0..2 {
+            let title = "CI failed".into();
+            a.notify(
+                Notice {
+                    signal,
+                    title,
+                    ..Notice::default()
+                },
+                cx,
+            );
+        }
+    });
+    activity.read_with(cx, |a, _| {
+        let shown: Vec<_> = a.notices.iter().map(|n| n.body.as_deref()).collect();
+        assert_eq!(shown, [Some("api: offline"), Some("web: offline"), None]);
+        let counts: Vec<_> = a.log.iter().map(|e| e.count).collect();
+        assert_eq!(counts, [2, 1]);
+    });
+}

@@ -220,6 +220,9 @@ pub(in crate::dock) fn confirm_unsaved(
         Ok(false) => {
             let _ = cx.update(|w, cx| {
                 own::<Asking>(cx).0 = false;
+                for tab in tabs {
+                    tab.update(cx, |tab, _| tab.kept = false);
+                }
                 then(true, w, cx);
             });
         }
@@ -244,13 +247,18 @@ pub(super) fn close(w: &mut Window, cx: &mut App) {
     }
 }
 
-/// Closes the panel's lower half; the panel itself when it has one.
-pub(super) fn close_half(w: &mut Window, cx: &mut App) {
+/// Closes the half `node` of the panel, or the lower one; the panel itself when it has one.
+pub(super) fn close_half(node: Option<NodeId>, w: &mut Window, cx: &mut App) {
     let Some(area) = dock::current_area(cx) else {
         return;
     };
-    match groups(area.read(cx)).as_slice() {
-        [_, (node, tabs, _)] => confirm_close(area, tabs.clone(), Some(*node), w, cx),
-        _ => dock::hide_panel(w, cx),
+    let halves = groups(area.read(cx));
+    let half = match node {
+        Some(node) => halves.iter().find(|half| half.0 == node),
+        None => halves.get(1),
+    };
+    match half.filter(|_| halves.len() > 1) {
+        Some((node, tabs, _)) => confirm_close(area, tabs.clone(), Some(*node), w, cx),
+        None => dock::hide_panel(w, cx),
     }
 }

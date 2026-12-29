@@ -1,6 +1,9 @@
 //! Merge requests and merges are asked for where git is, not by the panel itself.
 
+use std::path::PathBuf;
+
 use detached_core::git::testutil::Sandbox;
+use detached_forge_fake::{Status, Write};
 
 use crate::common::mission::{Topic, topic};
 use crate::hand::{Person, Place, everywhere};
@@ -81,6 +84,33 @@ everywhere!(home_tells_whose_request_waits_for_my_review, |place| {
     me.sees("Approve");
 });
 
+everywhere!(
+    work_that_cannot_be_compared_is_not_called_unchanged,
+    |place| {
+        let mut server = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            let repo = &topic.repos[0];
+            sb.git(repo, &["remote", "remove", "origin"]);
+            sb.git(repo, &["branch", "-qM", "trunk"]);
+            // As a mission of 0.11.2 kept it.
+            let kept = sb.state.data_dir.join("workspaces").join(&topic.ws);
+            let kept = kept
+                .join("sessions")
+                .join(&topic.set.id)
+                .join("manifest.json");
+            let mut set = serde_json::to_value(&topic.set).unwrap();
+            let base = serde_json::json!({"reference": "origin/HEAD", "sha": {"Err": "unknown"}});
+            set["members"][0]["comparison_base"] = serde_json::json!({"Selected": base});
+            std::fs::write(kept, set.to_string()).unwrap();
+            server = Some(topic);
+        });
+        me.press("Retry payments");
+        me.press("Show the panel");
+        me.sees("The changes could not be read");
+    }
+);
+
 everywhere!(a_request_goes_into_the_branch_one_chooses, |place| {
     let (me, topic) = &mut changes_with(place, |topic, sb| {
         let next = ["update-ref", "refs/remotes/origin/next", "HEAD"];
@@ -99,6 +129,31 @@ everywhere!(a_request_goes_into_the_branch_one_chooses, |place| {
         .filter_map(|w| w.body["target_branch"].as_str());
     assert_eq!(into.collect::<Vec<_>>(), ["next"]);
 });
+
+everywhere!(
+    a_request_leaves_the_branch_its_work_follows_alone,
+    |place| {
+        let (me, topic) = &mut changes_with(place, |topic, sb| {
+            for tree in &topic.trees {
+                sb.git(tree, &["push", "-q", "origin", "main:next"]);
+                sb.git(tree, &["branch", "-q", "--set-upstream-to=origin/next"]);
+            }
+        });
+        asks(me);
+        me.types("Payments wait longer");
+        me.press("Create");
+        let opened = |w: &Write| w.body["title"].is_string();
+        me.comes_to("a request of each repository", |_| {
+            topic.forge.writes().iter().filter(|w| opened(w)).count() == 2
+        });
+        let servers = ["api.git", "web.git"].map(|name| me.sb.path(name));
+        for (server, tree) in servers.iter().zip(&topic.trees) {
+            let at = |dir: &PathBuf, branch: &str| me.sb.git(dir, &["rev-parse", branch]);
+            assert_eq!(at(server, "next"), at(server, "main"));
+            assert_eq!(at(server, "retry"), at(tree, "HEAD"));
+        }
+    }
+);
 
 everywhere!(a_request_the_server_refuses_is_sent_again, |place| {
     let (me, topic) = &mut changes(place);
@@ -183,6 +238,63 @@ everywhere!(
     }
 );
 
+everywhere!(
+    a_multi_repo_list_shows_every_error_and_setup_instead_of_empty,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web", "ui"]);
+            let mut seed = topic.seed.clone();
+            seed.projects.truncate(1);
+            topic.forge.reset(seed);
+            of = Some(topic);
+        });
+        let mut topic = of.unwrap();
+        me.press("Retry payments");
+        me.sees("3 repositories, 3 files");
+        me.goes_to("More");
+        for (page, empty) in [
+            ("Merge requests", "No merge requests"),
+            ("Pipelines", "No pipelines"),
+        ] {
+            me.goes_to(page);
+            me.sees("web: 404");
+            me.sees("ui: 404");
+            assert_eq!(me.stands_still().times(empty), 0);
+        }
+        me.sb.git(&topic.repos[0], &["remote", "remove", "origin"]);
+        me.sb.git(&topic.repos[2], &["remote", "remove", "origin"]);
+        for page in ["Pipelines", "Merge requests"] {
+            me.goes_to(page);
+            me.sees_no("ui: 404");
+            me.sees("web: 404");
+            assert_eq!(me.stands_still().times("has no remote"), 0);
+        }
+        topic.forge.reset(topic.seed.clone());
+        let other = "https://code.example/team/ui.git";
+        me.sb
+            .git(&topic.repos[2], &["remote", "add", "origin", other]);
+        me.press("Refresh");
+        me.sees("Connect GitLab or GitHub to see merge requests of ui");
+        assert_eq!(me.stands_still().times("No merge requests"), 0);
+        me.sees("Create");
+        me.goes_to("Pipelines");
+        me.press("Refresh");
+        me.sees("Connect GitLab or GitHub to see pipelines of ui");
+        assert_eq!(me.stands_still().times("No pipelines"), 0);
+        me.sees("Run…");
+        topic.open_mr(&me.sb, 1, 142, &[("test", Status::Success)]);
+        me.goes_to("Merge requests");
+        me.waits(60);
+        me.sees("!142");
+        me.sees("ui: No account");
+        me.goes_to("Pipelines");
+        me.waits(60);
+        me.sees("Back off twice as long");
+        me.sees("ui: No account");
+    }
+);
+
 everywhere!(search_finds_the_requests_of_every_repository, |place| {
     let (me, _server) = &mut changes_with(place, |_, _| ());
     asks(me);
@@ -222,3 +334,113 @@ fn a_place_without_repositories_leads_to_them() {
         me.press("Close");
     }
 }
+
+everywhere!(a_new_request_form_says_what_holds_it_back, |place| {
+    let (me, topic) = &mut changes(place);
+    asks(me);
+    me.press_field("Title");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.cannot_as("Create", "Write a title first");
+    me.press("api");
+    me.press("web");
+    me.cannot_as("Create", "No repository is ready and chosen");
+    me.press("Cancel");
+
+    let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    let index = me.sb.git(&topic.trees[1], &at);
+    let whole = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "no index").unwrap();
+    me.press_tab("Changes");
+    me.sees("web: ");
+    me.press_tab("Mission");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    assert_eq!(me.stands_still().times("Reading…"), 0);
+    me.press("Cancel");
+    std::fs::write(&index, whole).unwrap();
+    me.press_tab("Changes");
+    me.sees_no("web: ");
+
+    let manifest = me
+        .sb
+        .state
+        .data_dir
+        .join("workspaces")
+        .join(&topic.ws)
+        .join("sessions")
+        .join(&topic.set.id)
+        .join("manifest.json");
+    let mut set = serde_json::to_value(&topic.set).unwrap();
+    set["archived"] = serde_json::json!(1);
+    std::fs::write(&manifest, set.to_string()).unwrap();
+    me.sb.commit(&topic.trees[0], "more.txt", "more\n", "More");
+    me.sees("more.txt");
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.sees("No merge requests");
+    me.press("Create");
+    me.press_line("api");
+    me.sees("Session is no longer open");
+    assert_eq!(me.stands_still().times("Push this branch first"), 0);
+});
+
+everywhere!(
+    pushed_work_stays_on_home_when_the_forge_cannot_be_read,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            sb.git(&topic.trees[0], &["push", "-q", "-u", "origin", "retry"]);
+            topic.forge.fail("/merge_requests");
+            of = Some(topic);
+        });
+        let mut topic = of.unwrap();
+        me.sees("Ready to ship");
+        me.sees("Merge requests could not be read");
+        assert_eq!(me.stands_still().buttons("Merge"), 0);
+
+        topic.forge.fail("");
+        me.waits(31);
+        me.comes_back();
+        me.sees("1 file changed");
+        topic.forge.fail("/merge_requests");
+        me.waits(31);
+        me.comes_back();
+        me.sees("Merge requests could not be read");
+        assert_eq!(me.stands_still().times("1 file changed"), 0);
+
+        topic.forge.fail("");
+        me.sb.commit(&topic.trees[0], "more.txt", "more\n", "More");
+        topic.open_mr(&me.sb, 0, 142, &[("lint", Status::Success)]);
+        topic.forge.fail("/pipelines");
+        me.waits(31);
+        me.comes_back();
+        me.sees("The checks could not be read");
+        me.sees("Ready to ship");
+        assert_eq!(me.stands_still().buttons("Merge"), 0);
+
+        topic.forge.fail("");
+        me.waits(31);
+        me.comes_back();
+        me.sees("Checks passed, ready to merge");
+        assert_eq!(me.stands_still().buttons("Merge"), 1);
+    }
+);
+
+everywhere!(words_for_a_request_that_is_open_already_stay, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
+    let topic = &mut of.unwrap();
+    me.press("Retry payments");
+    me.sees("1 file");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    topic.open_mr(&me.sb, 0, 7, &[]);
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees("!7 is open already for this branch");
+    me.finds_written("Payments wait longer");
+});

@@ -1,8 +1,5 @@
 //! Crashes, failed turns and limits in chats and workers left to run by themselves.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use detached_core::adapters::CouncilStart;
 use detached_core::backend::{Exit, Setting};
 use detached_core::council::marks;
@@ -116,7 +113,7 @@ fn an_auto_chat_restarts_after_a_crash_keeps_its_queue_and_stops_after_three(
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
     let said = s.read_with(cx, |s, _| lines(&s.items[s.history..]));
     assert!(said.contains(&"queued".to_string()), "{said:?}");
-    assert!(s.read_with(cx, |s, _| s.returned.is_none()));
+    assert!(s.read_with(cx, |s, _| s.returned.is_empty()));
 
     send(&chat, "die", cx);
     let s = restarted(&chat, 10, cx);
@@ -171,17 +168,12 @@ fn a_message_that_already_stands_in_the_chat_does_not_come_back_to_the_box(
     send(&chat, "say hello", cx);
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
     let s = current(&chat, cx);
-    let returned = Rc::new(RefCell::new(vec![]));
-    let to = returned.clone();
-    let returns = move |_, back: &chat::Returned, _: &mut App| to.borrow_mut().push(back.0.clone());
-    cx.update(|cx| cx.subscribe(&chat, returns).detach());
+    chat.update(cx, |c, _| c.has_box = true);
     let returned = |cx: &mut TestAppContext| {
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
-        let all = returned
-            .take()
-            .into_iter()
-            .map(|prompt: Prompt| prompt.text);
-        all.collect::<Vec<_>>()
+        cx.run_until_parked();
+        let back = chat.update(cx, |c, cx| c.take_returned(cx));
+        back.map(|prompt| prompt.text)
     };
 
     // As after a crash: its row is in the run before.
@@ -190,14 +182,97 @@ fn a_message_that_already_stands_in_the_chat_does_not_come_back_to_the_box(
         s.give(Prompt::from("Mend it").into(), cx);
         alive
     });
-    assert!(returned(cx).is_empty());
+    assert_eq!(returned(cx), None);
     let kept = |s: &Session, _: &App| s.unheard().map(|m| m.prompt.text.clone()).collect();
     let kept: Vec<_> = s.read_with(cx, kept);
     assert_eq!(kept, ["Mend it"]);
 
     s.update(cx, |s, cx| s.submit(Prompt::from("Test it").into(), cx));
-    assert_eq!(returned(cx), ["Test it"]);
+    assert_eq!(returned(cx).as_deref(), Some("Test it"));
     assert!(!s.read_with(cx, |s, _| lines(&s.items).contains(&"> Test it".into())));
+}
+
+#[gpui::test]
+fn a_message_that_failed_to_go_goes_before_the_next_one(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "say hello", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let s = current(&chat, cx);
+    let alive = s.update(cx, |s, cx| {
+        let alive = s.open.replace(Box::new(Gone));
+        s.give(Prompt::from("say one").into(), cx);
+        alive
+    });
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    s.update(cx, |s, cx| {
+        s.open = alive;
+        s.submit(Prompt::from("say two").into(), cx);
+    });
+    wait_until(cx, |cx| s.read(cx).queue.is_empty() && s.read(cx).quiet());
+    let said = s.read_with(cx, |s, _| lines(&s.items));
+    let at = |text: &str| said.iter().position(|line| line == text);
+    assert!(at("one").is_some() && at("one") < at("two"), "{said:?}");
+}
+
+#[gpui::test]
+fn what_did_not_go_is_taken_out_alone(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "say hello", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let s = current(&chat, cx);
+    let _alive = s.update(cx, |s, cx| {
+        // As in a run that goes on from an earlier one.
+        s.history = s.items.len();
+        let alive = s.open.replace(Box::new(Gone));
+        s.give(Prompt::from("say hello").into(), cx);
+        alive
+    });
+    let there = |s: &Session, _: &App| lines(&s.items).contains(&"> say hello".into());
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    assert!(s.read_with(cx, there));
+
+    s.update(cx, |s, cx| {
+        s.given = None;
+        let with_file = Prompt {
+            text: "Look".into(),
+            parts: vec![detached_core::backend::Part::File {
+                path: "/a.txt".into(),
+                text: Some("a".into()),
+            }],
+            ..Prompt::default()
+        };
+        s.submit(with_file.into(), cx);
+    });
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    s.read_with(cx, |s, _| assert!(s.whole <= s.items.len()));
+}
+
+#[gpui::test]
+fn a_report_whose_wake_failed_is_told_later(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (s, _) = conductor(&f, cx);
+    turn(
+        &s,
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
+    cx.foreground_executor().block_test(on).unwrap();
+    let alive = s.update(cx, |s, _| s.open.replace(Box::new(Gone)));
+    let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
+    cx.foreground_executor().block_test(saved).unwrap();
+    wait_until(cx, |cx| {
+        let s = s.read(cx);
+        s.items.iter().any(|i| matches!(i, Item::Error(_))) && s.state == State::Idle
+    });
+    s.update(cx, |s, _| s.open = alive);
+    cx.executor().advance_clock(Duration::from_secs(31));
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx).inbox(&id).iter().any(|m| m.read)
+    });
 }
 
 #[gpui::test]
@@ -318,12 +393,12 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
     send(&chat, "say hi", cx);
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
     let s = current(&chat, cx);
-    let now = council_record::now() as u64;
-    let window = |resets| Limit {
+    let now = cx.read(crate::clock::now);
+    let window = |read_at, resets| Limit {
         name: "5h".into(),
         used: 100.,
         resets: Some(resets),
-        read_at: now,
+        read_at,
         of: vec![],
         disabled: false,
     };
@@ -332,17 +407,19 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
         &f.core,
         f.provider.id,
         account.as_ref(),
-        &[window(now + 5000)],
+        &[window(now, now + 600_000)],
     )
     .unwrap();
     send(&chat, "fail rate limit exceeded", cx);
     wait_until(cx, |cx| s.read(cx).resume_at.is_some());
     assert_eq!(chat_state(&chat, cx), ChatState::Working);
     assert!(cx.read(crate::keep_awake::requested));
-    assert_eq!(s.read_with(cx, |s, _| s.limited_until()), Some(now + 5000));
+    assert_eq!(
+        s.read_with(cx, |s, _| s.limited_until()),
+        Some(now + 600_000)
+    );
     send(&chat, "say after reset", cx);
-    wait_until(cx, |_| council_record::now() as u64 >= now + 5000);
-    cx.executor().advance_clock(Duration::from_secs(5));
+    crate::clock::pass(cx, Duration::from_secs(600));
     wait_until(cx, |cx| {
         s.read(cx)
             .items
@@ -351,11 +428,12 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
             && chat.read(cx).state(cx) == ChatState::Done
     });
 
+    let now = cx.read(crate::clock::now);
     quota::record(
         &f.core,
         f.provider.id,
         account.as_ref(),
-        &[window(now + 600_000)],
+        &[window(now, now + 600_000)],
     )
     .unwrap();
     send(&chat, "fail rate limit exceeded", cx);
@@ -630,7 +708,7 @@ fn auto_and_full_send_the_queue_after_token_or_request_limits(cx: &mut TestAppCo
                     .any(|i| matches!(i, Item::End{stop: Some(why), ..} if *why == stop))
             );
             assert_eq!(s.items.contains(&Item::User("say next".into())), keep);
-            assert_eq!(s.returned.as_deref(), (!keep).then_some("say next"));
+            assert_eq!(returned(s).first().copied(), (!keep).then_some("say next"));
         });
     }
 }
@@ -660,9 +738,7 @@ fn what_is_said_right_after_a_refusal_goes_out(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         s.read(cx).items.contains(&after) && s.read(cx).state == State::Idle
     });
-    s.read_with(cx, |s, _| {
-        assert_eq!(s.returned.as_deref(), Some("say before"))
-    });
+    s.read_with(cx, |s, _| assert_eq!(returned(s), ["say before"]));
 }
 
 #[gpui::test]

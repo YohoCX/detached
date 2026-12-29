@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
+use detached_core::chat_index;
 use detached_core::error::Error;
 use detached_core::host::{Act, Call, GateAct};
 use detached_core::processes::gate;
@@ -257,7 +258,7 @@ fn message(
     let done: Task<Result<String, Error>> = match &mut act {
         Act::Send(m) => inbox::send(cx, &id, m),
         Act::Watch(w) => Task::ready(inbox::watch_in(cx, &id, &scope, &who, Some(&defaults), w)),
-        Act::Title(t) => retitle(id, t.title.clone(), cx),
+        Act::Title(t) => retitle(id, t.title.clone(), chat_index::retitle_by_agent, cx),
         _ => unreachable!("a message, a watch or a title"),
     };
     let me = me.downgrade();

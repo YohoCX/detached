@@ -32,13 +32,7 @@ pub fn open_issue(key: String, source: Option<TrackerSource>, window: &mut Windo
 }
 
 pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition) -> String {
-    if source.is_none_or(TrackerSource::is_jira) {
-        tr.id.clone()
-    } else if !tr.to_status.is_empty() {
-        tr.to_status.clone()
-    } else {
-        tr.name.clone()
-    }
+    source.map_or_else(|| tr.id.clone(), |s| s.target_of(tr))
 }
 
 pub(crate) fn apply_transition(

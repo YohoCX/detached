@@ -89,10 +89,10 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     }
     let update = Update::global(cx).read(cx);
     let version = &update.release.as_ref()?.version;
-    let deb = update.install == Some(Install::Deb);
-    let ready = !deb && update.state == UpdateState::Ready;
+    let packaged = update.install.as_ref().is_some_and(Install::packaged);
+    let ready = !packaged && update.state == UpdateState::Ready;
     let label = match update.state.percent() {
-        _ if deb => format!("Version {version} is out"),
+        _ if packaged => format!("Version {version} is out"),
         _ if ready => format!("Version {version} is ready"),
         Some(percent) => format!("Updating {percent}%"),
         None => format!("Update to {version}"),

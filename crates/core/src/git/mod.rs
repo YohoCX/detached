@@ -91,6 +91,19 @@ fn overrides_git_dir(env: &Env) -> bool {
         .any(|(k, _)| k.eq_ignore_ascii_case("GIT_DIR") || k.eq_ignore_ascii_case("GIT_COMMON_DIR"))
 }
 
+/// The nearest folder of `path` that exists.
+pub(crate) fn existing_dir(path: &Path) -> Option<PathBuf> {
+    let dir = path.ancestors().find(|dir| dir.is_dir())?;
+    crate::os::canonical(dir).ok()
+}
+
+/// The checkout that `path` is in, also inside its `.git`; the path itself may not exist.
+pub(crate) fn checkout_of(path: &Path) -> Option<PathBuf> {
+    let dir = existing_dir(path)?;
+    let root = dir.ancestors().find(|dir| dir.join(".git").exists())?;
+    Some(root.to_owned())
+}
+
 fn resolve_git_dir(env: &Env, repo: &Path) -> Option<PathBuf> {
     if overrides_git_dir(env) || !repo.is_absolute() {
         return None;
@@ -111,13 +124,17 @@ fn resolve_git_dir(env: &Env, repo: &Path) -> Option<PathBuf> {
         .flatten()
 }
 
-/// Absolute git directory of `repo`, reading `.git` directly when possible.
 /// Copies the index of a repository. `fs::copy` makes a clone on macOS, and the system tells that
 /// as a change of the index: whoever watches it would read, copy and be told again without end.
+/// The time stays: git reads again only the files that are not older than their index.
 pub(crate) fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::write(to, std::fs::read(from)?)
+    let time = std::fs::metadata(from)?.modified()?;
+    std::fs::write(to, std::fs::read(from)?)?;
+    let copy = std::fs::File::options().write(true).open(to)?;
+    copy.set_modified(time)
 }
 
+/// Absolute git directory of `repo`, reading `.git` directly when possible.
 pub fn git_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
     if let Some(git) = resolve_git_dir(env, repo) {
         return Ok(git);

@@ -166,33 +166,38 @@ fn environments_merge_profiles_and_env_files_and_give_only_names_of_secrets() {
 
     let plugin = dummy_plugin(&sb);
     let cancel = Cancel::default();
-    let mut host = Host::reading(&sb.state, &plugin, &repo, &cancel);
-    // `request.http` is not there, and a relative path starts at the repository.
-    for path in [sub.join("request.http"), "sub/request.http".into()] {
-        let all = host
-            .handle("host/environments", json!({ "path": path }))
-            .unwrap();
+    let open = repo.join("open.http");
+    fs::write(&open, "").unwrap();
+    let unsaved = repo.join("unsaved.http");
+    // Relative paths start at the folder of the repository or open file.
+    for base in [&repo, &open, &unsaved] {
+        let mut host = Host::reading(&sb.state, &plugin, base, &cancel);
+        for path in [sub.join("request.http"), "sub/request.http".into()] {
+            let all = host
+                .handle("host/environments", json!({ "path": path }))
+                .unwrap();
+            assert_eq!(
+                all,
+                json!({"environments": [{
+                    "name": "dev",
+                    "values": {"host": "https://sub.test", "common": "yes"},
+                    "secrets": ["PRIV_KEY", "PROF_TOKEN", "shared"],
+                    "places": {
+                        "host": "http-client.env.json",
+                        "common": "http-client.env.json",
+                        "PRIV_KEY": "http-client.private.env.json",
+                        "shared": "http-client.private.env.json",
+                        "PROF_TOKEN": "Kept in Detached",
+                    },
+                }]})
+            );
+        }
+        let all = host.handle("host/environments", json!({})).unwrap();
         assert_eq!(
-            all,
-            json!({"environments": [{
-                "name": "dev",
-                "values": {"host": "https://sub.test", "common": "yes"},
-                "secrets": ["PRIV_KEY", "PROF_TOKEN", "shared"],
-                "places": {
-                    "host": "http-client.env.json",
-                    "common": "http-client.env.json",
-                    "PRIV_KEY": "http-client.private.env.json",
-                    "shared": "http-client.private.env.json",
-                    "PROF_TOKEN": "Kept in Detached",
-                },
-            }]})
+            all["environments"][0]["values"]["host"],
+            "https://root.test"
         );
     }
-    let all = host.handle("host/environments", json!({})).unwrap();
-    assert_eq!(
-        all["environments"][0]["values"]["host"],
-        "https://root.test"
-    );
     assert_eq!(environments(&sb.state, &sub).unwrap(), ["dev"]);
 
     fs::write(sub.join("http-client.env.json"), r#"{"dev":"#).unwrap();
@@ -479,7 +484,7 @@ fn an_agent_asks_once_for_each_new_place_and_the_person_opens_places() {
 
     let (refused, asked) = as_agent(&request, Some(false));
     assert!(refused.unwrap_err().contains("refused to send TOKEN"));
-    assert_eq!(asked, [format!("TOKEN {}", server.url)]);
+    assert_eq!(asked, [format!("TOKEN of dev {}", server.url)]);
     assert_eq!(server.count(), 0);
 
     let (answer, asked) = as_agent(&request, Some(true));
@@ -516,6 +521,123 @@ fn an_agent_asks_once_for_each_new_place_and_the_person_opens_places() {
     let request = get(&second.url, json!([["X-Auth", "{{TOKEN}}"]]));
     person.handle("host/send", request.clone()).unwrap();
     assert!(as_agent(&request, None).0.is_ok());
+}
+
+#[test]
+fn a_yes_is_for_one_environment_and_a_secret_asks_however_it_is_written() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let prod = "prod/secret 9\"";
+    let dev = [
+        ("TOKEN", "dev-secret-1"),
+        ("STAGE", "production"),
+        ("DEBUG", "true"),
+        ("BASE", &server.url),
+        ("SITE", "https://shop.example.com"),
+    ];
+    save(&sb, "dev", &dev);
+    save(&sb, "prod", &[("TOKEN", prod)]);
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let post = |environment: &str, url: &str, body: &str| {
+        json!({"environment": environment, "method": "POST", "url": url, "body": body,
+            "headers": [["Referer", "https://shop.example.com/"]]})
+    };
+    let as_agent = |request: Value, says: bool| {
+        let mut asked = Vec::new();
+        let mut ask = |name: &str, _: &str| {
+            asked.push(name.to_owned());
+            Ok(says)
+        };
+        let mut host = Host::agent(&sb.state, &plugin, &repo, None, &cancel, &mut ask);
+        let answer = host.handle("host/send", request);
+        drop(host);
+        (answer.map_err(|e| e.to_string()), asked)
+    };
+
+    let named = |environment| post(environment, &server.url, "{{TOKEN}}");
+    assert_eq!(as_agent(named("dev"), true).1, ["TOKEN of dev"]);
+    assert!(as_agent(named("dev"), false).0.is_ok());
+    let written = [
+        prod.to_owned(),
+        json!({ "token": prod }).to_string(),
+        "a=1&token=prod%2Fsecret%209%22".into(),
+        base64::encode(format!("user:{prod}").as_bytes()),
+    ];
+    for body in &written {
+        let (refused, asked) = as_agent(post("dev", &server.url, body), false);
+        assert_eq!(asked, ["TOKEN of prod"], "{body}");
+        assert!(
+            refused
+                .unwrap_err()
+                .contains("refused to send TOKEN of prod")
+        );
+    }
+    let inside = post("dev", "http://dev-secret-1.evil.test", "");
+    let (refused, asked) = as_agent(inside, true);
+    assert!(refused.unwrap_err().contains("TOKEN") && asked.is_empty());
+    assert_eq!(server.count(), 2);
+
+    let ordinary = r#"{"stage": "production", "debug": true, "back": "https://shop.example.com"}"#;
+    let (answer, asked) = as_agent(post("dev", &server.url, ordinary), false);
+    assert!(answer.is_ok() && asked.is_empty(), "{asked:?}");
+
+    assert_eq!(as_agent(named("prod"), true).1, ["TOKEN of prod"]);
+    assert!(
+        as_agent(post("dev", &server.url, &written[1]), false)
+            .0
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_answer_stays_json_and_a_value_is_hidden_without_its_line_end() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    save(
+        &sb,
+        "dev",
+        &[("ID", "12345678"), ("KEY", "from-a-file-1\n")],
+    );
+    let server = Server::start(|_| {
+        let body = r#"{"id":12345678,"in":[ 9123456780, true],"s":"12345678","k":"from-a-file-1"}"#;
+        reply("200 OK", "", body)
+    });
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut host = Host::person(&sb.state, &plugin, &repo, &cancel);
+    let answer = host.handle("host/send", get(&server.url, json!([])));
+    let body = answer.unwrap()["body"].as_str().unwrap().to_owned();
+    let body: Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}"));
+    assert_eq!(
+        body,
+        json!({"id": "⟦ID⟧", "in": ["9⟦ID⟧0", true], "s": "⟦ID⟧", "k": "⟦KEY⟧"})
+    );
+}
+
+#[test]
+fn a_secret_in_a_form_arrives_as_it_is() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    save(&sb, "dev", &[("PASS", "a&b+c% é"), ("MORE", "x=1&y=2")]);
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut host = Host::person(&sb.state, &plugin, &repo, &cancel);
+    for (kind, sent) in [
+        (
+            "application/x-www-form-urlencoded; charset=utf-8",
+            "q=1+2%20&p=a%26b%2Bc%25%20%C3%A9&x=1&y=2",
+        ),
+        ("text/plain", "q=1+2%20&p=a&b+c% é&x=1&y=2"),
+    ] {
+        let mut request = get(&server.url, json!([["Content-Type", kind]]));
+        request["method"] = json!("POST");
+        request["body"] = json!("q=1+2%20&p={{PASS}}&{{MORE}}");
+        host.handle("host/send", request).unwrap();
+        assert_eq!(server.seen.lock().unwrap().last().unwrap().body, sent);
+    }
 }
 
 #[test]
@@ -564,7 +686,7 @@ fn an_address_made_of_a_secret_is_named_nowhere_and_opened_by_the_person_alone()
     assert!(!store.contains("127.0.0.1"), "{store}");
     let (answer, asked) = as_agent(request);
     assert_eq!(answer.unwrap()["url"], "⟦BASE⟧/x");
-    assert_eq!(asked, ["TOKEN the address in BASE"]);
+    assert_eq!(asked, ["TOKEN of dev the address in BASE"]);
 
     for url in ["{{KEY}}://x.test", "{{KEY}}", "http://{{KEY}} /"] {
         let error = person.handle("host/send", get(url, json!([])));
@@ -665,13 +787,13 @@ fn a_plugin_that_waits_does_not_hold_up_what_reads_its_files() {
 
     let files = &sb.state.plugin_files;
     let sends = files.enter(&plugin, None);
-    assert_eq!(files.question(None, "dummy"), None);
+    assert_eq!(files.question(&plugin), None);
     let asks = files.enter(
         &plugin,
         Some("Send TOKEN to https://api.example.com".into()),
     );
     drop(sends);
-    let question = files.question(Some("ws"), "dummy");
+    let question = files.question(&plugin);
     assert_eq!(
         question.as_deref(),
         Some("Send TOKEN to https://api.example.com")
@@ -681,7 +803,7 @@ fn a_plugin_that_waits_does_not_hold_up_what_reads_its_files() {
     let unknown = read(&repo.join("b.demo"), "run ping\n").unwrap();
     assert!(unknown.late && unknown.marks.is_empty());
     drop(asks);
-    assert_eq!(files.question(None, "dummy"), None);
+    assert_eq!(files.question(&plugin), None);
     let after = read(&path, "run changed\n").unwrap();
     assert!(!after.late && after.marks[0].title == "changed");
 }
@@ -725,7 +847,7 @@ fn the_http_plugin_sends_a_secret_that_neither_it_nor_an_agent_gets() {
     // An agent first: the owner is asked, and a refusal sends nothing.
     let args = json!({"text": text, "name": "Ping", "path": repo, "environment": "dev"});
     let mut refuse = |name: &str, to: &str| {
-        assert_eq!((name, to), ("API_TOKEN", server.url.as_str()));
+        assert_eq!((name, to), ("API_TOKEN of dev", server.url.as_str()));
         Ok(false)
     };
     let mut agent = Host::agent(&sb.state, &plugin, &repo, None, &cancel, &mut refuse);
@@ -872,4 +994,271 @@ fn private_files_are_written_and_listed() {
         listed,
         json!({"files": [{"name": "health.demo", "path": path}]})
     );
+}
+
+#[test]
+fn shared_only_environments_work_without_named_environments() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let file = repo.join("a.http");
+    fs::write(
+        repo.join("http-client.env.json"),
+        r#"{"$shared":{"host":"https://shared.test"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.join("http-client.private.env.json"),
+        r#"{"$shared":{"TOKEN":"shared-secret-99"}}"#,
+    )
+    .unwrap();
+
+    assert!(environments(&sb.state, &file).unwrap().is_empty());
+
+    let server = Server::start(|seen| reply("200 OK", "", seen.header("x-token")));
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut host = Host::person(&sb.state, &plugin, &file, &cancel);
+    let all = host.handle("host/environments", json!({})).unwrap();
+    assert_eq!(
+        all,
+        json!({"environments": [{
+            "name": "",
+            "values": {"host": "https://shared.test"},
+            "secrets": ["TOKEN"],
+            "places": {
+                "host": "http-client.env.json",
+                "TOKEN": "http-client.private.env.json",
+            },
+        }]})
+    );
+    let answer = host
+        .handle(
+            "host/send",
+            json!({"method": "GET", "url": server.url, "headers": [["X-Token", "{{TOKEN}}"]]}),
+        )
+        .unwrap();
+    assert_eq!(
+        server.seen.lock().unwrap()[0].header("x-token"),
+        "shared-secret-99"
+    );
+    assert_eq!(answer["body"], "⟦TOKEN⟧");
+
+    fs::write(
+        repo.join("http-client.env.json"),
+        r#"{"dev":{"x":"1"},"$shared":{"host":"https://shared.test"}}"#,
+    )
+    .unwrap();
+    keep_variable(&sb.state, &file, None, ("once", "tmp"), Keep::Once).unwrap();
+    let all = host.handle("host/environments", json!({})).unwrap();
+    let nameless = &all["environments"][0];
+    assert_eq!(nameless["name"], "");
+    assert_eq!(nameless["values"]["host"], "https://shared.test");
+    assert_eq!(nameless["secrets"], json!(["TOKEN", "once"]));
+}
+
+#[test]
+fn http_body_file_path_fills_variables_and_refuses_secrets_and_escapes() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    fs::write(sb.path("outside.txt"), "outside").unwrap();
+    fs::create_dir_all(repo.join("data")).unwrap();
+    fs::write(repo.join("data/body.json"), r#"{"name":"{{file}}"}"#).unwrap();
+    fs::write(repo.join("data/{{SECRET}}.json"), "literal").unwrap();
+    fs::write(repo.join("data/secret-file-name.json"), "resolved").unwrap();
+    fs::write(
+        repo.join("http-client.env.json"),
+        r#"{"dev":{"file":"body","escape":"../outside.txt"}}"#,
+    )
+    .unwrap();
+    save(&sb, "dev", &[("SECRET", "secret-file-name")]);
+
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let plugin = http_plugin(&sb);
+    let file = repo.join("a.http");
+    let cancel = Cancel::default();
+    let text = format!(
+        "### Prep\nGET {0}/prep\n\n> {{% client.global.set('dyn', 'body') %}}\n\n\
+         ### Send\nPOST {0}/send\n\n< ./data/{{{{file}}}}.json\n\n\
+         ### Dyn\nPOST {0}/dyn\n\n< ./data/{{{{dyn}}}}.json\n",
+        server.url
+    );
+    let mut reading = Host::reading(&sb.state, &plugin, &file, &cancel);
+    let mut serve = |method: &str, params: Value| reading.handle(method, params);
+    let read = files::read(
+        &sb.state,
+        &plugin,
+        (&file, &text),
+        Some("dev"),
+        &cancel,
+        Some(&mut serve),
+    )
+    .unwrap();
+    assert!(read.problems.is_empty(), "{:?}", read.problems);
+    assert_eq!(read.cards[2].first, [2]);
+
+    let run = |body: &str, mark: u32| {
+        let mut person = Host::person(&sb.state, &plugin, &file, &cancel);
+        let input = files::RunInput {
+            path: &file,
+            text: body,
+            mark,
+            environment: Some("dev"),
+        };
+        let mut serve = |method: &str, params: Value| person.handle(method, params);
+        files::run(&sb.state, &plugin, &input, &cancel, Some(&mut serve))
+    };
+    let sent = run(&text, read.marks[1].line).unwrap();
+    assert_eq!(sent.state, files::RunState::Good);
+    assert_eq!(
+        server.seen.lock().unwrap().last().unwrap().body,
+        r#"{"name":"body"}"#
+    );
+
+    for (req, why) in [
+        (
+            format!("POST {}/send\n\n< ./data/{{{{SECRET}}}}.json\n", server.url),
+            "secret",
+        ),
+        (
+            format!(
+                "@p = ./data/{{{{SECRET}}}}.json\nPOST {}/send\n\n< {{{{p}}}}\n",
+                server.url
+            ),
+            "secret",
+        ),
+        (
+            format!("POST {}/send\n\n< {{{{escape}}}}\n", server.url),
+            "outside the repository's folder",
+        ),
+    ] {
+        let mark = if req.starts_with('@') { 2 } else { 1 };
+        let err = run(&req, mark).unwrap_err().to_string();
+        assert!(
+            err.to_ascii_lowercase().contains(why) && !err.contains("secret-file-name"),
+            "{req}: {err}"
+        );
+    }
+    assert_eq!(server.count(), 1);
+}
+
+#[test]
+fn plain_http_request_sends_despite_broken_env_file_for_person_only() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    fs::write(repo.join("http-client.env.json"), r#"{"dev":"#).unwrap();
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let plugin = http_plugin(&sb);
+    let file = repo.join("a.http");
+    let cancel = Cancel::default();
+    let run = |text: &str, mark: u32, env: Option<&str>| {
+        let mut person = Host::person(&sb.state, &plugin, &file, &cancel);
+        let input = files::RunInput {
+            path: &file,
+            text,
+            mark,
+            environment: env,
+        };
+        let mut serve = |method: &str, params: Value| person.handle(method, params);
+        files::run(&sb.state, &plugin, &input, &cancel, Some(&mut serve))
+    };
+
+    let plain = format!("GET {}/ok\n", server.url);
+    let res = run(&plain, 1, None).unwrap();
+    assert_eq!(res.state, files::RunState::Good);
+    assert!(res.title.starts_with("200 OK"), "{}", res.title);
+
+    let local = format!("@url = {}/local\nGET {{{{url}}}}\n", server.url);
+    let res = run(&local, 2, None).unwrap();
+    assert_eq!(res.state, files::RunState::Good);
+    assert_eq!(server.count(), 2);
+
+    for (text, env) in [
+        ("GET http://{{host}}/x\n", None),
+        (plain.as_str(), Some("dev")),
+    ] {
+        let err = run(text, 1, env).unwrap_err().to_string();
+        assert!(err.contains("http-client.env.json"), "{text}: {err}");
+    }
+
+    let mut ask = never;
+    let mut agent = Host::agent(&sb.state, &plugin, &repo, None, &cancel, &mut ask);
+    let refused = call_send(&mut agent, json!({"text": plain, "path": repo}), &cancel).unwrap();
+    assert!(refused.contains("http-client.env.json"), "{refused}");
+
+    let err = agent
+        .handle("host/send", json!({"method": "GET", "url": server.url}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("http-client.env.json"), "{err}");
+
+    assert_eq!(server.count(), 2);
+}
+
+#[test]
+fn a_value_kept_as_a_secret_leaves_the_files_that_are_committed() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let sub = repo.join("a");
+    fs::create_dir_all(&sub).unwrap();
+    let env = |dir: &Path| dir.join("http-client.env.json");
+    let root = "{\n  \"dev\": {\n    \"token\": \"old\",\n    \"host\": 1.10\n  },\n  \"stage\": {\"token\": \"other\"}\n}\n";
+    fs::write(env(&repo), root).unwrap();
+    fs::write(
+        env(&sub),
+        "{\"dev\": {\"a\": 1, \"token\": \"old\", \"token\": \"older\"}, \"x\": 1}",
+    )
+    .unwrap();
+    let try_keep = |name: &str| {
+        let (file, to) = (sub.join("x.http"), Keep::Secret);
+        keep_variable(&sb.state, &file, Some("dev"), (name, "s3cret"), to)
+    };
+    let keep = |name: &str| try_keep(name).unwrap();
+    let text = |dir: &Path| fs::read_to_string(env(dir)).unwrap();
+    let store = sb.state.data_dir.join("secrets");
+    keep("first");
+    fs::write(&store, "broken").unwrap();
+    try_keep("token").unwrap_err();
+    assert_eq!(text(&repo), root);
+    fs::remove_file(&store).unwrap();
+    keep("token");
+    assert_eq!(text(&repo), root.replace("\"token\": \"old\",\n    ", ""));
+    assert_eq!(text(&sub), "{\"dev\": {\"a\": 1}, \"x\": 1}");
+    keep("a");
+    assert_eq!(text(&sub), "{\"dev\": {}, \"x\": 1}");
+
+    let shared = "{\"$shared\": {\"key\": \"old\"}, \"dev\": {}}";
+    fs::write(env(&sub), shared).unwrap();
+    let told = try_keep("key").unwrap_err().to_string();
+    assert!(
+        told.contains("is kept in Detached") && told.contains("$shared"),
+        "{told}"
+    );
+    assert_eq!(text(&sub), shared);
+}
+
+#[test]
+fn a_private_file_is_used_in_the_checkout_it_was_opened_from() {
+    let sb = Sandbox::new();
+    let (repo, other) = (sb.clone_pair("api"), sb.clone_pair("web"));
+    let tree = sb.path("tree");
+    let at = tree.display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "side", &at]);
+    for (dir, name) in [(&repo, "main"), (&tree, "side"), (&other, "other")] {
+        let text = format!("{{\"{name}\": {{}}}}");
+        fs::write(dir.join("http-client.env.json"), text).unwrap();
+    }
+    let private = repo.join(".git/detached/local/private/Requests/p.http");
+    fs::create_dir_all(private.parent().unwrap()).unwrap();
+    fs::write(&private, "").unwrap();
+    assert_eq!(
+        crate::api::repo_root(&private),
+        crate::os::canonical(&repo).ok()
+    );
+    let names = |file: &Path, from: Option<&Path>| {
+        environments(&sb.state, used_in(&sb.state, file, from)).unwrap()
+    };
+    assert_eq!(names(&private, None), ["main"]);
+    assert_eq!(names(&private, Some(&tree)), ["side"]);
+    assert_eq!(names(&private, Some(&other)), ["main"]);
+    assert_eq!(names(&repo.join("x.http"), Some(&tree)), ["main"]);
 }

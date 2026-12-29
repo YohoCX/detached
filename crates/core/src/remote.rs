@@ -23,6 +23,14 @@ pub struct Knock {
     /// The host's own key, when both sides compare the words of the two keys and answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The `invite_tag` of the code it came with; 0.11.3 does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
+}
+
+/// Tells one code from another without giving it away.
+pub fn invite_tag(code: &str) -> String {
+    base64::encode_url_no_pad(&blake3::hash(code.as_bytes()).as_bytes()[..16])
 }
 
 impl Knock {
@@ -249,7 +257,7 @@ pub fn host_key(data: &Path, make: impl FnOnce() -> [u8; 32]) -> Result<[u8; 32]
     let key = make();
     let mut temp = tempfile::NamedTempFile::new_in(data)?;
     temp.write_all(&key)?;
-    temp.as_file().sync_all()?;
+    crate::store::flush(temp.as_file())?;
     match temp.persist_noclobber(&path) {
         Ok(_) => {
             crate::os::sync_dir(data)?;

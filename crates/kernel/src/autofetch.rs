@@ -18,7 +18,7 @@ use crate::workspace::{View, Workspace};
 struct AutoFetch {
     seconds: u32,
     timer: Option<Task<()>>,
-    /// One for each workspace that a window has open.
+    /// One for each workspace that is open.
     batches: HashMap<ScopeId, Task<()>>,
     manual_batch: bool,
 }
@@ -83,18 +83,21 @@ fn tick(cx: &mut App) {
     if manual_busy(cx) {
         return;
     }
-    let open: HashSet<_> = open(cx).cloned().collect();
-    for scope in open {
+    for scope in open(cx) {
         if !cx.global::<AutoFetch>().batches.contains_key(&scope) {
             fetch(scope, cx);
         }
     }
 }
 
-/// The local workspaces of the windows that are not leaving them.
-fn open(cx: &App) -> impl Iterator<Item = &ScopeId> {
-    let stays = |w: &View| !w.switching() && !w.local_id().workspace.is_empty();
-    Workspace::all(cx).filter(stays).map(View::local_id)
+/// The local workspaces that other computers look at, and those of the windows that are not
+/// leaving them.
+fn open(cx: &App) -> HashSet<ScopeId> {
+    let mut open = crate::remote::subscribed(cx);
+    let here = Workspace::all(cx).filter(|w| !w.switching());
+    open.extend(here.map(View::local_id).cloned());
+    open.retain(|id| !id.workspace.is_empty());
+    open
 }
 
 fn fetch(scope: ScopeId, cx: &mut App) {
@@ -127,7 +130,7 @@ fn fetch(scope: ScopeId, cx: &mut App) {
                 async move {
                     let job = cx.update(|cx| {
                         let mut repos = Workspace::get(cx).repos_in(scope).iter();
-                        if !open(cx).any(|id| id == scope)
+                        if !open(cx).contains(scope)
                             || !repos.any(|r| r.path == repo)
                             || manual_busy(cx)
                             || cx.global::<AutoFetch>().seconds == 0
@@ -230,7 +233,7 @@ mod tests {
         sb.state.add_folder(None, path.clone()).unwrap();
         let id = sb.state.save_workspace("Other".into(), None).unwrap();
         sb.state
-            .add_folder(Some(id), other.display().to_string())
+            .add_folder(Some(id.clone()), other.display().to_string())
             .unwrap();
         sb.commit(&editor, "f", "remote", "remote");
         sb.git(&editor, &["push", "-q"]);
@@ -321,6 +324,18 @@ mod tests {
         cx.read(|cx| {
             let a = Activity::global(cx).read(cx);
             assert!(a.ops.is_empty() && a.notices.is_empty());
+        });
+
+        let mut client = cx.new_app();
+        let _dir = crate::boot(&mut client);
+        let _looks = cx.read(|host| {
+            client.update(|cx| crate::remote::Remote::loopback("host".into(), id, host, cx))
+        });
+        wait_until(cx, |cx| open(cx).len() == 2);
+        cx.run_until_parked();
+        advance(cx, 300);
+        wait_until(cx, |_| {
+            api::repo_status(&state, other.to_str().unwrap()).is_ok_and(|s| s.behind == 1)
         });
     }
 

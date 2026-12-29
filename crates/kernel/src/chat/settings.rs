@@ -1,27 +1,76 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use detached_core::adapters::{self, Config, PROVIDERS, Provider, default_provider};
+use detached_core::adapters::{self, Config, PROVIDERS, Provider, RepoTrust, default_provider};
 use detached_core::backend::{Mode, Setting, SlashCommand};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
 use detached_core::plugins::PluginFilter;
+use detached_core::state::AppState;
 use detached_core::trust::{self, Project};
-use gpui::{App, Context, Task};
+use detached_core::types::RepoInfo;
+use detached_core::{knowledge, sessions};
+use gpui::{App, Context, Entity, Task};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::Chat;
 use crate::blocking;
 use crate::calls::ScopeId;
-use crate::session::{End, Session, State};
+use crate::session::{Session, State};
 use crate::settings::Settings;
 use crate::ui_state;
 use crate::workspace::Workspace;
 
 pub(super) const COMMANDS: &str = "chat.commands";
 
-/// A trust check's number, what it read, and whether that is trusted.
-type Check = (u64, Project, bool);
+/// What a trust check read.
+struct Check {
+    n: u64,
+    /// The chat's own repo, and whether it is trusted.
+    own: Option<(Project, bool)>,
+    /// Of the mission's checkouts those not trusted.
+    others: Vec<(String, Project)>,
+}
+
+/// The checkouts of a mission whose settings are not trusted, each as the repo a yes is kept for:
+/// the main one when it has the same settings, so that the next mission has the yes too.
+fn untrusted(
+    core: &AppState,
+    (ws, id): &(String, String),
+    provider: &Provider,
+) -> Vec<(String, Project)> {
+    let settings = core.get_settings();
+    let repos = sessions::chat_repos(core, ws, id).unwrap_or_default();
+    let of = |repo: RepoInfo| {
+        let (path, main) = (Path::new(&repo.path), repo.worktree_of.as_deref());
+        if knowledge::is_read_only_in(&settings, ws, path, None) {
+            return None;
+        }
+        let p = trust::project(&core.env(), path).ok()?;
+        if p.refuses(provider.trust).is_some()
+            || trust::trusted_worktree(core, &repo.path, main, &p)
+        {
+            return None;
+        }
+        Some(match trust::same_in(core, main, &p) {
+            Some((main, own)) => (main.to_owned(), own),
+            None => (repo.path, p),
+        })
+    };
+    repos.into_iter().filter_map(of).collect()
+}
+
+pub(super) fn init(cx: &mut App) {
+    cx.observe(&Settings::global(cx), |_, cx| {
+        let untouched = |chat: &&Entity<Chat>| chat.read(cx).untouched(cx);
+        let chats: Vec<_> = super::locals(cx).filter(untouched).cloned().collect();
+        for chat in chats {
+            chat.update(cx, |chat, cx| chat.refresh_defaults(cx));
+        }
+    })
+    .detach();
+}
 
 impl Chat {
     pub(super) fn command_key(&self) -> String {
@@ -29,28 +78,35 @@ impl Chat {
     }
 
     pub fn commands(&self, cx: &App) -> Option<Vec<SlashCommand>> {
-        if let Some(commands) = self.current().and_then(|s| s.read(cx).commands.as_ref()) {
+        let session = self.session_of_agent(cx);
+        if let Some(commands) = session.and_then(|s| s.commands.as_ref()) {
             return Some(commands.clone());
         }
+        let agent = self.agent().id;
+        let preset = |settings| {
+            let choices = Preset::read(settings).providers.remove(agent)?;
+            choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
+        };
         if self.is_mirror() {
-            return None;
+            return preset(Settings::in_scope(cx, &self.scope)?);
         }
         let cached = ui_state::value(COMMANDS, cx);
         let project = |key: &str| Vec::deserialize(cached?.get(key)?).ok();
-        project(&self.command_key())
+        project(&format!("{agent}\0{}", self.repo))
             .or_else(|| {
-                if self.provider.id == default_provider().id {
+                if agent == default_provider().id {
                     project(&self.repo)
                 } else {
                     None
                 }
             })
-            .or_else(|| {
-                let choices = Preset::read(Settings::get(cx))
-                    .providers
-                    .remove(self.provider.id)?;
-                choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
-            })
+            .or_else(|| preset(Settings::get(cx)))
+    }
+
+    /// Whether the agent of the next message is known to take no images; before it opens, it is not.
+    pub fn takes_no_images(&self, cx: &App) -> bool {
+        let session = self.session_of_agent(cx);
+        session.is_some_and(|s| s.version.is_some() && !s.takes_images())
     }
 
     pub fn set_provider(&mut self, p: &'static Provider, cx: &mut Context<Self>) {
@@ -80,15 +136,38 @@ impl Chat {
         self.next.as_ref().map_or(self.provider, |n| n.provider)
     }
 
+    /// The session `agent` has: none while it is to take over from another.
+    fn session_of_agent<'a>(&'a self, cx: &'a App) -> Option<&'a Session> {
+        self.current()
+            .filter(|_| self.next.is_none())
+            .map(|s| s.read(cx))
+    }
+
     /// How `agent` works: as its session says while it runs, as a refused switch leaves it.
     pub fn way(&self, cx: &App) -> Mode {
         let session = self.current().map(|s| s.read(cx));
         let runs = session.filter(|s| self.mode.is_none() || !matches!(s.state, State::Ended(_)));
         let mode = match &self.next {
             Some(next) => next.choices.mode.as_deref(),
-            None => runs.and_then(|s| s.option("mode")).or(self.mode.as_deref()),
+            None => runs.and_then(|s| s.shown("mode")).or(self.mode.as_deref()),
         };
         (self.agent()).works_in(mode.unwrap_or(Mode::Auto.as_str()), true)
+    }
+
+    /// The model and the effort `agent` works on; None is its default.
+    pub fn works_on<'a>(&'a self, cx: &'a App) -> (Option<&'a str>, Option<&'a str>) {
+        let choices = (self.next.as_ref()).map_or((&self.model, &self.effort), |n| {
+            (&n.choices.model, &n.choices.effort)
+        });
+        let opened = self.session_of_agent(cx).filter(|s| s.version.is_some());
+        let of = |key, chosen: &'a Option<String>| {
+            let value = match opened {
+                Some(s) if !matches!(s.state, State::Ended(_)) => s.shown(key),
+                s => chosen.as_deref().or_else(|| s?.option(key)),
+            };
+            value.filter(|v| !v.is_empty())
+        };
+        (of("model", choices.0), of("effort", choices.1))
     }
 
     /// The ways `agent` can be told to work: those it offers, and the one the chat came with.
@@ -148,7 +227,12 @@ impl Chat {
         }
         if let Some(s) = self.current().cloned() {
             s.update(cx, |s, cx| match &setting {
-                Setting::Mode(_) => s.way_changed(cx),
+                Setting::Mode(m) => {
+                    if matches!(s.state, State::Ended(_)) {
+                        s.spec.mode.clone_from(m);
+                    }
+                    s.way_changed(cx);
+                }
                 Setting::Model(m) => s.model_picked(m, cx),
                 Setting::Effort(_) => {}
             });
@@ -157,15 +241,17 @@ impl Chat {
         match setting {
             Setting::Mode(m) => self.mode = Some(m),
             Setting::Model(m) => {
-                if self.live(cx).is_none() {
-                    let preset = Preset::read(Settings::get(cx));
-                    self.effort = preset.usual_effort(self.provider.id, Some(&m));
-                }
+                let (preset, p) = (Preset::read(Settings::get(cx)), self.provider.id);
+                self.effort = match self.live(cx) {
+                    Some(_) => (self.effort.take()).filter(|e| preset.takes_effort(p, Some(&m), e)),
+                    None => preset.usual_effort(p, Some(&m)),
+                };
                 self.model = Some(m);
             }
             Setting::Effort(e) => self.effort = Some(e),
         }
         self.place(cx);
+        self.keep(cx);
         cx.notify();
         Ok(())
     }
@@ -196,59 +282,83 @@ impl Chat {
         Ok(())
     }
 
-    pub(crate) fn save_defaults(&self, cx: &App) -> Task<Result<()>> {
-        let p = self.provider.id;
-        let session = self.current().map(|s| s.read(cx));
-        let opened = session.filter(|s| s.version.is_some());
-        let choice = |key, fallback: &Option<String>| {
-            match opened {
-                Some(s) => s.option(key).map(String::from),
-                _ => fallback.clone(),
+    /// What this chat works with becomes the usual.
+    fn as_defaults(&self, cx: &App) -> impl FnOnce(&mut Preset) + Clone + Send + 'static {
+        let (p, mode) = (self.agent().id, self.way(cx).as_str().to_owned());
+        let (model, effort) = self.works_on(cx);
+        let model = model.filter(|m| *m != "default").map(String::from);
+        let effort = effort.map(String::from);
+        let runs =
+            self.next.is_none() && self.live(cx).is_some_and(|s| s.read(cx).version.is_some());
+        move |preset| {
+            let effort = effort.filter(|e| runs || preset.takes_effort(p, model.as_deref(), e));
+            preset.provider = p.into();
+            let choices = preset.choices(p);
+            (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
+        }
+    }
+
+    /// A mission begun before the defaults are saved starts with them too.
+    pub fn show_defaults(&self, cx: &mut App) {
+        let edit = self.as_defaults(cx);
+        Settings::show(cx, &self.scope, |settings| Preset::show(settings, edit));
+    }
+
+    pub(crate) fn save_defaults(&self, cx: &mut App) -> Task<Result<()>> {
+        self.show_defaults(cx);
+        let (core, edit) = (crate::core(cx).clone(), self.as_defaults(cx));
+        let saved = blocking::save(cx, move || Preset::save(&core, edit).map(drop));
+        cx.spawn(async move |cx| {
+            let saved = saved.await;
+            if saved.is_err() {
+                cx.update(crate::settings::reload);
             }
-            .filter(|v| !v.is_empty())
-        };
-        let mode = session
-            .and_then(Session::configured_mode)
-            .map_or_else(|| self.mode().to_string(), String::from);
-        let model = choice("model", &self.model).filter(|m| m != "default");
-        let effort = choice("effort", &self.effort);
-        let opened = opened.is_some();
-        let core = crate::core(cx).clone();
-        blocking::run(cx, move || {
-            Preset::save(&core, move |preset| {
-                let effort =
-                    effort.filter(|e| opened || preset.takes_effort(p, model.as_deref(), e));
-                preset.provider = p.into();
-                let choices = preset.choices(p);
-                (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
-            })
-            .map(drop)
+            saved
         })
     }
 
-    /// Reads the repo's own settings and whether the user trusts them.
+    /// Reads the settings of the repo and of the mission's checkouts, and whether the user trusts them.
     fn check(&mut self, cx: &mut Context<Self>) -> Task<Option<Check>> {
         self.checks += 1;
         let n = self.checks;
         let core = crate::core(cx).clone();
-        let repo = self.repo.clone();
+        let (repo, provider) = (self.repo.clone(), self.provider);
+        let worker = self.current().is_some_and(|s| s.read(cx).is_worker());
+        let mission = self.owner.clone().filter(|_| !worker);
         blocking::run(cx, move || {
-            let p = trust::project(&core.env(), Path::new(&repo)).ok()?;
-            let trusted = trust::trusted(&core.config_dir, &repo, &p);
-            Some((n, p, trusted))
+            let own = trust::project(&core.env(), Path::new(&repo)).ok().map(|p| {
+                let trusted = trust::trusted(&core.config_dir, &repo, &p);
+                (p, trusted)
+            });
+            let mut others = mission.map_or(vec![], |of| untrusted(&core, &of, provider));
+            others.retain(|(path, _)| *path != repo);
+            (own.is_some() || !others.is_empty()).then_some(Check { n, own, others })
         })
     }
 
-    /// Shows the repo's settings for review until they are trusted or put off.
-    fn saw(&mut self, (n, p, trusted): Check) {
+    /// Shows the settings not trusted for review until they are or are put off.
+    fn saw(&mut self, Check { n, own, others }: Check) {
         if n < self.seen {
             return;
         }
         self.seen = n;
-        let trusted = trusted || self.accepted.as_ref() == Some(&p.key);
-        self.untrusted = !trusted;
-        let asked_before = self.dismissed.as_ref() == Some(&p.key);
-        self.review = (!trusted && !asked_before).then_some(p);
+        let known = |all: &BTreeSet<_>, repo: &str, p: &Project| {
+            all.contains(&(repo.into(), p.key.clone()))
+        };
+        if let Some((p, trusted)) = &own {
+            self.untrusted = !(*trusted || known(&self.accepted, &self.repo, p));
+        }
+        // An agent that runs nowhere else has to ask again.
+        let again = self.provider.repo_trust == RepoTrust::RequireTrust;
+        let own = own
+            .filter(|(p, _)| self.untrusted && (again || !known(&self.dismissed, &self.repo, p)));
+        let mut others = others.into_iter().filter(|(repo, p)| {
+            !known(&self.accepted, repo, p) && !known(&self.dismissed, repo, p)
+        });
+        (self.review, self.review_of) = match own {
+            Some((p, _)) => (Some(p), None),
+            None => others.next().map(|(repo, p)| (p, repo)).unzip(),
+        };
     }
 
     pub fn check_trust(&mut self, cx: &mut Context<Self>) {
@@ -284,17 +394,23 @@ impl Chat {
         if self.is_mirror() {
             return Task::ready(Err(stale()));
         }
+        let p = p.clone();
+        let other = self.review_of.take();
+        let own = other.is_none();
+        let repo = other.unwrap_or_else(|| self.repo.clone());
+        let answered = (repo.clone(), p.key.clone());
+        self.review = None;
         if !accept {
-            self.dismissed = Some(p.key.clone());
-            self.review = None;
+            self.dismissed.insert(answered);
+            if !own {
+                self.check_trust(cx);
+            }
             cx.notify();
             return Task::ready(Ok(()));
         }
         let core = crate::core(cx).clone();
-        let repo = self.repo.clone();
-        let p = p.clone();
-        self.accepted = Some(p.key.clone());
-        (self.review, self.untrusted) = (None, false);
+        self.accepted.insert(answered.clone());
+        self.untrusted &= !own;
         let saved = blocking::run(cx, move || {
             let current = trust::project(&core.env(), Path::new(&repo))?;
             if current.key != p.key {
@@ -311,17 +427,20 @@ impl Chat {
                 let saved = saved.await;
                 this.update(cx, |c, cx| {
                     if saved.is_ok() {
-                        if let Some(s) = c.live(cx).filter(|s| !s.read(cx).spec.trusted) {
+                        let live = c.live(cx);
+                        if let Some(s) = live.filter(|s| !own || !s.read(cx).spec.trusted) {
                             s.update(cx, |s, cx| {
                                 s.note(
                                     "Trusted: the repo's settings load from the next message."
                                         .into(),
                                 );
-                                s.wind_up(End::Closed, cx);
+                                s.end_after_turn(cx);
                             });
                         }
                     } else {
-                        c.accepted = None;
+                        c.accepted.remove(&answered);
+                    }
+                    if !own || saved.is_err() {
                         c.check_trust(cx);
                     }
                     cx.notify();
@@ -411,25 +530,17 @@ pub fn provider(id: &str) -> &'static Provider {
         .unwrap_or_else(default_provider)
 }
 
-fn preferred_provider(preset: &Preset, config: &Config) -> Option<&'static Provider> {
-    let mut providers = PROVIDERS.into_iter().filter(|p| config.shows(p));
-    providers
-        .clone()
-        .find(|p| p.id == preset.provider)
-        .or_else(|| providers.next())
-}
-
 pub fn default_provider_in(scope: &ScopeId, cx: &App) -> Option<&'static Provider> {
     let settings = Settings::in_scope(cx, scope)?;
     if scope.is_local() && !Settings::ready(cx) {
         return None;
     }
-    preferred_provider(&Preset::read(settings), &provider_config_in(scope, cx))
+    Preset::read(settings).agent(&provider_config_in(scope, cx))
 }
 
 pub(super) fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
     let preset = Preset::read(Settings::get(cx));
-    let p = preferred_provider(&preset, &provider_config(cx))?;
+    let p = preset.agent(&provider_config(cx))?;
     Some((p, choices(&preset, p)))
 }
 

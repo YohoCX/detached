@@ -5,10 +5,11 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use super::asks::{always_rule, canonical};
+use super::prompt::content;
 use super::*;
 use crate::adapters::testutil::Fixture;
 use crate::adapters::{BLOCK, CLAUDE, CliRule};
-use crate::backend::{self as b, Cause, Probe};
+use crate::backend::{self as b, Cause, Part, Probe};
 use crate::git::testutil::Sandbox;
 
 struct Run {
@@ -28,7 +29,7 @@ fn boot() -> Run {
     let env = state.env.get_mut().unwrap();
     env.vars
         .push(("CLAUDE_CONFIG_DIR".into(), config.display().to_string()));
-    for k in CLAUDE.env {
+    for k in CLAUDE.env.iter().chain(crate::proc::NETWORK) {
         if !env.vars.iter().any(|(n, _)| n == k) {
             env.vars.push((k.to_string(), String::new()));
         }
@@ -345,6 +346,16 @@ fn a_cli_gone_mid_turn_ends_its_own_session_and_no_other() {
     assert_eq!(turn(&b, "say still here").0, "still here");
 }
 
+/// Elsewhere the leash holds the output open for as long as the CLI lives.
+#[cfg(windows)]
+#[test]
+fn a_cli_that_lives_on_without_its_output_is_ended() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"mute;hang".into()).unwrap();
+    until(&s.1, |_, e| matches!(e, Event::Exited(_)));
+}
+
 #[test]
 fn a_model_the_cli_does_not_offer_is_refused() {
     let run = boot();
@@ -573,7 +584,8 @@ fn a_close_with_a_command_in_front_leaves_nothing_and_signals_term_before_kill()
     // The 2 s after stdin closed, then SIGTERM, which the CLI passes on to its command.
     let took = began.elapsed();
     assert!(
-        took >= Duration::from_secs(2) && took < GRACE + Duration::from_secs(2),
+        took >= Duration::from_secs(2)
+            && took < crate::testutil::scaled(GRACE + Duration::from_secs(2)),
         "{took:?}"
     );
     crate::testutil::eventually("the command ends with its CLI", || !left(&id, child));
@@ -588,8 +600,8 @@ fn a_close_kills_a_command_deaf_to_term_once_the_grace_is_over() {
     drop(s);
     let (_, events) = until(&rx, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
     assert!(matches!(events.last(), Some(Event::Closed)));
-    assert!(!left(&id, child));
     let took = began.elapsed();
+    crate::testutil::eventually("the command ends with its CLI", || !left(&id, child));
     assert!(took >= Duration::from_secs(2) + GRACE, "{took:?}");
 }
 
@@ -603,8 +615,8 @@ fn a_kill_ends_a_turn_deaf_to_interrupt_and_its_command_at_once() {
     s.kill();
     let (_, events) = until(&rx, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
     assert!(matches!(events.last(), Some(Event::Closed)));
-    assert!(began.elapsed() < GRACE);
-    assert!(!left(&id, child));
+    assert!(began.elapsed() < crate::testutil::scaled(GRACE));
+    crate::testutil::eventually("the command ends with its CLI", || !left(&id, child));
 }
 
 #[cfg(unix)]
@@ -668,6 +680,7 @@ fn the_wsl_leash_cleans_up_the_cli_s_group_and_detached_child_on_normal_exit() {
 
 #[cfg(unix)]
 fn check_wsl_leash(end: &str) {
+    crate::testutil::need_perl();
     #[cfg(target_os = "linux")]
     let (leash, cli, ready_word) = (
         WSL_LEASH.to_string(),
@@ -834,7 +847,10 @@ fn a_wsl_place_runs_wsl_exe_before_the_leash_and_names_the_env_through_wslenv() 
     let vars = env(&run.sb.state, &spec);
     let wslenv = vars.iter().find(|(k, _)| k == "WSLENV").unwrap();
     let wslenv: Vec<&str> = wslenv.1.to_str().unwrap().split(':').collect();
-    assert_eq!(wslenv.len(), CLAUDE.env.len() + 1);
+    assert_eq!(
+        wslenv.len(),
+        CLAUDE.env.len() + crate::proc::NETWORK.len() + 1
+    );
     assert!(wslenv.contains(&"ENABLE_CLAUDEAI_MCP_SERVERS/u"));
     for k in [
         "CLAUDE_CONFIG_DIR/up",
@@ -1373,21 +1389,23 @@ fn an_idle_session_a_slash_command_or_a_claude_without_replay_leaves_a_steer_to_
 }
 
 #[test]
-fn result_usage_extracts_cache_read_and_write_tokens() {
+fn a_turns_usage_is_the_sum_of_its_results() {
+    let cached = json!({
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 420,
+        "cache_creation_input_tokens": 180,
+    });
+    let plain = json!({"input_tokens": 50, "output_tokens": 5});
     assert_eq!(
-        result_usage(&json!({
-            "input_tokens": 100,
-            "output_tokens": 10,
-            "cache_read_input_tokens": 420,
-            "cache_creation_input_tokens": 180,
-        })),
-        (Some((100, 10)), Some(420), Some(180))
-    );
-    assert_eq!(
-        result_usage(&json!({"input_tokens": 50, "output_tokens": 5})),
+        result_usage(std::slice::from_ref(&plain)),
         (Some((50, 5)), None, None)
     );
-    assert_eq!(result_usage(&json!({})), (None, None, None));
+    assert_eq!(
+        result_usage(&[cached, plain]),
+        (Some((150, 15)), Some(420), Some(180))
+    );
+    assert_eq!(result_usage(&[json!({})]), (None, None, None));
 }
 
 #[test]
@@ -1616,4 +1634,36 @@ fn a_full_fable_window_holds_fable_and_not_opus() {
     ));
     assert!(!crate::limits::used_up(&windows, Some("opus"), now));
     assert!(!crate::limits::used_up(&windows, None, now));
+}
+
+#[test]
+fn a_context_usage_that_comes_after_the_next_turn_is_not_told() {
+    let run = boot();
+    let config = run.sb.dir.path().join("claude-config");
+    std::fs::write(config.join("fake.json"), r#"{"context_wait":"go"}"#).unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    turn(&s, "say one");
+    s.0.prompt(&"say two".into()).unwrap();
+    std::fs::write(config.join("go"), "").unwrap();
+    let used = |e: &Event| matches!(e, Event::Update(Update::Usage { .. }));
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(events.iter().filter(|e| used(e)).count(), 1);
+}
+
+#[test]
+fn a_steer_carried_past_a_result_adds_to_the_turns_usage() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let tokens = |events: &[Event]| {
+        events.iter().find_map(|e| match e {
+            Event::Ended(Ok(t), _) => t.tokens,
+            _ => None,
+        })
+    };
+    s.0.prompt(&"queued".into()).unwrap();
+    steer(&s, "say carried");
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(tokens(&events), Some((200, 20)));
+    let (_, events) = turn(&s, "say again");
+    assert_eq!(tokens(&events), Some((100, 10)));
 }

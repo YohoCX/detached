@@ -15,7 +15,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
-use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::basis::{
@@ -43,7 +42,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.docs"),
         badge: None,
         view: |w, cx| cx.new(|cx| DocsApp::new(w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(|v, cx| v.clone().downcast::<DocsApp>().ok()?.read(cx).repo.clone()),
     };
     panel::register_tool(cx, docs);
@@ -137,7 +136,8 @@ impl DocsApp {
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let workspace = Workspace::get(cx);
-        let scope = workspace.scope().id().clone();
+        let route = workspace.scope().clone();
+        let scope = route.id().clone();
         if self.scope.as_ref() != Some(&scope) && !self.fixed {
             self.repo_scope = RepoScope::Follow;
         }
@@ -145,7 +145,7 @@ impl DocsApp {
         if self.scope.as_ref() != Some(&scope) || self.repo != repo {
             self.docs = repo
                 .as_ref()
-                .map(|r| Interest::view(kernel::docs::get(cx, r), cx));
+                .map(|r| Interest::view(kernel::docs::get(cx, route.clone(), r), cx));
             (self.scope, self.repo, self.open) = (Some(scope), repo, HashSet::new());
         }
     }
@@ -284,28 +284,17 @@ impl DocsApp {
 
     fn doc_detail(&self, repo: &str, d: &Doc, cx: &App) -> AnyElement {
         let c = colors(cx);
-        let link = |id: String, label: String, loc: Location| {
-            div()
-                .id(SharedString::from(id))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .cursor_pointer()
-                .min_w_0()
-                .rounded(radius::ROW)
-                .pl(space::XL)
-                .pr(space::SM)
-                .py(space::XS)
-                .hover(move |s| s.bg(c.hov))
-                .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
-                .child(code(label).dim())
-        };
         let sections = d.sections.iter().map(|s| {
             let place = format!("{}:{}", d.path, s.line);
             let cites = s.cites.iter().map(|(p, l)| {
                 let cite = format!("{p}:{l}");
-                let id = format!("docs.cite.{}:{}.{cite}", d.path, s.line);
-                link(id, cite, at(repo, p, Some(*l)))
+                let id = SharedString::from(format!("docs.cite.{}:{}.{cite}", d.path, s.line));
+                let loc = at(repo, p, Some(*l));
+                div().pl(space::LG).child(
+                    list_row(id, cite)
+                        .tone(Tone::Dim)
+                        .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone())),
+                )
             });
             let loc = at(repo, &d.path, Some(s.line as u32));
             let id = SharedString::from(format!("docs.section.{place}"));
@@ -385,9 +374,17 @@ impl DocsApp {
         };
         if !docs.index {
             items.push(self.no_index(&repo, docs.all.is_empty(), cx));
+        } else if docs.unread > 0 {
+            let one = "line of docs/INDEX.md was";
+            let lines = kit::fmt::count(docs.unread, one, "lines of docs/INDEX.md were");
+            items.push(
+                banner("docs.unread", format!("{lines} not understood."))
+                    .tone(Tone::Waits)
+                    .into_any_element(),
+            );
         }
         if docs.all.is_empty() {
-            if docs.index {
+            if docs.index && docs.unread == 0 {
                 items.push(empty("No docs yet.").id("docs.empty").into_any_element());
             }
             return column().gap(space::LG).children(items);

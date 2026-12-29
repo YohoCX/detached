@@ -1,6 +1,6 @@
 //! The file as cards with fields, and what its variables have.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use serde_json::{Value, json};
 
@@ -51,6 +51,8 @@ impl Form<'_> {
                 }
             }
         }
+        let mut lacks = self.lacks(request);
+        lacks.retain(|name| self.maker(name, at).is_none());
         json!({
             "line": request.line,
             "title": request.title(),
@@ -61,24 +63,25 @@ impl Form<'_> {
             "steps": steps,
             "code": code,
             "first": self.first(at),
+            "lacks": lacks,
         })
     }
 
-    /// The lines of the requests whose scripts set what the one at `at` lacks.
+    /// The lines of the requests whose scripts set what the one at `at` lacks, each after what it needs.
     fn first(&self, at: usize) -> Vec<usize> {
-        let mut found = BTreeSet::new();
-        let mut open = vec![at];
-        while let Some(one) = open.pop() {
-            let makers = self.lacks(&self.doc.requests[one]);
-            let makers = makers.iter().filter_map(|name| self.maker(name, one));
-            for maker in makers.filter(|maker| *maker != at) {
-                if found.insert(maker) {
-                    open.push(maker);
-                }
+        let (mut seen, mut order) = (BTreeSet::from([at]), Vec::new());
+        self.makers(at, &mut seen, &mut order);
+        order
+    }
+
+    fn makers(&self, at: usize, seen: &mut BTreeSet<usize>, order: &mut Vec<usize>) {
+        for name in self.lacks(&self.doc.requests[at]) {
+            let maker = self.maker(&name, at);
+            if let Some(maker) = maker.filter(|maker| seen.insert(*maker)) {
+                self.makers(maker, seen, order);
+                order.push(self.doc.requests[maker].line);
             }
         }
-        let requests = &self.doc.requests;
-        found.into_iter().map(|at| requests[at].line).collect()
     }
 
     /// The names a request uses that have no value yet.
@@ -86,10 +89,12 @@ impl Form<'_> {
         let mut texts: Vec<&str> = request.url.iter().map(|(_, part)| part.as_str()).collect();
         let headers = request.headers.iter();
         texts.extend(headers.flat_map(|(_, name, value)| [name.as_str(), value]));
-        if let Body::Text(lines) = &request.body {
-            texts.extend(lines.iter().map(|(_, line)| line.as_str()));
+        match &request.body {
+            Body::None => {}
+            Body::File(_, file) => texts.push(file),
+            Body::Text(lines) => texts.extend(lines.iter().map(|(_, line)| line.as_str())),
         }
-        let mut names: Vec<_> = texts.into_iter().flat_map(names_in).collect();
+        let mut names: VecDeque<_> = texts.into_iter().flat_map(names_in).collect();
         let before = request
             .before
             .iter()
@@ -103,7 +108,7 @@ impl Form<'_> {
 
         let mut lacks = Vec::new();
         let mut seen = BTreeSet::new();
-        while let Some(name) = names.pop() {
+        while let Some(name) = names.pop_front() {
             if !seen.insert(name) || is_builtin(name) || sets.contains(&name) {
                 continue;
             }
@@ -150,10 +155,15 @@ impl Form<'_> {
     fn variable(&self, name: &str, others: impl Fn(&str) -> Vec<String>) -> Value {
         let requests = &self.doc.requests;
         let sets = |request: &&Request| {
-            let mut notes = request.notes();
-            notes.any(|notes| notes.sets.iter().chain(&notes.own).any(|own| own == name))
+            let mut sets = request.notes().flat_map(|notes| &notes.sets);
+            sets.any(|own| own == name)
         };
-        let maker = requests.iter().find(sets);
+        let lacks = |request: &Request| self.lacks(request).iter().any(|own| own == name);
+        let maker = requests.iter().find(sets).or_else(|| {
+            let mut own = requests.iter();
+            let maker = own.find(|request| request.own().any(|own| own == name))?;
+            (!requests.iter().any(lacks)).then_some(maker)
+        });
         let place = |env: &super::fill::Env| {
             let place = env.places.get(name).map(String::as_str);
             let place = [place.unwrap_or_default(), &env.name];
@@ -168,12 +178,19 @@ impl Form<'_> {
             false => self.scope.filled(name).unwrap_or_else(|| text.to_owned()),
         };
         match (self.scope.find(name), maker) {
-            (Some(Found::File(_, text)), _) => {
-                json!({"state": "value", "text": value(text), "place": "In this file"})
-            }
-            (Some(Found::Value(env, text)), _) => {
-                json!({"state": "value", "text": value(text), "place": place(env)})
-            }
+            (Some(Found::File(line, text)), _) => json!({
+                "state": "value",
+                "text": value(text),
+                "source": text,
+                "place": "In this file",
+                "from": line,
+            }),
+            (Some(Found::Value(env, text)), _) => json!({
+                "state": "value",
+                "text": value(text),
+                "source": text,
+                "place": place(env),
+            }),
             (Some(Found::Secret(env)), _) => json!({"state": "secret", "place": place(env)}),
             (Some(Found::Script(text)), maker) => json!({
                 "state": "made",

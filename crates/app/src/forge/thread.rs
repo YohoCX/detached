@@ -1,10 +1,14 @@
+use std::collections::BTreeMap;
+
 use detached_core::types::{self, MrAction};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    div, prelude::FluentBuilder,
 };
+use kernel::calls::ScopeId;
+use kernel::ui_state;
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
 use kit::controls::{AreaState, FieldEvent, button, dot, field, go_on, tip};
@@ -19,15 +23,46 @@ use super::now;
 use crate::files::{Links, markdown_options};
 use crate::util::{ago, first_line};
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) enum DraftKey {
-    Reply(String),
-    Line {
-        path: String,
-        head: String,
-        original: bool,
-        line: u32,
-    },
+/// What is typed about one request and not sent yet, by what it is for.
+#[derive(Clone)]
+pub(super) struct Drafts(String);
+
+impl Drafts {
+    pub fn of(scope: &ScopeId, repo: &str, number: u64) -> Self {
+        Self(scope.ui_key("forge.words", &[repo, &number.to_string()]))
+    }
+
+    fn all(&self, cx: &App) -> BTreeMap<String, String> {
+        ui_state::get(&self.0, cx).unwrap_or_default()
+    }
+
+    pub fn get(&self, what: &str, cx: &App) -> Option<String> {
+        self.all(cx).remove(what)
+    }
+
+    pub fn put(&self, what: &str, words: &str, cx: &mut App) {
+        let mut all = self.all(cx);
+        match words.trim().is_empty() {
+            true => _ = all.remove(what),
+            false => _ = all.insert(what.into(), words.into()),
+        }
+        match all.is_empty() {
+            true => ui_state::remove(&self.0, cx),
+            false => ui_state::set(&self.0, all, cx),
+        }
+    }
+
+    /// Forgets `words`, which were sent, unless others stand there by now.
+    pub fn sent(&self, what: &str, words: &str, cx: &mut App) {
+        if self.get(what, cx).is_some_and(|now| now.trim() == words) {
+            self.put(what, "", cx);
+        }
+    }
+}
+
+pub(super) fn line_key(path: &str, original: bool, line: usize) -> String {
+    let side = if original { "old" } else { "new" };
+    format!("{side} {line} {path}")
 }
 
 /// An MR thread: its notes, Reply and Resolve. Without a thread, the box for a new comment.
@@ -45,7 +80,9 @@ pub struct Thread {
     /// A line comment's draft: what its text becomes.
     start: Option<Box<dyn Fn(String) -> MrAction>>,
     queueable: bool,
-    line_draft: Option<DraftKey>,
+    drafts: Drafts,
+    /// What the box is for among the drafts.
+    key: String,
 }
 
 impl Thread {
@@ -54,16 +91,22 @@ impl Thread {
         thread: types::Thread,
         zone: bool,
         links: &Links,
+        drafts: Drafts,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::empty(page, zone);
+        let mut this = Self::empty(page, zone, drafts, format!("reply {}", thread.id));
         this.set(thread, links, cx);
         this
     }
 
     /// The general comment box: always open, not focused.
-    pub fn comment(page: WeakEntity<MrPage>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::empty(page, false);
+    pub fn comment(
+        page: WeakEntity<MrPage>,
+        drafts: Drafts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::empty(page, false, drafts, "comment".into());
         this.open(false, window, cx);
         this
     }
@@ -73,20 +116,18 @@ impl Thread {
         page: WeakEntity<MrPage>,
         start: impl Fn(String) -> MrAction + 'static,
         queueable: bool,
-        key: DraftKey,
-        saved: Option<String>,
+        (drafts, key): (Drafts, String),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::empty(page, true);
+        let mut this = Self::empty(page, true, drafts, key);
         this.start = Some(Box::new(start));
         this.queueable = queueable;
-        this.line_draft = Some(key);
-        this.open_with(saved, true, window, cx);
+        this.open(true, window, cx);
         this
     }
 
-    fn empty(page: WeakEntity<MrPage>, zone: bool) -> Self {
+    fn empty(page: WeakEntity<MrPage>, zone: bool, drafts: Drafts, key: String) -> Self {
         Thread {
             page,
             thread: None,
@@ -97,7 +138,8 @@ impl Thread {
             zone,
             start: None,
             queueable: false,
-            line_draft: None,
+            drafts,
+            key,
         }
     }
 
@@ -124,36 +166,8 @@ impl Thread {
         cx.notify();
     }
 
-    fn draft_key(&self) -> Option<DraftKey> {
-        self.line_draft.clone().or_else(|| {
-            self.thread
-                .as_ref()
-                .map(|thread| DraftKey::Reply(thread.id.clone()))
-        })
-    }
-
-    fn saved_draft(&self, cx: &gpui_kit::App) -> Option<String> {
-        let key = self.draft_key()?;
-        self.page
-            .upgrade()?
-            .read(cx)
-            .discussion_drafts
-            .get(&key)
-            .cloned()
-    }
-
     fn open(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = self.saved_draft(cx);
-        self.open_with(saved, focus, window, cx);
-    }
-
-    fn open_with(
-        &mut self,
-        saved: Option<String>,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+        let saved = self.drafts.get(&self.key, cx);
         let hint = if self.thread.is_some() {
             "Reply"
         } else {
@@ -168,7 +182,13 @@ impl Thread {
         if focus {
             go_on(&text, window, cx);
         }
-        let typed = cx.subscribe(&text, |_, _, _: &FieldEvent, cx| cx.notify());
+        let typed = cx.subscribe(&text, |this, text, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Change) {
+                let words = text.read(cx).value();
+                this.drafts.put(&this.key, &words, cx);
+            }
+            cx.notify();
+        });
         self.text = Some((text, typed));
         cx.notify();
     }
@@ -177,65 +197,46 @@ impl Thread {
         if self.busy {
             return;
         }
-        let draft = self.draft_key().zip(
-            self.text
-                .as_ref()
-                .map(|(text, _)| text.read(cx).value().to_string()),
-        );
-        if let Some((key, text)) = draft.filter(|(_, text)| !text.trim().is_empty()) {
-            self.text = None;
-            self.page
-                .update(cx, |page, cx| {
-                    page.discussion_drafts.insert(key, text);
-                    if self.start.is_some() {
-                        page.drop_draft(cx);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            cx.notify();
-        } else {
-            self.cancel(window, cx);
+        self.text = None;
+        if self.start.is_some() {
+            self.page.update(cx, |page, cx| page.drop_draft(cx)).ok();
         }
+        cx.notify();
+        self.focus_page(window, cx);
+    }
+
+    fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        let page = |page: &mut MrPage, cx: &mut Context<MrPage>| page.focus_list(window, cx);
+        self.page.update(cx, page).ok();
     }
 
     /// Closes a reply or a draft; the general box only empties.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(key) = self.draft_key() {
-            self.page
-                .update(cx, |page, cx| {
-                    page.discussion_drafts.remove(&key);
-                    cx.notify();
-                })
-                .ok();
-        }
+        self.drafts.put(&self.key, "", cx);
         match &self.text {
             Some((text, _)) if !self.closes() => {
-                text.update(cx, |s, cx| s.set_value("", window, cx))
+                text.update(cx, |s, cx| s.set_value("", window, cx));
+                cx.notify();
             }
-            _ => self.text = None,
+            _ => self.hide(window, cx),
         }
-        if self.start.is_some() {
-            self.page.update(cx, |p, cx| p.drop_draft(cx)).ok();
-        }
-        cx.notify();
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, _)) = &self.text else { return };
         let body = text.read(cx).value().trim().to_string();
-        if body.is_empty() || self.busy {
+        if body.is_empty() || self.is_busy(cx) {
             return;
         }
         let a = match (&self.thread, &self.start) {
             (Some(t), _) => MrAction::Reply {
                 reply_to: t.reply_to.clone(),
-                body,
+                body: body.clone(),
             },
-            (None, Some(start)) => start(body),
-            (None, None) => MrAction::Comment { body },
+            (None, Some(start)) => start(body.clone()),
+            (None, None) => MrAction::Comment { body: body.clone() },
         };
-        self.act(a, true, window, cx);
+        self.act(a, Some(body), window, cx);
     }
 
     fn queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -243,7 +244,7 @@ impl Thread {
             return;
         };
         let body = text.read(cx).value().trim().to_string();
-        if body.is_empty() || self.busy {
+        if body.is_empty() || self.is_busy(cx) {
             return;
         }
         let action = start(body);
@@ -253,22 +254,54 @@ impl Thread {
             .unwrap_or(false)
         {
             self.cancel(window, cx);
+            self.focus_page(window, cx);
+        } else {
+            let why = "Your review is on an earlier revision. Submit or discard it first.";
+            kernel::activity::say(why, true, cx);
         }
     }
 
-    /// Runs `a` on the page, busy until it has reloaded; `close` cancels the box on success.
-    fn act(&mut self, a: MrAction, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Nothing can be sent while the page changes the request.
+    fn is_busy(&self, cx: &App) -> bool {
+        let page = self.page.upgrade();
+        self.busy || page.is_some_and(|page| page.read(cx).is_busy())
+    }
+
+    /// Runs `a` on the page, busy until it has reloaded; the box with the words `sent` closes on
+    /// success.
+    fn act(
+        &mut self,
+        a: MrAction,
+        sent: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(done) = self.page.update(cx, |p, cx| p.act(a, cx)) else {
             return;
         };
         self.busy = true;
+        // The button is grey while it is busy, and would lose the keyboard.
+        let text = (self.text.as_ref()).filter(|_| sent.is_some() && self.closes());
+        let text = text.map(|(text, _)| text.read(cx).focus_handle(cx));
+        if let Some(text) = &text {
+            window.focus(text, cx);
+        }
         cx.notify();
+        let (drafts, key) = (self.drafts.clone(), self.key.clone());
         crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let ok = done.await;
+            let done = done.await;
+            let sent = sent.filter(|_| done);
+            // The box may be gone by now.
+            if let Some(sent) = &sent {
+                _ = cx.update(|_, cx| drafts.sent(&key, sent, cx));
+            }
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                if ok && close {
+                if sent.is_some() {
                     this.cancel(window, cx);
+                    if text.is_some_and(|text| text.is_focused(window)) {
+                        this.focus_page(window, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -290,6 +323,7 @@ impl Thread {
 
     fn input(&self, text: &Entity<AreaState>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let blank = text.read(cx).value().trim().is_empty();
+        let busy = self.is_busy(cx);
         let send = if self.thread.is_some() {
             "Reply"
         } else {
@@ -301,12 +335,15 @@ impl Thread {
                 if blank { "Cancel" } else { "Discard draft" },
             )
             .quiet()
-            .disabled(self.busy)
-            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.cancel(window, cx);
+                this.focus_page(window, cx);
+            }))
         });
         let queue = self.queueable.then(|| {
             button("thread.queue", "Add to review")
-                .disabled(self.busy)
+                .disabled(busy)
                 .grey(blank.then_some("Write something first"))
                 .on_click(cx.listener(|this, _, window, cx| this.queue(window, cx)))
         });
@@ -321,7 +358,7 @@ impl Thread {
                     .children(queue)
                     .child(
                         button("thread.send", send)
-                            .disabled(self.busy)
+                            .disabled(busy)
                             .grey(blank.then_some("Write something first"))
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
@@ -334,7 +371,7 @@ impl Thread {
             resolved: !th.resolved,
         };
         let reply = th.replyable.then(|| {
-            let words = match self.saved_draft(cx) {
+            let words = match self.drafts.get(&self.key, cx) {
                 Some(_) => "Resume reply",
                 None => "Reply",
             };
@@ -348,9 +385,9 @@ impl Thread {
                 if th.resolved { "Unresolve" } else { "Resolve" },
             )
             .quiet()
-            .disabled(self.busy)
+            .disabled(self.is_busy(cx))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.act(resolve.clone(), false, window, cx);
+                this.act(resolve.clone(), None, window, cx);
             }))
         });
         let hide = th.resolved.then(|| {
@@ -387,9 +424,12 @@ impl Thread {
     }
 }
 
-/// The file and the line a thread is on.
+/// The file and the line a thread is on, or the file alone.
 fn place(p: &types::Position) -> impl IntoElement + use<> {
-    let at = format!("{}:{}", p.path, p.line);
+    let at = match p.line {
+        0 => p.path.clone(),
+        line => format!("{}:{line}", p.path),
+    };
     let outdated = p.outdated.then(|| {
         div()
             .id("thread.outdated")

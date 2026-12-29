@@ -16,8 +16,9 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Task, Window, WindowId,
 };
-use kernel::calls::{Scope, ScopeId};
+use kernel::calls::{CouncilRef, Scope, ScopeId};
 use kernel::council::Rounds;
+use kernel::council::live::{self, Council, Phase};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -60,9 +61,14 @@ pub fn open_form(
     cx: &mut App,
 ) {
     let of = window.window_handle().window_id();
-    let key = (of, scope.id().clone(), repo.clone(), prefill.clone());
+    // The base may be read only after the form was first opened.
+    let item = prefill.clone().filter(|p| !matches!(p, Prefill::Branch(_)));
+    let key = (of, scope.id().clone(), repo.clone(), item);
     let mut left = std::mem::take(&mut cx.default_global::<Left>().0);
     left.retain(|_, form| form.read(cx).typed);
+    if let Some(form) = left.get(&key).filter(|form| !form.read(cx).busy) {
+        form.update(cx, |form, cx| form.check(cx));
+    }
     let form = left
         .entry(key)
         .or_insert_with(|| cx.new(|cx| Form::new(scope, repo, prefill, window, cx)));
@@ -84,7 +90,9 @@ struct Form {
     kind: usize,
     mode: &'static str,
     branch: String,
+    /// Empty until one is chosen; the default branch then.
     base: String,
+    main: Interest<Option<String>>,
     /// An MR's or an issue's number, a document's path or the question.
     item: Entity<FieldState>,
     budget: Entity<FieldState>,
@@ -103,9 +111,11 @@ struct Form {
     typing: Option<Task<()>>,
     /// Holds words of the owner that no run has taken yet.
     typed: bool,
+    /// Watches the run that was started with them until it works.
+    started: Option<Subscription>,
     _repo: Option<Subscription>,
     _settings: Subscription,
-    _item: Subscription,
+    _typed: [Subscription; 2],
     _tasks: Vec<Task<()>>,
 }
 
@@ -120,7 +130,7 @@ impl Form {
         let branch = repo_branch(cx, scope.id(), &repo);
         let base = match &prefill {
             Some(Prefill::Branch(base)) => base.clone(),
-            _ => "main".into(),
+            _ => String::new(),
         };
         let (kind, item_val) = match prefill {
             None | Some(Prefill::Branch(_)) => (0, String::new()),
@@ -144,30 +154,17 @@ impl Form {
         let budget = input("", "Budget in tokens (optional)", window, cx);
         let _item = cx.subscribe(&item, |f: &mut Form, _, e: &FieldEvent, cx| {
             if matches!(e, FieldEvent::Change) {
-                f.typed = true;
+                f.touched();
                 f.edited(cx)
             }
         });
-        let waiting_status = branch.is_empty()
-            && Repo::get_in(cx, scope.id(), &repo).is_some_and(|r| r.status().is_none());
-        let _repo = waiting_status
-            .then(|| Workspace::get(cx).repo_in(scope.id(), &repo).cloned())
-            .flatten()
-            .map(|entity| {
-                cx.observe(&entity, |f: &mut Form, repo, cx| {
-                    let Some(current) = repo.read(cx).status().map(|s| s.branch.clone()) else {
-                        return;
-                    };
-                    f._repo = None;
-                    if !f.branch.is_empty() {
-                        return;
-                    }
-                    f.branch = current.unwrap_or_default();
-                    if f.kind != 1 && f.typing.is_none() {
-                        f.check(cx);
-                    }
-                })
-            });
+        let _budget = cx.subscribe(&budget, |f: &mut Form, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Change) {
+                f.touched();
+                cx.notify();
+            }
+        });
+        let _repo = Self::branch_comes(&scope, &repo, cx);
         let quota = kernel::session::limits::get(cx, scope.clone());
         let settings = Settings::entity_in(cx, scope.id()).unwrap_or(Settings::global(cx));
         let mut f = Form {
@@ -175,7 +172,8 @@ impl Form {
             base,
             item,
             budget,
-            rounds: Interest::view(kernel::council::rounds(cx, &repo), cx),
+            rounds: Self::rounds_of(&scope, &repo, cx),
+            main: Self::main_of(&scope, &repo, cx),
             repo,
             scope,
             kind,
@@ -190,14 +188,40 @@ impl Form {
             generation: 0,
             typing: None,
             typed: false,
+            started: None,
             _repo,
             _settings: cx.observe(&settings, |this: &mut Form, _, cx| this.check(cx)),
-            _item,
+            _typed: [_item, _budget],
             _tasks: vec![],
         };
         f.recall(cx);
         f.check(cx);
         f
+    }
+
+    fn main_of(scope: &Scope, repo: &str, cx: &mut Context<Self>) -> Interest<Option<String>> {
+        let main = kernel::forge::default_branch(cx, scope.clone(), repo);
+        let landed = |f: &mut Self, cx: &mut Context<Self>| {
+            if !f.checked && f.against(cx).is_some() {
+                f.check(cx);
+            }
+        };
+        Interest::observe_view(main, false, landed, cx)
+    }
+
+    /// What the branch is compared with; none until the default one is known.
+    pub(super) fn against(&self, cx: &App) -> Option<String> {
+        if !self.base.is_empty() {
+            return Some(self.base.clone());
+        }
+        let main = self.main.read(cx);
+        let known = main.value.is_some() || main.error.is_some();
+        known.then(|| {
+            main.value
+                .clone()
+                .flatten()
+                .unwrap_or_else(|| "main".into())
+        })
     }
 
     /// Another way for the same subject, with who was chosen for it the last time.
@@ -226,7 +250,7 @@ impl Form {
         let start = Start {
             repo: self.repo.clone(),
             base: match self.kind {
-                0 => self.base.clone(),
+                0 => self.against(cx).unwrap_or_default(),
                 _ => branch.clone(),
             },
             branch,
@@ -240,6 +264,43 @@ impl Form {
             ..Default::default()
         };
         (start, missing)
+    }
+
+    fn touched(&mut self) {
+        (self.typed, self.started) = (true, None);
+    }
+
+    /// Lets the words go once `run` works with them; one that cannot start leaves them here.
+    fn follow(&mut self, run: CouncilRef, cx: &mut Context<Self>) {
+        let CouncilRef {
+            repo,
+            task,
+            run: id,
+        } = &run;
+        let Some(council) = live::find_in(self.scope.id(), cx, repo, task, id) else {
+            self.started = Some(live::observe_all(cx, move |f: &mut Self, cx| {
+                let CouncilRef {
+                    repo,
+                    task,
+                    run: id,
+                } = &run;
+                if live::find_in(f.scope.id(), cx, repo, task, id).is_some() {
+                    f.follow(run.clone(), cx);
+                }
+            }));
+            return;
+        };
+        self.started = Some(cx.observe(&council, Self::settle));
+        self.settle(council, cx);
+    }
+
+    fn settle(&mut self, run: Entity<Council>, cx: &mut Context<Self>) {
+        match run.read(cx).phase {
+            Phase::Preparing => return,
+            Phase::Failed(_) => {}
+            _ => self.typed = false,
+        }
+        self.started = None;
     }
 
     /// An input changed: the preview is stale until the typing pauses.
@@ -263,7 +324,8 @@ impl Form {
         (self.typing, self.checked) = (None, false);
         self.generation += 1;
         let generation = self.generation;
-        if self.kind != 1 && self.branch.is_empty() && self._repo.is_some() {
+        let unknown = self.kind == 0 && self.against(cx).is_none();
+        if unknown || self.kind != 1 && self.branch.is_empty() && self._repo.is_some() {
             self.preview = None;
             return cx.notify();
         }
@@ -317,13 +379,41 @@ impl Form {
         self.rounds.read(cx).value.as_ref()?.estimate(self.mode)
     }
 
+    fn rounds_of(scope: &Scope, repo: &str, cx: &mut Context<Self>) -> Interest<Rounds> {
+        let rounds = kernel::council::rounds_in(cx, scope.clone(), repo, false);
+        Interest::view(rounds, cx)
+    }
+
+    /// Takes the branch of `repo` once its status is read, when it is not yet.
+    fn branch_comes(scope: &Scope, repo: &str, cx: &mut Context<Self>) -> Option<Subscription> {
+        let entity = Workspace::get(cx).repo_in(scope.id(), repo)?.clone();
+        if entity.read(cx).status().is_some() {
+            return None;
+        }
+        Some(cx.observe(&entity, |f: &mut Form, repo, cx| {
+            let Some(current) = repo.read(cx).status().map(|s| s.branch.clone()) else {
+                return;
+            };
+            f._repo = None;
+            if !f.branch.is_empty() {
+                return;
+            }
+            f.branch = current.unwrap_or_default();
+            if f.kind != 1 && f.typing.is_none() {
+                f.check(cx);
+            }
+        }))
+    }
+
     fn switch_repo(&mut self, repo: String, cx: &mut Context<Self>) {
         if self.busy || self.repo == repo {
             return;
         }
-        self._repo = None;
+        self._repo = Self::branch_comes(&self.scope, &repo, cx);
         self.repo = repo;
-        self.rounds = Interest::view(kernel::council::rounds(cx, &self.repo), cx);
+        self.base.clear();
+        self.rounds = Self::rounds_of(&self.scope, &self.repo, cx);
+        self.main = Self::main_of(&self.scope, &self.repo, cx);
         self.branch = repo_branch(cx, self.scope.id(), &self.repo);
         self.check(cx);
     }
@@ -331,20 +421,20 @@ impl Form {
     /// Asks for the branch the run is over, or for the one it is compared with.
     fn choose_branch(&self, base: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (title, now) = match base {
-            true => ("Compare with", &self.base),
-            false => ("Branch", &self.branch),
+            true => ("Compare with", self.against(cx).unwrap_or_default()),
+            false => ("Branch", self.branch.clone()),
         };
         let form = cx.entity();
         let on_pick = move |to: Chosen, _: &mut Window, cx: &mut App| {
             form.update(cx, |f, cx| {
                 let name = if base { &mut f.base } else { &mut f.branch };
                 *name = to.name();
-                f.typed = true;
+                f.touched();
                 f.check(cx);
             });
         };
-        let pick = branch_pick(title, &self.scope, Some(&self.repo), all_names)
-            .here(Chosen::Branch(now.clone()));
+        let pick =
+            branch_pick(title, &self.scope, Some(&self.repo), all_names).here(Chosen::Branch(now));
         let pick = match base {
             true => pick.other("Find a branch, or write a tag or a commit"),
             false => pick,
@@ -367,7 +457,11 @@ impl Render for Form {
         let face = sheet(SHEET, "Start a Council", |w, cx| window::sink(w, cx))
             .child(steps)
             .child(self.estimated(cx))
-            .act(cancel.on_click(|_, window, cx| window::sink(window, cx)))
+            .act(cancel.on_click(cx.listener(|f, _, window, cx| {
+                // The question stays for the next opening, a number is quick to write again.
+                f.budget.update(cx, |b, cx| b.set_value("", window, cx));
+                window::sink(window, cx);
+            })))
             .act(self.starts(cx));
         column()
             .id("council.form")
@@ -391,7 +485,8 @@ fn budget(s: &str) -> Result<Option<u64>, String> {
     n.trim()
         .parse::<f64>()
         .ok()
-        .filter(|n| n.is_finite() && *n > 0.0)
-        .map(|n| Some((n * unit) as u64))
+        .map(|n| n * unit)
+        .filter(|n| n.is_finite() && *n >= 1.0)
+        .map(|n| Some(n as u64))
         .ok_or("Budget: a number of tokens, like 500000, 50k or 1.5m".into())
 }

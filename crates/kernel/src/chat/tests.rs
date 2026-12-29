@@ -13,6 +13,7 @@ use super::index::index;
 use super::settings::stale_command_keys;
 use super::*;
 use crate::activity::Activity;
+use crate::calls::{Machine, ScopeId};
 use crate::wait_until;
 
 #[test]
@@ -215,7 +216,7 @@ fn another_model_takes_its_usual_effort_before_the_first_message(cx: &mut TestAp
     .unwrap();
     cx.update(crate::settings::refresh);
     wait_until(cx, |cx| {
-        let saved = Preset::read(Settings::get(cx)).providers;
+        let saved = Preset::read(crate::settings::Settings::get(cx)).providers;
         saved.contains_key("claude")
     });
     let chat = cx.update(|cx| local("ws".into(), MAIN.into(), ".".into(), 0, vec![], cx));
@@ -272,6 +273,26 @@ fn failed_attachment_save_reports_status_error(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn a_file_that_takes_long_to_copy_holds_up_no_save(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    // Opening it waits for the one who writes there.
+    let slow = dir.path().join("slow");
+    let made = std::process::Command::new("mkfifo").arg(&slow).status();
+    assert!(made.unwrap().success());
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), ".".into(), 0, vec![], cx));
+    let mut prompt = Prompt::from("look");
+    prompt.parts.push(Part::File {
+        path: slow.clone(),
+        text: None,
+    });
+    chat.update(cx, |c, cx| c.keep_attachments(&mut prompt, cx));
+    let saved = cx.update(|cx| blocking::save(cx, || ()));
+    wait_until(cx, |_| saved.is_ready());
+    drop(std::fs::File::options().write(true).open(slow).unwrap());
+}
+
 #[gpui::test]
 fn a_file_does_not_overwrite_the_copy_of_another(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
@@ -322,4 +343,125 @@ fn chat_deltas_do_not_wake_chats_global_while_summary_changes_do(cx: &mut TestAp
     });
     assert!(ui_wakes.get() > ui);
     assert!(host_wakes.get() > host);
+}
+
+#[gpui::test]
+fn the_agent_picked_for_the_next_turn_sets_what_one_can_do(cx: &mut TestAppContext) {
+    use detached_core::adapters::{self, CLAUDE, CODEX};
+    use detached_core::backend::Config;
+
+    use crate::calls::{ChatAction, Scope, WriteOutcome};
+
+    let dir = crate::boot(cx);
+    let repo = dir.path().display().to_string();
+    cx.executor().allow_parking();
+    let command = |name: &str| SlashCommand {
+        name: name.into(),
+        description: String::new(),
+        hint: String::new(),
+    };
+    cx.read(|cx| {
+        let core = crate::core(cx);
+        let cli = [CLAUDE.id, CODEX.id].map(|id| (id.into(), format!("/nowhere/{id}")));
+        let config = adapters::Config {
+            cli: cli.into(),
+            claude: true,
+            codex: true,
+            codex_acp: true,
+            ..adapters::Config::default()
+        };
+        core.set_block(adapters::BLOCK, config).unwrap();
+        Preset::save(core, |p| {
+            let codex = p.choices(CODEX.id);
+            codex.commands = Some(vec![command("compact")]);
+            codex.models = vec![Model {
+                value: "gpt-5.5".into(),
+                ..Model::default()
+            }];
+        })
+        .unwrap();
+    });
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| {
+        let known = Preset::read(crate::settings::Settings::get(cx)).providers;
+        provider_config(cx).shows(&CODEX) && known.contains_key(CODEX.id)
+    });
+
+    let chat = cx.update(|cx| local("ws".into(), MAIN.into(), repo.clone(), 0, vec![], cx));
+    let session = cx.update(|cx| Session::test_session(Spec::new(&CLAUDE, &repo, Kind::Chat), cx));
+    session.update(cx, |s, _| {
+        (s.state, s.id) = (Run::Idle, Some("s1".into()));
+        (s.version, s.images) = (Some("2.1.0".into()), false);
+        s.commands = Some(vec![command("review")]);
+        s.config = vec![Config {
+            id: "model".into(),
+            value: "opus".into(),
+            values: vec!["opus".into()],
+        }];
+    });
+    chat.update(cx, |c, cx| c.attach_worker(session, cx));
+    let id = chat.read_with(cx, |c, _| c.id().to_owned());
+    let shows = |cx: &mut TestAppContext, receipt: &str| {
+        let image = Part::Image {
+            mime: "image/png".into(),
+            data: vec![1, 2, 3],
+        };
+        let action = ChatAction::Prompt {
+            receipt: receipt.into(),
+            prompt: Prompt {
+                text: "look".into(),
+                parts: vec![image],
+                ..Prompt::default()
+            },
+            waits: false,
+        };
+        let sent = cx.update(|cx| Scope::local("ws".into()).chat_action(cx, id.clone(), action));
+        cx.foreground_executor().block_test(sent)
+    };
+    let refused = shows(cx, "r0");
+    assert!(matches!(refused, WriteOutcome::Refused(e) if e.to_string().contains("no images")));
+
+    chat.update(cx, |c, cx| {
+        assert!(c.go_on_with(&CODEX, cx));
+        c.set(Setting::Model("gpt-5.5".into()), cx).unwrap();
+    });
+    let commands = chat.read_with(cx, |c, cx| c.commands(cx)).unwrap();
+    assert_eq!(commands, [command("compact")]);
+    let saved = chat.update(cx, |c, cx| c.save_defaults(cx));
+    let usual = |preset: Preset| {
+        assert_eq!(preset.provider, CODEX.id);
+        let model = &preset.providers[CODEX.id].model;
+        assert_eq!(model.as_deref(), Some("gpt-5.5"));
+    };
+    // A mission begun before they are on the disk has them too.
+    usual(cx.read(|cx| Preset::read(crate::settings::Settings::get(cx))));
+    cx.foreground_executor().block_test(saved).unwrap();
+    usual(cx.read(|cx| Preset::read(&crate::core(cx).get_settings())));
+    let sent = shows(cx, "r1");
+    assert!(matches!(sent, WriteOutcome::Confirmed(())), "{sent:?}");
+}
+
+#[gpui::test]
+fn what_is_kept_of_a_mission_goes_with_it_on_any_machine(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    cx.update(|cx| {
+        for machine in [Machine::Local, Machine::Host("desk".into())] {
+            let scope = ScopeId {
+                machine,
+                workspace: "ws".into(),
+            };
+            for id in ["m1", "m10"] {
+                ui_state::set(&scope.ui_key(DRAFT, &[id, "/api", "1"]), "Hi", cx);
+                kept::keep_said(&scope, id, "Done", cx);
+            }
+            forget_mission(&scope, "m1", cx);
+            let left: Vec<_> = ui_state::values(cx).map(|(key, _)| key.clone()).collect();
+            assert!(
+                left.len() == 2 && left.iter().all(|key| key.contains("m10")),
+                "{left:?}"
+            );
+            forget_mission(&scope, "m10", cx);
+            assert_eq!(ui_state::values(cx).count(), 0);
+        }
+    });
 }

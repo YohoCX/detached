@@ -1,10 +1,14 @@
 use std::io::{Read, Write};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use super::{Lines, Output, Run, Stopper};
 use crate::error::{Error, Result};
 use crate::proc::pty;
+
+/// A line that does not end is shown as it is after this.
+const OPEN_AFTER: Duration = Duration::from_millis(500);
 
 pub(super) fn drive(
     spawned: pty::Spawned,
@@ -24,6 +28,10 @@ pub(super) fn drive(
         let _ = child.kill();
         return Err(Error::Other("No process id.".into()));
     }
+    #[cfg(unix)]
+    let session = Arc::new(crate::os::Session::new(pid));
+    #[cfg(unix)]
+    let held = session.clone();
     #[cfg(windows)]
     let job = {
         let handle = child
@@ -36,7 +44,30 @@ pub(super) fn drive(
     #[cfg(windows)]
     let (held, wait_pty, wait_writer) = (job.clone(), pty.clone(), writer.clone());
     let (read, done) = mpsc::channel::<()>();
+    let (chunk, chunks) = mpsc::sync_channel::<Vec<u8>>(8);
     let sink = out.clone();
+    thread("process lines", move || {
+        let mut open = false;
+        loop {
+            let bytes = match open {
+                true => chunks.recv_timeout(OPEN_AFTER),
+                false => chunks.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match bytes {
+                Ok(bytes) => {
+                    lines.feed(&bytes, &*sink);
+                    open = lines.is_open();
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    lines.show_open(&*sink);
+                    open = false;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        lines.flush(&*sink);
+        drop(read);
+    })?;
     thread("process read", move || {
         let mut buf = [0; 8192];
         loop {
@@ -44,32 +75,28 @@ pub(super) fn drive(
                 Ok(0) => break,
                 Ok(n) => {
                     // ConPTY prints nothing until told its cursor, and ends once this input closes.
-                    if buf[..n].windows(4).any(|w| w == b"\x1b[6n")
+                    if cfg!(windows)
+                        && buf[..n].windows(4).any(|w| w == b"\x1b[6n")
                         && let Some(w) = writer.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
                     {
                         _ = w.write_all(b"\x1b[1;1R");
                     }
-                    lines.feed(&buf[..n], &*sink)
+                    if chunk.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-        lines.flush(&*sink);
-        drop(read);
     })?;
     let ended = Arc::new((Mutex::new(false), Condvar::new()));
     let flag = ended.clone();
     thread("process wait", move || {
         let status = child.wait();
-        // What it started outlives it in its group or job, which Stop still reaches meanwhile.
-        #[cfg(unix)]
-        // SAFETY: signal 0 only checks that the group has a process.
-        let alive = || unsafe { libc::killpg(pid as i32, 0) } == 0;
-        #[cfg(windows)]
-        let alive = || held.active();
-        while alive() {
-            std::thread::sleep(Duration::from_millis(50));
+        // What it started outlives it in its session or job, which Stop still reaches meanwhile.
+        while held.alive() {
+            std::thread::sleep(Duration::from_millis(100));
         }
         #[cfg(windows)]
         {
@@ -89,6 +116,8 @@ pub(super) fn drive(
     let stopper = Stopper {
         pid,
         ended,
+        #[cfg(unix)]
+        session,
         #[cfg(windows)]
         job,
     };
@@ -139,7 +168,7 @@ mod tests {
         let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
         let mut got = vec![];
         loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
+            match rx.recv_timeout(crate::testutil::scaled(Duration::from_secs(5))) {
                 Ok(Output::Line(l)) if l.is_empty() => {}
                 Ok(o) => got.push(o),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -188,7 +217,7 @@ mod tests {
         loop {
             match rx.recv_timeout(timeout).unwrap() {
                 Output::Line(l) if l.trim() == "started" => break,
-                Output::Line(_) => {}
+                Output::Line(_) | Output::Open(_) => {}
                 other => panic!("unexpected output before started: {other:?}"),
             }
         }
@@ -198,14 +227,14 @@ mod tests {
             .parse()
             .unwrap();
         assert!(crate::testutil::alive(pid));
-        assert!(run.stopper.job.active());
+        assert!(run.stopper.job.alive());
         run.stop();
-        assert!(!run.stopper.job.active());
+        assert!(!run.stopper.job.alive());
         crate::testutil::eventually("child process stopped", || !crate::testutil::alive(pid));
         loop {
             match rx.recv_timeout(timeout).unwrap() {
                 Output::Exit(_) => break,
-                Output::Line(_) | Output::Ready => {}
+                Output::Line(_) | Output::Open(_) | Output::Ready => {}
             }
         }
     }

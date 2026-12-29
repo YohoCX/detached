@@ -7,15 +7,17 @@ use crate::proc;
 use crate::state::AppState;
 
 const CONNECTORS: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
-/// The manifest's names that hold a Windows path, which `WSLENV` translates for the distro.
+/// The names that hold a Windows path, which `WSLENV` translates for the distro.
 const PATHS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_TMPDIR",
     "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 
-/// The CLI's env: the allowlist and the manifest's names; a distro gets the manifest's alone, through
-/// `WSLENV`, and wsl.exe speaks UTF-8 instead of UTF-16.
+/// The CLI's env: the allowlist and the manifest's names; a distro gets the manifest's and the
+/// network's alone, through `WSLENV`, and wsl.exe speaks UTF-8 instead of UTF-16.
 pub(super) fn env(core: &AppState, spec: &Spec) -> Vec<(String, OsString)> {
     let p = spec.provider;
     let mut vars = proc::env(p.env, proc::parent(&core.env()));
@@ -43,7 +45,7 @@ pub(super) fn env(core: &AppState, spec: &Spec) -> Vec<(String, OsString)> {
         let own = [CONNECTORS, ADDITIONAL_INSTRUCTIONS, SHORT_CACHE];
         let names = vars
             .iter()
-            .filter(|(k, _)| p.env.iter().chain(&own).any(|n| n == k));
+            .filter(|(k, _)| (p.env.iter().chain(proc::NETWORK).chain(&own)).any(|n| n == k));
         let flag = |k: &str| if PATHS.contains(&k) { "up" } else { "u" };
         let names: Vec<String> = names.map(|(k, _)| format!("{k}/{}", flag(k))).collect();
         vars.push(("WSLENV".into(), names.join(":").into()));

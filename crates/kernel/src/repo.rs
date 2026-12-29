@@ -72,6 +72,8 @@ pub struct Repo {
     pub auto_fetch_error: Option<String>,
     /// Bumped by each outcome, so a fade clears only the one it was set for.
     outcomes: u64,
+    /// How many times the branch names were asked for; only the last answer counts.
+    names_asked: u64,
     #[cfg(test)]
     branches_loading: usize,
     #[cfg(test)]
@@ -90,6 +92,7 @@ impl Repo {
             outcome: None,
             auto_fetch_error: None,
             outcomes: 0,
+            names_asked: 0,
             #[cfg(test)]
             branches_loading: 0,
             #[cfg(test)]
@@ -183,6 +186,8 @@ impl Repo {
         {
             self.branches_loading += 1;
         }
+        self.names_asked += 1;
+        let asked = self.names_asked;
         let branches = scope.branches(cx, self.path.clone());
         crate::spawn_entity(cx, async move |this, cx| {
             let branches = branches.await;
@@ -191,6 +196,9 @@ impl Repo {
                 {
                     r.branches_loading -= 1;
                     r.branches_finished += 1;
+                }
+                if r.names_asked != asked {
+                    return;
                 }
                 match branches {
                     Ok(b) => {

@@ -19,6 +19,8 @@ pub(crate) struct Live {
     /// Resolved thread ids.
     pub resolved: Vec<String>,
     pub auto_merge: bool,
+    /// Its author asked GitLab to squash it and to delete its branch.
+    pub tidy: bool,
     pub labels: Vec<String>,
     pub conflicts: bool,
     pub approvals_required: Option<u32>,
@@ -56,6 +58,7 @@ static SEEDED: Live = Live {
     notes: Vec::new(),
     resolved: Vec::new(),
     auto_merge: false,
+    tidy: false,
     labels: Vec::new(),
     conflicts: false,
     approvals_required: None,
@@ -463,9 +466,11 @@ pub(crate) fn gitlab(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Re
             let pl = &s.projects[p].pipelines[0];
             Some(Reply::json(201, gl_pipeline(s, p, pl)))
         }
-        ("GET", ["pipelines", id, "jobs"]) => {
+        ("GET", ["pipelines", id, list @ ("jobs" | "bridges")]) => {
             let pl = &s.projects[p].pipelines[pipeline(s, p, id)?];
-            let jobs = pl.jobs.iter().rev().map(|j| gl_job(s, p, pl, j)).collect();
+            let jobs = pl.jobs.iter().rev();
+            let jobs = jobs.filter(|j| j.downstream == (*list == "bridges"));
+            let jobs = jobs.map(|j| gl_job(s, p, pl, j)).collect();
             Some(paged(&s.origin, req, jobs, None))
         }
         ("POST", ["pipelines", id, verb @ ("retry" | "cancel")]) => {
@@ -871,6 +876,7 @@ fn new_pipeline(s: &mut State, p: usize, branch: &str, source: &str) {
         stage: "build".into(),
         status: Status::Pending,
         log: String::new(),
+        downstream: false,
     };
     let pl = Pipeline {
         id: s.next - 1,
@@ -1096,7 +1102,7 @@ fn gl_mr(s: &State, p: usize, m: &Mr) -> Value {
     let reviewers: Vec<_> = reviewers.collect();
     let diff = json!({ "base_sha": m.base_sha, "start_sha": m.base_sha, "head_sha": m.head_sha });
     json!({
-        "id": (p as u64 + 1) * 1000 + m.number, "iid": m.number, "project_id": p + 1, "title": title,
+        "squash": l.tidy, "force_remove_source_branch": l.tidy, "id": (p as u64 + 1) * 1000 + m.number, "iid": m.number, "project_id": p + 1, "title": title,
         "description": m.description, "state": gl_state(m), "draft": m.draft,
         "work_in_progress": m.draft, "author": { "username": m.author },
         "source_branch": m.source_branch, "target_branch": m.target_branch,
@@ -1216,19 +1222,22 @@ fn gl_pipeline(s: &State, p: usize, pl: &Pipeline) -> Value {
     json!({
         "id": pl.id, "iid": pl.id, "project_id": p + 1, "sha": pl.sha, "ref": pl.r#ref,
         "status": pl.status, "source": source(pl), "created_at": T, "updated_at": T,
-        "started_at": (pl.status != Status::Pending).then_some(T),
-        "finished_at": (!active(pl.status)).then_some(T),
         "web_url": format!("{}/-/pipelines/{}", web(s, p, "gitlab"), pl.id),
     })
 }
 
 fn gl_job(s: &State, p: usize, pl: &Pipeline, j: &Job) -> Value {
-    json!({
+    let mut job = json!({
         "id": j.id, "name": j.name, "stage": j.stage, "status": j.status,
         "duration": (!active(j.status)).then_some(60), "allow_failure": false,
         "web_url": format!("{}/-/jobs/{}", web(s, p, "gitlab"), j.id),
         "pipeline": { "id": pl.id, "project_id": p + 1, "ref": pl.r#ref, "sha": pl.sha, "status": pl.status },
-    })
+    });
+    if j.downstream {
+        let url = format!("{}/-/pipelines/{}", web(s, p, "gitlab"), j.id);
+        job["downstream_pipeline"] = json!({ "id": j.id, "web_url": url });
+    }
+    job
 }
 
 /// GitHub's `status` and `conclusion`.

@@ -3,7 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use super::{MARKDOWN, OPAQUE, SETTINGS, over, refuse_link};
+use super::{MARKDOWN, OPAQUE, SETTINGS, is_markdown, over, refuse_link};
 use crate::council::tree;
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -162,7 +162,7 @@ impl DiskWalk<'_> {
                 match resolve_disk(self.root, self.repo, &logical)? {
                     DiskTarget::Missing => {}
                     DiskTarget::File(_) => {
-                        if !self.md_only || name.ends_with(".md") {
+                        if !self.md_only || is_markdown(&name) {
                             out.push(logical);
                         }
                     }
@@ -407,7 +407,7 @@ impl<'a> TreeResolver<'a> {
                 }
                 Ok(TreeTarget::Missing) => {}
                 Ok(TreeTarget::File { oid, size }) => {
-                    if !md_only || name.ends_with(".md") {
+                    if !md_only || is_markdown(&name) {
                         out.push(TreeFile {
                             path: logical,
                             oid,
@@ -656,7 +656,8 @@ mod tests {
             crate::store::atomic(&dir.join(FILE), br#"{"repo-a":"a file\n"}"#).unwrap();
             assert!(done_rx.try_recv().is_err());
             drop(held);
-            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let limit = crate::testutil::scaled(Duration::from_secs(5));
+            done_rx.recv_timeout(limit).unwrap();
             t.join().unwrap();
         });
 

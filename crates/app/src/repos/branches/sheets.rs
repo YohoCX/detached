@@ -119,10 +119,11 @@ impl NewBranch {
                 }
                 Ok(_) => kernel::activity::say(format!("Created branch {name}"), false, cx),
             }
-            own::<Typed>(cx).0.clear();
-            if window::afloat(window, cx) == Some(NEW) {
-                window::sink(window, cx);
+            let typed = &mut own::<Typed>(cx).0;
+            if typed.trim() == name {
+                typed.clear();
             }
+            window::sink_it(this.entity_id(), window, cx);
         };
         run_edit(&self.state, edit, done, window, cx);
     }
@@ -178,12 +179,37 @@ pub(super) fn not_merged(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = format!("{name} is not fully merged");
-    let says = format!("These commits are only on {name}; deleting it loses them:");
-    let back = state.clone();
+    let (back, on) = (state.clone(), name.clone());
     let go = move |window: &mut Window, cx: &mut App| {
         delete_local(state.clone(), name.clone(), true, window, cx);
     };
+    ask_to_lose(back, &on, commits, go, window, cx);
+}
+
+pub(super) fn remote_not_merged(
+    state: Entity<BranchState>,
+    b: RemoteBranch,
+    commits: Vec<CommitSummary>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (back, on) = (state.clone(), format!("{}/{}", b.remote, b.name));
+    let go = move |window: &mut Window, cx: &mut App| {
+        edits::delete_remote(&state, b.clone(), false, window, cx);
+    };
+    ask_to_lose(back, &on, commits, go, window, cx);
+}
+
+fn ask_to_lose(
+    back: Entity<BranchState>,
+    name: &str,
+    commits: Vec<CommitSummary>,
+    go: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = format!("{name} is not fully merged");
+    let says = format!("These commits are only on {name}; deleting it loses them:");
     confirm("branches.notMerged", title, says, ("Delete anyway", go))
         .below(move |_, _| {
             let rows = commits.iter().enumerate().map(lost);
@@ -215,7 +241,9 @@ pub(super) fn delete_remote(
     let title = format!("Delete {} on {}?", b.name, b.remote);
     let says = format!("This deletes {full} on the remote.");
     let back = state.clone();
-    let go = move |_: &mut Window, cx: &mut App| edits::delete_remote(&state, &b, &full, cx);
+    let go = move |window: &mut Window, cx: &mut App| {
+        edits::delete_remote(&state, b.clone(), true, window, cx);
+    };
     confirm(
         "branches.deleteRemote",
         title,

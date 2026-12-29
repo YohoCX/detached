@@ -2,7 +2,7 @@
 
 use detached_core::error::{Error, Result};
 use detached_core::git::error_summary;
-use detached_core::types::{CheckoutResult, RepoInfo};
+use detached_core::types::CheckoutResult;
 use gpui_kit::{App, Context, Global, Subscription, Task, Window};
 
 pub use detached_core::types::CheckoutTarget;
@@ -25,7 +25,6 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::controls::Button;
 
-use crate::pages::{self, Work};
 use crate::util::in_folder;
 
 /// Moves the branch of `repo` forward to what its server has, and says how it went.
@@ -49,11 +48,7 @@ pub(crate) fn observe_sync<V: 'static>(cx: &mut Context<V>) -> Subscription {
 
 /// Home, with `repo` picked for the new mission.
 pub(super) fn start_mission(repo: String, window: &mut Window, cx: &mut App) {
-    let work = Work {
-        repos: vec![repo],
-        ..Work::default()
-    };
-    pages::new_work(work, window, cx);
+    crate::pages::new_work_over(Some(repo), window, cx);
 }
 
 /// Smart checkout with its dialogs and notices; the task ends after the repo's status refresh.
@@ -220,26 +215,25 @@ pub(crate) fn workspace_then(
 pub(super) fn take_off(scope: &Scope, path: String, cx: &mut App) {
     let folder = is_added(scope, &path, cx);
     let w = Workspace::get(cx);
-    let inside = |r: &&RepoInfo| in_folder(&r.path, &path);
-    let inside: Vec<_> = w.repos().iter().filter(inside).collect();
-    let locked: Vec<_> = inside.iter().filter(|r| r.read_only).collect();
-    let undo = match folder {
-        true if !locked.is_empty() && locked.len() == inside.len() => {
-            vec![WorkspaceEdit::AddKnowledgeFolder(path.clone())]
-        }
-        _ => {
-            let workspace = scope.id().workspace.clone();
-            let back = match (folder, path.clone()) {
-                (true, path) => WorkspaceEdit::AddFolder(path),
-                (false, path) => WorkspaceEdit::IncludeRepo { workspace, path },
-            };
-            let lock = locked.iter().map(|r| WorkspaceEdit::SetReadOnly {
-                path: r.path.clone(),
-                read_only: true,
-            });
-            [back].into_iter().chain(lock).collect()
-        }
+    let workspace = scope.id().workspace.clone();
+    let settings = Settings::in_scope(cx, scope.id());
+    let within = |paths: Vec<String>| paths.into_iter().filter(|p| in_folder(p, &path));
+    let locked = settings.map(|s| detached_core::knowledge::paths(s, &workspace));
+    let out = settings.and_then(|s| s.workspaces.iter().find(|w| w.id == workspace));
+    let out = out.filter(|_| folder).map(|w| w.excluded_repos.clone());
+    let left = within(out.unwrap_or_default()).map(WorkspaceEdit::ExcludeRepo);
+    let lock = within(locked.unwrap_or_default()).map(|path| WorkspaceEdit::SetReadOnly {
+        path,
+        read_only: true,
+    });
+    let back = match (folder, path.clone()) {
+        (true, path) => WorkspaceEdit::AddFolder(path),
+        (false, path) => WorkspaceEdit::IncludeRepo {
+            workspace: workspace.clone(),
+            path,
+        },
     };
+    let undo = [back].into_iter().chain(left).chain(lock).collect();
     let undo = ToastAction::EditWorkspace {
         scope: scope.id().clone(),
         edits: undo,
@@ -258,9 +252,11 @@ pub(super) fn take_off(scope: &Scope, path: String, cx: &mut App) {
 
 /// Puts the repository in the folder `now` in the place of the one at `path`.
 pub(super) fn relocate(scope: &Scope, path: String, now: String, cx: &mut App) {
-    let folder = is_added(scope, &path, cx);
-    let edits = [WorkspaceEdit::AddFolder(now), off(path, folder)];
-    kernel::calls::edit_workspaces(scope.id(), edits.into(), cx);
+    let edit = WorkspaceEdit::Relocate {
+        from: path,
+        to: now,
+    };
+    kernel::calls::edit_workspaces(scope.id(), vec![edit], cx);
 }
 
 /// Whether the folder at `path` was added itself, not found in an added one.

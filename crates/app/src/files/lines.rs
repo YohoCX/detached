@@ -5,11 +5,11 @@ use kit::diff::{Line, Side};
 /// A side without lines has end 0 and the line before the change as its start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineChange {
-    old: (usize, usize),
-    new: (usize, usize),
+    pub(super) old: (usize, usize),
+    pub(super) new: (usize, usize),
 }
 
-fn count((start, end): (usize, usize)) -> usize {
+pub(super) fn count((start, end): (usize, usize)) -> usize {
     if end > 0 { end - start + 1 } else { 0 }
 }
 

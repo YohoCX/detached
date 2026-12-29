@@ -1,10 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use detached_core::git::testutil::Sandbox;
+use detached_core::git::worktree::RECIPE;
 use detached_core::host::AssembleRepo;
+use detached_core::store::{Kind, RepoStore};
+use detached_core::testutil::{alive, eventually};
 use gpui::TestAppContext;
 
 use super::*;
+use crate::blocking;
 use crate::invalidate;
 use crate::remote::{LinkState, Remote};
 use crate::wait_until;
@@ -258,7 +262,7 @@ fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
         let pty = executor.block_test(launch).unwrap();
         let tree = assembled.members[0].path.as_str();
         detached_core::testutil::eventually("the command runs", || {
-            ptys.at_work_in(&[tree]).as_deref() == Some("sleep")
+            ptys.at_work_in(&[tree], None).as_deref() == Some("sleep")
         });
         assert!(
             executor
@@ -396,6 +400,50 @@ fn deleting_sessions_stops_open_chats_and_worktree_chats(cx: &mut TestAppContext
             chat::find(scope.id(), sessions::MAIN, &repo_str, 2, cx).is_some_and(|c| c == keep)
         );
     });
+}
+
+#[gpui::test]
+fn a_worktree_in_the_making_stops_with_the_app(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let file = sb.path("pid");
+    let at = file.display();
+    let script = match cfg!(windows) {
+        true => format!("powershell -c \"[IO.File]::WriteAllText('{at}', $PID); sleep 300\""),
+        false => format!("echo $$ > '{at}'; exec sleep 300"),
+    };
+    let recipe = format!("install = '''{script}'''\n");
+    let files = [(std::path::PathBuf::new(), recipe.into_bytes())].into();
+    let store = RepoStore::open(&sb.state, &repo).unwrap();
+    store
+        .write(&sb.state, Kind::Recipes, RECIPE, &files)
+        .unwrap();
+    let state = Arc::new(sb.state);
+    let _dir = sb.dir;
+    cx.update(|cx| crate::init(state.clone(), cx));
+    let create = RunWorkset::Create {
+        name: "Feature".into(),
+        branch: "feature".into(),
+        requests: vec![Request {
+            repo: repo.display().to_string(),
+            branch: "feature".into(),
+            base: None,
+        }],
+    };
+    cx.update(|cx| {
+        let run = move || run_job(&state, &ws, create, &Cancel::default(), &|_| {});
+        blocking::run(cx, run).detach();
+    });
+    let pid = || std::fs::read_to_string(&file).ok()?.trim().parse().ok();
+    wait_until(cx, |_| pid().is_some());
+    cx.update(|cx| cx.shutdown());
+    // Windows ends what a killed shell started a moment after the shell.
+    let pid = pid().unwrap();
+    eventually("the preparation outlived the app", || !alive(pid));
 }
 
 #[gpui::test]
@@ -678,4 +726,23 @@ fn renaming_a_mission_returns_the_set_and_updates_the_workspace_at_once(cx: &mut
         .as_deref(),
         Some("Better name")
     );
+}
+
+#[gpui::test]
+fn another_machine_is_asked_for_the_days_of_this_one(cx: &mut TestAppContext) {
+    let (client, mut host) = crate::calls::Pipe::pair();
+    let client = std::cell::RefCell::new(Some(client));
+    let scope = Scope::remote("home".into(), "ws".into(), move || {
+        let pipe = client.borrow_mut().take().unwrap();
+        async move { Ok(pipe) }
+    });
+    let _asked = cx.read(|cx| scope.usage(cx, Period::Today));
+    let sent = cx.foreground_executor().block_test(host.recv()).unwrap();
+    let crate::calls::Request::Start { call, .. } = sent else {
+        panic!("not a call");
+    };
+    assert!(matches!(
+        *call,
+        Call::WorksetQuery(WorksetQuery::Usage(Period::Custom { .. }))
+    ));
 }

@@ -278,7 +278,8 @@ impl Page {
             self.error = fault.map(Into::into);
             return cx.notify();
         }
-        let edit = EnvEdit::save(self.place(), profile, vars, f.profile.is_none());
+        let was = f.profile.as_ref().map(|_| f.original.clone());
+        let edit = EnvEdit::save(self.place(), profile, vars, was);
         self.run(self.route.clone(), edit, cx);
     }
 
@@ -291,22 +292,26 @@ impl Page {
         self.busy = true;
         kernel::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
-            this.update(cx, |this, cx| {
+            _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                if this.target == target {
-                    match done {
-                        Ok(()) => {
-                            (this.form, this.error) = (None, None);
-                            if let Some(destination) = this.pending.take() {
-                                this.apply_destination(destination, cx);
-                            }
-                        }
-                        Err(e) => this.error = Some(e.to_string()),
+                if this.target == target && done.is_ok() {
+                    (this.form, this.error) = (None, None);
+                    if let Some(destination) = this.pending.take() {
+                        this.apply_destination(destination, cx);
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            });
+            if let Err(e) = done {
+                crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                    if this.target != target {
+                        return false;
+                    }
+                    this.error = Some(why.to_owned());
+                    cx.notify();
+                    crate::window::in_sight(cx.entity_id(), cx)
+                });
+            }
         })
         .detach();
         cx.notify();

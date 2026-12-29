@@ -35,6 +35,8 @@ pub(crate) struct Snapshot {
     #[serde(default)]
     disabled_plugins: BTreeSet<String>,
     review: Option<Project>,
+    #[serde(default)]
+    review_of: Option<String>,
     configured: bool,
     resumed: bool,
     terminal: bool,
@@ -71,6 +73,7 @@ pub(crate) fn capture(
                 effort: chat.effort.clone(),
                 disabled_plugins: chat.disabled_plugins.clone(),
                 review: chat.review.clone(),
+                review_of: chat.review_of.clone(),
                 configured: chat.configured,
                 resumed: chat.resumed,
                 terminal: chat.terminal,
@@ -177,7 +180,7 @@ pub(crate) fn project(
             chat.model = snapshot.model;
             chat.effort = snapshot.effort;
             chat.disabled_plugins = snapshot.disabled_plugins;
-            chat.review = snapshot.review;
+            (chat.review, chat.review_of) = (snapshot.review, snapshot.review_of);
             chat.configured = snapshot.configured;
             chat.resumed = snapshot.resumed;
             chat.terminal = snapshot.terminal;

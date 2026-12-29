@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-21
+checked: 2026-12-29
 covers:
   - crates/core/src/trust.rs
   - crates/core/src/trust/links.rs
@@ -27,13 +27,15 @@ Council subject's trust, which `council::marks` decides
 - `with_file(env, p, repo, rel)`: `p` plus an untracked file on disk (Council's
   `.claude/settings.local.json`).
 - `trusted(config_dir, repo, p)`: nothing to trust, or the stored fingerprint equals `p`'s.
+- `trusted_worktree(core, repo, main, p)`: `trusted`, or the main repository of the worktree is
+  trusted with the same `key`; `same_in` gives the main one's settings when they are the same.
 - `trust(config_dir, repo, p)`: stores `p`'s fingerprint for `repo`.
 - `watch(tree, globs, changed)` → `Watch`: calls `changed` when a file the globs may name changes,
   while the `Watch` lives.
 - `names(glob, rel)`: whether `glob` may name `rel` or a file under it (case-blind on macOS).
 
 ## Flow
-1. `project` (`trust.rs:83`) reads `.claude/settings.json`, `.claude/settings.local.json`,
+1. `project` (`trust.rs`) reads `.claude/settings.json`, `.claude/settings.local.json`,
    `.mcp.json`, every `.md` under `.claude/skills`, `agents`, `commands`, and the optional layers
    `.codex`, `.agent`, `.agents`, `_agents`, `_agent` whole.
 2. In-repo links are followed (`trust/links.rs`); a link that leaves the repo, loops, points into
@@ -43,13 +45,13 @@ Council subject's trust, which `council::marks` decides
    `.agents/skills/**/*.md` by front matter (`hooks`, `allowed-tools`, `mcpServers`,
    `permissionMode`); any other non-empty layer file is listed as `unparsed`.
 4. The fingerprint is `git hash-object` of every file read, sorted by path.
-5. `at` (`trust.rs:127`) lists the same roots at `sha` from the tree, follows in-repo links the
+5. `at` (`trust.rs`) lists the same roots at `sha` from the tree, follows in-repo links the
    same way, and reads blobs; a refused link outside the optional layers, or over 1 MiB in total,
    fails the scan.
 6. Callers compare with `trusted`; a session also refuses to start when `refuses` names its
    provider, and `watch`es each tree it reads (see [kernel::session](../../kernel/src/session.md)).
-7. `watch` (`trust.rs:393`) watches each glob's fixed folder (recursively when the glob goes
-   deeper) and its parents, and adds folders created later.
+7. `watch` (`trust.rs`) watches each glob's fixed folder (recursively when the glob goes
+   deeper) and its parents, and adds folders created later, also one deleted and made again.
 
 ## Gotchas
 - `trusted` is true when `items` is empty, whatever the fingerprint; a quiet key (`model`,
@@ -59,12 +61,17 @@ Council subject's trust, which `council::marks` decides
 - `project` and `at` follow and refuse links alike, so the same files give the same fingerprint.
 - A refusal blocks only providers whose trust globs read that layer (`adapters.rs` `trust:`;
   docs/decisions/2026-11-25-antigravity-acp.md).
-- A settings file that does not parse becomes an item, so it needs a yes.
+- A settings file that does not parse becomes an item, so it needs a yes; so does front matter with a
+  line that is no plain key. Quoted keys and an `.MD` ending are read as the agents read them.
+- A mission's yes is kept for the main repository when the worktree has the same settings, so the
+  next mission does not ask; a checkout with settings of its own is asked about by itself.
 - `trust` holds the file lock `.agent-trust.json.lock` around read, change and atomic write, so
   accepts from any process all land; the key is the repo string the caller passes.
 
 ## Tests
-- `crates/core/src/trust.rs`: `lists_what_would_run_and_skips_what_runs_nothing`,
+- `crates/core/src/trust/tests.rs`: `lists_what_would_run_and_skips_what_runs_nothing`,
+  `front_matter_is_read_as_the_agent_reads_it`,
+  `the_watch_sees_what_changes_in_a_folder_deleted_and_made_again`,
   `trust_holds_until_a_file_changes_or_appears`,
   `the_watch_sees_a_trust_file_in_a_folder_made_after_it_started`,
   `the_watch_names_trust_files_and_their_folders_alone`,

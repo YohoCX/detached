@@ -3,21 +3,28 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::discovery;
+use crate::knowledge::norm;
+use crate::sessions::finish::HISTORY;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
+mod kept;
 mod keymap;
+pub use kept::kept;
+use kept::{copy, put};
 pub mod remote_nat;
 pub mod repo_defaults;
 mod upgrade;
 mod work_limit;
 pub use keymap::{Keymap, TerminalKeys};
+pub use upgrade::MOVED;
 pub(crate) use upgrade::{move_chords, upgrade};
 pub use work_limit::WorkLimit;
 
@@ -78,6 +85,12 @@ impl Workspace {
             ..Default::default()
         }
     }
+
+    fn exclude(&mut self, path: String) {
+        if !self.excluded_repos.contains(&path) {
+            self.excluded_repos.push(path);
+        }
+    }
 }
 
 const FILE: &str = "settings.json";
@@ -86,6 +99,12 @@ pub const DEFAULT_TEXT_SIZE: i32 = 100;
 pub const MIN_TEXT_SIZE: i32 = 80;
 pub const MAX_TEXT_SIZE: i32 = 200;
 pub const TEXT_SIZE_STEP: i32 = 10;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Appearance {
+    text_size: Option<i64>,
+}
 
 fn text_size_percent(percent: i64) -> i32 {
     let percent = percent.clamp(MIN_TEXT_SIZE.into(), MAX_TEXT_SIZE.into()) as i32;
@@ -131,12 +150,28 @@ pub fn read_json<T: DeserializeOwned>(
     })
 }
 
+/// Moves aside the app's files that hold no JSON, as a power cut leaves them, so that their stores begin anew.
+pub fn set_aside_broken(core: &AppState) -> Vec<FileProblem> {
+    let inside = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    let histories = inside(&core.data_dir.join("workspaces")).map(|dir| dir.join(HISTORY));
+    inside(&core.data_dir)
+        .filter(|file| file.extension().is_some_and(|ext| ext == "json"))
+        .chain(histories)
+        .chain([core.config_dir.join(crate::trust::FILE)])
+        .filter_map(|file| read_json::<IgnoredAny>(&file, true).err())
+        .filter(|problem| problem.backup.is_some())
+        .collect()
+}
+
 fn backup_bad(file: &Path) -> std::io::Result<PathBuf> {
     for i in 0.. {
-        let backup = file.with_extension(if i == 0 {
-            "json.bad".into()
+        let backup = file.with_added_extension(if i == 0 {
+            "bad".into()
         } else {
-            format!("json.bad.{i}")
+            format!("bad.{i}")
         });
         // Creating the link fails if the backup name already exists.
         match std::fs::hard_link(file, &backup) {
@@ -153,9 +188,8 @@ fn backup_bad(file: &Path) -> std::io::Result<PathBuf> {
 
 impl Settings {
     pub fn text_size(&self) -> i32 {
-        self.other
-            .get(APPEARANCE)
-            .and_then(|block| block["textSize"].as_i64())
+        self.block::<Appearance>(APPEARANCE)
+            .and_then(|block| block.text_size)
             .map_or(DEFAULT_TEXT_SIZE, text_size_percent)
     }
 
@@ -206,17 +240,19 @@ impl Settings {
         let mut names: Vec<_> = self.recovery.invalid.keys().map(String::as_str).collect();
         macro_rules! check {
             ($name:expr, $ty:ty) => {
-                if self.other.contains_key($name) && self.block::<$ty>($name).is_none() {
+                if self.invalid::<$ty>($name) {
                     names.push($name);
                 }
             };
         }
+        check!(APPEARANCE, Appearance);
         check!(adapters::BLOCK, adapters::Config);
         check!(crate::asks::BLOCK, crate::asks::Rules);
         check!(chat_settings::BLOCK, chat_settings::Preset);
         check!(marks::BLOCK, marks::Council);
         check!("panels", marks::Council);
         check!("files", files::TreeSettings);
+        check!(crate::forge::BLOCK, crate::forge::Settings);
         check!(crate::git::pull::BLOCK, crate::git::pull::Config);
         check!(crate::os::KeepAwake::BLOCK, crate::os::KeepAwake);
         check!(secrets::BLOCK, BTreeMap<String, Vec<String>>);
@@ -230,6 +266,11 @@ impl Settings {
         check!(remote_nat::BLOCK, remote_nat::NatMappings);
         check!(repo_defaults::BLOCK, repo_defaults::Block);
         names
+    }
+
+    /// Whether a saved block under `name` cannot be read as `T`.
+    pub fn invalid<T: DeserializeOwned>(&self, name: &str) -> bool {
+        self.other.contains_key(name) && self.block::<T>(name).is_none()
     }
 
     /// The block a module keeps under its own top-level key; None when absent or not a `T`.
@@ -286,11 +327,11 @@ impl AppState {
         saved: impl FnOnce(),
     ) -> Result<Settings> {
         let core = guard.core;
-        let mut s = core.settings.lock().unwrap();
-        let mut next = Settings::load_or(&core.config_dir, || s.clone());
+        // Who only reads the settings does not wait for the disk.
+        let mut next = Settings::load_or(&core.config_dir, || core.get_settings());
         f(&mut next)?;
         next.save(&core.config_dir)?;
-        *s = next.clone();
+        *core.settings.lock().unwrap() = next.clone();
         saved();
         core.settings_changed();
         Ok(next)
@@ -298,6 +339,23 @@ impl AppState {
 
     pub(crate) fn settings_changed(&self) {
         self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Moves `file`, which nobody can open again, to `.bad` and tells of it.
+    pub(crate) fn set_aside(&self, file: &Path, error: String) -> Result<()> {
+        let backup = Some(backup_bad(file)?);
+        self.set_aside.lock().unwrap().push(FileProblem {
+            file: file.into(),
+            backup,
+            error,
+        });
+        self.settings_changed();
+        Ok(())
+    }
+
+    /// What was set aside since this was last asked.
+    pub fn take_set_aside(&self) -> Vec<FileProblem> {
+        std::mem::take(&mut self.set_aside.lock().unwrap())
     }
 
     /// Bumped by each saved change.
@@ -442,15 +500,7 @@ impl AppState {
                 s.workspaces.push(Workspace::new("Default".into()));
             }
             s.recovery.invalid.remove("workspaces");
-            let w = &mut s.workspaces[index];
-            if !w.folders.contains(&path) {
-                w.folders.push(path.clone());
-            }
-            let id = w.id.clone();
-            match read_only {
-                true => crate::knowledge::mark(s, id, path),
-                false => Ok(()),
-            }
+            s.add_folder(index, path, read_only)
         })?;
         let w = &settings.workspaces[index];
         Ok((w.id.clone(), self.repos_of(w)))
@@ -471,23 +521,41 @@ impl AppState {
     }
 
     pub fn exclude_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
-        self.update(|s| {
-            let w = s
-                .workspaces
-                .iter_mut()
-                .find(|w| w.id == id)
-                .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
-            if !w.excluded_repos.contains(&path) {
-                w.excluded_repos.push(path.clone());
-            }
-            crate::knowledge::prune_excluded(s, &id, &path);
-            Ok(())
-        })?;
-        Ok(self.list_repos(&id))
+        self.in_workspace(&id, |w| w.exclude(path))
     }
 
     pub fn include_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
-        self.in_workspace(&id, |w| w.excluded_repos.retain(|p| *p != path))
+        let path = norm(Path::new(&path));
+        self.in_workspace(&id, |w| {
+            w.excluded_repos.retain(|p| norm(Path::new(p)) != path)
+        })
+    }
+
+    /// Lists the repository at `to` in the place of the one at `from`, with what is set for it.
+    pub fn relocate_repo(&self, id: String, from: String, to: String) -> Result<Vec<RepoInfo>> {
+        let settings = lock(self)?;
+        crate::secrets::copy_repo(self, &id, &from, &to)?;
+        settings.update(|s| {
+            let index = (s.workspaces.iter().position(|w| w.id == id))
+                .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
+            let read_only = crate::knowledge::is_read_only_in(s, &id, Path::new(&from), None);
+            // The old path keeps its own, as another workspace may still have it.
+            copy(&mut s.repo_accounts, &from, &to);
+            copy(&mut s.forge_accounts, &from, &to);
+            copy(&mut s.mr_remotes, &from, &to);
+            repo_defaults::copy_repo(s, &id, &from, &to);
+            s.add_folder(index, to, read_only)?;
+            let w = &mut s.workspaces[index];
+            if !w.folders.contains(&from) {
+                w.exclude(from);
+                return Ok(());
+            }
+            w.folders.retain(|f| *f != from);
+            crate::knowledge::prune_folder(s, &id, &from);
+            Ok(())
+        })?;
+        drop(settings);
+        Ok(self.list_repos(&id))
     }
 
     /// A new empty workspace, or workspace `from` renamed when given: its id.
@@ -521,11 +589,14 @@ impl AppState {
         account_id: Option<String>,
     ) -> Result<Settings> {
         self.update_field("forgeAccounts", |s| {
-            let hosts = s.forge_accounts.entry(repo.clone()).or_default();
-            put(hosts, host, account_id);
-            if hosts.is_empty() {
-                s.forge_accounts.remove(&repo);
-            }
+            let own = kept::at(&s.forge_accounts, Path::new(&repo));
+            let mut hosts = own.cloned().unwrap_or_default();
+            match account_id {
+                Some(id) => hosts.insert(host, id),
+                None => hosts.remove(&host),
+            };
+            let hosts = Some(hosts).filter(|hosts| !hosts.is_empty());
+            put(&mut s.forge_accounts, repo, hosts);
         })
     }
 
@@ -630,11 +701,22 @@ fn check_block_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn put<T>(map: &mut BTreeMap<String, T>, key: String, value: Option<T>) {
-    match value {
-        Some(v) => map.insert(key, v),
-        None => map.remove(&key),
-    };
+impl Settings {
+    /// Adds the folder to the workspace; what was taken off the list in it is listed again.
+    fn add_folder(&mut self, index: usize, path: String, read_only: bool) -> Result<()> {
+        let w = &mut self.workspaces[index];
+        let added = norm(Path::new(&path));
+        w.excluded_repos
+            .retain(|p| !norm(Path::new(p)).starts_with(&added));
+        if !w.folders.contains(&path) {
+            w.folders.push(path.clone());
+        }
+        let id = w.id.clone();
+        match read_only {
+            true => crate::knowledge::mark(self, id, path),
+            false => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]

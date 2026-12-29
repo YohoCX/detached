@@ -1,6 +1,5 @@
 //! The plugins that are here: on or off, what each adds, its settings and what can be done to it.
 
-use detached_core::adapters;
 use detached_core::plugins::catalog::Entry;
 use detached_core::plugins::{Plugin, Scope, State};
 use gpui_kit::base::TestSupportExt;
@@ -187,6 +186,9 @@ impl Page {
         let open = self.open.contains(&of);
         let here = |scope: &Scope, id: &str| scope == &p.scope && id == p.manifest.id;
         let update = update.filter(|_| !matches!(p.state, State::Broken(_)));
+        let warning = (!matches!(p.state, State::Broken(_)))
+            .then(|| p.manifest.tracker_warning())
+            .flatten();
         let (line, tone) = state(p, update);
         let title = plugin_title(p);
         let look = (p.state == State::Consent).then(|| {
@@ -231,6 +233,9 @@ impl Page {
             .when_some(look, Setting::control)
             .control(more)
             .when_some(switch, Setting::control)
+            .when_some(warning, |r, msg| {
+                r.under(said(id("warning"), msg, Tone::Waits))
+            })
             .when(open, |r| r.under(self.details(p, &id, cx)))
             .when_some(self.update.as_ref(), |r, (scope, of, view)| {
                 match here(scope, of) {
@@ -255,7 +260,7 @@ impl Page {
 
     pub(super) fn installed(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let list = self.list.read(cx);
-        let app = adapters::app_version();
+        let app = self.scope.app_version();
         let of = |scope: &Scope| -> Vec<AnyElement> {
             let plugins = list.value.iter().flatten().filter(|p| &p.scope == scope);
             plugins

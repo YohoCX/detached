@@ -8,7 +8,7 @@ use std::time::Duration;
 use detached_core::types::{LogQuery, LogRefs, LogRow};
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, Pixels, ScrollStrategy, Subscription, Task,
-    UniformListScrollHandle, Window, px,
+    UniformListScrollHandle, Window, point, px,
 };
 
 mod acts;
@@ -65,7 +65,8 @@ pub struct Log {
     lanes: usize,
     /// Whether the rows came with lanes: not under a text or author filter.
     graph: bool,
-    fresh: bool,
+    /// The rows of a reload, until there are as many as on screen.
+    came: Option<Vec<LogRow>>,
     loading: bool,
     truncated: bool,
     error: Option<String>,
@@ -90,8 +91,10 @@ pub struct Log {
     /// The selected rows by SHA, so a reload keeps them.
     sel: HashSet<String>,
     jump: Option<String>,
-    /// Where Shift ranges and the arrows start: its row, and its SHA, which a reload may move.
+    /// Where Shift ranges start: its row, and its SHA, which a reload may move.
     anchor: (usize, String),
+    /// The moving end of the selection, where arrows step from.
+    cursor: (usize, String),
     focus: FocusHandle,
     comparison: CommitComparison,
     /// The side panel's commits, newest first, its comparison and the view.
@@ -144,7 +147,7 @@ impl Log {
                     && this.filters.repo.as_ref() == Some(repo)
                     && (this.error.is_some() || head(cx, this.scope.id(), repo) != this.head)
                 {
-                    this.load(cx);
+                    this.load(true, cx);
                 }
                 this.sync(window, cx);
             }),
@@ -177,7 +180,7 @@ impl Log {
             rows: vec![],
             lanes: 0,
             graph: true,
-            fresh: true,
+            came: None,
             loading: false,
             truncated: false,
             error: None,
@@ -200,6 +203,7 @@ impl Log {
             sel: HashSet::new(),
             jump: None,
             anchor: Default::default(),
+            cursor: Default::default(),
             focus: cx.focus_handle().tab_stop(true),
             comparison: CommitComparison::Range,
             details: None,
@@ -256,8 +260,12 @@ impl Log {
             self.names = names.to_vec();
             cx.notify();
             if reload {
-                self.load(cx);
+                self.load(true, cx);
             }
+        }
+        let left = self.filters.repo != repo;
+        if left {
+            self.timers[PATH] = None;
         }
         let f = self.edit_filters(cx);
         if f.repo != repo {
@@ -271,8 +279,8 @@ impl Log {
         self.jump = None;
         self.diff = None;
         let fields = self.filters.fields.iter().zip(&f.fields);
-        for (input, (old, new)) in self.inputs.iter().zip(fields) {
-            if old != new && input.read(cx).value().as_ref() != new {
+        for (i, (input, (old, new))) in self.inputs.iter().zip(fields).enumerate() {
+            if (old != new || left && i == PATH) && input.read(cx).value().as_ref() != new {
                 input.update(cx, |i, cx| i.set_value(new.clone(), window, cx));
             }
         }
@@ -286,12 +294,12 @@ impl Log {
             }
         }
         self.filters = f;
-        self.load(cx);
+        self.load(false, cx);
     }
 
     /// Starts a query in place of the running one. The rows on screen stay until its first batch,
-    /// so a reload neither flickers nor loses the scroll position.
-    fn load(&mut self, cx: &mut Context<Self>) {
+    /// and when it is the `same` query until as many have come, so that the place in them is kept.
+    fn load(&mut self, same: bool, cx: &mut Context<Self>) {
         self.query = None;
         self.seq += 1;
         let seq = self.seq;
@@ -317,17 +325,24 @@ impl Log {
         };
         self.head = head(cx, self.scope.id(), &repo);
         let this = cx.weak_entity();
-        self.fresh = true;
+        self.came = Some(vec![]);
+        let need = if same { self.rows.len() } else { 0 };
         let (id, done) = self.scope.log(cx, repo, query, move |rows, cx| {
             this.update(cx, |this, cx| {
                 if this.seq != seq {
                     return;
                 }
-                if std::mem::take(&mut this.fresh) {
-                    this.clear_rows(graph);
+                if let Some(mut came) = this.came.take() {
+                    came.extend(rows);
+                    if came.len() < need {
+                        this.came = Some(came);
+                        return;
+                    }
+                    this.renew(came, graph);
+                } else {
+                    this.lanes = rows.iter().map(lanes).fold(this.lanes, usize::max);
+                    this.rows.extend(rows);
                 }
-                this.lanes = rows.iter().map(lanes).fold(this.lanes, usize::max);
-                this.rows.extend(rows);
                 this.reveal_commit();
                 cx.notify();
             })
@@ -339,15 +354,16 @@ impl Log {
                 if this.seq != seq {
                     return;
                 }
-                if this.fresh {
-                    this.clear_rows(graph);
+                if let Some(came) = this.came.take() {
+                    this.renew(came, graph);
+                    this.reveal_commit();
                 }
                 this.loading = false;
                 match done {
                     Ok(truncated) => this.truncated = truncated,
                     Err(error) => this.error = Some(error.to_string()),
                 }
-                this.keep_one_picked();
+                this.keep_picked(same);
                 this.show(cx);
                 cx.notify();
             })
@@ -357,10 +373,15 @@ impl Log {
         self.query = Some((id, task));
     }
 
-    /// The commit in the place of one that is gone, as after an amend.
-    fn keep_one_picked(&mut self) {
-        let there = self.rows.iter().any(|r| self.sel.contains(&r.sha));
-        if self.sel.is_empty() || self.jump.is_some() || there {
+    /// Lets go of the picked commits that are gone. When all are and the query is the `same`, as
+    /// after an amend, the one in their place is picked.
+    fn keep_picked(&mut self, same: bool) {
+        if self.sel.is_empty() || self.jump.is_some() {
+            return;
+        }
+        let there = |sha: &String| self.rows.iter().any(|r| r.sha == *sha);
+        self.sel.retain(there);
+        if !self.sel.is_empty() || !same {
             return;
         }
         if let Some(last) = self.rows.len().checked_sub(1) {
@@ -370,10 +391,22 @@ impl Log {
         }
     }
 
-    fn clear_rows(&mut self, graph: bool) {
-        self.rows.clear();
-        self.lanes = 0;
+    /// Puts `rows` in the place of those on screen, of which the top one stays where it is.
+    fn renew(&mut self, rows: Vec<LogRow>, graph: bool) {
+        let old = std::mem::replace(&mut self.rows, rows);
+        self.lanes = self.rows.iter().map(lanes).max().unwrap_or(0);
         self.graph = graph;
+        let list = self.scroll.0.borrow();
+        let at = list.base_handle.offset();
+        let Some(size) = list.last_item_size.filter(|_| at.y < px(0.)) else {
+            return;
+        };
+        let height = size.contents.height / old.len().max(1) as f32;
+        let top = (-at.y / height) as usize;
+        if let Some(now) = old.get(top).and_then(|row| self.index(&row.sha)) {
+            let y = at.y + height * (top as f32 - now as f32);
+            list.base_handle.set_offset(point(at.x, y));
+        }
     }
 
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,7 +422,7 @@ impl Log {
         if let Some(repo) = self.filters.repo.clone() {
             Repo::update_in(cx, self.scope.id(), &repo, |r, cx| r.load_branch_names(cx));
         }
-        self.load(cx);
+        self.load(true, cx);
     }
 
     fn index(&self, sha: &str) -> Option<usize> {
@@ -398,6 +431,7 @@ impl Log {
 
     fn set_anchor(&mut self, i: usize) {
         self.anchor = (i, self.rows[i].sha.clone());
+        self.cursor = self.anchor.clone();
     }
 
     fn anchor(&self) -> usize {
@@ -455,6 +489,8 @@ impl Log {
         self.sel = pick(&self.rows, &self.sel, self.anchor(), i, how);
         if how != Pick::Range {
             self.set_anchor(i);
+        } else {
+            self.cursor = (i, self.rows[i].sha.clone());
         }
         self.comparison = if worktree {
             CommitComparison::Worktree
@@ -466,18 +502,23 @@ impl Log {
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
-    /// Up or down from the anchor, or row 0 when nothing is selected.
-    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+    /// Up or down from the cursor, or row 0 when nothing is selected.
+    fn step(&mut self, down: bool, extends: bool, cx: &mut Context<Self>) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
+        let at = self.index(&self.cursor.1).unwrap_or(self.cursor.0);
         let i = match (self.sel.is_empty(), down) {
             (true, _) => 0,
-            (false, true) => self.anchor() + 1,
-            (false, false) => self.anchor().saturating_sub(1),
+            (false, true) => at + 1,
+            (false, false) => at.saturating_sub(1),
         }
         .min(last);
-        self.choose(i, Pick::One, false, cx);
+        let how = match extends && !self.sel.is_empty() {
+            true => Pick::Range,
+            false => Pick::One,
+        };
+        self.choose(i, how, false, cx);
     }
 
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {

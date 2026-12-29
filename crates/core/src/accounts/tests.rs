@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -46,7 +45,8 @@ fn matched(
     over: Option<&str>,
     url: &str,
 ) -> Option<(String, Option<String>, bool)> {
-    resolve(accounts, over, url).map(|(h, a, amb)| (h, a.map(|a| a.id.clone()), amb))
+    resolve(accounts, over, url)
+        .map(|(h, a, fits)| (h, a.map(|a| a.id.clone()), a.is_none() && fits.len() > 1))
 }
 
 #[test]
@@ -358,23 +358,30 @@ fn repo_accounts_groups_remotes_by_host() {
         git(&["remote", "add", name, url]);
     }
     git(&["config", "url.https://github.com/.insteadOf", "gh:"]);
-    let host = |host: &str, remotes: &[&str], account_id: Option<&str>, ambiguous| HostAccount {
-        host: host.into(),
-        remotes: remotes.iter().map(|r| r.to_string()).collect(),
-        account_id: account_id.map(String::from),
-        ambiguous,
-    };
+    let host =
+        |host: &str, remotes: &[&str], account_id: Option<&str>, fits: &[&str]| HostAccount {
+            host: host.into(),
+            remotes: remotes.iter().map(|r| r.to_string()).collect(),
+            account_id: account_id.map(String::from),
+            ambiguous: account_id.is_none() && fits.len() > 1,
+            fits: Some(fits.iter().map(|id| id.to_string()).collect()),
+        };
     assert_eq!(
         repo_accounts(&state, repo.path()).unwrap(),
         [
-            host("github.com", &["fork", "origin", "short"], Some("a"), false),
-            host("gitlab.com", &["lab"], None, true)
+            host(
+                "github.com",
+                &["fork", "origin", "short"],
+                Some("a"),
+                &["a"]
+            ),
+            host("gitlab.com", &["lab"], None, &["b", "c"])
         ]
     );
     set_override(&state, repo.path().to_str().unwrap(), "c");
     assert_eq!(
         repo_accounts(&state, repo.path()).unwrap()[1],
-        host("gitlab.com", &["lab"], Some("c"), false)
+        host("gitlab.com", &["lab"], Some("c"), &["b", "c"])
     );
 }
 
@@ -457,6 +464,16 @@ fn remove_prunes_forge_accounts_and_save_takes_loopback_http_in_tests() {
     assert_eq!(left["/r1"].get("h2").map(String::as_str), Some("b"));
 }
 
+#[test]
+fn an_account_whose_token_cannot_be_removed_stays() {
+    let (_d, mut state) = state(&[acc("a", "https://a.example"), acc("b", "https://b.example")]);
+    state.tokens = Arc::new(crate::accounts::store::Locked::default());
+    set_override(&state, "/r1", "a");
+    assert!(remove(&state, "a").is_err());
+    assert_eq!(load(&state.config_dir).unwrap().len(), 2);
+    assert_eq!(state.get_settings().repo_accounts["/r1"], "a");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_token_stays_when_its_account_cannot_be_saved() {
@@ -472,7 +489,7 @@ fn a_token_stays_when_its_account_cannot_be_saved() {
     };
     let a = save(&state, input(None, "old")).unwrap();
     let allow = |mode| {
-        fs::set_permissions(&state.config_dir, fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(&state.config_dir, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     allow(0o500);
     let changed = save(&state, input(Some(a.id.clone()), "new"));

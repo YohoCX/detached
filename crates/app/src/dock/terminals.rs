@@ -308,9 +308,7 @@ pub(crate) fn hide(window: &mut Window, cx: &mut App) {
     }
     super::save_current(cx);
     super::sync_chat_visibility(cx);
-    if !super::focus_chat(window, cx) {
-        panes::focus_half(0, window, cx);
-    }
+    super::focus_seen(window, cx);
     window.refresh();
 }
 
@@ -427,19 +425,6 @@ pub(super) fn select_panel_id(id: PanelId, window: &mut Window, cx: &mut App) ->
     true
 }
 
-pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
-    if !focused(cx) {
-        return false;
-    }
-    let (tabs, at, _) = tabs(cx);
-    if tabs.len() < 2 {
-        return false;
-    }
-    let to = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
-    show_at(to, window, cx);
-    true
-}
-
 /// Moves the shell in sight one place along the strip; false when the strip has no keyboard.
 pub(super) fn shift(by: isize, window: &mut Window, cx: &mut App) -> bool {
     if !focused(cx) {
@@ -503,8 +488,8 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
         if was_focused {
             if is_open(cx) {
                 focus(window, cx);
-            } else if !super::focus_chat(window, cx) {
-                panes::focus_half(0, window, cx);
+            } else {
+                super::focus_seen(window, cx);
             }
         }
         super::sync_chat_visibility(cx);
@@ -515,12 +500,12 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
 
 pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
     super::hooks::enter_session(w, cx);
-    let Some(cwd) = super::hooks::local_shell_folder(cwd, cx) else {
+    let Some(cwd) = super::hooks::shell_folder(cwd, cx) else {
         return;
     };
     super::area(w, cx);
     match find_cwd(&cwd, cx) {
         Some(ix) => show_at(ix, w, cx),
-        None => super::hooks::open_local_below(cwd, w, cx),
+        None => super::hooks::open_below(cwd, w, cx),
     }
 }

@@ -94,6 +94,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         if workspace::windows(cx).contains(&id) {
             cx.at_window(Some(id), dock::window_closed);
             workspace::closed(id, cx);
+            Activity::global(cx).update(cx, |a, cx| a.window_closed(id, cx));
+            popups::alerts::left(cx);
             pages::window_closed(id, cx);
             if workspace::windows(cx).is_empty() {
                 // Without a window all goes on as with one on screen.
@@ -299,6 +301,8 @@ pub struct Shell {
     blocked: bool,
     /// Whether labels are over the controls.
     hinting: bool,
+    /// Whether its mission is on screen, and whether its chat is.
+    sight: (bool, bool),
     synced: Option<()>,
     _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
@@ -343,14 +347,14 @@ impl Shell {
                 } else if !gone_on && (!main || !pages::is_open(pages::REPOSITORY, window, cx)) {
                     pages::open(pages::MISSION, window, cx);
                 }
-                self.renaming = None;
+                self.save_name(window, cx);
                 self.invalidate_all();
                 window.defer(cx, crate::sessions::restore);
                 crate::sessions::talk(window, cx);
             }
             Event::Switched => {
                 pages::reset(w.repos().to_vec(), window, cx);
-                self.renaming = None;
+                self.save_name(window, cx);
                 self.invalidate_all();
                 window.defer(cx, dock::restore);
                 crate::sessions::talk(window, cx);
@@ -369,16 +373,15 @@ impl Shell {
             if self.labels.clear() {
                 window.refresh();
             }
+            popups::alerts::left(cx);
             return invalidate::deactivated(cx);
         }
         if workspace::came_forward(window.window_handle().window_id(), cx) {
             cx.refresh_windows();
         }
         invalidate::activated(cx);
-        cx.defer(|cx| {
-            popups::alerts::dismiss(cx);
-            dock::sync_chat_visibility(cx);
-        });
+        popups::alerts::came(cx);
+        cx.defer(dock::sync_chat_visibility);
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -387,6 +390,7 @@ impl Shell {
         let workspace = Workspace::global(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        popups::alerts::came(cx);
         dock::new_window(window, cx);
         let scope = workspace.read(cx).view(cx).scope().clone();
         let plugins_interest = Interest::observe_view(
@@ -400,9 +404,7 @@ impl Shell {
         let hosts = crate::remote::Hosts::global(cx);
         let subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
-            cx.on_focus_lost(window, |this, window, cx| {
-                window.focus(&this.focus, cx);
-            }),
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.observe_pending_input(window, |this, window, _| {
                 let pending = window.has_pending_keystrokes();
                 if std::mem::replace(&mut this.which_pending, pending) || pending {
@@ -496,6 +498,7 @@ impl Shell {
             focus,
             blocked: false,
             hinting: false,
+            sight: Default::default(),
             synced: None,
             _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,
@@ -640,9 +643,9 @@ mod tests {
                 |core, id, progress| {
                     progress("Receiving objects");
                     core.op(id, |cancel| {
-                        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            std::hint::spin_loop();
-                        }
+                        detached_core::testutil::eventually("the stop comes", || {
+                            cancel.load(std::sync::atomic::Ordering::Relaxed)
+                        });
                     })
                 },
                 cx,
@@ -665,6 +668,30 @@ mod tests {
         cx.foreground_executor().block_test(task);
         cx.run_until_parked();
         assert!(activity(cx, |s, _| s.ops.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_shows_only_the_work_of_its_own_workspace(cx: &mut TestAppContext) {
+        let (_dir, w) = open_shell(cx);
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let task = activity(cx, |s, cx| {
+            s.run_op("/r", "Fetch", move |_, _, _| _ = held.recv(), cx)
+        });
+        let id = activity(cx, |s, _| s.ops[0].id) as usize;
+        let shown = |cx: &mut TestAppContext| {
+            act(cx, w, |window, cx| {
+                window.render_frame(cx);
+                window.try_find(("op", id)).is_some_and(|op| op.visible())
+            })
+        };
+        assert!(shown(cx));
+        let ws = cx.update(|cx| kernel::core(cx).save_workspace("Other".into(), None));
+        let ws = ws.unwrap();
+        cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(ws.clone(), cx)));
+        kernel::wait_until(cx, |cx| Workspace::get(cx).scope().id().workspace == ws);
+        assert!(!shown(cx));
+        drop(hold);
+        cx.foreground_executor().block_test(task);
     }
 
     #[gpui_kit::test]

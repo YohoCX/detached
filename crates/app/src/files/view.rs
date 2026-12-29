@@ -5,8 +5,8 @@ use crate::keymap::act_item;
 use crate::util::checkout_path;
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
-    App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, Styled, Subscription, Task, Window, div, px,
+    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, Styled, Subscription, Task, Window, div, px,
 };
 use kernel::doc::Doc;
 use kernel::own::{owned, take_own};
@@ -90,6 +90,12 @@ pub(super) fn on_page(doc: &Doc, window: &mut Window, cx: &mut App) -> bool {
 
 /// The name of the tab on a repository's page.
 pub(super) const TAB: &str = "files";
+
+pub(super) fn tree_keys(view: &AnyView, cx: &App) -> Option<FocusHandle> {
+    let files = view.clone().downcast::<Files>().ok()?;
+    let tree = files.read(cx).tree.as_ref()?;
+    Some(tree.read(cx).focus().clone())
+}
 
 impl Files {
     pub fn new(of: Of, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -329,7 +335,11 @@ impl Render for Files {
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
             let field = field("files.ask", &self.ask, "Ask to change this file").trail(send);
-            div().flex_none().pt(space::SM).child(field)
+            div()
+                .flex_none()
+                .pt(space::SM)
+                .child(field)
+                .child(kit::basis::anchor("files.foot"))
         });
         let nothing = match self.tree {
             Some(_) => "Pick a file in the tree.",

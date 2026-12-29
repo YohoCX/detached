@@ -6,7 +6,7 @@ use crate::accounts::{self, RemoteUrl};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, out, run};
-use crate::settings::Settings;
+use crate::settings::{Settings, kept};
 use crate::state::AppState;
 use crate::types::{Account, ForgeHosts, HostAccount, Project};
 
@@ -89,12 +89,13 @@ pub fn account(
     repo: &str,
     url: &RemoteUrl,
 ) -> (Option<Account>, bool) {
-    let chosen = s.forge_accounts.get(repo).and_then(|h| h.get(&url.host));
+    let repo = Path::new(repo);
+    let chosen = kept(&s.forge_accounts, repo).find_map(|h| h.get(&url.host));
     if let Some(a) = chosen.and_then(|id| accounts.iter().find(|a| a.id == *id)) {
         return (Some(a.clone()), false);
     }
     let fit: Vec<&Account> = accounts.iter().filter(|a| accounts::fits(a, url)).collect();
-    let m1 = s.repo_accounts.get(repo);
+    let m1 = kept(&s.repo_accounts, repo).next();
     match fit.iter().find(|a| fit.len() == 1 || Some(&a.id) == m1) {
         Some(a) => (Some((*a).clone()), false),
         None => (None, fit.len() > 1),
@@ -134,7 +135,9 @@ fn with_accounts(state: &AppState, repo: &Path, all: Vec<(String, String)>) -> R
 
 /// The saved MR remote while it exists, else `origin`, else the only remote.
 pub fn mr_remote(s: &Settings, repo: &str, names: &[&str]) -> Option<String> {
-    let saved = s.mr_remotes.get(repo).map(String::as_str);
+    let saved = kept(&s.mr_remotes, Path::new(repo))
+        .next()
+        .map(String::as_str);
     saved
         .filter(|r| names.contains(r))
         .or(names.contains(&"origin").then_some("origin"))
@@ -161,6 +164,7 @@ pub fn hosts(state: &AppState, repo: &Path) -> Result<ForgeHosts> {
                 remotes: vec![r.name],
                 account_id: r.account.map(|a| a.id),
                 ambiguous: r.ambiguous,
+                fits: None,
             }),
         }
     }
@@ -178,7 +182,7 @@ pub fn mr(state: &AppState, repo: &Path) -> Result<Remote> {
         .ok_or_else(|| Error::Other(format!("Remote {name} is not on a forge")))
 }
 
-/// The current branch on its forge: the remote and branch of `@{push}`, else of `@{upstream}`.
+/// A branch of a remote.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Source {
     pub remote: String,
@@ -187,60 +191,70 @@ pub struct Source {
     pub sha: Option<String>,
 }
 
-pub fn source(env: &Env, repo: &Path) -> Result<Option<Source>> {
-    let head = run(
-        env,
-        repo,
-        &["symbolic-ref", "-q", "HEAD"],
-        Kind::Read,
-        Opts::default(),
-    )?;
-    let head = head.text();
-    if head.trim().is_empty() {
-        return Ok(None);
-    }
-    source_ref(env, repo, head.trim())
-}
-
-pub(super) fn source_ref(env: &Env, repo: &Path, reference: &str) -> Result<Option<Source>> {
-    let fmt = concat!(
-        "--format=%(refname)%00%(push:remotename)%00%(push)",
-        "%00%(upstream:remotename)%00%(upstream)"
-    );
-    let lines = out(env, repo, &["for-each-ref", fmt, reference], Kind::Read)?;
-    let Some(line) = lines.lines().find_map(|line| {
-        let (name, source) = line.split_once('\0')?;
-        (name == reference).then_some(source)
-    }) else {
-        return Ok(None);
-    };
-    let f: Vec<&str> = line.trim_end().split('\0').collect();
-    let pick = |remote: &str, tracking: &str| {
-        let branch = tracking.strip_prefix(&format!("refs/remotes/{remote}/"))?;
-        Some((remote.to_string(), branch.to_string(), tracking.to_string()))
-    };
-    let Some((remote, branch, tracking)) = (f.len() == 4)
-        .then(|| pick(f[0], f[1]).or_else(|| pick(f[2], f[3])))
-        .flatten()
-    else {
-        return Ok(None);
-    };
-    let sha = run(
-        env,
-        repo,
-        &[
-            "rev-parse",
-            "-q",
-            "--verify",
-            &format!("{tracking}^{{commit}}"),
-        ],
-        Kind::Read,
-        Opts::default(),
-    )?;
-    let sha = Some(sha.text().trim().to_string()).filter(|s| !s.is_empty());
-    Ok(Some(Source {
+fn known(env: &Env, repo: &Path, (remote, branch): (String, String)) -> Result<Source> {
+    let tracking = format!("refs/remotes/{remote}/{branch}^{{commit}}");
+    let args = ["rev-parse", "-q", "--verify", &tracking];
+    let sha = run(env, repo, &args, Kind::Read, Opts::default())?;
+    Ok(Source {
         remote,
         branch,
-        sha,
-    }))
+        sha: Some(sha.text().trim().to_string()).filter(|s| !s.is_empty()),
+    })
+}
+
+/// The remote and branch that `reference` is pushed to, none where no remote is chosen for it, and those it follows.
+/// Only a push refspec sends it under another name than its own: what it follows may be a branch of many.
+pub(super) fn places(
+    env: &Env,
+    repo: &Path,
+    reference: &str,
+) -> Result<[Option<(String, String)>; 2]> {
+    let fmt = concat!(
+        "--format=%(refname)%00%(push:remotename)%00%(push:remoteref)",
+        "%00%(upstream:remotename)%00%(upstream:remoteref)"
+    );
+    let lines = out(env, repo, &["for-each-ref", fmt, reference], Kind::Read)?;
+    let fields = lines.lines().find_map(|line| {
+        let f: Vec<&str> = line.split('\0').collect();
+        (f.len() == 5 && f[0] == reference).then_some(f)
+    });
+    let Some(f) = fields else {
+        return Ok([None, None]);
+    };
+    let at = |remote: &str, branch: &str| {
+        let branch = branch.strip_prefix("refs/heads/")?;
+        (!matches!(remote, "" | ".")).then(|| (remote.to_string(), branch.to_string()))
+    };
+    let to = if f[2].is_empty() { reference } else { f[2] };
+    Ok([at(f[1], to), at(f[3], f[4])])
+}
+
+/// Where the branch `reference` is pushed.
+pub(crate) fn pushes_to(env: &Env, repo: &Path, reference: &str) -> Result<Option<Source>> {
+    let [push, _] = places(env, repo, reference)?;
+    push.map(|at| known(env, repo, at)).transpose()
+}
+
+pub(super) fn head(env: &Env, repo: &Path) -> Result<Option<String>> {
+    let args = ["symbolic-ref", "-q", "HEAD"];
+    let head = run(env, repo, &args, Kind::Read, Opts::default())?;
+    Ok(Some(head.text().trim().to_string()).filter(|head| !head.is_empty()))
+}
+
+/// The current branch on its forge, to read of it.
+pub fn source(env: &Env, repo: &Path) -> Result<Option<Source>> {
+    let head = head(env, repo)?;
+    head.map_or(Ok(None), |head| source_ref(env, repo, &head))
+}
+
+/// Where `reference` is pushed, or what it follows on that remote while nothing is there under its own name.
+pub(super) fn source_ref(env: &Env, repo: &Path, reference: &str) -> Result<Option<Source>> {
+    let [push, follows] = places(env, repo, reference)?;
+    let Some(push) = push else { return Ok(None) };
+    let follows = follows.filter(|f| f.0 == push.0 && *f != push);
+    let push = known(env, repo, push)?;
+    match follows {
+        Some(at) if push.sha.is_none() => known(env, repo, at).map(Some),
+        _ => Ok(Some(push)),
+    }
 }

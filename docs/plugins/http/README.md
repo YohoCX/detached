@@ -9,7 +9,9 @@ Rust binary `detached-http`.
 Opens `.http` and `.rest` files in the JetBrains HTTP client format:
 
 - Request separators `###` with a title, names for agents `# @name`, file variables `@var = value`, headers,
-  inline bodies or `< ./file` bodies inside the repository.
+  inline bodies or `< ./file` bodies inside the repository, but not from git's own folder.
+- In a form (`application/x-www-form-urlencoded`) the value of a name is encoded; what is written out
+  is sent as it stands, as is a name that stands for whole `a=1&b=2` pairs.
 - Placeholders `{{var}}`, built-ins `$uuid`, `$timestamp`, `$isoTimestamp`, `$randomInt`,
   per-request `# @timeout` and `# @no-redirect`.
 - Scripts before a request (`< {% … %}`) and after it (`> {% … %}`), see below.
@@ -27,8 +29,8 @@ new text), without a JavaScript engine:
 - `const`, `let`, `var` (a value is never assigned anew), `if`/`else`, `return`, arrow functions and
   `function (…) {…}`, texts and templates with `${…}`, lists, objects, `?:`, `?.`, `??`, `&&`, `||`,
   comparisons and arithmetic.
-- `client.global.set/get/clear/isEmpty` (kept for the next requests of the repository until the plugin
-  stops), `client.test`, `client.assert`, `client.log`.
+- `client.global.set/get/clear/isEmpty` (kept for the next requests of the repository in the same environment until
+  the plugin stops; what a request of yours kept is not there for agents, nor theirs for you), `client.test`, `client.assert`, `client.log`.
 - `response.status`, `response.body`, `response.headers.valueOf`, `response.contentType.mimeType`,
   `request.variables.get/set` (for this request alone), `request.environment.get`.
 - `JSON.parse/stringify`, `parseInt`, `String`, `Number`; of a text `split`, `includes`, `startsWith`,
@@ -61,14 +63,16 @@ with Detached: the plugin receives names only, Detached fills `{{name}}` when se
 their values (and URL-encoded, JSON-escaped, Base64 and Basic forms) as `⟦name⟧` in everything the
 plugin, agents and logs receive. A secret under 4 characters cannot be hidden, so an agent may not
 send it; one the request did not send is hidden from 8 characters on. Running a request yourself shows the real response on screen and
-allows that secret for that scheme, host and port in the repository; an agent sending a secret to a
-new address asks you once first.
+allows that secret of that environment for that scheme, host and port in the repository; an agent
+sending a secret to a new address asks you once first, also when it wrote the value itself in place
+of the name.
 
 ## Tools for agents
 
 Exposes three MCP tools under the `http` prefix:
 
-- `requests` — lists saved requests in the repository and in `Requests`.
+- `requests` — lists saved requests in the repository and in `Requests`; it reads `.http` and `.rest`
+  files alone.
 - `send` — runs a saved request by name or sends request text directly, using the repository's
   environments and secret address rules.
 - `save` — saves a `.http` request file under the repository's private `Requests`.

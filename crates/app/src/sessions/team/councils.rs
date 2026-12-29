@@ -1,7 +1,6 @@
 //! The mission's Councils, and what they found and nobody closed yet.
 
 use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use detached_core::council::Run;
@@ -123,8 +122,7 @@ fn plus(facts: &Facts, cx: &App) -> Button {
         let target = facts
             .row(&r.path, cx)
             .and_then(|row| row.target.clone().ok());
-        let base = target.unwrap_or_else(|| "main".into());
-        (r.path.clone(), Prefill::Branch(base))
+        (r.path.clone(), target.map(Prefill::Branch))
     });
     let label = match at {
         Some(_) => "Start a Council",
@@ -134,7 +132,7 @@ fn plus(facts: &Facts, cx: &App) -> Button {
         .disabled(at.is_none())
         .on_click(move |_, w, cx| {
             if let Some((repo, over)) = at.clone() {
-                council::open_form(scope.clone(), repo, Some(over), w, cx);
+                council::open_form(scope.clone(), repo, over, w, cx);
             }
         })
 }
@@ -146,9 +144,10 @@ impl Councils {
             .collect();
         self.0.retain(|path, _| repos.contains(path));
         for path in repos {
-            if let Entry::Vacant(slot) = self.0.entry(path) {
-                let all = rounds::rounds(cx, slot.key());
-                slot.insert(Interest::shared_view(all, cx));
+            // Another workspace may have a repository at the same path.
+            let all = rounds::rounds(cx, &path);
+            if self.0.get(&path).map(Interest::resource) != Some(&all) {
+                self.0.insert(path, Interest::shared_view(all, cx));
             }
         }
     }
@@ -216,7 +215,7 @@ impl Councils {
         Some(
             head.summary(said.join(", "))
                 .folded(folded("councils", false, cx))
-                .on_fold(|to, w, cx| set_folded("councils", to, w, cx))
+                .on_fold(|to, _, cx| set_folded("councils", to, cx))
                 .rows(rows.chain(more)),
         )
     }

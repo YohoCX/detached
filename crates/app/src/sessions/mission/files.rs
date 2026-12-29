@@ -112,7 +112,7 @@ pub(super) fn changed(
     }
     let all = all
         .folded(super::folded("changes", false, cx))
-        .on_fold(|to, w, cx| super::set_folded("changes", to, w, cx))
+        .on_fold(|to, _, cx| super::set_folded("changes", to, cx))
         .rows(rows);
     let words = [summary].into_iter().chain(push).collect();
     behind::head(all, words, &view, facts, cx)

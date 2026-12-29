@@ -4,6 +4,7 @@ use std::path::Path;
 
 pub use own::{own_commit_subjects, own_commit_subjects_for_branches};
 
+use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::remotes::network;
 use crate::git::runner::{Kind, Opts, out, run};
@@ -15,7 +16,7 @@ use crate::types::*;
 const FORMAT: &str = "--format=%(refname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)%1f\
                       %(objectname)%1f%(subject)%1f%(authorname)%1f%(committerdate:unix)";
 
-fn split_remote<'a>(full: &'a str, remotes: &[&'a str]) -> Option<(&'a str, &'a str)> {
+pub(super) fn split_remote<'a>(full: &'a str, remotes: &[&'a str]) -> Option<(&'a str, &'a str)> {
     // Remote names may contain `/`: take the longest that prefixes the ref.
     remotes
         .iter()
@@ -123,36 +124,91 @@ pub fn delete(state: &AppState, repo: &Path, name: &str, force: bool) -> Result<
             Opts::default(),
         )?;
         if o.code != 0 && !force && o.stderr.to_lowercase().contains("not fully merged") {
-            let upstream = format!("{name}@{{upstream}}");
-            let verify = ["rev-parse", "-q", "--verify", &upstream];
-            let has_upstream = run(&env, repo, &verify, Kind::Read, Opts::default())?.code == 0;
-            let base = if has_upstream {
-                upstream.as_str()
-            } else {
-                "HEAD"
-            };
             let branch = format!("refs/heads/{name}");
-            let commits = commits(&env, repo, &[&branch, "--not", base])?;
+            let but = format!("--exclude={name}");
+            let args = [
+                &[&branch, "--not", &but, "--branches"][..],
+                &["--remotes", "--tags"],
+            ];
+            let commits = commits(&env, repo, &args.concat())?;
+            if commits.is_empty() {
+                out(&env, repo, &["branch", "-D", name], Kind::Write)?;
+                return Ok(DeleteResult::Deleted);
+            }
             return Ok(DeleteResult::NotMerged { commits });
         }
         o.ok().map(|_| DeleteResult::Deleted)
     })
 }
 
+/// How many commits of `rev` no branch and no tag holds, and neither `but`: a revision, or an
+/// `--exclude=<branch>` that is not to count.
+pub(crate) fn unheld(env: &Env, repo: &Path, rev: &str, but: &str) -> Result<usize> {
+    let args = [
+        "rev-list",
+        "--count",
+        rev,
+        "--not",
+        but,
+        "--branches",
+        "--remotes",
+        "--tags",
+    ];
+    let n = out(env, repo, &args, Kind::Read)?;
+    n.trim()
+        .parse()
+        .map_err(|e| Error::Other(format!("git rev-list: {e}")))
+}
+
+/// Deletes `name` on the server while it stands where the last fetch saw it. Without `force` commits
+/// that only it holds are named instead.
 pub fn delete_remote(
     state: &AppState,
     repo: &Path,
-    remote: &str,
-    name: &str,
+    (remote, name): (&str, &str),
+    force: bool,
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
-) -> Result<()> {
+) -> Result<DeleteResult> {
     crate::knowledge::require_writable(state, repo)?;
-    let args = ["push", arg(remote)?, "--delete", arg(name)?];
-    locked(state, repo, || {
+    let env = state.env();
+    let mut args = vec!["push", arg(remote)?, "--delete", arg(name)?];
+    let tracking = format!("refs/remotes/{remote}/{name}");
+    let verify = ["rev-parse", "-q", "--verify", &tracking];
+    let seen = run(&env, repo, &verify, Kind::Read, Opts::default())?;
+    let lease = (seen.code == 0).then(|| {
+        format!(
+            "--force-with-lease=refs/heads/{name}:{}",
+            seen.text().trim()
+        )
+    });
+    if lease.is_some() && !force {
+        let but = format!("--exclude={remote}/{name}");
+        let args = [
+            &tracking,
+            "--not",
+            "--branches",
+            "--tags",
+            &but,
+            "--remotes",
+        ];
+        let commits = commits(&env, repo, &args)?;
+        if !commits.is_empty() {
+            return Ok(DeleteResult::NotMerged { commits });
+        }
+    }
+    if let Some(lease) = &lease {
+        args.insert(1, lease);
+    }
+    let gone = locked(state, repo, || {
         network(state, repo, &args, Some(remote), cancel, progress)
-    })?;
-    Ok(())
+    });
+    match gone {
+        Err(Error::Git { stderr, .. }) if stderr.contains("stale info") => Err(Error::Other(
+            format!("{name} has moved on {remote}. Fetch and look again."),
+        )),
+        gone => gone.map(|_| DeleteResult::Deleted),
+    }
 }
 
 pub fn prune(
@@ -271,6 +327,9 @@ mod tests {
         sb.git(&work, &["switch", "-qc", "tracked"]);
         sb.git(&work, &["push", "-qu", "origin", "tracked"]);
         sb.commit(&work, "t", "3\n", "unpushed");
+        sb.git(&work, &["branch", "--no-track", "held", "origin/tracked"]);
+        sb.git(&work, &["switch", "-q", "topic"]);
+        sb.commit(&work, "t", "4\n", "topic 3");
         sb.git(&work, &["switch", "-q", "main"]);
 
         let subjects = |r: DeleteResult| match r {
@@ -281,7 +340,11 @@ mod tests {
         };
         assert_eq!(
             subjects(delete(&sb.state, &work, "topic", false).unwrap()),
-            ["topic 2", "topic 1"]
+            ["topic 3"]
+        );
+        assert_eq!(
+            delete(&sb.state, &work, "held", false).unwrap(),
+            DeleteResult::Deleted
         );
         assert_eq!(
             subjects(delete(&sb.state, &work, "tracked", false).unwrap()),
@@ -317,15 +380,11 @@ mod tests {
         sb.git(&other, &["fetch", "-q"]);
         let lines = std::sync::Mutex::new(vec![]);
         let progress = |l: &str| lines.lock().unwrap().push(l.to_string());
-        delete_remote(
-            &sb.state,
-            &other,
-            "origin",
-            "one",
-            &Cancel::default(),
-            &progress,
-        )
-        .unwrap();
+        let gone = |name, force| {
+            let at = ("origin", name);
+            delete_remote(&sb.state, &other, at, force, &Cancel::default(), &progress)
+        };
+        gone("one", false).unwrap();
         assert_eq!(
             names(&list(&sb.state, &other).unwrap()).1,
             ["origin/main", "origin/two"]
@@ -341,6 +400,18 @@ mod tests {
             names(&list(&sb.state, &work).unwrap()).1,
             ["origin/main", "origin/two"]
         );
+
+        sb.git(&work, &["switch", "-qc", "two"]);
+        sb.commit(&work, "t", "1\n", "seen by nobody else");
+        sb.git(&work, &["push", "-q", "origin", "two"]);
+        let moved = gone("two", true).unwrap_err().to_string();
+        assert!(moved.contains("has moved on origin"), "{moved}");
+        sb.git(&other, &["fetch", "-q"]);
+        let DeleteResult::NotMerged { commits } = gone("two", false).unwrap() else {
+            panic!("deleted without a word");
+        };
+        assert_eq!(commits[0].subject, "seen by nobody else");
+        assert_eq!(gone("two", true).unwrap(), DeleteResult::Deleted);
     }
 
     #[test]

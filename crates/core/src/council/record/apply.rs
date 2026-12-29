@@ -1,5 +1,30 @@
 use super::{Event, Fixing, Found, Idea, Participant, Stage, State, Status};
 
+impl Found {
+    /// What the verifier wrote to its verdict.
+    pub fn said(&self) -> &str {
+        let verdict = self.verdict.as_ref().map(|(v, _)| v);
+        (verdict.and_then(|v| v.body.as_deref()))
+            .unwrap_or_default()
+            .trim()
+    }
+
+    /// Its text, with what the verifier wrote.
+    pub fn told(&self) -> String {
+        match self.said() {
+            "" => self.finding.body.clone(),
+            said => format!("{}\n\nThe verifier: {said}", self.finding.body),
+        }
+    }
+
+    /// The earlier finding its verifier ruled it the same issue as.
+    pub fn same(&self) -> Option<&String> {
+        let r = self.verdict.as_ref()?.0.same_as.as_deref()?;
+        let n: usize = r.strip_prefix('e')?.parse().ok()?;
+        self.earlier.get(n.checked_sub(1)?)
+    }
+}
+
 impl State {
     pub(super) fn apply_participant(&mut self, at: i64, e: &Event) {
         match e {

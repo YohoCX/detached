@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use detached_core::adapters;
 use detached_core::backend::{Kind, Spec};
 use detached_core::council::fix;
 use detached_core::council::record::{self, Event, State};
@@ -20,6 +19,7 @@ use super::live;
 use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::{FindingRef, FixAction, ScopeId};
+use crate::chat;
 use crate::host::Identity;
 use crate::session::{self, Item, Seat, Session, Told};
 use crate::workspace::Workspace;
@@ -231,7 +231,7 @@ pub(crate) fn preview_in(
                 core.op(op, |cancel| {
                     let s = load(core, &id)?;
                     let (subject, finding) = subject_and_finding(&s, &id)?;
-                    fix::preview(core, subject, finding, &subject.head_sha, cancel)
+                    fix::preview(core, subject, &finding, &subject.head_sha, cancel)
                 })
             },
             cx,
@@ -242,7 +242,7 @@ pub(crate) fn preview_in(
 fn subject_and_finding<'a>(
     s: &'a State,
     id: &FindingRef,
-) -> Result<(&'a record::Subject, &'a detached_core::host::Finding)> {
+) -> Result<(&'a record::Subject, detached_core::host::Finding)> {
     let same = |repo: &str| {
         repo == id.repo
             || detached_core::os::real(Path::new(repo))
@@ -252,7 +252,16 @@ fn subject_and_finding<'a>(
         .as_ref()
         .filter(|s| same(&s.subject.repo))
         .zip(s.found(&id.finding).filter(|f| record::verified(f)))
-        .map(|(s, f)| (&s.subject, &f.finding))
+        .map(|(s, f)| {
+            let body = f.told();
+            (
+                &s.subject,
+                detached_core::host::Finding {
+                    body,
+                    ..f.finding.clone()
+                },
+            )
+        })
         .ok_or_else(|| Error::Other("The verified finding is unavailable".into()))
 }
 
@@ -382,8 +391,11 @@ impl Fix {
 
     fn made(&mut self, m: fix::Made, brief: String, cx: &mut Context<Self>) {
         self.branch = m.branch.clone();
+        let Some(provider) = chat::default_provider_in(&self.scope, cx) else {
+            return self.failed("Turn an agent on in Installed agents".into(), cx);
+        };
         let tree = m.tree.display().to_string();
-        let mut spec = Spec::new(adapters::default_provider(), &tree, Kind::Chat);
+        let mut spec = Spec::new(provider, &tree, Kind::Chat);
         spec.mode = detached_core::backend::Mode::Full.as_str().into();
         let seat = Seat {
             who: Identity::fix(),

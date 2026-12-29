@@ -7,12 +7,13 @@ const PREFIX: &str = "run-";
 
 /// Temporary files of a single provider process.
 pub struct AgentTemp {
+    // First, so it closes before its folder goes: Windows keeps a folder with an open file. Only
+    // the Unix leash reads it.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(super) lease: File,
     _dir: tempfile::TempDir,
     path: PathBuf,
     pub(crate) gradle_home: Option<PathBuf>,
-    // Held for its lock; only the Unix leash reads it.
-    #[cfg_attr(windows, allow(dead_code))]
-    pub(super) lease: File,
 }
 
 impl AgentTemp {
@@ -46,10 +47,10 @@ impl AgentTemp {
                 .map(|key| (key.into(), path.clone().into())),
         );
         Ok(Self {
+            lease,
             _dir: dir,
             path,
             gradle_home: None,
-            lease,
         })
     }
 
@@ -106,6 +107,7 @@ pub(crate) fn reap(data_dir: &Path) -> io::Result<()> {
         let dir = entry.path();
         match marker(&dir.join(".lease"), false) {
             Ok(lease) if lease.try_lock().is_ok() => {
+                drop(lease);
                 let _ = fs::remove_dir_all(dir);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -115,6 +117,25 @@ pub(crate) fn reap(data_dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn the_folder_goes_with_its_process_or_at_the_next_start() {
+    let storage = tempfile::tempdir().unwrap();
+    let new = || AgentTemp::new(storage.path(), &mut vec![], false).unwrap();
+    let temp = new();
+    let dir = temp._dir.path().to_owned();
+    reap(storage.path()).unwrap();
+    assert!(dir.is_dir());
+    drop(temp);
+    assert!(!dir.exists());
+
+    let AgentTemp { lease, _dir, .. } = new();
+    let left = _dir.keep();
+    drop(lease);
+    reap(storage.path()).unwrap();
+    assert!(!left.exists());
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

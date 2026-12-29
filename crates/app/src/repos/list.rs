@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::repo::Repo;
@@ -26,9 +26,10 @@ use kit::controls::{FieldEvent, FieldState, button, icon_button, menu, menu_butt
 use kit::patterns::{ListRow, Section, empty, list_row, page, section};
 use kit::tokens::{height, space, width};
 
-use super::State;
+use super::repository::locate;
 use super::status::listing_note;
 use super::sync::{Kind as Sync, pull_button, sync_repos_in};
+use super::{State, take_off};
 use crate::pages::{self, PageSpec, Place};
 use crate::settings;
 use add::Add;
@@ -99,7 +100,8 @@ struct Repositories {
     find: Entity<FieldState>,
     /// The sheet that adds, and whether it shows: closed, it keeps what was typed.
     add: Option<(Entity<Add>, bool)>,
-    merged: HashMap<String, (MergedKey, bool)>,
+    /// By worktree; nothing when it has no commits of its own.
+    merged: HashMap<String, (MergedKey, Option<bool>)>,
     checking: HashMap<String, MergedKey>,
     tasks: Option<Interest<Tasks>>,
     _subs: [Subscription; 4],
@@ -252,7 +254,8 @@ impl Repositories {
         }
         for (path, key) in to_check {
             self.checking.insert(path.clone(), key.clone());
-            let done = scope.branches_containing(cx, key.main.clone(), key.wt_head.clone());
+            let (main, head) = (key.main.clone(), key.wt_head.clone());
+            let done = scope.branches_containing(cx, main, head, Some(path.clone()));
             kernel::spawn_entity(cx, async move |this, cx| {
                 let branches = done.await.ok();
                 let _ = this.update(cx, |this, cx| {
@@ -261,12 +264,14 @@ impl Repositories {
                     }
                     this.checking.remove(&path);
                     if let Some(branches) = branches {
-                        let merged = is_merged_into(
-                            &branches,
-                            &key.wt_branch,
-                            key.main_branch.as_deref(),
-                            key.main_upstream.as_deref(),
-                        );
+                        let merged = (!branches.is_empty()).then(|| {
+                            is_merged_into(
+                                &branches,
+                                &key.wt_branch,
+                                key.main_branch.as_deref(),
+                                key.main_upstream.as_deref(),
+                            )
+                        });
                         this.merged.insert(path, (key, merged));
                         cx.notify();
                     }
@@ -280,7 +285,7 @@ impl Repositories {
         let clean = Repo::get(cx, path)
             .and_then(Repo::status)
             .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none() && s.branch.is_some());
-        clean && self.merged.get(path).is_some_and(|(_, m)| *m)
+        clean && self.merged.get(path).is_some_and(|(_, m)| *m == Some(true))
     }
 
     fn repo_open(&self, path: &str, wt_needs_hand: bool, wt_found: bool, external: bool) -> bool {
@@ -328,7 +333,14 @@ impl Repositories {
                 .iter()
                 .map(|wt| {
                     let merged = self.is_merged_clean(&wt.path, cx);
-                    let ws = repo_state(&wt.path, true, &wt.name, merged, cx);
+                    let mut ws = repo_state(&wt.path, true, &wt.name, merged, cx);
+                    if self.merged.get(&wt.path).is_some_and(|(_, m)| m.is_none()) {
+                        ws.state.get_or_insert_with(|| Badge {
+                            tone: Tone::Dim,
+                            text: "no commits of its own".into(),
+                            tip: None,
+                        });
+                    }
                     (wt, ws)
                 })
                 .collect();
@@ -387,9 +399,12 @@ impl Repositories {
             Icon::More,
             "More",
         );
+        let known = keep_empty && repo_count == 0 && listing_note(cx).is_none();
+        let empty = known.then(|| no_repositories(path, cx));
         let (path, added) = (path.clone(), *added);
         Some(
             section
+                .children(empty)
                 .icon(Icon::Folder)
                 .action(menu_button(more, move |cx| menus::folder(&path, added, cx))),
         )
@@ -541,7 +556,7 @@ fn worktree_row(wt: &WorktreeRow, st: &rows::CheckoutState, wide: bool) -> ListR
         parent: String::new(),
         name: wt.name.clone(),
         solo: false,
-        read_only: false,
+        read_only: wt.read_only,
         external: false,
         worktrees: vec![],
     };
@@ -723,4 +738,24 @@ impl Render for Repositories {
                     .map(|(add, _)| add.clone()),
             )
     }
+}
+
+/// What stands under an added folder that was moved, deleted or holds no repository.
+fn no_repositories(path: &str, cx: &App) -> AnyElement {
+    let scope = Workspace::get(cx).scope().clone();
+    let id = |act| SharedString::from(format!("{act}:{path}"));
+    let locate = scope.id().is_local().then(|| {
+        let (scope, path) = (scope.clone(), path.to_owned());
+        button(id("locate"), "Locate…")
+            .on_click(move |_, w, cx| locate(scope.clone(), path.clone(), w, cx))
+    });
+    let from = path.to_owned();
+    let remove = button(id("take-off"), "Remove from the list")
+        .on_click(move |_, _, cx| take_off(&scope, from.clone(), cx));
+    row()
+        .gap(space::SM)
+        .child(small("There is no repository in this folder now").dim())
+        .children(locate)
+        .child(remove)
+        .into_any_element()
 }

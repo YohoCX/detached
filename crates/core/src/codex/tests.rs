@@ -99,6 +99,55 @@ fn archive_reads_rollouts_without_an_adapter_or_a_final_newline() {
 }
 
 #[test]
+fn a_past_message_keeps_its_name_and_its_pictures() {
+    let (sb, home) = history_home();
+    let dir = home.join("sessions/2026/11/23");
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = sb.dir.path().display().to_string();
+    let id = "38d60b10-15d8-4def-a954-2ffb285421d1";
+    let url = "data:image/jpeg;base64,AA==";
+    let text = |text: &str| json!({"type": "input_text", "text": text});
+    let rows = [
+        json!({"type": "session_meta", "payload": {"id": id, "cwd": repo}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            text("\n  Fix it"), text("[Image 1]"), text("<image>"),
+            {"type": "input_image", "image_url": url}, text("</image>")]}}),
+        json!({"type": "event_msg", "payload": {"type": "user_message",
+            "message": "\n  Fix it[Image 1]", "images": [url]}}),
+        json!({"type": "event_msg", "payload": {"type": "user_message",
+            "message": "And this", "images": [url]}}),
+    ];
+    let rows = rows.map(|row| row.to_string()).join("\n");
+    std::fs::write(
+        dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
+        rows,
+    )
+    .unwrap();
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let codex = backend();
+    let past = codex.archive_past(&sb.state, &CODEX, &[repo]).chats;
+    assert_eq!(past[0].title, "Fix it[Image 1]");
+    let shown = codex.transcript(&sb.state, &spec, id).unwrap();
+    let named = |name: &str| {
+        Update::Attached(vec![
+            seam::Chip::image("image/jpeg").named(Some(name.into())),
+        ])
+    };
+    let unnamed = Update::Attached(vec![seam::Chip::image("image/jpeg")]);
+    assert_eq!(
+        shown,
+        [
+            Update::User("\n  Fix it".into()),
+            named("Image 1"),
+            Update::Break,
+            Update::User("And this".into()),
+            unnamed,
+            Update::Break,
+        ]
+    );
+}
+
+#[test]
 fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
     let (sb, home) = history_home();
     let dir = home.join("archived_sessions");
@@ -117,14 +166,6 @@ fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
     std::fs::write(rollout(2, "jsonl.zst"), second).unwrap();
     let corrupt = rollout(3, "jsonl.zst");
     std::fs::write(&corrupt, "bad frame").unwrap();
-    let oversize = rollout(4, "jsonl.zst");
-    let oversized_record = meta(&folders[0]) + &"x".repeat(9 * 1024 * 1024);
-    std::fs::write(
-        &oversize,
-        zstd::encode_all(oversized_record.as_bytes(), 1).unwrap(),
-    )
-    .unwrap();
-
     let codex = backend();
     let history = codex.archive_past(&sb.state, &CODEX, &folders);
     assert_eq!(history.chats.len(), 2);
@@ -136,16 +177,8 @@ fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
                 .any(|chat| chat.cwd.as_ref() == Some(folder))
         );
     }
-    assert_eq!(history.errors.len(), 2);
-    assert!(
-        history
-            .errors
-            .iter()
-            .any(|err| err.contains(corrupt.file_name().unwrap().to_str().unwrap()))
-    );
-    assert!(history.errors.iter().any(|err| {
-        err.contains(oversize.file_name().unwrap().to_str().unwrap()) && err.contains("8 MB")
-    }));
+    assert_eq!(history.errors.len(), 1);
+    assert!(history.errors[0].contains(corrupt.file_name().unwrap().to_str().unwrap()));
 }
 
 #[test]
@@ -232,7 +265,7 @@ fn codex_past_reports_failed_scans_and_keeps_partial_results() {
 }
 
 #[test]
-fn codex_past_keeps_a_chat_when_title_lookup_hits_the_record_limit() {
+fn a_message_too_long_to_read_hides_neither_its_chat_nor_the_rest_of_it() {
     let (sb, home) = history_home();
     let repo = sb.dir.path().display().to_string();
     let spec = Spec::new(&CODEX, &repo, Kind::Chat);
@@ -242,31 +275,33 @@ fn codex_past_keeps_a_chat_when_title_lookup_hits_the_record_limit() {
     let dir = home.join("sessions");
     std::fs::create_dir_all(&dir).unwrap();
     let meta = json!({"type": "session_meta", "payload": {"cwd": repo}});
-    let event = json!({"type": "event_msg", "payload": {"type": "user_message",
-        "message": "x".repeat(8 * 1024 * 1024)}});
+    let answer = |text| {
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": text}]}})
+    };
+    let long = "x".repeat(crate::proc::MAX_LINE + 1);
     std::fs::write(
         dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
-        format!("{meta}\n{event}\n"),
+        format!(
+            "{meta}\n{}\n{long}\n{}\n",
+            answer("Before"),
+            answer("After")
+        ),
     )
     .unwrap();
 
-    let chats = codex.past(&sb.state, &spec).unwrap();
-    assert_eq!(chats.len(), 1);
-    assert_eq!(
-        (chats[0].id.as_str(), chats[0].title.as_str()),
-        (id, "Untitled")
-    );
     let archived = codex.archive_past(&sb.state, &CODEX, &[repo]);
-    assert!(archived.chats.is_empty());
-    assert_eq!(archived.errors.len(), 1);
-    assert!(archived.errors[0].contains("8 MB"));
-    assert!(
-        codex
-            .transcript(&sb.state, &spec, id)
-            .unwrap_err()
-            .to_string()
-            .contains("8 MB")
-    );
+    assert!(archived.errors.is_empty(), "{:?}", archived.errors);
+    for chats in [codex.past(&sb.state, &spec).unwrap(), archived.chats] {
+        assert_eq!(chats.len(), 1);
+        assert_eq!((&*chats[0].id, &*chats[0].title), (id, "Untitled"));
+    }
+    let shown = codex.transcript(&sb.state, &spec, id).unwrap();
+    let said = shown.iter().filter_map(|update| match update {
+        Update::Text(text) => Some(&**text),
+        _ => None,
+    });
+    assert_eq!(said.collect::<Vec<_>>(), ["Before", "After"]);
 }
 
 fn setup() -> (Sandbox, PathBuf, Spec) {
@@ -531,6 +566,24 @@ fn a_direct_turn_streams_resumes_and_archives() {
             .unwrap()
             .contains(&Update::Text("continuing".into()))
     );
+}
+
+#[test]
+fn a_chat_whose_replay_ends_codex_shows_its_file_and_goes_on() {
+    let (sb, home, spec) = setup();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    session.prompt(&"say earlier".into()).unwrap();
+    turn(&rx);
+    close(session, &rx);
+    std::fs::write(home.join("crash-replay"), "").unwrap();
+    let (session, rx, resumed) = open(&sb, &spec, Some(&opened.id));
+    assert!(!resumed.unread);
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::Text(t)) if t == "earlier").then_some(())
+    });
+    session.prompt(&"say continuing".into()).unwrap();
+    assert_eq!(turn(&rx).0, "continuing");
+    close(session, &rx);
 }
 
 #[test]
@@ -1294,4 +1347,55 @@ fn invalid_utf8_in_codex_output_does_not_end_the_session() {
     session.prompt(&"say still alive".into()).unwrap();
     assert_eq!(turn(&rx).0, "still alive");
     close(session, &rx);
+}
+
+#[test]
+fn a_question_asked_twice_has_two_answers() {
+    let method = "item/tool/requestUserInput";
+    let question = |id: &str| json!({"id": id, "header": "", "question": "Which?", "options": []});
+    let params = json!({"questions": [question("q1"), question("q2")]});
+    let ask = super::wire::ask(method, &params, None).unwrap();
+    let asked = ask.questions.into_iter().map(|q| q.question);
+    let picked = asked.zip(["A", "B"].map(String::from)).collect();
+    assert_eq!(
+        super::wire::answer(method, &params, Answer::Answers(picked)),
+        json!({"answers": {"q1": {"answers": ["A"]}, "q2": {"answers": ["B"]}}})
+    );
+}
+
+#[test]
+fn codex_is_told_of_the_skills_it_does_not_find_itself() {
+    let (sb, home, mut spec) = setup();
+    let repo = sb.clone_pair("main");
+    for name in ["deploy", "silent"] {
+        let dir = repo.join(".claude/skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Ships it\n---\n").unwrap();
+    }
+    spec.repo = repo.display().to_string();
+    spec.skills = crate::skills::Skills::load(&sb.state, Some(&spec.repo))
+        .unwrap()
+        .all;
+    for skill in &mut spec.skills {
+        (skill.trusted, skill.disabled) = (true, skill.name == "silent");
+    }
+    let told = |spec: &Spec| {
+        let (session, rx, _) = open(&sb, spec, None);
+        close(session, &rx);
+        let start = frames(&home)
+            .into_iter()
+            .rfind(|f| f["method"] == "thread/start");
+        start.unwrap()["params"]["developerInstructions"].to_string()
+    };
+    assert!(
+        !told(&spec).contains("deploy"),
+        "it has no tool to read them"
+    );
+    spec.tools = Some(Arc::new(|_| Value::Null));
+    let said = told(&spec);
+    assert!(
+        said.contains("detached_read") && said.contains("- deploy: Ships it"),
+        "{said}"
+    );
+    assert!(!said.contains("silent"), "{said}");
 }

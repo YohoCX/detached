@@ -6,7 +6,6 @@ use detached_core::sessions::{MAIN, MAIN_NAME};
 use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
 use kernel::council::owner::{council_mission, fix_mission, session_name_in};
 use kernel::council::{fixes, live};
-use kernel::doc::Doc;
 use kernel::session::{Session, State as RunState};
 use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
@@ -14,25 +13,20 @@ use kit::controls::{State, mark};
 use kit::fmt::took;
 use kit::patterns::{list_row, section};
 
+use crate::chat;
 use crate::council::council_active;
 use crate::sessions::{self, MissionState, mission_state};
-use crate::{chat, dock};
 
 #[derive(Clone)]
 enum TurnTarget {
     Mission(String),
     Chat(Entity<chat::Chat>),
     Worker(Entity<Session>),
-    Council {
-        repo: String,
-        task: String,
-        round: String,
-    },
-    Fix {
-        repo: String,
-        task: String,
-        round: String,
-        finding: String,
+    /// A mission's Council, and the finding that is being fixed.
+    Round {
+        mission: String,
+        of: [String; 3],
+        finding: Option<String>,
     },
 }
 
@@ -42,27 +36,15 @@ impl TurnTarget {
             TurnTarget::Mission(id) => sessions::resume(id, window, cx),
             TurnTarget::Chat(chat) => chat::show_chat(chat, cx),
             TurnTarget::Worker(session) => chat::foreground_worker(session.clone(), cx),
-            TurnTarget::Council { repo, task, round } => {
-                crate::window::enter_session(window, cx);
-                dock::open_doc(
-                    Doc::Council {
-                        repo: repo.clone(),
-                        task: task.clone(),
-                        round: round.clone(),
-                    },
-                    true,
-                    window,
-                    cx,
-                );
-            }
-            TurnTarget::Fix {
-                repo,
-                task,
-                round,
+            TurnTarget::Round {
+                mission,
+                of: [repo, task, round],
                 finding,
             } => {
-                crate::window::enter_session(window, cx);
-                crate::council::show_finding(repo, task, round, Some(finding), cx);
+                let scope = Workspace::get(cx).scope().id().clone();
+                let finding = finding.as_deref();
+                let doc = crate::council::round_doc(&scope, repo, task, round, finding, cx);
+                chat::show_scoped(scope, mission.clone(), doc, cx);
             }
         }
     }
@@ -102,7 +84,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         chats.insert(s.entry_id());
         out.push(LiveTurn {
             mission: c.owner().map_or(MAIN, |(_, id)| id).into(),
-            elapsed: turn_elapsed(s, cx),
+            elapsed: turn_elapsed(s),
             waiting: s.is_waiting(),
             target: TurnTarget::Chat(chat_entity),
         });
@@ -115,7 +97,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         }
         out.push(LiveTurn {
             mission: (s.who.workset.as_ref()).map_or(MAIN, |(_, id)| id).into(),
-            elapsed: turn_elapsed(s, cx),
+            elapsed: turn_elapsed(s),
             waiting: s.is_waiting(),
             target: TurnTarget::Worker(worker),
         });
@@ -127,10 +109,10 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
             continue;
         }
         let (mission, _) = council_mission(scope, c, cx);
-        let target = TurnTarget::Council {
-            repo: c.repo.clone(),
-            task: c.task.clone(),
-            round: c.run.clone(),
+        let target = TurnTarget::Round {
+            mission: mission.clone(),
+            of: [c.repo.clone(), c.task.clone(), c.run.clone()],
+            finding: None,
         };
         let mut pushed = false;
         for m in c.live.iter().filter(|m| m.status == live::Status::Running) {
@@ -138,7 +120,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
                 continue;
             };
             let session = m.session.as_ref().map(|s| s.read(cx));
-            let elapsed = session.and_then(|s| turn_elapsed(s, cx));
+            let elapsed = session.and_then(turn_elapsed);
             let waiting = session.map_or_else(
                 || {
                     Waiting::get(cx).entries().any(|e| {
@@ -160,11 +142,7 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
             pushed = true;
         }
         if !pushed {
-            let elapsed = (c.state.at > 0).then(|| {
-                let secs =
-                    (detached_core::council::record::now() - c.state.at).max(0) as u64 / 1000;
-                took(Some(secs))
-            });
+            let elapsed = (c.state.at > 0).then(|| since(c.state.at));
             out.push(LiveTurn {
                 mission,
                 elapsed,
@@ -183,14 +161,13 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         let session = f.session.as_ref().map(|s| s.read(cx));
         let running = session.filter(|s| s.state == RunState::Running && s.workspace() == scope);
         out.push(LiveTurn {
-            mission,
-            elapsed: running.and_then(|s| turn_elapsed(s, cx)),
+            mission: mission.clone(),
+            elapsed: running.and_then(turn_elapsed),
             waiting: running.is_some_and(Session::is_waiting),
-            target: TurnTarget::Fix {
-                repo: f.repo.clone(),
-                task: f.task.clone(),
-                round: f.run.clone(),
-                finding: f.finding.clone(),
+            target: TurnTarget::Round {
+                mission,
+                of: [f.repo.clone(), f.task.clone(), f.run.clone()],
+                finding: Some(f.finding.clone()),
             },
         });
     }
@@ -198,13 +175,13 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
     out
 }
 
-fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
-    let began = s.turn_at()?;
-    let ran = cx
-        .background_executor()
-        .now()
-        .saturating_duration_since(began);
-    Some(took(Some(ran.as_secs())))
+fn turn_elapsed(s: &Session) -> Option<String> {
+    s.turn_began_ms().map(since)
+}
+
+fn since(began: i64) -> String {
+    let ran = (detached_core::council::record::now() - began).max(0);
+    took(Some(ran as u64 / 1000))
 }
 
 pub(super) fn any_working(cx: &App) -> bool {

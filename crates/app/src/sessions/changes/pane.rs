@@ -8,21 +8,26 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div,
 };
+use kernel::diff_notes::Review;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, row, small};
+use kit::basis::{Icon, column, on_escape, row, small};
 use kit::controls::{AreaState, FieldEvent, button, field, go_on, icon_button, tip};
 use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
 use kit::tokens::{height, space};
 
-use super::notes::{self, Anchor};
+use super::notes::{self, Anchor, Note};
 use crate::actions::Run;
 use crate::files::{Landed, Patch, Pictures, Shown};
 use crate::panel;
 
+/// The note being written; the mission has it as it stands in the field.
 struct Draft {
+    review: Review,
     anchor: Anchor,
+    /// What stood there when the field was opened.
+    before: String,
     line: Line,
     words: Entity<AreaState>,
     _events: Subscription,
@@ -96,14 +101,6 @@ impl Pane {
 
     /// Two sides, unless the file is new or gone and one of them would be empty.
     pub fn split(&self, split: bool, cx: &mut App) {
-        let one_side = match &self.patch.read(cx).of {
-            Some(FilePatch::Patch(text)) => {
-                let head = text.lines().take_while(|line| !line.starts_with("@@"));
-                (head.into_iter()).any(|line| line.ends_with("/dev/null"))
-            }
-            _ => false,
-        };
-        let split = split && !one_side;
         (self.patch).update(cx, |patch, cx| patch.split(split, cx));
     }
 
@@ -123,32 +120,45 @@ impl Pane {
         })
     }
 
+    fn notes(&self, cx: &App) -> Vec<(Line, Note)> {
+        let patch = self.patch.read(cx);
+        let read = patch.doc.as_ref().zip(patch.of.as_ref());
+        read.map_or_else(Vec::new, |(doc, of)| notes::of(doc, of, cx))
+    }
+
     /// Opens the field under `line`, with what was written there before.
     fn write(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(anchor) = self.anchor(line, cx) else {
+        let Some(review) = notes::review(cx) else {
             return;
         };
-        self.keep(cx);
-        let before = notes::on(&anchor, cx).map_or_else(String::new, |note| note.body);
+        let there = self.notes(cx).into_iter().find(|(at, _)| *at == line);
+        let there = there.map(|(_, note)| (note.anchor, note.body));
+        let new = || Some((self.anchor(line, cx)?, String::new()));
+        let Some((anchor, before)) = there.or_else(new) else {
+            return;
+        };
         let words = cx.new(|cx| {
             AreaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("What should change here?")
-                .default_value(before)
+                .default_value(before.clone())
         });
         go_on(&words, window, cx);
-        let _events = cx.subscribe_in(&words, window, |this, _, e: &FieldEvent, window, cx| {
-            if let FieldEvent::PressEnter {
-                secondary: true, ..
-            } = e
-            {
-                this.keep(cx);
-                let lines = this.patch.read(cx).state.focus_handle(cx);
-                window.focus(&lines, cx);
+        let _events = cx.subscribe_in(&words, window, |this, words, e, window, cx| match e {
+            FieldEvent::Change => {
+                if let Some(draft) = &this.draft {
+                    notes::save(&draft.review, &draft.anchor, &words.read(cx).value(), cx);
+                }
             }
+            FieldEvent::PressEnter {
+                secondary: true, ..
+            } => this.close(window, cx),
+            _ => {}
         });
         self.draft = Some(Draft {
+            review,
             anchor,
+            before,
             line,
             words,
             _events,
@@ -156,13 +166,24 @@ impl Pane {
         cx.notify();
     }
 
-    /// Keeps what is written as a note; nothing written takes the note away.
-    fn keep(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = self.draft.take() {
-            let words = draft.words.read(cx).value();
-            notes::save(draft.anchor, &words, cx);
-        }
+    fn focus_lines(&self, window: &mut Window, cx: &mut App) {
+        let lines = self.patch.read(cx).state.focus_handle(cx);
+        window.focus(&lines, cx);
+    }
+
+    /// What is written is a note by now.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft = None;
+        self.focus_lines(window, cx);
         cx.notify();
+    }
+
+    /// Puts back what stood there before.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.draft {
+            notes::save(&draft.review, &draft.anchor, &draft.before, cx);
+        }
+        self.close(window, cx);
     }
 
     fn head(&self, doc: &DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -173,11 +194,15 @@ impl Pane {
             doc.path.replace('/', " / "),
             was.map_or(String::new(), |was| format!(", was {was}"))
         );
+        let patch = self.patch.read(cx);
+        let next = patch.doc.as_ref().filter(|next| *next != doc);
+        // The buttons are for the file picked last, also while the one before is still shown.
+        let picked = next.unwrap_or(doc);
         let at = Location {
-            repo: doc.repo.clone(),
+            repo: picked.repo.clone(),
             rev: None,
-            path: doc.path.clone(),
-            line: self.at(cx),
+            path: picked.path.clone(),
+            line: self.at(cx).filter(|_| next.is_none()),
             doc: None,
         };
         let edit = self.pictures.is_none().then(|| {
@@ -188,7 +213,12 @@ impl Pane {
                     panel::open_doc(Doc::File(at.clone()), window, cx);
                 })
         });
-        let whole = doc.clone();
+        let whole = picked.clone();
+        let reads = next.map(|next| {
+            let name = next.path.rsplit('/').next().unwrap_or_default();
+            small(format!("Reading {name}…")).faint()
+        });
+        let same = patch.same_text();
         row()
             .flex_none()
             .h(height::code_head())
@@ -204,6 +234,8 @@ impl Pane {
                     .tooltip(tip(place.clone()))
                     .child(small(place).dim().elides_middle()),
             )
+            .children(reads)
+            .children(same.then(|| small("Only its mode or line endings changed").faint()))
             .children(edit)
             .child(
                 icon_button("changes.whole", Icon::External, "Open in a tab of its own").on_click(
@@ -218,7 +250,8 @@ impl Pane {
     fn at(&self, cx: &App) -> Option<u32> {
         let patch = self.patch.read(cx);
         let line = patch.state.read(cx).selected_lines().map(|(from, _)| from);
-        u32::try_from(line.or_else(|| patch.first_change())?.number).ok()
+        let line = line.or_else(|| patch.first_change())?;
+        u32::try_from(patch.new_line(line)).ok()
     }
 
     fn body(&self, doc: &DiffDoc, cx: &Context<Self>) -> AnyElement {
@@ -244,7 +277,7 @@ impl Pane {
         let pane = cx.entity();
         let hovered = self.hovered;
         let mut view = diff(doc.path.clone(), &self.patch.read(cx).state);
-        for (line, note) in notes::of(doc, cx) {
+        for (line, note) in self.notes(cx) {
             if self.draft.as_ref().is_some_and(|d| d.line == line) {
                 continue;
             }
@@ -288,56 +321,51 @@ impl Pane {
 
 /// The field of a note with its acts.
 fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement + use<> {
-    let (keep, leave) = (pane.clone(), pane.clone());
-    column()
+    let (keep, drop, leave) = (pane.clone(), pane.clone(), pane.clone());
+    let place = on_escape(column(), move |window, cx| {
+        leave.update(cx, |pane, cx| pane.close(window, cx));
+        true
+    });
+    place
         .p(space::SM)
         .gap(space::SM)
         .child(field("changes.note", words, "A note on this line"))
         .child(
             row()
                 .justify_end()
-                .child(
-                    button("changes.note.cancel", "Cancel")
-                        .quiet()
-                        .on_click(move |_, _, cx| {
-                            leave.update(cx, |pane, cx| {
-                                pane.draft = None;
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    button("changes.note.keep", "Add the note")
-                        .on_click(move |_, _, cx| keep.update(cx, Pane::keep)),
-                ),
+                .child(button("changes.note.cancel", "Cancel").quiet().on_click(
+                    move |_, window, cx| {
+                        drop.update(cx, |pane, cx| pane.cancel(window, cx));
+                    },
+                ))
+                .child(button("changes.note.keep", "Add the note").on_click(
+                    move |_, window, cx| {
+                        keep.update(cx, |pane, cx| pane.close(window, cx));
+                    },
+                )),
         )
-}
-
-/// What a reader of the screen hears of a diff.
-fn counted(patch: &str) -> String {
-    let body = patch.lines().skip_while(|line| !line.starts_with("@@"));
-    let (mut added, mut removed) = (0, 0);
-    for line in body {
-        added += usize::from(line.starts_with('+'));
-        removed += usize::from(line.starts_with('-'));
-    }
-    format!(", {added} added, {removed} removed")
 }
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = column().id("changes.diff").size_full().gap_0();
-        let Some(doc) = self.patch.read(cx).doc.clone() else {
+        let patch = self.patch.read(cx);
+        let Some(next) = &patch.doc else {
             return pane.test_support();
         };
-        let lines = match &self.patch.read(cx).of {
-            Some(FilePatch::Patch(text)) => counted(text),
+        let doc = patch.shown_of.as_ref().unwrap_or(next).clone();
+        let lines = match &patch.of {
+            Some(FilePatch::Patch(_)) => {
+                let (added, removed) = patch.counts();
+                format!(", {added} added, {removed} removed")
+            }
             _ => String::new(),
         };
         pane.role(Role::Group)
             .aria_label(SharedString::from(format!("{}{lines}", doc.path)))
             .test_support()
             .child(self.head(&doc, cx))
+            .children(self.patch.read(cx).failed())
             .child(div().flex_1().min_h_0().child(self.body(&doc, cx)))
     }
 }

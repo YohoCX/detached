@@ -10,8 +10,8 @@ use crate::calls::{FindingRef, FixAction, Scope};
 use crate::council::fixes::{self, Fix, Phase as FixPhase};
 use crate::resource::Interest;
 use crate::session::{Item, Session};
-use crate::wait_on;
 use crate::workspace::Workspace;
+use crate::{wait_on, wait_until};
 
 fn ids(p: &Entity<Council>, cx: &mut TestAppContext) -> [String; 3] {
     p.read_with(cx, |p, _| [p.repo.clone(), p.task.clone(), p.run.clone()])
@@ -579,4 +579,62 @@ fn a_failed_transcript_pointer_write_leaves_a_quiet_row(cx: &mut TestAppContext)
     let missing = temp.path().join("missing").join("f1");
     cx.update(|cx| live::write_pointer(missing, "f1".into(), "sess-1\n".into(), cx));
     crate::wait_until(cx, |cx| crate::activity::quiet(cx, "transcript pointer"));
+}
+
+#[gpui::test]
+fn a_finding_is_fixed_by_the_agent_of_new_missions(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    f.list(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    let confirms = format!("fake: {};{}", verdict("f1-1", "confirmed"), done());
+    role(&f, "verifier", &confirms);
+    let p = start(&f, "review", cx);
+    ended(&p, cx);
+    let [repo, task, run] = ids(&p, cx);
+    let ids = [&*repo, &task, &run, "f1-1"];
+    let turn = |codex: bool, cx: &mut TestAppContext| {
+        let fake = detached_core::testutil::codex::fake().display().to_string();
+        let on = |c: &mut Config| {
+            (c.claude, c.codex) = (false, codex);
+            c.cli.insert(CODEX.id.into(), fake);
+        };
+        f.core.change_block(BLOCK, on).unwrap();
+        cx.update(crate::settings::refresh);
+        wait_until(cx, |cx| {
+            crate::chat::default_provider_in(Workspace::get(cx).local_id(), cx).is_some() == codex
+        });
+    };
+    let scope = cx.read(|cx| Scope::local(Workspace::get(cx).local_id().workspace.clone()));
+    let begin = |cx: &mut TestAppContext| {
+        let (pv, brief) = wait(cx.read(|cx| scope.preview_fix(cx, ids.into())), cx).unwrap();
+        let action = FixAction::Start {
+            preview: Box::new(pv),
+            brief,
+        };
+        wait(cx.read(|cx| scope.fix_action(cx, ids.into(), action)), cx).unwrap();
+        cx.read(|cx| fixes::find_in(scope.id(), &ids.into(), cx))
+            .unwrap()
+    };
+    turn(false, cx);
+    let fix = begin(cx);
+    wait_for(cx, LONG, |cx| {
+        matches!(fix.read(cx).phase, FixPhase::Failed(_))
+    });
+    let phase = fix.read_with(cx, |f, _| f.phase.clone());
+    assert_eq!(
+        phase,
+        FixPhase::Failed("Turn an agent on in Installed agents".into())
+    );
+    let branch = p.read_with(cx, |p, _| p.state.fixes["f1-1"].branch.clone());
+    let gone = FixAction::Discard { branch };
+    wait(cx.read(|cx| scope.fix_action(cx, ids.into(), gone)), cx).unwrap();
+    turn(true, cx);
+    let fix = begin(cx);
+    wait_for(cx, LONG, |cx| fix.read(cx).session.is_some());
+    let by = fix.read_with(cx, |f, cx| {
+        f.session.as_ref().unwrap().read(cx).spec.provider.id
+    });
+    assert_eq!(by, CODEX.id);
 }

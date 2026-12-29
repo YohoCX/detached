@@ -5,7 +5,9 @@ use detached_core::git::worktree::Preview;
 use detached_core::said::Refusal;
 use detached_core::sessions::{Candidate, Request, Stage, Workset};
 use detached_core::types::RepoInfo;
-use gpui_kit::{AnyView, App, AppContext, Context, Entity, Task, WeakEntity, Window};
+use gpui_kit::{
+    AnyView, App, AppContext, Context, Entity, IntoElement, Render, Task, WeakEntity, Window,
+};
 use kernel::activity::Activity;
 use kernel::calls::{EditSession, RunWorkset, Scope, ScopeId, WorksetRun};
 use kernel::own::{owned, set_own};
@@ -18,44 +20,78 @@ use super::away::{archive_now, at_work};
 mod view;
 pub(crate) use super::away::archive;
 
-pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
-    let sheet = cx.new(|cx| {
-        let branch = cx.new(|cx| FieldState::new(window, cx));
-        cx.subscribe(&branch, |s: &mut Sheet, _, e: &FieldEvent, cx| {
-            if matches!(e, FieldEvent::Change) {
-                s.preview(cx);
-            }
-        })
-        .detach();
-        let activity = Activity::global(cx);
-        cx.observe(&activity, |s, _, cx| {
-            s.cancel_op(cx);
-            cx.notify();
-        })
-        .detach();
-        Sheet {
-            branch,
-            dialog: None,
-            loading: None,
-            candidates: None,
-            op: None,
-            busy: false,
-            stop: false,
-            error: None,
-            looks_away: false,
-            retries: HashMap::new(),
-        }
-    });
-    set_own(sheet.downgrade(), cx);
-    sheet.into()
+/// A sheet for each workspace: one at work does not stand in the way of another.
+#[derive(Default)]
+struct Sheets(HashMap<ScopeId, Entity<Sheet>>);
+
+impl Render for Sheets {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let here = Workspace::get(cx).scope().id().clone();
+        self.0.retain(|id, sheet| {
+            let sheet = sheet.read(cx);
+            *id == here || sheet.busy || sheet.dialog.is_some()
+        });
+        let sheet = self.0.entry(here);
+        sheet.or_insert_with(|| Sheet::new(window, cx)).clone()
+    }
 }
 
-fn sheet(cx: &App) -> Option<Entity<Sheet>> {
-    owned::<WeakEntity<Sheet>>(cx).and_then(WeakEntity::upgrade)
+pub fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
+    let sheets = cx.new(|_| Sheets::default());
+    set_own(sheets.downgrade(), cx);
+    sheets.into()
+}
+
+impl Sheet {
+    fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let branch = cx.new(|cx| FieldState::new(window, cx));
+            cx.subscribe(&branch, |s: &mut Sheet, _, e: &FieldEvent, cx| {
+                if matches!(e, FieldEvent::Change) {
+                    s.preview(cx);
+                }
+            })
+            .detach();
+            let activity = Activity::global(cx);
+            cx.observe(&activity, |s, _, cx| {
+                s.cancel_op(cx);
+                cx.notify();
+            })
+            .detach();
+            Sheet {
+                branch,
+                dialog: None,
+                loading: None,
+                candidates: None,
+                op: None,
+                busy: false,
+                stop: false,
+                error: None,
+                looks_away: false,
+                retries: HashMap::new(),
+            }
+        })
+    }
+}
+
+/// The sheet of the workspace `of`, made when the window has none yet.
+fn sheet(of: &ScopeId, window: &mut Window, cx: &mut App) -> Option<Entity<Sheet>> {
+    let sheets = sheets(cx)?;
+    if let Some(sheet) = sheets.read(cx).0.get(of) {
+        return Some(sheet.clone());
+    }
+    let sheet = Sheet::new(window, cx);
+    sheets.update(cx, |all, _| all.0.insert(of.clone(), sheet.clone()));
+    Some(sheet)
+}
+
+fn sheets(cx: &App) -> Option<Entity<Sheets>> {
+    owned::<WeakEntity<Sheets>>(cx).and_then(WeakEntity::upgrade)
 }
 
 pub(crate) fn recipe_accepted(scope: &ScopeId, repo: &str, cx: &mut App) {
-    if let Some(sheet) = sheet(cx) {
+    let sheet = sheets(cx).and_then(|all| all.read(cx).0.get(scope).cloned());
+    if let Some(sheet) = sheet {
         sheet.update(cx, |s, cx| {
             if matches!(&s.dialog, Some(Dialog::Form(form))
                 if form.scope.id() == scope && form.rows.iter().any(|row| row.checked && row.repo.path == repo))
@@ -94,7 +130,7 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
         })
         .cloned()
         .collect();
-    if let Some(sheet) = sheet(cx) {
+    if let Some(sheet) = sheet(scope.id(), window, cx) {
         sheet.update(cx, |s, cx| {
             if s.busy {
                 return;
@@ -159,8 +195,8 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
-    if let Some(sheet) = sheet(cx) {
+fn manage(scope: Scope, set: Workset, mode: Manage, window: &mut Window, cx: &mut App) {
+    if let Some(sheet) = sheet(scope.id(), window, cx) {
         sheet.update(cx, |s, cx| {
             if s.busy {
                 return;
@@ -175,9 +211,16 @@ fn manage(scope: Scope, set: Workset, mode: Manage, cx: &mut App) {
 }
 
 /// Says why the mission cannot be put in History yet.
-pub(super) fn ask_to_stop(scope: Scope, set: Workset, why: String, cx: &mut App) {
-    manage(scope, set, Manage::Archive, cx);
-    if let Some(sheet) = sheet(cx) {
+pub(super) fn ask_to_stop(
+    scope: Scope,
+    set: Workset,
+    why: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let of = scope.id().clone();
+    manage(scope, set, Manage::Archive, window, cx);
+    if let Some(sheet) = sheet(&of, window, cx) {
         sheet.update(cx, |s, _| s.error = Some(why));
     }
 }
@@ -212,8 +255,9 @@ pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
         .members
         .iter()
         .any(|m| m.stage != Stage::Pending && !m.state.usable());
-    manage(scope, set, Manage::Resume(recreate), cx);
-    if !recreate && let Some(sheet) = sheet(cx) {
+    let of = scope.id().clone();
+    manage(scope, set, Manage::Resume(recreate), window, cx);
+    if !recreate && let Some(sheet) = sheet(&of, window, cx) {
         sheet.update(cx, |s, cx| s.commit_manage(window, cx));
     }
 }
@@ -235,7 +279,16 @@ pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window,
     crate::spawn_window(window, cx, async move |cx| {
         let ran = task.await;
         _ = cx.update(|window, cx| match ran {
-            Ok(ran) if ran.error.is_some() => recover(ran.set, window, cx),
+            Ok(WorksetRun {
+                set,
+                error: Some(e),
+                ..
+            }) => {
+                if Workspace::get(cx).scope().id() != scope.id() {
+                    kernel::activity::say(e, true, cx);
+                }
+                recover_in(scope, set, window, cx);
+            }
             Ok(_) => {}
             Err(e) => kernel::activity::say(e.to_string(), true, cx),
         });
@@ -244,8 +297,11 @@ pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window,
 }
 
 pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
-    if let Some(sheet) = sheet(cx) {
-        let scope = Workspace::get(cx).scope().clone();
+    recover_in(Workspace::get(cx).scope().clone(), set, window, cx);
+}
+
+fn recover_in(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
+    if let Some(sheet) = sheet(scope.id(), window, cx) {
         sheet.update(cx, |s, cx| {
             if !s.busy {
                 s.error = None;
@@ -342,6 +398,7 @@ impl Sheet {
         if self.busy {
             return;
         }
+        self.error = None;
         let branch = self.branch.read(cx).value();
         for row in form.rows.iter_mut().filter(|r| r.adopt) {
             let request = row.request(&branch, cx);
@@ -605,8 +662,10 @@ impl Sheet {
     }
 
     fn fail(&mut self, error: impl ToString, cx: &mut Context<Self>) {
-        self.busy = false;
-        self.op = None;
+        (self.busy, self.op) = (false, None);
+        if !self.in_scope(cx) {
+            kernel::activity::say(error.to_string(), true, cx);
+        }
         self.error = Some(error.to_string());
         cx.notify();
     }

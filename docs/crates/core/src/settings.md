@@ -18,11 +18,17 @@ Text size is read here too; see [appearance](../../app/src/appearance.md).
 - `Settings::load(dir)`, `block::<T>(name)` (`None` when absent or not a `T`), `file_problem()`,
   `invalid_blocks()` (known fields and module blocks that did not parse).
 - `read_json(file, move_aside)` and `FileProblem`: shared with `keymap.json` and other JSON files.
+- `set_aside_broken(core)`: at the start, moves the other files of the app that hold no JSON to `.bad`, so their
+  stores begin anew. A file of another shape stays: a newer version may have written it. `accounts.json` stays too:
+  Connections tells of it, on another machine as well.
+- `AppState::set_aside(file, why)` does it to one file while the app runs; the kernel's next refresh takes it from
+  `take_set_aside()` and shows it.
 - `AppState::get_settings()`, `revision()` (bumped by each saved change).
 - `AppState::set_block(name, value)`, `change_block::<T>(name, edit)`: a module's block.
 - Workspaces: `add_folder`, `remove_folder`, `exclude_repo`, `include_repo`, `save_workspace`,
   `remove_workspace`, `assign_ids`, `list_repos(id)`, `all_repos()` (one repo listed once).
-- `set_repo_account`, `set_forge_account`, `set_mr_remote`: `None` removes.
+- `set_repo_account`, `set_forge_account`, `set_mr_remote`: `None` removes. What is set for the main
+  checkout counts in its worktrees, unless one has its own; `kept` finds what is chosen for a checkout.
 - `set_git_path(path)`: saves and swaps the live `Env`; returns its `EnvInfo`.
 - `keymap_overrides()`, `read_keymap()`: `keymap.json`, read only.
 

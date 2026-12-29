@@ -21,8 +21,9 @@ pub fn session_name_in(scope: &ScopeId, id: &str, cx: &App) -> String {
 
 fn repo_session_in(scope: &ScopeId, repo: &str, cx: &App) -> (String, String) {
     let w = Workspace::get(cx);
+    let key = |path| w.path_key_in(scope, path);
     for set in w.sessions_in(scope).iter().filter(|s| s.visible()) {
-        if set.members.iter().any(|m| m.path == repo) {
+        if set.members.iter().any(|m| key(&m.path) == key(repo)) {
             return (set.id.clone(), set.name.clone());
         }
     }
@@ -123,27 +124,4 @@ pub fn run_mission(id: EntityId, cx: &App) -> Option<(String, String)> {
     };
     let (scope, (session, _)) = council.or_else(fix)?;
     Some((scope.workspace.clone(), session))
-}
-
-/// The workspace and mission that own a local waiting Council entry, when recorded.
-pub fn council_owner(repo: &str, task: &str, round: &str, cx: &App) -> Option<(String, String)> {
-    let w = Workspace::get(cx);
-    let places = crate::waiting::Waiting::get(cx).places(repo);
-    let mut workspaces: Vec<&str> = places.iter().map(|(ws, _)| ws.as_str()).collect();
-    workspaces.sort_unstable();
-    workspaces.dedup();
-    let mut fallback = None;
-    for ws in workspaces {
-        let scope = ScopeId::local(ws.into());
-        let Some((id, _)) = round_mission(&scope, repo, task, round, cx) else {
-            continue;
-        };
-        if id != MAIN && w.sessions_in(&scope).iter().any(|s| s.id == id) {
-            return Some((ws.into(), id));
-        }
-        if fallback.is_none() || w.id() == Some(ws) {
-            fallback = Some((ws.into(), id));
-        }
-    }
-    fallback
 }

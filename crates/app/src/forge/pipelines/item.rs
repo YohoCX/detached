@@ -1,7 +1,7 @@
 use detached_core::types::{Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Stage};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, ElementId, Focusable, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
@@ -117,9 +117,12 @@ impl Pipelines {
         }
         if let Some(j) = &broken {
             let open = self.opens(repo, p, j);
-            let tip = format!("Open the log of {}", j.name);
+            let (icon, tip) = match j.downstream {
+                true => (Icon::External, format!("Open the run of {}", j.name)),
+                false => (Icon::Terminal, format!("Open the log of {}", j.name)),
+            };
             item_row = item_row.action(
-                icon_button("pipeline.log", Icon::Terminal, tip)
+                icon_button("pipeline.log", icon, tip)
                     .on_click(move |_, window, cx| open(window, cx)),
             );
         }
@@ -199,7 +202,7 @@ impl Pipelines {
         item_row
     }
 
-    /// Shows the log of the job `j`.
+    /// Shows the log of the job `j`, or the page of the run that it started.
     pub(super) fn opens(
         &self,
         repo: &str,
@@ -221,15 +224,20 @@ impl Pipelines {
         };
         let title: SharedString = j.name.clone().into();
         let scope = self.scope.id().clone();
+        let page = j.downstream.then(|| j.web_url.clone());
         move |window, cx| {
+            if let Some(page) = &page {
+                return cx.open_url(page);
+            }
             if Workspace::get(cx).scope().id() == &scope {
                 if beside_chat(window, cx) {
                     nav::visit(cx, &loc);
                     crate::dock::open_beside(loc.clone().into(), true, window, cx);
                 } else {
                     let doc: Doc = loc.clone().into();
-                    let view = cx.new(|cx| JobLog::new(doc, cx)).into();
-                    crate::pages::push_over(title.clone(), view, None, window, cx);
+                    let view = cx.new(|cx| JobLog::new(doc, cx));
+                    let focus = view.focus_handle(cx);
+                    crate::pages::push_over(title.clone(), view.into(), Some(focus), window, cx);
                 }
             }
         }
@@ -318,21 +326,15 @@ impl Pipelines {
             .error
             .as_ref()
             .filter(|_| self.scope.is_connected() || jobs.value.is_none());
-        let rows: Vec<AnyElement> = match (&jobs.value, error) {
-            (_, Some(e)) => vec![
-                sub()
-                    .child(
-                        div()
-                            .id(("jobs.error", p.id))
-                            .flex_1()
-                            .min_w_0()
-                            .tooltip(tip(e.clone()))
-                            .child(small(e.clone()).tone(Tone::Bad)),
-                    )
-                    .into_any_element(),
-            ],
-            (None, None) => vec![sub().child(small("Loading…").dim()).into_any_element()],
-            (Some(stages), None) if stages.is_empty() => vec![
+        let error = error.map(|e| {
+            let words = div().id(("jobs.error", p.id)).flex_1().min_w_0();
+            let words = words.tooltip(tip(e.clone()));
+            sub().child(words.child(small(e.clone()).tone(Tone::Bad)))
+        });
+        let rows: Vec<AnyElement> = match &jobs.value {
+            None if error.is_some() => vec![],
+            None => vec![sub().child(small("Loading…").dim()).into_any_element()],
+            Some(stages) if stages.is_empty() => vec![
                 sub()
                     .id(("jobs.empty", p.id))
                     .test_support()
@@ -340,7 +342,7 @@ impl Pipelines {
                     .child(small("No jobs yet").dim())
                     .into_any_element(),
             ],
-            (Some(stages), None) => stages
+            Some(stages) => stages
                 .iter()
                 .enumerate()
                 .flat_map(|(i, g)| {
@@ -382,6 +384,7 @@ impl Pipelines {
             .gap_0()
             .pl(space::LG)
             .pb(space::XS)
+            .children(error)
             .children(rows)
     }
 }

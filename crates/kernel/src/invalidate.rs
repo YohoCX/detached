@@ -291,22 +291,16 @@ pub(crate) fn mr_remote(cx: &mut App, repo: String) {
 
 pub(crate) fn mr_remotes(cx: &mut App) {
     let mut paths = BTreeSet::new();
-    {
-        let w = Workspace::get(cx);
-        for scope in local_scopes(cx) {
-            paths.extend(w.listed_repos_in(&scope).map(|r| r.path.clone()));
-            paths.extend(
-                w.sessions_in(&scope)
-                    .iter()
-                    .flat_map(|s| &s.members)
-                    .map(|m| m.path.clone()),
-            );
-        }
-        for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
-            for path in &entry.paths {
-                if let WatchPath::Repo(path) = path {
-                    paths.insert(path.clone());
-                }
+    let w = Workspace::get(cx);
+    for scope in local_scopes(cx) {
+        paths.extend(w.listed_repos_in(&scope).map(|r| r.path.clone()));
+        let members = w.sessions_in(&scope).iter().flat_map(|s| &s.members);
+        paths.extend(members.map(|m| m.path.clone()));
+    }
+    for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
+        for path in &entry.paths {
+            if let WatchPath::Repo(path) = path {
+                paths.insert(path.clone());
             }
         }
     }
@@ -407,6 +401,17 @@ fn local_scopes(cx: &App) -> HashSet<ScopeId> {
 
 pub(crate) fn limits_changed(cx: &mut App) {
     publish_local(cx, [On::Limits].into());
+}
+
+/// `repo` and all other checkouts of its repository on this computer.
+pub(crate) fn checkouts_of(cx: &App, repo: &str) -> BTreeSet<String> {
+    let listed = Workspace::all(cx).flat_map(|w| {
+        let id = w.local_id();
+        let main = family_root(w, id, repo).to_owned();
+        let of = move |r: &&RepoInfo| family_root(w, id, &r.path) == main;
+        w.repos_in(id).iter().filter(of).map(|r| r.path.clone())
+    });
+    listed.chain([repo.to_owned()]).collect()
 }
 
 fn family_targets(cx: &App, scope: &ScopeId, repo: &str) -> HashMap<ScopeId, BTreeSet<String>> {

@@ -4,8 +4,8 @@ use ::markdown::ParseOptions;
 use gpui_kit::base::markdown_ast::Node;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::base::text::CodeBlock;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ImageFormat, TestAppContext, VisualTestContext};
+use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
+use gpui_kit::{ImageFormat, Modifiers, TestAppContext, VisualTestContext, Window};
 
 use super::image::decode_base64;
 use super::prepare::{escape_html, is_closed_fence, pieces, slug, visit};
@@ -182,15 +182,12 @@ fn streaming_a_split_fence_and_long_reply_matches_the_finished_markdown(cx: &mut
     let reply = format!("{body}**last words**\n\n[guide]: README.md");
     let prepared = opts.prepare(&reply);
     let expected = rendered(&prepared, cx);
-    let mut updates = cx.notifications(&state);
     md.update(cx, |md, cx| {
         md.set_text(body.clone(), cx);
         md.set_text(format!("{body}**last"), cx);
         md.set_text(reply, cx);
     });
-    while state.read_with(cx, |s, _| s.rendered_text().source() != prepared.as_str()) {
-        cx.foreground_executor().block_test(updates.next()).unwrap();
-    }
+    cx.run_until_parked();
     assert_eq!(
         state.read_with(cx, |s, _| s.rendered_text().as_str().to_owned()),
         expected
@@ -207,14 +204,9 @@ fn a_short_text_drops_a_long_one_still_preparing(cx: &mut TestAppContext) {
         page: true,
         ..Options::default()
     };
-    let m = cx.new(|cx| Markdown::new(long.clone(), opts.clone(), cx));
+    let m = cx.new(|cx| Markdown::new(long, opts, cx));
+    assert!(m.read_with(cx, |m, _| m.preparing.is_some()));
     m.update(cx, |m, cx| m.set_text("short", cx));
-    // Queued later and longer, so its prepare ends after the first one's.
-    let probe = cx.new(|cx| Markdown::new(long.repeat(2), opts, cx));
-    while probe.read_with(cx, |p, _| p.fed == 0) {
-        let tick = cx.executor().timer(Duration::from_millis(10));
-        cx.foreground_executor().block_test(tick);
-    }
     cx.run_until_parked();
     assert_eq!(m.read_with(cx, |m, _| m.fed), "short".len());
 }
@@ -391,9 +383,17 @@ fn a_diagram_that_cannot_be_drawn_says_why() {
 #[gpui_kit::test]
 fn copy_takes_the_whole_block_and_says_so(cx: &mut TestAppContext) {
     let (_, mut cx) = drawn("```sh\nmake kit\nmake check\n```", Options::default(), cx);
+    let label =
+        |cx: &mut VisualTestContext| cx.update(|w, _| w.find("md.copy").label().map(str::to_owned));
+    assert_eq!(label(&mut cx).as_deref(), Some("Copy the code"));
     cx.update(|w, cx| w.click("md.copy", cx));
+    settle(&mut cx);
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("make kit\nmake check"));
+    assert_eq!(label(&mut cx).as_deref(), Some("Copied"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    settle(&mut cx);
+    assert_eq!(label(&mut cx).as_deref(), Some("Copy the code"));
 }
 
 #[gpui_kit::test]
@@ -607,4 +607,41 @@ fn a_wide_table_keeps_its_words_whole_and_scrolls_sideways(cx: &mut TestAppConte
             .find(|t| t.text() == "international_settlement");
         assert!(last.unwrap().bounds().right() <= px(320.));
     });
+}
+
+#[gpui_kit::test]
+fn a_copy_button_and_a_diagram_are_told_from_the_others(cx: &mut TestAppContext) {
+    let wide = "| alpha_column | beta_column | gamma_column | delta_column |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |";
+    let blocks = [
+        "```sh\nls\n```",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        wide,
+        "> one\n>\n> two",
+    ];
+    for block in blocks {
+        // A comment keeps two quotes apart.
+        let twice = format!("{block}\n\n<!-- -->\n\n{block}");
+        let (_, mut window) = drawn(&twice, Options::default(), cx);
+        let count = |w: &mut Window, says: &str| {
+            let all = w.elements();
+            let one = |e: &&ElementSnapshot| e.label().is_some_and(|l| l.starts_with(says));
+            let places: Vec<_> = all
+                .iter()
+                .filter(one)
+                .map(|e| e.bounds().center())
+                .collect();
+            places
+        };
+        let copies = window.update(|w, _| count(w, "Copy the"));
+        assert_eq!(copies.len(), 2, "{block}");
+        window.simulate_click(copies[0], Modifiers::none());
+        settle(&mut window);
+        assert_eq!(window.update(|w, _| count(w, "Copied")).len(), 1, "{block}");
+    }
+    let twice = "```mermaid\ngraph TD; A-->B\n```\n\n".repeat(2);
+    let (_, mut window) = drawn(&twice, agent_options(true), cx);
+    let mut pictures = window.update(|w, _| w.elements());
+    pictures.retain(|e| e.label() == Some("Diagram"));
+    assert_eq!(pictures.len(), 2);
+    assert_ne!(pictures[0].path(), pictures[1].path());
 }

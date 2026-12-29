@@ -266,7 +266,7 @@ fn remote_write_message_shows_loading_while_request_is_in_flight(cx: &mut TestAp
     });
 
     hold_draft.set(true);
-    mission.update(cx, |m, cx| m.write_message(cx));
+    mission.update(cx, |m, cx| m.write_message(false, cx));
     cx.run_until_parked();
     let shown: Vec<String> = cx.update(|w, cx| {
         w.refresh();

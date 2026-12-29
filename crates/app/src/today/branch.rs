@@ -31,14 +31,14 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// What the person chose; all else is as usual.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-struct Own {
+pub(super) struct Own {
     branch: Option<String>,
     bases: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
 pub(super) struct Plan {
-    own: Own,
+    pub(super) own: Own,
     asked: Option<(Beginning, Interest<Planned>)>,
     /// The last answer and what it is about.
     known: Option<(Beginning, Planned)>,
@@ -124,6 +124,24 @@ impl Field {
             self.plan.known = Some((of.clone(), plan.clone()));
             cx.notify();
         }
+        let (field, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let go_on = |_, window: &mut Window, cx: &mut App| {
+                field.update(cx, |field, cx| field.go_on(window, cx)).ok()
+            };
+            _ = window.update(cx, go_on);
+        });
+    }
+
+    /// Whether a start need not wait to hear if it can go from what the person chose. All that is
+    /// usual goes at once.
+    pub(super) fn planned(&self, cx: &App) -> bool {
+        let start = self.beginning(String::new(), cx);
+        let usual = start.branch.is_none() && start.bases.is_empty();
+        let failed = self.plan.asked.as_ref().is_some_and(|(of, plan)| {
+            *of == start && plan.loaded(cx).is_some_and(|plan| plan.error.is_some())
+        });
+        usual || start.repos.is_empty() || self.older(cx) || failed || self.known(cx).is_some()
     }
 
     /// The last answer, while it is still about what is chosen.
@@ -211,9 +229,13 @@ impl Sheet {
                 .placeholder("The agent names it")
                 .default_value(now)
         });
-        let typed = cx.subscribe(&name, move |this, name, event: &FieldEvent, cx| {
-            if !matches!(event, FieldEvent::Change) {
-                return;
+        let typed = cx.subscribe_in(&name, window, |this, name, event, window, cx| {
+            match event {
+                FieldEvent::Change => {}
+                FieldEvent::PressEnter { .. } if this.field.read(cx).wrong(cx).is_none() => {
+                    return window::sink(window, cx);
+                }
+                _ => return,
             }
             let name = name.read(cx).value().trim().to_owned();
             this.field.update(cx, |field, cx| {

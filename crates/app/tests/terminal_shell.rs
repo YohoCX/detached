@@ -61,6 +61,10 @@ fn exercise_shell(
     expected_markers: &[&str],
 ) {
     let Some(shell) = find_shell(shell_name) else {
+        assert!(
+            !(matches!(shell_name, "zsh" | "bash") && std::env::var_os("CI").is_some()),
+            "{shell_name} is missing in CI"
+        );
         eprintln!("skipping {shell_name} test: {shell_name} is not installed");
         return;
     };

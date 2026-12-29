@@ -14,7 +14,7 @@ use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
 use kit::fuzzy;
 
-use super::format::{VIEW_STATE_KEY, board_state_key, column_for_issue};
+use super::format::{VIEW_STATE_KEY, board_state_keys, column_for_issue};
 use crate::jira::chip::OwnCommits;
 use crate::jira::view::{JiraView, ViewMode};
 
@@ -42,8 +42,11 @@ pub(in super::super) struct BoardState {
     pub assignee_filter: Option<AssigneeFilter>,
     pub type_filter: Option<String>,
     pub(super) optimistic: HashMap<String, OptimisticStatus>,
+    /// The cards whose move is on its way, and where to.
+    pub(super) moving: HashMap<String, BoardColumn>,
     pub focus: FocusHandle,
     pub(super) columns: ScrollHandle,
+    pub(super) col_scrolls: Vec<ScrollHandle>,
     _filter_sub: Subscription,
 }
 
@@ -77,7 +80,9 @@ impl BoardState {
             assignee_filter: None,
             type_filter: None,
             optimistic: HashMap::new(),
+            moving: HashMap::new(),
             columns: ScrollHandle::new(),
+            col_scrolls: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             _filter_sub,
         }
@@ -89,6 +94,10 @@ impl BoardState {
         self.user_picked = false;
         self.data = None;
         self.optimistic.clear();
+        self.moving.clear();
+        self.only_mine = false;
+        self.assignee_filter = None;
+        self.type_filter = None;
     }
 }
 
@@ -193,9 +202,10 @@ impl JiraView {
             .unwrap_or_default();
         let pending = OwnCommits::ensure_for_projects(&self.scope, &raw_boards, cx);
         let boards = self.sorted_boards(cx);
-        let state_key = board_state_key(self.source.as_ref());
-        let saved = ui_state::get::<String>(&state_key, cx)
-            .or_else(|| ui_state::get::<u64>(&state_key, cx).map(|n| n.to_string()));
+        let [key, old] = board_state_keys(self.scope.id(), self.source.as_ref());
+        let saved = ui_state::get::<String>(&key, cx)
+            .or_else(|| ui_state::get(&old, cx))
+            .or_else(|| ui_state::get::<u64>(&old, cx).map(|n| n.to_string()));
         let keep_selected = |id: &str| boards.iter().find(|b| b.id == id).cloned();
         let chosen = if self.board.user_picked
             && let Some(b) = self
@@ -232,7 +242,8 @@ impl JiraView {
         self.board.user_picked = true;
         self.board.optimistic.clear();
         self.selected_key = None;
-        ui_state::set(&board_state_key(self.source.as_ref()), &board.id, cx);
+        let [key, _] = board_state_keys(self.scope.id(), self.source.as_ref());
+        ui_state::set(&key, &board.id, cx);
         self.watch_board_data(Some(board), cx);
         cx.notify();
     }
@@ -303,6 +314,11 @@ impl JiraView {
             out.status_id = opt.status_id.clone();
             out.status = opt.status.clone();
             out.status_category = opt.category;
+        }
+        if let Some(to) = self.board.moving.get(&issue.key) {
+            out.status_id = to.statuses.first().cloned().unwrap_or_default();
+            out.status = to.name.clone();
+            out.status_category = to.category.unwrap_or(out.status_category);
         }
         out
     }
@@ -441,13 +457,22 @@ impl JiraView {
         match mode {
             ViewMode::Board => {
                 self.ensure_board_loaded(cx);
+                if let Some(key) = self.selected_key.clone() {
+                    self.reveal_board_card(&key, cx);
+                }
                 self.board.focus.focus(window, cx);
             }
             ViewMode::List => {
-                if self.selected_key.is_none()
-                    && let Some(first) = self.issues(cx).first()
-                {
-                    self.watch_detail(first.key.clone(), cx);
+                // The board marks a card without its details, and may mark one the list has not.
+                let rows = self.issues(cx);
+                let here = |key: &String| rows.is_empty() || rows.iter().any(|i| i.key == *key);
+                let marked = self.selected_key.clone().filter(here);
+                if let Some(key) = marked.or_else(|| Some(rows.first()?.key.clone())) {
+                    self.watch_detail(key, cx);
+                }
+                let marked = |i: &Issue| Some(&i.key) == self.selected_key.as_ref();
+                if let Some(at) = self.issues(cx).iter().position(marked) {
+                    self.list_scroll.scroll_to_item(at);
                 }
                 self.focus.focus(window, cx);
             }

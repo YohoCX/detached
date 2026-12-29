@@ -165,24 +165,15 @@ fn crates() -> PathBuf {
 #[test]
 fn a_probe_uses_a_private_directory() {
     #[cfg(unix)]
-    if std::env::var_os("DETACHED_TEST_PROBE_UMASK").is_none() {
-        let out = std::process::Command::new("sh")
-            .args(["-c", "umask 000; exec \"$@\"", "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "backend::tests::a_probe_uses_a_private_directory",
-                "--exact",
-                "--nocapture",
-            ])
-            .env("DETACHED_TEST_PROBE_UMASK", "1")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        return;
+    {
+        const CHILD: &str = "DETACHED_TEST_PROBE_UMASK";
+        if std::env::var_os(CHILD).is_none() {
+            return crate::testutil::again(|cmd| {
+                cmd.env(CHILD, "1");
+            });
+        }
+        // SAFETY: this process runs nothing else.
+        unsafe { libc::umask(0) };
     }
     let dir = super::probe_dir().unwrap();
     assert!(dir.path().is_dir());

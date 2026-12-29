@@ -115,10 +115,16 @@ fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folde
             .expect("restore preview")
     });
     let apply = s.update(cx, |s, cx| {
-        s.restore(&change_id, RestoreAction::Confirm(preview), cx)
+        let apply = s.restore(&change_id, RestoreAction::Confirm(preview), cx);
+        s.prompt("say went on".into(), cx);
+        s.next_turn(cx);
+        assert_eq!(s.state, State::Idle, "it writes while files are put back");
+        apply
     });
     cx.foreground_executor().block_test(apply).unwrap();
     assert!(!api.join("note.txt").exists());
+    let went_on = |i: &Item| matches!(i, Item::Text(t) if t.contains("went on"));
+    wait_until(cx, |cx| s.read(cx).items.iter().any(went_on));
 
     // A non-repo folder with no git repos inside skips snapshots cleanly without errors.
     let plain = f.dir.path().join("plain");
@@ -375,7 +381,8 @@ fn chat_uses_active_workspace_knowledge_and_refuses_read_only_repo(cx: &mut Test
 
 #[gpui::test]
 fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut TestAppContext) {
-    use detached_core::types::{AccountInput, MrAction, Provider};
+    use detached_core::forge as core_forge;
+    use detached_core::types::{self, AccountInput, MrAction, Provider};
     use detached_forge_fake::{
         Forge, Issue as FakeIssue, Job as FakeJob, Kind as ForgeKind, Mr, MrState,
         Pipeline as FakePipeline, Project, Seed, Status as FakeStatus,
@@ -433,6 +440,7 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
                     stage: "test".into(),
                     status: FakeStatus::Failed,
                     log: "boom\n".into(),
+                    downstream: false,
                 }],
                 source: Some("push".into()),
             }],
@@ -530,37 +538,83 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
             .any(|w| w.path.ends_with("/issues/4/notes") && w.body["body"] == "Fixed in !1")
     );
 
+    // A request changes without a question, and by a row that 0.11.3 can read.
+    for (args, draft, state) in [
+        (
+            json!({"op": "set_draft", "mr": 1, "draft": true}),
+            true,
+            types::MrState::Open,
+        ),
+        (
+            json!({"op": "close_mr", "mr": 1}),
+            true,
+            types::MrState::Closed,
+        ),
+        (
+            json!({"op": "reopen_mr", "mr": 1}),
+            true,
+            types::MrState::Open,
+        ),
+        (
+            json!({"op": "set_draft", "mr": 1, "draft": false}),
+            false,
+            types::MrState::Open,
+        ),
+    ] {
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        let said = turn(&chat, &act(args.clone()), cx);
+        assert!(said.contains("\"ok\":true"), "{said}");
+        let mr = core_forge::get_mr(&f.core, repo, 1).unwrap();
+        assert_eq!((mr.draft, mr.state), (draft, state), "{args}");
+        chat.read_with(cx, |s, _| {
+            let new = &s.items[from..];
+            let card = |i: &Item| {
+                matches!(i, Item::Ask { tool, answer: Answer::Auto, .. }
+                    if tool.input.as_ref().unwrap()["op"] == args["op"])
+            };
+            assert!(new.iter().any(card), "{args}");
+            assert!(!new.iter().any(|i| matches!(i, Item::Act(_))), "{args}");
+        });
+    }
+
     // merge MUST wait for owner confirmation even in Full mode.
-    let from = chat.read_with(cx, |s, _| s.items.len());
-    chat.update(cx, |s, cx| {
-        s.prompt(act(json!({"op": "merge", "mr": 1})), cx)
-    });
-    wait_until(cx, |cx| {
-        !chat.read(cx).replies.is_empty() || chat.read(cx).state == State::Idle
-    });
-    let ask_id = chat.read_with(cx, |s, _| {
-        let (id, _) = s
-            .replies
-            .iter()
-            .next()
-            .expect("merge must wait for confirmation even in Full mode");
-        assert!(s.items[from..].iter().any(|item| matches!(
-            item,
-            Item::Ask { id: card, tool, answer: Answer::Waiting, .. }
-                if card == id
-                    && tool.kind.as_deref() == Some(crate::forge::ACT_KIND)
-                    && tool.input.as_ref().unwrap()["op"] == "merge"
-                    && tool.input.as_ref().unwrap()["delete_source_branch"] == false
-        )));
-        id.clone()
-    });
-    assert!(
-        !forge.writes().iter().any(|w| w.path.ends_with("/merge")),
-        "must not merge before owner allows"
-    );
-    chat.update(cx, |s, cx| s.answer(&ask_id, Answer::Once, cx))
-        .unwrap();
-    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    for (tidy, method, answer) in [
+        (true, "squash", Answer::Rejected),
+        (false, "merge", Answer::Once),
+    ] {
+        forge.ask_tidy("group/app", 1, tidy);
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| {
+            s.prompt(act(json!({"op": "merge", "mr": 1})), cx)
+        });
+        wait_until(cx, |cx| {
+            !chat.read(cx).replies.is_empty() || chat.read(cx).state == State::Idle
+        });
+        let ask_id = chat.read_with(cx, |s, _| {
+            let (id, _) = s
+                .replies
+                .iter()
+                .next()
+                .expect("merge must wait for confirmation even in Full mode");
+            assert!(s.items[from..].iter().any(|item| matches!(
+                item,
+                Item::Ask { id: card, tool, answer: Answer::Waiting, .. }
+                    if card == id
+                        && tool.kind.as_deref() == Some(crate::forge::ACT_KIND)
+                        && tool.input.as_ref().unwrap()["op"] == "merge"
+                        && tool.input.as_ref().unwrap()["method"] == method
+                        && tool.input.as_ref().unwrap()["delete_source_branch"] == tidy
+            )));
+            id.clone()
+        });
+        assert!(
+            !forge.writes().iter().any(|w| w.path.ends_with("/merge")),
+            "must not merge before owner allows"
+        );
+        chat.update(cx, |s, cx| s.answer(&ask_id, answer, cx))
+            .unwrap();
+        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    }
     let merge_write = forge
         .writes()
         .into_iter()
@@ -571,27 +625,34 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
 }
 
 #[gpui::test]
-fn host_tools_hides_forge_from_workers_and_draft_chats(cx: &mut TestAppContext) {
+fn host_tools_offers_only_what_the_chat_may_do(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let chat = open(&f, Kind::Chat, cx);
     let me = chat.downgrade();
     let (tx, _rx) = mpsc::unbounded();
-    let has_forge = |who: Identity| {
+    let offered = |who: Identity| -> Vec<String> {
+        let can = who.can;
         let tools = super::host_tools(who, me.clone(), tx.clone(), None, None);
         let listed = tools(json!({"id": 1, "method": "tools/list"}))["result"]["tools"].clone();
-        listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "detached_act")
-            .unwrap()["inputSchema"]["properties"]["action"]["enum"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|a| a == "forge")
+        let mut listed = listed.as_array().unwrap().iter();
+        let Some(act) = listed.find(|t| t["name"] == "detached_act") else {
+            return vec![];
+        };
+        let names = act["inputSchema"]["properties"]["action"]["enum"].clone();
+        let names: Vec<String> = serde_json::from_value(names).unwrap();
+        assert!(names.iter().all(|a| can.contains(&a.as_str())), "{names:?}");
+        names
     };
-    assert!(has_forge(Identity::of(Kind::Chat, &f.repo)));
-    assert!(!has_forge(Identity::fix()));
-    assert!(!has_forge(Identity::of(Kind::Draft, &f.repo)));
-    assert!(!has_forge(Identity::subject(&f.repo, None)));
+    let forge = "forge".to_string();
+    assert!(offered(Identity::of(Kind::Chat, &f.repo)).contains(&forge));
+    assert!(!offered(Identity::fix()).contains(&forge));
+    assert!(!offered(Identity::subject(&f.repo, None)).contains(&forge));
+    assert!(offered(Identity::of(Kind::Draft, &f.repo)).is_empty());
+    let scope = crate::host::Scope {
+        run: "r1".into(),
+        participant: "p1".into(),
+        finding: None,
+    };
+    let finder = Identity::participant(&f.repo, scope, &["report_finding", "done"]);
+    assert_eq!(offered(finder), ["report_finding", "done"]);
 }

@@ -163,7 +163,8 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
             JiraView::Search(provider.search(&query, cursor.as_deref(), limit)?)
         }
         JiraRead::IssueDetail { source, key } => {
-            let (_, detail) = tracker::get_issue(core, ws, source.as_ref(), &key)?;
+            let (info, mut detail) = tracker::get_issue(core, ws, source.as_ref(), &key)?;
+            detail.source = Some(info.source);
             JiraView::IssueDetail(Box::new(detail))
         }
         JiraRead::Transitions { source, key } => {
@@ -208,13 +209,7 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
     let scope = scope.clone();
     let workspace = scope.workspace.clone();
     let transitioned = match &edit {
-        JiraEdit::Transition { source, key, to } => {
-            let account_id = match source {
-                Some(TrackerSource::Jira { account_id }) => Some(account_id.clone()),
-                _ => None,
-            };
-            Some((account_id, key.clone(), to.clone()))
-        }
+        JiraEdit::Transition { key, to, .. } => Some((key.clone(), to.clone())),
         _ => None,
     };
     let invalidations: BTreeSet<On> = match &edit {
@@ -224,7 +219,8 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
     };
     let done = blocking::run(cx, move || {
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
-        match edit {
+        let mut account = None;
+        let reply = match edit {
             JiraEdit::SaveAccount(input) => {
                 jira::sign_in(&core, input).map(Reply::JiraAccountSaved)
             }
@@ -236,6 +232,7 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
                     Some(s) => s,
                     None => tracker::source_for_key(&core, ws, None, &key)?.source,
                 };
+                account = src.account_id().map(str::to_owned);
                 tracker::open(&core, ws, &src)?
                     .transition(&key, &to)
                     .map(|_| Reply::Written)
@@ -245,28 +242,22 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
                 transition_name,
             } => jira::remember_mr_transition(&core, project, transition_name)
                 .map(|()| Reply::Written),
-        }
+        };
+        reply.map(|reply| (reply, account))
     });
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let result = done.await;
-            if result.is_ok() {
-                cx.update(|cx| {
-                    if let Some((account_id, key, transition_id)) = transitioned {
-                        crate::hooks::issue_transitioned(
-                            &scope.workspace,
-                            &key,
-                            &transition_id,
-                            account_id.as_deref(),
-                            cx,
-                        );
-                    }
-                    invalidate::publish_local(cx, invalidations);
-                });
-            }
-            result
+            let (reply, account) = done.await?;
+            cx.update(|cx| {
+                if let Some((key, to)) = transitioned {
+                    let (ws, account) = (&scope.workspace, account.as_deref());
+                    crate::hooks::issue_transitioned(ws, &key, &to, account, cx);
+                }
+                invalidate::publish_local(cx, invalidations);
+            });
+            Ok(reply)
         },
     )
 }

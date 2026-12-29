@@ -329,7 +329,8 @@ impl Record {
             .create(true)
             .append(true)
             .open(self.dir.join("events.jsonl"))?;
-        f.write_all(format!("{}\n", serde_json::to_string(&line)?).as_bytes())?;
+        // Begun on a line of its own, as the last one may be torn.
+        f.write_all(format!("\n{}\n", serde_json::to_string(&line)?).as_bytes())?;
         Ok(())
     }
 }
@@ -340,12 +341,11 @@ pub fn now() -> i64 {
     t.unwrap_or_default().as_millis() as i64
 }
 
-/// The events of `dir`'s log with their times; a torn last line is skipped.
+/// The events of `dir`'s log with their times; a torn line is skipped.
 pub fn read(dir: &Path) -> Result<Vec<(i64, Event)>> {
-    let text = fs::read_to_string(dir.join("events.jsonl"))?;
-    let lines = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Line>(l).ok());
+    let log = fs::read(dir.join("events.jsonl"))?;
+    let lines = log.split(|b| *b == b'\n');
+    let lines = lines.filter_map(|l| serde_json::from_slice::<Line>(l).ok());
     Ok(lines
         .map(|l| (super::timestamp(&l.at).unwrap_or_default(), l.event))
         .collect())
@@ -395,15 +395,6 @@ pub struct Found {
     pub earlier: Vec<String>,
     /// When it was reported, in ms.
     pub at: i64,
-}
-
-impl Found {
-    /// The earlier finding its verifier ruled it the same issue as.
-    pub fn same(&self) -> Option<&String> {
-        let r = self.verdict.as_ref()?.0.same_as.as_deref()?;
-        let n: usize = r.strip_prefix('e')?.parse().ok()?;
-        self.earlier.get(n.checked_sub(1)?)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -655,6 +646,7 @@ impl State {
                 .unwrap_or_default(),
             title: f.finding.title.clone(),
             body: f.finding.body.clone(),
+            said: f.said().into(),
             fix: f.finding.fix.clone().unwrap_or_default(),
             sources,
             verdict: Some(verdict(f)),

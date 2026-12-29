@@ -84,6 +84,14 @@ pub(super) fn head_branch(scope: &Scope, repo: Option<&str>, cx: &App) -> String
 }
 
 impl BranchState {
+    /// Where a new branch goes from: the commit that is checked out now, and its name.
+    pub(super) fn from(&self, cx: &App) -> (String, String) {
+        let repo = self.repo.as_deref();
+        let repo = repo.and_then(|repo| Repo::get_in(cx, self.scope.id(), repo));
+        let sha = repo.and_then(|repo| repo.status()?.head.clone());
+        (sha.unwrap_or_else(|| "HEAD".into()), self.head.clone())
+    }
+
     pub(super) fn new(intent: Intent, repo: Option<String>, cx: &mut Context<Self>) -> Self {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();

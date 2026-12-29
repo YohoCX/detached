@@ -9,8 +9,8 @@ use agent_client_protocol::v1::schema::{
     SetSessionConfigOptionRequest, TextContent, TextResourceContents,
 };
 use detached_core::backend::{
-    Answer, Cause, Chip, ChipKind, Config, Exit, Failure, Limit, Part, Prompt, Session as _,
-    Setting, StopReason, Tool, Turn, TurnConfig,
+    Answer, Cause, Chip, ChipKind, Config, Exit, Failure, Limit, Opened, Part, Prompt,
+    Session as _, Setting, StopReason, Tool, Turn, TurnConfig,
 };
 use detached_core::git::testutil::Sandbox;
 use detached_core::host::Call;
@@ -762,17 +762,19 @@ fn a_refused_setting_fails_the_open_and_closes_its_session() {
     assert_eq!(said(&rx), "1");
 }
 
-/// Every process's command line.
+/// Every process's number and command line.
 fn argvs() -> String {
     let out = match cfg!(windows) {
         true => Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-Command",
-                "Get-CimInstance Win32_Process | % CommandLine",
+                r#"Get-CimInstance Win32_Process | % { "$($_.ProcessId) $($_.CommandLine)" }"#,
             ])
             .output(),
-        false => Command::new("ps").args(["-axww", "-o", "args="]).output(),
+        false => Command::new("ps")
+            .args(["-axww", "-o", "pid=,args="])
+            .output(),
     };
     String::from_utf8_lossy(&out.unwrap().stdout).into_owned()
 }
@@ -780,10 +782,15 @@ fn argvs() -> String {
 #[test]
 fn no_argv_holds_the_host_tools_secret() {
     let (acp, sb) = (Acp::default(), sandbox());
-    let (_open, _rx, url, _calls) = with_tools(&acp, &sb);
+    let (open, _rx, url, _calls) = with_tools(&acp, &sb);
     let secret = url.rsplit('/').next().unwrap();
     let all = argvs();
-    assert!(all.contains("fake_acp") || all.contains("1.0.0"), "{all}");
+    let adapter = format!("{} ", open.live.adapter.proc.pid());
+    let mut lines = all.lines().filter_map(|l| l.trim().strip_prefix(&adapter));
+    assert!(
+        lines.next().is_some_and(|args| !args.trim().is_empty()),
+        "{all}"
+    );
     assert!(!all.contains(secret));
 }
 
@@ -964,7 +971,25 @@ fn a_codex_chat_turns_off_each_server_of_the_user_s_config_and_the_project_layer
     let (acp, sb) = (Acp::default(), codex());
     let user = "model = \"x\"\n[mcp_servers.mine]\ncommand = \"srv\"\n\
         [mcp_servers.mine.env]\nTOKEN = \"secret\"\n[mcp_servers.both]\nurl = \"https://x.test\"\n";
-    std::fs::write(sb.path("codex-home/config.toml"), user).unwrap();
+    let home = sb.path("person");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(home.join(".codex/config.toml"), user).unwrap();
+    let mut env = sb.state.env.write().unwrap();
+    let homes = ["CODEX_HOME", "HOME", "USERPROFILE"];
+    env.vars.retain(|(k, _)| !homes.contains(&k.as_str()));
+    // Windows sets no HOME.
+    let (set, unset) = match cfg!(windows) {
+        true => ("USERPROFILE", "HOME"),
+        false => ("HOME", "USERPROFILE"),
+    };
+    for (key, value) in [
+        ("CODEX_HOME", ""),
+        (unset, ""),
+        (set, home.to_str().unwrap()),
+    ] {
+        env.vars.push((key.into(), value.into()));
+    }
+    drop(env);
     let layer = sb.dir.path().join(".codex");
     std::fs::create_dir_all(&layer).unwrap();
     let project = "[mcp_servers.repo]\ncommand = \"r\"\n[mcp_servers.both]\nenabled = true\n";
@@ -1209,14 +1234,18 @@ fn antigravity_host_mcp_handles_server_discover_and_auto_allows_mcp_prefix() {
     .unwrap();
     let mut text = String::new();
     let mut asked = false;
-    while let Ok(e) = rx.recv_timeout(Duration::from_secs(10)) {
-        match e {
-            backend::Event::Update(Update::Text(t)) => text.push_str(&t),
-            backend::Event::Ask(..) => asked = true,
-            backend::Event::Ended(..) => break,
-            _ => {}
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Text(t)) => {
+            text.push_str(&t);
+            None
         }
-    }
+        backend::Event::Ask(..) => {
+            asked = true;
+            None
+        }
+        backend::Event::Ended(..) => Some(()),
+        _ => None,
+    });
     assert!(!asked, "host MCP tool calls are auto-allowed");
     assert!(text.contains("Recorded."), "{text}");
     assert_eq!(text.matches("picked allow_once").count(), 2, "{text}");
@@ -1233,17 +1262,19 @@ fn antigravity_host_mcp_handles_server_discover_and_auto_allows_mcp_prefix() {
         open.prompt(&step.into()).unwrap();
         let mut asked_step = false;
         let mut said_step = String::new();
-        while let Ok(e) = rx.recv_timeout(Duration::from_secs(10)) {
-            match e {
-                backend::Event::Ask(_, reply) => {
-                    asked_step = true;
-                    reply.send(Answer::Reject);
-                }
-                backend::Event::Update(Update::Text(t)) => said_step.push_str(&t),
-                backend::Event::Ended(..) => break,
-                _ => {}
+        until(&rx, |e| match e {
+            backend::Event::Ask(_, reply) => {
+                asked_step = true;
+                reply.send(Answer::Reject);
+                None
             }
-        }
+            backend::Event::Update(Update::Text(t)) => {
+                said_step.push_str(&t);
+                None
+            }
+            backend::Event::Ended(..) => Some(()),
+            _ => None,
+        });
         assert!(asked_step, "{step} must not be auto-allowed");
         assert!(
             said_step.contains("picked reject_once"),
@@ -1354,13 +1385,14 @@ fn acp_diff_content_reports_added_and_removed_lines() {
         .unwrap();
     open.prompt(&"diff".into()).unwrap();
     let mut lines = None;
-    while let Ok(e) = rx.recv_timeout(Duration::from_secs(10)) {
-        match e {
-            backend::Event::Update(Update::Tool(t)) if t.lines.is_some() => lines = t.lines,
-            backend::Event::Ended(..) => break,
-            _ => {}
+    until(&rx, |e| match e {
+        backend::Event::Update(Update::Tool(t)) if t.lines.is_some() => {
+            lines = t.lines;
+            None
         }
-    }
+        backend::Event::Ended(..) => Some(()),
+        _ => None,
+    });
     assert_eq!(lines, Some((4, 2)));
 }
 
@@ -1449,6 +1481,14 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
             .iter()
             .any(|u| matches!(u, Update::Text(s) if s == "All fixed."))
     );
+
+    for path in [
+        format!("../brain/{id}"),
+        format!("./{id}"),
+        logs.display().to_string(),
+    ] {
+        assert!(acp.transcript(&sb.state, &spec, &path).is_err(), "{path}");
+    }
 
     acp.delete(&sb.state, &spec, id).unwrap();
     assert!(acp.adapters.lock().unwrap().is_empty());
@@ -1590,6 +1630,20 @@ fn a_hung_start_fails_at_its_deadline_and_frees_the_slot_for_the_next() {
 }
 
 #[test]
+fn an_agent_that_dies_at_its_start_is_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec(dir.path());
+    spec.env.push(("FAKE_ACP_DIE".into(), "1".into()));
+    let e = Acp::default().live(&CODEX, spec, wait()).err().unwrap();
+    let e = e.to_string();
+    assert!(
+        e.contains("code 3") && e.contains("no key in the keychain"),
+        "{e}"
+    );
+    assert!(!e.contains("did not answer"), "{e}");
+}
+
+#[test]
 fn a_request_the_agent_never_answers_fails_with_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let (adapter, _rx, id) = start(dir.path());
@@ -1619,6 +1673,36 @@ fn a_setting_the_agent_never_acknowledges_fails_and_the_prompt_goes_on() {
     open.prompt(&"say go".into()).unwrap();
     assert!(refused.recv_timeout(wait()).unwrap().is_err());
     assert_eq!(said(&rx), "go");
+}
+
+#[test]
+fn a_prompt_goes_on_once_a_setting_is_given_up() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    open.live.set_ms.store(u64::MAX, Ordering::SeqCst);
+    std::fs::write(sb.path("hold-config"), "").unwrap();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(|_| ()))).unwrap();
+    open.prompt(&"say go".into()).unwrap();
+    open.abandon_setting_ack();
+    assert_eq!(said(&rx), "go");
+}
+
+#[test]
+fn a_setting_for_an_agent_that_is_gone_answers_who_asked() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    let demux = || open.live.demux.lock().unwrap();
+    // The setting comes before the end of the agent is known.
+    let state = demux().configs.remove(&open.id).unwrap();
+    open.kill();
+    closed(&rx);
+    demux().configs.insert(open.id.clone(), state);
+    let (tx, refused) = mpsc::channel();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(move |r| _ = tx.send(r))))
+        .unwrap();
+    assert!(refused.recv_timeout(wait()).unwrap().is_err());
 }
 
 #[test]
@@ -2463,4 +2547,32 @@ fn antigravity_model_switch_updates_thought_level_options_dynamically() {
     });
     assert_eq!(option(&opened2.config, "model"), "gemini-3.8-flash");
     assert_eq!(option(&opened2.config, "effort"), "high");
+}
+
+#[test]
+fn settings_told_before_a_session_is_open_do_not_undo_those_it_opened_with() {
+    let mode = |mode: &str| Event::Update("s".into(), Update::Mode(mode.into()));
+    let mut demux = Demux::new(&ANTIGRAVITY);
+    demux.got(mode("ask"));
+    demux.got(Event::Update("s".into(), Update::Text("replayed".into())));
+    let (tx, rx) = mpsc::channel();
+    let opened = Opened {
+        id: "s".into(),
+        config: vec![Config {
+            id: "mode".into(),
+            value: "full".into(),
+            values: vec![],
+        }],
+        ..Opened::default()
+    };
+    let sink = Box::new(move |e| _ = tx.send(e));
+    demux.open(Some((opened, Default::default())), None, true, sink);
+    let next = || rx.try_recv().unwrap();
+    assert!(matches!(next(), backend::Event::Opened(_)));
+    assert!(matches!(next(), backend::Event::Update(Update::Text(_))));
+    assert!(rx.try_recv().is_err());
+    demux.got(mode("ask"));
+    let now = rx.try_recv().unwrap();
+    let full = detached_core::backend::Mode::Full.as_str();
+    assert!(matches!(now, backend::Event::Update(Update::Mode(m)) if m == full));
 }

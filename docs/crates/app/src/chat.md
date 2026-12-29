@@ -39,6 +39,7 @@ hands a local Claude or Codex conversation to a terminal tab.
 2. Restart opens a new agent on the same folder, settings and conversation id; the feed keeps
    earlier turns. In Auto or Full a crashed chat or `work` worker restarts after 5, 10 and 20 s,
    at most 3 times in 10 minutes (`RESTARTS`, `RESTART_WINDOW`), keeping its queue; a cut turn continues.
+   A message the agent did not hear goes to it again, also after a Restart by hand.
 3. On a quota failure with a known reset, Auto and Full wait, continue the turn, then send the
    queue; Stop cancels. A crash keeps the deadline. A refusal returns the queue to the composer.
 4. A chat off screen and idle for 30 minutes closes its agent; a queued turn, open ask or running
@@ -73,8 +74,12 @@ hands a local Claude or Codex conversation to a terminal tab.
 - Any pane's active tab counts as on screen, focused or not; in Chat only, the shown chat does.
 - Chat ids and entry ids are stable on the host; a resume keeps the chat id and adds an entry,
   and a mirror reuses its entities when ids recur.
-- Remote drafts are kept per machine, workspace and chat id. An offline composer pauses sending
-  and clears once the mirror reports the prompt sent; reconnect never resends a draft.
+- Remote drafts are kept per machine, workspace, mission, folder and tab number, and go with the
+  conversation when it ends. An offline composer pauses sending
+  and clears once the mirror reports the prompt sent; reconnect never resends a draft. When the host began
+  anew, the view stays with its box until its chat is there again; Enter meanwhile, or while a file is
+  read, waits and goes then. The host keeps the
+  receipts of the last 32 messages that the agent has, so Try again after its restart sends none twice.
   See the [outgoing row and receipt](../../../decisions/2026-12-07-remote-reconnect.md#remote-send-in-the-desktop-090-candidate).
 - While the CLI is open Detached holds the conversation; the CLI uses its own permissions. If it
   rewrites earlier history, reopen the chat from Chats to reload it.

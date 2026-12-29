@@ -16,7 +16,7 @@ mod places;
 pub use places::{
     Environments, Level, Place, environments, open_to_agents, places, set_open_to_agents,
 };
-pub(crate) use places::{adopt, prune};
+pub(crate) use places::{adopt, copy_repo, prune};
 
 /// Settings' block: profile -> its variables' names.
 pub const BLOCK: &str = "envProfiles";
@@ -73,6 +73,26 @@ pub fn save_in(
     })
 }
 
+/// Saves `vars` over those that had the names `was`; one added since stays.
+pub fn save_over(
+    state: &AppState,
+    place: &Place,
+    profile: &str,
+    vars: &[(String, String)],
+    was: &[String],
+) -> Result<()> {
+    check_vars(vars)?;
+    edit(state, place, profile, |old| {
+        let mut values = merged(old.as_ref(), vars)?;
+        for (name, value) in old.into_iter().flatten() {
+            if !was.contains(&name) {
+                values.entry(name).or_insert(value);
+            }
+        }
+        Ok(values)
+    })
+}
+
 /// Sets some variables of `profile` at `place` and takes out others; without any left it goes.
 pub fn change(
     state: &AppState,
@@ -110,7 +130,7 @@ fn edit(
     let settings = crate::settings::lock(state)?;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
-    let all = read(state)?;
+    let all = read_to_change(state)?;
     let key = place.key(profile);
     let with = |vars: &Vars| {
         let mut all = all.clone();
@@ -234,7 +254,7 @@ pub fn save_plugin(
     let changed = {
         let lock = state.locks.get(&state.data_dir.join(FILE));
         let _guard = lock.lock().unwrap();
-        let mut all = read(state)?;
+        let mut all = read_to_change(state)?;
         let old = all.get(&key).cloned().unwrap_or_default();
         let mut values = old.clone();
         for (name, value) in vars {
@@ -276,7 +296,7 @@ pub(crate) fn remove_plugin(
     let key = plugin_key(scope, plugin_id)?;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
-    let mut all = read(state)?;
+    let mut all = read_to_change(state)?;
     if all.remove(&key).is_some() {
         write(state, &all)?;
     }
@@ -291,8 +311,8 @@ fn checkout_key(canonical: &Path) -> Result<String> {
     Ok(format!("tree:{}:{path}:", path.len()))
 }
 
-/// What the checkout `at` gets, the nearest last.
-fn layers(state: &AppState, at: At) -> Result<Vec<(Level, Values)>> {
+/// What the checkout `at` gets, the nearest last, with the names that Settings have.
+fn layers(state: &AppState, at: At) -> Result<Vec<(Level, Profiles, Values)>> {
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
     let (settings, all) = (state.get_settings(), read(state)?);
@@ -304,7 +324,7 @@ fn layers(state: &AppState, at: At) -> Result<Vec<(Level, Values)>> {
         _ => vec![Place::Everywhere],
     };
     let mut found: Vec<_> = (places.iter())
-        .map(|p| (p.level(), p.values(&settings, &all)))
+        .map(|p| (p.level(), p.names(&settings), p.values(&settings, &all)))
         .collect();
     // Only a worktree has values from a plugin; those of a main checkout are from 0.11.3.
     if at.path.join(".git").is_file()
@@ -314,7 +334,7 @@ fn layers(state: &AppState, at: At) -> Result<Vec<(Level, Values)>> {
         let own = all
             .iter()
             .filter_map(|(k, vars)| Some((k.strip_prefix(&of)?.to_owned(), vars.clone())));
-        found.push((Level::Checkout, own.collect()));
+        found.push((Level::Checkout, Profiles::new(), own.collect()));
     }
     Ok(found)
 }
@@ -322,7 +342,7 @@ fn layers(state: &AppState, at: At) -> Result<Vec<(Level, Values)>> {
 /// The environments of the checkout `at`, also those of the plugin that made it.
 pub fn listed<'a>(state: &AppState, at: impl Into<At<'a>>) -> Result<Environments> {
     let mut found = Environments::new();
-    for (level, layer) in layers(state, at.into())? {
+    for (level, _, layer) in layers(state, at.into())? {
         for (profile, vars) in layer {
             let vars = vars.into_keys().map(|name| (name, level));
             found.entry(profile).or_default().extend(vars);
@@ -343,7 +363,7 @@ pub(crate) fn save_checkout(
     let key = checkout_key(&path.canonicalize()?)? + profile;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
-    let mut all = read(state)?;
+    let mut all = read_to_change(state)?;
     all.insert(key, vars);
     write(state, &all)
 }
@@ -368,7 +388,7 @@ pub(crate) fn clear_worktree(state: &AppState, canonical: &Path) -> Result<()> {
     let key = checkout_key(canonical)?;
     let lock = state.locks.get(&state.data_dir.join(FILE));
     let _guard = lock.lock().unwrap();
-    let mut all = read(state)?;
+    let mut all = read_to_change(state)?;
     let len = all.len();
     all.retain(|k, _| !k.starts_with(&key));
     if all.len() != len {
@@ -384,11 +404,19 @@ pub fn values_for<'a>(
 ) -> Result<Vec<(String, String)>> {
     check_profile(profile)?;
     let layers = layers(state, at.into())?.into_iter();
-    let found: Vec<_> = layers.filter_map(|(_, mut l)| l.remove(profile)).collect();
+    let (names, found): (Vec<_>, Vec<_>) = layers
+        .filter_map(|(_, mut names, mut l)| Some((names.remove(profile), l.remove(profile)?)))
+        .unzip();
     if found.is_empty() {
         return Err(missing(profile));
     }
     let values: Vars = found.into_iter().flatten().collect();
+    let mut names = names.into_iter().flatten().flatten();
+    if let Some(name) = names.find(|name| !values.contains_key(name)) {
+        return Err(Error::Other(format!(
+            "{name} of {profile} has no value. Set it again in Settings › Environments."
+        )));
+    }
     Ok(values.into_iter().collect())
 }
 
@@ -486,7 +514,7 @@ fn host_key(state: &AppState, create: bool) -> Result<Option<Vec<u8>>> {
     std::fs::create_dir_all(&state.data_dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&state.data_dir)?;
     tmp.write_all(&key)?;
-    tmp.as_file().sync_all()?;
+    crate::store::flush(tmp.as_file())?;
     tmp.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(Some(key))
 }
@@ -514,6 +542,30 @@ fn read(state: &AppState) -> Result<Values> {
     };
     let key = cipher(state, false)?.ok_or_else(missing_key)?;
     decrypt(&mut data, key)
+}
+
+/// What a change begins with: nothing once the key is gone for good, and the old store is put aside.
+fn read_to_change(state: &AppState) -> Result<Values> {
+    let file = state.data_dir.join(FILE);
+    if !file.exists() || !key_is_gone(state) {
+        return read(state);
+    }
+    let says = format!(
+        "{} Set the values of your environments and plugins again.",
+        missing_key()
+    );
+    state.set_aside(&file, says)?;
+    Ok(Values::new())
+}
+
+fn key_is_gone(state: &AppState) -> bool {
+    #[cfg(target_os = "linux")]
+    if !std::fs::symlink_metadata(state.data_dir.join(HOST_KEY))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    state.tokens.is_gone(KEY)
 }
 
 fn decrypt(data: &mut [u8], key: LessSafeKey) -> Result<Values> {

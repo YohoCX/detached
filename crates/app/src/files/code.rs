@@ -1,23 +1,31 @@
 //! The viewer's editable code buffer, drafts and disk-conflict diff.
 
+mod kept;
+
+use std::time::Instant;
+
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
+use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, point, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 use kit::input::{Position, RopeExt};
+
+mod save;
 
 use super::content::{self, Loaded, TabContent};
 use super::form::Form;
 use super::plugin::PluginFile;
+use super::result::PaneEvent;
 use crate::dock::ViewPosition;
 use crate::keymap;
 use kernel::blocking;
-use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
+use kernel::calls::{FileSource, Scope};
 use kernel::resource::Resource;
 use kit::Tone;
 use kit::code::{EditorState, code};
@@ -27,13 +35,15 @@ use kit::highlight::Language;
 use kit::patterns::{Banner, banner};
 use kit::tokens::radius;
 
-const SAVE_CONFLICT: &str =
-    "The file changed on disk. Choose which version to keep in the file tab.";
-
 /// Escape, with nothing left to save.
 pub(super) struct Done;
 
+/// Jump to editing this line in the file.
+#[derive(Clone, Copy)]
+pub(super) struct EditLine(pub u32);
+
 impl EventEmitter<Done> for Code {}
+impl EventEmitter<EditLine> for Code {}
 
 pub(super) struct Code {
     editor: Entity<EditorState>,
@@ -41,13 +51,21 @@ pub(super) struct Code {
     center: Option<u32>,
     restored: Option<ViewPosition>,
     file: Option<(Scope, FileSource)>,
+    /// Which file the text is of.
+    path: SharedString,
     /// Whether it can be edited at all.
     editable: bool,
     /// Whether it is in Edit and not in Read, once it was opened.
     edit: Option<bool>,
     dirty: bool,
     saving: bool,
-    kept: Option<Draft>,
+    /// Saves asked for during a save; each hears whether that one went well.
+    waiting: Vec<oneshot::Sender<bool>>,
+    _keep: Task<()>,
+    /// The first change that is not on its way to the disk.
+    first: Option<Instant>,
+    /// The last write of the draft failed, and the person was told.
+    not_kept: bool,
     disk: Option<String>,
     external: Option<Option<String>>,
     compare: Option<Entity<DiffState>>,
@@ -56,7 +74,7 @@ pub(super) struct Code {
     /// Whether the history of its lines can be shown.
     history: bool,
     plugin: Entity<PluginFile>,
-    _subs: [Subscription; 2],
+    _subs: [Subscription; 4],
 }
 
 impl Code {
@@ -74,16 +92,25 @@ impl Code {
             }
         });
         let plugin_sub = cx.observe(&plugin, |_, _, cx| cx.notify());
+        // What was pressed there is gone.
+        let pane = cx.subscribe_in(&plugin, window, |this, _, _: &PaneEvent, window, cx| {
+            this.focus(window, cx);
+        });
+        let edit_line = cx.subscribe(&plugin, |_, _, e: &EditLine, cx| cx.emit(*e));
         Code {
             editor,
             center: None,
             restored: None,
             file: None,
+            path: SharedString::default(),
             editable: false,
             edit: None,
             dirty: false,
             saving: false,
-            kept: None,
+            waiting: vec![],
+            _keep: Task::ready(()),
+            first: None,
+            not_kept: false,
             disk: None,
             external: None,
             compare: None,
@@ -91,7 +118,7 @@ impl Code {
             reload_requested: false,
             history: false,
             plugin,
-            _subs: [change, plugin_sub],
+            _subs: [change, plugin_sub, pane, edit_line],
         }
     }
 
@@ -117,6 +144,11 @@ impl Code {
         self.plugin.update(cx, |p, cx| p.detach(cx));
     }
 
+    /// Whether a mark of the text runs.
+    pub(super) fn runs(&self, cx: &App) -> bool {
+        self.plugin.read(cx).is_running()
+    }
+
     pub(super) fn has_plugin_marks(&self, cx: &App) -> bool {
         self.plugin.read(cx).has_marks()
     }
@@ -135,7 +167,8 @@ impl Code {
         PluginFile::bar(&self.plugin, cx)
     }
 
-    fn sync_wrap(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.path = path.to_owned().into();
         let wraps = content::wraps_path(path);
         self.editor
             .update(cx, |editor, cx| editor.set_soft_wrap(wraps, window, cx));
@@ -209,118 +242,24 @@ impl Code {
     fn compare_with_disk(&mut self, cx: &mut Context<Self>) {
         let disk = self.external.as_ref().unwrap_or(&self.disk).as_deref();
         let text = self.editor.read(cx).text();
-        self.dirty = disk.is_none_or(|disk| text.len() != disk.len() || *text != disk);
-        if !self.dirty {
-            self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
-            self.compare = None;
+        let dirty = disk.is_none_or(|disk| {
+            (text.len() != disk.len() || *text != disk)
+                && format_text(disk, &text.to_string()) != disk
+        });
+        let was = std::mem::replace(&mut self.dirty, dirty);
+        if dirty {
+            return self.keep_draft(cx);
+        }
+        self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
+        self.compare = None;
+        // The text was only read, and a draft on disk may be about to come.
+        if was {
             self.remove_draft(cx).detach();
         }
     }
 
     pub(super) fn unsaved(&self) -> bool {
         self.dirty || self.saving
-    }
-
-    pub(super) fn draft(&self, cx: &App) -> Option<Draft> {
-        self.dirty.then(|| Draft {
-            text: self.text(cx),
-            base: self.disk.clone(),
-        })
-    }
-
-    fn draft_key(&self) -> Option<detached_core::drafts::Key> {
-        let (scope, source) = self.file.as_ref()?;
-        Some(scope.id().draft_key(source.draft_path()?))
-    }
-
-    fn remove_draft(&mut self, cx: &App) -> Task<()> {
-        let (Some(key), Some(draft)) = (self.draft_key(), self.kept.take()) else {
-            return Task::ready(());
-        };
-        let data_dir = kernel::core(cx).data_dir.clone();
-        blocking::run(cx, move || key.remove(&data_dir, &draft))
-    }
-
-    pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.reload_requested = false;
-        if !self.dirty {
-            return Task::ready(());
-        }
-        self.dirty = false;
-        self.compare = None;
-        let removed = self.remove_draft(cx);
-        cx.notify();
-        removed
-    }
-
-    pub(super) fn save(
-        &mut self,
-        resource: Entity<Resource<TabContent>>,
-        cx: &mut Context<Self>,
-    ) -> Task<bool> {
-        if self.saving || self.reload_requested {
-            return Task::ready(false);
-        }
-        if !self.dirty {
-            return Task::ready(true);
-        }
-        let Some((scope, source)) = self.file.clone() else {
-            return Task::ready(false);
-        };
-        if self.external.is_some() {
-            say_save_error(SAVE_CONFLICT, cx);
-            return Task::ready(false);
-        }
-        self.saving = true;
-        let text = self.text(cx);
-        let base = self.disk.as_deref().map(text_version);
-        let write = scope.save_file(cx, source, text.clone(), base);
-        cx.notify();
-        kernel::spawn_entity_or(
-            cx,
-            || false,
-            async move |this, cx| {
-                let result = write.await;
-                let update = this.update(cx, |c, cx| {
-                    if matches!(&result, WriteOutcome::Confirmed(_)) {
-                        resource.update(cx, |r, cx| {
-                            // A read started before the save can still report the old version.
-                            if r.loading() {
-                                r.refresh(cx);
-                            }
-                        });
-                    }
-                    c.saving = false;
-                    let result = match result {
-                        WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
-                            let current = c.text(cx);
-                            c.dirty = current != text && current != written;
-                            c.disk = Some(written);
-                            c.external = None;
-                            c.compare = None;
-                            Ok(())
-                        }
-                        WriteOutcome::Confirmed(TextWrite::Conflict(current)) => {
-                            c.dirty = true;
-                            c.external = Some(current);
-                            Err(SAVE_CONFLICT.into())
-                        }
-                        WriteOutcome::Refused(e) => Err(e.to_string()),
-                        WriteOutcome::Unknown => Err("The host did not confirm the save.".into()),
-                    };
-                    if let Err(e) = &result {
-                        say_save_error(e, cx);
-                    }
-                    cx.notify();
-                    (result.is_ok() && !c.dirty).then(|| c.remove_draft(cx))
-                });
-                if let Ok(Some(remove)) = update {
-                    remove.await;
-                    return this.read_with(cx, |c, _| !c.unsaved()).unwrap_or(false);
-                }
-                false
-            },
-        )
     }
 
     pub(super) fn tab_value(
@@ -352,15 +291,8 @@ impl Code {
         Some(value)
     }
 
-    fn matches_disk(&self, text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
-        disk.is_some_and(|disk| {
-            disk == text
-                || (self
-                    .file
-                    .as_ref()
-                    .is_some_and(|(scope, _)| !scope.id().is_local())
-                    && disk == format_text(base.unwrap_or_default(), text))
-        })
+    fn matches_disk(text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
+        disk.is_some_and(|disk| disk == text || disk == format_text(base.unwrap_or_default(), text))
     }
 
     pub(super) fn set_draft(
@@ -371,9 +303,8 @@ impl Code {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.kept = Some(draft.clone());
         if let Some(Some(disk)) = observed
-            && self.matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
+            && Self::matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
         {
             self.set(path, Some(disk), false, window, cx);
             self.remove_draft(cx).detach();
@@ -384,7 +315,7 @@ impl Code {
             .map(|disk| disk.map(String::from));
         self.disk = draft.base;
         self.dirty = true;
-        self.sync_wrap(path, window, cx);
+        self.set_path(path, window, cx);
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
@@ -410,7 +341,7 @@ impl Code {
                 .as_ref()
                 .is_some_and(|disk| disk.is_some() == text.is_some());
         if self.dirty {
-            if !reload && !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
+            if !reload && !Self::matches_disk(&self.text(cx), self.disk.as_deref(), text) {
                 self.external = (text != self.disk.as_deref()).then(|| text.map(String::from));
                 if self.external.as_ref().is_none_or(Option::is_none) {
                     self.compare = None;
@@ -427,7 +358,7 @@ impl Code {
         self.disk = text.map(String::from);
         self.external = None;
         self.compare = None;
-        self.sync_wrap(path, window, cx);
+        self.set_path(path, window, cx);
         let text = text.unwrap_or_default();
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
@@ -512,17 +443,15 @@ impl Code {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> gpui_kit::FocusHandle {
-        match &self.compare {
-            Some(diff) => diff.read(cx).focus_handle(cx),
-            None => self.editor.read(cx).focus_handle(cx),
+        match (&self.compare, self.form(cx)) {
+            (Some(diff), _) => diff.read(cx).focus_handle(cx),
+            (None, Some(form)) => form.focus_handle(cx),
+            (None, None) => self.editor.read(cx).focus_handle(cx),
         }
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        match &self.compare {
-            Some(diff) => window.focus(&diff.focus_handle(cx), cx),
-            None => self.editor.update(cx, |e, cx| e.focus(window, cx)),
-        }
+        window.focus(&self.input_focus(cx), cx);
     }
 
     /// Only while there is something to save.
@@ -673,6 +602,7 @@ impl Code {
         let (run, press) = (self.plugin.clone(), self.plugin.clone());
         let history = self.history;
         let mut editor = code("Text of the file", &self.editor)
+            .file(self.path.clone())
             .editable(self.editing())
             .notes(p.notes())
             .menu(move |menu, cx| {
@@ -711,10 +641,6 @@ impl Code {
             .child(editor)
             .into_any_element()
     }
-}
-
-fn say_save_error(error: &str, cx: &mut App) {
-    kernel::activity::say(format!("Could not save: {error}"), true, cx);
 }
 
 impl Render for Code {

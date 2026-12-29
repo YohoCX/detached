@@ -89,7 +89,7 @@ fn one_column_has_the_deleted_lines_before_the_added_ones() {
         let at = |side, ix: Option<usize>| ix.map_or(0, |ix| file.at(side, ix).number);
         let numbers = rows.iter().map(|row| match row {
             Row::Hidden(count) => (*count, *count),
-            Row::Code(pair) => (at(Side::Old, pair.old), at(Side::New, pair.new)),
+            Row::Code(pair, _) => (at(Side::Old, pair.old), at(Side::New, pair.new)),
         });
         numbers.collect::<Vec<_>>()
     };
@@ -600,4 +600,23 @@ fn colors_of_a_file_no_longer_shown_do_not_come(cx: &mut TestAppContext) {
     stand.cx.run_until_parked();
     let marks = stand.read(|state, _| state.marks.clone()).unwrap();
     assert_eq!(marks.words[1].len(), 6);
+}
+
+#[gpui_kit::test]
+fn a_line_of_a_megabyte_is_drawn_cut_and_found_and_copied_whole(cx: &mut TestAppContext) {
+    let body = format!("{}needle", "a".repeat(1_000_000));
+    let file = file(&format!("@@ -1,1 +1,1 @@\n-old\n+{body}\n"));
+    let drawn = super::file::DRAW_LIMIT + '…'.len_utf8();
+    assert_eq!(file.0.widest.len(), drawn);
+    let mut stand = Stand::new(file, Mode::Unified, cx);
+    stand.click(number(new(1)), ClickOptions::new());
+    stand.press("secondary-c");
+    let copied = stand.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(format!("{body}\n")));
+    stand.press(FIND);
+    stand.act(|window, cx| window.input("needle", cx));
+    stand.cx.run_until_parked();
+    stand.draw();
+    let found = stand.act(|window, _| texts(window).iter().any(|t| t.text() == "1 of 1"));
+    assert!(found, "a match past the cut is not found");
 }

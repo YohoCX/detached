@@ -17,10 +17,33 @@ use super::{
     stored_checks,
 };
 
+impl DefaultEdit {
+    /// A part of the trust as the whole of it, the rest as `s` has it.
+    pub fn whole(self, s: &Settings, workspace: &str) -> Self {
+        match self {
+            Self::TrustPart(part) => Self::Trust(defaults_of(s, workspace).trust.with(part)),
+            edit => edit,
+        }
+    }
+}
+
+impl ExceptionEdit {
+    /// As that of `DefaultEdit`.
+    pub fn whole(self, s: &Settings, workspace: &str, repo: &str) -> Self {
+        match self {
+            Self::TrustPart(part) => {
+                let trust = effective(s, workspace, repo).trust.value;
+                Self::Trust(Some(trust.with(part)))
+            }
+            edit => edit,
+        }
+    }
+}
+
 impl SkillsSetting {
     fn toggled(mut self, key: String, on: bool) -> Self {
         if on {
-            self.disabled.remove(&key);
+            self.disabled.retain(|k| !skills::same_skill(k, &key));
         } else {
             self.disabled.insert(key);
         }
@@ -67,6 +90,7 @@ pub fn edit_default(core: &AppState, workspace: &str, edit: DefaultEdit) -> Resu
             return edit_machine_skills(s, edit);
         }
         require_workspace(s, workspace)?;
+        let edit = edit.whole(s, workspace);
         if matches!(edit, DefaultEdit::Trust(_)) {
             forget_workspace_trust(s, workspace)?;
         }
@@ -79,6 +103,7 @@ pub fn edit_default(core: &AppState, workspace: &str, edit: DefaultEdit) -> Resu
             DefaultEdit::WorkGoes(goes) => d.work_goes = Some(goes),
             DefaultEdit::Check(spec) => d.check = spec,
             DefaultEdit::Trust(trust) => d.trust = Some(trust.normalized()),
+            DefaultEdit::TrustPart(_) => unreachable!("whole() made it Trust"),
             DefaultEdit::SkillsAgents(agents) => {
                 d.skills = Some(SkillsSetting { agents, ..skills });
             }
@@ -141,6 +166,7 @@ fn edit_own(core: &AppState, workspace: &str, repo: &str, edit: ExceptionEdit) -
     }
     core.update(|s| {
         require_workspace(s, workspace)?;
+        let edit = edit.whole(s, workspace, repo);
         let all = matches!(edit, ExceptionEdit::ResetAll);
         if all || matches!(edit, ExceptionEdit::Fetch(_)) {
             pull::forget(s, repo)?;
@@ -164,8 +190,11 @@ fn edit_own(core: &AppState, workspace: &str, repo: &str, edit: ExceptionEdit) -
             }
             ExceptionEdit::Trust(trust) => {
                 let trust = trust.map(TrustSetting::normalized);
-                own.trust = trust.filter(|v| *v != base.trust);
+                // Two that are off are the same, whatever else they keep.
+                let same = |v: &TrustSetting| *v == base.trust || !v.trusted && !base.trust.trusted;
+                own.trust = trust.filter(|v| !same(v));
             }
+            ExceptionEdit::TrustPart(_) => unreachable!("whole() made it Trust"),
             ExceptionEdit::SkillsDefault => own.skills = None,
             ExceptionEdit::SkillsAgents(agents) => {
                 let skills = SkillsSetting { agents, ..skills() };

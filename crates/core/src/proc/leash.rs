@@ -45,6 +45,12 @@ mod unix {
                 Ok(unsafe { File::from_raw_fd(fd) })
             })
             .transpose()?;
+        // An update replaces the file under the running app.
+        #[cfg(target_os = "linux")]
+        let mut cmd = Command::new("/proc/self/exe");
+        #[cfg(target_os = "linux")]
+        cmd.arg0(std::env::args_os().next().unwrap_or_default());
+        #[cfg(target_os = "macos")]
         let mut cmd = Command::new(std::env::current_exe()?);
         #[cfg(any(test, feature = "testutil"))]
         if !HOST_ENTRY.load(Ordering::Relaxed) {
@@ -377,6 +383,7 @@ mod tests {
     use crate::proc::{Proc, Spec};
 
     fn spawn_detached_grandchild(mode: &str) -> (Proc, u32) {
+        crate::testutil::need_perl();
         let perl = r#"use POSIX qw(setsid);
 my $deaf = $ARGV[0] eq "deaf";
 pipe(my $r, my $w) or die $!;
@@ -396,7 +403,7 @@ close $w;
 close STDIN;
 close STDOUT;
 close STDERR;
-sleep 300;"#;
+sleep 60;"#;
         let mut proc = Proc::spawn_guarded(
             &Spec {
                 program: PathBuf::from("/bin/sh"),
@@ -432,7 +439,9 @@ sleep 300;"#;
     fn a_detached_grandchild_ends_when_the_agent_exits() {
         let (mut proc, gc) = spawn_detached_grandchild("term");
         drop(proc.stdin.take());
-        let status = proc.wait(Duration::from_secs(10)).unwrap();
+        let status = proc
+            .wait(crate::testutil::scaled(Duration::from_secs(10)))
+            .unwrap();
         assert!(status.success(), "{status:?}");
         assert!(!crate::testutil::alive(gc));
     }
@@ -441,7 +450,32 @@ sleep 300;"#;
     fn a_detached_grandchild_deaf_to_term_ends_when_killed() {
         let (proc, gc) = spawn_detached_grandchild("deaf");
         proc.kill();
-        assert!(proc.wait(Duration::from_secs(10)).is_some());
+        assert!(
+            proc.wait(crate::testutil::scaled(Duration::from_secs(10)))
+                .is_some()
+        );
         assert!(!crate::testutil::alive(gc));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_agent_starts_after_an_update_replaced_the_app() {
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("detached");
+        std::fs::copy(crate::testutil::agent_host(), &app).unwrap();
+        let mut host = Command::new(&app);
+        host.args(["--host", "/bin/echo", "the agent runs"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut host = crate::proc::unbusy(|| host.spawn()).unwrap();
+        let mut out = BufReader::new(host.stdout.take().unwrap()).lines();
+        assert_eq!(out.next().unwrap().unwrap(), "ready");
+        std::fs::remove_file(&app).unwrap();
+        std::fs::write(&app, "the next version").unwrap();
+        drop(host.stdin.take());
+        assert_eq!(out.next().unwrap().unwrap(), "the agent runs");
+        assert!(host.wait().unwrap().success());
     }
 }

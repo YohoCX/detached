@@ -1,10 +1,11 @@
 //! Keeps the strips of terminals at the shells their machine has, whoever opened or closed them.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{App, Entity, Global, Task, Window};
 use kernel::blocking;
-use kernel::calls::{HostedPty, Scope, WriteOutcome};
+use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::pty::{self, Ptys, Shell, Shells};
 use kernel::workspace::Workspace;
@@ -17,16 +18,17 @@ use crate::dock::{
 /// What was asked of the machines and their lists may not show yet.
 #[derive(Default)]
 struct Asked {
-    /// Held by each shell that is being opened.
-    opening: Rc<()>,
+    /// Held by each shell that is being opened in a workspace.
+    opening: HashMap<ScopeId, Rc<()>>,
     ended: Vec<HostedPty>,
 }
 
 impl Global for Asked {}
 
 /// The strips wait while this is held: the list may have a shell before its tab knows it.
-pub(super) fn opening(cx: &mut App) -> Rc<()> {
-    cx.default_global::<Asked>().opening.clone()
+pub(super) fn opening(scope: &ScopeId, cx: &mut App) -> Rc<()> {
+    let opening = &mut cx.default_global::<Asked>().opening;
+    opening.entry(scope.clone()).or_default().clone()
 }
 
 /// The strips waited for a shell.
@@ -87,7 +89,8 @@ pub(crate) fn catch_up(window: &mut Window, cx: &mut App) {
         return;
     };
     let asked = cx.default_global::<Asked>();
-    if Rc::strong_count(&asked.opening) > 1 {
+    let opening = asked.opening.get(&scope);
+    if opening.is_some_and(|held| Rc::strong_count(held) > 1) {
         return;
     }
     now.retain(|(shell, _)| !asked.ended.iter().any(|s| s.same(shell)));

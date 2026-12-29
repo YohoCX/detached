@@ -1,8 +1,11 @@
 //! The box one writes in: what a message carries, and how its agent works.
 
+use detached_core::backend::SlashCommand;
+use detached_core::chat_settings::Preset;
 use gpui_kit::test::TestWindowExt;
 
-use crate::hand::{Place, everywhere};
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 const WORDS: &str = "Retry payments\nfake: say Payments wait";
@@ -130,6 +133,105 @@ everywhere!(what_is_typed_and_waits_outlives_the_app, |place| {
     me.hears("text,text,text");
 });
 
+#[test]
+fn a_file_goes_though_its_machine_began_anew_as_it_was_read() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let notes = me.sb.path("notes.txt");
+    std::fs::write(&notes, "one two").unwrap();
+    let busy = me.has_no_free_thread();
+    me.pastes_files(&[notes]);
+    me.sees("notes.txt");
+    me.starts_anew_there();
+    drop(busy);
+    me.sees("Payments wait");
+    me.sees_no("Waits for its machine");
+    me.says("Look\nfake: parts");
+    me.hears("text,text,text");
+}
+
+#[test]
+fn one_writes_on_and_sends_while_the_machine_of_a_chat_begins_anew() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let notes = me.sb.path("notes.txt");
+    std::fs::write(&notes, "one two").unwrap();
+    let busy = me.has_no_free_thread();
+    me.pastes_files(&[notes]);
+    me.sees("notes.txt");
+    me.types("Look");
+    me.starts_anew_there_silently();
+    me.sees_no("Waits for its machine");
+    me.types("\nfake: parts");
+    me.finds_written("Look\nfake: parts");
+    me.key("enter");
+    me.finds_written("Look\nfake: parts");
+    me.news_comes();
+    me.sees("File 1 · notes.txt");
+    me.finds_written("Look\nfake: parts");
+    drop(busy);
+    me.hears("text,text,text");
+    me.comes_to("the words are still there", |look| {
+        !look.holds("fake: parts")
+    });
+}
+
+#[test]
+fn a_message_that_waits_does_not_go_by_itself_once_one_changes_it_or_its_chat() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let waits = |me: &mut Person, change: &dyn Fn(&mut Person)| {
+        me.types("fake: say Too early");
+        me.starts_anew_there_silently();
+        me.sees_no("Waits for its machine");
+        me.key("enter");
+        change(me);
+        me.news_comes();
+        me.sees("Payments wait");
+        me.stands_still_for(700);
+        me.finds_written("fake: say Too early");
+        me.key("secondary-a");
+        me.key("backspace");
+    };
+    waits(me, &|me| me.types(" or not"));
+    waits(me, &|me| {
+        me.press("Default model");
+        me.press("opus");
+    });
+}
+
+#[test]
+fn a_message_that_cannot_go_now_stays_in_the_box_and_one_is_told() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    me.loses_the_line();
+    me.sees("Waits for its machine");
+    me.says("fake: say Refunds go");
+    me.sees("Home cannot be reached now: the message stays in the box");
+    me.has_the_line_again();
+    me.sees_no("Waits for its machine");
+    me.finds_written("fake: say Refunds go");
+    me.key("enter");
+    me.hears("Refunds go");
+}
+
+#[test]
+fn a_picture_pasted_right_before_the_quit_is_kept() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.comes_to_rest();
+    let busy = me.has_no_free_thread();
+    me.pastes_a_picture();
+    me.sees("Image 1");
+    let next = me.closes();
+    me.opens(next);
+    me.goes_to("Retry payments");
+    me.sees("Image 1");
+    me.says("Look\nfake: parts");
+    me.hears("text,text,image:image/png");
+    drop(busy);
+}
+
 everywhere!(commands_and_files_are_found_by_a_few_letters, |place| {
     let me = &mut begins_over(place, WORDS, "{}", |sb, api| {
         std::fs::create_dir(api.join("src")).unwrap();
@@ -237,3 +339,62 @@ everywhere!(
         me.sees("5-hour, 69% left");
     }
 );
+
+#[test]
+fn a_double_click_on_remove_drops_only_one_attachment() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.pastes_a_picture();
+    me.pastes_a_picture();
+    me.sees("Image 2");
+    me.press_twice("Remove Image 1");
+    me.sees_no("Image 2");
+    me.press("Remove Image 1");
+    me.sees_no("Image 1");
+}
+
+everywhere!(
+    an_empty_chat_follows_what_new_missions_start_with,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::codex(sb);
+            let review = SlashCommand {
+                name: "security-check".into(),
+                description: "Check security".into(),
+                hint: String::new(),
+            };
+            let known = |p: &mut Preset| p.choices("claude").commands = Some(vec![review]);
+            Preset::save(&sb.state, known).unwrap();
+        });
+        me.goes_to("Home");
+        me.press("New chat");
+        me.sees("On its own");
+        me.types("/sec");
+        me.sees("/security-check");
+        for _ in 0..4 {
+            me.key("backspace");
+        }
+        me.opens_settings("Agents", "New missions");
+        me.press("Agent");
+        me.press("Codex");
+        me.press("Step by step");
+        me.has_set("Works", "Step by step");
+        me.press("Back");
+        me.sees("Step by step");
+        me.says("Hello\nacp: say From Codex");
+        me.hears("From Codex");
+    }
+);
+
+#[test]
+fn a_text_too_big_for_another_machine_is_told_from_a_file_that_is_no_text() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let (big, bin) = (me.sb.path("big.log"), me.sb.path("raw.bin"));
+    std::fs::write(&big, "a".repeat(150_000)).unwrap();
+    std::fs::write(&bin, [0xff, 0xfe, 0, 1]).unwrap();
+    me.pastes_files(&[big, bin]);
+    me.sees("raw.bin: Attach a text file or image from this computer");
+    me.sees("big.log: Over 100 KB");
+}

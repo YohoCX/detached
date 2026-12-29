@@ -10,6 +10,8 @@ use super::{Line, Side, parse::ParseError};
 use crate::highlight::Language;
 
 const TAB: usize = 4;
+/// A longer line is drawn cut: to shape one of a megabyte takes seconds.
+pub(super) const DRAW_LIMIT: usize = 10_000;
 
 /// Cheap to clone.
 #[derive(Clone)]
@@ -80,11 +82,13 @@ impl File {
         sides: [Text; 2],
     ) -> Self {
         let lines = sides.iter().flat_map(|side| &side.lines);
-        let widest = lines.max_by_key(|line| line.shown.width());
+        let widest = lines.max_by_key(|line| line.drawn().0.width());
         Self(Arc::new(Parts {
             language,
             has_changes: pairs.iter().any(|pair| pair.changed),
-            widest: widest.map(|line| line.shown.clone()).unwrap_or_default(),
+            widest: widest
+                .map(|line| line.drawn().0.clone())
+                .unwrap_or_default(),
             hunks,
             pairs,
             sides,
@@ -166,6 +170,8 @@ pub(super) struct SourceLine {
     pub end: usize,
     /// The text with its tabs as spaces.
     pub shown: SharedString,
+    /// Of a line past `DRAW_LIMIT`: what is drawn, and where in `shown` it was cut.
+    drawn: Option<Box<(SharedString, usize)>>,
     /// Where each tab is in the line, and where its spaces end in `shown`.
     tabs: Vec<(usize, usize)>,
 }
@@ -188,11 +194,16 @@ impl Text {
         self.source.push('\n');
         let text = line.strip_suffix('\r').unwrap_or(line);
         let (shown, tabs) = without_tabs(text);
+        let drawn = (shown.len() > DRAW_LIMIT).then(|| {
+            let cut = shown.floor_char_boundary(DRAW_LIMIT);
+            Box::new((format!("{}…", &shown[..cut]).into(), cut))
+        });
         self.lines.push(SourceLine {
             number,
             bytes: start..start + text.len(),
             end: self.source.len(),
             shown,
+            drawn,
             tabs,
         });
         self.lines.len() - 1
@@ -227,6 +238,14 @@ fn without_tabs(text: &str) -> (SharedString, Vec<(usize, usize)>) {
 }
 
 impl SourceLine {
+    /// The text as it is drawn, and where in `shown` it was cut.
+    pub fn drawn(&self) -> (&SharedString, Option<usize>) {
+        match &self.drawn {
+            Some(drawn) => (&drawn.0, Some(drawn.1)),
+            None => (&self.shown, None),
+        }
+    }
+
     /// Where bytes of the line are in what is shown.
     pub fn shown(&self, bytes: Range<usize>) -> Range<usize> {
         let at = |byte: usize| match self.tabs.partition_point(|(tab, _)| *tab < byte) {

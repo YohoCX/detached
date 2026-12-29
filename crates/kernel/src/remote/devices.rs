@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use detached_core::error::{Error, Result};
+use detached_core::store::atomic;
 use futures::channel::oneshot;
 use futures::lock::{Mutex, MutexGuard};
 use gpui::{App, AsyncApp, Global, Subscription, Task};
@@ -52,7 +53,7 @@ pub(super) struct Change {
     name: String,
     paired: bool,
     #[serde(default)]
-    repaired: bool,
+    pub(super) repaired: bool,
 }
 
 #[derive(Default)]
@@ -105,10 +106,7 @@ impl Stored {
             .parent()
             .ok_or_else(|| Error::Other("Missing device directory".into()))?;
         fs::create_dir_all(parent)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut tmp, self)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path).map_err(|error| error.error)?;
+        atomic(path, &serde_json::to_vec(self)?)?;
         // A failed directory sync cannot undo the rename.
         Ok(detached_core::os::sync_dir(parent))
     }
@@ -671,9 +669,8 @@ async fn knock_on_host(
                 endpoint,
                 name: name.to_owned(),
                 expires_at: invite.expires_at,
-                host: (asks.both)
-                    .then(|| super::host_info(cx).endpoint_id)
-                    .flatten(),
+                host: super::host_info(cx).endpoint_id.filter(|_| asks.both),
+                invite: Some(detached_core::remote::invite_tag(code)),
             },
             next,
         ))

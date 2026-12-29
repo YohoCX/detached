@@ -61,8 +61,11 @@ encrypted (ChaCha20-Poly1305).
 - `envClosed` in Settings refuses an agent's `env`; reading the names stays.
 - Errors never carry keyring or decrypted text: a locked credential store asks to unlock it; a
   wrong key or corrupt file says the key does not open it.
-- `env-store.key` must be a private 32-byte regular file. A lost key cannot be replaced over an
-  existing store. Forge tokens stay in the credential store.
+- `env-store.key` must be a private 32-byte regular file. Forge tokens stay in the credential store.
+- Once the key is gone for good (`TokenStore::is_gone`), the next change moves the store to
+  `data/secrets.bad[.N]`, begins an empty one and tells of it (`AppState::set_aside`). Reads alone move
+  nothing, and a store that is locked, refuses or has another key leaves the file where it is.
+- The names stay in Settings then; `values_for` fails for an environment whose variable has no value.
 
 ## Tests
 - `crates/core/src/secrets.rs`: `values_stay_out_of_settings_and_the_file_and_an_empty_one_keeps_the_old`,
@@ -71,6 +74,7 @@ encrypted (ChaCha20-Poly1305).
   `a_new_environment_replaces_none_and_an_unclear_one_is_refused`,
   `a_value_is_not_changed_when_its_name_cannot_be_saved`, `variables_set_at_once_are_all_kept`,
   `what_one_repository_had_in_0_11_3_is_still_its_own`, `without_its_key_the_store_says_so`,
+  `a_store_whose_key_is_gone_is_put_aside_at_the_next_change`, `a_store_stays_while_its_key_may_come_back`,
   `an_invalid_store_does_not_disclose_its_plaintext`, and on Linux
   `the_host_env_key_survives_restart_without_the_keyring`,
   `a_host_can_save_a_new_profile_without_a_keyring_but_cannot_replace_a_lost_key`.
@@ -78,6 +82,7 @@ encrypted (ChaCha20-Poly1305).
 - Kernel: `env_edits_and_override_reads_resolve_on_the_host` (`crates/kernel/src/secrets.rs`).
 - Agents: `an_agent_sets_a_value_and_restarts_what_uses_it` (`crates/app/tests/person/processes.rs`).
 - UI: `an_environment_is_made_for_all_or_for_one_repository`,
-  `an_environment_says_where_its_variables_come_from` (`crates/app/tests/person/settings.rs`); provider overrides
+  `an_environment_says_where_its_variables_come_from`, `environments_begin_anew_when_their_key_is_gone`
+  (`crates/app/tests/person/settings.rs`); provider overrides
   in `mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal` (`crates/core/src/sessions/tests.rs`).
 - Run: `cargo test -p detached-core secrets`.

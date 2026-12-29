@@ -69,10 +69,14 @@ everywhere!(branches_are_made_and_deleted_on_their_page, |place| {
     me.press("Delete");
     me.sees("Deleted branch outside");
 
+    // Its first commit is on the server too.
+    let args = ["commit-tree", "spike^{tree}", "-p", "spike", "-m", "Go on"];
+    let tip = git(me, &args);
+    git(me, &["branch", "-qf", "spike", &tip]);
+    me.sees("Go on");
     me.menu_of("spike");
     me.press("Delete");
     me.sees("spike is not fully merged");
-    me.sees("Try it out");
     // The keyboard is on Cancel.
     me.key("enter");
     me.sees_no("not fully merged");
@@ -85,6 +89,9 @@ everywhere!(branches_are_made_and_deleted_on_their_page, |place| {
     me.press("Delete on the remote…");
     me.sees("Delete topic on origin?");
     me.press("Delete on remote");
+    me.sees("origin/topic is not fully merged");
+    me.sees("Try it out");
+    me.press("Delete anyway");
     me.sees("Deleted origin/topic on the remote");
     let there = git(me, &["ls-remote", "--heads", "origin"]);
     assert!(!there.contains("topic"), "{there}");
@@ -168,3 +175,64 @@ everywhere!(
         me.sees("Merge into main");
     }
 );
+
+everywhere!(a_branch_that_stays_says_so_where_one_is_now, |place| {
+    let me = &mut Person::at(place, |sb| {
+        seed(sb);
+        let api = sb.path("repos/api");
+        let args = ["commit-tree", "spike^{tree}", "-p", "spike", "-m", "Go on"];
+        let tip = sb.git(&api, &args);
+        sb.git(&api, &["branch", "-qf", "spike", tip.trim()]);
+        // What the server has of `topic` stands on no other branch.
+        let args = ["commit-tree", "main^{tree}", "-p", "main", "-m", "Alone"];
+        let alone = sb.git(&api, &args);
+        let to = format!("{}:refs/heads/topic", alone.trim());
+        sb.git(&api, &["push", "-qf", "origin", &to]);
+        sb.git(&api, &["fetch", "-q"]);
+    });
+    for (name, delete, sure) in [
+        ("spike", "Delete", None),
+        (
+            "origin/topic",
+            "Delete on the remote…",
+            Some("Delete on remote"),
+        ),
+    ] {
+        opens(me);
+        me.press_tab("Branches");
+        me.menu_of(name);
+        let held = match sure {
+            Some(sure) => {
+                me.press(delete);
+                let held = me.work_waits();
+                me.press(sure);
+                held
+            }
+            None => {
+                let held = me.work_waits();
+                me.press(delete);
+                held
+            }
+        };
+        me.goes_to("Home");
+        drop(held);
+        me.sees(&format!("{name} was not deleted: it is not fully merged"));
+        me.sees_no("Delete anyway");
+    }
+    let there = git(me, &["ls-remote", "--heads", "origin"]);
+    assert!(there.contains("topic"), "{there}");
+});
+
+everywhere!(a_new_branch_goes_from_where_its_sheet_was_opened, |place| {
+    let me = &mut Person::at(place, seed);
+    opens(me);
+    me.press_tab("Branches");
+    me.press("New branch");
+    me.sees("New branch from main");
+    git(me, &["switch", "-q", "spike"]);
+    me.types("later");
+    me.press("Create");
+    me.sees("Checked out later");
+    let at = |of: &str| git(me, &["rev-parse", of]);
+    assert_eq!(at("later"), at("main"));
+});

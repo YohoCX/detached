@@ -2,6 +2,8 @@
 //! adapter once a new version is out of its cool-down and never installs a first one, and the Agents
 //! page's install, rollback and CLI check.
 
+mod scan;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -19,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::pty::{Place, Ptys};
+use scan::{Scan, scan};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const VERSIONS: Duration = Duration::from_secs(10 * 60);
@@ -41,6 +44,8 @@ pub struct Agents {
     loaded: bool,
     /// How many times an adapter was put in: a look begun before the last one saw less.
     puts: usize,
+    /// The same of the choices saved.
+    saves: usize,
 }
 
 pub struct Row {
@@ -117,6 +122,7 @@ impl Agents {
             again: false,
             loaded: false,
             puts: 0,
+            saves: 0,
         }
     }
 }
@@ -149,58 +155,6 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
-}
-
-type Scan = Vec<(Installed, Option<CliInfo>, bool)>;
-
-/// What is installed and which CLI each provider has, probed in parallel; one that is off is only
-/// looked for, never run.
-fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
-    let settings = core.get_settings();
-    let config: Config = settings.block(BLOCK).unwrap_or_default();
-    let preset = Preset::read(&settings);
-    let env = core.env();
-    let probe = |p: &'static Provider| {
-        let setting = config.cli.get(p.id).map(String::as_str);
-        let (mut limits_updated, mut switched) = (false, false);
-        let cli = adapters::find_cli(p, setting, &env).map(|path| {
-            let ver = || core.cli_version(p, &path, &env, None, fresh).ok();
-            let version = config.shows(p).then(ver).flatten();
-            let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
-                let (status, probed, limits) = adapters::login_probe(p, &path, &env);
-                let saved = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
-                let account = probed.as_ref().or(saved);
-                if probed.as_ref().is_some_and(|a| saved != Some(a)) {
-                    switched = saved.is_some();
-                    limits_updated |= limits::select(core, p.id, account).is_ok();
-                }
-                if !limits.is_empty() {
-                    let _ = limits::select(core, p.id, account);
-                    limits_updated |= limits::record(core, p.id, account, &limits).is_ok();
-                }
-                status
-            });
-            CliInfo {
-                path,
-                version,
-                login,
-            }
-        });
-        let installed = p.adapter().map(|a| adapters::installed(&core.data_dir, a));
-        (
-            (installed.unwrap_or_default(), cli, switched),
-            limits_updated,
-        )
-    };
-    let (rows, updated): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
-        let probe = &probe;
-        PROVIDERS
-            .map(|p| scope.spawn(move || probe(p)))
-            .into_iter()
-            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .unzip()
-    });
-    (rows, updated.into_iter().any(|u| u))
 }
 
 impl Agents {
@@ -283,14 +237,28 @@ impl Agents {
         newest.into_iter().next()
     }
 
-    fn apply(&mut self, rows: Scan, puts: usize, probe: Option<&'static Provider>, cx: &App) {
+    fn seen(&self) -> (usize, usize) {
+        (self.puts, self.saves)
+    }
+
+    /// Takes what was found when this was `seen`, or looks again when a choice was saved since.
+    fn apply(
+        &mut self,
+        rows: Scan,
+        seen: (usize, usize),
+        probe: Option<&'static Provider>,
+        cx: &mut Context<Self>,
+    ) {
+        if seen.1 != self.saves {
+            return self.load_with(true, cx);
+        }
         let was_loaded = std::mem::replace(&mut self.loaded, true);
         fn ready(c: Option<&CliInfo>) -> Option<&CliInfo> {
             c.filter(|c| c.version.is_some() && c.login != LoginStatus::LoggedOut)
         }
-        for (row, (inst, cli, switched)) in self.rows.iter_mut().zip(rows) {
-            if puts == self.puts {
-                row.installed = inst;
+        for (row, (installed, cli, switched)) in self.rows.iter_mut().zip(rows) {
+            if seen.0 == self.puts {
+                row.installed = installed;
             }
             let was = std::mem::replace(&mut row.cli, cli);
             let now = ready(row.cli.as_ref());
@@ -303,13 +271,6 @@ impl Agents {
             if changed || force || probe.is_some_and(|p| p.id == row.provider.id) {
                 crate::session::probe::start_provider_with(cx, row.provider, force).detach();
             }
-        }
-    }
-
-    /// What was `installed` when `puts` adapters had been put in.
-    fn found(&mut self, installed: impl IntoIterator<Item = Installed>, puts: usize) {
-        if puts == self.puts {
-            (self.rows.iter_mut().zip(installed)).for_each(|(row, it)| row.installed = it);
         }
     }
 
@@ -334,8 +295,8 @@ impl Agents {
             self.again = true;
             return;
         }
-        self.loading = true;
-        let puts = self.puts;
+        (self.loading, self.again) = (true, false);
+        let seen = self.seen();
         let core = crate::core(cx).clone();
         let done = blocking::run(cx, move || {
             let stored = adapters::stored(&core.data_dir);
@@ -346,14 +307,14 @@ impl Agents {
             let (scan, limits_updated, stored) = done.await;
             this.update(cx, |a, cx| {
                 a.loading = false;
-                a.apply(scan, puts, None, cx);
+                a.apply(scan, seen, None, cx);
                 if a.catalog.is_none() {
                     a.catalog = stored;
                 }
                 if limits_updated {
                     crate::invalidate::limits_changed(cx);
                 }
-                if std::mem::take(&mut a.again) {
+                if a.again {
                     a.load_with(true, cx);
                 }
                 cx.notify();
@@ -370,7 +331,7 @@ impl Agents {
         }
         self.checking = true;
         cx.notify();
-        let puts = self.puts;
+        let seen = self.seen();
         let core = crate::core(cx).clone();
         let (url, key) = (self.url.clone(), self.key.clone());
         let done = blocking::run(cx, move || {
@@ -391,7 +352,13 @@ impl Agents {
                 a.checking = false;
                 a.error = error.map(|e| e.to_string());
                 a.catalog = catalog.or(a.catalog.take());
-                a.found(installed, puts);
+                if seen.1 != a.saves {
+                    // An agent may be off since, and is not to be updated.
+                    return a.load_with(true, cx);
+                }
+                if seen.0 == a.puts {
+                    (a.rows.iter_mut().zip(installed)).for_each(|(row, it)| row.installed = it);
+                }
                 let today = adapters::today();
                 let due: Vec<_> = (a.rows.iter())
                     .filter(|r| !r.busy())
@@ -506,21 +473,28 @@ impl Agents {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Config) + Send + 'static,
     ) -> Task<Result<Reply>> {
-        let core = crate::core(cx).clone();
-        let puts = self.puts;
-        let done = blocking::run(cx, move || {
-            core.change_block(BLOCK, edit)?;
-            Ok(scan(&core, true))
-        });
+        let (core, state) = (crate::core(cx).clone(), crate::core(cx).clone());
+        let saved = blocking::save(cx, move || state.change_block(BLOCK, edit));
         crate::spawn_entity_or(
             cx,
             || Err(crate::app_closed()),
             async move |this, cx| {
-                let done: Result<(Scan, bool)> = done.await;
+                let done = match saved.await {
+                    Ok(_) => {
+                        let seen = this.update(cx, |a, _| {
+                            a.saves += 1;
+                            a.seen()
+                        });
+                        let scan = cx.update(|cx| blocking::run(cx, move || scan(&core, true)));
+                        Ok((scan.await, seen.map_err(|_| Error::Cancelled)?))
+                    }
+                    Err(e) => Err(e),
+                };
                 this.update(cx, |a, cx| {
-                    let result = match done {
-                        Ok((scan, limits_updated)) => {
-                            a.apply(scan, puts, probe, cx);
+                    cx.notify();
+                    match done {
+                        Ok(((scan, limits_updated), seen)) => {
+                            a.apply(scan, seen, probe, cx);
                             if limits_updated {
                                 crate::invalidate::limits_changed(cx);
                             }
@@ -530,9 +504,7 @@ impl Agents {
                             a.error = Some(e.to_string());
                             Err(e)
                         }
-                    };
-                    cx.notify();
-                    result
+                    }
                 })
                 .map_err(|_| Error::Cancelled)?
             },
@@ -612,7 +584,7 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
                 }
                 Edit::KeepAwake(mode) => {
                     let core = crate::core(cx).clone();
-                    return Ok(blocking::run(cx, move || {
+                    return Ok(blocking::save(cx, move || {
                         core.set_block(detached_core::os::KeepAwake::BLOCK, mode)?;
                         Ok(Reply::Written)
                     }));
@@ -774,7 +746,7 @@ impl Agents {
 
 fn save_council(cx: &App, start: CouncilStart) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
-    blocking::run(cx, move || {
+    blocking::save(cx, move || {
         core.change_block(BLOCK, |c: &mut Config| c.council = start)
             .map(|_| Reply::Written)
     })

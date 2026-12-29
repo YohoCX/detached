@@ -6,7 +6,7 @@ use detached_core::sessions::{Beginning, Member, Overlap, Planned, Workset};
 use gpui::{App, AsyncApp, Entity, Global};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Op};
 use crate::calls::{Scope, ScopeId};
 use crate::council::live;
 use crate::resource::{self, On, Policy, Resource};
@@ -65,14 +65,8 @@ fn overlap_targets(
             }
         }
     };
-    if scope.is_local() {
-        for (other_scope, other) in w.local_sessions() {
-            add_peers(other_scope, other);
-        }
-    } else {
-        for other in w.sessions_in(scope) {
-            add_peers(scope, other);
-        }
+    for (other_scope, other) in w.sessions_on(scope) {
+        add_peers(other_scope, other);
     }
     (repos, checkouts)
 }
@@ -225,6 +219,8 @@ pub enum Except {
     Turn(gpui::EntityId),
     /// The mission's own agents, which Archive and Delete stop.
     Agents,
+    /// The processes too, which Finish stops.
+    Finish,
 }
 
 pub fn blocker(
@@ -239,7 +235,7 @@ pub fn blocker(
     let whole = repos.is_none().then_some(set.id.as_str());
     works_in(scope, &paths, whole, except, cx).or_else(|| {
         let mains: Vec<_> = members.map(|m| m.repo.as_str()).collect();
-        op_in(&mains, cx)
+        op_in(scope, &mains, cx)
     })
 }
 
@@ -248,9 +244,13 @@ pub fn blocker_in(scope: &ScopeId, path: &str, cx: &App) -> Option<String> {
     works_in(scope, &[path], None, Except::Nothing, cx)
 }
 
-fn op_in(paths: &[&str], cx: &App) -> Option<String> {
-    let ops = &Activity::global(cx).read(cx).ops;
-    let op = ops.iter().find(|op| paths.contains(&op.repo.as_str()))?;
+fn op_in(scope: &ScopeId, paths: &[&str], cx: &App) -> Option<String> {
+    let activity = Activity::global(cx).read(cx);
+    let hit = |op: &&Op| paths.contains(&op.repo.as_str());
+    let op = match scope.is_local() {
+        true => activity.ops.iter().find(hit),
+        false => activity.ops_in(scope).find(hit),
+    }?;
     Some(format!("{} is running.", op.label))
 }
 
@@ -262,10 +262,11 @@ fn works_in(
     except: Except,
     cx: &App,
 ) -> Option<String> {
+    let ended_first = matches!(except, Except::Agents | Except::Finish);
     for chat in session::all(cx) {
         let exempt = except == Except::Turn(chat.entity_id());
         let owns = whole.is_some_and(|id| owned(&chat, scope, id, cx));
-        if owns && except == Except::Agents {
+        if owns && ended_first {
             continue;
         }
         let chat = chat.read(cx);
@@ -276,7 +277,9 @@ fn works_in(
         } else {
             continue;
         };
-        if owns || chat.repos(cx).iter().any(|p| paths.contains(&p.as_str())) {
+        let beside = chat.workspace().machine == scope.machine;
+        let here = |p: &String| paths.contains(&p.as_str());
+        if owns || (beside && chat.repos(cx).iter().any(here)) {
             return Some(format!(
                 "{} {doing} in {}.",
                 chat.spec.provider.name,
@@ -301,14 +304,13 @@ fn works_in(
         ));
     }
     let homes = whole.is_none().then_some(paths);
-    if except != Except::Agents
-        && let Some(task) = session::plan::at_work(cx, whole.unwrap_or_default(), homes)
+    if !ended_first && let Some(task) = session::plan::at_work(cx, whole.unwrap_or_default(), homes)
     {
         return Some(format!(
             "a worker is on the task \"{task}\"; stop it first."
         ));
     }
-    for path in paths {
+    for path in paths.iter().filter(|_| except != Except::Finish) {
         for process in crate::proc::runs_in(cx, scope, path) {
             let p = process.read(cx);
             if p.running() {
@@ -316,16 +318,18 @@ fn works_in(
             }
         }
     }
-    let command = cx
-        .try_global::<ShellBlocker>()
-        .and_then(|find| (find.0)(paths, cx));
+    // Another machine has folders of the same path and looks at its shells itself.
+    let command = if scope.is_local() {
+        let find = cx.try_global::<ShellBlocker>();
+        find.and_then(|find| (find.0)(paths, cx))
+            .or_else(|| crate::pty::Ptys::get(cx).at_work_in(paths, whole))
+    } else {
+        crate::pty::told_in(scope, paths, whole, cx)
+    };
     if let Some(command) = command {
         return Some(format!("{command} is running in the terminal."));
     }
-    if let Some(command) = crate::pty::Ptys::get(cx).at_work_in(paths) {
-        return Some(format!("{command} is running in the terminal."));
-    }
-    op_in(paths, cx)
+    op_in(scope, paths, cx)
 }
 
 fn owned(session: &Entity<Session>, scope: &ScopeId, id: &str, cx: &App) -> bool {
@@ -337,13 +341,48 @@ fn owned(session: &Entity<Session>, scope: &ScopeId, id: &str, cx: &App) -> bool
 
 /// Stops the mission's agents and tasks and waits until they end.
 pub(crate) async fn stop_agents(scope: &ScopeId, id: &str, cx: &mut AsyncApp) {
+    stop_beside(None, scope, id, cx).await;
+}
+
+/// `stop_agents`, but `me` goes on.
+async fn stop_beside(me: Option<&Entity<Session>>, scope: &ScopeId, id: &str, cx: &mut AsyncApp) {
     let agents = cx.update(|cx| {
         session::plan::halt_mission(cx, id);
-        let agents = session::all(cx).filter(|s| owned(s, scope, id, cx));
+        let agents = session::all(cx).filter(|s| Some(s) != me && owned(s, scope, id, cx));
         agents.collect()
     });
     end_agents(agents, cx).await;
     until(cx, |cx| session::plan::at_work(cx, id, None).is_none()).await;
+}
+
+/// Stops all that `me` ends with its mission and waits until it ended; its own background commands
+/// first, as nothing else needs to stop where one of them cannot.
+pub(crate) async fn stop_for(
+    me: &Entity<Session>,
+    scope: &ScopeId,
+    set: &Workset,
+    cx: &mut AsyncApp,
+) {
+    cx.update(|cx| {
+        let s = me.read(cx);
+        s.tasks.iter().for_each(|task| s.stop_task(&task.id));
+    });
+    let idle = |cx: &App| me.read(cx).tasks.is_empty();
+    until(cx, |cx| idle(cx) || !me.read(cx).can_stop_tasks()).await;
+    if !cx.update(|cx| idle(cx)) {
+        return;
+    }
+    let runs: Vec<_> = cx.update(|cx| {
+        let runs = (set.members.iter()).flat_map(|m| crate::proc::runs_in(cx, scope, &m.path));
+        let runs: Vec<_> = runs.collect();
+        let stop = |p: Entity<crate::proc::Proc>| {
+            let (repo, name) = p.read_with(cx, |p, _| (p.repo.clone(), p.name.clone()));
+            crate::proc::stop(cx, &repo, &name, false)
+        };
+        runs.into_iter().map(stop).collect()
+    });
+    stop_beside(Some(me), scope, &set.id, cx).await;
+    futures::future::join_all(runs).await;
 }
 
 /// Stops `agents`, with the tasks they lead, and waits until they end.

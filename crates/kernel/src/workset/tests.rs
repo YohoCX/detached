@@ -692,3 +692,47 @@ fn check_edits_and_revocations_reload_local_and_remote_previews(cx: &mut TestApp
         .unwrap();
     p.expect(cx, "Err(NotAccepted)");
 }
+
+#[gpui::test]
+fn overlap_targets_includes_other_workspaces_on_a_remote_host(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let ws1 = sb.state.save_workspace("First".into(), None).unwrap();
+    let ws2 = sb.state.save_workspace("Second".into(), None).unwrap();
+    for ws in [&ws1, &ws2] {
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+    }
+    let make = |ws: &str, branch: &str| {
+        let path = sb.path(branch).display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", branch, &path]);
+        sessions::adopt(&sb.state, ws, branch, &[path]).unwrap()
+    };
+    let one = make(&ws1, "one");
+    let two = make(&ws2, "two");
+    let (one_id, tree1, tree2) = (
+        one.id.clone(),
+        one.members[0].path.clone(),
+        two.members[0].path.clone(),
+    );
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let scope = |ws: String| {
+        crate::calls::Scope::remote("home".into(), ws, || async {
+            Err(detached_core::error::Error::Other("unused".into()))
+        })
+    };
+    let (s1, s2) = (scope(ws1), scope(ws2));
+    let id1 = s1.id().clone();
+    cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.project(s1, vec![], std::collections::HashMap::new(), vec![one], cx);
+            w.project(s2, vec![], std::collections::HashMap::new(), vec![two], cx);
+        });
+    });
+    let (_, checkouts) = cx.read(|cx| overlap_targets(cx, &id1, &one_id));
+    assert!(checkouts.contains(&tree1));
+    assert!(checkouts.contains(&tree2));
+}

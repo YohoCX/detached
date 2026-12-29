@@ -33,7 +33,7 @@ pub(super) fn room(menu: bool, window: &Window, cx: &App) -> Pixels {
     } else {
         space::SM
     };
-    window.viewport_size().width - left - space::SM - HAIR * 2.
+    kit::frame::inner_width(window) - left - space::SM - HAIR * 2.
 }
 
 pub(super) fn parts(

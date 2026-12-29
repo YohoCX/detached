@@ -84,14 +84,16 @@ pub(super) fn open_forwarded(window: &mut Window, cx: &mut App) {
 
 pub fn open_for(machine: Machine, window: &mut Window, cx: &mut App) {
     let page = page_for(machine, cx);
-    if pages::floating(window, cx).is_some_and(|p| p.id == pages::PORTS) {
-        pages::replace_over(page, window, cx);
-        return;
+    match pages::floating(window, cx).is_some_and(|p| p.id == pages::PORTS) {
+        true => pages::replace_over(page, window, cx),
+        false => pages::open_page(page, window, cx),
     }
-    pages::open_page(page, window, cx);
     // Whoever opens it still gives the focus back to where it was.
     window.defer(cx, |window, cx| {
-        let view = pages::view(window, cx).and_then(|v: AnyView| v.downcast::<Ports>().ok());
+        let view = match pages::floating_view::<Ports>(pages::PORTS, window, cx) {
+            Some(view) => Some(view),
+            None => pages::view(window, cx).and_then(|v: AnyView| v.downcast().ok()),
+        };
         if let Some(view) = view {
             window.focus(&view.read(cx).focus.clone(), cx);
         }

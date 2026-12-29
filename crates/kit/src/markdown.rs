@@ -507,7 +507,7 @@ impl Markdown {
                 acts(None, copy("md.copy", "Copy the table", table), cx)
             })
             .markdown_block_parser(|node, cx| {
-                diagram::block(node)
+                diagram::block(node, cx)
                     .or_else(|| quote::block(node, cx))
                     .or_else(|| table::block(node, cx))
             })

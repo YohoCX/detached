@@ -168,6 +168,48 @@ fn an_act_that_always_asks_refuses_always(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_agent_s_change_of_a_process_keeps_what_it_leaves_out(cx: &mut TestAppContext) {
+    use detached_core::processes::{self, Definition};
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    detached_core::secrets::save(&f.core, "qa", &[("KEY".into(), "fixture".into())]).unwrap();
+    detached_core::secrets::set_open_to_agents(&f.core, false).unwrap();
+    let mut def = Definition {
+        name: "dev".into(),
+        command: "old".into(),
+        folder: "web".into(),
+        profile: Some("qa".into()),
+        ready: Some("up".into()),
+        ..Default::default()
+    };
+    processes::save(&f.core, Path::new(&f.repo), &def).unwrap();
+    let s = chat(&f, Mode::Full, cx);
+    let act = json!({"action": "define", "args":
+        {"repo": f.repo, "name": "dev", "command": "new", "folder": "web"}});
+    let (id, danger) = waits(&s, &act_prompt(&act), cx);
+    assert_eq!(danger.row, Row::Access);
+    s.read_with(cx, |s, _| {
+        let tool = s.items.iter().find_map(|item| match item {
+            Item::Ask { id: card, tool, .. } if *card == id => Some(tool),
+            _ => None,
+        });
+        let tool = tool.unwrap();
+        assert!(tool.title.as_ref().unwrap().starts_with("Change the"));
+        let shown = json!({"repo": f.repo, "name": "dev", "command": "new"});
+        assert_eq!(tool.input, Some(shown));
+    });
+    assert!(answer(&s, &id, Answer::Once, cx).contains("Saved"));
+    def.command = "new".into();
+    let saved = || processes::get(&f.core, Path::new(&f.repo), "dev").unwrap();
+    assert_eq!(saved(), def);
+    let act = json!({"action": "define", "args": {"repo": f.repo, "name": "dev",
+        "command": "new", "folder": "", "profile": "", "ready": ""}});
+    assert!(turn(&s, &act_prompt(&act), cx).contains("Saved"));
+    (def.folder, def.profile, def.ready) = Default::default();
+    assert_eq!(saved(), def);
+}
+
+#[gpui::test]
 fn a_worker_s_force_push_waits_for_the_owner_and_not_for_its_lead(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (lead, checkout) = conductor(&f, cx);
@@ -337,11 +379,36 @@ fn a_mission_drops_what_it_made_without_asking(cx: &mut TestAppContext) {
     assert!(turn(&lead, drop, cx).contains("ran dropdb shop"));
 }
 
+/// A repository `docs` that agents only read, with a page in it.
+fn only_read(f: &Fixture) -> String {
+    let docs = f.dir.path().join("docs");
+    std::fs::create_dir_all(docs.join(".git")).unwrap();
+    std::fs::write(docs.join("a.md"), "a").unwrap();
+    let docs = docs.display().to_string();
+    detached_core::knowledge::add_folder(&f.core, None, docs.clone(), true).unwrap();
+    docs
+}
+
+#[gpui::test]
+fn what_is_only_read_is_written_in_no_mode(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let docs = only_read(&f);
+    for mode in [Mode::Auto, Mode::Full] {
+        let s = chat(&f, mode, cx);
+        let said = turn(&s, &format!("bash rm {docs}/a.md"), cx);
+        let why = "docs is a read-only knowledge base repository.";
+        assert!(said.contains(why), "{said}");
+        let read = format!("cat {docs}/a.md");
+        assert!(turn(&s, &format!("bash {read}"), cx).contains(&format!("ran {read}")));
+    }
+}
+
 #[gpui::test]
 fn asks_reach_the_chat_in_the_order_they_came(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     served(&f);
     let mut spec = f.spec(Kind::Chat);
+    let kb = only_read(&f);
     spec.guard = cx.update(|cx| guard::guard(&spec, &crate::host::Identity::owner(), cx));
     let (tx, asked) = std::sync::mpsc::channel();
     let mut events = guard::guarded(
@@ -352,17 +419,32 @@ fn asks_reach_the_chat_in_the_order_they_came(cx: &mut TestAppContext) {
             }
         }),
     );
+    let (said, answers) = std::sync::mpsc::channel();
     // Only the first has a repository to read before it goes on.
-    for (id, command) in [("a", "git push origin main"), ("b", "ls"), ("c", "make")] {
+    let barred = format!("rm {kb}/a.md");
+    for (id, command) in [
+        ("a", "git push origin main"),
+        ("b", "ls"),
+        ("barred", &barred),
+        ("c", "make"),
+    ] {
+        let said = said.clone();
         let tool = backend::Tool {
             id: id.into(),
             input: Some(json!({"command": command})),
             ..Default::default()
         };
         let ask = Box::new(backend::Ask::action(tool, None));
-        events(Event::Ask(ask, backend::Reply::new(|_| {})));
+        let reply = backend::Reply::new(move |answer| _ = said.send((id, answer)));
+        events(Event::Ask(ask, reply));
     }
     let asked: Vec<_> = (0..3).map(|_| asked.recv().unwrap()).collect();
     let came = [("a", true), ("b", false), ("c", false)];
     assert_eq!(asked, came.map(|(id, danger)| (id.to_string(), danger)));
+    let refused = answers.iter().find_map(|(id, answer)| match answer {
+        backend::Answer::Refuse(why) => Some((id, why)),
+        _ => None,
+    });
+    let why = "docs is a read-only knowledge base repository.".into();
+    assert_eq!(refused, Some(("barred", why)));
 }

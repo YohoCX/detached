@@ -7,23 +7,25 @@ use detached_core::plugins::files::MAX_TEXT_BYTES;
 use futures::future::{self, Either};
 use futures::pin_mut;
 use gpui_kit::Task;
-use kernel::calls::Scope;
 use kit::code::{Word, Words};
+
+use super::File;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// Typing on drops the question before it is asked.
 const PAUSE: Duration = Duration::from_millis(60);
 
-pub(super) fn make_words(scope: Scope, plugin: String, path: String) -> Words {
+pub(super) fn make_words(file: File, plugin: String) -> Words {
     Rc::new(move |text, line, column, _, cx| {
         if text.len() > MAX_TEXT_BYTES {
             return Task::ready(Vec::new());
         }
-        let (scope, plugin, path) = (scope.clone(), plugin.clone(), path.clone());
+        let (file, plugin) = (file.clone(), plugin.clone());
         kernel::spawn_or(cx, Vec::new, async move |cx| {
             cx.background_executor().timer(PAUSE).await;
-            let query =
-                cx.update(|cx| scope.plugin_file_complete(cx, plugin, path, text, line, column));
+            let query = cx.update(|cx| {
+                (file.scope).plugin_file_complete(cx, plugin, file.opened(cx), text, line, column)
+            });
             let timeout = cx.background_executor().timer(TIMEOUT);
             pin_mut!(query, timeout);
             let Ok(result) = (match future::select(query, timeout).await {

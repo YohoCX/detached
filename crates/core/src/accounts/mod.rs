@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::forge;
 use crate::git::runner::Cred;
 use crate::said::{Denied, NO_TOKEN};
+use crate::settings::kept;
 use crate::state::AppState;
 use crate::types::{Account, AccountInput, HostAccount, VerifyResult};
 
@@ -148,7 +149,7 @@ pub fn repo_accounts(state: &AppState, repo: &Path) -> Result<Vec<HostAccount>> 
     let over = repo_override(state, repo);
     let mut hosts: Vec<HostAccount> = vec![];
     for (name, url) in &remotes {
-        let Some((host, account, ambiguous)) = resolve(&accounts, over.as_deref(), url) else {
+        let Some((host, account, fits)) = resolve(&accounts, over.as_deref(), url) else {
             continue;
         };
         match hosts.iter_mut().find(|h| h.host == host) {
@@ -158,7 +159,8 @@ pub fn repo_accounts(state: &AppState, repo: &Path) -> Result<Vec<HostAccount>> 
                 host,
                 remotes: vec![name.clone()],
                 account_id: account.map(|a| a.id.clone()),
-                ambiguous,
+                ambiguous: account.is_none() && fits.len() > 1,
+                fits: Some(fits.iter().map(|a| a.id.clone()).collect()),
             }),
         }
     }
@@ -201,8 +203,8 @@ pub fn credentials(state: &AppState, repo: &Path, remote_urls: &[String]) -> Res
 }
 
 fn repo_override(state: &AppState, repo: &Path) -> Option<String> {
-    let s = state.settings.lock().unwrap();
-    s.repo_accounts.get(repo.to_str()?).cloned()
+    let s = state.get_settings();
+    kept(&s.repo_accounts, repo).next().cloned()
 }
 
 /// A remote URL's host and path (`/group/app.git`). The host is lowercased and keeps its port for
@@ -276,12 +278,12 @@ fn https(url: &str) -> Option<(String, String)> {
 }
 
 /// The https host of `url`, its account (override first, else the only fitting one) and
-/// whether several accounts fit with no override.
+/// every account that fits.
 fn resolve<'a>(
     accounts: &'a [Account],
     over: Option<&str>,
     url: &str,
-) -> Option<(String, Option<&'a Account>, bool)> {
+) -> Option<(String, Option<&'a Account>, Vec<&'a Account>)> {
     let remote = parse_remote(url).filter(|r| !r.ssh)?;
     let fits: Vec<&Account> = accounts.iter().filter(|a| fits(a, &remote)).collect();
     let account = match fits.iter().find(|a| Some(a.id.as_str()) == over) {
@@ -289,5 +291,5 @@ fn resolve<'a>(
         None if fits.len() == 1 => Some(fits[0]),
         None => None,
     };
-    Some((remote.host, account, account.is_none() && fits.len() > 1))
+    Some((remote.host, account, fits))
 }

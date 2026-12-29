@@ -68,11 +68,44 @@ pub enum SettingsEdit {
 }
 
 impl SettingsEdit {
+    /// It asks a server, or touches what the workspaces show.
+    pub(super) fn is_of_account(&self) -> bool {
+        matches!(self, Self::SaveAccount(_) | Self::RemoveAccount(_))
+    }
+
     pub(super) fn level(&self) -> u32 {
         match self {
             Self::Asks(..) | Self::AskAgain(_) | Self::NewMissions(_) | Self::Price { .. } => 1,
-            Self::AgentEnvironments(_) => 2,
+            Self::AgentEnvironments(_)
+            | Self::RepoDefault {
+                edit: DefaultEdit::TrustPart(_),
+                ..
+            }
+            | Self::RepoException {
+                edit: ExceptionEdit::TrustPart(_),
+                ..
+            } => 2,
             _ => 0,
+        }
+    }
+
+    /// The same for a machine that knows only the whole of a trust.
+    fn whole(self, settings: &Settings) -> Self {
+        match self {
+            Self::RepoDefault { workspace, edit } => Self::RepoDefault {
+                edit: edit.whole(settings, &workspace),
+                workspace,
+            },
+            Self::RepoException {
+                workspace,
+                repo,
+                edit,
+            } => Self::RepoException {
+                edit: edit.whole(settings, &workspace, &repo),
+                workspace,
+                repo,
+            },
+            edit => edit,
         }
     }
 }
@@ -86,6 +119,11 @@ impl Scope {
     }
 
     pub fn edit_settings(&self, cx: &App, edit: SettingsEdit) -> Task<Result<Option<Account>>> {
+        let older = matches!(self.connection(), Ok(Some(c)) if c.version.level < edit.level());
+        let edit = match crate::settings::Settings::in_scope(cx, self.id()) {
+            Some(settings) if older => edit.whole(settings),
+            _ => edit,
+        };
         self.edit(cx, Call::EditSettings(edit), |reply| match reply {
             Reply::Written => Ok(None),
             Reply::AccountSaved(account) => Ok(Some(account)),
@@ -128,13 +166,14 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     // The repositories whose merge requests may be read as someone else from now on.
     let read_anew = match &edit {
-        SettingsEdit::SaveAccount(_) | SettingsEdit::RemoveAccount(_) => Some(None),
+        edit if edit.is_of_account() => Some(None),
         SettingsEdit::ForgeAccount { repo, .. } | SettingsEdit::RepoAccount { repo, .. } => {
             Some(Some(repo.clone()))
         }
         _ => None,
     };
-    let done = blocking::run(cx, move || {
+    let asks = edit.is_of_account();
+    let work = move || {
         match edit {
             SettingsEdit::SaveAccount(input) => {
                 return api::sign_in(&core, input).map(Reply::AccountSaved);
@@ -179,7 +218,11 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             }
         }
         Ok(Reply::Written)
-    });
+    };
+    let done = match asks {
+        true => blocking::run(cx, work),
+        false => blocking::save(cx, work),
+    };
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
@@ -188,7 +231,11 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             if result.is_ok() {
                 cx.update(|cx| match read_anew {
                     Some(None) => crate::invalidate::mr_remotes(cx),
-                    Some(Some(repo)) => crate::invalidate::mr_remote(cx, repo),
+                    Some(Some(repo)) => {
+                        for repo in crate::invalidate::checkouts_of(cx, &repo) {
+                            crate::invalidate::mr_remote(cx, repo);
+                        }
+                    }
                     None => {}
                 });
             }

@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use detached_core::backend::{self, Prompt};
 use detached_core::error::Result;
 use detached_core::host::{Act, AskLeadAct};
 use detached_core::said::Why;
@@ -22,8 +23,9 @@ use gpui::{App, AsyncApp, Entity, EntityId, Task, WeakEntity};
 use serde_json::Value;
 
 use super::access::Room;
-use super::{Item, SendMode, Session, Sessions, work};
+use super::{Item, SendMode, Session, Sessions, Submission, work};
 use crate::calls::ScopeId;
+use crate::council::live;
 use crate::inbox::{self, DETACHED};
 use crate::invalidate;
 use crate::resource::On;
@@ -62,6 +64,8 @@ struct Control {
     rests: bool,
     poke: mpsc::UnboundedSender<()>,
     worker: Option<WeakEntity<Session>>,
+    /// The notes its turn was given, by the receipts of their messages; its prompt has none.
+    given: Vec<(Option<String>, Vec<String>)>,
     op: Option<blocking::QueryId>,
     _run: Task<()>,
 }
@@ -72,6 +76,11 @@ fn plans(cx: &App) -> &Plans {
 
 fn plans_mut(cx: &mut App) -> &mut Plans {
     &mut cx.global_mut::<Sessions>().plans
+}
+
+/// Whether a mission takes places under the owner's limit at the moment; councils are poked after it.
+pub(crate) fn claiming(cx: &App) -> bool {
+    plans(cx).claims.try_lock().is_none()
 }
 
 /// The lead's `track`: changes the list, or only reads it.
@@ -240,6 +249,8 @@ struct Seen {
     idle: Option<String>,
     /// What to tell the lead of tasks that wait for a limit now.
     limited: Option<String>,
+    /// The work of closed tasks that did not come in.
+    stays: Vec<String>,
 }
 
 async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
@@ -287,11 +298,17 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             let (list, started) = tasks::claim(&core, &ws, &id, hold)?;
             let limited = limit_waits(&before, &list);
             let idle = tasks::idle_news(&core, &ws, &id)?;
-            let gone: Vec<_> = (list.over.iter())
-                .filter(|run| !open.contains(&run.tree))
-                .filter(|run| tasks::tree::remove(&core, run).is_ok())
-                .cloned()
-                .collect();
+            let (mut gone, mut stays) = (vec![], vec![]);
+            for run in list.over.iter().filter(|run| !open.contains(&run.tree)) {
+                let Ok(kept) = tasks::tree::remove(&core, run) else {
+                    continue;
+                };
+                let id = run.branch.rsplit('/').next().and_then(|id| id.parse().ok());
+                let title = id.and_then(|id| Some(list.task(id)?.title.as_str()));
+                let title = title.unwrap_or("A task");
+                stays.extend(kept.iter().map(|branch| tasks::tree::stays(title, branch)));
+                gone.push(run.clone());
+            }
             if !gone.is_empty() {
                 tasks::change(&core, &ws, &id, |list| {
                     list.over.retain(|run| !gone.contains(run));
@@ -305,6 +322,7 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
                 held: held.get(),
                 idle,
                 limited,
+                stays,
             })
         })
     });
@@ -331,8 +349,12 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
                 }
             }
         }
+        for text in &seen.stays {
+            crate::activity::say(text.clone(), false, cx);
+        }
         if let Some(lead) = &seen.list.lead {
-            for text in seen.limited.into_iter().chain(seen.idle) {
+            let stays = (!seen.stays.is_empty()).then(|| seen.stays.join("\n"));
+            for text in seen.limited.into_iter().chain(seen.idle).chain(stays) {
                 wake(cx, owner, &lead.id, text);
             }
         }
@@ -341,9 +363,12 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
         }
     });
     drop(claiming);
-    for task in seen.list.running() {
-        tell(cx, owner, task).await?;
-    }
+    cx.update(|cx| {
+        live::poke(cx, None);
+        for task in seen.list.running() {
+            tell(cx, owner, task);
+        }
+    });
     Ok(())
 }
 
@@ -400,31 +425,31 @@ fn look_later(cx: &mut App, owner: Owner) {
     .detach();
 }
 
-/// Steers a task's new notes into its running worker; one between turns reads them itself.
-async fn tell(cx: &mut AsyncApp, owner: &Owner, task: &Entry) -> Result<()> {
-    let notes = task.run.as_ref().map_or(&[][..], |r| &r.notes);
-    if notes.is_empty() {
-        return Ok(());
+/// Steers a task's new notes into its running worker; one between turns reads them itself. They
+/// stay in the list until the turn is over, so what the agent did not take goes in the next one.
+fn tell(cx: &mut App, owner: &Owner, task: &Entry) {
+    let Some(control) = plans_mut(cx).runs.get_mut(&(owner.1.clone(), task.id)) else {
+        return;
+    };
+    let mut new = task.run.clone().unwrap_or_default();
+    for (_, given) in &control.given {
+        new.told(given);
     }
-    let told = cx.update(|cx| {
-        let run = plans(cx).runs.get(&(owner.1.clone(), task.id));
-        let worker = run.and_then(|c| c.worker.as_ref()?.upgrade())?;
-        (worker.read(cx).send_mode() == SendMode::Steer).then(|| {
-            worker.update(cx, |s, cx| s.steer(notes.join("\n\n"), cx));
-        })
-    });
-    if told.is_none() {
-        return Ok(());
+    let worker = control.worker.as_ref().and_then(WeakEntity::upgrade);
+    let Some(worker) = worker.filter(|_| !new.notes.is_empty()) else {
+        return;
+    };
+    if worker.read(cx).send_mode() != SendMode::Steer {
+        return;
     }
-    let (n, id) = (notes.len(), task.id);
-    let done = cx.update(|cx| {
-        change(cx, owner, move |list| {
-            let run = list.tasks.iter_mut().find(|t| t.id == id)?.run.as_mut()?;
-            run.notes.drain(..n.min(run.notes.len()));
-            Some(())
-        })
+    let receipt = backend::random();
+    let words = Prompt::from(new.notes.join("\n\n"));
+    if let Some(control) = plans_mut(cx).runs.get_mut(&(owner.1.clone(), task.id)) {
+        control.given.push((Some(receipt.clone()), new.notes));
+    }
+    worker.update(cx, |s, cx| {
+        s.steer(Submission::new(words, Some(receipt)), cx)
     });
-    done.await.map(|_| ())
 }
 
 /// Changes the list in the runner's name and shows it.
@@ -552,25 +577,58 @@ pub fn task_title(cx: &App, worker: EntityId) -> Option<String> {
     Some(runs.find(does)?.title.clone())
 }
 
-/// The lead goes on as conversation `new`.
-pub(super) fn lead_moved(
-    cx: &mut App,
-    owner: Option<Owner>,
-    old: String,
-    new: String,
-) -> Task<Result<()>> {
-    let Some(owner) = owner else {
+/// The lead goes on as the conversation of `s`.
+pub(super) fn lead_moved(cx: &mut App, s: &Session, old: String) -> Task<Result<()>> {
+    let (Some(owner), Some(new)) = (s.who.workset.clone(), lead(s)) else {
         return Task::ready(Ok(()));
     };
     let led = |c: &&mut Control| c.lead.as_ref() == Some(&old);
     for run in plans_mut(cx).runs.values_mut().filter(led) {
-        run.lead = Some(new.clone());
+        run.lead = Some(new.id.clone());
     }
     change(cx, &owner, move |list| {
         if let Some(lead) = list.lead.as_mut().filter(|l| l.id == old) {
-            lead.id = new;
+            *lead = new;
         }
     })
+}
+
+/// Tasks that start from now on take the model and the effort of `s`, when it leads them.
+pub(super) fn lead_works_on(s: &Session, cx: &mut App) {
+    let owner = (s.who.workset.clone()).filter(|_| s.spec.session_chat && !s.is_mirror());
+    let (Some(owner), Some(now)) = (owner, lead(s)) else {
+        return;
+    };
+    let (core, (ws, id)) = (crate::core(cx).clone(), owner.clone());
+    let saved = blocking::run(cx, move || {
+        let other = |l: &Lead| l.id == now.id && (&l.model, &l.effort) != (&now.model, &now.effort);
+        if !tasks::list(&core, &ws, &id)?
+            .lead
+            .as_ref()
+            .is_some_and(other)
+        {
+            return Ok(false);
+        }
+        tasks::change(&core, &ws, &id, |list| {
+            if let Some(lead) = list.lead.as_mut().filter(|l| l.id == now.id) {
+                (lead.model, lead.effort) = (now.model, now.effort);
+            }
+            Ok(true)
+        })
+        .map(|(_, saved)| saved)
+    });
+    crate::spawn(cx, async move |cx| {
+        let saved: Result<bool> = saved.await;
+        cx.update(|cx| match saved {
+            Ok(true) => changed(cx, &owner),
+            Ok(false) => {}
+            Err(e) => {
+                let text = format!("The tasks do not know the new model of their chat. {e}");
+                crate::activity::background(text, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The title of a task at work in one of `homes`, or in any of the mission's.

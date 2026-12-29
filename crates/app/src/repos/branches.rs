@@ -46,24 +46,35 @@ pub fn toggle(window: &mut Window, cx: &mut App) {
 }
 
 pub fn open_for(intent: Intent, repo: Option<String>, window: &mut Window, cx: &mut App) {
-    let w = Workspace::get(cx);
-    let target = repo.as_deref().or_else(|| w.session_current());
-    if let Some(path) = target.filter(|p| w.is_read_only(p)) {
-        let name = w.name_of(path).to_owned();
-        kernel::activity::say(format!("{name} is read only"), true, cx);
+    let target = (repo.clone()).or_else(|| Workspace::get(cx).session_current().map(Into::into));
+    if target.is_some_and(|path| refuses(&path, cx)) {
         return;
     }
     let state = cx.new(|cx| BranchState::new(intent, repo, cx));
     if intent == Intent::New {
-        let from = ("HEAD".into(), state.read(cx).head.clone());
+        let from = state.read(cx).from(cx);
         sheets::new_branch(state, from, "", window, cx);
     } else {
         list::open(state, window, cx);
     }
 }
 
+/// Says so when `repo` is only read.
+fn refuses(repo: &str, cx: &mut App) -> bool {
+    let w = Workspace::get(cx);
+    let read_only = w.is_read_only(repo);
+    if read_only {
+        let name = w.name_of(repo).to_owned();
+        kernel::activity::say(format!("{name} is read only"), true, cx);
+    }
+    read_only
+}
+
 /// The sheet for a branch of `repo` that starts at the commit `sha`.
 pub fn new_branch_at(repo: &str, sha: &str, window: &mut Window, cx: &mut App) {
+    if refuses(repo, cx) {
+        return;
+    }
     let state = cx.new(|cx| BranchState::new(Intent::New, Some(repo.to_owned()), cx));
     let from = (sha.to_owned(), kit::fmt::short_sha(sha, 8).to_owned());
     sheets::new_branch(state, from, "", window, cx);

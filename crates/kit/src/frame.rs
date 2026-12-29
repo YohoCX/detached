@@ -14,6 +14,7 @@ pub use bar::{
 };
 pub use closer::{closer, whole};
 pub(crate) use edge::init;
+pub use edge::inner_width;
 pub use hints::{KeyGroup, Labels, next_keys};
 pub use split::{Split, split, stretch};
 pub use window::{Frame, Rail, frame, narrow, rail};

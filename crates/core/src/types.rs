@@ -4,6 +4,10 @@ pub use crate::git::discovery::RepoInfo;
 use crate::said::{Denied, Hold};
 use serde::{Deserialize, Serialize};
 
+mod pipelines;
+
+pub use pipelines::*;
+
 /// Tracked changes by destination path. Binary files have no line counts.
 pub type WorkingLineCounts = std::collections::HashMap<String, Option<(usize, usize)>>;
 
@@ -212,6 +216,9 @@ pub struct HostAccount {
     pub account_id: Option<String>,
     /// Several accounts on this host and no override.
     pub ambiguous: bool,
+    /// The accounts git may use here; `None` from an older host and for merge requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -234,12 +241,26 @@ pub enum Side {
     rename_all_fields = "camelCase"
 )]
 pub enum Content {
-    Text { text: String },
+    Text {
+        text: String,
+        /// Why it cannot be edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed: Option<String>,
+    },
     Binary,
-    TooLarge { size: u64 },
+    TooLarge {
+        size: u64,
+    },
     Missing,
-    Submodule { commit: String },
-    Conflicted { text: String },
+    Submodule {
+        commit: String,
+    },
+    Conflicted {
+        text: String,
+        /// One side deleted the file, so the text has no marks to resolve.
+        #[serde(default)]
+        deleted: bool,
+    },
 }
 
 /// What `compare_base` resolved: diff `merge_base` against the working tree for an MR-like view.
@@ -524,6 +545,11 @@ pub struct MergeRequest {
     pub has_conflicts: bool,
     pub blocking: Option<Hold>,
     pub merge_methods: Vec<MergeMethod>,
+    /// Whether the request itself asks to be squashed, and to delete its branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub squash: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_source_branch: bool,
     pub can_delete_source_branch: bool,
     /// Set to merge when the pipeline succeeds.
     pub auto_merge: bool,
@@ -533,6 +559,22 @@ pub struct MergeRequest {
     pub project_url: String,
     /// Unix seconds.
     pub updated: i64,
+}
+
+impl MergeRequest {
+    /// `!N` on GitLab, `#N` on GitHub.
+    pub fn label(&self) -> String {
+        let gitlab = matches!(self.provider, Provider::Gitlab | Provider::GitlabSelfHosted);
+        format!("{}{}", if gitlab { '!' } else { '#' }, self.number)
+    }
+
+    /// How it is merged until somebody picks: squashed when it asks for that and may be.
+    pub fn method(&self) -> MergeMethod {
+        match self.squash && self.merge_methods.contains(&MergeMethod::Squash) {
+            true => MergeMethod::Squash,
+            false => (self.merge_methods.first().cloned()).unwrap_or(MergeMethod::Merge),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -676,6 +718,9 @@ pub struct NewMr {
     pub target_branch: String,
     /// The last commit's subject.
     pub title: String,
+    /// The request that is open for the branch already, as its server writes its number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -685,112 +730,6 @@ pub struct CreateMr {
     pub description: String,
     pub target_branch: String,
     pub draft: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Pipeline {
-    pub id: u64,
-    /// GitHub Actions workflow that owns this run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_id: Option<u64>,
-    /// Job and pipeline actions address this project.
-    pub project: Project,
-    pub status: PipelineStatus,
-    #[serde(rename = "ref")]
-    pub ref_: String,
-    pub sha: String,
-    /// `push`, `merge_request_event`, `workflow_dispatch`, …
-    pub source: String,
-    pub created: i64,
-    pub started: Option<i64>,
-    pub finished: Option<i64>,
-    pub web_url: String,
-    pub cancellable: bool,
-    pub retryable: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Stage {
-    /// On GitHub the workflow's name.
-    pub name: String,
-    pub status: PipelineStatus,
-    pub jobs: Vec<Job>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Step {
-    pub name: String,
-    pub status: PipelineStatus,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Job {
-    pub id: u64,
-    pub name: String,
-    pub status: PipelineStatus,
-    /// Seconds.
-    pub duration: Option<u64>,
-    pub allow_failure: bool,
-    pub cancellable: bool,
-    pub playable: bool,
-    pub retryable: bool,
-    /// The log can be followed while the job runs (GitLab).
-    pub live_log: bool,
-    pub web_url: String,
-    /// GitHub's steps; empty on GitLab.
-    pub steps: Vec<Step>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub enum PipelineAction {
-    Retry,
-    /// GitHub: re-run the failed jobs.
-    RetryFailed,
-    Cancel,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub enum JobAction {
-    Retry,
-    Cancel,
-    Play,
-}
-
-/// A GitHub workflow that `run_pipeline` can dispatch.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Workflow {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct RunPipeline {
-    pub project: Project,
-    pub branch: String,
-    pub workflow: Option<String>,
-    /// GitLab variables, or GitHub workflow inputs.
-    pub variables: Vec<(String, String)>,
-}
-
-/// Log bytes from `offset`; the next call starts at `next`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct JobLogChunk {
-    pub text: String,
-    pub next: u64,
-    /// The job has finished and the log is whole.
-    pub complete: bool,
-    /// The host can return another page immediately.
-    #[serde(default)]
-    pub more: bool,
 }
 
 #[cfg(test)]

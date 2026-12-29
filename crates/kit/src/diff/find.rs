@@ -30,14 +30,16 @@ impl Searched for State {
         (self.file.clone(), self.mode)
     }
 
-    fn is_same(a: &(File, Mode), b: &(File, Mode)) -> bool {
-        Arc::ptr_eq(&a.0.0, &b.0.0) && a.1 == b.1
+    fn is_current(&self, text: &(File, Mode), _: &App) -> bool {
+        Arc::ptr_eq(&text.0.0, &self.file.0) && text.1 == self.mode
     }
 
     fn places((file, mode): &(File, Mode), words: &Regex) -> Vec<Place> {
         let mut places = Vec::new();
         for (row, content) in rows(file, *mode).into_iter().enumerate() {
-            let Row::Code(pair) = content else { continue };
+            let Row::Code(pair, _) = content else {
+                continue;
+            };
             for side in [Side::Old, Side::New] {
                 let Some(ix) = pair.on(side) else { continue };
                 if side == Side::New || pair.changed {
@@ -80,8 +82,10 @@ impl Searched for State {
             self.list.scroll_to_reveal_item(row);
         }
         if self.mode == Mode::Unified {
-            let line = &self.file.line(place.side, place.ix).shown;
-            let [from, to] = [place.start, place.end].map(|at| self.along_to(&line[..at]));
+            let (shown, cut) = self.file.line(place.side, place.ix).drawn();
+            let end = cut.unwrap_or(shown.len());
+            let [from, to] =
+                [place.start, place.end].map(|at| self.along_to(&shown[..at.min(end)]));
             let (left, width) = (-self.along.offset().x, self.along.bounds().size.width);
             // The numbers take some of the width.
             if from < left || to > left + width * 0.7 {

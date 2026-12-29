@@ -1,5 +1,5 @@
 pub mod files;
-mod output;
+pub mod output;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -41,6 +41,8 @@ pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
 fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
     if dev_dirs(cx) != dirs {
         cx.set_global(DevDirs(dirs));
+        // Who asks whether there is a tracker looks again.
+        Settings::global(cx).update(cx, |_, cx| cx.notify());
     }
 }
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
@@ -1043,7 +1045,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
                     entry.running_op = None;
                 }
             }
-            if output::finish_schedule(&scope_ws, &repo_route, &key.plugin, &label, result, cx) {
+            if output::finish_schedule(&scope_ws, &repo_route, &key, &label, result, cx) {
                 sync_schedules(true, cx);
             }
         });

@@ -1,12 +1,14 @@
 //! What one sets, and where it holds.
 
+use detached_core::adapters;
 use detached_core::asks::{self, Allowed, Row};
+use detached_core::chat_settings::Preset;
 use detached_core::types::{AccountInput, Provider};
 use detached_core::{api, secrets};
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere, own};
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 everywhere!(limits_hold_after_a_restart, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
@@ -68,6 +70,19 @@ everywhere!(
         me.sees("run.log");
     }
 );
+
+everywhere!(two_names_are_hidden_one_right_after_the_other, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Repositories", "Hidden files");
+    me.press_field("A name to hide");
+    me.types("logs");
+    me.press_and_at_once("Hide", &["secondary-a", "t", "m", "p"]);
+    me.sees("Show again");
+    me.press("Hide");
+    me.comes_to("the second one is not hidden", |look| {
+        look.times("Show again") == 2
+    });
+});
 
 #[test]
 fn a_page_follows_what_is_set_at_the_other_machine() {
@@ -175,6 +190,41 @@ everywhere!(an_environment_says_where_its_variables_come_from, |place| {
     me.sees_no("TOKEN");
 });
 
+everywhere!(
+    a_value_not_saved_is_told_once_settings_are_closed,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        me.opens_settings("Connections", "Environments");
+        environment(me, "dev", &[("HOST", "a")]);
+        me.sees("HOST");
+        me.press("New");
+        me.press_field("Name");
+        me.types("dev");
+        me.press_field("Variable");
+        me.types("PORT");
+        me.press_and_at_once("Save", &["escape", "escape"]);
+        me.sees("dev is there already");
+    }
+);
+
+#[test]
+fn environments_begin_anew_when_their_key_is_gone() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let vars = [("HOST".into(), "a".into())];
+        secrets::save(&sb.state, "staging", &vars).unwrap();
+        sb.state.tokens.delete("env-store-key").unwrap();
+    });
+    me.opens_settings("Connections", "Environments");
+    me.sees("staging");
+    environment(me, "dev", &[("PORT", "1")]);
+    me.sees("PORT");
+    me.sees("secrets could not be read and was moved aside");
+    assert!(me.sb.state.data_dir.join("secrets.bad").exists());
+    me.press_by("staging", "Remove");
+    me.press_by("Cancel", "Remove");
+    me.sees_no("staging");
+}
+
 everywhere!(a_new_environment_replaces_none_of_its_name, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     me.opens_settings("Connections", "Environments");
@@ -244,6 +294,35 @@ everywhere!(what_agents_may_do_in_one_repository_is_set_whole, |place| {
     me.press("api");
     me.press_by("Choose a setting to override", "Include forks");
     me.sees("Agents may work here (upstream)");
+});
+
+everywhere!(two_quick_changes_of_what_agents_may_do_both_stay, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    // So tall that the page needs no scrolling.
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Agents may work here");
+    me.has_set("Agents may work here", "on");
+    let mut busy = None;
+    match place {
+        Place::OtherMachine => me.over_there(|me| busy = Some(me.has_no_free_thread())),
+        _ => busy = Some(me.has_no_free_thread()),
+    }
+    me.press("Include forks");
+    me.press_field("Trusted remote");
+    me.types("upstream");
+    me.press("Save");
+    drop(busy);
+    me.has_set("Include forks", "on");
+    if place == Place::OtherMachine {
+        // One on 0.11.3 gets the whole of it.
+        me.is_older_there(Some(1));
+        me.press("Include forks");
+        me.has_set("Include forks", "off");
+    }
+    me.restarts();
+    me.opens_settings("Repositories", "Repositories");
+    me.finds_written("upstream");
 });
 
 everywhere!(
@@ -438,6 +517,31 @@ fn a_broken_file_of_settings_is_told_of_and_kept() {
     }
 }
 
+#[test]
+fn what_a_power_cut_broke_is_told_of_and_the_work_goes_on() {
+    let broken = [("messages.json", ""), ("sessions.json", r#"[{"id"#)];
+    let work = r#"Mend it
+fake: act {"action": "track", "args": {"items": [{"title": "Mend the page", "brief": "fake: write mended.txt ok\u003b commit mended\u003b report-step Mended it"}]}}"#;
+    let me = &mut begins_over(Place::Here, work, "{}", |sb, api| {
+        common::mark_trusted(sb, api);
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
+        for (file, text) in broken {
+            std::fs::write(sb.state.data_dir.join(file), text).unwrap();
+        }
+    });
+    for (file, text) in broken {
+        me.sees(&format!("{file} could not be read and was moved aside"));
+        let kept = me.sb.state.data_dir.join(format!("{file}.bad"));
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), text);
+    }
+    me.sees("1 of 1");
+    me.sees("Woken by new messages");
+    me.restarts();
+    me.goes_to("Mend it");
+    me.sees("1 of 1");
+    me.sees("Woken by new messages");
+}
+
 everywhere!(
     the_settings_of_a_repository_are_those_of_its_worktrees,
     |place| {
@@ -455,6 +559,68 @@ everywhere!(
         me.sees("As in every repository");
     }
 );
+
+everywhere!(new_missions_say_the_exact_way_that_is_kept, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let kept = |p: &mut Preset| {
+            for agent in ["claude", "codex"] {
+                p.choices(agent).mode = Some("full".into());
+            }
+        };
+        Preset::save(&sb.state, kept).unwrap();
+        let on = |c: &mut adapters::Config| c.codex = true;
+        sb.state.change_block(adapters::BLOCK, on).unwrap();
+    });
+    me.opens_settings("Agents", "New missions");
+    // Claude begins no new mission so.
+    me.has_set("Works", "On its own");
+    me.sees("Asks only before what is dangerous");
+    me.press_by("Agent", "Agent");
+    me.press("Codex");
+    me.sees("Never asks: runs everything without asking");
+    me.press("On its own");
+    me.has_set("Works", "On its own");
+    me.sees_no("Never asks");
+});
+everywhere!(a_mission_goes_by_the_account_of_its_repository, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let at = common::repo(sb, "web");
+        let url = "https://git.example/shop/web.git";
+        sb.git(&at, &["remote", "add", "origin", url]);
+        let tree = sb.path("work/retry").display().to_string();
+        sb.git(&at, &["worktree", "add", "-qb", "retry", &tree]);
+        for label in ["Mine", "Of the shop"] {
+            let account = AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                label: label.into(),
+                base_url: "https://git.example".into(),
+                username: "dev".into(),
+                token: Some("t".into()),
+            };
+            api::save_account(&sb.state, account).unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.press("Settings…");
+    me.press_by("Merge requests, git.example", "Account");
+    me.press("Of the shop");
+    me.has_set("Merge requests, git.example", "Of the shop");
+    let repo = me.sb.path("work/retry").display().to_string();
+    let goes_by_it = |me: &mut Person| {
+        let core = me.cx.update(|_, cx| kernel::core(cx).clone());
+        let hosts = api::forge_hosts(&core, &repo).unwrap().hosts;
+        let accounts = api::list_accounts(&core).unwrap();
+        let named = accounts.iter().find(|a| a.label == "Of the shop").unwrap();
+        assert_eq!(hosts[0].account_id.as_ref(), Some(&named.id));
+    };
+    match place {
+        Place::OtherMachine => me.over_there(goes_by_it),
+        _ => goes_by_it(me),
+    }
+});
 
 everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     let me = &mut Person::at(place, |sb| {
@@ -498,3 +664,69 @@ everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     me.press("Settings…");
     me.has_set("Merge requests, git.example", "Choose an account");
 });
+
+#[test]
+fn a_check_stays_in_its_field_until_its_machine_has_it() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Set up");
+    me.types("make check");
+    me.loses_the_line_at("enter");
+    me.waits(60);
+    me.has_the_line_again();
+    me.finds_written("make check");
+    me.press("Use it");
+    me.has_set("Check", "make check");
+}
+
+everywhere!(an_account_of_git_is_of_the_same_server, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let at = common::repo(sb, "api");
+        let url = "https://git.example/shop/api.git";
+        sb.git(&at, &["remote", "add", "origin", url]);
+        for (label, base_url) in [
+            ("Upper", "https://GIT.EXAMPLE"),
+            ("Other", "https://mygit.example"),
+        ] {
+            let account = AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                label: label.into(),
+                base_url: base_url.into(),
+                username: "dev".into(),
+                token: Some("t".into()),
+            };
+            api::save_account(&sb.state, account).unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Settings…");
+    me.has_set("Git over https, git.example", "Automatic");
+    me.press_by("Git over https, git.example", "Account");
+    me.sees("Upper");
+    me.sees_no("Other");
+    me.press("Upper");
+    me.has_set("Git over https, git.example", "Upper");
+});
+
+#[test]
+fn a_search_reaches_every_setting_with_the_keys() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.taps_shift_twice();
+    me.types("agent");
+    me.sees("Installed agents");
+    me.press_line("Repositories");
+    me.sees("Agents may work here");
+    me.key("/");
+    me.types("git");
+    me.comes_to("Updates", |look| look.buttons("Updates") == 1);
+    me.key("escape");
+    me.types("worktree");
+    me.sees("Adopt worktrees");
+    me.key("down");
+    me.key("enter");
+    me.sees("New worktree");
+    me.sees_no("Workspaces");
+}

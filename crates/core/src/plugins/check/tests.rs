@@ -9,7 +9,7 @@ use crate::plugins::files::{
 use crate::plugins::host::SendParams;
 use crate::plugins::pipe::RpcCall;
 use crate::plugins::rpc::Daemon;
-use crate::plugins::valid_file_name;
+use crate::plugins::{program, valid_file_name};
 
 pub(super) fn put(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -466,7 +466,7 @@ fn working_python() -> &'static str {
     } else if cfg!(windows) && ok("python") {
         "python"
     } else {
-        "python3"
+        panic!("python3 is needed for this test")
     }
 }
 
@@ -887,4 +887,136 @@ fn readme_files_section_is_short_and_every_json_block_parses() {
     ] {
         assert!(seen_methods.contains(method), "missing {method} in guide");
     }
+}
+
+fn full_schema_toml(sha: &str) -> String {
+    format!(
+        r#"detached = 3
+id = "all-fields"
+name = "All Fields"
+description = "Every field"
+version = "1.0.0"
+themes = ["theme.json"]
+[[tabs]]
+id = "rows"
+title = "Rows"
+icon = "database"
+source = ["python3", "{{plugin_dir}}/run.py"]
+columns = [["name", "Name"]]
+detail = "info"
+url = "link"
+poll_secs = 15
+[[tabs.actions]]
+id = "act"
+title = "Act"
+run = ["python3", "{{plugin_dir}}/run.py"]
+confirm = "Run?"
+[[tabs]]
+id = "term"
+title = "Term"
+icon = "square-terminal"
+tui = ["python3", "{{plugin_dir}}/run.py"]
+[[actions]]
+id = "global"
+title = "Global"
+run = ["python3", "{{plugin_dir}}/run.py"]
+confirm = "Go?"
+output = "notice"
+[[schedules]]
+id = "sched"
+every_secs = 60
+run = ["python3", "{{plugin_dir}}/run.py"]
+[worktree]
+install = ["python3", "{{plugin_dir}}/run.py"]
+teardown = ["python3", "{{plugin_dir}}/run.py"]
+profile = "dev"
+base = "main"
+copies = [".env"]
+removes = "tmp"
+[tracker]
+run = ["python3", "{{plugin_dir}}/run.py"]
+[mcp]
+run = ["python3", "{{plugin_dir}}/run.py"]
+prefix = "af"
+tools = ["ping"]
+always_confirm = ["ping"]
+exposure = "direct"
+[docs]
+run = ["python3", "{{plugin_dir}}/run.py"]
+[[files]]
+extensions = ["csv"]
+names = ["Makefile"]
+run = ["python3", "{{plugin_dir}}/run.py"]
+private = "Data"
+[[secrets]]
+name = "API_KEY"
+title = "Key"
+description = "Desc"
+required = true
+default = "x"
+[[hooks]]
+id = "hk"
+on = ["pipeline.failed"]
+branches = ["main"]
+run = ["python3", "{{plugin_dir}}/run.py"]
+[[settings]]
+key = "mode"
+title = "Mode"
+kind = "enum"
+options = ["a", "b"]
+default = "a"
+[binary.linux-x86_64]
+url = "https://example.test/bin"
+sha256 = "{sha}"
+size = 12
+"#
+    )
+}
+
+#[test]
+fn check_knows_every_key_and_the_icons_of_tabs() {
+    let full = full_schema_toml(&"a".repeat(64));
+    let dir = tempfile::tempdir().unwrap();
+    put(&dir.path().join("plugin.toml"), &full);
+    put(&dir.path().join("run.py"), "");
+    put(&dir.path().join("theme.json"), "{}");
+    assert!(check(dir.path()).is_empty(), "{:?}", check(dir.path()));
+
+    let wrong = full.replace("\"database\"", "\"bogus\"");
+    put(&dir.path().join("plugin.toml"), &wrong);
+    let problems = check(dir.path());
+    let [problem] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    assert_eq!(problem.key, "tabs[0].icon");
+    assert!(problem.message.contains("no icon bogus"), "{problems:?}");
+}
+
+#[test]
+fn a_plugin_that_ships_its_binary_is_tested_with_it() {
+    const CHILD: &str = "DETACHED_TEST_PLUGIN_BINARY";
+    let tmp = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        return crate::testutil::again(|cmd| {
+            for dir in ["CONFIG", "DATA", "CACHE"] {
+                cmd.env(format!("DETACHED_{dir}_DIR"), tmp.path().join(dir));
+            }
+            cmd.env(CHILD, "1");
+        });
+    }
+    let fixture = crate::plugins::catalog::testutil::Fixture::new();
+    let bytes = fs::read(crate::testutil::fake_mcp()).unwrap();
+    let bin = fixture.serve_binary("/mcp", &bytes);
+    let toml = format!(
+        "detached = 2\nid = \"shipped\"\nname = \"Shipped\"\n\
+         [mcp]\nrun = [\"{{binary}}\"]\n\
+         [mcp.binary.{}]\nurl = {:?}\nsha256 = {:?}\nsize = {}\n",
+        crate::update::platform(),
+        bin.url,
+        bin.sha256,
+        bin.size,
+    );
+    put(&tmp.path().join("plugin.toml"), &toml);
+    let report = test_plugin(tmp.path(), &TestOptions::default(), &Cancel::default()).unwrap();
+    assert_eq!(report.server_name.as_deref(), Some("fake-mcp"));
 }

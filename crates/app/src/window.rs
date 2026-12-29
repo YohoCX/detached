@@ -4,16 +4,21 @@
 mod confirm;
 mod float;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use gpui_kit::base::Root;
-use gpui_kit::{AnyView, AnyWindowHandle, App, Global, Window, WindowId};
+use gpui_kit::{AnyView, AnyWindowHandle, App, EntityId, Global, Window, WindowId};
 use kernel::calls::ScopeId;
 use kernel::own::{owned, set_own};
 use kernel::workspace::{self, Workspace};
 
+use crate::pages;
+
 pub(crate) use confirm::confirm;
-pub(crate) use float::{afloat, clear, float, float_over, gives_way, register, sink, sink_over};
+pub(crate) use float::{
+    afloat, clear, float, float_over, gives_way, is_afloat, register, sheet_in, sink, sink_it,
+    sink_over,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foot {
@@ -77,25 +82,58 @@ pub(crate) fn has_controls(cx: &App) -> bool {
     cx.try_global::<Controls>().is_some()
 }
 
-/// The windows in which Settings stand in place of all else.
+/// The windows in which Settings stand in place of all else, with their view.
 #[derive(Default)]
-struct Covered(HashSet<WindowId>);
+struct Covered(HashMap<WindowId, EntityId>);
 
 impl Global for Covered {}
 
-pub(crate) fn cover(window: WindowId, on: bool, cx: &mut App) {
+pub(crate) fn cover(window: WindowId, settings: Option<EntityId>, cx: &mut App) {
     let all = &mut cx.default_global::<Covered>().0;
-    match on {
-        true => all.insert(window),
-        false => all.remove(&window),
+    match settings {
+        Some(view) => all.insert(window, view),
+        None => all.remove(&window),
     };
     cx.refresh_windows();
+}
+
+/// The views that a view shows inside itself.
+#[derive(Default)]
+struct Inside(HashMap<EntityId, Vec<EntityId>>);
+
+impl Global for Inside {}
+
+/// Says as `view` is drawn what it shows inside itself, for [`in_sight`].
+pub(crate) fn shows(view: EntityId, inside: Vec<EntityId>, cx: &mut App) {
+    if cx.try_global::<Inside>().and_then(|all| all.0.get(&view)) != Some(&inside) {
+        cx.default_global::<Inside>().0.insert(view, inside);
+    }
+}
+
+/// Whether `view` is a sheet, Settings or the page of a window, or stands in one.
+pub(crate) fn in_sight(view: EntityId, cx: &App) -> bool {
+    let inside = cx.try_global::<Inside>();
+    let settings = cx.try_global::<Covered>();
+    cx.windows().iter().any(|window| {
+        let id = window.window_id();
+        let settings = settings.and_then(|all| all.0.get(&id).copied());
+        let page = settings.or_else(|| float::peeked(id, cx).or_else(|| pages::shown_in(id, cx)));
+        let mut all = float::sheets(id, cx);
+        all.extend(page);
+        while let Some(one) = all.pop() {
+            if one == view {
+                return true;
+            }
+            all.extend(inside.and_then(|all| all.0.get(&one)).into_iter().flatten());
+        }
+        false
+    })
 }
 
 pub(crate) fn covered(window: &Window, cx: &App) -> bool {
     let id = window.window_handle().window_id();
     cx.try_global::<Covered>()
-        .is_some_and(|c| c.0.contains(&id))
+        .is_some_and(|c| c.0.contains_key(&id))
 }
 
 /// The windows with a workspace, the one last in front first.

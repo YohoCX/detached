@@ -9,14 +9,12 @@ command_new crates/app/src/main.rs 2
 command_new crates/app/src/owner/service.rs 2
 px_literal crates/app/src/chat/view.rs 1
 px_literal crates/app/src/remote/pair.rs 1
-px_literal crates/app/src/sessions/changes.rs 1
 px_literal crates/app/src/shell.rs 4
-test_sleep crates/core/src/council/run.rs 2
 test_sleep crates/core/src/git/checkout.rs 1
-test_sleep crates/core/src/git/runner.rs 2
+test_sleep crates/core/src/git/runner/tests.rs 1
 test_sleep crates/core/src/search/find.rs 1
 test_sleep crates/core/src/testutil.rs 3
 test_sleep crates/fakes/src/bin/fake_acp.rs 1
 test_sleep crates/fakes/src/bin/fake_claude.rs 3
 test_sleep crates/fakes/src/bin/fake_hook.rs 1
-test_sleep crates/forge-fake/src/lib.rs 3
+test_sleep crates/forge-fake/src/lib.rs 1
