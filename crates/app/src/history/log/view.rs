@@ -263,10 +263,14 @@ impl Log {
         });
         let items = items.collect();
         let this = cx.weak_entity();
-        let step = move |next: usize, _: &mut Window, cx: &mut App| {
+        let step = move |item: &QuickLookItem, _: &mut Window, cx: &mut App| {
+            let QuickLookItem::Commit { repo, sha, .. } = item else {
+                return;
+            };
             _ = this.update(cx, |log, cx| {
-                let ix = start + next;
-                if ix < log.rows.len() {
+                if log.filters.repo.as_deref() == Some(repo.as_str())
+                    && let Some(ix) = log.rows.iter().position(|r| r.sha == *sha)
+                {
                     log.choose(ix, Pick::One, false, cx);
                 }
             });

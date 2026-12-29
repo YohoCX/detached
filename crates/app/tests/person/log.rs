@@ -304,3 +304,59 @@ everywhere!(a_repository_without_commits_or_a_page_says_so, |place| {
     me.press("Open in browser");
     me.sees("No web page is known for this repository");
 });
+
+#[test]
+fn quick_look_keeps_inline_keys_and_steps_by_identity() {
+    let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));
+    opens(me);
+    me.press("Tidy up");
+    me.sees("Why it was untidy.");
+    me.key("space");
+    me.sees("Open in a tab");
+    me.sees("1 of 1");
+
+    // Typing j, k and Space inside inline Go to Line and Find stays in the input.
+    for trigger in ["secondary-l", "secondary-f"] {
+        me.key(trigger);
+        me.key("j");
+        me.key("k");
+        me.key("space");
+        me.finds_written("jk ");
+        me.sees("Open in a tab");
+        me.sees("Why it was untidy.");
+        me.key("escape");
+    }
+
+    // Stepping in Quick Look after a new commit reloads Log still picks the stepped commit.
+    let api = me.sb.path("repos/api");
+    me.sb.git(
+        &api,
+        &["commit", "-q", "--allow-empty", "-m", "Newer commit"],
+    );
+    me.sees("6 commits");
+    me.press("Next");
+    me.sees("src/old.rs");
+    me.key("escape");
+    me.sees_no("Open in a tab");
+    me.sees("src/old.rs");
+    me.sees_no("Why it was untidy.");
+
+    // Stepping in Quick Look after working-tree files shift still picks the stepped file.
+    me.menu_of("Mend the second line");
+    me.press("Compare with the working tree");
+    me.sees("3 files changed since, in the working tree");
+    me.press("notes.txt");
+    me.key("space");
+    me.sees("Open in a tab");
+    std::fs::remove_file(api.join("notes.txt")).unwrap();
+    me.sees("2 files changed since, in the working tree");
+    me.press("Next");
+    me.sees("hello");
+    me.key("escape");
+    me.sees_no("Open in a tab");
+    me.comes_to("README.md is not picked", |look| {
+        look.things
+            .iter()
+            .any(|e| e.label() == Some("README.md") && e.selected() == Some(true))
+    });
+}

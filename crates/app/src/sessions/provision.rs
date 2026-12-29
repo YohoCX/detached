@@ -358,28 +358,36 @@ impl Sheet {
             .filter_map(|row| {
                 row.preview = None;
                 let request = row.request(&branch, cx);
-                (!request.branch.trim().is_empty()).then_some((row.i, request))
+                (!request.branch.trim().is_empty()).then_some((row.repo.path.clone(), request))
             })
             .collect();
         self.loading = None;
         if !requests.is_empty() {
-            let (indices, requests): (Vec<_>, _) = requests.into_iter().unzip();
+            let (scope, id) = (form.scope.id().clone(), form.set.id.clone());
+            let (repos, requests): (Vec<_>, _) = requests.into_iter().unzip();
             let task = form.scope.preview_provision(cx, None, requests);
             self.loading = Some(cx.spawn(async move |this, cx| {
                 let result = task.await;
                 _ = this.update(cx, |s, cx| {
-                    if let Some(Dialog::Form(f)) = &mut s.dialog {
+                    if let Some(Dialog::Form(f)) = &mut s.dialog
+                        && f.scope.id() == &scope
+                        && f.set.id == id
+                    {
                         match result {
                             Ok(preview) => {
-                                for (i, p) in indices.into_iter().zip(preview.rows) {
-                                    f.rows[i].preview = Some(p);
+                                for (repo, p) in repos.into_iter().zip(preview.rows) {
+                                    if let Some(row) =
+                                        f.rows.iter_mut().find(|r| r.repo.path == repo)
+                                    {
+                                        row.preview = Some(p);
+                                    }
                                 }
                             }
                             Err(e) => s.error = Some(e.to_string()),
                         }
+                        s.loading = None;
+                        cx.notify();
                     }
-                    s.loading = None;
-                    cx.notify();
                 });
             }));
         }

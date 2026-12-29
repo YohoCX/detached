@@ -21,6 +21,7 @@ use crate::chat::connected;
 
 pub(super) struct Editing {
     key: u64,
+    receipt: Option<String>,
     was: String,
     files: Vec<String>,
     /// Out of the queue until it is saved. A message of another machine stays in its queue.
@@ -92,6 +93,7 @@ impl ChatView {
         });
         self.queue_edit = Some(Editing {
             key,
+            receipt: queued.receipt.clone(),
             was,
             files: queued.chips.iter().map(|chip| chip.name.clone()).collect(),
             held,
@@ -131,7 +133,7 @@ impl ChatView {
                 }
                 self.session.update(cx, |chat, cx| chat.requeue(held, cx));
             }
-            None if save && text != edit.was => self.rewrite(edit.key, edit.was, text, window, cx),
+            None if save && text != edit.was => self.rewrite(edit, text, window, cx),
             None => {}
         }
         self.focus(window, cx);
@@ -142,17 +144,19 @@ impl ChatView {
     /// box.
     fn rewrite(
         &mut self,
-        key: u64,
-        was: String,
+        edit: Editing,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Editing {
+            key, receipt, was, ..
+        } = edit;
         let done = self.change_queue(key, QueueEdit::Text(text.clone()), cx);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
             _ = this.update_in(cx, |this, window, cx| match done {
-                true => this.rewrite_outgoing(&was, text, cx),
+                true => this.rewrite_outgoing(receipt.as_deref(), &was, text, cx),
                 false => this.put_back(Prompt::from(text), window, cx),
             });
         })
@@ -160,7 +164,7 @@ impl ChatView {
     }
 
     fn remove_queued(&mut self, key: u64, queued: &session::Queued, cx: &mut Context<Self>) {
-        let sent = self.waiting_there(&queued.text, cx);
+        let sent = self.waiting_there(queued.receipt.as_deref(), &queued.text, cx);
         let removed = Removed {
             key,
             message: queued.clone(),

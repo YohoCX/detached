@@ -206,16 +206,13 @@ impl Mission {
     fn elsewhere(&self, cx: &App) -> Option<Section> {
         let overlaps = self.overlaps.as_ref()?.loaded(cx)?.value.as_ref()?;
         let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
         let rows = overlaps.iter().enumerate().map(|(i, o)| {
             let what = match o.conflicts.len() {
                 0 => count(o.paths.len(), "file", "files"),
                 n => count(n, "conflict", "conflicts"),
             };
-            let of = w
-                .sessions()
-                .iter()
-                .find(|s| s.name == o.session || s.id == o.session);
-            let id = of.map(|s| s.id.clone());
+            let target = overlap_target(o, &scope, w);
             let order = (o.merge_order.len() > 1)
                 .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
             let said: Vec<_> = order.into_iter().chain(places(o)).collect();
@@ -224,14 +221,43 @@ impl Mission {
                 .aside(format!("{what} in {}", w.name_of(&o.repo)))
                 .under(said.join(" · "))
                 .tip(said.join("\n"));
-            match id {
-                Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
+            match target {
+                Some((ws, id)) if ws == scope => {
+                    row.on_click(move |_, w, cx| super::api::resume(&id, w, cx))
+                }
+                Some((ws, id)) => row.on_click(move |_, w, cx| {
+                    crate::repos::open_place(ws.clone(), Some(id.clone()), w, cx)
+                }),
                 None => row,
             }
         });
         let rows: Vec<_> = rows.collect();
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
+}
+
+fn overlap_target(
+    o: &Overlap,
+    scope: &ScopeId,
+    w: kernel::workspace::View<'_>,
+) -> Option<(ScopeId, String)> {
+    if let Some(id) = o.session_id.as_ref() {
+        let target = match o.workspace.as_ref() {
+            Some(ws) => ScopeId {
+                machine: scope.machine.clone(),
+                workspace: ws.clone(),
+            },
+            None => scope.clone(),
+        };
+        return Some((target, id.clone()));
+    }
+    // 0.11.3 sends no id or workspace: fall back to matching by name in this workspace.
+    let id = w
+        .sessions()
+        .iter()
+        .find(|s| s.id != w.session_id() && (s.name == o.session || s.id == o.session))
+        .map(|s| s.id.clone())?;
+    Some((scope.clone(), id))
 }
 
 /// Follows a mission until there is something in it to show.

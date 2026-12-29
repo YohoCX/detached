@@ -393,6 +393,7 @@ impl Session {
             mirrored_revision: 0,
             mirrored_queue: vec![],
             mirrored_keys: None,
+            mirrored_receipts: None,
             mirrored_worker: false,
             mirrored_turn_began_ms: None,
             mirrored_metrics: None,

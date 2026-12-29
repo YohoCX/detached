@@ -85,6 +85,7 @@ impl From<Prompt> for Submission {
 #[derive(Clone)]
 pub struct Queued {
     pub key: Option<u64>,
+    pub receipt: Option<String>,
     pub text: String,
     pub chips: Vec<Chip>,
 }
@@ -118,9 +119,20 @@ impl Session {
             Some(keys) => keys.iter().copied().map(Some).collect(),
             None => vec![None; all.len()],
         };
-        let shown = all.drain(going..).zip(keys);
-        shown
-            .map(|((text, chips), key)| Queued { key, text, chips })
+        let receipts: Vec<_> = match &self.mirrored_receipts {
+            _ if !self.is_mirror() => self.queue.iter().map(|s| s.receipt.clone()).collect(),
+            Some(receipts) => receipts.clone(),
+            None => vec![None; all.len()],
+        };
+        all.drain(going..)
+            .zip(keys)
+            .zip(receipts)
+            .map(|(((text, chips), key), receipt)| Queued {
+                key,
+                receipt,
+                text,
+                chips,
+            })
             .collect()
     }
 

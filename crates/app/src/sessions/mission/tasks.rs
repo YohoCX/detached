@@ -1,11 +1,9 @@
 //! The mission's tasks: what is done now, what comes next, and a line to add one.
 
-use std::rc::Rc;
-
 use detached_core::sessions::tasks::{Edit, List, State, Task};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
-    Pixels, ScrollHandle, Styled, Subscription, Window, div, px,
+    Pixels, ScrollHandle, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use kernel::calls::ScopeId;
 use kernel::resource::Interest;
@@ -345,11 +343,20 @@ impl Tasks {
             ),
             State::Now | State::Done => row,
         };
-        let (state, near) = (task.state, neighbours(list, task));
-        let list = Rc::new(list.clone());
-        let for_menu = list.clone();
-        let row = context_menu(("mission.task.menu", id as usize), row, move |_| {
-            acts(id, state, near, &for_menu)
+        let state = task.state;
+        let mission = cx.weak_entity();
+        let for_menu = mission.clone();
+        let row = context_menu(("mission.task.menu", id as usize), row, move |cx| {
+            let Some(m) = for_menu.upgrade() else {
+                return menu();
+            };
+            let Some(list) = m.read(cx).tasks.list(cx) else {
+                return menu();
+            };
+            let Some(task) = list.task(id) else {
+                return menu();
+            };
+            acts(id, task.state, neighbours(list, task), for_menu.clone())
         });
         if !waits(state) {
             return row.into_any_element();
@@ -363,7 +370,10 @@ impl Tasks {
             what,
             row,
             move |Moved(from), _, cx| {
-                if let Some(moved) = to_place_of(&list, *from, id) {
+                let moved = mission
+                    .upgrade()
+                    .and_then(|m| to_place_of(m.read(cx).tasks.list(cx)?, *from, id));
+                if let Some(moved) = moved {
                     edit(moved, cx);
                 }
             },
@@ -416,7 +426,7 @@ fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     [up, same.get(at + 1)].map(|id| id.copied())
 }
 
-fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu {
+fn acts(id: u32, state: State, near: [Option<u32>; 2], mission: WeakEntity<Mission>) -> Menu {
     let to = move |id_: &'static str, words: &'static str, to: State| {
         item(id_, words).on_click(move |_, cx| edit(Edit::set_state(id, to), cx))
     };
@@ -431,13 +441,18 @@ fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu 
         State::Done => all,
         _ => all.item(to("done", "It is done", State::Done)),
     };
-    let ways = [("up", "Move up"), ("down", "Move down")].into_iter();
+    let ways = [("up", "Move up", 0), ("down", "Move down", 1)].into_iter();
     let ways = ways.zip(near).filter(|_| waits(state));
-    let all = ways.fold(all, |all, ((way, words), to)| match to {
-        Some(to) => {
-            let list = list.clone();
+    let all = ways.fold(all, |all, ((way, words, dir), to)| match to {
+        Some(_) => {
+            let mission = mission.clone();
             all.item(item(way, words).on_click(move |_, cx| {
-                if let Some(moved) = to_place_of(&list, id, to) {
+                let moved = mission.upgrade().and_then(|m| {
+                    let list = m.read(cx).tasks.list(cx)?;
+                    let to = neighbours(list, list.task(id)?)[dir]?;
+                    to_place_of(list, id, to)
+                });
+                if let Some(moved) = moved {
                     edit(moved, cx);
                 }
             }))

@@ -83,6 +83,8 @@ pub(crate) struct Snapshot {
     /// Of those of `queued` that can still be changed: all but the one that goes to the agent now.
     #[serde(default)]
     queue_keys: Option<Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_receipts: Option<Vec<Option<String>>>,
     prompt_states: BTreeMap<String, PromptState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     prompt_rows: PromptRows,
@@ -148,6 +150,7 @@ impl Snapshot {
             metrics: s.turn_metrics().cloned(),
             queued: s.queued(),
             queue_keys: Some(s.queue.iter().map(|s| s.queue_key).collect()),
+            queue_receipts: Some(s.queue.iter().map(|s| s.receipt.clone()).collect()),
             prompt_states: s.prompt_states.clone(),
             prompt_rows: s.prompt_rows.clone(),
             tokens: s.tokens,
@@ -257,6 +260,7 @@ impl Snapshot {
             s.structure_rev += 1;
         }
         s.mirrored_keys = self.queue_keys;
+        s.mirrored_receipts = self.queue_receipts;
         s.prompt_states = self.prompt_states;
         s.prompt_rows = self.prompt_rows;
         s.tokens = self.tokens;

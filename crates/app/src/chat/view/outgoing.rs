@@ -479,9 +479,24 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
-    /// The one sent from here that says `text` and waits on its machine.
-    pub(super) fn waiting_there(&self, text: &str, cx: &App) -> Option<usize> {
+    /// The one sent from here that waits on its machine, by receipt or by text from 0.11.3.
+    pub(super) fn waiting_there(
+        &self,
+        receipt: Option<&str>,
+        text: &str,
+        cx: &App,
+    ) -> Option<usize> {
         let chat = self.session.read(cx);
+        if let Some(receipt) = receipt {
+            return self.outgoing.iter().position(|entry| {
+                let entry = entry.read(cx);
+                entry.status(chat, cx) == Status::Queued
+                    && entry
+                        .delivery
+                        .as_ref()
+                        .is_some_and(|d| d.receipt == receipt)
+            });
+        }
         self.outgoing.iter().position(|entry| {
             let entry = entry.read(cx);
             let draft = &entry.draft;
@@ -490,8 +505,14 @@ impl ChatView {
         })
     }
 
-    pub(super) fn rewrite_outgoing(&self, was: &str, text: String, cx: &mut App) {
-        if let Some(at) = self.waiting_there(was, cx) {
+    pub(super) fn rewrite_outgoing(
+        &self,
+        receipt: Option<&str>,
+        was: &str,
+        text: String,
+        cx: &mut App,
+    ) {
+        if let Some(at) = self.waiting_there(receipt, was, cx) {
             self.outgoing[at].update(cx, |entry, _| {
                 entry.draft.text = text.into();
                 entry.draft.pasted.clear();

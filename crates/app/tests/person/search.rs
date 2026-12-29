@@ -1,6 +1,11 @@
 //! Finding files, words, branches, pages and commands.
 
+use std::env::consts::EXE_SUFFIX;
+use std::fs;
+
 use detached_core::git::testutil::Sandbox;
+use detached_core::plugins::{self, Scope as PluginScope};
+use detached_core::testutil::fake_mcp;
 use gpui_kit::Role;
 use kernel::workspace::Workspace;
 
@@ -274,4 +279,49 @@ fn late_rows_keep_the_picked_item_under_enter() {
     );
     me.key("enter");
     me.sees("Second ready");
+}
+
+#[test]
+fn stale_results_do_not_open_on_a_new_query() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        two(sb);
+        let bin = sb.path("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::copy(fake_mcp(), bin.join(format!("fake-mcp{EXE_SUFFIX}"))).unwrap();
+        let mut env = sb.state.env.write().unwrap();
+        let paths = std::env::split_paths(&env.path).collect::<Vec<_>>();
+        env.path = std::env::join_paths(std::iter::once(bin).chain(paths))
+            .unwrap()
+            .into_string()
+            .unwrap();
+        drop(env);
+        let dir = sb.path("wiki");
+        fs::create_dir_all(&dir).unwrap();
+        let toml = "detached = 2\nid = \"wiki\"\nname = \"Wiki\"\n\n[docs]\nrun = [\"fake-mcp\"]\n";
+        fs::write(dir.join("plugin.toml"), toml).unwrap();
+        let p = plugins::install(&sb.state, &dir, &PluginScope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+
+    // Find in Files: Enter during debounce starts the new search instead of opening old rows.
+    me.key("secondary-shift-f");
+    me.types("retry");
+    me.sees("6 matches in 4 files");
+    me.key("secondary-a");
+    me.types("later");
+    me.key("enter");
+    me.sees("2 matches in 2 files");
+    me.key("escape");
+    me.sees_no("Retry.rs");
+
+    // Search Everywhere: old external doc hits clear immediately on a new query.
+    me.taps_shift_twice();
+    me.types("rate limit");
+    me.sees("API Rate Limits");
+    me.key("secondary-a");
+    me.types("no-such-doc-xyz");
+    me.key("enter");
+    me.finds_written("no-such-doc-xyz");
+    me.sees_no("Max 100 requests");
 }

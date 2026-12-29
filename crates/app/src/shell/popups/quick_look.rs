@@ -34,7 +34,7 @@ const CONTEXT: &str = "QuickLook";
 gpui_kit::actions!(quick_look, [Before, After, OpenTab, Close]);
 
 pub(crate) fn register(cx: &mut App) {
-    let on = Some(CONTEXT);
+    let on = Some("QuickLook && !Input");
     let before = ["left", "k", "ctrl-p"].map(|key| KeyBinding::new(key, Before, on));
     let after = ["right", "j", "ctrl-n"].map(|key| KeyBinding::new(key, After, on));
     cx.bind_keys(before.into_iter().chain(after));
@@ -143,7 +143,7 @@ enum RawLoaded {
     Placeholder(String),
 }
 
-pub(crate) type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub(crate) type OnSelect = Rc<dyn Fn(&QuickLookItem, &mut Window, &mut App)>;
 
 pub(crate) struct QuickLook {
     scope: Scope,
@@ -192,8 +192,8 @@ impl QuickLook {
         let len = self.items.len() as isize;
         self.index = ((self.index as isize + delta) % len + len) as usize % self.items.len();
         self.full_file = false;
-        if let Some(cb) = self.on_select.clone() {
-            cb(self.index, window, cx);
+        if let (Some(cb), Some(item)) = (self.on_select.clone(), self.current()) {
+            cb(item, window, cx);
         }
         self.load_current(window, cx);
         cx.notify();

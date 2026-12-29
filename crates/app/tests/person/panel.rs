@@ -2,16 +2,20 @@
 
 use std::fs;
 
+use detached_core::api;
 use detached_core::git::testutil::Sandbox;
 use detached_core::processes::{self, Agents, Definition, gate};
-use detached_core::sessions::{self, tasks::State};
+use detached_core::sessions::{self, tasks::Edit, tasks::State};
 use detached_core::store::{self, RepoStore, Scope};
 use detached_forge_fake::{Kind, Status};
+use gpui_kit::MouseButton;
+use gpui_kit::test::TestEventExt;
+use kernel::workspace::Workspace;
 use serde_json::json;
 
 use crate::common;
 use crate::common::mission::{Topic, topic};
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 
 /// The mission over `api` with its request !142 and these checks.
 fn asked(sb: &Sandbox, checks: &[(&str, Status)]) -> Topic {
@@ -98,6 +102,67 @@ everywhere!(tasks_are_put_in_order_ticked_off_and_removed, |place| {
     me.sees("1 of 2");
     me.sees_no("Tell");
 });
+
+#[test]
+fn reordering_a_task_uses_the_live_list() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        for title in ["Parse", "Test", "Tell", "Ship"] {
+            topic.add_task(sb, title, State::Later);
+        }
+    });
+    let drop_task = |me: &mut Person, id: u32, left: usize| {
+        let (scope, session) = me.cx.read(|cx| {
+            let w = Workspace::get(cx);
+            (w.scope().clone(), w.session_id().to_owned())
+        });
+        let done = me.cx.update(|_, cx| {
+            kernel::workset::tasks::edit(cx, scope.clone(), session.clone(), Edit::drop_task(id))
+        });
+        me.cx.foreground_executor().block_test(done).unwrap();
+        common::wait_until(&mut me.cx, |cx| {
+            cx.read(|cx| {
+                kernel::workset::tasks::loaded(cx, scope.id(), &session)
+                    .is_some_and(|l| l.tasks.len() == left)
+            })
+        });
+    };
+    me.press("Retry payments");
+    me.sees_over("Tell", "Ship");
+
+    // Drag Parse onto Test while Tell disappears before drop.
+    let look = Look::of(&mut me.cx);
+    let from = look.called("Parse")[0].bounds().center();
+    let to = look.called("Test")[0].bounds().center();
+    me.cx.update(|w, cx| {
+        w.pointer_move(from, None, cx);
+        w.pointer_down(from, MouseButton::Left, cx);
+        w.pointer_move(to, Some(MouseButton::Left), cx);
+    });
+    drop_task(me, 3, 3);
+    me.cx
+        .update(|w, cx| w.pointer_up(to, MouseButton::Left, cx));
+    common::settle(&me.cx);
+    me.sees_over("Test", "Parse");
+    me.sees_over("Parse", "Ship");
+    assert_eq!(me.stands_still().times("No task"), 0);
+
+    // Menu Move down on Test while Ship disappears before click.
+    me.menu_of("Test");
+    me.sees("Move down");
+    let down = Look::of(&mut me.cx).called("Move down")[0]
+        .bounds()
+        .center();
+    drop_task(me, 4, 2);
+    me.cx.update(|w, cx| {
+        w.pointer_move(down, None, cx);
+        w.pointer_down(down, MouseButton::Left, cx);
+        w.pointer_up(down, MouseButton::Left, cx);
+    });
+    common::settle(&me.cx);
+    me.sees_over("Parse", "Test");
+    assert_eq!(me.stands_still().times("No task"), 0);
+}
 
 everywhere!(what_was_folded_stays_folded_in_every_mission, |place| {
     let mut of = None;
@@ -348,6 +413,46 @@ everywhere!(a_mission_says_which_other_conflicts_with_it, |place| {
     me.sees_no("Changed elsewhere too");
 });
 
+everywhere!(
+    overlapping_missions_open_by_id_and_across_workspaces,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let lines = |words: &str| {
+                let rows = (1..=20).map(|n| match n == 2 {
+                    true => format!("{words}\n"),
+                    false => format!("line {n}\n"),
+                });
+                rows.collect::<String>()
+            };
+            let api = common::repo(sb, "api");
+            sb.commit(&api, "shared.txt", &lines("line 2"), "base");
+            let ws = common::mission::workspace(sb);
+            let other = api::save_workspace(&sb.state, "Another".into(), None).unwrap();
+            let repos = sb.path("repos").display().to_string();
+            api::add_folder(&sb.state, Some(other.clone()), repos).unwrap();
+            for (name, branch, in_ws) in [
+                ("Twin", "first", &ws),
+                ("Twin", "second", &ws),
+                ("Far", "elsewhere", &other),
+            ] {
+                let tree = sb.path(branch);
+                let at = tree.display().to_string();
+                sb.git(&api, &["worktree", "add", "-qb", branch, &at]);
+                sb.commit(&tree, "shared.txt", &lines(branch), branch);
+                sessions::adopt(&sb.state, in_ws, name, &[at]).unwrap();
+            }
+        });
+        me.sizes(1600., 1000.);
+        me.goes_to("first");
+        me.sees("api · first");
+        me.sees("Changed elsewhere too");
+        me.press_by("Changed elsewhere too", "Twin");
+        me.sees("api · second");
+        me.press("Far");
+        me.sees("api · elsewhere");
+    }
+);
+
 everywhere!(agents_say_what_they_use_and_one_is_stopped, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {
@@ -465,3 +570,34 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
     me.press("Repository's check");
     me.sees("Unavailable");
 });
+
+everywhere!(
+    a_broken_check_opens_processes_for_its_own_repository,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            let store = RepoStore::open(&sb.state, &topic.trees[1]).unwrap();
+            let file = store
+                .path(
+                    &sb.state,
+                    store::Kind::Processes,
+                    Scope::Local,
+                    "check.toml",
+                )
+                .unwrap();
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "command = [1]\n").unwrap();
+            for item in store.list(&sb.state, store::Kind::Processes).unwrap() {
+                store.accept(&sb.state, &item).unwrap();
+            }
+            of = Some(topic);
+        });
+        me.sizes(1600., 1000.);
+        me.press("Retry payments");
+        me.sees("check.toml, line 1: invalid type");
+        me.press("Repository's check");
+        me.sees("Processes · web");
+        me.sees("Unavailable");
+    }
+);

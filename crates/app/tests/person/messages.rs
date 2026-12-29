@@ -110,6 +110,27 @@ fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
     me.finds_written("Refunds too\nNext");
 }
 
+#[test]
+fn identical_queued_messages_keep_their_own_delivery_and_files() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.says("Check it");
+    me.sees("Send now");
+    me.types("Check it");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.sees("Image 1");
+    me.press_by("Image 1", "Remove");
+    me.sees("Removed: Check it");
+    assert_eq!(me.stands_still().times("Not sent"), 0);
+    me.loses_the_line();
+    me.press("Undo");
+    me.finds_written("Check it");
+    me.sees("Image 1");
+}
+
 const TALK: &str = "Retry payments\nfake: say Payments wait";
 
 everywhere!(words_not_sent_yet_are_gone_on_with, |place| {

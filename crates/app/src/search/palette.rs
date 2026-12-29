@@ -438,6 +438,8 @@ impl Palette {
             self.files.clear();
             return;
         };
+        let items: Vec<_> = self.files.iter().map(|r| r.item.clone()).collect();
+        self.files = hits(&items, &query);
         let scope = Workspace::get(cx).scope();
         let found = scope.quick_open(cx, repos, rev.clone(), query, limit);
         self.file_load = Some(cx.spawn(async move |this, cx| {
@@ -557,6 +559,7 @@ impl Palette {
         if self.ext_docs_asked.as_deref() == Some(query.as_str()) {
             return;
         }
+        self.ext_docs.clear();
         self.ext_docs_asked = Some(query.clone());
         self.ext_docs_seq += 1;
         let seq = self.ext_docs_seq;
@@ -703,74 +706,4 @@ impl Palette {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::items::mr_number;
-    use super::row::{checkout_detail, split};
-
-    #[test]
-    fn parses_exact_mr_numbers() {
-        assert_eq!(mr_number(" !123 "), Some(123));
-        assert_eq!(mr_number("#123"), Some(123));
-        for query in ["123", "!0", "#", "!+123", "#123 fix", "!１２３"] {
-            assert_eq!(mr_number(query), None, "{query}");
-        }
-    }
-
-    #[test]
-    fn checkout_detail_strips_repeated_name_and_shortens_home() {
-        let home = Some(Path::new("/Users/me"));
-        assert_eq!(
-            checkout_detail(
-                "catalog/api",
-                "/Users/me/dev/code/javascript/catalog/api",
-                home,
-            ),
-            "~/dev/code/javascript"
-        );
-        assert_eq!(checkout_detail("detached", "/Users/me/detached", home), "~");
-        assert_eq!(
-            checkout_detail("catalog/api", "/Users/me/worktrees/catalog/api/feat", home),
-            "~/worktrees/catalog/api/feat"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", "/srv/work/catalog/api", None),
-            "/srv/work"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", r"C:\Users\me\dev\catalog\api", None),
-            r"C:\Users\me\dev"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", r"C:\catalog\api", None),
-            r"C:\"
-        );
-        assert_eq!(
-            checkout_detail("catalog/api", r"\\files\share\work\catalog\api", None),
-            r"\\files\share\work"
-        );
-        assert_eq!(
-            checkout_detail(
-                "catalog/api",
-                r"C:\Users\me\dev\catalog\api",
-                Some(Path::new(r"C:\Users\me")),
-            ),
-            "~/dev"
-        );
-    }
-
-    #[test]
-    fn split_maps_char_indices_to_the_name_and_the_folder() {
-        assert_eq!(
-            split("src/comp-07.ts", &[0, 4, 5, 13]),
-            [("comp-07.ts", vec![0, 1, 9]), ("src/", vec![0])]
-        );
-        assert_eq!(split("a.ts", &[0]), [("a.ts", vec![0]), ("", vec![])]);
-        // Indices count chars, not bytes.
-        assert_eq!(
-            split("é/ü/ö.ts", &[0, 2, 4, 5]),
-            [("ö.ts", vec![0, 1]), ("é/ü/", vec![0, 2])]
-        );
-    }
-}
+mod tests;

@@ -5,10 +5,11 @@ use std::fs;
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
 use detached_core::{api, sessions};
+use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::common::mission::topic;
-use crate::hand::{Person, everywhere};
+use crate::common::mission::{topic, workspace};
+use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(
@@ -140,6 +141,69 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("made.txt");
     me.sees("2 repositories");
 });
+
+#[test]
+fn base_picker_from_another_mission_does_not_overwrite_or_crash() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        let docs = common::pushed(sb, "docs");
+        let _web = common::pushed(sb, "web");
+        let ws = workspace(sb);
+        let tree = |repo: &std::path::Path, branch: &str| {
+            let path = sb.path(branch).display().to_string();
+            sb.git(repo, &["worktree", "add", "-qb", branch, &path]);
+            path
+        };
+        let a = tree(&api, "alpha-api");
+        sessions::adopt(&sb.state, &ws, "Alpha", &[a]).unwrap();
+        let b1 = tree(&api, "beta-api");
+        let b2 = tree(&docs, "beta-docs");
+        sessions::adopt(&sb.state, &ws, "Beta", &[b1, b2]).unwrap();
+    });
+    let reopen_beta = |me: &mut Person| {
+        me.cx.update(|w, cx| {
+            let beta = Workspace::get(cx)
+                .sessions()
+                .iter()
+                .find(|s| s.name == "Beta")
+                .unwrap()
+                .id
+                .clone();
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(&beta, cx));
+            detached_app::actions::dispatch(w, cx, "session.addRepo");
+        });
+        common::settle(&me.cx);
+    };
+
+    // Row 0 on Alpha (docs) must not overwrite row 0 on Beta (web).
+    me.press("Alpha");
+    me.menu_of("Alpha");
+    me.press("Add a repository…");
+    me.press("docs");
+    me.press("Options");
+    me.press("The main checkout");
+    reopen_beta(me);
+    me.press_line("origin/main");
+    me.press("web");
+    me.press("Options");
+    me.sees("The main checkout");
+    me.sees_no("origin/main");
+    me.press("Cancel");
+
+    // Row 1 on Alpha (web) must not panic when Beta has only 1 row.
+    me.press("Alpha");
+    me.menu_of("Alpha");
+    me.press("Add a repository…");
+    me.press("web");
+    me.press("Options");
+    me.press("The main checkout");
+    reopen_beta(me);
+    me.press_line("origin/main");
+    me.press("web");
+    me.press("Options");
+    me.sees("The main checkout");
+    me.sees_no("origin/main");
+}
 
 everywhere!(a_mission_put_away_comes_back_as_it_was, |place| {
     let mut of = None;

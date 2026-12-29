@@ -10,6 +10,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
 };
+use kernel::doc::Doc;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
 use kit::controls::{button, dot, icon_button};
@@ -85,11 +86,14 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
             return Some(ask);
         }
         Err(Unusable::Broken(why)) if row.commit.is_ok() => {
+            let doc = Doc::Process {
+                repo: row.checkout.clone(),
+            };
             let broken = list_row(SharedString::from(id), "Repository's check")
                 .leading(forge::mark(&PipelineStatus::Failed, cx))
                 .aside("cannot run")
                 .under(why.clone())
-                .on_click(|_, w, cx| panel::open_tool("processes", w, cx));
+                .on_click(move |_, w, cx| panel::open_doc(doc.clone(), w, cx));
             return Some(broken);
         }
         Ok(Status::Unconfigured) | Err(_) => return None,
