@@ -529,6 +529,7 @@ fn end_chat_refuses_terminal_mode_and_stops_busy_agent_before_closing(cx: &mut T
         (&mut done).now_or_never().is_none(),
         "End chat must wait for the busy agent to stop"
     );
+    cx.executor().advance_clock(Duration::from_secs(15));
     wait_until(cx, |cx| by_id(&scope, &chat_id, cx).is_none());
     cx.foreground_executor().block_test(done).unwrap();
     assert!(matches!(

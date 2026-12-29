@@ -1085,8 +1085,8 @@ everywhere!(
         me.sees("Recommended: Ask the author");
         me.sees_no("nothing found");
         me.goes_to("Retry payments");
-        me.press("Add a tool");
-        me.press("Council");
+        me.sizes(2000., 1000.);
+        me.press_tab("Council");
         me.press("Refresh rounds");
         me.sees("Recommended: Ask the author");
         me.sees_no("nothing found");
@@ -1171,7 +1171,7 @@ everywhere!(
         me.press("Start");
         me.sees("1/1 reported");
         me.sees("Why six retries?");
-        me.press_tab("Self-check · Why six retries?");
+        me.press_tab("Self check · Why six retries?");
 
         me.press_tab("Files");
         me.press("docs");
