@@ -124,7 +124,6 @@ impl Sheet {
                 });
             }),
             _workspace: Workspace::observe(cx, |sheet: &mut Sheet, cx| {
-                sheet.stock.follow(&sheet.scope, cx);
                 sheet.landed(cx);
             }),
             _typed,
@@ -198,6 +197,7 @@ impl Sheet {
     }
 
     fn landed(&mut self, cx: &mut Context<Self>) {
+        self.stock.follow(&self.scope, cx);
         cx.notify();
         let sheet = cx.entity().downgrade();
         if let Some(window) = crate::window::main_window(cx) {

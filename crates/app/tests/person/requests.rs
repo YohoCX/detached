@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
-use detached_forge_fake::Write;
+use detached_forge_fake::{Status, Write};
 
 use crate::common::mission::{Topic, topic};
 use crate::hand::{Person, Place, everywhere};
@@ -235,6 +235,63 @@ everywhere!(
         me.goes_to("More");
         me.goes_to("Merge requests");
         me.sees("web: 404");
+    }
+);
+
+everywhere!(
+    a_multi_repo_list_shows_every_error_and_setup_instead_of_empty,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web", "ui"]);
+            let mut seed = topic.seed.clone();
+            seed.projects.truncate(1);
+            topic.forge.reset(seed);
+            of = Some(topic);
+        });
+        let mut topic = of.unwrap();
+        me.press("Retry payments");
+        me.sees("3 repositories, 3 files");
+        me.goes_to("More");
+        for (page, empty) in [
+            ("Merge requests", "No merge requests"),
+            ("Pipelines", "No pipelines"),
+        ] {
+            me.goes_to(page);
+            me.sees("web: 404");
+            me.sees("ui: 404");
+            assert_eq!(me.stands_still().times(empty), 0);
+        }
+        me.sb.git(&topic.repos[0], &["remote", "remove", "origin"]);
+        me.sb.git(&topic.repos[2], &["remote", "remove", "origin"]);
+        for page in ["Pipelines", "Merge requests"] {
+            me.goes_to(page);
+            me.sees_no("ui: 404");
+            me.sees("web: 404");
+            assert_eq!(me.stands_still().times("has no remote"), 0);
+        }
+        topic.forge.reset(topic.seed.clone());
+        let other = "https://code.example/team/ui.git";
+        me.sb
+            .git(&topic.repos[2], &["remote", "add", "origin", other]);
+        me.press("Refresh");
+        me.sees("Connect GitLab or GitHub to see merge requests of ui");
+        assert_eq!(me.stands_still().times("No merge requests"), 0);
+        me.sees("Create");
+        me.goes_to("Pipelines");
+        me.press("Refresh");
+        me.sees("Connect GitLab or GitHub to see pipelines of ui");
+        assert_eq!(me.stands_still().times("No pipelines"), 0);
+        me.sees("Run…");
+        topic.open_mr(&me.sb, 1, 142, &[("test", Status::Success)]);
+        me.goes_to("Merge requests");
+        me.waits(60);
+        me.sees("!142");
+        me.sees("ui: No account");
+        me.goes_to("Pipelines");
+        me.waits(60);
+        me.sees("Back off twice as long");
+        me.sees("ui: No account");
     }
 );
 

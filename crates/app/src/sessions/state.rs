@@ -204,7 +204,7 @@ fn finished(set: &Workset, cx: &App) -> bool {
     let calm = |m: &Member| {
         let status = Repo::get(cx, &m.path).and_then(Repo::status);
         m.state == MemberState::Ready
-            && status.is_none_or(|s| s.in_progress.is_none() && s.changes.is_empty())
+            && status.is_some_and(|s| s.in_progress.is_none() && s.changes.is_empty())
             && pipeline::of(&m.path, cx) == Pipe::Calm
     };
     set.visible()

@@ -1,7 +1,7 @@
 //! Runs of the server and their logs, on GitLab and on GitHub.
 
 use detached_forge_fake::{Forge, Job, Kind, Pipeline, Seed, Status};
-use gpui_kit::{point, px};
+use gpui_kit::{Role, point, px};
 use serde_json::json;
 
 use crate::hand::{Person, Place, everywhere};
@@ -330,3 +330,21 @@ fn a_log_one_reads_stays_where_it_is() {
     me.rolls(at, point(px(0.), px(-900.)));
     me.sees("line 201");
 }
+
+everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
+    let (mut me, _forge, _) = reviews::servers(place, runs);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["remote", "remove", "origin"]);
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    me.sees_no("Run pipeline");
+    let look = me.stands_still();
+    let mut things = look.things.iter();
+    let blank = things.any(|e| e.role() == Some(Role::Alert) && e.label() == Some(""));
+    assert!(!blank, "blank error banner{}", look.describe());
+    me.sees("Pipelines of gitlab cannot be run");
+});

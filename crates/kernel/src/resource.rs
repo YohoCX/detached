@@ -99,6 +99,32 @@ impl On {
 
 type Load<T> = Box<dyn Fn(Option<&Scope>, &App) -> Task<Result<T>>>;
 
+/// What a resource knows right now: reading, failed with no value, or a value (with any error of
+/// a later refresh).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Known<'a, T> {
+    Reading,
+    Failed(&'a str),
+    Is(&'a T, Option<&'a str>),
+}
+
+impl<T> Clone for Known<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Known<'_, T> {}
+
+impl<'a, T> Known<'a, T> {
+    pub fn error(self) -> Option<&'a str> {
+        match self {
+            Self::Failed(err) | Self::Is(_, Some(err)) => Some(err),
+            Self::Reading | Self::Is(_, None) => None,
+        }
+    }
+}
+
 pub struct Resource<T> {
     pub value: Option<T>,
     /// The last load's error; the value stays.
@@ -190,6 +216,14 @@ impl<T: Send + 'static> Resource<T> {
 
     pub fn loading(&self) -> bool {
         self.loading.is_some()
+    }
+
+    pub fn known(&self) -> Known<'_, T> {
+        match (&self.value, &self.error) {
+            (Some(v), err) => Known::Is(v, err.as_deref()),
+            (None, Some(err)) if !self.loading() => Known::Failed(err),
+            (None, _) => Known::Reading,
+        }
     }
 
     #[cfg(test)]
@@ -421,6 +455,11 @@ impl<T: Send + 'static> Interest<T> {
     pub fn loaded<'a>(&self, cx: &'a App) -> Option<&'a Resource<T>> {
         let r = self.read(cx);
         (r.applied >= self.due).then_some(r)
+    }
+
+    /// What this interest knows: `Reading` until a load started after it was taken has ended.
+    pub fn known<'a>(&self, cx: &'a App) -> Known<'a, T> {
+        self.loaded(cx).map_or(Known::Reading, Resource::known)
     }
 
     /// For a Refresh button: loads now, whatever its age, or once the running load is done.

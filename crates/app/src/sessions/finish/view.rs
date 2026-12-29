@@ -92,10 +92,18 @@ impl Sheet {
             (false, Some(_)) => "Go on",
             (false, None) => "Finish",
         };
-        let idle = pending.is_none() && rows.is_empty() && self.target == Target::Workspace;
+        let reading = pending.is_none()
+            && self.error.is_none()
+            && (self.history.is_none()
+                || self._fill.is_some()
+                || !self.stock.ready(&self.scope, cx));
+        let idle =
+            pending.is_none() && !reading && rows.is_empty() && self.target == Target::Workspace;
         let what = match (&pending, rows.is_empty()) {
             _ if idle => "There are no missions to finish.",
             (Some(_), _) if !self.busy => "It stopped on the way.",
+            (None, true) if reading => "Still looking at what is left…",
+            (None, true) if self.error.is_some() => "Could not check what is left.",
             (None, true) => "Nothing is left. The mission goes to History.",
             _ => "This is still left:",
         };
@@ -125,7 +133,7 @@ impl Sheet {
             .act(
                 button("work.finish.start", name)
                     .main()
-                    .busy(pending.is_none() && !self.stock.compared(cx))
+                    .busy(reading)
                     .disabled(self.busy || self.history.is_none())
                     .grey(idle.then_some("Nothing is picked"))
                     .on_click(cx.listener(|sheet, _, w, cx| sheet.run(w, cx))),

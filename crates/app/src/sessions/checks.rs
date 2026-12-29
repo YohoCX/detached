@@ -10,6 +10,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
 };
+use kernel::resource::Known;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
 use kit::controls::{button, dot, icon_button};
@@ -365,8 +366,18 @@ impl ChecksTool {
     }
 
     fn repo(&self, at: usize, repo: &RepoFacts, cx: &Context<Self>) -> Option<Section> {
-        let rows = rows("checks", at, &self.facts, cx);
+        let mut rows = rows("checks", at, &self.facts, cx);
         let runs = repo.last_runs(cx);
+        if let Some(why) = repo.runs_state(cx).and_then(Known::error) {
+            rows.push(
+                list_row(
+                    SharedString::from(format!("checks.error.{at}")),
+                    "The checks could not be read",
+                )
+                .leading(dot(Tone::Bad, "Failed"))
+                .under(why.to_owned()),
+            );
+        }
         if rows.is_empty() && runs.is_empty() {
             return None;
         }
@@ -389,22 +400,31 @@ impl ChecksTool {
 
 impl Render for ChecksTool {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let repos = self.facts.read(cx).repos.iter().enumerate();
-        let runs: Vec<_> = repos
+        let facts = self.facts.read(cx);
+        let reading = facts
+            .repos
+            .iter()
+            .any(|r| matches!(r.runs_state(cx), Some(Known::Reading)));
+        let runs: Vec<_> = facts
+            .repos
+            .iter()
+            .enumerate()
             .filter_map(|(at, repo)| self.repo(at, repo, cx))
             .collect();
         let more = list_row("checks.all", "All runs")
             .leading(Icon::History.size(ICON_SMALL))
             .on_click(|_, w, cx| panel::open_tool("pipelines", w, cx));
+        let empty_text = match reading {
+            true => "Reading the checks…",
+            false => "No checks have run for this branch.",
+        };
         column()
             .id("checks")
             .test_support()
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
-            .when(runs.is_empty(), |d| {
-                d.child(empty("No checks have run for this branch."))
-            })
+            .when(runs.is_empty(), |d| d.child(empty(empty_text)))
             .child(scroll(
                 "checks.runs",
                 column()

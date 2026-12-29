@@ -465,3 +465,35 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
     me.press("Repository's check");
     me.sees("Unavailable");
 });
+
+everywhere!(
+    failed_checks_do_not_call_a_request_ready_to_merge,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = asked(sb, &[("lint", Status::Success)]);
+            topic.forge.fail("/pipelines");
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.sees("!142");
+        assert_eq!(me.stands_still().times("Ready to merge"), 0);
+        me.sees("The checks could not be read");
+        me.press("Add a tool");
+        me.press_item("Checks");
+        assert_eq!(me.stands_still().times("No checks have run"), 0);
+        me.sees("The checks could not be read");
+        topic.forge.fail("");
+        me.press_tab("Mission");
+        looks_again(me);
+        me.sees("Checks passed, ready to merge");
+        topic.forge.fail("/pipelines");
+        looks_again(me);
+        me.sees("The checks could not be read");
+        assert_eq!(me.stands_still().times("Ready to merge"), 0);
+        me.press_tab("Checks");
+        me.sees("The checks could not be read");
+    }
+);

@@ -247,10 +247,67 @@ fn framed(inner: impl IntoElement) -> Div {
     row().w_full().justify_center().px(space::XL).child(inner)
 }
 
-/// Which of the repositories that cannot be read to tell of, with the reason: one that can be
-/// mended, when there is any.
-fn to_mend(troubles: impl Iterator<Item = (String, Setup)>) -> Option<(String, Setup)> {
-    troubles.min_by_key(|(_, problem)| matches!(problem, Setup::NoRemote(_)))
+enum RepoList<'a> {
+    Reading,
+    Error(&'a str),
+    Setup(Setup),
+    Loaded { stale: Option<&'a str> },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ListState {
+    Loading,
+    Error(String),
+    /// The setup problem to mend, and whether another repository loaded cleanly.
+    Setup((String, Setup), bool),
+    Empty,
+}
+
+/// What a list over one or several repositories says when empty, and any problems of other
+/// repositories to show in the bar over rows.
+fn list_summary<'a>(
+    repos: impl IntoIterator<Item = (String, String, RepoList<'a>)>,
+    several: bool,
+) -> (ListState, Option<String>) {
+    let label = |name: &str, msg: &str| match several {
+        true => format!("{name}: {msg}"),
+        false => msg.to_owned(),
+    };
+    let (mut loading, mut listed) = (false, false);
+    let (mut errors, mut stale, mut setups) = (Vec::new(), Vec::new(), Vec::new());
+    for (path, name, state) in repos {
+        match state {
+            RepoList::Reading => loading = true,
+            RepoList::Error(err) => errors.push(label(&name, err)),
+            RepoList::Setup(problem) => setups.push((path, name, problem)),
+            RepoList::Loaded { stale: err } => {
+                listed = true;
+                if let Some(err) = err {
+                    stale.push(label(&name, err));
+                }
+            }
+        }
+    }
+    let mend = setups
+        .iter()
+        .min_by_key(|(_, _, s)| matches!(s, Setup::NoRemote(_)))
+        .filter(|(_, _, s)| !listed || !matches!(s, Setup::NoRemote(_)))
+        .map(|(p, _, s)| (p.clone(), s.clone()));
+    let empty = if loading {
+        ListState::Loading
+    } else if !errors.is_empty() {
+        ListState::Error(errors.join("\n"))
+    } else if let Some(setup) = mend {
+        ListState::Setup(setup, listed)
+    } else {
+        ListState::Empty
+    };
+    let bar_setups = setups
+        .into_iter()
+        .filter(|(_, _, s)| !matches!(s, Setup::NoRemote(_)))
+        .map(|(_, name, s)| label(&name, &s));
+    let bar: Vec<String> = stale.into_iter().chain(errors).chain(bar_setups).collect();
+    (empty, (!bar.is_empty()).then(|| bar.join("\n")))
 }
 
 /// Why a forge view is empty, and the way to Settings; `name` is the repository's, in a view of
@@ -273,5 +330,102 @@ fn setup_empty((repo, problem): (String, Setup), name: Option<&str>, what: &str)
     match alone {
         true => empty(text),
         false => empty(text).button(connect),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use detached_core::said::{NO_REMOTE, Setup};
+
+    use super::{ListState, RepoList, list_summary};
+
+    fn entry<'a>(name: &str, state: RepoList<'a>) -> (String, String, RepoList<'a>) {
+        (format!("/{name}"), name.into(), state)
+    }
+
+    #[test]
+    fn list_summary_orders_loading_errors_setup_and_empty() {
+        let no_remote = || Setup::NoRemote(NO_REMOTE.into());
+        let no_account = || Setup::NoAccount("No account for git.example".into());
+        let loaded = || RepoList::Loaded { stale: None };
+
+        assert_eq!(
+            list_summary(
+                [entry("api", loaded()), entry("web", RepoList::Reading)],
+                true
+            )
+            .0,
+            ListState::Loading
+        );
+        assert_eq!(
+            list_summary(
+                [
+                    entry("api", loaded()),
+                    entry("web", RepoList::Error("404")),
+                    entry("ui", RepoList::Error("500")),
+                ],
+                true,
+            ),
+            (
+                ListState::Error("web: 404\nui: 500".into()),
+                Some("web: 404\nui: 500".into()),
+            )
+        );
+        assert_eq!(
+            list_summary(
+                [
+                    entry("api", RepoList::Setup(no_remote())),
+                    entry("web", RepoList::Error("404")),
+                ],
+                true,
+            )
+            .0,
+            ListState::Error("web: 404".into())
+        );
+        assert_eq!(
+            list_summary(
+                [
+                    entry("api", RepoList::Setup(no_remote())),
+                    entry("web", loaded()),
+                    entry("ui", RepoList::Setup(no_account())),
+                ],
+                true,
+            ),
+            (
+                ListState::Setup(("/ui".into(), no_account()), true),
+                Some("ui: No account for git.example".into()),
+            )
+        );
+        assert_eq!(
+            list_summary(
+                [
+                    entry("api", RepoList::Setup(no_remote())),
+                    entry("web", loaded())
+                ],
+                true,
+            ),
+            (ListState::Empty, None)
+        );
+        assert_eq!(
+            list_summary(
+                [
+                    entry("api", RepoList::Setup(no_remote())),
+                    entry("web", RepoList::Setup(no_remote())),
+                ],
+                true,
+            ),
+            (ListState::Setup(("/api".into(), no_remote()), false), None)
+        );
+        assert_eq!(
+            list_summary([entry("api", RepoList::Error("404"))], false),
+            (ListState::Error("404".into()), Some("404".into()))
+        );
+        assert_eq!(
+            list_summary(
+                [entry("api", RepoList::Loaded { stale: Some("500") })],
+                false
+            ),
+            (ListState::Empty, Some("500".into()))
+        );
     }
 }

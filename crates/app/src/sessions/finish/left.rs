@@ -5,9 +5,9 @@ use detached_core::sessions::finish::{Job, Target};
 use detached_core::sessions::{Member, Workset};
 use detached_core::types::{MergeRequest, MrState, RepoStatus};
 use gpui_kit::{App, Context, SharedString};
-use kernel::calls::{MrDetail, Scope};
+use kernel::calls::{MrDetail, PipelineHosts, Scope};
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::workspace::Workspace;
 use kernel::{forge as kforge, workset::acceptance};
 use kit::basis::Icon;
@@ -28,6 +28,7 @@ pub(super) struct Left {
 
 struct Checkout {
     member: Member,
+    hosts: Option<Interest<PipelineHosts>>,
     mr: Option<Interest<Option<MergeRequest>>>,
     /// The one it had before.
     last: Option<Interest<MrDetail>>,
@@ -64,6 +65,7 @@ impl Stock {
                 });
                 stock.checkouts.push(Checkout {
                     member: member.clone(),
+                    hosts: None,
                     mr: None,
                     last,
                 });
@@ -73,24 +75,49 @@ impl Stock {
         stock
     }
 
-    /// Asks for the merge requests of the checkouts read since.
+    /// Asks for the hosts and merge requests of the checkouts read since.
     pub fn follow(&mut self, scope: &Scope, cx: &mut Context<Sheet>) {
-        for Checkout { member, mr, .. } in self.checkouts.iter_mut().filter(|c| c.mr.is_none()) {
-            let of = status(scope, &member.path, cx)
-                .and_then(|s| Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?)));
-            *mr = of.map(|of| {
-                let mr = kforge::current_mr(cx, scope.clone(), &member.path, &of);
-                Interest::observe_view(mr, true, landed, cx)
+        for c in &mut self.checkouts {
+            let Some(of) = status(scope, &c.member.path, cx)
+                .and_then(|s| Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?)))
+            else {
+                continue;
+            };
+            let hosts = c.hosts.get_or_insert_with(|| {
+                let hosts = kforge::pipeline_hosts(cx, scope.clone(), &c.member.path);
+                Interest::observe_view(hosts, true, landed, cx)
             });
+            let hosted = matches!(hosts.known(cx), Known::Is(h, _) if h.setup.is_none());
+            if c.mr.is_none() && hosted {
+                let mr = kforge::current_mr(cx, scope.clone(), &c.member.path, &of);
+                c.mr = Some(Interest::observe_view(mr, true, landed, cx));
+            }
         }
     }
 
     /// Whether everything that may be left is known.
     pub fn ready(&self, scope: &Scope, cx: &App) -> bool {
+        fn settled<T: Send + 'static>(i: &Interest<T>, cx: &App) -> bool {
+            !matches!(i.known(cx), Known::Reading)
+        }
         let read = |c: &Checkout| {
-            status(scope, &c.member.path, cx).is_some()
-                && (c.mr.as_ref()).is_none_or(|mr| mr.loaded(cx).is_some())
-                && (c.last.as_ref()).is_none_or(|mr| mr.loaded(cx).is_some())
+            let Some(status) =
+                Repo::get_in(cx, scope.id(), &c.member.path).and_then(|r| r.status.as_ref())
+            else {
+                return false;
+            };
+            let Ok(status) = status else {
+                return true;
+            };
+            let pushed = status.branch.is_some() && status.upstream.is_some();
+            let mr_done = !pushed
+                || match c.hosts.as_ref().map(|h| h.known(cx)) {
+                    None | Some(Known::Reading) => false,
+                    Some(Known::Failed(_)) => true,
+                    Some(Known::Is(h, _)) if h.setup.is_some() => true,
+                    Some(Known::Is(..)) => c.mr.as_ref().is_some_and(|mr| settled(mr, cx)),
+                };
+            mr_done && c.last.as_ref().is_none_or(|mr| settled(mr, cx))
         };
         self.compared(cx) && self.checkouts.iter().all(read)
     }
@@ -110,7 +137,13 @@ impl Stock {
 
     pub fn left(&self, scope: &Scope, cx: &App) -> Vec<Left> {
         let mut left = Vec::new();
-        for Checkout { member, mr, last } in &self.checkouts {
+        for Checkout {
+            member,
+            hosts,
+            mr,
+            last,
+        } in &self.checkouts
+        {
             let name = Workspace::get(cx).name_of(&member.repo).to_owned();
             let mut add = |icon, what: String, then| {
                 left.push(Left {
@@ -120,22 +153,51 @@ impl Stock {
                     then,
                 })
             };
-            let Some(status) = status(scope, &member.path, cx) else {
+            let Some(status) =
+                Repo::get_in(cx, scope.id(), &member.path).and_then(|r| r.status.as_ref())
+            else {
+                continue;
+            };
+            let Ok(status) = status else {
+                add(
+                    Icon::Warning,
+                    "its files could not be read".into(),
+                    "they stay in the worktree",
+                );
                 continue;
             };
             if !status.changes.is_empty() {
                 let files = not_committed(status.changes.len());
                 add(Icon::File, files, "kept in the worktree");
             }
-            let mr = mr.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
-            let open = (mr.and_then(|mr| mr.as_ref())).filter(|mr| mr.state == MrState::Open);
-            let last = last.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
+            let mr_known = mr.as_ref().map(|mr| mr.known(cx));
+            let last_known = last.as_ref().map(|mr| mr.known(cx));
+            let open = match mr_known {
+                Some(Known::Is(Some(mr), _)) if mr.state == MrState::Open => Some(mr),
+                _ => None,
+            };
+            let last_detail = match last_known {
+                Some(Known::Is(detail, _)) => Some(detail),
+                _ => None,
+            };
+            let open = open.or_else(|| {
+                last_detail
+                    .map(|d| &d.mr)
+                    .filter(|mr| mr.state == MrState::Open)
+            });
+            let hosts_failed = hosts
+                .as_ref()
+                .is_some_and(|h| matches!(h.known(cx), Known::Failed(_)));
+            let mr_unread = open.is_none()
+                && (hosts_failed
+                    || mr_known.and_then(Known::error).is_some()
+                    || last_known.and_then(Known::error).is_some());
             let work = Work {
                 status,
                 row: self.row(&member.path, cx),
                 compared: self.compared(cx),
                 open: open.is_some(),
-                merged: last.map(|mr| took(mr, status)),
+                merged: last_detail.map(|mr| took(mr, status)),
             };
             if let Some(what) = work.left() {
                 add(Icon::Up, what, "kept on the branch");
@@ -143,6 +205,12 @@ impl Stock {
             if let Some(mr) = open {
                 let what = format!("{} is not merged", forge::number(mr));
                 add(Icon::Mr, what, "stays open");
+            } else if mr_unread {
+                add(
+                    Icon::Mr,
+                    "its merge request could not be checked".into(),
+                    "stays open",
+                );
             }
         }
         left

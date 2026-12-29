@@ -8,13 +8,14 @@ use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, div, list,
 };
+use kernel::resource::Known;
 use kernel::workspace::Workspace;
 use kit::basis::{column, scroll};
 use kit::controls::button;
 use kit::patterns::{Empty, empty};
 use kit::tokens::space;
 
-use super::super::{setup_empty, to_mend};
+use super::super::{ListState, RepoList, list_summary, setup_empty};
 use super::{BranchFilter, Pipelines, StatusFilter};
 
 pub(super) struct CachedPipeline {
@@ -119,112 +120,59 @@ impl Pipelines {
         rows
     }
 
-    pub(super) fn render_all(
+    pub(super) fn render_repos(
         &mut self,
         ringed: bool,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<String>, bool) {
-        let mut any_loading = false;
-        let mut any_list = false;
+        let several = self.is_all();
+        let w = Workspace::get(cx);
         let mut any_unfiltered = false;
-        let mut first_error: Option<String> = None;
-        let mut stale_error: Option<String> = None;
-        let setups = self.active_repos.iter().filter_map(|repo| {
-            let hosts = self.hosts.get(repo)?.read(cx).value.as_ref()?;
-            Some((repo.clone(), hosts.setup.clone()?))
-        });
-        let setup = to_mend(setups);
+        let mut states = Vec::with_capacity(self.active_repos.len());
         for repo in &self.active_repos {
-            if let Some((list, _)) = self.lists.get(repo) {
-                let l = list.read(cx);
-                if l.loading() && l.value.is_none() {
-                    any_loading = true;
-                }
-                if let Some(items) = &l.value {
-                    any_list = true;
-                    if stale_error.is_none() {
-                        stale_error = l.error.clone();
-                    }
-                    if !items.is_empty() {
-                        any_unfiltered = true;
-                    }
-                } else if let Some(err) = &l.error
-                    && first_error.is_none()
-                    && !self.has_setup_problem(repo, cx)
-                {
-                    first_error = Some(err.clone());
-                }
-            }
+            let state = match self.hosts.get(repo).map(|h| h.read(cx).known()) {
+                Some(Known::Is(h, _)) => match &h.setup {
+                    Some(problem) => RepoList::Setup(problem.clone()),
+                    None => match self.lists.get(repo).map(|(l, _)| l.read(cx).known()) {
+                        Some(Known::Is(items, stale)) => {
+                            any_unfiltered |= !items.is_empty();
+                            RepoList::Loaded { stale }
+                        }
+                        Some(Known::Failed(err)) => RepoList::Error(err),
+                        Some(Known::Reading) | None => RepoList::Reading,
+                    },
+                },
+                Some(Known::Failed(err)) => RepoList::Error(err),
+                Some(Known::Reading) | None => RepoList::Reading,
+            };
+            states.push((repo.clone(), w.name_of(repo).to_owned(), state));
         }
+        let (empty_state, bar) = list_summary(states, several);
         let rows = self.cached_rows(cx);
         if !rows.is_empty() {
-            let bar = self.note.clone().or(stale_error).or(first_error);
-            return (self.render_list(rows, ringed, cx), bar, false);
+            return (
+                self.render_list(rows, ringed, cx),
+                self.note.clone().or(bar),
+                false,
+            );
         }
         super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
-        let (state, setup_off) = if !any_list && any_loading {
-            (empty("Loading…").id("pipelines.note"), false)
-        } else if !any_list && let Some(setup) = setup {
-            let name = Workspace::get(cx).name_of(&setup.0).to_owned();
-            let empty = setup_empty(setup, Some(&name), "pipelines");
-            (empty.id("pipelines.setup"), true)
-        } else if !any_list && let Some(err) = first_error.take() {
-            (self.error_empty(err, cx), false)
-        } else if any_unfiltered {
-            (self.no_match_empty(cx), false)
+        let (state, setup_off, bar) = if any_unfiltered {
+            (self.no_match_empty(cx), false, bar)
         } else {
-            (self.none_empty(cx), false)
-        };
-        let body = scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element();
-        let bar = self.note.clone().or(stale_error).or(first_error);
-        (body, bar, setup_off)
-    }
-
-    pub(super) fn render_single(
-        &mut self,
-        ringed: bool,
-        cx: &mut Context<Self>,
-    ) -> (AnyElement, Option<String>, bool) {
-        let repo = self.active_repos[0].clone();
-        let (has_list, list_empty, error) = self
-            .lists
-            .get(&repo)
-            .map(|(l, _)| {
-                let l = l.read(cx);
-                (
-                    l.value.is_some(),
-                    l.value.as_ref().is_none_or(Vec::is_empty),
-                    l.error.clone(),
-                )
-            })
-            .unwrap_or((false, true, None));
-        let setup = self
-            .hosts
-            .get(&repo)
-            .filter(|_| !has_list)
-            .and_then(|hosts| hosts.read(cx).value.as_ref()?.setup.clone());
-        let rows = (has_list && !list_empty).then(|| self.cached_rows(cx));
-        if let Some(rows) = rows.filter(|r| !r.is_empty()) {
-            let bar_note = self.note.clone().or(error);
-            return (self.render_list(rows, ringed, cx), bar_note, false);
-        }
-        super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
-        let setup_off = setup.is_some();
-        let state = match (has_list, list_empty, error.clone(), setup) {
-            (false, _, _, Some(problem)) => {
-                setup_empty((repo, problem), None, "pipelines").id("pipelines.setup")
+            match empty_state {
+                ListState::Loading => (empty("Loading…").id("pipelines.note"), false, None),
+                ListState::Error(err) => (self.error_empty(err, cx), false, None),
+                ListState::Setup(setup, listed) => {
+                    let name = several.then(|| Workspace::get(cx).name_of(&setup.0).to_owned());
+                    let empty = setup_empty(setup, name.as_deref(), "pipelines");
+                    (empty.id("pipelines.setup"), !listed, None)
+                }
+                ListState::Empty => (self.none_empty(cx), false, bar),
             }
-            (false, _, Some(err), None) => self.error_empty(err, cx),
-            (false, _, None, None) => empty("Loading…").id("pipelines.note"),
-            (true, true, ..) => self.none_empty(cx),
-            (true, false, ..) => self.no_match_empty(cx),
         };
-        let bar_note = self
-            .note
-            .clone()
-            .or_else(|| has_list.then_some(error).flatten());
         let body = scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element();
-        (body, bar_note, setup_off)
+        (body, self.note.clone().or(bar), setup_off)
     }
 
     fn error_empty(&self, err: String, cx: &mut Context<Self>) -> Empty {

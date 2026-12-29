@@ -43,9 +43,8 @@ pub(super) fn keep(path: &str, at: Pipe, cx: &mut App) -> bool {
 }
 
 pub(super) fn of(path: &str, cx: &App) -> Pipe {
-    let pushed = || {
-        let status = Repo::get(cx, path).and_then(Repo::status);
-        status.is_some_and(|s| s.upstream.is_some())
+    let Some(status) = Repo::get(cx, path).and_then(Repo::status) else {
+        return Pipe::Unread;
     };
     let seen = place(path, cx).and_then(|(key, head)| {
         let (at, pipe) = cx.try_global::<Seen>()?.0.get(&key)?;
@@ -55,7 +54,7 @@ pub(super) fn of(path: &str, cx: &App) -> Pipe {
         Some(Pipe::Runs(mr)) if !followed(path, mr, cx) => Pipe::Unread,
         Some(pipe) => pipe,
         // Only a pushed branch has a merge request.
-        None if pushed() => Pipe::Unread,
+        None if status.upstream.is_some() => Pipe::Unread,
         None => Pipe::Calm,
     }
 }

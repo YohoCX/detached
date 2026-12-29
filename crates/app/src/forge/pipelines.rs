@@ -388,6 +388,9 @@ impl Pipelines {
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.note = None;
+        for hosts in self.hosts.values() {
+            hosts.refresh(cx);
+        }
         for (list, _) in self.lists.values() {
             list.refresh(cx);
         }
@@ -481,14 +484,6 @@ impl Pipelines {
             .is_some_and(|h| h.setup.is_some())
     }
 
-    fn setup_note_text(&self, repo: &str, cx: &App) -> String {
-        self.hosts
-            .get(repo)
-            .and_then(|h| h.read(cx).value.as_ref()?.setup.as_ref())
-            .map(ToString::to_string)
-            .unwrap_or_default()
-    }
-
     fn pipeline_action(
         &mut self,
         repo: String,
@@ -543,20 +538,20 @@ impl Render for Pipelines {
                 None,
                 true,
             )
-        } else if self.is_all() {
-            self.render_all(ringed, cx)
         } else {
-            self.render_single(ringed, cx)
+            self.render_repos(ringed, cx)
         };
 
         let show_controls = self.mr.is_none() && !self.active_repos.is_empty() && !setup_off;
-        let stale = bar_note.filter(|_| self.run.is_none()).map(|e| {
-            let retry = button("pipelines.retry", "Try again")
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-            self.placed(banner("pipelines.note", e).tone(Tone::Bad).button(retry))
-                .flex_none()
-                .pb(space::MD)
-        });
+        let stale = bar_note
+            .filter(|e| self.run.is_none() && !e.is_empty())
+            .map(|e| {
+                let retry = button("pipelines.retry", "Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+                self.placed(banner("pipelines.note", e).tone(Tone::Bad).button(retry))
+                    .flex_none()
+                    .pb(space::MD)
+            });
 
         column()
             .id("pipelines.app")

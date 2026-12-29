@@ -13,7 +13,7 @@ use kernel::calls::{MrDetail, PipelineHosts, ScopeId};
 use kernel::forge as kforge;
 use kernel::own::{owned, set_own};
 use kernel::repo::Repo;
-use kernel::resource::{Interest, Resource};
+use kernel::resource::{Interest, Known, Resource};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workset::acceptance;
@@ -72,12 +72,6 @@ fn follow(this: &mut Facts, cx: &mut Context<Facts>) {
 
 fn watch<T: Send + 'static>(resource: Entity<Resource<T>>, cx: &mut Context<Facts>) -> Interest<T> {
     Interest::observe_view(resource, true, follow, cx)
-}
-
-fn ready<T: 'static + Send>(interest: &Interest<T>, cx: &App) -> bool {
-    interest
-        .loaded(cx)
-        .is_some_and(|r| r.error.is_none() && r.value.is_some())
 }
 
 fn checks_of(runs: &[&Pipeline], jobs: &[Check]) -> Checks {
@@ -317,7 +311,7 @@ impl RepoFacts {
         if self
             .runs
             .as_ref()
-            .is_some_and(|runs| !ready(&runs.list, cx))
+            .is_some_and(|runs| !matches!(runs.list.known(cx), Known::Is(_, None)))
         {
             return;
         }
@@ -363,7 +357,8 @@ impl RepoFacts {
             self.before = None;
             return;
         }
-        let looked = (self.branch.as_ref()).is_none_or(|branch| ready(&branch.mr, cx));
+        let looked = (self.branch.as_ref())
+            .is_none_or(|branch| matches!(branch.mr.known(cx), Known::Is(_, None)));
         let number = seen.get(&self.path).copied();
         if self.hosted(cx) && looked && self.before.as_ref().map(|(n, _)| *n) != number {
             let scope = Workspace::get(cx).scope().clone();
@@ -377,20 +372,23 @@ impl RepoFacts {
 
     /// Whether there can be a merge request.
     pub fn hosted(&self, cx: &App) -> bool {
-        let hosts = self.hosts.loaded(cx).and_then(|r| r.value.as_ref());
-        hosts.is_some_and(|h| h.setup.is_none())
+        matches!(self.hosts.known(cx), Known::Is(h, _) if h.setup.is_none())
     }
 
     /// Whether its server was asked for the merge request and never answered.
     fn unread(&self, cx: &App) -> bool {
-        let mr = self.branch.as_ref().and_then(|b| b.mr.loaded(cx));
-        mr.is_some_and(|r| r.value.is_none())
-            || self.hosts.loaded(cx).is_some_and(|r| r.value.is_none())
+        matches!(self.hosts.known(cx), Known::Failed(_))
+            || self
+                .branch
+                .as_ref()
+                .is_some_and(|b| b.mr.known(cx).error().is_some())
     }
 
     /// Its open merge request.
     pub fn mr<'a>(&self, cx: &'a App) -> Option<&'a MergeRequest> {
-        let mr = self.branch.as_ref()?.mr.loaded(cx)?.value.as_ref()?;
+        let Known::Is(mr, _) = self.branch.as_ref()?.mr.known(cx) else {
+            return None;
+        };
         mr.as_ref().filter(|mr| mr.state == MrState::Open)
     }
 
@@ -400,27 +398,43 @@ impl RepoFacts {
         mr.zip(status).is_some_and(|(mr, status)| took(mr, status))
     }
 
+    pub fn runs_state<'a>(&self, cx: &'a App) -> Option<Known<'a, Vec<Pipeline>>> {
+        if let Some(runs) = &self.runs {
+            return Some(runs.list.known(cx));
+        }
+        match self.hosts.known(cx) {
+            Known::Reading => Some(Known::Reading),
+            Known::Failed(err) => Some(Known::Failed(err)),
+            Known::Is(..) => None,
+        }
+    }
+
     pub fn last_runs<'a>(&self, cx: &'a App) -> Vec<&'a Pipeline> {
-        let runs = self.runs.as_ref().and_then(|r| r.list.loaded(cx));
-        kforge::last_runs(runs.and_then(|r| r.value.as_deref()).unwrap_or_default())
+        let runs = match self.runs_state(cx) {
+            Some(Known::Is(runs, _)) => runs.as_slice(),
+            _ => &[],
+        };
+        kforge::last_runs(runs)
     }
 
     /// What the pipeline of its merge request is at; None until that is read.
     fn pipeline(&self, cx: &App) -> Option<Pipe> {
-        self.hosts.loaded(cx)?.value.as_ref()?;
+        let Known::Is(..) = self.hosts.known(cx) else {
+            return None;
+        };
         let Some(branch) = &self.branch else {
             return Some(Pipe::Calm);
         };
-        if !ready(&branch.mr, cx) {
+        let Known::Is(_, None) = branch.mr.known(cx) else {
             return None;
-        }
+        };
         let Some(mr) = self.mr(cx) else {
             return Some(Pipe::Calm);
         };
         let runs = self.runs.as_ref().filter(|r| r.mr == Some(mr.number))?;
-        if !ready(&runs.list, cx) {
+        let Known::Is(_, None) = runs.list.known(cx) else {
             return None;
-        }
+        };
         Some(
             match kforge::worst(&self.last_runs(cx)).map(|r| &r.status) {
                 Some(PipelineStatus::Failed) => Pipe::Failed,
@@ -447,10 +461,16 @@ impl RepoFacts {
         if let Some(mr) = self.mr(cx) {
             let approved = mr.approved_by.len() as u32;
             let held = mr.blocking.as_ref();
+            let runs = self
+                .runs
+                .as_ref()
+                .filter(|r| r.mr == Some(mr.number))
+                .map(|r| r.list.known(cx));
             return At::Open {
-                checks: match &self.runs {
-                    Some(runs) if runs.list.loaded(cx).is_none() => Checks::Unread,
-                    _ => checks_of(&self.last_runs(cx), &self.checks(cx)),
+                checks: match runs {
+                    None | Some(Known::Reading) => Checks::Unread,
+                    Some(Known::Is(_, None)) => checks_of(&self.last_runs(cx), &self.checks(cx)),
+                    Some(Known::Failed(_) | Known::Is(_, Some(_))) => Checks::Unknown,
                 },
                 conflict: mr.has_conflicts || matches!(held, Some(Hold::Conflicts(_))),
                 review: mr.approvals_required.is_some_and(|n| approved < n)

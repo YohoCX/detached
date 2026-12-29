@@ -145,7 +145,18 @@ impl Pipelines {
                 match form {
                     Ok(None) => {
                         this.run = None;
-                        this.note = Some(this.setup_note_text(&repo, cx));
+                        let note = this
+                            .hosts
+                            .get(&repo)
+                            .and_then(|h| h.read(cx).value.as_ref()?.setup.as_ref())
+                            .map(ToString::to_string)
+                            .filter(|text| !text.is_empty())
+                            .unwrap_or_else(|| {
+                                let name = Workspace::get(cx).name_of_in(this.scope.id(), &repo);
+                                let why = "no account or remote was found";
+                                format!("Pipelines of {name} cannot be run from here: {why}")
+                            });
+                        this.note = Some(note);
                     }
                     Ok(Some(form)) => {
                         let branch =

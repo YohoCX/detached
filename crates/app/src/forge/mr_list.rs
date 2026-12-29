@@ -15,7 +15,7 @@ use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::forge::{self, Listed};
 use kernel::nav;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, divider, filter_keys, list, list_keys, row, scroll, tiny, title};
@@ -27,7 +27,7 @@ use kit::tokens::{height, space, width};
 
 use super::api::{mark_said, state};
 use super::mr::{bare_title, beside_chat, location, look_at, number, page};
-use super::{framed, name, now, setup_empty, to_mend};
+use super::{ListState, RepoList, framed, list_summary, name, now, setup_empty};
 use crate::actions;
 use crate::pages;
 use crate::repos::{self, RepoScope};
@@ -118,8 +118,8 @@ impl CachedMr {
 enum MrItems {
     NoRepo,
     Loading,
-    /// The repository that keeps the list empty, and why.
-    Setup((String, Setup)),
+    /// The repository that keeps the list empty, why, and whether another loaded.
+    Setup((String, Setup), bool),
     Error(String),
     Empty,
     NoMatch,
@@ -379,47 +379,36 @@ impl MrList {
     /// What the repos have, newest first over several, or why there is nothing; and the error of
     /// a refresh that left the older ones.
     fn collect_mrs(&self, cx: &App) -> (Result<Vec<RepoMr<'_>>, MrItems>, Option<String>) {
-        let (mut mrs, mut listed, mut loading) = (vec![], false, false);
-        let (mut setups, mut stale, mut error) = (vec![], None, None);
-        for (repo, state) in self
-            .repos
-            .iter()
-            .filter_map(|r| Some((r, self.mrs.get(r)?)))
-        {
-            let state = state.read(cx);
-            let why = state.error.as_ref().map(|why| match self.repos.len() {
-                1 => why.clone(),
-                _ => format!("{}: {why}", Workspace::get(cx).name_of(repo)),
-            });
-            match &state.value {
-                Some(Listed::Mrs(list)) => {
-                    listed = true;
+        let w = Workspace::get(cx);
+        let mut mrs = Vec::new();
+        let mut states = Vec::with_capacity(self.repos.len());
+        for repo in &self.repos {
+            let state = match self.mrs.get(repo).map(|r| r.read(cx).known()) {
+                Some(Known::Is(Listed::Mrs(list), stale)) => {
                     mrs.extend(list.iter().map(|mr| (repo.as_str(), mr.clone())));
+                    RepoList::Loaded { stale }
                 }
-                Some(Listed::Setup(problem)) => {
-                    setups.push((repo.clone(), problem.clone()));
-                }
-                None if state.at.is_none() => loading = true,
-                None => error = error.or(why.clone()),
-            }
-            if state.value.is_some() {
-                stale = stale.or(why);
-            }
+                Some(Known::Is(Listed::Setup(problem), _)) => RepoList::Setup(problem.clone()),
+                Some(Known::Failed(err)) => RepoList::Error(err),
+                Some(Known::Reading) | None => RepoList::Reading,
+            };
+            states.push((repo.clone(), w.name_of(repo).to_owned(), state));
         }
         if self.repos.len() > 1 {
             mrs.sort_by_key(|(_, mr)| Reverse((mr.updated, mr.number)));
         }
-        if listed {
-            return (Ok(mrs), stale.or(error));
+        let (empty, bar) = list_summary(states, self.repos.len() > 1);
+        if !mrs.is_empty() {
+            return (Ok(mrs), bar);
         }
-        let why = match loading {
-            true => MrItems::Loading,
-            false => to_mend(setups.into_iter())
-                .map(MrItems::Setup)
-                .or_else(|| error.map(MrItems::Error))
-                .unwrap_or(MrItems::Empty),
+        let why = match empty {
+            ListState::Loading => MrItems::Loading,
+            ListState::Error(err) => MrItems::Error(err),
+            ListState::Setup(setup, listed) => MrItems::Setup(setup, listed),
+            ListState::Empty => MrItems::Empty,
         };
-        (Err(why), stale)
+        let bar = matches!(why, MrItems::Empty).then_some(bar).flatten();
+        (Err(why), bar)
     }
 
     fn build_cache(&self, query: String, cx: &App) -> MrCache {
@@ -631,7 +620,7 @@ impl Render for MrList {
             let cache = self.ensure_cache(cx);
             (cache.items.clone(), cache.stale_error.clone())
         };
-        let show_controls = !matches!(items, MrItems::NoRepo | MrItems::Setup(..));
+        let show_controls = !matches!(items, MrItems::NoRepo | MrItems::Setup(_, false));
         let place = column()
             .flex_1()
             .min_h_0()
@@ -655,7 +644,7 @@ impl Render for MrList {
                 nothing(empty("No repository").id("mrs.note").button(add))
             }
             MrItems::Loading => nothing(empty("Loading…").id("mrs.note")),
-            MrItems::Setup(setup) => {
+            MrItems::Setup(setup, _) => {
                 let name = Workspace::get(cx).name_of(&setup.0).to_owned();
                 let name = (self.repos.len() > 1).then_some(name.as_str());
                 nothing(setup_empty(setup, name, "merge requests").id("mrs.setup"))

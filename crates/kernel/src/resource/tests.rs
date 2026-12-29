@@ -310,6 +310,54 @@ fn a_failed_refresh_keeps_the_last_value_and_the_error_beside_it(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn known_tells_apart_reading_failed_and_stale_values(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let policy = Policy {
+        fresh_for: None,
+        poll: None,
+    };
+    let (r, _, fail) = counter(cx, policy);
+    fail.store(true, SeqCst);
+    r.read_with(cx, |r, _| assert_eq!(r.known(), Known::Reading));
+    let held = cx.update(|cx| Interest::new(r.clone(), cx));
+    let check = |cx: &TestAppContext, want: Known<'_, usize>| {
+        cx.read(|cx| {
+            assert_eq!(r.read(cx).known(), want);
+            assert_eq!(held.known(cx), want);
+        });
+    };
+    check(cx, Known::Reading);
+    settle(cx, &r);
+    check(cx, Known::Failed("down"));
+
+    fail.store(false, SeqCst);
+    cx.update(|cx| held.refresh(cx));
+    check(cx, Known::Reading);
+    settle(cx, &r);
+    check(cx, Known::Is(&1, None));
+
+    fail.store(true, SeqCst);
+    cx.update(|cx| held.refresh(cx));
+    check(cx, Known::Is(&1, None));
+    settle(cx, &r);
+    check(cx, Known::Is(&1, Some("down")));
+
+    fail.store(false, SeqCst);
+    let late = cx.update(|cx| Interest::new(r.clone(), cx));
+    cx.read(|cx| {
+        assert_eq!(r.read(cx).known(), Known::Is(&1, Some("down")));
+        assert_eq!(r.read(cx).known().error(), Some("down"));
+        assert_eq!(late.known(cx), Known::Reading);
+    });
+    settle(cx, &r);
+    check(cx, Known::Is(&2, None));
+    cx.read(|cx| {
+        assert_eq!(late.known(cx), Known::Is(&2, None));
+        assert_eq!(late.known(cx).error(), None);
+    });
+}
+
+#[gpui::test]
 fn named_view_resources_share_while_held_and_release_their_value(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let make = |cx: &mut App| {
