@@ -106,11 +106,13 @@ pub(super) fn open_tab_anew(path: &str, name: &'static str, window: &mut Window,
 }
 
 /// The repository whose page is in sight, with the name of its tab.
-pub fn shown(window: &mut Window, cx: &mut App) -> Option<(String, &'static str)> {
+pub fn shown(window: &Window, cx: &App) -> Option<(String, &'static str)> {
     if !pages::is_open(pages::REPOSITORY, window, cx) {
         return None;
     }
-    let page = pages::view(window, cx)?.downcast::<Repository>().ok()?;
+    let page = pages::shown_view(window, cx)?
+        .downcast::<Repository>()
+        .ok()?;
     let page = page.read(cx);
     Some((page.path.to_string(), page.at))
 }

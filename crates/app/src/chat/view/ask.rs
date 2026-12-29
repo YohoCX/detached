@@ -167,9 +167,9 @@ impl ChatView {
         let Some(asked) = Asked::of(&run.items[item]) else {
             return false;
         };
-        let (id, count) = (asked.id.to_owned(), asked.questions.len());
-        let page = self.page(&id, count);
-        let question = asked.questions.get(page);
+        let (id, questions) = (asked.id.to_owned(), asked.questions.to_vec());
+        let page = self.page(&id, questions.len());
+        let question = questions.get(page);
         let option = digit(event).zip(question);
         let Some((o, multi)) =
             option.and_then(|(o, q)| (o < q.options.len()).then_some((o, q.multi)))
@@ -180,7 +180,7 @@ impl ChatView {
             return false;
         }
         self.pick(&id, page, o, multi, cx);
-        match self.next_question(&id, count, page, cx) {
+        match self.next_question(&id, &questions, page, cx) {
             _ if multi => {}
             Some(next) => _ = self.pages.insert(id, next),
             None => self.submit_questions(&id, window, cx),
@@ -272,7 +272,7 @@ impl ChatView {
                 let parts = self.ask_parts(i, asked, kind, title, cx);
                 let card = parts.into_iter().fold(card, Ask::part);
                 match online {
-                    true => self.permission(card, i, asked, kind),
+                    true => self.permission(card, i, asked, kind, cx),
                     false => card,
                 }
             }
@@ -294,7 +294,7 @@ impl ChatView {
         format!("{name}: {detail}{lines} {}", kind.state(asked))
     }
 
-    fn permission(&self, card: Ask, i: usize, asked: Asked<'_>, kind: &Kind) -> Ask {
+    fn permission(&self, card: Ask, i: usize, asked: Asked<'_>, kind: &Kind, cx: &App) -> Ask {
         let answers = kind.answers(asked.tool);
         let act = |id: &'static str, label: String, answer| {
             let (me, ask) = (self.me.clone(), asked.id.to_owned());
@@ -316,9 +316,13 @@ impl ChatView {
                     me.update(cx, |this, cx| this.untell(window, cx)).ok();
                 })
                 .child(input);
+            let blank = telling.input.read(cx).value().trim().is_empty();
+            let why = self
+                .send_blocked(cx)
+                .or_else(|| blank.then_some("Write what to do instead"));
             return card
                 .part(input)
-                .answer(self.tell_button(i, asked.id, "Send").main())
+                .answer(self.tell_button(i, asked.id, "Send").main().grey(why))
                 .answer(self.untell_button(i));
         }
         let yes = answers
@@ -375,11 +379,16 @@ impl ChatView {
     fn start_telling(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder("What should it do instead?"));
-        let sent = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.tell(window, cx);
-            }
-        });
+        let sent =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.tell(window, cx),
+                    _ => {}
+                },
+            );
         input.update(cx, |input, cx| input.focus(window, cx));
         self.telling = Some(Telling {
             ask,
@@ -411,7 +420,7 @@ impl ChatView {
     fn tell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(telling) = &self.telling else { return };
         let text = telling.input.read(cx).value().trim().to_owned();
-        if text.is_empty() || self.send_paused(cx) {
+        if text.is_empty() || self.send_blocked(cx).is_some() {
             return;
         }
         if self.session.read(cx).is_worker(cx) {

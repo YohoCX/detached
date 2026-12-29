@@ -34,6 +34,17 @@ struct State {
     recent: HashMap<(ScopeId, String), Vec<String>>,
 }
 
+/// Says so and returns false when `repo` is read-only in `scope`.
+pub(super) fn writable_in(scope: &ScopeId, repo: &str, cx: &mut App) -> bool {
+    let w = Workspace::get(cx);
+    if !w.is_read_only_in(scope, repo) {
+        return true;
+    }
+    let name = w.name_of_in(scope, repo).to_owned();
+    kernel::activity::say(format!("{name} is read-only"), false, cx);
+    false
+}
+
 /// What waits to go to another workspace.
 #[derive(Default)]
 struct Selection(Vec<Subscription>);
@@ -119,12 +130,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 fn register_actions(cx: &mut App) -> Vec<Registration> {
     use actions::register;
-    let has_repo = |cx: &App| {
-        dock::active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty()
-    };
-    let has_writable_repo = |cx: &App| {
+    let active = dock::active_repo;
+    let has_repo =
+        move |cx: &App| active(cx).is_some() || !Workspace::get(cx).session_repos().is_empty();
+    let has_writable_repo = move |cx: &App| {
         let w = Workspace::get(cx);
-        dock::active_repo(cx).is_some_and(|r| !w.is_read_only(&r))
+        active(cx).is_some_and(|r| !w.is_read_only(&r))
             || w.session_repos().iter().any(|r| !r.read_only)
     };
     let has_session_repos = |cx: &App| !Workspace::get(cx).session_repos().is_empty();
@@ -166,7 +177,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             if branches::is_open(w, cx) {
                 crate::window::sink(w, cx);
             } else {
-                dock::with_active_repo(
+                dock::with_active_writable_repo(
                     "Choose checkout for branch",
                     |r, w, cx| branches::open_for(Intent::Checkout, Some(r), w, cx),
                     w,
@@ -175,7 +186,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             }
         }),
         actions::register_when(cx, "vcs.newBranch", has_writable_repo, |w, cx| {
-            dock::with_active_repo(
+            dock::with_active_writable_repo(
                 "Choose checkout for new branch",
                 |r, w, cx| branches::open_for(Intent::New, Some(r), w, cx),
                 w,
@@ -183,19 +194,21 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             );
         }),
         actions::register_when(cx, "vcs.deleteBranch", has_writable_repo, |w, cx| {
-            dock::with_active_repo(
+            dock::with_active_writable_repo(
                 "Choose checkout to delete branch",
                 |r, w, cx| branches::open_for(Intent::Delete, Some(r), w, cx),
                 w,
                 cx,
             );
         }),
-        actions::register_when(
-            cx,
-            "vcs.prune",
-            has_writable_repo,
-            targeted("Choose checkout to prune", sync::prune),
-        ),
+        actions::register_when(cx, "vcs.prune", has_writable_repo, |w, cx| {
+            dock::with_active_writable_repo(
+                "Choose checkout to prune",
+                |repo, _, cx| sync::prune(repo, cx),
+                w,
+                cx,
+            );
+        }),
         actions::register_when(cx, "vcs.pruneAll", has_writable_session_repos, |_, cx| {
             sync::prune_repos(cx)
         }),

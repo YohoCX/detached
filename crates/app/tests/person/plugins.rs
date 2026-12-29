@@ -796,6 +796,74 @@ fn an_installed_tracker_plugin_without_a_pinned_version_warns_and_keeps_working(
     me.sees("Pin the uvx package version");
 }
 
+#[test]
+fn hidden_plugin_tab_actions_are_unavailable_and_switching_missions_raises_the_shown_tab() {
+    const TAB_ACTIONS: &str = r#"detached = 2
+id = "ops-tab"
+name = "Ops"
+
+[[tabs]]
+id = "alerts"
+title = "Alerts"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Alert"], ["owner", "Owner"]]
+url = "link"
+
+[[tabs.actions]]
+id = "ack"
+title = "Acknowledge"
+run = ["pg-dev", "args", "{name}"]
+"#;
+
+    let me = &mut Person::at(Place::Here, |sb| {
+        let _topic = topic(sb, &["api"]);
+        crate::past::mission(sb, "web");
+        has(sb, "ops-tab", TAB_ACTIONS);
+        rows(sb, alert("alpha"));
+    });
+
+    me.press("Retry payments");
+    me.orders("Ops · Alerts");
+    me.sees("Alert alpha · Owner ann");
+
+    me.goes_to("Repositories");
+    me.sees("api");
+    me.key("secondary-shift-p");
+    me.comes_to("no commands", |l| l.buttons("Go to file") > 0);
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Acknowledge"), 0, "{}", look.describe());
+    assert_eq!(look.buttons("Open in browser"), 0, "{}", look.describe());
+    me.types("Acknowledge");
+    me.cannot_as("Acknowledge", "Open the plugin tab first");
+    me.key("enter");
+    me.finds_written("Acknowledge");
+    me.key("secondary-a");
+    me.types("Open in browser");
+    me.cannot_as("Open in browser", "Open the plugin tab first");
+    me.key("escape");
+
+    me.taps_shift_twice();
+    me.types("Acknowledge");
+    me.cannot_as("Acknowledge", "Open the plugin tab first");
+    me.key("escape");
+
+    me.goes_to("web work");
+    me.orders("Ops · Alerts");
+    me.sees("Alert alpha · Owner ann");
+
+    me.goes_to("Retry payments");
+    me.sees("What should we work on in Retry payments?");
+    me.sees("Alert alpha · Owner ann");
+    me.key("secondary-shift-p");
+    me.types("Acknowledge");
+    me.comes_to("Acknowledge should be available on the shown tab", |l| {
+        let found = l.called("Acknowledge");
+        !found.is_empty() && found.iter().all(|e| e.disabled() != Some(true))
+    });
+    me.sees_no("Open the plugin tab first");
+    me.key("escape");
+}
+
 everywhere!(a_failed_plugin_terminal_starts_when_tried_again, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");

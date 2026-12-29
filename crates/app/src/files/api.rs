@@ -58,13 +58,19 @@ pub(crate) fn history_item(repo: &str, path: &str) -> Item {
 }
 
 /// Adds what can be done with a place on the disk, and with its path in its repository.
-pub(crate) fn path_items(all: Menu, path: Option<&String>, full: &str, cx: &App) -> Menu {
+pub(crate) fn path_items(
+    all: Menu,
+    path: Option<&String>,
+    full: &str,
+    reveal: bool,
+    cx: &App,
+) -> Menu {
     let all = match path {
         Some(path) => all.item(item("copy-path", "Copy path").on_click(copy_path(path))),
         None => all,
     };
     let all = all.item(item("copy-full-path", "Copy full path").on_click(copy_path(full)));
-    match Workspace::get(cx).scope().id().is_local() {
+    match reveal && Workspace::get(cx).scope().id().is_local() {
         true => all.item(item("reveal", REVEAL_LABEL).on_click(reveal_menu_item(full.into()))),
         false => all,
     }

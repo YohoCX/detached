@@ -161,6 +161,33 @@ fn shown(cx: &App) -> Columns {
     columns(room.unwrap_or_default(), cx)
 }
 
+/// Whether `doc` is currently on screen in the mission's panel.
+pub(crate) fn doc_visible(doc: &Doc, cx: &App) -> bool {
+    if shown(cx).panel.is_none() {
+        return false;
+    }
+    let Some(area) = current_area(cx) else {
+        return false;
+    };
+    let area = area.read(cx);
+    panes::groups(area)
+        .into_iter()
+        .filter_map(|(_, tabs, selected)| {
+            tabs.get(selected)
+                .and_then(|id| area.panel(*id))
+                .and_then(|p| p.view().downcast::<DocTab>().ok())
+        })
+        .any(|tab| {
+            let tab = tab.read(cx);
+            if file_tabs::is_file(doc) {
+                file_tabs::is_tool(&tab.doc)
+                    && file_tabs::file(cx).is_some_and(|f| f.read(cx).doc == *doc)
+            } else {
+                tab.doc == *doc
+            }
+        })
+}
+
 /// The mission's chat, unless the panel stands over it.
 pub(crate) fn chat_in_sight(cx: &App) -> Option<Doc> {
     let tab = chats::chat(cx).filter(|_| shown(cx).chat)?;

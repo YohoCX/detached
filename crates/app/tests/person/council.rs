@@ -880,3 +880,16 @@ everywhere!(
         me.sees("refined: Only when attempt is negative");
     }
 );
+
+#[test]
+fn a_council_can_be_cancelled_while_preparing() {
+    let (me, _topic) = &mut finds(Place::Here);
+    let root = council::root::root(&me.sb.state);
+    let held = council::root::lock(&root, &|| false).unwrap();
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("Preparing…");
+    me.press("Cancel");
+    me.sees("Cancelled before it started");
+    drop(held);
+}

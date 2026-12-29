@@ -6,7 +6,7 @@ use agent_client_protocol::v1::schema::{
     ElicitationScope, EnumOption, MultiSelectItems,
 };
 use detached_core::adapters::Provider;
-use detached_core::backend::{self, Answer, Ask, Choice, Question, Tool};
+use detached_core::backend::{self, Answer, AnswerKind, Ask, Choice, Question, Tool};
 
 enum FieldKind {
     String(Vec<(String, String)>),
@@ -64,11 +64,18 @@ pub(super) fn parse(
                 n += 1;
             }
         }
+        let answer_kind = match &kind {
+            FieldKind::Bool => AnswerKind::Bool,
+            FieldKind::Int => AnswerKind::Int,
+            FieldKind::Num => AnswerKind::Num,
+            FieldKind::String(_) | FieldKind::Multi(_) => AnswerKind::Text,
+        };
         questions.push(Question {
             question: question.clone(),
             header,
             multi,
             options,
+            kind: answer_kind,
         });
         fields.push(FormField {
             key,

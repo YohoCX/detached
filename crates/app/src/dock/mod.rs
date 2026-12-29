@@ -31,8 +31,8 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, chat_in_sight, columns, find_in_chat, focus_seen, hide_panel, panel_alone,
-    place, set_panel_width, set_place, show_panel, to_chat, toggle_fill,
+    Fill, bring_panel, chat_in_sight, columns, doc_visible, find_in_chat, focus_seen, hide_panel,
+    panel_alone, place, set_panel_width, set_place, show_panel, to_chat, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
@@ -41,8 +41,8 @@ pub(crate) use saved::{Unseen, session_chats, unseen};
 pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_rename};
 pub use tabs::tabs_of;
 pub(crate) use tabs::{
-    RecentTab, archived_tabs, close_terminal, forget_session, open_archived, recent_tabs,
-    switchable_tabs, tabs_in, unmount_where,
+    RecentTab, archived_tabs, close_terminal, focused_tabs, forget_session, open_archived,
+    recent_tabs, switchable_tabs, tabs_at_hand, tabs_in, unmount_where,
 };
 pub(crate) use terminals::{
     active as terminal_active, add as add_terminal, click as click_terminal,
@@ -72,7 +72,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Registration};
-use crate::{pages, panel};
+use crate::panel;
 use detached_core::sessions::MAIN;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -727,9 +727,33 @@ pub(crate) fn with_active_repo(
     window: &mut Window,
     cx: &mut App,
 ) {
-    match (!repo_ambiguous(cx)).then(|| active_repo(cx)).flatten() {
+    with_repo(title, false, f, window, cx);
+}
+
+/// Like `with_active_repo`, skipping read-only repositories.
+pub(crate) fn with_active_writable_repo(
+    title: &'static str,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    with_repo(title, true, f, window, cx);
+}
+
+fn with_repo(
+    title: &'static str,
+    writes: bool,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let picked = (!repo_ambiguous(cx))
+        .then(|| active_repo(cx))
+        .flatten()
+        .filter(|repo| !(writes && Workspace::get(cx).is_read_only(repo)));
+    match picked {
         Some(repo) => f(repo, window, cx),
-        None => hooks::choose_checkout(title, Box::new(f), window, cx),
+        None => hooks::choose_checkout(title, writes, Box::new(f), window, cx),
     }
 }
 
@@ -748,31 +772,4 @@ pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
     }
     hooks::enter_session(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
-}
-
-/// The strip that the keys for the next tab go along, and which of its tabs is in sight.
-pub(crate) fn tabs_at_hand(window: &mut Window, cx: &mut App) -> (Vec<(PanelId, String)>, usize) {
-    let on_mission = pages::is_open(pages::MISSION, window, cx);
-    if pages::is_floating(window, cx) {
-        return Default::default();
-    }
-    let shells = (on_mission && terminals::focused(cx)).then(|| terminals::tabs(cx));
-    let strip = shells
-        .map(|(tabs, at, _)| (tabs, at))
-        .filter(|s| s.0.len() > 1);
-    let strip = strip.or_else(|| file_tabs::at_hand(window, cx).filter(|s| s.0.len() > 1));
-    match strip {
-        Some((tabs, at)) => {
-            let named = |t: &Entity<DocTab>| (t.panel_id(cx), t.read(cx).title(cx).to_string());
-            (tabs.iter().map(named).collect(), at)
-        }
-        None if on_mission => focused_tabs(cx),
-        None => Default::default(),
-    }
-}
-
-pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
-    current_area(cx).map_or_else(Default::default, |area| {
-        panes::focused_tabs(area.read(cx), cx)
-    })
 }

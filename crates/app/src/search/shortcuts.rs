@@ -1,7 +1,7 @@
 //! Every key by what it does; Enter does it.
 
 use gpui_kit::{App, AppContext, Window};
-use kit::basis::Icon;
+use kit::basis::{Icon, give_back};
 use kit::fuzzy;
 use kit::patterns::{Chooser, Line, group, level, line};
 
@@ -16,12 +16,18 @@ pub(super) fn toggle(window: &mut Window, cx: &mut App) {
         return window::sink(window, cx);
     }
     let terminal = keymap::in_terminal(window, cx);
+    let return_focus = window.focused(cx).map(|f| f.downgrade());
     let all = actions::all_in(Some(window), cx);
     let keys = level("Keyboard shortcuts", "Find an action or its keys", {
         move |typed, cx| lines(typed.trim(), terminal, &all, cx)
     });
-    let chooser =
-        cx.new(|cx| Chooser::new(SHEET, keys, "", |w, cx| window::sink(w, cx), window, cx));
+    let close = move |w: &mut Window, cx: &mut App| {
+        window::sink(w, cx);
+        if let Some(focus) = return_focus.as_ref().and_then(|f| f.upgrade()) {
+            give_back(focus, w, cx);
+        }
+    };
+    let chooser = cx.new(|cx| Chooser::new(SHEET, keys, "", close, window, cx));
     window::float(SHEET, chooser, window, cx);
 }
 

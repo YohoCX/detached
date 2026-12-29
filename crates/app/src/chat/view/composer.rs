@@ -354,14 +354,19 @@ impl ChatView {
         let chat = self.session.read(cx);
         let online = crate::chat::connected(chat, cx);
         let works = self.can_stop_now(cx);
-        let off = chat.terminal || self.send_paused(cx) || self.attached.iter().any(|a| a.reading);
+        let why = self.send_blocked(cx).or_else(|| {
+            self.attached
+                .iter()
+                .any(|a| a.reading)
+                .then_some("Reading attached files")
+        });
         let me = self.me.clone();
         let mut field = composer("chat.composer", &self.input, suggest::sign)
             .buttons("chat.send", "chat.stop")
             .works(works)
             .stopping(self.stopping(cx))
             .holds(held.is_some())
-            .disabled(off)
+            .disabled(why.is_some())
             .lead(self.attach_button(cx))
             .on_sent(move |what, window, cx| {
                 me.update(cx, |this, cx| {
@@ -374,6 +379,9 @@ impl ChatView {
                 })
                 .ok();
             });
+        if let Some(why) = why {
+            field = field.tip(why);
+        }
         if online {
             let who = self.who(cx);
             field = field.lead(who.model_button(cx));
