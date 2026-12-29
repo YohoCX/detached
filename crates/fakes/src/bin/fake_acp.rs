@@ -456,13 +456,13 @@ fn main() {
                 };
                 let mut all = sessions.lock().unwrap();
                 let s = all.get_mut(&sid);
-                let wake = match s {
-                    Some(s) => {
-                        s.wake = line("acp-wake: ").or(s.wake.take());
-                        s.wake.clone().filter(|_| text == WAKE)
-                    }
-                    None => None,
-                };
+                let is_wake = text
+                    .strip_prefix(WAKE)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"));
+                let wake = s.and_then(|s| {
+                    s.wake = line("acp-wake: ").or(s.wake.take());
+                    s.wake.clone().filter(|_| is_wake)
+                });
                 drop(all);
                 let asked = json!({"type": "user_message", "message": text});
                 log(&sid, json!({"type": "event_msg", "payload": asked}));
