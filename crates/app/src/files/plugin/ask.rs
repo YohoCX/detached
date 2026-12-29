@@ -72,7 +72,10 @@ impl PluginFile {
         let lacks = missing_for(&self.read, line);
         match lacks.is_empty() {
             true => self.run_known(line, cx),
-            false => self.ask(&self.read.clone(), &lacks, (by, Some(line)), window, cx),
+            false => {
+                let mark = MarkId::at(&self.marks(), line);
+                self.ask(&self.read.clone(), &lacks, (by, mark), window, cx);
+            }
         }
     }
 
@@ -80,7 +83,7 @@ impl PluginFile {
         &mut self,
         read: &ReadResult,
         names: &[String],
-        place: (Bounds<Pixels>, Option<u32>),
+        place: (Bounds<Pixels>, Option<MarkId>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -141,8 +144,9 @@ impl PluginFile {
             }
             let _ = this.update(cx, |this, cx| {
                 if let Some((fill, _)) = this.fill.take_if(is_own) {
-                    this.then = fill.read(cx).then();
+                    this.then = fill.read(cx).then().map(|mark| (mark, environment));
                 }
+                this.refresh_envs(cx);
                 this.read(cx);
                 cx.notify();
             });
@@ -166,10 +170,16 @@ impl PluginFile {
         if let Some((fill, _)) = &self.fill
             && !fill.update(cx, |fill, cx| fill.still_lacks(&read, cx))
         {
-            self.then = fill.read(cx).then();
+            self.then = fill
+                .read(cx)
+                .then()
+                .map(|mark| (mark, self.selected_env.clone()));
             self.fill = None;
         }
-        if let Some(line) = self.then.take() {
+        if let Some((mark, env)) = self.then.take()
+            && env == self.selected_env
+            && let Some(line) = mark.line(&self.marks())
+        {
             self.run_known(line, cx);
         }
     }

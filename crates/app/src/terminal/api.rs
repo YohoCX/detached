@@ -261,18 +261,6 @@ pub(crate) async fn run_command(
     shown.map_err(|e| e.to_string())
 }
 
-/// The titles of the open shells.
-pub fn live(cx: &App) -> Vec<String> {
-    let Some(t) = cx.try_global::<Global_>() else {
-        return vec![];
-    };
-    let t = t.0.read(cx);
-    t.docked
-        .iter()
-        .map(|s| s.read(cx).title().to_string())
-        .collect()
-}
-
 /// The shells of this machine in the folders `paths`.
 fn docked_in(paths: &[&str], cx: &App) -> Vec<Entity<Session>> {
     let Some(terminals) = cx.try_global::<Global_>() else {
@@ -302,10 +290,6 @@ pub(crate) fn close_in(paths: &[&str], window: &mut Window, cx: &mut App) {
     for shell in docked_in(paths, cx) {
         Terminals::global(cx).update(cx, |t, cx| t.close(&shell, window, cx));
     }
-}
-
-pub(crate) fn docked(id: u64, cx: &App) -> bool {
-    docked_session(id, cx).is_some()
 }
 
 /// The names of the open terminals whose shells run on the machine of `scope`.

@@ -54,7 +54,6 @@ pub enum ToastAction {
         session: String,
         doc: Doc,
     },
-    Session(String),
     /// Opens `of`, as the feature called `what` registered it.
     Open {
         what: &'static str,

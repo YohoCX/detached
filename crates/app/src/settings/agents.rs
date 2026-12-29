@@ -33,6 +33,13 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     agent_page(Workspace::get(cx).scope().clone(), None, false, window, cx)
 }
 
+/// Marks a cached Agents page to scan again the next time it renders.
+pub(super) fn reset_scan(view: &AnyView, cx: &mut App) {
+    if let Ok(page) = view.clone().downcast::<Page>() {
+        page.update(cx, |p, _| p.loaded = false);
+    }
+}
+
 /// The agents of the machine of `scope`, with the details of `open` in sight or its login begun.
 pub(super) fn agent_page(
     scope: Scope,

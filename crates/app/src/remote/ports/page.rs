@@ -54,6 +54,7 @@ pub(in crate::remote) fn register(cx: &mut App) {
         },
     );
     pages::focuses(cx, pages::PORTS, pages::focus_for::<Ports>);
+    crate::seen::on::<Ports>(Ports::set_seen, cx);
 }
 
 fn page_for(machine: Machine, cx: &App) -> Page {
@@ -117,6 +118,7 @@ struct Ports {
     picked: Option<u16>,
     edit: Option<Edit>,
     focus: FocusHandle,
+    seen: bool,
     _subs: [Subscription; 3],
 }
 
@@ -146,12 +148,29 @@ impl Ports {
             picked: None,
             edit: None,
             focus: cx.focus_handle().tab_stop(true),
+            seen: true,
         };
         this.follow(cx);
         this
     }
 
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.follow(cx);
+        }
+        if let Some(listening) = &mut self.listening {
+            listening.hold(seen, cx);
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         if self.listening.is_none() {
             let scope = scope_of(&self.machine, cx);
             self.listening = scope.map(|s| Interest::view(kports::listening(cx, s), cx));

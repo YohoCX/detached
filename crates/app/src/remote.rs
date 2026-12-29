@@ -60,7 +60,7 @@ struct RemoteHooks {
 
 impl Global for RemoteHooks {}
 
-fn net_endpoint(report: NetworkReport) -> NetEndpoint {
+fn net_endpoint(report: NetworkReport, link: &Link) -> NetEndpoint {
     NetEndpoint {
         udp_v4: report.udp_v4,
         udp_v6: report.udp_v6,
@@ -68,13 +68,15 @@ fn net_endpoint(report: NetworkReport) -> NetEndpoint {
         mapping_varies_v6: report.mapping_varies_v6,
         preferred_relay: report.preferred_relay,
         relay_latencies: report.relay_latencies,
+        relay_errors: link.relay_errors(),
     }
 }
 
 fn check_network(link: Task<Result<Link>>, relays: Relays, cx: &App) -> Task<Result<NetEndpoint>> {
     cx.spawn(async move |_| {
-        let report = link.await?.check_network(relays).await.map_err(other)?;
-        Ok(net_endpoint(report))
+        let link = link.await?;
+        let report = link.check_network(relays).await.map_err(other)?;
+        Ok(net_endpoint(report, &link))
     })
 }
 
@@ -97,7 +99,7 @@ fn install_inner(service: bool, cx: &mut App) {
                     t.host.try_lock().and_then(|g| {
                         let link = g.as_ref()?;
                         let id = link.id().to_string();
-                        Some((Some(id), net_endpoint(link.network_report())))
+                        Some((Some(id), net_endpoint(link.network_report(), link)))
                     })
                 })
                 .unwrap_or_default();
@@ -121,8 +123,8 @@ fn install_inner(service: bool, cx: &mut App) {
                 .global::<Transport>()
                 .host
                 .try_lock()
-                .and_then(|g| g.clone());
-            let link = link.map_or_else(|| client(cx), |link| Task::ready(Ok(link)));
+                .and_then(|g| g.clone())
+                .map_or_else(|| client(cx), |link| Task::ready(Ok(link)));
             check_network(link, relays, cx)
         },
         cx,
@@ -312,7 +314,9 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                         }
                         let slot = format!("remote-endpoint:{}", state.data_dir.display());
                         let key = match state.tokens.get(&slot)? {
-                            Some(raw) => serde_json::from_str(&raw)?,
+                            Some(raw) => serde_json::from_str(&raw).map_err(|e| {
+                                Error::Other(format!("Credential store: invalid key ({e})"))
+                            })?,
                             None => {
                                 let key = SecretKey::generate();
                                 state.tokens.set(&slot, &serde_json::to_string(&key)?)?;
@@ -327,7 +331,7 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                 .await?;
             let (started, mut incoming) = Link::bind_port(key, relays, calls::MAX_FRAME, preferred)
                 .await
-                .map_err(other)?;
+                .map_err(|e| Error::Other(format!("Local network error: {e:#}")))?;
             if serve
                 && saved_port.is_none()
                 && let Some(port) = started.bound_port()
@@ -341,7 +345,16 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                     .await;
             }
             if serve {
+                let mut relay_sync = started.watch_relay_sync();
                 cx.update(|cx| {
+                    kernel::spawn(cx, async move |cx| {
+                        while relay_sync.changed().await.is_ok() {
+                            cx.update(|cx| {
+                                Hosts::global(cx).update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    })
+                    .detach();
                     kernel::spawn(cx, async move |cx| {
                         while let Some(request) = incoming.recv().await {
                             match request {

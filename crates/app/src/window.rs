@@ -94,6 +94,7 @@ pub(crate) fn cover(window: WindowId, settings: Option<EntityId>, cx: &mut App) 
         Some(view) => all.insert(window, view),
         None => all.remove(&window),
     };
+    pages::sync_seen(cx);
     cx.refresh_windows();
 }
 

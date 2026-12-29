@@ -24,8 +24,8 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
 - `Remote::connect` (over a pipe), `Remote::loopback` (in-process host), `Remote::workspace` (another
   workspace on the same host); `Remote::get(id, cx)`, `Remote::all(cx)`. Each workspace of a host has its own;
   `Remote::forget(id, cx)` drops what is mirrored from one the host no longer has.
-- `Remote::scope()` is the route for calls; `state()`, `attempt()`, `retry()`, `last_seen()` and
-  `LinkState` expose the link, including version mismatch and refused access.
+- `Remote::scope()` is the route for calls; `state()`, `attempt()`, `retry()`, `last_seen()`,
+  `last_error()` and `LinkState` expose the link, including version mismatch and refused access.
 - `Remote::devices()` is the host's roster and pending knocks, each with the `invite_tag` of its code;
   `Remote::repaired()` counts the known devices that paired anew. `Remote::manage(command, cx)` sends a
   device `Command`. On the host, `devices::local` runs one even with no client.
@@ -51,7 +51,8 @@ authorizes endpoints, manages paired devices, runs as a service and updates itse
 4. The client ignores older boot, subscription and sequence IDs; a sequence gap ends the
    subscription and the next connection starts with a full snapshot.
 5. An idle host sends a heartbeat every 3 s. After 12 s of silence the client closes calls and
-   reconnects; at 30 s it reports the host down and keeps retrying.
+   reconnects; at 30 s it reports the host down and keeps retrying. Revoked and deleted-workspace
+   links (`Access::Revoked`, `Access::Gone`) stop redialing until retried.
 6. Each client sends its held repo and file watch set and replays it after reconnecting; the host
    watches the union. Held resources refresh after a fresh connection.
 7. Accepted writes complete on the host even if the link drops; a lost ack is an unknown outcome.

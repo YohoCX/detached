@@ -58,9 +58,16 @@ pub(crate) fn pick(all: &[settings::Workspace], asked: Vec<Asked>) -> Vec<(Asked
         let id = if known(&a.want) {
             a.want.clone()
         } else {
-            let free = |w: &&settings::Workspace| !a.shows || !taken.contains(&w.id);
-            let on = all.iter().filter(free).find(|w| w.active);
-            on.or_else(|| all.iter().find(free)).map(|w| w.id.clone())
+            let first = |only_free: bool| {
+                let ok = |w: &settings::Workspace| !only_free || !taken.contains(&w.id);
+                all.iter()
+                    .filter(|w| ok(w))
+                    .find(|w| w.active)
+                    .or_else(|| all.iter().find(|w| ok(w)))
+            };
+            first(true)
+                .or_else(|| (!a.shows).then(|| first(false)).flatten())
+                .map(|w| w.id.clone())
         };
         if a.shows {
             taken.extend(id.clone());
@@ -378,7 +385,7 @@ impl Sources {
             r.update(cx, |r, cx| {
                 let moved = r.status().is_some() && head(r.status()) != new;
                 let changed = r.status != status;
-                r.status = status;
+                r.set_status(status);
                 cx.notify();
                 (moved, changed)
             })

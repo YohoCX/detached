@@ -410,7 +410,16 @@ impl Page {
                         Change::Add(_) | Change::AddDev(_) | Change::Update(_)
                     );
                 let folder = if pick {
-                    match pick_folder(&page, cx).await? {
+                    let options = PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: None,
+                    };
+                    match crate::util::ask_paths(options, cx)
+                        .await
+                        .and_then(|paths| paths.into_iter().next())
+                    {
                         Some(path) => Some(path),
                         None => return Ok(None),
                     }
@@ -676,27 +685,6 @@ fn secret_placeholder(secret: &Secret, saved: bool) -> String {
     } else {
         "Optional".to_owned()
     }
-}
-
-async fn pick_folder(
-    page: &WeakEntity<Page>,
-    cx: &mut AsyncWindowContext,
-) -> Result<Option<PathBuf>> {
-    let picked = page
-        .update(cx, |_, cx| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: None,
-            })
-        })
-        .map_err(|_| Error::Cancelled)?;
-    let Ok(paths) = picked.await else {
-        return Ok(None);
-    };
-    let paths = paths.map_err(|e| Error::Other(e.to_string()))?;
-    Ok(paths.and_then(|paths| paths.into_iter().next()))
 }
 
 /// The plugin that waits for a yes, or what went wrong.

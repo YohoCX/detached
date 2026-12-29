@@ -241,6 +241,7 @@ impl JiraView {
         self.board.selected_board_id = Some(board.id.clone());
         self.board.user_picked = true;
         self.board.optimistic.clear();
+        self.board.moving.clear();
         self.selected_key = None;
         let [key, _] = board_state_keys(self.scope.id(), self.source.as_ref());
         ui_state::set(&key, &board.id, cx);

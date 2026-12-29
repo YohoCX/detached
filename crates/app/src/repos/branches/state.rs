@@ -74,6 +74,7 @@ pub(super) struct BranchState {
     pub(super) next: VecDeque<Next>,
     /// Its list was shown, to come back to.
     pub(super) listed: bool,
+    seen: bool,
     _workspace: Subscription,
     _settings: Subscription,
 }
@@ -134,12 +135,30 @@ impl BranchState {
             busy: false,
             next: VecDeque::new(),
             listed: false,
+            seen: true,
             _workspace,
             _settings,
         };
         this.jira.sync(&this.scope.clone(), cx);
         this.follow(cx);
         this
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.head = head_branch(&self.scope, self.repo.as_deref(), cx);
+            self.follow_missions(cx);
+        }
+        if let Some(source) = &mut self.source {
+            source.hold(seen, cx);
+        }
+        for (_, mission) in &mut self.missions {
+            mission.hold(seen, cx);
+        }
     }
 
     pub(super) fn switch_repo(&mut self, next: RepoScope, cx: &mut Context<Self>) {
@@ -184,6 +203,9 @@ impl BranchState {
     }
 
     fn follow_missions(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let w = Workspace::get(cx);
         let Some(main) = self.main(w) else {
             return;

@@ -357,22 +357,39 @@ impl Install {
         })
     }
 
-    /// Puts the verified package in place and has the new version start once this process exits,
-    /// which must happen immediately after this returns successfully.
+    /// Puts the verified package in place without starting it yet; call [`Self::start_again`]
+    /// right before exiting.
     pub fn apply(&self, package: &Path) -> Result<()> {
         match self {
             #[cfg(target_os = "macos")]
             Install::Mac(app) => mac::apply(app, package),
             #[cfg(not(target_os = "macos"))]
             Install::Mac(_) => Err(Error::Other("macOS updates require macOS".into())),
+            Install::AppImage(image) => replace_file(image, package),
+            Install::Windows => {
+                let setup = env::temp_dir().join("Detached-setup.exe");
+                fs::copy(package, &setup)?;
+                Ok(())
+            }
+            Install::Deb | Install::Rpm => {
+                Err(Error::Other("the package manager updates it".into()))
+            }
+        }
+    }
+
+    /// Starts the already-applied update once this process exits.
+    pub fn start_again(&self) -> Result<()> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Install::Mac(app) => mac::start_again(app),
+            #[cfg(not(target_os = "macos"))]
+            Install::Mac(_) => Err(Error::Other("macOS updates require macOS".into())),
             Install::AppImage(image) => {
-                replace_file(image, package)?;
                 let host = is_host().then_some(HOST.as_ref());
                 relaunch(&[&[image.as_os_str()], host.as_slice()].concat())
             }
             Install::Windows => {
                 let setup = env::temp_dir().join("Detached-setup.exe");
-                fs::copy(package, &setup)?;
                 // The installer stops this process and starts the new one (/R); /NS leaves the
                 // shortcuts as the user left them.
                 Command::new(setup).args(["/S", "/NS", "/R"]).spawn()?;

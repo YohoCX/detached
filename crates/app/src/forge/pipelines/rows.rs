@@ -143,8 +143,7 @@ impl Pipelines {
         let (why, told) = bare(lists.collect());
         let rows = self.cached_rows(cx);
         if !rows.is_empty() {
-            let bar = self.note.clone().or(told);
-            return (self.render_list(rows, ringed, cx), bar, false);
+            return (self.render_list(rows, ringed, cx), told, false);
         }
         super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
         let told = told.filter(|_| any || matches!(why, Bare::Empty));
@@ -159,7 +158,7 @@ impl Pipelines {
         };
         let state = self.placed(state.id("pipelines.note"));
         let body = scroll("pipelines.empty", state.pb(space::XL)).into_any_element();
-        (body, self.note.clone().or(told), off)
+        (body, told, off)
     }
 
     fn none_empty(&self, cx: &mut Context<Self>) -> Empty {

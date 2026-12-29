@@ -1224,6 +1224,37 @@ fn an_address_out_of_the_browser_names_the_site_of_the_cloud() {
 }
 
 #[test]
+fn branch_name_sanitizes_unsafe_plugin_keys() {
+    assert_eq!(
+        branch_name("DET-101", "Fix login timeout"),
+        "DET-101-fix-login-timeout"
+    );
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("work");
+    let env = sb.state.env();
+    for key in [
+        "ENG 1..2~^:?*\\",
+        "-D",
+        "a/b.lock",
+        "foo@{bar}",
+        "///..",
+        "   ",
+    ] {
+        let name = branch_name(key, "Fix bug");
+        assert!(!name.starts_with('-'), "{key:?} -> {name:?}");
+        let ok = crate::git::runner::run(
+            &env,
+            &repo,
+            &["check-ref-format", "--branch", &name],
+            crate::git::runner::Kind::Read,
+            crate::git::runner::Opts::default(),
+        )
+        .unwrap();
+        assert_eq!(ok.code, 0, "{key:?} -> {name:?}: {}", ok.stderr);
+    }
+}
+
+#[test]
 fn caches_project_sources_and_cloud_410_without_caching_errors() {
     let sb = Sandbox::new();
     let forge = Forge::start().unwrap();

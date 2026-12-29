@@ -35,7 +35,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, PathReveal, doc_visible};
+use crate::dock::{self, doc_visible, register_doc, tabs_in};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
@@ -198,12 +198,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     dock::register_file_page(cx, view::on_page);
-    dock::register_doc(cx, "file", ViewerDocs);
-    dock::register_doc(cx, "diff", ViewerDocs);
-    dock::register_doc(cx, "loose", LooseDocs);
+    register_doc(cx, "file", ViewerDocs);
+    register_doc(cx, "diff", ViewerDocs);
+    register_doc(cx, "loose", LooseDocs);
+    crate::seen::on::<Files>(Files::set_seen, cx);
     dock::register_path_reveal(
         cx,
-        PathReveal {
+        dock::PathReveal {
             bind: |focus, path, cx| bind_reveal(focus, RevealTarget::Path(path), cx),
             unbind: unbind_reveal,
             items: |menu, path, cx| path_items(menu, None, path, true, cx),

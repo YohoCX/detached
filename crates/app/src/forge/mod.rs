@@ -18,11 +18,13 @@ mod thread;
 pub use api::*;
 
 use detached_core::error::Error;
+use detached_core::said::Refusal;
 use gpui_kit::{
     AnyView, App, AppContext, Div, FocusHandle, Focusable, IntoElement, ParentElement,
     SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
+use kit::controls::{Button, button};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
@@ -32,6 +34,7 @@ use crate::panel::{self, Shelf, ToolSpec};
 use crate::util::now;
 use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
@@ -79,6 +82,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
     pages::focuses(cx, pages::MERGE_REQUESTS, pages::focus_for::<MrList>);
     pages::focuses(cx, pages::PIPELINES, pages::focus_for::<Pipelines>);
+    crate::seen::on::<MrList>(MrList::set_seen, cx);
+    crate::seen::on::<Pipelines>(Pipelines::set_seen, cx);
+    crate::seen::on::<MrPage>(MrPage::set_seen, cx);
+    crate::seen::on::<JobLog>(JobLog::set_seen, cx);
     pages::on_shown(cx, pages::MERGE_REQUEST, |view, _, cx| {
         if let Ok(mr) = view.clone().downcast::<MrPage>() {
             mr.update(cx, |mr, cx| mr.shown(cx));
@@ -171,6 +178,10 @@ impl DocKind for MrDocs {
         }
     }
 
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
+    }
+
     fn replace(&self, view: &AnyView, old: &Doc, new: &Doc, _: &mut Window, cx: &mut App) -> bool {
         old == new
             && view
@@ -192,6 +203,10 @@ impl DocKind for JobDocs {
         if let Some(focus) = self.input_focus(view, cx) {
             window.focus(&focus, cx);
         }
+    }
+
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
     }
 
     fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
@@ -265,4 +280,25 @@ fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
 fn framed(inner: impl IntoElement) -> Div {
     let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
     row().w_full().justify_center().px(space::XL).child(inner)
+}
+
+pub(super) fn is_login(error: &str) -> bool {
+    matches!(Refusal::from(error), Refusal::Login(_))
+        || error
+            .split_once(": ")
+            .is_some_and(|(_, rest)| matches!(Refusal::from(rest), Refusal::Login(_)))
+}
+
+pub(super) fn note_login(scope: &ScopeId, error: &str, cx: &mut App) {
+    if is_login(error) {
+        crate::settings::mark_token_refused(scope, cx);
+    }
+}
+
+pub(super) fn error_action(id: &'static str, error: &str, retry: Button) -> Button {
+    if is_login(error) {
+        button(id, "Open Accounts").on_click(|_, _, cx| crate::settings::open(cx, "accounts"))
+    } else {
+        retry
+    }
 }

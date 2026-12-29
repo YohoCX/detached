@@ -14,7 +14,7 @@ use super::*;
 use crate::activity::Activity;
 use crate::calls::Scope;
 use crate::doc::Doc;
-use crate::repo::{Outcome, Repo};
+use crate::repo::{Repo, SyncError};
 use crate::settings::Settings;
 use crate::{ui_state, wait_until, wait_watched};
 
@@ -725,36 +725,57 @@ fn a_branch_made_outside_shows_in_the_branch_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_success_fades_and_a_failure_stays(cx: &mut TestAppContext) {
+fn a_sync_failure_stays_until_success_or_status_clears_it(cx: &mut TestAppContext) {
+    use detached_core::error::Error;
+    use detached_core::types::{PullResult, RepoStatus};
+
     let (_dir, a, _) = boot(cx);
-    let set = |cx: &mut TestAppContext, ok| {
-        let a = a.clone();
-        cx.update(|cx| {
-            let text = format!("{ok}");
-            Repo::update(cx, &a, |r, cx| r.set_outcome(Outcome { ok, text }, cx));
-        })
-    };
-    let outcome = |cx: &mut TestAppContext| {
-        cx.read(|cx| Repo::get(cx, &a).unwrap().outcome.as_ref().map(|o| o.ok))
-    };
-    set(cx, true);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(3));
-    set(cx, true);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(3));
-    assert_eq!(
-        outcome(cx),
-        Some(true),
-        "the first's fade leaves the second"
-    );
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(3));
-    assert_eq!(outcome(cx), None);
-    set(cx, false);
+    let status = cx.read(|cx| Repo::get(cx, &a).unwrap().status().unwrap().clone());
+    let err = |cx: &App| Repo::get(cx, &a).unwrap().last_sync.clone();
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, cx| {
+            r.record_sync(&Err(Error::Other("offline".into())), cx);
+        });
+    });
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(60));
-    assert_eq!(outcome(cx), Some(false));
+    assert_eq!(cx.read(err), Some(SyncError::Failed("offline".into())));
+
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, cx| r.record_auto_fetch(None, cx));
+    });
+    assert_eq!(cx.read(err), None);
+
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, cx| {
+            let diverged = Ok(Some(PullResult::Diverged {
+                ahead: 1,
+                behind: 1,
+            }));
+            r.record_sync(&diverged, cx);
+        });
+    });
+    assert!(matches!(cx.read(err), Some(SyncError::Diverged(_))));
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, _| {
+            r.set_status(Some(Ok(RepoStatus {
+                ahead: 1,
+                behind: 1,
+                ..status.clone()
+            })));
+        });
+    });
+    assert!(matches!(cx.read(err), Some(SyncError::Diverged(_))));
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, _| {
+            r.set_status(Some(Ok(RepoStatus {
+                ahead: 0,
+                behind: 1,
+                ..status.clone()
+            })));
+        });
+    });
+    assert_eq!(cx.read(err), None);
 }
 
 #[gpui::test]
@@ -1172,4 +1193,48 @@ fn a_window_goes_home_to_a_workspace_that_no_other_window_has(cx: &mut TestAppCo
         windows[1].read(cx).active == one && !crate::invalidate::rescanning(cx)
     });
     assert_eq!(home(cx), two, "another window has the last one");
+}
+
+#[gpui::test]
+fn a_window_opening_on_another_machine_keeps_its_own_local_workspace(cx: &mut TestAppContext) {
+    let (_dir, [one, two, three], windows) = boot_two(cx);
+    let remote = || {
+        Scope::remote("home".into(), "ws".into(), || async {
+            Err(detached_core::error::Error::Other("offline".into()))
+        })
+    };
+    windows[1].update(cx, |w, cx| w.switch_scope(&three, cx));
+    wait_until(cx, |cx| {
+        windows[1].read(cx).active == three && !crate::invalidate::rescanning(cx)
+    });
+    windows[1].update(cx, |w, cx| w.open_scope(remote(), cx));
+    assert_eq!(
+        windows[1].read_with(cx, |w, _| w.local.clone()),
+        three,
+        "opening a remote scope keeps the window's local workspace"
+    );
+    // Closing and reopening slot 1 on a remote scope restores its remembered local workspace.
+    cx.update(|cx| {
+        closed(WindowId::from(2), cx);
+        prepare(1, Some(remote()), cx);
+        attach(WindowId::from(3), cx);
+        let reopened = cx.at_window(Some(WindowId::from(3)), |cx| {
+            Workspace::get(cx).local_id().clone()
+        });
+        assert_eq!(reopened, three);
+    });
+    // Without a remembered local workspace, a remote window picks a free one rather than empty or taken.
+    cx.update(|cx| {
+        closed(WindowId::from(3), cx);
+        ui_state::remove("workspace.current@2", cx);
+        ui_state::remove("workspace.local@2", cx);
+        prepare(1, Some(remote()), cx);
+        attach(WindowId::from(4), cx);
+        let picked = cx.at_window(Some(WindowId::from(4)), |cx| {
+            Workspace::get(cx).local_id().clone()
+        });
+        assert!(!picked.workspace.is_empty());
+        assert_ne!(picked, one);
+        assert!(picked == two || picked == three);
+    });
 }

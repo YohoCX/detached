@@ -2936,3 +2936,76 @@ fn watches_can_be_listed_for_the_asking_session_and_stopped(cx: &mut TestAppCont
     );
     wait_until(cx, |_| store.load().unwrap().watches.len() == 1);
 }
+
+#[gpui::test]
+fn query_in_does_not_leak_sessions_from_another_workspace(cx: &mut TestAppContext) {
+    use detached_core::adapters::{BLOCK, CLAUDE, Config};
+    use detached_core::backend::Spec;
+    use detached_core::sessions::MAIN;
+
+    let sb = Sandbox::new();
+    let api = sb.clone_pair("api");
+    let web = sb.clone_pair("web");
+    let cli = detached_core::testutil::claude::fake();
+    let claude_dir = sb.path("claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_dir.display().to_string()));
+        for &k in CLAUDE.env {
+            if !env.vars.iter().any(|(n, _)| n == k) {
+                env.vars.push((k.into(), String::new()));
+            }
+        }
+    }
+    sb.state
+        .set_block(
+            BLOCK,
+            Config {
+                cli: [(CLAUDE.id.into(), cli.display().to_string())].into(),
+                ..Config::default()
+            },
+        )
+        .unwrap();
+    let (ws1, _) = api::add_folder_in(&sb.state, None, api.display().to_string()).unwrap();
+    let ws2 = api::save_workspace(&sb.state, "Web".into(), None).unwrap();
+    api::add_folder_in(&sb.state, Some(ws2.clone()), web.display().to_string()).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    let s1 = ScopeId::local(ws1.clone());
+    let s2 = ScopeId::local(ws2.clone());
+    wait_until(cx, |cx| !Workspace::get(cx).repos_in(&s1).is_empty());
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(ws2.clone(), cx)));
+    wait_until(cx, |cx| !Workspace::get(cx).repos_in(&s2).is_empty());
+    let web_path = cx.read(|cx| Workspace::get(cx).repos_in(&s2)[0].path.clone());
+
+    let chat = cx.update(|cx| {
+        session::Session::open_in_workset(
+            Spec::new(&CLAUDE, &web_path, Kind::Chat),
+            None,
+            vec![],
+            (ws2.clone(), MAIN.into()),
+            cx,
+        )
+    });
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+
+    let task = cx.update(|cx| {
+        query_in(
+            cx,
+            s1.clone(),
+            &Identity::owner(),
+            "{ sessions { id repo } }",
+        )
+    });
+    let out = cx.foreground_executor().block_test(task).unwrap();
+    assert!(out.get("errors").is_none(), "{out}");
+    assert_eq!(
+        out["data"]["sessions"],
+        json!([]),
+        "querying ws1 must not expose ws2's live session: {out}"
+    );
+    drop(chat);
+    cx.update(|_| {});
+}

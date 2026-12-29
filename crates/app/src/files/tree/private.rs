@@ -29,6 +29,7 @@ pub(super) fn new_file(
 
 struct NewPrivate {
     scope: Scope,
+    session: String,
     repo: String,
     kind: String,
     default_ext: Option<String>,
@@ -63,8 +64,10 @@ impl NewPrivate {
                 _ => {}
             },
         );
+        let w = Workspace::get(cx);
         Self {
-            scope: Workspace::get(cx).scope().clone(),
+            scope: w.scope().clone(),
+            session: w.session_id().to_owned(),
             repo,
             kind,
             default_ext,
@@ -107,12 +110,22 @@ impl NewPrivate {
                 }
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let here = Workspace::get(cx).scope_id() == this.scope.id();
+                let (scope_id, session) = (this.scope.id().clone(), this.session.clone());
+                let is_here = move |cx: &App| {
+                    let w = Workspace::get(cx);
+                    w.scope_id() == &scope_id && w.session_id() == session
+                };
                 let doc = Doc::Loose(path.to_string_lossy().into_owned());
-                window::sink(window, cx);
+                if window::afloat(window, cx) == Some(NEW) {
+                    window::sink(window, cx);
+                }
                 plugin::opens_from(&this.scope, &path.to_string_lossy(), &this.repo, cx);
-                if here {
-                    window.defer(cx, move |w, cx| panel::open_doc(doc, w, cx));
+                if is_here(cx) {
+                    window.defer(cx, move |w, cx| {
+                        if is_here(cx) {
+                            panel::open_doc(doc, w, cx);
+                        }
+                    });
                 }
             });
         })

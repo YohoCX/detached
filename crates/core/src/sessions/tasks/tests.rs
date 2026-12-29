@@ -789,6 +789,31 @@ exec \"$PROBE_GIT\" \"$@\"\n";
 }
 
 #[test]
+fn an_owner_task_longer_than_80_characters_goes_into_brief() {
+    let sb = Sandbox::new();
+    let (ws, set) = new_mission(&sb.state, None).unwrap();
+    let core = &sb.state;
+
+    let long = "Migrate the authentication middleware to validate refresh tokens across all workspaces and keep sessions alive";
+    assert!(long.chars().count() > 80);
+    let list = edit(core, &ws, &set.id, &Edit::add(long.into(), State::Next)).unwrap();
+    assert!(list.tasks[0].title.chars().count() <= 80);
+    assert!(!list.tasks[0].title.is_empty());
+    assert_eq!(list.tasks[0].brief, long);
+
+    let wide = format!("  {}  ", "é".repeat(90));
+    let list = edit(core, &ws, &set.id, &Edit::add(wide.clone(), State::Next)).unwrap();
+    assert!(list.tasks[1].title.chars().count() <= 80);
+    assert!(!list.tasks[1].title.is_empty());
+    assert_eq!(list.tasks[1].brief, wide.trim());
+
+    let short = Edit::add("Short task".into(), State::Next);
+    let list = edit(core, &ws, &set.id, &short).unwrap();
+    assert_eq!(list.tasks[2].title, "Short task");
+    assert!(list.tasks[2].brief.is_empty());
+}
+
+#[test]
 fn a_change_is_told_as_saved_though_the_notes_of_it_are_not() {
     let sb = Sandbox::new();
     let (_, ws, set) = mission(&sb);

@@ -384,21 +384,21 @@ impl Session {
         }
         let limited = (r.as_ref().err()).filter(|f| self.sees_to_limits() && limits::limited(f));
         let reset = limited.map(|f| limits::reset_after(self, f, cx));
-        let used = r.as_ref().ok();
-        let used = used.map(|t| (t.tokens, t.cache_read, t.cache_write));
-        let (tokens, cache_read, cache_write) = used.unwrap_or_default();
         let transient = matches!(&r, Err(f) if f.cause == Some(Cause::Transient));
-        let stop = match r {
-            Ok(t) => Some(t.stop),
+        let err = self.failure.as_ref().map(|f| f.text.as_str());
+        crate::agents::Agents::note_turn(self.spec.provider, err, cx);
+        let (stop, used) = match r {
+            Ok(t) => (Some(t.stop), Some((t.tokens, t.cache_read, t.cache_write))),
             Err(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
                 self.note(self.spec.provider.out_of_extra_usage());
-                None
+                (None, None)
             }
             Err(f) => {
                 self.fail(format!("The turn failed: {}", f.text));
-                None
+                (None, None)
             }
         };
+        let (tokens, cache_read, cache_write) = used.unwrap_or_default();
         let (run, starts) = match self.turn.take() {
             Some(mut turn) => {
                 let starts = std::mem::take(&mut turn.starts);
@@ -406,10 +406,8 @@ impl Session {
                 turn.metrics.cache_read = cache_read.or(turn.metrics.cache_read);
                 turn.metrics.cache_write = cache_write.or(turn.metrics.cache_write);
                 let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
-                (
-                    Some(self.finish_run(turn, outcome, config.effort.clone(), cx)),
-                    starts,
-                )
+                let run = self.finish_run(turn, outcome, config.effort.clone(), cx);
+                (Some(run), starts)
             }
             None => (None, vec![]),
         };

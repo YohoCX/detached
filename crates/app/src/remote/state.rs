@@ -53,6 +53,7 @@ pub struct HostView {
     pub remote: Entity<Remote>,
     pub state: LinkState,
     pub attempt: u32,
+    pub dial_error: Option<String>,
     pub path: Option<PathInfo>,
     pub last_seen_at: Option<i64>,
     pub last_work: Vec<LastWork>,
@@ -63,6 +64,18 @@ pub struct HostView {
 }
 
 impl HostView {
+    /// Dial error that arose on this computer (key store, local socket), rather than no answer.
+    pub fn local_error(&self) -> Option<&str> {
+        let err = self.dial_error.as_deref()?;
+        const LOCAL: [&str; 4] = [
+            "Keychain:",
+            "Credential store",
+            "Local network error:",
+            "Remote transport is unavailable",
+        ];
+        LOCAL.iter().any(|p| err.starts_with(p)).then_some(err)
+    }
+
     /// How the link is, such as `Online · via relay 48 ms`: for a row, a line, a tip.
     pub fn link_line(&self) -> String {
         match &self.state {
@@ -75,13 +88,17 @@ impl HostView {
                 0 | 1 => "Reconnecting…".into(),
                 n => format!("Reconnecting, try {n}…"),
             },
-            LinkState::Down => match self.last_seen_at {
-                Some(ts) => format!("Offline · seen {}", ago_text(ts, now())),
-                None => "Offline".into(),
+            LinkState::Down => match self.local_error() {
+                Some(err) => err.to_owned(),
+                None => match self.last_seen_at {
+                    Some(ts) => format!("Offline · seen {}", ago_text(ts, now())),
+                    None => "Offline".into(),
+                },
             },
             LinkState::Refused(Access::Revoked) => "Revoked".into(),
             LinkState::Refused(Access::Off) => "Remote off".into(),
             LinkState::Refused(Access::Unknown) => "Not paired".into(),
+            LinkState::Refused(Access::Gone) => "Workspace deleted".into(),
             LinkState::Incompatible { .. } => "Version mismatch".into(),
         }
     }
@@ -95,15 +112,19 @@ impl HostView {
                 0 | 1 => "The link broke. Connecting again".into(),
                 n => format!("The link broke. Connecting again, try {n}"),
             },
-            LinkState::Down => match self.last_seen_at {
-                Some(at) => format!("Does not answer. It was here {}", ago_text(at, now())),
-                None => "Does not answer. Check that it is on and online".into(),
+            LinkState::Down => match self.local_error() {
+                Some(err) => format!("This computer could not start the connection: {err}"),
+                None => match self.last_seen_at {
+                    Some(at) => format!("Does not answer. It was here {}", ago_text(at, now())),
+                    None => "Does not answer. Check that it is on and online".into(),
+                },
             },
             LinkState::Refused(Access::Revoked) => "It has shut this computer out".into(),
             LinkState::Refused(Access::Off) => {
                 "It lets nobody in now. Turn that on in its Settings, Network".into()
             }
             LinkState::Refused(Access::Unknown) => "It does not know this computer".into(),
+            LinkState::Refused(Access::Gone) => "This workspace was deleted there".into(),
             LinkState::Incompatible { .. } => {
                 "It has another version of Detached. Update both".into()
             }

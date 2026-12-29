@@ -26,6 +26,28 @@ impl Found {
 }
 
 impl State {
+    /// Whether this run looks for findings to mend rather than an answer, ideas or a triage.
+    pub fn seeks_findings(&self) -> bool {
+        let mode = self.started.as_ref().map_or("", |s| s.mode.as_str());
+        !matches!(mode, "triage" | "dialectic" | "brainstorm")
+            && self.outcome.is_none()
+            && self.synthesis.is_none()
+            && self.ideas.is_empty()
+    }
+
+    /// Whether a prior dismissal covers `f` at its severity or lower.
+    pub fn dismissed_before(&self, f: &Found) -> bool {
+        let (Some(same), Some(started)) = (f.same(), &self.started) else {
+            return false;
+        };
+        let rank = super::super::track::rank;
+        started.priors.iter().any(|p| {
+            p.key == *same
+                && p.dismissed
+                    .is_some_and(|at| rank(f.finding.severity) <= rank(at))
+        })
+    }
+
     pub(super) fn apply_participant(&mut self, at: i64, e: &Event) {
         match e {
             Event::ParticipantStarted {

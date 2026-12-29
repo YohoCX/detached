@@ -595,7 +595,7 @@ pub(super) fn run(dir: PathBuf, cx: &mut App, palette: impl Fn(&[u8]) + 'static)
         let listener = UnixListener::bind(&socket_path)?;
         listener.set_nonblocking(true)?;
         let socket_id = socket_id(&socket_path)?;
-        let (id, exited) = ptys.spawn_shell(launch.place.clone(), command, None, None)?;
+        let (id, exited) = ptys.spawn_shell(launch.place.clone(), Some(command), None, None)?;
         let info = Metadata {
             place: launch.place,
             pid: ptys.pid(id).ok_or_else(super::missing)?,

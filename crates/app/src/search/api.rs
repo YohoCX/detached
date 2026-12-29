@@ -16,7 +16,12 @@ pub(crate) fn choose_checkout(
     cx: &mut App,
 ) {
     match &checkouts(writes, cx)[..] {
-        [] => return,
+        [] => {
+            if writes {
+                kernel::activity::say("No writable repository", true, cx);
+            }
+            return;
+        }
         [repo] => return run(repo.path.clone(), window, cx),
         _ => {}
     }

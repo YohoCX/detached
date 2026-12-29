@@ -427,10 +427,15 @@ fn running(phase: &live::Phase) -> bool {
 }
 
 pub fn running_work(cx: &App) -> Vec<String> {
+    running_work_in(None, cx)
+}
+
+pub fn running_work_in(scope: Option<&ScopeId>, cx: &App) -> Vec<String> {
     let w = Workspace::get(cx);
+    let matches = |id: &ScopeId| scope.map_or_else(|| id.is_local(), |target| id == target);
     let mut out: Vec<_> = session::all(cx)
         .map(|s| s.read(cx))
-        .filter(|s| s.is_worker() && s.workspace().is_local() && !s.quiet())
+        .filter(|s| s.is_worker() && matches(s.workspace()) && !s.quiet())
         .map(|s| {
             format!(
                 "{} · {} worker",
@@ -441,7 +446,7 @@ pub fn running_work(cx: &App) -> Vec<String> {
         .collect();
     for council in live::owners(cx) {
         let c = council.read(cx);
-        if running(&c.phase) {
+        if matches(c.scope()) && running(&c.phase) {
             out.push(format!(
                 "{} · Council: {}",
                 w.name_of_in(c.scope(), &c.repo),
@@ -449,7 +454,9 @@ pub fn running_work(cx: &App) -> Vec<String> {
             ));
         }
     }
-    out.extend(session::plan::titles(cx).map(|title| format!("task · {title}")));
+    if scope.is_none() {
+        out.extend(session::plan::titles(cx).map(|title| format!("task · {title}")));
+    }
     out
 }
 

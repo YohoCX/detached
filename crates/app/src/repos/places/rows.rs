@@ -268,7 +268,7 @@ pub(super) fn host_head(
     let ports = remote::ports::host_count(&host.id, cx);
     let aside = (ports > 0).then(|| count_label(ports, "port", "ports"));
     let tip = format!("{} — {state_line}", host.name);
-    let tone = (host.state != LinkState::Down).then(|| host.tone());
+    let tone = (host.state != LinkState::Down || host.local_error().is_some()).then(|| host.tone());
     let act_host = host.clone();
     let menu_host = host.clone();
     let head = line(host.name.clone())

@@ -465,7 +465,7 @@ impl Form {
                 Ok(mr) => {
                     self.lines.retain(|line| line.repo != *repo);
                     if !shown {
-                        created(repo, mr, several, cx);
+                        created(&self.scope, &self.session, repo, mr, several, cx);
                     }
                 }
                 Err(why) => {
@@ -581,7 +581,14 @@ fn failed_to_create(why: &str, cx: &mut App) {
     );
 }
 
-fn created(repo: &str, mr: &MergeRequest, several: bool, cx: &mut App) {
+fn created(
+    scope: &Scope,
+    session: &str,
+    repo: &str,
+    mr: &MergeRequest,
+    several: bool,
+    cx: &mut App,
+) {
     let number = super::mr::number(mr);
     let w = Workspace::get(cx);
     let place = match several {
@@ -593,8 +600,8 @@ fn created(repo: &str, mr: &MergeRequest, several: bool, cx: &mut App) {
         number: mr.number,
     };
     let open = ToastAction::Doc {
-        scope: w.scope().id().clone(),
-        session: w.session_id().into(),
+        scope: scope.id().clone(),
+        session: session.into(),
         doc,
     };
     let notice = Notice {

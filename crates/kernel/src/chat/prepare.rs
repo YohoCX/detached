@@ -112,7 +112,10 @@ impl Chat {
                 "Prepare worktrees",
                 move |core, op, progress| {
                     core.op(op, |cancel| {
-                        sessions::begin_worktrees(core, &ws, &id, &begin, cancel, progress)
+                        let set =
+                            sessions::begin_worktrees(core, &ws, &id, &begin, cancel, progress)?;
+                        let notes = sessions::fetch_warnings(core, &set, &begin.repos);
+                        detached_core::error::Result::Ok((set, notes))
                     })
                 },
                 cx,
@@ -120,14 +123,20 @@ impl Chat {
         });
         self.work(cx, async move |this, cx| {
             let result = done.await;
-            cx.update(|cx| crate::workset::publish(&scope, result.as_ref().ok(), cx));
-            let error = result.err().map(|e| e.to_string());
-            this.update(cx, |chat, cx| chat.prepared(error, cx)).ok();
+            cx.update(|cx| {
+                crate::workset::publish(&scope, result.as_ref().ok().map(|(set, _)| set), cx);
+            });
+            let (error, notes) = match result {
+                Ok((_, notes)) => (None, notes),
+                Err(e) => (Some(e.to_string()), vec![]),
+            };
+            this.update(cx, |chat, cx| chat.prepared(error, notes, cx))
+                .ok();
         });
         cx.notify();
     }
 
-    fn prepared(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+    fn prepared(&mut self, error: Option<String>, notes: Vec<String>, cx: &mut Context<Self>) {
         cx.notify();
         if let Some(preparing) = &mut self.preparing
             && error.is_some()
@@ -139,6 +148,20 @@ impl Chat {
         self.check_trust(cx);
         let held = self.start.as_mut().map(|s| std::mem::take(&mut s.held));
         self.submit_or_queue(held.unwrap_or_default(), cx);
+        if !notes.is_empty() {
+            if let Some(s) = self.current() {
+                s.update(cx, |s, cx| {
+                    for note in notes {
+                        s.note(note);
+                    }
+                    cx.notify();
+                });
+            } else {
+                for note in notes {
+                    crate::activity::say(note, false, cx);
+                }
+            }
+        }
     }
 
     /// Sends `messages`; those the chat cannot take now wait in its queue.

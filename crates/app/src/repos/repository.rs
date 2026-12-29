@@ -65,6 +65,7 @@ pub(super) fn register(cx: &mut App) {
             floats: false,
         },
     );
+    crate::seen::on::<Repository>(Repository::set_seen, cx);
 }
 
 /// Opens the page of the repository at `path`, which becomes the current one.
@@ -120,6 +121,7 @@ struct Repository {
     path: SharedString,
     at: &'static str,
     views: HashMap<&'static str, AnyView>,
+    seen: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -137,6 +139,7 @@ impl Repository {
             at: at.or(tabs.first()).map_or("", |t| t.name),
             path,
             views: HashMap::new(),
+            seen: true,
             _subs: vec![
                 Workspace::observe(cx, |_: &mut Self, cx| cx.notify()),
                 cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
@@ -144,9 +147,30 @@ impl Repository {
         }
     }
 
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if let Some(view) = self.views.get(self.at).cloned() {
+            crate::seen::tell(&view, seen, cx);
+        }
+    }
+
     fn pick(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        let prev = self.at;
         self.at = name;
         ui_state::set(&tab_key(&self.path, cx), name, cx);
+        if prev != name {
+            if let Some(old) = self.views.get(prev).cloned() {
+                crate::seen::tell(&old, false, cx);
+            }
+            if self.seen
+                && let Some(new) = self.views.get(name).cloned()
+            {
+                crate::seen::tell(&new, true, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -157,6 +181,9 @@ impl Repository {
         let tabs = &cx.default_global::<Tabs>().0;
         let make = tabs.iter().find(|t| t.name == self.at)?.view;
         let view = make(&self.path, window, cx);
+        if !self.seen {
+            crate::seen::tell(&view, false, cx);
+        }
         self.views.insert(self.at, view.clone());
         Some(view)
     }
@@ -272,14 +299,14 @@ impl Repository {
 
 /// Asks where the repository is now.
 pub(super) fn locate(scope: Scope, path: String, window: &mut Window, cx: &mut App) {
-    let picked = cx.prompt_for_paths(PathPromptOptions {
+    let options = PathPromptOptions {
         files: false,
         directories: true,
         multiple: false,
         prompt: None,
-    });
+    };
     crate::spawn_window(window, cx, async move |cx| {
-        let Ok(Ok(Some(paths))) = picked.await else {
+        let Some(paths) = crate::util::ask_paths(options, cx).await else {
             return;
         };
         let now = paths.first().map(|p| p.to_string_lossy().into_owned());

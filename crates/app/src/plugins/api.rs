@@ -67,15 +67,24 @@ pub(crate) fn attach_ext_doc_hit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let mission = Workspace::get(cx).session_id().to_owned();
+    let title = hit.title.clone();
     let fetch = scope.get_ext_doc(cx, hit.provider, hit.id);
     crate::spawn_window(window, cx, async move |cx| {
         let result = fetch.await;
         let _ = cx.update(|window, cx| {
-            if Workspace::get(cx).scope().id() != scope.id() {
+            let w = Workspace::get(cx);
+            if w.scope().id() != scope.id() || w.session_id() != mission {
+                let name = if title.is_empty() {
+                    "Document"
+                } else {
+                    title.as_str()
+                };
+                kernel::activity::say(format!("{name} was not attached"), false, cx);
                 return;
             }
             match result {
-                Ok(doc) => crate::chat::attach_external_doc(doc, window, cx),
+                Ok(doc) => crate::chat::attach_external_doc(scope, mission, doc, window, cx),
                 Err(e) => kernel::activity::say(e.to_string(), true, cx),
             }
         });

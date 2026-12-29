@@ -500,3 +500,44 @@ everywhere!(
         me.finds_written("later");
     }
 );
+
+everywhere!(back_and_forward_walk_files_on_a_repository_page, |place| {
+    let me = &mut Person::at(place, |sb| {
+        seed(sb);
+        common::pushed(sb, "web");
+    });
+    // Record a file in another repository first to ensure repo history stays scoped to `api`.
+    me.goes_to("Repositories");
+    me.press("web");
+    me.press("README.md");
+    me.finds_written("hello");
+
+    opens(me);
+    me.press("notes.txt");
+    me.finds_written("number 60");
+    me.key("secondary-l");
+    me.types("40:8");
+    me.key("enter");
+    let at = |me: &mut Person, rest: &str| {
+        me.key("shift-end");
+        me.key("secondary-c");
+        me.has_copied(rest);
+    };
+    at(me, "40");
+    me.press("later.txt");
+    me.finds_written("later");
+
+    me.key(BACK);
+    me.finds_written("number 60");
+    at(me, "40");
+    me.key(FORWARD);
+    me.finds_written("later");
+
+    // Exhausting `api`'s file history returns to Repositories instead of jumping into `web`'s file.
+    me.key(BACK);
+    me.finds_written("number 60");
+    me.key(BACK);
+    me.key(BACK);
+    me.sees("web");
+    me.sees_no("Pick a file in the tree.");
+});

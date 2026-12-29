@@ -204,6 +204,7 @@ pub fn finish_session(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<FinishOutcome> {
+    worktree::cancelled(cancel)?;
     let set = load(&path(core, ws, id)?)?;
     let may_lose = |path: &str| lose.iter().any(|p| p == path);
     let plan = check_finish(core, ws, &set, may_lose)?;

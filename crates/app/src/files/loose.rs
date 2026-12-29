@@ -465,4 +465,11 @@ impl DocKind for LooseDocs {
             _ => None,
         }
     }
+
+    fn closing(&self, doc: &Doc, scope: &kernel::calls::ScopeId, _: &str, cx: &mut App) {
+        if let Doc::Loose(path) = doc {
+            let (scope, path) = (scope.clone(), path.clone());
+            cx.defer(move |cx| super::result::forget_file(&scope, &path, cx));
+        }
+    }
 }

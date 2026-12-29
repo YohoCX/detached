@@ -21,7 +21,8 @@ pub(crate) use chats::{
     focus as focus_chat, has_chat, show_first,
 };
 pub(crate) use closing::{
-    close_chat, close_chat_later, close_chat_there, close_docs_where, remove_doc, running,
+    close_chat, close_chat_later, close_chat_there, close_docs_where, close_window, confirm_leave,
+    remove_doc, running,
 };
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
@@ -41,8 +42,8 @@ pub(crate) use saved::{Unseen, session_chats, unseen};
 pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_rename};
 pub use tabs::tabs_of;
 pub(crate) use tabs::{
-    RecentTab, archived_tabs, close_terminal, focused_tabs, open_archived, recent_tabs,
-    switchable_tabs, tabs_at_hand, tabs_in, unmount_where,
+    RecentTab, archived_tabs, close_terminal, focused_tabs, forget_session, open_archived,
+    recent_tabs, switchable_tabs, tabs_at_hand, tabs_in, unmount_where,
 };
 pub(crate) use terminals::{
     active as terminal_active, add as add_terminal, click as click_terminal,
@@ -57,10 +58,8 @@ pub(crate) use terminals::{
 };
 use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
-};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::base::dock::{
     DockArea, DockEvent, DockPlacement, NodeId, PaneNode, PaneRef, Panel, PanelId, PanelState,
@@ -116,6 +115,7 @@ pub(crate) fn forget_workspace_in(id: &ScopeId, window: &mut Window, cx: &mut Ap
         for tab in tabs_in(id, cx) {
             remove_doc(tab, window, cx);
         }
+        crate::files::forget_results(id, cx);
     }
 }
 
@@ -186,31 +186,9 @@ pub(super) fn new_window(window: &mut Window, cx: &mut App) {
     kit::frame::set_cross(closing::close_window, cx);
 }
 
-/// The window at hand is gone.
 pub(crate) fn window_closed(cx: &mut App) {
     set_visible(false, cx);
-    let_go(None, cx);
-}
-
-/// The window at hand forgets `scope`, which another one opens; all it has without one.
-fn let_go(scope: Option<&ScopeId>, cx: &mut App) {
-    let areas = owned::<Layouts>(cx).into_iter().flat_map(|l| &l.areas);
-    let keys: Vec<_> = areas
-        .filter(|(_, (of, _))| scope.is_none_or(|scope| of == scope))
-        .map(|(key, _)| key.clone())
-        .collect();
-    if !keys.is_empty() {
-        save_drafts(cx);
-    }
-    for key in keys {
-        persist_key(&key, cx);
-        terminals::let_go(&key, cx);
-        let l = own::<Layouts>(cx);
-        l.areas.remove(&key);
-        l.chats.remove(&key);
-        l.files.remove(&key);
-        l.places.remove(&key);
-    }
+    tabs::let_go(None, cx);
 }
 
 pub fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
@@ -233,7 +211,7 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     let here = kernel::workspace::window(cx);
     each::<Layouts>(cx, |cx| {
         if kernel::workspace::window(cx) != here {
-            let_go(Some(&scope), cx);
+            tabs::let_go(Some(&scope), cx);
         }
     });
     let saved = ui_state::get::<SavedLayout>(&key, cx)

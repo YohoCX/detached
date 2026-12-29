@@ -23,7 +23,10 @@ impl Bare {
     pub fn say(self, what: &str, again: Button, none: Empty) -> Empty {
         match self {
             Bare::Reading => empty("Loading…"),
-            Bare::Failed(why) => empty(why).button(again),
+            Bare::Failed(why) => {
+                let act = super::error_action("forge.accounts", &why, again);
+                empty(why).button(act)
+            }
             Bare::Setup(setup, name, _) => setup_empty(setup, name.as_deref(), what),
             Bare::Empty => none,
         }

@@ -1435,6 +1435,15 @@ impl Person {
         self.has_the_line_again();
     }
 
+    /// The other machine speaks another protocol when `mismatch` is true, or its own.
+    pub fn speaks_another_protocol_there(&mut self, mismatch: bool, reconnect: bool) {
+        self.host.as_ref().unwrap().line.incompatible.set(mismatch);
+        if reconnect {
+            self.loses_the_line();
+            self.has_the_line_again();
+        }
+    }
+
     /// Opens `files` with the app from outside, as the Finder does.
     pub fn is_handed(&mut self, files: &[PathBuf]) {
         let files = files.to_vec();

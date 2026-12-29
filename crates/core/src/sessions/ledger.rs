@@ -48,12 +48,19 @@ impl Line {
 pub struct Record {
     pub at: i64,
     pub lines: Vec<Line>,
+    /// Loaded from the local cache after a remote ask failed.
+    #[serde(skip)]
+    pub kept: bool,
 }
 
 impl Record {
     pub fn now(lines: Vec<Line>) -> Self {
         let at = crate::os::now();
-        Self { at, lines }
+        Self {
+            at,
+            lines,
+            kept: false,
+        }
     }
 
     pub fn keep(&self, core: &AppState, host: &str) -> Result<()> {
