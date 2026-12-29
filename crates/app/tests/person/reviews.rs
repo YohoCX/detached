@@ -652,16 +652,33 @@ fn running_pipeline_does_not_clear_conflicts_or_draft_holds() {
 }
 
 everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
-    let (me, forge, _) = &mut servers(place, |_| ());
+    let mut with_mr = None;
+    let (me, forge, _) = &mut servers(place, |seed| {
+        with_mr = Some(seed.clone());
+        seed.projects[0].mrs.clear();
+    });
     me.goes_to("More");
     me.goes_to("Merge requests");
     me.press("github");
     me.press("gitlab");
+    me.sees("No merge requests");
+    forge.reset(with_mr.unwrap());
     me.press("Create");
     me.sees("!1 is open already for this branch");
     me.sees_no("New merge request");
     let repo = me.sb.path("repos/gitlab");
     me.sb.commit(&repo, "late.txt", "late\n", "late work");
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| {
+            let w = kernel::workspace::Workspace::get(cx);
+            w.repos().iter().any(|r| {
+                w.name_of(&r.path) == "gitlab"
+                    && kernel::repo::Repo::get(cx, &r.path)
+                        .and_then(|r| r.status())
+                        .is_some_and(|s| s.ahead == 1)
+            })
+        })
+    });
     me.press("Create");
     me.sees("1 commit is not pushed");
     me.sees_no("New merge request");

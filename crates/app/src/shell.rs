@@ -388,6 +388,7 @@ impl Shell {
                 }
                 crate::sessions::sync_answer(Some(&pages::current(window, cx)), cx);
                 self.save_name(window, cx);
+                dock::commit_rename(window, cx);
                 self.invalidate_all();
                 window.defer(cx, crate::sessions::restore);
                 crate::sessions::talk(window, cx);
@@ -396,6 +397,7 @@ impl Shell {
                 pages::reset(w.repos().to_vec(), window, cx);
                 crate::sessions::sync_answer(None, cx);
                 self.save_name(window, cx);
+                dock::commit_rename(window, cx);
                 self.invalidate_all();
                 window.defer(cx, dock::restore);
                 crate::sessions::talk(window, cx);

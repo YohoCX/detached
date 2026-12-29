@@ -121,7 +121,6 @@ fake: act {"action": "track", "args": {"items": [{"title": "Look around", "brief
         me.has_set("Workers and Councils", "No limit");
         me.key("escape");
         me.sees_no("Limits and prices");
-        me.press("Start now");
         me.sees("1 of 1");
         me.sees("done.txt");
     }
@@ -228,7 +227,7 @@ fn answering_from_home_clears_on_navigation_and_targets_its_window() {
     me.sees("What should we work on in Retry payments?");
     me.shows_the_panel();
     me.sees("Pick the currency");
-    assert!(me.stands_still().called("A task").is_empty());
+    assert!(!me.stands_still().has_field("A task"));
 
     let me = &mut Person::at(Place::Here, |sb| {
         common::step_by_step(sb);

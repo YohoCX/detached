@@ -470,6 +470,10 @@ fn terminal_tab_rename_handles_pre_open_offline_and_workspace_switch_blur() {
     });
 
     // Renaming while offline shows an error and reverts to the previous title.
+    let remote = me.cx.read(|cx| {
+        let w = kernel::workspace::Workspace::get(cx);
+        w.scope().id().clone()
+    });
     me.loses_the_line();
     start_rename(me);
     me.types("offline");
@@ -478,10 +482,12 @@ fn terminal_tab_rename_handles_pre_open_offline_and_workspace_switch_blur() {
     me.sees("Close early");
     me.sees_no("Close offline");
     me.has_the_line_again();
+    common::wait_until(&mut me.cx, |cx| common::linked(cx, &remote));
 
     // Blurring an active rename by switching workspaces still renames the tab in its own scope.
     start_rename(me);
     me.types("kept");
+    me.finds_written("kept");
     me.cx.update(|window, cx| {
         let local = kernel::workspace::Workspace::get(cx).local_id().clone();
         kernel::workspace::Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));

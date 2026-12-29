@@ -212,6 +212,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn double_click_and_lone_modifier_do_not_break_quiet(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
             kernel::init(Arc::new(state), cx);
@@ -260,6 +261,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn closed_menu_hold_does_not_block_but_newer_hold_and_settings_do(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
             kernel::init(Arc::new(state), cx);
@@ -288,8 +290,8 @@ mod tests {
                 cx.notify();
             });
         });
+        window.update(|w, cx| w.render_frame(cx));
         window.update(|w, cx| {
-            w.render_frame(cx);
             assert!(since.here(w, cx));
             assert!(since.quiet(w, cx));
         });
@@ -300,8 +302,8 @@ mod tests {
                 cx.notify();
             });
         });
+        window.update(|w, cx| w.render_frame(cx));
         window.update(|w, cx| {
-            w.render_frame(cx);
             assert!(!since.here(w, cx));
             assert!(!since.quiet(w, cx));
         });
@@ -312,8 +314,8 @@ mod tests {
                 cx.notify();
             });
         });
+        window.update(|w, cx| w.render_frame(cx));
         window.update(|w, cx| {
-            w.render_frame(cx);
             assert!(since.here(w, cx));
             let id = w.window_handle().window_id();
             crate::window::cover(id, Some(view.entity_id()), cx);
@@ -329,6 +331,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn quiet_entered_rejects_other_mission_on_mission_page(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
             kernel::init(Arc::new(state), cx);

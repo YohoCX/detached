@@ -609,15 +609,15 @@ fn a_heading_link_waits_for_a_long_page_to_finish_loading(cx: &mut TestAppContex
         ..Options::default()
     };
     let md = cx.new(|cx| Markdown::new(text.clone(), options, cx));
-    let view = md.clone();
-    let mut window = stage(cx, move |_, _| view.clone());
-    window.run_until_parked();
-    assert!(md.read_with(&window, |m, _| m.preparing.is_none() && !m.rest.is_empty()));
-    md.update(&mut window, |m, cx| m.go_to("middle", cx));
+    cx.run_until_parked();
+    assert!(md.read_with(cx, |m, _| m.preparing.is_none() && !m.rest.is_empty()));
+    md.update(cx, |m, cx| m.go_to("middle", cx));
     assert_eq!(
-        md.read_with(&window, |m, _| m.sought_heading.clone()),
+        md.read_with(cx, |m, _| m.sought_heading.clone()),
         Some("middle".into())
     );
+    let view = md.clone();
+    let mut window = stage(cx, move |_, _| view.clone());
     for _ in 0..40 {
         window.run_until_parked();
         window.update(|w, cx| w.render_frame(cx));
