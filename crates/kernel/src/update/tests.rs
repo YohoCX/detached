@@ -617,3 +617,19 @@ fn host_updates_work_across_protocols_and_non_service_reports_version(cx: &mut T
     assert!(matches!(done, WriteOutcome::Confirmed(())));
     assert_eq!(*fake.events.lock().unwrap(), ["install 9.9.9", "restart"]);
 }
+
+#[gpui::test]
+fn a_host_service_does_not_start_desktop_update_checks(cx: &mut TestAppContext) {
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let _dirs = boot(cx, &server, &key, Install::Deb);
+    cx.update(|cx| serve_host(FakeInstaller::default(), cx));
+    cx.update(start);
+    cx.run_until_parked();
+    cx.update(|cx| clock::sleep(cx, clock::DAY));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(state(cx), State::Idle);
+    assert_eq!(version(cx), None);
+    assert!(!cx.read(|cx| Update::global(cx).read(cx).can_check()));
+}

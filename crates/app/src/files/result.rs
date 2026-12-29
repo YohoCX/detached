@@ -21,6 +21,12 @@ use kit::{TestSupportExt, Tone};
 
 use super::tabs_in;
 
+pub(super) const WAITING: &str = "Waiting for the owner";
+
+pub(super) fn waiting_words(question: &str) -> String {
+    format!("{WAITING}: {question}")
+}
+
 /// A mark by its title and its number among those with the same title: lines move with each edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MarkId {
@@ -423,7 +429,7 @@ impl ResultPane {
         let done = |title: SharedString, tone, word| (title, dot(tone, word).into_any_element());
         match (&self.now, &self.shown) {
             (Now::Runs { waiting, .. }, _) if self.runs_here() => match waiting {
-                Some(_) => spins("Waiting for the owner", Tone::Waits),
+                Some(_) => spins(WAITING, Tone::Waits),
                 None => spins("Running…", Tone::Runs),
             },
             (Now::Failed(_), _) => done("Failed".into(), Tone::Bad, "Failed"),
@@ -496,13 +502,9 @@ impl Render for ResultPane {
             Now::Runs {
                 waiting: Some(question),
                 ..
-            } if self.runs_here() => Some(
-                banner(
-                    "plugin.result.waiting",
-                    format!("Waiting for the owner: {question}"),
-                )
-                .tone(Tone::Waits),
-            ),
+            } if self.runs_here() => {
+                Some(banner("plugin.result.waiting", waiting_words(question)).tone(Tone::Waits))
+            }
             Now::Failed(error) => {
                 Some(banner("plugin.result.error", error.clone()).tone(Tone::Bad))
             }

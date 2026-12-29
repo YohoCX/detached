@@ -486,7 +486,7 @@ fn apply_act(
 pub(crate) fn act(
     cx: &mut App,
     me: Entity<Session>,
-    act: TrackerAct,
+    mut act: TrackerAct,
     as_jira_alias: bool,
 ) -> Task<Result<Value, String>> {
     let (at, scope) = {
@@ -545,6 +545,11 @@ pub(crate) fn act(
                     crate::hooks::issue_transitioned(&scope.workspace, &key, to, id.as_deref(), cx);
                 }
                 invalidate::publish_local(cx, [On::JiraIssue(key.clone())].into());
+                if let TrackerAct::Transition { to, .. } = &mut act
+                    && !status.is_empty()
+                {
+                    *to = status.clone();
+                }
                 let recorded = if as_jira_alias {
                     Act::Jira(act)
                 } else {

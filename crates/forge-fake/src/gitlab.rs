@@ -33,6 +33,7 @@ pub(crate) fn project(s: &State, i: usize) -> Value {
     json!({
         "id": i + 1, "path_with_namespace": p.path, "default_branch": p.default_branch,
         "web_url": format!("{}/gitlab/{}", s.origin, p.path),
-        "squash_option": "default_off", "merge_method": "merge",
+        "squash_option": "default_off",
+        "merge_method": s.merge_method.get(&i).map_or("merge", String::as_str),
     })
 }

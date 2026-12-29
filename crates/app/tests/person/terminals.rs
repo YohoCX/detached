@@ -492,3 +492,43 @@ fn terminal_tab_rename_handles_pre_open_offline_and_workspace_switch_blur() {
         me.sees("Close kept");
     });
 }
+
+everywhere!(
+    closing_a_split_terminal_shows_its_neighbour_alone,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = topic(sb, &["api", "web"]));
+        me.press("Retry payments");
+        me.press("Terminal");
+        me.types(&says_42("trees"));
+        me.key("enter");
+        me.sees("trees-42");
+        for repo in ["web", "api"] {
+            me.press("New terminal");
+            me.press(repo);
+            me.types(&says_42(repo));
+            me.key("enter");
+            me.sees(&format!("{repo}-42"));
+        }
+        me.press_tab("trees");
+        me.press("Split");
+        me.line("terminal.beside");
+        me.press_tab("web");
+        me.sees("trees-42");
+        me.sees("web-42");
+        me.sees_no("api-42");
+
+        me.press("Close web");
+        me.sees_no("Close web");
+        me.sees("trees-42");
+        me.sees_no("api-42");
+        me.comes_to("split did not end", |look| {
+            !look
+                .lines()
+                .into_iter()
+                .any(|(name, _)| name == "terminal.beside")
+        });
+        me.types(&says_42("kept"));
+        me.key("enter");
+        me.sees("kept-42");
+    }
+);

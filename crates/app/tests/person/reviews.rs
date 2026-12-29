@@ -830,3 +830,30 @@ everywhere!(
         me.sees("README.md");
     }
 );
+
+everywhere!(
+    a_fast_forward_gitlab_project_offers_fast_forward_not_merge_commit,
+    |place| {
+        let (me, forge, _) = &mut servers(place, |_| ());
+        forge.set_merge_method("group/app", "ff");
+        lists(me);
+        me.press("gitlab · !1");
+        me.press("Merge…");
+        me.sees("Fast-forward");
+        me.sees("Squash");
+        me.sees_no("Merge commit");
+        me.press("Fast-forward");
+        me.press("Merge");
+        me.sees("Merged");
+        let how = sent(forge, "/merge");
+        assert_eq!(how[0]["squash"], false);
+
+        me.goes_to("Merge requests");
+        me.press("github · #1");
+        me.press("Merge…");
+        me.sees("Merge commit");
+        me.sees("Rebase");
+        me.sees_no("Fast-forward");
+        me.press("Cancel");
+    }
+);

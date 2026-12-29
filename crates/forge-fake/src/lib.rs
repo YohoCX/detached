@@ -195,6 +195,17 @@ impl Forge {
             .tidy = tidy;
     }
 
+    /// Sets the GitLab project's `merge_method` (`"merge"`, `"rebase_merge"`, `"ff"`).
+    pub fn set_merge_method(&self, path: &str, method: &str) {
+        let mut s = lock(&self.state);
+        let p = s
+            .projects
+            .iter()
+            .position(|p| p.forge == Kind::Gitlab && p.path == path)
+            .expect("project exists");
+        s.merge_method.insert(p, method.into());
+    }
+
     /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
     pub fn set_mr_meta(
         &self,
@@ -285,6 +296,8 @@ pub(crate) struct State {
     pub issue_meta: BTreeMap<(usize, u64), mrs::IssueMeta>,
     /// GitLab jobs marked `allow_failure`, by project index and job id.
     pub allow_failure: BTreeSet<(usize, u64)>,
+    /// GitLab project `merge_method` overrides by project index.
+    pub merge_method: BTreeMap<usize, String>,
     pub jira: JiraSeed,
     /// When true, GitLab `/trace` ignores `Range` headers and replies 200.
     pub ignore_range: bool,

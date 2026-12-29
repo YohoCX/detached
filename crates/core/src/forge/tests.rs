@@ -2935,3 +2935,25 @@ fn github_pr_rolls_up_only_the_newest_run_of_each_workflow() {
     let kept: Vec<u64> = last_runs(&all).into_iter().map(|r| r.id).collect();
     assert_eq!(kept, [3, 4]);
 }
+
+#[test]
+fn gitlab_merge_methods_follow_project_merge_method_and_squash_option() {
+    use MergeMethod::*;
+    for (method, squash, want) in [
+        ("ff", "default_off", vec![Rebase, Squash]),
+        ("ff", "default_on", vec![Squash, Rebase]),
+        ("ff", "never", vec![Rebase]),
+        ("ff", "always", vec![Squash]),
+        ("rebase_merge", "default_off", vec![Merge, Squash]),
+        ("merge", "default_off", vec![Merge, Squash]),
+    ] {
+        let mut project = gl_project();
+        project["merge_method"] = json!(method);
+        project["squash_option"] = json!(squash);
+        let mut routes = gl_mr_routes(1);
+        routes[2] = get(GL, project);
+        let t = gitlab(routes);
+        let mr = get_mr(&t.sb.state, &t.repo, 1).unwrap();
+        assert_eq!(mr.merge_methods, want, "{method} + {squash}");
+    }
+}

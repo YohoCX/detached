@@ -5,7 +5,7 @@ mod cards;
 mod format;
 mod state;
 
-pub(super) use format::{VIEW_STATE_KEY, initials};
+pub(super) use format::{VIEW_STATE_KEY, initials, source_state_key};
 pub(super) use state::BoardState;
 
 use std::collections::BTreeSet;

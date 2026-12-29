@@ -552,12 +552,15 @@ impl PluginFile {
 
     fn poll_waiting(&mut self, scope: Scope, plugin: String, cx: &mut Context<Self>) {
         let pane = self.pane.downgrade();
+        let form = self.form.downgrade();
         self.wait_task = cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor().timer(WAIT_POLL).await;
                 let query = cx.update(|cx| scope.plugin_file_waiting(cx, plugin.clone()));
                 let waiting = query.await.ok().flatten();
-                if pane.update(cx, |p, cx| p.wait(waiting, cx)).is_err() {
+                let keep = pane.update(cx, |p, cx| p.wait(waiting.clone(), cx)).is_ok();
+                let _ = form.update(cx, |f, cx| f.wait(waiting, cx));
+                if !keep {
                     return;
                 }
             }

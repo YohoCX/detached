@@ -84,7 +84,7 @@ pub(super) fn marked(control: impl IntoElement, anchor: &'static str) -> impl In
 
 /// An offered release, with the download's percent; a click opens the Updates page.
 fn update(cx: &App) -> Option<impl IntoElement + use<>> {
-    if !kernel::workspace::in_front(cx) {
+    if !kernel::workspace::in_front(cx) || kernel::update::serving_host(cx) {
         return None;
     }
     let update = Update::global(cx).read(cx);

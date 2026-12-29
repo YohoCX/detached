@@ -35,14 +35,25 @@ pub(crate) fn transition_target(source: Option<&TrackerSource>, tr: &Transition)
     source.map_or_else(|| tr.id.clone(), |s| s.target_of(tr))
 }
 
+/// The target state of a transition, with the step's name beside it when it differs.
+pub(crate) fn transition_label(tr: &Transition) -> String {
+    let to = tr.leads_to();
+    if tr.name.is_empty() || tr.name.eq_ignore_ascii_case(to) {
+        to.to_owned()
+    } else {
+        format!("{to} ({})", tr.name)
+    }
+}
+
 pub(crate) fn apply_transition(
     scope: Scope,
     source: Option<TrackerSource>,
     key: String,
-    to: String,
-    transition_name: String,
+    tr: &Transition,
     cx: &mut App,
 ) {
+    let to = transition_target(source.as_ref(), tr);
+    let status = tr.leads_to().to_owned();
     let done = scope.edit_jira(
         cx,
         JiraEdit::Transition {
@@ -54,7 +65,7 @@ pub(crate) fn apply_transition(
     kernel::spawn(cx, async move |cx| {
         let result = done.await;
         cx.update(|cx| match result {
-            Ok(()) => kernel::activity::say(format!("Moved {key} to {transition_name}"), false, cx),
+            Ok(()) => kernel::activity::say(format!("Moved {key} to {status}"), false, cx),
             Err(e) => {
                 kernel::activity::notify(
                     Notice {
@@ -69,4 +80,30 @@ pub(crate) fn apply_transition(
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use detached_core::tracker::{StatusCategory, Transition};
+
+    use super::transition_label;
+
+    #[test]
+    fn transition_label_names_the_state_and_adds_the_step_when_it_differs() {
+        let tr = |name: &str, to_status: &str| Transition {
+            id: "1".into(),
+            name: name.into(),
+            to_status: to_status.into(),
+            to_status_id: String::new(),
+            to_category: StatusCategory::InProgress,
+        };
+        assert_eq!(transition_label(&tr("In Review", "In Review")), "In Review");
+        assert_eq!(transition_label(&tr("in review", "In Review")), "In Review");
+        assert_eq!(
+            transition_label(&tr("Start progress", "In Progress")),
+            "In Progress (Start progress)"
+        );
+        assert_eq!(transition_label(&tr("Done", "")), "Done");
+        assert_eq!(transition_label(&tr("", "Done")), "Done");
+    }
 }

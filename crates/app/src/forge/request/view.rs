@@ -175,7 +175,7 @@ impl Form {
             .checked(to.enabled)
             .disabled(self.pending)
             .on_change(move |checked, window, cx| on(usize::from(checked), window, cx));
-        let states = to.transitions.iter().map(|t| t.name.clone());
+        let states = to.transitions.iter().map(crate::jira::transition_label);
         row().id("mr.jira").test_support().child(moves).child(
             select("mr.jiraTransition", "Next state", states)
                 .picked(to.to)

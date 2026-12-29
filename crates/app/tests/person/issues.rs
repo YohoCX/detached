@@ -1424,3 +1424,145 @@ everywhere!(a_cut_board_says_not_all_issues_are_shown, |place| {
     me.press("Refresh");
     me.sees_no("Not all issues are shown");
 });
+
+#[test]
+fn transitions_name_their_state_in_menus_notices_and_chats() {
+    let mut seed = JiraSeed::sample();
+    let trs = vec![
+        detached_forge_fake::JiraTransitionSeed {
+            id: "21".into(),
+            name: "Start progress".into(),
+            to_status: "In Progress".into(),
+            to_status_id: "3".into(),
+            to_category: "indeterminate".into(),
+        },
+        detached_forge_fake::JiraTransitionSeed {
+            id: "31".into(),
+            name: "Send to QA".into(),
+            to_status: "In Review".into(),
+            to_status_id: "4".into(),
+            to_category: "indeterminate".into(),
+        },
+        detached_forge_fake::JiraTransitionSeed {
+            id: "41".into(),
+            name: "Done".into(),
+            to_status: "Done".into(),
+            to_status_id: "5".into(),
+            to_category: "done".into(),
+        },
+    ];
+    seed.issues[0].transitions = trs.clone();
+    seed.issues[1].transitions = trs;
+    seed.boards[0].columns[1].status_ids = vec!["3".into(), "4".into()];
+
+    let (me, _tracker) = &mut tracked(Place::Here, |sb, tracker, mut fseed| {
+        tracker.seed_jira(seed.clone());
+        on_branch(sb, "gitlab", "DET-102-shortcut");
+        fseed.projects.iter_mut().for_each(|p| p.mrs.clear());
+        tracker.reset(fseed);
+        fs::write(sb.path("claude/fake.json"), "{}").unwrap();
+        common::step_by_step(sb);
+    });
+
+    // Issue detail menu and notice name the target state, with step beside it when different.
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.sees("Fix login timeout");
+    me.press("In Progress");
+    me.sees("In Review (Send to QA)");
+    me.sees("Done");
+    me.press("In Review (Send to QA)");
+    me.sees("Moved DET-101 to In Review");
+    me.sees_no("Moved DET-101 to Send to QA");
+
+    // Board multi-transition chooser menu uses the same transition words.
+    me.press("Board");
+    me.sees("DET-102");
+    me.drags_to("DET-102", "DET-101");
+    me.sees("In Progress (Start progress)");
+    me.sees("In Review (Send to QA)");
+    me.press("In Progress (Start progress)");
+    me.sees("issue search (In Progress)");
+
+    // New MR sheet select and notice use the same words and resolved state.
+    me.goes_to("Merge requests");
+    me.press("github");
+    me.press("gitlab");
+    me.press("Create");
+    me.press("Move DET-102 to");
+    me.press("Next state");
+    me.sees("In Review (Send to QA)");
+    me.press("In Review (Send to QA)");
+    me.press_by("Cancel", "Create");
+    me.sees("Moved DET-102 to In Review");
+    me.sees_no("Moved DET-102 to Send to QA");
+
+    // An agent transition by numeric id records the resolved state in the chat transcript.
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on in ");
+    me.press_field("Message");
+    me.says(
+        r#"Move it
+fake: act {"action": "tracker", "args": {"op": "transition", "key": "DET-101", "to": "21"}}; say Moved"#,
+    );
+    me.sees("Move DET-101 from In Review to In Progress");
+    me.press("Update");
+    me.hears("Moved");
+    me.sees("Moved DET-101 to In Progress");
+    me.sees_no("Moved DET-101 to 21");
+    me.sees_no("Moved DET-101 to Start progress");
+}
+
+everywhere!(
+    the_chosen_tracker_is_kept_per_workspace_across_restarts,
+    |place| {
+        let (me, _tracker) = &mut tracked(place, |sb, _, _| {
+            let linear = plugin(sb, "linear", "Linear", &Scope::Global);
+            plugins::set_on(&sb.state, &linear, true).unwrap();
+            let aside = sb.state.save_workspace("Aside".into(), None).unwrap();
+            let repo = sb.clone_pair("aside").display().to_string();
+            sb.state.add_folder(Some(aside), repo).unwrap();
+        });
+        let origin = me
+            .cx
+            .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix PTY leak");
+        me.press("Linear");
+        me.press("Jira Cloud");
+        me.sees("Fix login timeout");
+        me.sees_no("Fix PTY leak");
+
+        me.restarts();
+        me.tries("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.sees_no("Fix PTY leak");
+
+        me.key("secondary-o");
+        me.press_line("Aside");
+        let cx = me.cx.clone();
+        me.comes_to("switched to Aside", |_| {
+            cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().id() != &origin)
+        });
+        me.tries("More");
+        me.goes_to("Issues");
+        me.sees("Fix PTY leak");
+        me.sees_no("Fix login timeout");
+
+        me.cx.update(|_, cx| {
+            kernel::workspace::Workspace::global(cx)
+                .update(cx, |w, cx| w.switch_scope(&origin, cx));
+        });
+        let cx = me.cx.clone();
+        me.comes_to("returned to origin workspace", |_| {
+            cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().id() == &origin)
+        });
+        me.tries("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.sees_no("Fix PTY leak");
+    }
+);

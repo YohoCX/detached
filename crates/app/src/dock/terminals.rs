@@ -123,19 +123,7 @@ impl Strip {
 
     fn drop_at(&mut self, at: usize) {
         self.tabs.remove(at);
-        if self.beside == Some(at) {
-            self.beside = None;
-        } else if let Some(b) = &mut self.beside
-            && at < *b
-        {
-            *b -= 1;
-        }
-        if at < self.shown || self.shown >= self.tabs.len() {
-            self.shown = self.shown.saturating_sub(1);
-        }
-        if self.beside == Some(self.shown) {
-            self.beside = None;
-        }
+        (self.shown, self.beside) = drop_indices(self.tabs.len() + 1, self.shown, self.beside, at);
         if self.tabs.is_empty() {
             self.open = false;
             self.expanded = false;
@@ -144,6 +132,39 @@ impl Strip {
             self.pair_next = false;
         }
     }
+}
+
+/// `(shown, beside)` after closing `at` out of `len` tabs; when the shown half of a split
+/// closes, the neighbour already in sight stays alone.
+fn drop_indices(
+    len: usize,
+    shown: usize,
+    beside: Option<usize>,
+    at: usize,
+) -> (usize, Option<usize>) {
+    let new_len = len - 1;
+    if new_len == 0 {
+        return (0, None);
+    }
+    let beside = beside
+        .filter(|&b| b < len && b != shown)
+        .and_then(|b| match b.cmp(&at) {
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(b - 1),
+            std::cmp::Ordering::Less => Some(b),
+        });
+    if at == shown {
+        return match beside {
+            Some(b) => (b, None),
+            None => (shown.min(new_len - 1), None),
+        };
+    }
+    let shown = if at < shown {
+        shown - 1
+    } else {
+        shown.min(new_len - 1)
+    };
+    (shown, beside.filter(|&b| b != shown))
 }
 
 /// Keeps `now` as what the strip has seen, and gives what it saw before; None without a strip.
@@ -530,5 +551,29 @@ pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut Ap
     match find_cwd(&cwd, cx) {
         Some(ix) => show_at(ix, w, cx),
         None => super::hooks::open_below(cwd, w, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drop_indices;
+
+    #[test]
+    fn closing_the_shown_half_of_a_split_shows_its_neighbour_alone() {
+        // Right half shown with a third tab after it.
+        assert_eq!(drop_indices(3, 1, Some(0), 1), (0, None));
+        // Left half shown with a non-adjacent neighbour.
+        assert_eq!(drop_indices(3, 0, Some(2), 0), (1, None));
+        // Right half shown with a middle unseen tab between them.
+        assert_eq!(drop_indices(3, 2, Some(0), 2), (0, None));
+        // Closing the unfocused neighbour ends the split and keeps the shown tab.
+        assert_eq!(drop_indices(3, 1, Some(0), 0), (0, None));
+        // Closing an unseen tab preserves the split and shifts indices.
+        assert_eq!(drop_indices(3, 1, Some(0), 2), (1, Some(0)));
+        assert_eq!(drop_indices(3, 2, Some(1), 0), (1, Some(0)));
+        // Unsplit closes step to the next tab, or back from the end.
+        assert_eq!(drop_indices(3, 1, None, 1), (1, None));
+        assert_eq!(drop_indices(3, 2, None, 2), (1, None));
+        assert_eq!(drop_indices(1, 0, None, 0), (0, None));
     }
 }
