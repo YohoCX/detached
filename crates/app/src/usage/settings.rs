@@ -48,7 +48,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
         let scope = Workspace::get(cx).scope().clone();
         if let Some(settings) = Settings::entity_in(cx, scope.id()) {
             cx.observe(&settings, |page: &mut Page, _, cx| {
-                if page.pending.as_ref() == Some(&page.saved_pricing(cx)) {
+                if page.saving == 0 {
                     page.pending = None;
                 }
                 cx.notify();
@@ -67,6 +67,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             scope,
             seen: Interest::view(seen, cx),
             pending: None,
+            saving: 0,
             editing: None,
             fault: None,
         }
@@ -87,6 +88,8 @@ struct Page {
     seen: Interest<Vec<String>>,
     /// The prices with changes that are not saved yet.
     pending: Option<Pricing>,
+    /// How many changes wait for their answer.
+    saving: usize,
     editing: Option<Editing>,
     fault: Option<String>,
 }
@@ -375,17 +378,24 @@ impl Page {
             None => _ = next.models.remove(&model),
         }
         self.pending = Some(next);
-        let edit = SettingsEdit::Price { model, price };
+        self.saving += 1;
+        let edit = SettingsEdit::Price {
+            model: model.clone(),
+            price,
+        };
         let saved = self.scope.edit_settings(cx, edit);
         kernel::spawn_entity(cx, async move |this, cx| {
             let saved = saved.await;
-            if saved.is_err() {
-                this.update(cx, |page: &mut Page, cx| {
+            this.update(cx, |page: &mut Page, cx| {
+                page.saving -= 1;
+                // The settings may come after the answer, and the old price would show till then.
+                let shown = || page.saved_pricing(cx).models.get(&model).copied() == price;
+                if page.saving == 0 && (saved.is_err() || shown()) {
                     page.pending = None;
                     cx.notify();
-                })
-                .ok();
-            }
+                }
+            })
+            .ok();
             cx.update(|cx| notice_failure(Task::ready(saved), cx));
         })
         .detach();
