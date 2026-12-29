@@ -840,3 +840,42 @@ everywhere!(
         me.finds_written("number 5 changed");
     }
 );
+
+everywhere!(
+    typing_a_commit_in_compare_checks_merge_base_without_status_or_diff,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        me.sees("part_2.txt");
+        me.comes_to_rest();
+
+        let before = me.gits().len();
+        me.press("Compare with another branch or commit");
+        me.types("v1");
+        me.sees("Compare with v1");
+        me.sees_no("Checking…");
+        me.comes_to_rest();
+        let ran = me.gits().split_off(before);
+        let all = ran.join("\n");
+        assert!(
+            ran.iter().any(|c| c.starts_with("git merge-base")),
+            "expected merge-base check:\n{all}"
+        );
+        let heavy = |c: &String| c.starts_with("git status") || c.starts_with("git diff");
+        assert!(
+            !ran.iter().any(heavy),
+            "typing in Compare ran status or diff:\n{all}"
+        );
+        me.press_line("Compare with v1");
+        me.sees("Against v1");
+        me.sees("first.txt");
+
+        if place == Place::OtherMachine {
+            me.is_older_there(Some(1));
+            me.press("Compare with another branch or commit");
+            me.types("v1~1");
+            me.press_line("Compare with v1~1");
+            me.sees("Against v1~1");
+        }
+    }
+);

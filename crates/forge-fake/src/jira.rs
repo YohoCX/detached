@@ -472,7 +472,13 @@ pub(crate) fn route(
         ("GET", ["issue", key]) => match seed.issues.iter().find(|i| i.key == *key) {
             Some(issue) => Reply::json(
                 200,
-                issue_json(origin, issue, cloud, req.param("expand").as_deref()),
+                issue_json(
+                    origin,
+                    issue,
+                    cloud,
+                    req.param("expand").as_deref(),
+                    req.param("fields").as_deref(),
+                ),
             ),
             None => Reply::json(
                 404,
@@ -978,11 +984,12 @@ fn paged_issues(
         .filter(|issue| matches_jql(issue, &seed.user, &jql, ref_day))
         .collect();
     let total = matched.len();
+    let fields = req.param("fields");
     let page: Vec<Value> = matched
         .into_iter()
         .skip(start_at)
         .take(max_results)
-        .map(|issue| issue_json(origin, issue, cloud, None))
+        .map(|issue| issue_json(origin, issue, cloud, None, fields.as_deref()))
         .collect();
     Reply::json(
         200,
@@ -1011,11 +1018,12 @@ fn search(seed: &JiraSeed, origin: &str, cloud: bool, req: &Req) -> Reply {
         .filter(|issue| matches_jql(issue, &seed.user, &jql, ref_day))
         .collect();
     let total = matched.len();
+    let fields = req.param("fields");
     let page: Vec<Value> = matched
         .into_iter()
         .skip(start_at)
         .take(max_results)
-        .map(|issue| issue_json(origin, issue, cloud, None))
+        .map(|issue| issue_json(origin, issue, cloud, None, fields.as_deref()))
         .collect();
     Reply::json(
         200,
@@ -1051,11 +1059,12 @@ fn search_jql(seed: &JiraSeed, origin: &str, cloud: bool, req: &Req) -> Reply {
         .filter(|issue| matches_jql(issue, &seed.user, &jql, ref_day))
         .collect();
     let total = matched.len();
+    let fields = req.param("fields");
     let page: Vec<Value> = matched
         .into_iter()
         .skip(offset)
         .take(max_results)
-        .map(|issue| issue_json(origin, issue, cloud, None))
+        .map(|issue| issue_json(origin, issue, cloud, None, fields.as_deref()))
         .collect();
     let next_offset = offset + page.len();
     let mut body = json!({
@@ -1199,7 +1208,13 @@ fn user_json(origin: &str, cloud: bool, name: &str) -> Value {
     })
 }
 
-fn issue_json(origin: &str, issue: &JiraIssueSeed, cloud: bool, expand: Option<&str>) -> Value {
+fn issue_json(
+    origin: &str,
+    issue: &JiraIssueSeed,
+    cloud: bool,
+    expand: Option<&str>,
+    requested: Option<&str>,
+) -> Value {
     let desc = if cloud {
         issue.description_adf.clone()
     } else {
@@ -1261,6 +1276,14 @@ fn issue_json(origin: &str, issue: &JiraIssueSeed, cloud: bool, expand: Option<&
                 );
                 schema.insert(uf.id.clone(), json!({ "type": "array", "items": "user" }));
             }
+        }
+    }
+    if let Some(requested) = requested
+        && let Some(map) = fields.as_object_mut()
+    {
+        let wanted: Vec<&str> = requested.split(',').map(str::trim).collect();
+        if !wanted.iter().any(|f| *f == "*all" || *f == "*navigable") {
+            map.retain(|k, _| wanted.iter().any(|w| w == k));
         }
     }
     let mut out = json!({

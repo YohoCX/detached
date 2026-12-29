@@ -12,7 +12,7 @@ use super::can_pull;
 use super::rows::Row;
 use crate::keymap::act_item;
 use crate::repos::branches::{self, Intent};
-use crate::repos::sync::{Kind, prune_in, prune_repos_in, sync_one_in, sync_repos_in};
+use crate::repos::sync::{Kind, families, prune_in, prune_repos_in, sync_one_in, sync_repos_in};
 use crate::repos::{State, repository, start_mission, take_off, workspace_then};
 use crate::util::in_folder;
 use crate::{dock, settings};
@@ -168,13 +168,16 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
         .repos()
         .iter()
         .filter(|r| in_folder(&r.path, path))
+        .collect();
+    let pullable: Vec<_> = repos
+        .iter()
+        .filter(|r| can_pull(&r.path, cx))
         .map(|r| r.path.clone())
         .collect();
-    let pullable: Vec<_> = repos.iter().filter(|p| can_pull(p, cx)).cloned().collect();
-    let all_read_only = !repos.is_empty() && repos.iter().all(|r| w.is_read_only(r));
+    let all_read_only = !repos.is_empty() && repos.iter().all(|r| w.is_read_only(&r.path));
     let busy = State::global(cx).read(cx).sync.contains_key(scope.id());
-    let (fetch_scope, fetch_repos) = (scope.clone(), repos.clone());
-    let pull_scope = scope.clone();
+    let fetch_repos = families(w, repos.iter().copied());
+    let (fetch_scope, pull_scope) = (scope.clone(), scope.clone());
     let pull_label = match pullable.len() {
         0 => "Pull all here".into(),
         n => format!("Pull all here ({n})"),
@@ -188,7 +191,7 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
     let mut menu = menu()
         .item(
             item("fetch-folder", "Fetch all here")
-                .grey(off(repos.is_empty()))
+                .grey(off(fetch_repos.is_empty()))
                 .on_click(move |_, cx| {
                     sync_repos_in(fetch_scope.clone(), Kind::Fetch, fetch_repos.clone(), cx);
                 }),
@@ -223,9 +226,10 @@ pub(super) fn all(cx: &mut App) -> Menu {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let off = (!scope.is_connected()).then_some("Its machine is not connected");
-    let mine = w.repos().iter().filter(|r| !r.read_only);
-    let mine: Vec<_> = mine.map(|r| r.path.clone()).collect();
+    let busy = State::global(cx).read(cx).sync.contains_key(scope.id());
+    let mine = families(w, w.repos().iter().filter(|r| !r.read_only));
     let no_prune = off
+        .or_else(|| busy.then_some("busy"))
         .or_else(|| w.repos().is_empty().then_some("no repositories"))
         .or_else(|| mine.is_empty().then_some("all are read only"));
     let (prune, again) = (scope.clone(), scope);

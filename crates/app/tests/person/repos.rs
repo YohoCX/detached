@@ -1069,3 +1069,130 @@ everywhere!(
         me.sees_no("Taken off the list");
     }
 );
+
+everywhere!(
+    a_worktree_whose_main_cannot_answer_is_not_asked_again_until_it_changes,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let main = sb.path("outside/api");
+            std::fs::create_dir_all(&main).unwrap();
+            sb.git(&main, &["init", "-q", "-b", "main"]);
+            sb.commit(&main, "README.md", "one\n", "Begin");
+            let wt = sb.path("repos/wt");
+            sb.git(
+                &main,
+                &["worktree", "add", "-qb", "feat", &wt.display().to_string()],
+            );
+            sb.commit(&wt, "work.txt", "work\n", "Work");
+            common::pushed(sb, "other");
+            std::fs::write(main.join(".git/HEAD"), "broken\n").unwrap();
+        });
+        let checks = |me: &Person| {
+            me.gits()
+                .into_iter()
+                .filter(|c| c.starts_with("git branch -a --contains"))
+                .count()
+        };
+        me.goes_to("Repositories");
+        me.sees("wt");
+        me.sees("other");
+        me.comes_to_rest();
+        let look = me.stands_still();
+        assert_eq!(
+            look.times("no commits of its own"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(look.times("merged and clean"), 0, "{}", look.describe());
+        let before = checks(me);
+        assert!(before >= 1, "expected initial merge check");
+
+        me.writes("other", "note.txt", "change\n");
+        me.sees("1 file not committed");
+        me.comes_to_rest();
+        assert_eq!(
+            checks(me),
+            before,
+            "failed merge check ran again without a change to the worktree"
+        );
+
+        let main = me.sb.path("outside/api");
+        let wt = me.sb.path("repos/wt");
+        std::fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        me.sb.git(&main, &["merge", "-q", "--no-edit", "feat"]);
+        me.sb.commit(&main, "done.txt", "done\n", "Done");
+        me.sb.git(&wt, &["merge", "-q", "--ff-only", "main"]);
+        me.sees("1 worktree is merged and clean");
+    }
+);
+
+everywhere!(
+    folder_fetch_and_prune_all_deduplicate_worktrees_and_coordinate_with_bulk_sync,
+    |place| {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            common::pushed(sb, "web");
+            sb.git(&api, &["checkout", "-qb", "stale"]);
+            sb.commit(&api, "stale.txt", "stale\n", "Stale");
+            sb.git(&api, &["push", "-qu", "origin", "stale"]);
+            sb.git(&api, &["checkout", "-q", "main"]);
+            sb.git(&api, &["branch", "-D", "stale"]);
+            let bare = sb.path("api.git");
+            sb.git(&bare, &["branch", "-D", "stale"]);
+
+            let wt = sb.path("repos/wt");
+            sb.git(
+                &api,
+                &["worktree", "add", "-qb", "wt", &wt.display().to_string()],
+            );
+            let bare_s = bare.display().to_string();
+            let other = sb.path("outside/other");
+            let other_s = other.display().to_string();
+            sb.git(sb.dir.path(), &["clone", "-q", &bare_s, &other_s]);
+            sb.commit(&other, "late.txt", "late\n", "Late");
+            sb.git(&other, &["push", "-q"]);
+        });
+        let fetches = |me: &Person| {
+            me.gits()
+                .into_iter()
+                .filter(|c| c.starts_with("git fetch"))
+                .count()
+        };
+        me.goes_to("Repositories");
+        me.sees("api");
+        me.sees("web");
+        me.comes_to_rest();
+
+        let before = fetches(me);
+        me.press_by("repos", "More");
+        me.press_item("Fetch all here");
+        me.sees("Fetched 2 of 2 repositories");
+        me.sees("1 to pull");
+        me.comes_to_rest();
+        assert_eq!(fetches(me) - before, 2);
+
+        let before = fetches(me);
+        me.press_by("Add", "More");
+        me.press_item("Forget branches gone from the servers");
+        me.sees("Pruned 2 of 2 repositories");
+        me.comes_to_rest();
+        assert_eq!(fetches(me) - before, 2);
+        let remotes = me.sb.git(&me.sb.path("repos/api"), &["branch", "-r"]);
+        assert!(!remotes.contains("origin/stale"), "{remotes}");
+
+        let api = me.sb.path("repos/api");
+        let url = format!("http://{}/api.git", silent.local_addr().unwrap());
+        me.sb.git(&api, &["remote", "set-url", "origin", &url]);
+        me.sb.git(&api, &["config", "remote.origin.proxy", ""]);
+        me.press_by("Add", "More");
+        me.press_item("Forget branches gone from the servers");
+        me.sees("Prune api");
+        me.cannot("Fetch");
+        me.orders("Fetch all repositories");
+        me.sees("Prune all is still running");
+        me.press_by("Prune api", "Stop");
+        me.sees("Pruned 1 of 2 repositories, 1 stopped");
+    }
+);
