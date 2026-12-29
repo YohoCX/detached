@@ -434,12 +434,15 @@ fn dispatch_repo_read(
         Call::CompareFiles { repo, base, target } => {
             files::compare(core, &repo, &base, target.as_deref())
         }
-        Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
-            paths
-                .iter()
-                .filter_map(|path| files::resolve(path, &places))
-                .collect(),
-        )),
+        Call::ResolveFiles { paths, places } => {
+            let home = core.home_dir();
+            Ok(Reply::OpenedFiles(
+                paths
+                    .iter()
+                    .filter_map(|path| files::resolve(path, &places, home.as_deref()))
+                    .collect(),
+            ))
+        }
         Call::AvailableFiles(mut files) => {
             files.retain(crate::nav::file_available);
             Ok(Reply::AvailableFiles(files))

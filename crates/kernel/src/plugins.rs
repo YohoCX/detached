@@ -1,9 +1,11 @@
+mod arg;
 pub mod files;
 mod output;
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsString;
 use std::path::PathBuf;
+
+pub use arg::{Arg, CommandPreview};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -174,14 +176,6 @@ pub struct ActionResult {
     pub inbox_routed: bool,
     #[serde(default)]
     pub inbox_warning: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct CommandPreview {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
-    pub confirmation: Option<String>,
-    pub title: String,
 }
 
 impl GlobalActionRef {
@@ -1347,7 +1341,7 @@ pub(crate) fn preview(
         .ok_or_else(invalid)?;
     Ok(Reply::PluginActionPreview(CommandPreview {
         program: spec.program,
-        args: spec.args,
+        args: Arg::from_os_vec(spec.args),
         confirmation: action.confirmation(row.as_ref())?,
         title: action.title.clone(),
     }))
@@ -1370,7 +1364,7 @@ pub(crate) fn preview_global(
     let spec = plugins::spec(core, &plugin, Cmd::GlobalAction(&target.action, &ctx), &cwd)?;
     Ok(Reply::PluginActionPreview(CommandPreview {
         program: spec.program,
-        args: spec.args,
+        args: Arg::from_os_vec(spec.args),
         confirmation: action.confirmation(&ctx, &plugin.dir)?,
         title: action.title.clone(),
     }))
@@ -1408,9 +1402,11 @@ pub(crate) fn run_global(
                         core,
                         target.repo_path().filter(|_| action.needs_repo()),
                     );
+                    let args = preview.as_ref().map(CommandPreview::args_os).transpose()?;
                     let confirmed = preview
                         .as_ref()
-                        .map(|p| (p.program.as_path(), p.args.as_slice()));
+                        .zip(args.as_deref())
+                        .map(|(p, args)| (p.program.as_path(), args));
                     let stdout = plugins::execute(
                         core,
                         &plugin,
@@ -1470,12 +1466,13 @@ pub(crate) fn run(
                 core.op(op, |cancel| {
                     let plugin = tab.active(core, &workspace)?;
                     let cwd = tab.folder(core)?;
+                    let args = preview.args_os()?;
                     plugins::execute(
                         core,
                         &plugin,
                         Cmd::Action(&tab.tab, &action, row.as_ref()),
                         &cwd,
-                        Some((&preview.program, &preview.args)),
+                        Some((&preview.program, &args)),
                         cancel,
                     )?
                     .success()?;

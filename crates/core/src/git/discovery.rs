@@ -56,7 +56,7 @@ impl RepoInfo {
 pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
     let mut repos = BTreeMap::new();
     for f in folders {
-        let f = f.trim_end_matches('/');
+        let f = crate::any_path::trimmed(f);
         walk(Path::new(f), 0, f, excluded, &mut repos);
     }
     repos.into_values().collect()

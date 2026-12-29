@@ -1,6 +1,6 @@
 mod act;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use detached_core::backend::{Chip, Tool};
@@ -126,7 +126,8 @@ impl ChatView {
                     if asks(e) {
                         let b = bounds.get();
                         let at = gpui_kit::point(b.left() + space::MD, b.bottom());
-                        let menu = files::first_agent_file_link(md.read(cx).links())
+                        let local = scope_id.is_local();
+                        let menu = files::first_agent_file_link(md.read(cx).links(), local)
                             .and_then(|url| {
                                 let scope = Workspace::get(cx).scope_in(&scope_id).cloned()?;
                                 files::agent_link_menu(
@@ -318,10 +319,9 @@ pub(in crate::chat::view) fn chat_scoped_repos(chat: &Chat, cx: &App) -> Vec<Str
     if all.iter().any(|r| r == &chat.repo) {
         return vec![chat.repo.clone()];
     }
-    let folder = Path::new(&chat.repo);
     let inside: Vec<String> = all
         .into_iter()
-        .filter(|r| Path::new(r).starts_with(folder))
+        .filter(|r| detached_core::any_path::inside(r, &chat.repo).is_some())
         .collect();
     if inside.is_empty() {
         vec![chat.repo.clone()]

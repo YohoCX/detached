@@ -200,14 +200,11 @@ fn wrap_spans(row0: usize, first: usize, end_cell: usize, cols: usize) -> Vec<Li
 }
 
 fn path_prefix_len(s: &str) -> Option<usize> {
-    if s.starts_with("~/") {
+    if s.starts_with("~/") || s.starts_with(r"~\") {
         Some(2)
     } else if s.starts_with('/') && !s.starts_with("//") {
         Some(1)
-    } else if matches!(
-        s.as_bytes(),
-        [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\' | b'/', ..]
-    ) {
+    } else if detached_core::any_path::is_drive(s) {
         Some(3)
     } else {
         None

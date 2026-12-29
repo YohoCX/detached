@@ -482,7 +482,7 @@ fn listed(w: &Workspace, at: &Path) -> Option<String> {
         return None;
     }
     w.folders.iter().find_map(|f| {
-        let f = Path::new(f.trim_end_matches('/'));
+        let f = Path::new(crate::any_path::trimmed(f));
         let rest = at.strip_prefix(norm(f)).ok()?;
         let at = match rest.as_os_str().is_empty() {
             true => f.to_owned(),

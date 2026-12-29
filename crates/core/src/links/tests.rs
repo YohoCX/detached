@@ -7,7 +7,7 @@ fn check(url: &str) -> std::result::Result<LinkTarget, Refusal> {
 }
 
 fn check_for(url: &str, windows: bool) -> std::result::Result<LinkTarget, Refusal> {
-    policy_for(url, Some(Path::new(HOME)), windows)
+    policy_on(url, Some(Path::new(HOME)), windows)
 }
 
 fn address(url: &str) -> std::result::Result<LinkTarget, Refusal> {
@@ -99,6 +99,16 @@ fn paths_open_only_from_root_home_or_windows_drive() {
         check("~/notes.md"),
         Ok(LinkTarget::File(Path::new(HOME).join("notes.md")))
     );
+    assert_eq!(
+        check_for(r"~\notes.md", true),
+        Ok(LinkTarget::File(Path::new(HOME).join("notes.md")))
+    );
+    assert_eq!(check_for(r"~\notes.md", false), Err(Refusal::RelativePath));
+    assert_eq!(
+        check_for(r"~\\server\share", true),
+        Err(Refusal::RelativePath)
+    );
+    assert_eq!(policy_on(r"~\notes.md", None, true), Err(Refusal::Missing));
     assert_eq!(
         check_for(r"C:\Users\me\notes.md", true),
         file(r"C:\Users\me\notes.md")

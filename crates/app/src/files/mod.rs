@@ -74,7 +74,7 @@ fn resolve_target(target: &RevealTarget, cx: &App) -> Option<ResolvedReveal> {
         RevealTarget::Path(path) => Some(ResolvedReveal::Path(path.clone())),
         RevealTarget::AgentLink { md, folder } => {
             let md = md.upgrade()?;
-            let url = first_agent_file_link(md.read(cx).links())?.to_owned();
+            let url = first_agent_file_link(md.read(cx).links(), true)?.to_owned();
             Some(ResolvedReveal::AgentLink {
                 url,
                 folder: folder.clone(),

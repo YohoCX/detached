@@ -347,7 +347,11 @@ pub fn add_existing(core: &AppState, ws: &str, id: &str, worktree: &str) -> Resu
         return Err(Error::Other(error));
     }
     crate::knowledge::require_writable(core, Path::new(&row.repo))?;
-    if set.members.iter().any(|m| m.repo == row.repo) {
+    if set
+        .members
+        .iter()
+        .any(|m| real(Path::new(&m.repo)) == real(Path::new(&row.repo)))
+    {
         return Err(Error::Other(
             "This repository is already in the session".into(),
         ));

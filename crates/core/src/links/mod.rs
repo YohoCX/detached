@@ -135,10 +135,11 @@ const SCRIPT_EXTS: &[&str] = &[
 /// Pure link policy: allowlists `http`, `https`, `mailto`, local `file://`, and absolute or `~/`
 /// paths while refusing control, invisible, and bidi characters.
 pub fn policy(url: &str, home: Option<&Path>) -> std::result::Result<LinkTarget, Refusal> {
-    policy_for(url, home, cfg!(windows))
+    policy_on(url, home, cfg!(windows))
 }
 
-fn policy_for(
+/// Like [`policy`], with `windows` selecting whether drive-letter paths count as local files.
+pub fn policy_on(
     url: &str,
     home: Option<&Path>,
     windows: bool,
@@ -158,14 +159,17 @@ fn policy_for(
     if url.starts_with('/') {
         return Ok(LinkTarget::File(PathBuf::from(url)));
     }
-    if let Some(rest) = url.strip_prefix("~/") {
+    if let Some(rest) = url
+        .strip_prefix("~/")
+        .or_else(|| windows.then(|| url.strip_prefix(r"~\")).flatten())
+    {
         if rest.starts_with(['/', '\\']) {
             return Err(Refusal::RelativePath);
         }
         let home = home.ok_or(Refusal::Missing)?;
         return Ok(LinkTarget::File(home.join(rest)));
     }
-    if windows && is_windows_drive_path(url) {
+    if windows && crate::any_path::is_drive(url) {
         return Ok(LinkTarget::File(PathBuf::from(url)));
     }
     let Some((scheme, rest)) = split_scheme(url) else {
@@ -297,13 +301,6 @@ pub fn is_network_path(bytes: &[u8]) -> bool {
     matches!(bytes, [b'/' | b'\\', b'/' | b'\\', ..]) || bytes.starts_with(br"\??\")
 }
 
-fn is_windows_drive_path(s: &str) -> bool {
-    matches!(
-        s.as_bytes(),
-        [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\' | b'/', ..]
-    )
-}
-
 fn split_scheme(url: &str) -> Option<(String, &str)> {
     let (scheme, rest) = url.split_once(':')?;
     let mut chars = scheme.chars();
@@ -360,7 +357,7 @@ fn file_path_for(rest: &str, windows: bool) -> std::result::Result<PathBuf, Refu
     // Strip the leading `/` in `file:///C:/...` on Windows.
     let local = decoded
         .strip_prefix('/')
-        .filter(|tail| windows && is_windows_drive_path(tail))
+        .filter(|tail| windows && crate::any_path::is_drive(tail))
         .unwrap_or(&decoded);
     Ok(PathBuf::from(local))
 }

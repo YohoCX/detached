@@ -1,4 +1,4 @@
-crates/app/src/files/markdown.rs src 1195
+crates/app/src/files/markdown.rs src 915
 crates/core/src/adapters.rs src 1238
 crates/core/src/claude.rs src 1670
 crates/core/src/codex/session.rs src 866
@@ -12,7 +12,7 @@ crates/core/src/store.rs src 1293
 crates/core/src/tracker.rs src 1074
 crates/kernel/src/inbox.rs src 850
 crates/kernel/src/jira.rs src 813
-crates/kernel/src/plugins.rs src 1491
+crates/kernel/src/plugins.rs src 1488
 crates/kernel/src/proc.rs src 806
 crates/kernel/src/pty.rs src 1246
 crates/kernel/src/remote/devices.rs src 959

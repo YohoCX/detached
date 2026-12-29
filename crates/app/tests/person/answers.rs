@@ -82,12 +82,30 @@ everywhere!(an_answer_broken_by_steps_is_copied_whole, |place| {
 });
 
 everywhere!(a_link_of_an_answer_opens_its_file, |place| {
-    let me = &mut answered(place);
+    let words = "Retry payments\nfake: show long.md";
+    let me = &mut begins_over(place, words, "{}", |sb, _| {
+        std::fs::write(sb.path("home/notes.txt"), "home note\n").unwrap();
+        let docs = common::repo(sb, "group/docs");
+        sb.commit(&docs, "shared.txt", "shared note\n", "shared");
+        let body = format!("{LONG}\n\n[Of home](~/notes.txt)\n\n[Shared](group/docs/shared.txt)");
+        std::fs::write(sb.path("claude/long.md"), body).unwrap();
+    });
+    me.sees("Shared");
     me.press_words("A lost page");
     me.sees("Could not open file link");
     me.press_words("The page");
     me.press_tab("README.md");
     me.finds_written("hello");
+    me.press_words("Of home");
+    if place == Place::OtherMachine {
+        me.press_tab("notes.txt");
+        me.finds_written("home note");
+    } else {
+        me.finder_shows("notes.txt");
+    }
+    me.press_words("Shared");
+    me.press_tab("shared.txt");
+    me.finds_written("shared note");
 });
 
 everywhere!(a_file_of_a_chat_is_shown_in_the_finder, |place| {
