@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use std::path::Path;
 
+use detached_core::processes::Definition;
+
 use super::*;
 
 #[cfg(unix)]
