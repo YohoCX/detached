@@ -63,7 +63,7 @@ fn compare_with(view: &Entity<Changes>, path: &str, window: &mut Window, cx: &mu
         Repo::update(cx, &repo, |repo, cx| {
             repo.compare = match to {
                 Chosen::Own(_) => None,
-                Chosen::Branch(name) => Some(name),
+                Chosen::Branch(name) | Chosen::Other(name) => Some(name),
             };
             cx.notify();
         });
