@@ -510,7 +510,7 @@ everywhere!(back_and_forward_walk_files_on_a_repository_page, |place| {
     me.goes_to("Repositories");
     me.press("web");
     me.press("README.md");
-    me.finds_written("hello");
+    me.sees("hello");
 
     opens(me);
     me.press("notes.txt");

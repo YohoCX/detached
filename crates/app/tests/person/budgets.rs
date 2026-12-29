@@ -320,7 +320,7 @@ fn hidden_pages_stop_polling_and_archived_missions_drop_their_docks() {
     me.shows_the_panel();
     me.press_tab("Files");
     me.press("README.md");
-    me.finds_written("hello");
+    me.sees("hello");
     let (ws_id, mission_id) = me.cx.read(|cx| {
         let w = Workspace::get(cx);
         (w.local_id().workspace.clone(), w.session_id().to_owned())
