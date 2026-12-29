@@ -10,18 +10,14 @@ use kernel::workspace::Workspace;
 
 use super::history::SessionChat;
 use crate::chat::tabs::Tab;
-use crate::dock;
+use crate::chat::view::ChatView;
+use crate::dock::{close_chat, close_chat_there};
 
 impl SessionChat {
     pub fn end(&self, window: &mut Window, cx: &mut App) {
         let scope = Workspace::get(cx).scope().clone();
         let said = self.history(cx).map(|h| h.edit);
         let title = self.title(cx);
-        let done = match (&self.tab.chat, &said) {
-            (Some(chat), _) => scope.end_chat(cx, chat.read(cx).id().into(), said.clone()),
-            (None, Some(said)) => scope.edit_chat_history(cx, said.clone()),
-            (None, None) => Task::ready(Ok(())),
-        };
         let Tab {
             owner,
             repo,
@@ -29,18 +25,33 @@ impl SessionChat {
             chat,
             ..
         } = self.tab.clone();
+        let doc = Doc::Chat { repo, n };
+        let local = scope.id().is_local();
+        if !local {
+            // A tab whose chat has gone from the machine asks for it again.
+            let session = owner.as_ref().map_or(MAIN, |(_, id)| id);
+            close_chat_there(scope.id(), session, &doc, window, cx);
+        }
+        let done = match (&chat, &said) {
+            (Some(chat), _) => scope.end_chat(cx, chat.read(cx).id().into(), said.clone()),
+            (None, Some(said)) => scope.edit_chat_history(cx, said.clone()),
+            (None, None) => Task::ready(Ok(())),
+        };
         crate::spawn_window(window, cx, async move |cx| {
             let done = done.await;
             _ = cx.update(|window, cx| {
                 if let Err(e) = done {
+                    if let Some(chat) = chat.filter(|_| !local) {
+                        super::show_chat(&chat, cx);
+                    }
                     return activity::say(e.to_string(), true, cx);
                 }
-                // A draft over another machine's chat is kept here.
-                if let (Some(chat), Some(said)) = (chat, &said) {
-                    chat.update(cx, |chat, cx| chat.put_by(&said.id, cx));
+                if let Some(chat) = chat.filter(|chat| chat.read(cx).is_mirror()) {
+                    let said = said.as_ref().map(|said| said.id.as_str());
+                    ChatView::leave(&chat, said, window, cx);
                 }
-                if scope.id().is_local() {
-                    dock::close_chat(owner.as_ref(), &Doc::Chat { repo, n }, window, cx);
+                if local {
+                    close_chat(owner.as_ref(), &doc, window, cx);
                 }
                 if let Some(edit) = said {
                     let loose = owner.as_ref().is_none_or(|(_, id)| id == MAIN);

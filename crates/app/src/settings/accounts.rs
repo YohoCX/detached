@@ -222,8 +222,8 @@ struct Page {
     fault: Option<String>,
     /// Failure of the last action; kept across reloads.
     act_fault: Option<String>,
-    /// Per account; none while it is checked.
-    checks: HashMap<String, Option<VerifyResult>>,
+    /// Per account, with the reading of it; none while it is checked.
+    checks: HashMap<String, (Option<VerifyResult>, Task<()>)>,
     form: Option<Form>,
     /// A new account whose sheet was closed before it was connected.
     draft: Option<Form>,
@@ -277,28 +277,32 @@ impl Page {
 
     fn check(&mut self, entry: &Entry, cx: &mut Context<Self>) {
         let id = entry.id.clone();
-        self.checks.insert(id.clone(), None);
         let done = match entry.service {
             Jira => self.scope.verify_jira_account(cx, id.clone()),
             _ => self.scope.verify_account(cx, id.clone()),
         };
-        kernel::spawn_entity(cx, async move |this, cx| {
+        let of = id.clone();
+        let reads = kernel::spawn_entity(cx, async move |this, cx| {
             let check = done.await.unwrap_or_else(|e| VerifyResult::Failed {
                 status: None,
                 error: e.to_string().into(),
             });
             _ = this.update(cx, |page, cx| {
-                page.checks.insert(id, Some(check));
+                if let Some(entry) = page.checks.get_mut(&of) {
+                    entry.0 = Some(check);
+                }
                 page.count(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        // One that still runs goes with the entry it takes the place of.
+        self.checks.insert(id, (None, reads));
     }
 
     fn count(&self, cx: &mut App) {
-        let waits =
-            |c: &&Option<VerifyResult>| (c.as_ref()).is_some_and(|c| said_of(c).1 == Tone::Waits);
+        let waits = |(c, _): &&(Option<VerifyResult>, _)| {
+            (c.as_ref()).is_some_and(|c| said_of(c).1 == Tone::Waits)
+        };
         let refused = self.checks.values().filter(waits).count();
         let of = &mut cx.default_global::<Refused>().0;
         if of.insert(self.scope.id().clone(), refused) != Some(refused) {
@@ -308,8 +312,9 @@ impl Page {
 
     fn open(&mut self, entry: Option<&Entry>, window: &mut Window, cx: &mut Context<Self>) {
         self.act_fault = None;
-        if entry.is_none() && self.draft.is_some() {
-            self.form = self.draft.take();
+        let same = |f: &mut Form| f.id.as_deref() == entry.map(|e| e.id.as_str());
+        if let Some(draft) = self.draft.take_if(same) {
+            self.form = Some(draft);
             return cx.notify();
         }
         let service = entry.map_or(GitHub, |e| e.service);
@@ -357,14 +362,18 @@ impl Page {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.form, self.draft) = (None, None);
+        self.form = None;
+        self.draft.take_if(|f| !f.busy);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Closes the sheet and keeps what was typed for a new account.
+    /// Closes the sheet and keeps what was typed for a new account, or is on its way.
     fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft = self.form.take().filter(|f| f.id.is_none() && !f.busy);
+        if let Some(form) = self.form.take_if(|f| f.id.is_none() || f.busy) {
+            self.draft = Some(form);
+        }
+        self.form = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -393,6 +402,7 @@ impl Page {
             return cx.notify();
         }
         form.busy = true;
+        let own = form.address.entity_id();
         let id = form.id.clone();
         let saved: Task<detached_core::error::Result<String>> = match form.service.provider() {
             Some(provider) => {
@@ -423,20 +433,28 @@ impl Page {
             }
         };
         crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let saved = saved.await;
-            _ = this.update_in(cx, |page, window, cx| match saved {
+            let is_own = |f: &mut Form| f.address.entity_id() == own;
+            match saved.await {
                 Ok(id) => {
-                    page.checks.remove(&id);
-                    page.close(window, cx);
-                    page.reload(cx);
+                    _ = this.update_in(cx, |page, window, cx| {
+                        page.checks.remove(&id);
+                        page.draft.take_if(is_own);
+                        if page.form.as_mut().is_some_and(is_own) {
+                            page.close(window, cx);
+                        }
+                        page.reload(cx);
+                    });
                 }
-                Err(e) => {
-                    if let Some(form) = &mut page.form {
-                        (form.busy, form.fault) = (false, Some(e.to_string().into()));
+                Err(e) => crate::tell(&this, cx, e.to_string(), |page, why, cx| {
+                    let forms = [&mut page.form, &mut page.draft].into_iter().flatten();
+                    for form in forms.filter(|f| f.address.entity_id() == own) {
+                        (form.busy, form.fault) = (false, Some(why.to_owned().into()));
                     }
                     cx.notify();
-                }
-            });
+                    page.form.as_mut().is_some_and(is_own)
+                        && crate::window::in_sight(cx.entity_id(), cx)
+                }),
+            }
         })
         .detach();
         cx.notify();
@@ -467,7 +485,7 @@ impl Page {
     }
 
     fn row(&self, n: usize, entry: &Entry, cx: &Context<Self>) -> Setting {
-        let check = self.checks.get(&entry.id).and_then(Option::as_ref);
+        let check = self.checks.get(&entry.id).and_then(|(c, _)| c.as_ref());
         let (line, tone) = check.map_or(("Checking…".into(), Tone::Dim), said_of);
         let act = |id: &'static str, label: &'static str| {
             let entry = entry.clone();

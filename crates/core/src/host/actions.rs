@@ -93,6 +93,7 @@ impl Act {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Finding {
     pub severity: Severity,
     pub class: Class,
@@ -126,12 +127,13 @@ pub enum Class {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Verdict {
     pub finding: String,
     pub verdict: Judged,
     pub quote: String,
     pub body: Option<String>,
-    /// The `ref` of the earlier finding its brief shows that this one is the same issue as.
+    /// The `id` of the earlier finding its brief shows that this one is the same issue as.
     pub same_as: Option<String>,
 }
 
@@ -147,12 +149,14 @@ pub enum Judged {
 
 /// Findings that are one problem, the best-described first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Group {
     pub ids: Vec<String>,
 }
 
 /// A triage's outcome: an argument for each of the six answers, and the one it recommends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Outcome {
     pub recommend: Answer,
     pub accept: String,
@@ -210,6 +214,7 @@ impl Outcome {
 
 /// A dialectic's outcome: what to do, and why, having weighed both cases and their rebuttals.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Synthesis {
     pub recommendation: String,
     pub why: String,
@@ -226,6 +231,7 @@ impl Synthesis {
 
 /// A brainstorm's idea.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Idea {
     pub title: String,
     pub body: String,
@@ -233,6 +239,7 @@ pub struct Idea {
 
 /// An idea's value and cost, each 1 to 5, and why.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rank {
     pub idea: String,
     pub value: u8,
@@ -253,6 +260,7 @@ impl Rank {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Done {
     pub nothing_found: bool,
     pub note: Option<String>,
@@ -260,6 +268,7 @@ pub struct Done {
 
 /// Starts, stops or restarts a defined process that its owner did not close to agents.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcAct {
     pub op: Op,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,6 +412,9 @@ pub struct FinishSessionAct {
 #[serde(rename_all = "snake_case")]
 pub enum ForgeOp {
     OpenMr,
+    SetDraft,
+    CloseMr,
+    ReopenMr,
     Comment,
     Reply,
     Resolve,
@@ -418,6 +430,9 @@ impl ForgeOp {
     pub fn as_str(self) -> &'static str {
         match self {
             ForgeOp::OpenMr => "open_mr",
+            ForgeOp::SetDraft => "set_draft",
+            ForgeOp::CloseMr => "close_mr",
+            ForgeOp::ReopenMr => "reopen_mr",
             ForgeOp::Comment => "comment",
             ForgeOp::Reply => "reply",
             ForgeOp::Resolve => "resolve",
@@ -491,6 +506,7 @@ pub enum Op {
 
 /// A message to a session of the sender's group, or a reply to one it got.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SendAct {
     pub to: String,
     pub text: String,
@@ -498,17 +514,23 @@ pub struct SendAct {
 }
 
 /// One message to the watcher when a running process is ready, or when a pipeline of the repo's
-/// branch ends: `pipeline`'s, else the newest.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// branch ends: `pipeline`'s, else the newest; or `stop` to cancel an active watch by id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WatchAct {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<String>,
 }
 
 /// Starts a Council over a subject, as the person's setting lets agents.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawCouncilAct")]
 pub struct CouncilAct {
     pub mode: String,
     pub over: CouncilOver,
@@ -519,19 +541,61 @@ pub struct CouncilAct {
     /// What to look for; refused when missing.
     pub focus: Option<String>,
     pub criteria: Option<String>,
-    #[serde(default)]
     pub paths: Vec<String>,
     /// Standard when left out.
     pub depth: Option<crate::council::mode::Depth>,
-    #[serde(default)]
     pub lenses: Vec<String>,
     /// Who takes part, for all and by role; the mode's when left out.
     #[serde(flatten)]
     pub who: crate::council::seats::Choice,
 }
 
+// serde cannot combine deny_unknown_fields with flatten.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCouncilAct {
+    mode: String,
+    over: CouncilOver,
+    repo: Option<String>,
+    intent: Option<String>,
+    focus: Option<String>,
+    criteria: Option<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+    depth: Option<crate::council::mode::Depth>,
+    #[serde(default)]
+    lenses: Vec<String>,
+    #[serde(default)]
+    agent: AgentChoice,
+    #[serde(default)]
+    agents: BTreeMap<String, AgentChoice>,
+    /// Older agents and chats still name one.
+    #[serde(default, rename = "budget")]
+    _budget: serde::de::IgnoredAny,
+}
+
+impl From<RawCouncilAct> for CouncilAct {
+    fn from(r: RawCouncilAct) -> Self {
+        Self {
+            mode: r.mode,
+            over: r.over,
+            repo: r.repo,
+            intent: r.intent,
+            focus: r.focus,
+            criteria: r.criteria,
+            paths: r.paths,
+            depth: r.depth,
+            lenses: r.lenses,
+            who: crate::council::seats::Choice {
+                all: r.agent,
+                each: r.agents,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CouncilOver {
     /// A local branch against `base` (main when left out).
     Branch {
@@ -546,6 +610,7 @@ pub enum CouncilOver {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssembleAct {
     pub branch: Option<String>,
     pub repos: Vec<AssembleRepo>,
@@ -554,6 +619,7 @@ pub struct AssembleAct {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssembleRepo {
     pub repo: String,
     pub branch: Option<String>,

@@ -476,7 +476,7 @@ fn work_goes_into_the_local_main_when_the_owner_said_so() {
     assert!(!sb.git(&repo, &["merge-base", &own, &sha]).is_empty());
     let there = sb.git(&repo, &["rev-parse", "origin/HEAD"]);
     assert_ne!(there.trim(), sha);
-    tree::remove_all(core, &ws, &set.id).unwrap();
+    tree::remove_all(core, &ws, &set.id, None).unwrap();
     assert!(!Path::new(&a.tree).exists());
 }
 
@@ -490,7 +490,68 @@ fn a_dropped_task_keeps_its_unfinished_work_on_its_branch() {
     assert!(!Path::new(&a.tree).exists());
     let half = format!("{}:half.txt", a.branch);
     assert_eq!(sb.git(&repo, &["show", &half]).trim(), "half");
+    let list = List {
+        over: vec![a.clone()],
+        ..Default::default()
+    };
+    change(&sb.state, &ws, &set.id, |l| {
+        *l = list;
+        Ok(())
+    })
+    .unwrap();
+    assert!(all(&sb.state, &ws).unwrap().contains_key(&set.id));
     tree::remove(&sb.state, &a).unwrap();
+}
+
+#[test]
+fn work_on_a_detached_head_stays_on_a_branch() {
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    let core = &sb.state;
+    let (a, _) = worked(&sb, &ws, &set, "a.txt", "a");
+    let tree = Path::new(&a.tree);
+    sb.git(tree, &["switch", "-q", "--detach"]);
+    // A person without an identity in git loses nothing either.
+    sb.git(&repo, &["config", "user.name", ""]);
+    fs::write(tree.join("half.txt"), "half").unwrap();
+    let kept = tree::remove(core, &a).unwrap();
+    assert!(!tree.exists());
+    assert_eq!(kept.len(), 1, "one branch holds all: {kept:?}");
+    for (file, text) in [("a.txt", "a"), ("half.txt", "half")] {
+        let at = format!("{}:{file}", kept[0]);
+        assert_eq!(sb.git(&repo, &["show", &at]).trim(), text);
+    }
+}
+
+#[test]
+fn worktrees_of_tasks_go_with_the_worktree_they_worked_for_and_stay_with_it() {
+    use crate::sessions::{Job, archive, delete_checkouts, delete_preview, remove_checked};
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    let core = &sb.state;
+    let cancel = Cancel::default();
+    let (a, _) = worked(&sb, &ws, &set, "a.txt", "a");
+    let home = Path::new(&set.members[0].path);
+    fs::write(home.join("draft.txt"), "mine").unwrap();
+    archive(core, &ws, &set.id).unwrap();
+    let plan = delete_preview(core, &ws, std::slice::from_ref(&set.id)).unwrap();
+    assert_eq!(plan[0].tasks, 1);
+    let left = delete_checkouts(core, &ws, &set.id, &cancel).unwrap();
+    assert!(left.keeps_record() && Path::new(&a.tree).exists());
+
+    fs::remove_file(home.join("draft.txt")).unwrap();
+    let job = Job {
+        ws: &ws,
+        id: &set.id,
+        repo: &set.members[0].repo,
+        cancel: &cancel,
+        progress: &|_| {},
+    };
+    let (_, kept) = remove_checked(core, job, false, false, None).unwrap();
+    assert!(!home.exists() && !Path::new(&a.tree).exists());
+    assert_eq!(kept, [a.branch.as_str()]);
+    let file = format!("{}:a.txt", a.branch);
+    assert_eq!(sb.git(&repo, &["show", &file]).trim(), "a");
 }
 
 #[test]
@@ -682,4 +743,33 @@ fn an_owner_task_longer_than_80_characters_goes_into_brief() {
     let list = edit(core, &ws, &set.id, &short).unwrap();
     assert_eq!(list.tasks[2].title, "Short task");
     assert!(list.tasks[2].brief.is_empty());
+}
+
+#[test]
+fn a_change_is_told_as_saved_though_the_notes_of_it_are_not() {
+    let sb = Sandbox::new();
+    let (_, ws, set) = mission(&sb);
+    let file = file(&sb.state, &ws, &set.id).unwrap();
+    // No file can be written where a folder stands.
+    fs::create_dir_all(file.with_file_name("memory.md").join("in the way")).unwrap();
+    edit(&sb.state, &ws, &set.id, &items(vec![add("Parse")])).unwrap();
+    assert_eq!(list(&sb.state, &ws, &set.id).unwrap().tasks.len(), 1);
+}
+
+#[test]
+fn a_call_made_again_links_to_the_task_it_made_before() {
+    let sb = Sandbox::new();
+    let (ws, set) = new_mission(&sb.state, None).unwrap();
+    let new = |title, receipt: &str, after: &[i64]| Item {
+        receipt: Some(receipt.into()),
+        after: Some(after.to_vec()),
+        ..add(title)
+    };
+    let first = new("Parse", "r1", &[]);
+    edit(&sb.state, &ws, &set.id, &items(vec![first.clone()])).unwrap();
+    let again = items(vec![first, new("Test", "r2", &[-1])]);
+    let list = edit(&sb.state, &ws, &set.id, &again).unwrap();
+    assert_eq!(ids(&list.tasks), [1, 2]);
+    assert_eq!(list.task(2).unwrap().after, [1]);
+    assert!(list.for_lead().tasks.iter().all(|t| t.receipt.is_none()));
 }

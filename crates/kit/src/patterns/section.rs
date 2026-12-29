@@ -27,6 +27,7 @@ pub struct Section {
     summary: Option<SharedString>,
     tip: Option<SharedString>,
     action: Option<AnyElement>,
+    above: Vec<AnyElement>,
     rows: Vec<ListRow>,
     below: Option<(usize, AnyElement)>,
     extra: Vec<AnyElement>,
@@ -43,6 +44,7 @@ pub fn section(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Sect
         summary: None,
         tip: None,
         action: None,
+        above: Vec::new(),
         rows: Vec::new(),
         below: None,
         extra: Vec::new(),
@@ -77,6 +79,11 @@ impl Section {
 
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.action = Some(action.into_any_element());
+        self
+    }
+
+    pub fn above(mut self, els: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.above.extend(els);
         self
     }
 
@@ -247,18 +254,26 @@ impl RenderOnce for Section {
             let below = below.take_if(|(at, _)| *at == ix);
             div().child(row).children(below.map(|(_, el)| el))
         });
-        let body = (!self.folded && (n > 0 || !self.extra.is_empty())).then(|| {
-            let content = column().gap_0().children(rows).children(self.extra);
-            if n > 0 {
-                let walk = walk.clone();
-                walks(content, Axis::Vertical, at, n, move |to, window, cx| {
-                    walk.update(cx, |w, cx| w.go(to, window, cx));
-                })
-                .into_any_element()
-            } else {
-                content.into_any_element()
-            }
-        });
+        let body = (!self.folded && (n > 0 || !self.above.is_empty() || !self.extra.is_empty()))
+            .then(|| {
+                let rows = (n > 0).then(|| {
+                    let walk = walk.clone();
+                    let rows = column().gap_0().children(rows);
+                    walks(rows, Axis::Vertical, at, n, move |to, window, cx| {
+                        walk.update(cx, |w, cx| {
+                            if w.focus.contains_focused(window, cx) {
+                                w.go(to, window, cx);
+                            }
+                        });
+                    })
+                });
+                column()
+                    .gap_0()
+                    .children(self.above)
+                    .children(rows)
+                    .children(self.extra)
+                    .into_any_element()
+            });
         column()
             .id(self.id)
             .test_support()

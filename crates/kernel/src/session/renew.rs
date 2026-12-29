@@ -120,6 +120,7 @@ impl Session {
             replaces: true,
             tried: self.renewal.tried.take(),
             fresh: self.renewal.fresh.take(),
+            leaves: self.renewal.leaves,
             ..Renewal::default()
         };
         self.restart_at = Some(cx.background_executor().now());
@@ -129,9 +130,9 @@ impl Session {
         }
     }
 
-    /// What waits in an ended session waits for the owner.
-    pub(super) fn holds_queue(&self) -> bool {
-        matches!(self.state, State::Ended(_))
+    /// What waits while the agent rests waits for the owner.
+    pub(crate) fn holds_queue(&self) -> bool {
+        matches!(self.state, State::Idle | State::Ended(_))
     }
 
     pub(super) fn renewed(&mut self) {

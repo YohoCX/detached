@@ -418,12 +418,7 @@ pub fn show(data: &Path, env: DisplayEnv) -> Result<()> {
 /// Puts `detached-cli` from `exe_dir` on the PATH: a link in `~/.local/bin` on Unix, `exe_dir` in
 /// the user's Path on Windows. Says where, and whether the login PATH has it yet.
 pub fn install(exe_dir: &Path, env: &Env) -> Result<String> {
-    let appimage = if cfg!(target_os = "linux") {
-        std::env::var_os("APPIMAGE").map(PathBuf::from)
-    } else {
-        None
-    };
-    install_target(exe_dir, env, appimage.as_deref())
+    install_target(exe_dir, env, crate::update::own_appimage().as_deref())
 }
 
 pub fn install_path(exe_dir: &Path, env: &Env) -> Result<PathBuf> {

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::mem::take;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -163,12 +162,13 @@ impl Session {
                 self.runtime_generation = Some(backend::random());
                 self.id = Some(o.id);
                 (self.version, self.images) = (Some(o.version), o.images);
-                self.config = o.config;
+                self.reconfigured(o.config, cx);
                 (self.models, self.commands, self.account) = (o.models, o.commands, o.account);
                 let (core, id) = (crate::core(cx).clone(), self.spec.provider.id);
                 let (models, account) = (self.models.clone(), self.account.clone());
                 let efforts = self.config.iter().find(|c| c.id == "effort");
                 let efforts = efforts.map(|c| c.values.clone());
+                self.tell_left_out();
                 let saved = blocking::run(cx, move || {
                     Preset::remember(&core, id, models, efforts, account)
                 });
@@ -244,7 +244,7 @@ impl Session {
             | Update::PastTurn(_)
             | Update::Tool(_) => {
                 if self.state == State::Running {
-                    self.given = None;
+                    self.given_is_heard();
                 }
                 if let Update::Tool(tool) = &u
                     && self.turn.is_some()
@@ -311,7 +311,7 @@ impl Session {
                 self.refused = true;
             }
             Update::Note(text) => self.note(text),
-            Update::Config(c) => self.config = c,
+            Update::Config(c) => self.reconfigured(c, cx),
             Update::Mode(m) => {
                 if let Some(c) = self.config.iter_mut().find(|c| c.id == "mode") {
                     c.value = m;
@@ -370,7 +370,7 @@ impl Session {
         config: TurnConfig,
         cx: &mut Context<Self>,
     ) {
-        self.given = None;
+        self.given_is_heard();
         let went = matches!(&r, Ok(turn) if matches!(
             turn.stop,
             StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
@@ -584,8 +584,8 @@ impl Session {
         if !transient {
             self.retries = 0;
         }
-        if transient && self.woken && take(&mut self.wake_counted) {
-            inbox::refund(cx, id.as_deref().unwrap_or_default());
+        if transient && self.woken {
+            self.refund_wake(cx);
         }
         let exhausted = transient && self.retries >= RETRY_AFTER.len();
         if exhausted {
@@ -634,7 +634,7 @@ impl Session {
     }
 
     pub(crate) fn next_turn(&mut self, cx: &mut Context<Self>) {
-        if self.steering.is_some() || self.renew_if_free(cx) {
+        if self.steering.is_some() || self.restores() || self.renew_if_free(cx) {
             return;
         }
         if let Some(p) = self.queue.pop_front() {

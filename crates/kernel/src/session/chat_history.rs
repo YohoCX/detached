@@ -229,10 +229,15 @@ pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
     )
 }
 
-/// Titles conversation `id`, for its owner or its agent.
-pub fn retitle(id: String, title: String, cx: &App) -> Task<Result<String>> {
+/// Titles conversation `id` with `by`, for its owner or its agent.
+pub fn retitle(
+    id: String,
+    title: String,
+    by: fn(&AppState, &str, &str) -> Result<String>,
+    cx: &App,
+) -> Task<Result<String>> {
     let core = crate::core(cx).clone();
-    let save = blocking::run(cx, move || chat_index::retitle(&core, &id, &title));
+    let save = blocking::run(cx, move || by(&core, &id, &title));
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),

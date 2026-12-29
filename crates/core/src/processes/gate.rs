@@ -300,7 +300,7 @@ fn run_check(
                 }
             }
             Output::Exit(code) => _ = send.send(code),
-            Output::Ready => {}
+            Output::Ready | Output::Open(_) => {}
         },
     )?;
     let exit_code = loop {
@@ -455,14 +455,15 @@ impl Failures {
     }
 }
 
+fn is_failure(line: &str) -> bool {
+    // A passed suite of a failed job counts its failures too
+    FAILURE.is_match(&line.replace(" 0 fail", ""))
+}
+
 /// The places of the lines that say what failed, with those that belong to them.
 pub fn failed_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<usize> {
     let mut failures = Failures::default();
-    let said = |(at, line): (usize, &str)| {
-        // A passed suite of a failed job counts its failures too.
-        let hit = FAILURE.is_match(&line.replace(" 0 fail", ""));
-        failures.has(line, hit).then_some(at)
-    };
+    let said = |(at, line): (usize, &str)| failures.has(line, is_failure(line)).then_some(at);
     lines.enumerate().filter_map(said).collect()
 }
 
@@ -476,7 +477,7 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<Strin
     for line in log.lines() {
         cancelled(cancel)?;
         let line = line?;
-        let hit = FAILURE.is_match(&line);
+        let hit = is_failure(&line);
         if hit {
             let diagnostic = line.trim();
             if let Some(name) = FAILED_TEST
@@ -780,5 +781,20 @@ mod tests {
         assert_eq!(status(&sb.state, &repo, "main", &head), Ok(Status::Needed));
         let report = run(&sb.state, &repo, sb.state.ops.id()).unwrap();
         assert_eq!(report.exit_code, Some(0));
+    }
+
+    #[test]
+    fn summarize_ignores_zero_failed_lines_like_failed_lines() {
+        let mut log = String::new();
+        for i in 0..160 {
+            log.push_str(&format!(
+                "test result: ok. {i} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+            ));
+        }
+        log.push_str("error: real failure\n");
+        assert_eq!(failed_lines(log.lines()), vec![160]);
+        let (summary, _) = summarize(log.as_bytes(), &Cancel::default()).unwrap();
+        assert!(!summary.contains("0 failed"), "{summary}");
+        assert!(summary.contains("error: real failure"), "{summary}");
     }
 }

@@ -1,6 +1,6 @@
 //! A mission's worktrees are made while its chat is already open; what is written meanwhile waits.
 
-use detached_core::backend::{Chip, Prompt};
+use detached_core::backend::Chip;
 use detached_core::sessions::{self, Beginning};
 use gpui::Context;
 use serde::{Deserialize, Serialize};
@@ -25,13 +25,17 @@ pub struct Preparing {
 pub struct Held {
     pub text: String,
     pub chips: Vec<Chip>,
+    /// By what the window that sent it knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
-impl From<&Prompt> for Held {
-    fn from(prompt: &Prompt) -> Self {
+impl From<&Submission> for Held {
+    fn from(submission: &Submission) -> Self {
         Self {
-            text: prompt.text.clone(),
-            chips: prompt.chips(),
+            text: submission.prompt.text.clone(),
+            chips: submission.prompt.chips(),
+            receipt: submission.receipt.clone(),
         }
     }
 }
@@ -64,8 +68,7 @@ impl Chat {
                 begin,
                 held: vec![],
             });
-            self.submit(first, cx);
-            return;
+            return self.submit_or_queue(vec![first], cx);
         }
         self.keep_attachments(&mut first.prompt, cx);
         self.prepare_with(begin, vec![first], cx);
@@ -83,7 +86,7 @@ impl Chat {
         self.topic = Some(begin.name.clone());
         self.preparing = Some(Preparing {
             repos: begin.repos.iter().map(name).collect(),
-            messages: held.iter().map(|s| (&s.prompt).into()).collect(),
+            messages: held.iter().map(Held::from).collect(),
             error: Some(String::new()),
         });
         self.start = Some(Start { begin, held });
@@ -142,10 +145,9 @@ impl Chat {
             return;
         }
         self.preparing = None;
+        self.check_trust(cx);
         let held = self.start.as_mut().map(|s| std::mem::take(&mut s.held));
-        for held in held.into_iter().flatten() {
-            self.submit(held, cx);
-        }
+        self.submit_or_queue(held.unwrap_or_default(), cx);
         if !notes.is_empty() {
             if let Some(s) = self.current() {
                 s.update(cx, |s, cx| {
@@ -162,12 +164,22 @@ impl Chat {
         }
     }
 
+    /// Sends `messages`; those the chat cannot take now wait in its queue.
+    fn submit_or_queue(&mut self, messages: Vec<Submission>, cx: &mut Context<Self>) {
+        let left = messages
+            .into_iter()
+            .filter_map(|m| self.submit(m, cx).err().map(|m| *m));
+        let left = left.collect();
+        self.bring_back(left, None, cx);
+        self.keep(cx);
+    }
+
     /// Keeps `submission` for when the worktrees are there; gives it back when nothing is prepared.
     pub(super) fn hold(&mut self, submission: Submission) -> Option<Submission> {
         let (Some(preparing), Some(start)) = (&mut self.preparing, &mut self.start) else {
             return Some(submission);
         };
-        preparing.messages.push((&submission.prompt).into());
+        preparing.messages.push((&submission).into());
         start.held.push(submission);
         None
     }

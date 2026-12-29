@@ -27,7 +27,8 @@ Text size is read here too; see [appearance](../../app/src/appearance.md).
 - `AppState::set_block(name, value)`, `change_block::<T>(name, edit)`: a module's block.
 - Workspaces: `add_folder`, `remove_folder`, `exclude_repo`, `include_repo`, `save_workspace`,
   `remove_workspace`, `assign_ids`, `list_repos(id)`, `all_repos()` (one repo listed once).
-- `set_repo_account`, `set_forge_account`, `set_mr_remote`: `None` removes.
+- `set_repo_account`, `set_forge_account`, `set_mr_remote`: `None` removes. What is set for the main
+  checkout counts in its worktrees, unless one has its own; `kept` finds what is chosen for a checkout.
 - `set_git_path(path)`: saves and swaps the live `Env`; returns its `EnvInfo`.
 - `keymap_overrides()`, `read_keymap()`: `keymap.json`, read only.
 

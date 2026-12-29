@@ -2,10 +2,11 @@
 
 use std::collections::BTreeSet;
 
+use detached_core::error::Error;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
-    AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions, Render,
-    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
+    Render, Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::calls::{CLONE, Scope, WorkspaceEdit, clone_path};
@@ -20,7 +21,6 @@ use kit::patterns::{list_row, setting, sheet};
 use kit::tokens::space;
 
 use super::Repositories;
-use crate::pages;
 use crate::repos::{repository, select_workspace};
 use crate::util::{MANY, folder_name, fuzzy};
 
@@ -52,8 +52,8 @@ pub(super) struct Add {
     read_only: bool,
     fault: Option<String>,
     looking: Option<Task<()>>,
+    walking: Option<Task<()>>,
     busy: bool,
-    _clone: Task<()>,
     _subs: Vec<Subscription>,
 }
 
@@ -75,7 +75,6 @@ impl Add {
         let link = input("https://… or git@…", String::new(), cx);
         let find = input(FIND, String::new(), cx);
         let parent = input("/path/to/folder", beside_the_others(&scope, cx), cx);
-        folder.read(cx).focus_handle(cx).focus(window, cx);
         let on_folder = |this: &mut Self, _, e: &FieldEvent, cx: &mut Context<Self>| match e {
             FieldEvent::PressEnter { .. } => this.look(cx),
             _ => cx.notify(),
@@ -90,8 +89,8 @@ impl Add {
             read_only: false,
             fault: None,
             looking: None,
+            walking: None,
             busy: false,
-            _clone: Task::ready(()),
             _subs: vec![
                 cx.subscribe(&folder, on_folder),
                 cx.subscribe(&link, |_, _, _: &FieldEvent, cx| cx.notify()),
@@ -177,7 +176,8 @@ impl Add {
 
     fn walk_to(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
         let done = self.scope.folders(cx, folder);
-        cx.spawn(async move |this, cx| {
+        // A folder gone into since does not show what was in the last one.
+        self.walking = Some(cx.spawn(async move |this, cx| {
             let folders = done.await;
             _ = this.update(cx, |this, cx| {
                 match folders {
@@ -191,8 +191,7 @@ impl Add {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn go(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -209,7 +208,7 @@ impl Add {
             false => WorkspaceEdit::AddFolder(folder),
         };
         let mut scope = self.scope.clone();
-        let left = std::mem::take(&mut self.left);
+        let left = self.left.clone();
         let added = scope.edit_workspace(cx, edit);
         self.busy = true;
         let this = cx.weak_entity();
@@ -231,12 +230,10 @@ impl Add {
                 }
                 detached_core::error::Result::Ok(())
             };
-            let done = done.await;
-            _ = cx.update(|_, cx| match (this.upgrade(), done) {
-                (Some(this), done) => this.update(cx, |this, cx| this.finish(done, cx)),
-                (None, Err(e)) => kernel::activity::say(e.to_string(), true, cx),
-                (None, Ok(())) => {}
-            });
+            match done.await {
+                Ok(()) => _ = this.update(cx, |this, cx| this.finish(cx)),
+                Err(e) => crate::tell(&this, cx, e.to_string(), Self::fail),
+            }
         })
         .detach();
         cx.notify();
@@ -249,31 +246,48 @@ impl Add {
         let done = (self.scope).edit_workspace(cx, WorkspaceEdit::Clone { url, parent });
         self.fault = None;
         self.busy = true;
-        self._clone = crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let done = done.await.map(|_| ());
-            let cloned = done.is_ok();
-            _ = this.update_in(cx, |this, window, cx| {
-                this.finish(done, cx);
-                if cloned {
-                    window.defer(cx, move |w, cx| {
-                        // The page that asked for it may be back by now.
-                        if pages::is_open(pages::REPOSITORIES, w, cx) {
-                            repository::open(&path, w, cx);
-                        }
-                    });
-                }
-            });
-        });
+        let handle = window.window_handle();
+        kernel::spawn_entity(cx, async move |this, cx| {
+            let done = done.await;
+            if matches!(done, Err(Error::Cancelled)) {
+                _ = this.update(cx, |this, cx| {
+                    this.busy = false;
+                    cx.notify();
+                });
+                return;
+            }
+            if let Err(e) = done {
+                let why = format!("Could not clone {}: {e}", folder_name(&path));
+                return crate::tell(&this, cx, why, |this, _, cx| this.fail(&e.to_string(), cx));
+            }
+            let asked = this.update(cx, |this, cx| this.finish(cx));
+            if asked.unwrap_or(false) {
+                _ = handle.update(cx, |_, window, cx| repository::open(&path, window, cx));
+            }
+        })
+        .detach();
         cx.notify();
     }
 
-    fn finish(&mut self, done: detached_core::error::Result<()>, cx: &mut Context<Self>) {
+    fn is_shown(&self, cx: &App) -> bool {
+        self.page.upgrade().is_some_and(|page| {
+            let shown = page.read(cx).add.as_ref().is_some_and(|(_, shown)| *shown);
+            shown && crate::window::in_sight(page.entity_id(), cx)
+        })
+    }
+
+    /// Takes the sheet away; whether it was there.
+    fn finish(&mut self, cx: &mut Context<Self>) -> bool {
         self.busy = false;
-        match done {
-            Ok(()) => _ = self.page.update(cx, |page, cx| page.close_add(true, cx)),
-            Err(e) => self.fault = Some(e.to_string()),
-        }
+        let shown = self.is_shown(cx);
+        _ = self.page.update(cx, |page, cx| page.close_add(true, cx));
+        shown
+    }
+
+    fn fail(&mut self, why: &str, cx: &mut Context<Self>) -> bool {
+        (self.busy, self.fault) = (false, Some(why.to_owned()));
         cx.notify();
+        self.is_shown(cx)
     }
 
     fn places(&self, cx: &mut Context<Self>) -> Vec<kit::patterns::ListRow> {

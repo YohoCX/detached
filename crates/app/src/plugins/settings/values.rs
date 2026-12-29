@@ -37,8 +37,9 @@ impl Page {
                             continue;
                         }
                         at.synced = Some(text.clone());
-                        if at.saved != text {
-                            at.saved = text.clone();
+                        let typed = at.input.read(cx).value() != at.saved;
+                        let was = std::mem::replace(&mut at.saved, text.clone());
+                        if !typed && was != text {
                             at.input
                                 .update(cx, |input, cx| input.set_value(text, window, cx));
                         }
@@ -99,6 +100,7 @@ impl Page {
             at.pending += 1;
         }
         let edit = Edit::SetSetting((&plugin).into(), key.2.clone(), value);
+        self.error = None;
         let (key, saved) = (key.clone(), self.scope.edit_plugin(cx, edit));
         kernel::spawn_entity(cx, async move |page, cx| {
             let saved = saved.await;
@@ -106,13 +108,15 @@ impl Page {
                 if let Some(at) = page.texts.get_mut(&key) {
                     at.pending = at.pending.saturating_sub(1);
                     if saved.is_err() && at.pending == 0 {
+                        // The words stay in the field, to be saved again.
+                        at.saved = at.synced.clone().unwrap_or_default();
                         at.synced = None;
                     }
                 }
-                page.error = saved.err().map(|e| e.to_string());
                 page.list.refresh(cx);
                 cx.notify();
             });
+            super::told(&page, saved.err(), cx);
         })
         .detach();
     }

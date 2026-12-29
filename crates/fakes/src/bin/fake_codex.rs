@@ -1,5 +1,6 @@
 //! Scripted Codex app-server for Detached's tests. The files `no-limits` and `refuse-clean` in its
 //! home make it ignore `account/rateLimits/read` and refuse `thread/backgroundTerminals/clean`;
+//! `crash-replay` ends it at `thread/turns/list`;
 //! `ignore-interrupt` makes it deaf to `turn/interrupt`;
 //! `fake-version` there is the version it reports.
 
@@ -107,6 +108,9 @@ impl Fake {
                 }
                 self.configure(p);
                 json!({})
+            }
+            Some("thread/turns/list") if self.home.join("crash-replay").exists() => {
+                std::process::exit(9)
             }
             Some("thread/turns/list") => json!({"data": self.turns}),
             Some("thread/archive") => {

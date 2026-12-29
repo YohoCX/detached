@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use super::super::{
-    Member, MemberState, Stage, Workset, chat_root, has_checkout_claim, lock, present,
+    Member, MemberState, Stage, Workset, chat_root, has_checkout_claim, lock, present, tasks,
 };
-use super::{Job, active, checkout, load, other_owner, path, position, repository, save, told};
+use super::{Job, active, checkout, load, other_owner, path, position, save, told};
 use crate::error::{Error, Result};
 use crate::git::worktree;
 use crate::logger;
@@ -31,10 +31,8 @@ pub fn archive(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
             if let Some((tree, registration)) = checkout(core, member) {
                 member.branch = tree.branch;
                 member.bind(registration)?;
-            } else if !present(Path::new(&member.path)) {
-                member.stage = Stage::Removed;
-                member.state = MemberState::Removed;
-                member.error = None;
+            } else {
+                release_gone(member);
             }
         }
         if let Some(root) = chat_root(core, ws, &set.id) {
@@ -49,11 +47,45 @@ pub fn archive(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
     Ok(set)
 }
 
+/// Lets go of a worktree that is not on the disk.
+fn release_gone(member: &mut Member) {
+    if member.claims_path() && !present(Path::new(&member.path)) {
+        member.stage = Stage::Removed;
+        member.state = MemberState::Removed;
+        member.error = None;
+    }
+}
+
+/// Lets go of the worktrees of a mission in History that went since.
+pub(in crate::sessions) fn release_all_gone(core: &AppState, ws: &str, id: &str) -> Result<()> {
+    let _guard = lock(core)?;
+    let path = path(core, ws, id)?;
+    let mut set = load(&path)?;
+    for member in &mut set.members {
+        if !core.session_op_busy(&path, Path::new(&member.repo)) {
+            release_gone(member);
+        }
+    }
+    save(&path, &set)
+}
+
 #[derive(Clone, Debug)]
 pub struct FinishPreview {
     pub set: Workset,
     pub worktrees: Vec<(String, bool)>,
     pub already_gone: Vec<String>,
+    /// What git ignores in them, by the worktree.
+    pub goes: Vec<(String, String)>,
+    /// Files the recipe copied that were changed there.
+    pub edited: Vec<String>,
+}
+
+impl FinishPreview {
+    /// The worktrees with files that are nowhere else.
+    pub fn unclean(&self) -> Vec<String> {
+        let unclean = self.worktrees.iter().filter(|(_, clean)| !clean);
+        unclean.map(|(path, _)| path.clone()).collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -61,15 +93,25 @@ pub struct FinishOutcome {
     pub set: Workset,
     pub removed: Vec<String>,
     pub already_gone: Vec<String>,
-    pub failed: Vec<(String, String)>,
+    pub goes: Vec<(String, String)>,
+    /// Branches with work of its tasks that was not brought in.
+    pub kept: Vec<String>,
 }
 
 struct FinishPlan {
     remove: Vec<(Member, bool)>,
     already_gone: Vec<String>,
+    goes: Vec<(String, String)>,
+    edited: Vec<String>,
 }
 
-fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result<FinishPlan> {
+/// `may_lose` says of a worktree whether what is in it may go.
+fn check_finish(
+    core: &AppState,
+    ws: &str,
+    set: &Workset,
+    may_lose: impl Fn(&str) -> bool,
+) -> Result<FinishPlan> {
     active(set)?;
     let manifest = path(core, ws, &set.id)?;
     if set
@@ -83,6 +125,7 @@ fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result
     }
     let mut remove = vec![];
     let mut already_gone = vec![];
+    let (mut goes, mut edited) = (vec![], vec![]);
     for m in &set.members {
         if !has_checkout_claim(core, m) {
             continue;
@@ -97,7 +140,6 @@ fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result
             already_gone.push(m.path.clone());
             continue;
         }
-        repository(core, ws, &m.repo)?;
         if let Some(owner) = other_owner(core, &set.id, &m.path)? {
             return Err(Error::Other(format!("Worktree path reserved by {owner}")));
         }
@@ -115,23 +157,31 @@ fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result
             )));
         }
         let clean = preview.clean();
-        if !force && !clean {
+        if !clean && !may_lose(&m.path) {
             return Err(Error::DirtyWorktree(format!(
                 "{} has uncommitted or untracked changes or ignored repositories. Commit or stash them, or call finish_session with force: true to discard them.",
                 m.path
             )));
         }
+        goes.extend(preview.goes().map(|what| (m.path.clone(), what)));
+        let files = preview
+            .edited
+            .iter()
+            .map(|file| Path::new(&m.path).join(file));
+        edited.extend(files.map(|file| file.display().to_string()));
         remove.push((m.clone(), clean));
     }
     Ok(FinishPlan {
         remove,
         already_gone,
+        goes,
+        edited,
     })
 }
 
 pub fn finish_preview(core: &AppState, ws: &str, id: &str, force: bool) -> Result<FinishPreview> {
     let set = load(&path(core, ws, id)?)?;
-    let plan = check_finish(core, ws, &set, force)?;
+    let plan = check_finish(core, ws, &set, |_| force)?;
     Ok(FinishPreview {
         set,
         worktrees: plan
@@ -140,28 +190,27 @@ pub fn finish_preview(core: &AppState, ws: &str, id: &str, force: bool) -> Resul
             .map(|(m, clean)| (m.path, clean))
             .collect(),
         already_gone: plan.already_gone,
+        goes: plan.goes,
+        edited: plan.edited,
     })
 }
 
+/// `lose` are the worktrees whose files that are nowhere else were agreed to go.
 pub fn finish_session(
     core: &AppState,
     ws: &str,
     id: &str,
-    force: bool,
+    lose: &[String],
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<FinishOutcome> {
     worktree::cancelled(cancel)?;
     let set = load(&path(core, ws, id)?)?;
-    let plan = check_finish(core, ws, &set, force)?;
-    let mut set = archive(core, ws, id)?;
-    let mut removed = vec![];
-    let mut failed = vec![];
-    for (member, _) in plan.remove {
-        if let Err(e) = worktree::cancelled(cancel) {
-            failed.push((member.path, e.to_string()));
-            continue;
-        }
+    let may_lose = |path: &str| lose.iter().any(|p| p == path);
+    let plan = check_finish(core, ws, &set, may_lose)?;
+    let (mut removed, mut kept) = (vec![], vec![]);
+    let going: Vec<_> = plan.remove.into_iter().map(|(m, _)| m).collect();
+    for (at, member) in going.iter().enumerate() {
         let job = Job {
             ws,
             id,
@@ -169,30 +218,54 @@ pub fn finish_session(
             cancel,
             progress,
         };
-        match remove_checked(core, job, force, false, Some(&member)) {
-            Ok(after) => {
-                let err = after
-                    .members
-                    .iter()
-                    .find(|m| m.repo == member.repo)
-                    .and_then(|m| m.error.clone());
-                set = after;
-                if let Some(err) = err {
-                    failed.push((member.path, err));
-                } else {
-                    removed.push(member.path);
-                }
-            }
-            Err(e) => failed.push((member.path, e.to_string())),
+        match remove_whole(core, job, may_lose(&member.path), member) {
+            Ok(stay) => kept.extend(stay),
+            Err(e) => return Err(half_done(e, &removed, &going[at..], &kept)),
         }
+        removed.push(member.path.clone());
     }
+    let set = archive(core, ws, id).map_err(|e| half_done(e, &removed, &[], &kept))?;
     logger::info("mission", format!("{} is finished", told(&set)));
     Ok(FinishOutcome {
         set,
         removed,
         already_gone: plan.already_gone,
-        failed,
+        goes: plan.goes,
+        kept,
     })
+}
+
+/// Removes one worktree of a finish; returns the branches with work of its tasks.
+fn remove_whole(
+    core: &AppState,
+    job: Job<'_>,
+    force: bool,
+    member: &Member,
+) -> Result<Vec<String>> {
+    worktree::cancelled(job.cancel)?;
+    let (after, kept) = remove_checked(core, job, force, false, Some(member))?;
+    let now = after.members.into_iter().find(|m| m.repo == member.repo);
+    match now.and_then(|m| m.error) {
+        Some(e) => Err(Error::Other(e)),
+        None => Ok(kept),
+    }
+}
+
+/// Says what a finish did before `e` stopped it; the next one goes on from there.
+fn half_done(e: Error, removed: &[String], left: &[Member], kept: &[String]) -> Error {
+    if removed.is_empty() {
+        return e;
+    }
+    let mut text = format!("{e}\nAlready removed: {}.", removed.join(", "));
+    if !left.is_empty() {
+        let left: Vec<_> = left.iter().map(|m| m.path.as_str()).collect();
+        text += &format!(" Still there: {}.", left.join(", "));
+    }
+    if !kept.is_empty() {
+        let kept = kept.join(", ");
+        text += &format!(" Work of tasks that was not brought in is on {kept}.");
+    }
+    Error::Other(text + " The mission stays open; finish it again to go on.")
 }
 
 pub fn cleanup_preview(
@@ -228,16 +301,39 @@ fn cleanup_member(
 }
 
 pub fn remove(core: &AppState, job: Job<'_>, force: bool, drop_member: bool) -> Result<Workset> {
-    remove_checked(core, job, force, drop_member, None)
+    remove_checked(core, job, force, drop_member, None).map(|(set, _)| set)
 }
 
+/// Removes a member's worktree and those of the tasks that worked for it. Returns the branches with
+/// work of these tasks that was not brought in.
 pub fn remove_checked(
     core: &AppState,
     job: Job<'_>,
     force: bool,
     drop_member: bool,
     expected: Option<&Member>,
-) -> Result<Workset> {
+) -> Result<(Workset, Vec<String>)> {
+    let (ws, id, progress) = (job.ws, job.id, job.progress);
+    let (set, home) = remove_member(core, job, force, drop_member, expected)?;
+    let gone = |m: &Member| m.path != home || m.stage == Stage::Removed;
+    if !set.members.iter().all(gone) {
+        return Ok((set, vec![]));
+    }
+    let kept = tasks::tree::remove_all(core, ws, id, Some(&home)).unwrap_or_else(|e| {
+        logger::warn("mission", format!("The worktrees of its tasks stay: {e}"));
+        progress(&format!("The worktrees of its tasks stay: {e}"));
+        vec![]
+    });
+    Ok((set, kept))
+}
+
+fn remove_member(
+    core: &AppState,
+    job: Job<'_>,
+    force: bool,
+    drop_member: bool,
+    expected: Option<&Member>,
+) -> Result<(Workset, String)> {
     let journal = path(core, job.ws, job.id)?;
     let op_lock = core.session_op_lock(&journal, Path::new(job.repo));
     let _op = op_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -258,7 +354,6 @@ pub fn remove_checked(
                 "The worktree changed. Inspect it again before removing it.".into(),
             ));
         }
-        repository(core, job.ws, &m.repo)?;
         if let Some(owner) = other_owner(core, job.id, &m.path)? {
             return Err(Error::Other(format!("Worktree path reserved by {owner}")));
         }
@@ -315,7 +410,7 @@ pub fn remove_checked(
         && result.is_ok()
         && !drop_member
     {
-        return Ok(set);
+        return Ok((set, member.path));
     }
     if m.path != member.path || m.stage != Stage::Removing || m.generation != member.generation {
         return Err(result
@@ -337,7 +432,7 @@ pub fn remove_checked(
         }
     }
     save(&journal, &set)?;
-    Ok(set)
+    Ok((set, member.path))
 }
 
 pub fn drop_member(core: &AppState, ws: &str, id: &str, repo: &str) -> Result<Workset> {
@@ -345,8 +440,10 @@ pub fn drop_member(core: &AppState, ws: &str, id: &str, repo: &str) -> Result<Wo
         let _guard = lock(core)?;
         let path = path(core, ws, id)?;
         let mut set = load(&path)?;
-        active(&set)?;
         let i = position(&set, repo)?;
+        if set.members[i].claims_path() {
+            active(&set)?;
+        }
         if core.session_op_busy(&path, Path::new(&set.members[i].repo)) {
             return Err(Error::Other(
                 "A worktree operation is in progress for this repository.".into(),
@@ -385,10 +482,14 @@ pub fn resume(core: &AppState, ws: &str, id: &str, recreate: bool) -> Result<Wor
                 return Err(Error::Other(format!("Worktree path reserved by {owner}")));
             }
             match checkout(core, m) {
-                Some((tree, registration)) if has_checkout_claim(core, m) => {
+                // A disk that was away took the claim, not the worktree.
+                Some((tree, registration))
+                    if has_checkout_claim(core, m)
+                        || (m.stage == Stage::Removed && m.generation.is_some()) =>
+                {
                     m.branch = tree.branch;
                     m.bind(registration)?;
-                    if m.stage == Stage::Removing {
+                    if matches!(m.stage, Stage::Removing | Stage::Removed) {
                         m.stage = Stage::Ready;
                     }
                 }

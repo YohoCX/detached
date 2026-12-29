@@ -11,6 +11,7 @@ use detached_core::app_log;
 pub use detached_core::app_log::Level;
 use detached_core::os;
 use detached_core::state::AppState;
+use futures::channel::oneshot;
 use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity, WindowId,
 };
@@ -47,8 +48,18 @@ pub enum ToastSignal {
 pub enum ToastAction {
     Command(String),
     Url(String),
-    Doc(Doc),
+    /// Shows a document in its mission, wherever the window is by then.
+    Doc {
+        scope: crate::calls::ScopeId,
+        session: String,
+        doc: Doc,
+    },
     Session(String),
+    /// Opens `of`, as the feature called `what` registered it.
+    Open {
+        what: &'static str,
+        of: String,
+    },
     /// Takes the mission back out of History.
     BringBack {
         scope: crate::calls::ScopeId,
@@ -143,7 +154,10 @@ pub struct Activity {
     timers: HashMap<u64, (u64, u64)>,
     paused: HashSet<u64>,
     keyboard_paused: HashSet<u64>,
-    hint_mode: bool,
+    /// The windows with labels over their controls.
+    hints: HashSet<WindowId>,
+    /// No window of the app is in front.
+    away: bool,
 }
 
 struct GlobalActivity(Entity<Activity>);
@@ -154,6 +168,16 @@ impl EventEmitter<OpEnded> for Activity {}
 impl EventEmitter<NoticeTick> for Activity {}
 
 pub(crate) fn init(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let core = crate::try_core(cx).cloned();
+        let (done, wait) = oneshot::channel();
+        std::thread::spawn(move || {
+            core.inspect(|core| core.stop_scripts());
+            let _ = done.send(());
+        });
+        async move { _ = wait.await }
+    })
+    .detach();
     let data_dir = crate::try_core(cx).map(|c| c.data_dir.clone());
     let activity = cx.new(|_| Activity {
         loaded: data_dir.is_none(),
@@ -235,8 +259,7 @@ impl Activity {
             .chain(self.host_ops(scope).into_iter().flat_map(|(_, ops)| ops))
     }
 
-    /// A notice of one line. An ordinary one takes the place of the last, and a failure that of the
-    /// same one.
+    /// A notice of one line. An ordinary one takes the place of the last.
     pub fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         let n = Notice {
             window: workspace::window(cx),
@@ -244,18 +267,25 @@ impl Activity {
             title: text.into(),
             ..Notice::default()
         };
-        let mut last = n.clone();
-        let before = self.notices.iter().find(|old| {
-            last.id = old.id;
-            if !error {
-                last.title.clone_from(&old.title);
-            }
-            **old == last
-        });
-        if let Some(id) = before.map(|old| old.id) {
-            self.dismiss(id, cx);
+        if !error {
+            self.take_place(&n, true, cx);
         }
         self.notify(n, cx);
+    }
+
+    /// Drops the notice that is the same as `n`, whatever its words are with `any_title`.
+    fn take_place(&mut self, n: &Notice, any_title: bool, cx: &mut Context<Self>) {
+        let old = self.notices.iter().find(|old| {
+            let mut n = n.clone();
+            n.id = old.id;
+            if any_title {
+                n.title.clone_from(&old.title);
+            }
+            **old == n
+        });
+        if let Some(id) = old.map(|old| old.id) {
+            self.dismiss(id, cx);
+        }
     }
 
     pub fn log_loaded(&self) -> bool {
@@ -368,7 +398,7 @@ impl Activity {
         }
     }
 
-    /// Adds `n` with a fresh id; info notices go away after 6 s, warnings and failures stay until dismissed.
+    /// Adds `n` with a fresh id, a failure in place of the same one; info notices go away after 6 s, warnings and failures stay until dismissed.
     pub fn notify(&mut self, n: Notice, cx: &mut Context<Self>) -> u64 {
         self.notify_with_details(n, None, cx)
     }
@@ -384,6 +414,10 @@ impl Activity {
         let id = self.last_notice;
         n.id = id;
         n.window = workspace::window(cx);
+        let failed = n.level == Level::Error || n.signal == Some(ToastSignal::Fail);
+        if failed {
+            self.take_place(&n, false, cx);
+        }
         // What can be brought back is told by its name, which may be the words of a prompt.
         let acts = |(_, action): &(String, ToastAction)| {
             use ToastAction::{BringBack, BringBackChat};
@@ -399,7 +433,7 @@ impl Activity {
                 .join("\n");
             self.record(n.level, text, cx);
         }
-        let auto_ms = if n.level == Level::Error || n.signal == Some(ToastSignal::Fail) {
+        let auto_ms = if failed {
             0
         } else {
             n.duration_ms
@@ -424,7 +458,12 @@ impl Activity {
         }
         self.notices.push(n);
         if self.notices.len() > NOTICES {
-            self.dismiss(self.notices[0].id, cx);
+            // A failure outlives what would go by itself.
+            let goes = self
+                .notices
+                .iter()
+                .find(|n| self.timers.contains_key(&n.id));
+            self.dismiss(goes.unwrap_or(&self.notices[0]).id, cx);
         } else {
             cx.notify();
         }
@@ -454,7 +493,14 @@ impl Activity {
     }
 
     pub fn is_paused(&self, id: u64) -> bool {
-        self.hint_mode || self.paused.contains(&id) || self.keyboard_paused.contains(&id)
+        self.away
+            || !self.hints.is_empty()
+            || self.paused.contains(&id)
+            || self.keyboard_paused.contains(&id)
+    }
+
+    pub fn set_away(&mut self, away: bool) {
+        self.away = away;
     }
 
     pub fn set_paused(&mut self, id: u64, paused: bool, cx: &mut Context<Self>) {
@@ -479,11 +525,30 @@ impl Activity {
         }
     }
 
-    pub fn set_notice_hint_mode(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.hint_mode != open {
-            self.hint_mode = open;
+    pub fn set_notice_hint_mode(&mut self, window: WindowId, open: bool, cx: &mut Context<Self>) {
+        let changed = if open {
+            self.hints.insert(window)
+        } else {
+            self.hints.remove(&window)
+        };
+        if changed {
             cx.emit(NoticeTick);
         }
+    }
+
+    /// The cards of `ids` left the screen, and with them the pointer and the keyboard.
+    pub fn let_go(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        for id in ids {
+            self.set_paused(*id, false, cx);
+            self.set_notice_keyboard_paused(*id, false, cx);
+        }
+    }
+
+    pub fn window_closed(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.set_notice_hint_mode(window, false, cx);
+        let its = self.notices.iter().filter(|n| n.window == Some(window));
+        let its: Vec<_> = its.map(|n| n.id).collect();
+        self.let_go(&its, cx);
     }
 
     pub fn config_problem(problem: &detached_core::settings::FileProblem, cx: &mut App) {
@@ -533,12 +598,6 @@ impl Activity {
         let old = self.notices.iter().filter(|n| n.title.contains(text));
         for id in old.map(|n| n.id).collect::<Vec<_>>() {
             self.dismiss(id, cx);
-        }
-    }
-
-    pub fn dismiss_all(&mut self, cx: &mut Context<Self>) {
-        for n in mem::take(&mut self.notices) {
-            self.dismiss(n.id, cx);
         }
     }
 

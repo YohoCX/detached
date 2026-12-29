@@ -7,7 +7,7 @@ use detached_core::backend::Part;
 use detached_core::git::runner::{self, Kind, Opts};
 use detached_core::git::testutil::Sandbox;
 use detached_core::said::Refusal;
-use detached_core::types::LogRefs;
+use detached_core::types::{CheckoutTarget, LogRefs};
 use gpui::{Global, TestAppContext};
 
 use super::serve::check_cancel;
@@ -1003,4 +1003,21 @@ fn opening_a_mission_chat_does_not_fall_back_to_a_blank_chat_when_its_past_chat_
 
     let opened = open(&empty_set.id, cx).unwrap();
     assert_eq!(opened.workset, empty_set.id);
+}
+
+#[gpui::test]
+fn a_checkout_is_seen_while_it_runs(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let done = cx.update(|cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        let to = BranchEdit::Checkout(CheckoutTarget::Local {
+            name: "main".into(),
+        });
+        let done = super::repos::edit_branch("/nowhere".into(), to, scope.id(), cx);
+        let ops = &Activity::global(cx).read(cx).ops;
+        let seen: Vec<_> = ops.iter().map(|op| &*op.label).collect();
+        assert_eq!(seen, ["Checkout"]);
+        done
+    });
+    assert!(cx.foreground_executor().block_test(done).is_err());
 }

@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{Left, finish, remove};
-use crate::council::record::Event;
+use super::{PREFIX, ahead, remove, trusted_root};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Kind, Opts, out};
@@ -9,8 +8,18 @@ use crate::git::{locked, locked_pair, worktree};
 use crate::state::AppState;
 
 /// Fast-forwards the local branch `subject` to the finder's `branch`, with hooks off: refused when
-/// the subject's worktree is dirty or it is not a fast-forward. Nothing is pushed.
+/// the subject's worktree is dirty, the finder's holds more than the branch, or it is not a
+/// fast-forward. Nothing is pushed.
 pub fn merge(core: &AppState, repo: &Path, subject: &str, branch: &str) -> Result<()> {
+    let env = core.env();
+    if let Some(tree) = tree_of(core, &env, repo, branch)?.filter(|t| t.exists())
+        && ahead(&env, &tree, branch)?
+    {
+        return Err(Error::Other(format!(
+            "Some work in {} is not on its branch {branch}. Commit it there first.",
+            tree.display()
+        )));
+    }
     merge_at(core, repo, subject, branch, None)
 }
 
@@ -117,35 +126,24 @@ fn checkout_of(env: &Env, repo: &Path, branch: &str) -> Result<Option<PathBuf>> 
     Ok(tree.map(|t| t.path))
 }
 
-/// Finishes one finder's tree, returning `Event::Kept` when anything stayed or could not be read.
-pub fn finish_finder(
-    core: &AppState,
-    repo: &Path,
-    cwd: &Path,
-    participant: String,
-    branch: String,
-    sha: &str,
-) -> Option<Event> {
-    match finish(core, repo, cwd, &branch, sha) {
-        Ok(Left::Nothing) => None,
-        Ok(left) => Some(Event::Kept {
-            participant,
-            branch,
-            dirty: left == Left::Dirty,
-        }),
-        Err(e) => Some(Event::Kept {
-            participant,
-            branch: format!("{branch} ({e})"),
-            dirty: true,
-        }),
-    }
+/// The worktree of a kept finder branch, also when its HEAD has left the branch.
+fn tree_of(core: &AppState, env: &Env, repo: &Path, branch: &str) -> Result<Option<PathBuf>> {
+    let own = branch
+        .strip_prefix(PREFIX)
+        .and_then(|b| b.strip_prefix('/')?.split_once('/'))
+        .map(|(run, who)| crate::os::real(&trusted_root(core, run).join("finders").join(who)));
+    let trees = crate::git::worktree::all_linked(env, repo)?;
+    let tree = trees.into_iter().find(|t| {
+        t.branch.as_deref() == Some(branch) || own.as_ref() == Some(&crate::os::real(&t.path))
+    });
+    Ok(tree.map(|t| t.path))
 }
 
 /// Deletes a kept finder branch and its worktree, if it kept one.
 pub fn discard(core: &AppState, repo: &Path, branch: &str) -> Result<()> {
     crate::knowledge::require_writable(core, repo)?;
     let env = core.env();
-    if let Some(tree) = checkout_of(&env, repo, branch)? {
+    if let Some(tree) = tree_of(core, &env, repo, branch)? {
         remove(core, repo, &tree)?;
     }
     locked(core, repo, || {

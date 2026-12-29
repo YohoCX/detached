@@ -76,6 +76,7 @@ pub(super) fn models(options: &[SessionConfigOption]) -> Vec<Model> {
         label: o.name.clone(),
         auto: false,
         efforts: vec![],
+        images: None,
     };
     all.iter().map(model).collect()
 }

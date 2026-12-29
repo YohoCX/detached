@@ -18,10 +18,6 @@ pub(super) fn find<'a>(read: &'a ReadResult, name: &str) -> Option<&'a Variable>
     read.variables.iter().find(|v| v.name == name)
 }
 
-pub(super) fn is_missing(read: &ReadResult, name: &str) -> bool {
-    find(read, name).is_none_or(|v| v.state == VariableState::Missing)
-}
-
 pub(in crate::files) fn is_known(read: &ReadResult, name: &str) -> bool {
     find(read, name).is_some()
 }
@@ -32,6 +28,9 @@ pub(super) fn card_at(read: &ReadResult, line: u32) -> Option<&Card> {
 
 /// `Made by “Get a token”`.
 pub(super) fn maker(read: &ReadResult, variable: &Variable) -> Option<String> {
+    if variable.state != VariableState::Made {
+        return None;
+    }
     let card = card_at(read, variable.from?)?;
     Some(format!("Made by “{}”", card.title))
 }
@@ -78,10 +77,29 @@ pub(super) fn tip(read: &ReadResult, name: &str, environment: Option<&str>) -> S
 
 /// Whether what has this name is better hidden at first.
 pub(super) fn sounds_secret(name: &str) -> bool {
-    let name = name.to_lowercase();
-    ["secret", "token", "password", "key"]
-        .iter()
-        .any(|word| name.contains(word))
+    const ANYWHERE: [&str; 9] = [
+        "secret",
+        "token",
+        "password",
+        "passphrase",
+        "pwd",
+        "key",
+        "credential",
+        "cookie",
+        "jwt",
+    ];
+    /// Parts of ordinary words too, as of `author` and `shipping`.
+    const WHOLE: [&str; 4] = ["pass", "auth", "pin", "session"];
+    let mut words = String::new();
+    for c in name.chars() {
+        if c.is_uppercase() && words.ends_with(char::is_lowercase) {
+            words.push(' ');
+        }
+        words.push(if c.is_alphabetic() { c } else { ' ' });
+    }
+    let (name, words) = (name.to_lowercase(), words.to_lowercase());
+    ANYWHERE.iter().any(|word| name.contains(word))
+        || words.split_whitespace().any(|word| WHOLE.contains(&word))
 }
 
 /// Each `{{name}}` of a text, with its bytes.
@@ -103,6 +121,11 @@ pub(in crate::files) fn missing_for(read: &ReadResult, line: u32) -> Vec<String>
     let first = card.first.iter().filter_map(|line| card_at(read, *line));
     let mut names: Vec<String> = Vec::new();
     for card in first.chain([card]) {
+        if let Some(lacks) = &card.lacks {
+            let new = lacks.iter().filter(|name| !names.contains(name));
+            names.extend(new.cloned().collect::<Vec<_>>());
+            continue;
+        }
         let values = card.rows.iter().map(|row| &row.value);
         let pieces = values.chain([&card.head]).flatten();
         let used = pieces.filter_map(|piece| match piece {
@@ -131,6 +154,9 @@ mod tests {
             name: name.into(),
             state,
             text: text.map(Into::into),
+            source: text
+                .filter(|_| state == VariableState::Value)
+                .map(Into::into),
             place: "shared.json, dev".into(),
             from: (state == VariableState::Made).then_some(1),
         }
@@ -169,6 +195,41 @@ mod tests {
                 variable("password", VariableState::Secret, None),
             ],
             ..ReadResult::default()
+        }
+    }
+
+    #[test]
+    fn a_name_that_sounds_like_a_secret_is_hidden_at_first() {
+        let secret = [
+            "API_KEY",
+            "dbPassword",
+            "passphrase",
+            "DB_PASS",
+            "pwd",
+            "auth",
+            "basicAuth",
+            "credentials",
+            "sessionCookie",
+            "id.jwt",
+            "cardPin",
+            "SESSION",
+            "PIN2",
+        ];
+        let open = [
+            "host",
+            "author",
+            "authority",
+            "shipping",
+            "compass",
+            "bypassed",
+            "opinion",
+            "id",
+        ];
+        for name in secret {
+            assert!(sounds_secret(name), "{name}");
+        }
+        for name in open {
+            assert!(!sounds_secret(name), "{name}");
         }
     }
 

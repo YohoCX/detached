@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::api::Links;
-use super::code::{Code, Done};
+use super::code::{Code, Done, EditLine};
 use super::content::{self, Loaded, TabContent};
 use super::goto::{Goto, GotoLine};
 use super::{head, reading, viewer};
@@ -29,9 +29,10 @@ use kit::tokens::space;
 
 enum Body {
     Loading,
-    /// With conflicts, whether one side deleted it.
+    /// With conflicts, whether one side deleted it. `fixed` says why it cannot be edited.
     Text {
         conflicted: Option<bool>,
+        fixed: Option<SharedString>,
     },
     Image(Arc<RenderImage>),
     Placeholder(SharedString),
@@ -55,7 +56,7 @@ pub(super) struct FileView {
     goto: Option<(Entity<GotoLine>, Subscription)>,
     _load: Option<(Interest<TabContent>, Subscription)>,
     _workspace: Subscription,
-    _code: [Subscription; 2],
+    _code: [Subscription; 3],
     _actions: Vec<Registration>,
 }
 
@@ -75,8 +76,9 @@ impl FileView {
         let _workspace = Workspace::observe(cx, |this: &mut FileView, cx| {
             // Until the next file is read, the text is that of the last one.
             if matches!(this.body, Body::Text { .. }) && !this.reveal {
-                let editable = this.editable(cx);
-                let file = editable.then(|| (this.scope.clone(), this.source()));
+                let editable = this.can_edit(cx);
+                let held = editable || this.unsaved(cx);
+                let file = held.then(|| (this.scope.clone(), this.source()));
                 this.code.update(cx, |c, cx| {
                     c.set_editable(editable, cx);
                     c.set_file(file);
@@ -90,6 +92,17 @@ impl FileView {
             cx.subscribe_in(&code, window, |v, _, _: &Done, window, cx| {
                 v.edit(false, window, cx);
             }),
+            cx.subscribe_in(
+                &code,
+                window,
+                |v, _, EditLine(line): &EditLine, window, cx| {
+                    if v.can_edit(cx) {
+                        v.edit(true, window, cx);
+                        v.code
+                            .update(cx, |c, cx| c.reveal(*line, 1, true, window, cx));
+                    }
+                },
+            ),
         ];
         let mut view = FileView {
             viewer,
@@ -217,31 +230,37 @@ impl FileView {
 
     /// Whether it is a text that can be changed.
     fn can_edit(&self, cx: &App) -> bool {
-        matches!(self.body, Body::Text { .. }) && self.editable(cx)
+        matches!(self.body, Body::Text { fixed: None, .. }) && self.editable(cx)
     }
 
     pub(super) fn unsaved(&self, cx: &App) -> bool {
         self.code.read(cx).unsaved()
     }
 
+    pub(super) fn runs(&self, cx: &App) -> bool {
+        self.code.read(cx).runs(cx)
+    }
+
     pub(super) fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
-        if !self.editable(cx) {
-            return None;
-        }
         let draft = self.code.read(cx).draft(cx)?;
         Some((self.source().draft_path()?, draft))
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        if !self.editable(cx) {
-            return Task::ready(());
-        }
         self.code.update(cx, |c, cx| c.discard(cx))
     }
 
     pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
-        if !self.editable(cx) {
+        if !self.unsaved(cx) {
             return Task::ready(true);
+        }
+        if !self.editable(cx) {
+            let why = format!(
+                "{} is not saved: its repository is read only.",
+                self.loc.path
+            );
+            kernel::activity::say(why, true, cx);
+            return Task::ready(false);
         }
         let Some((load, _)) = &self._load else {
             return Task::ready(false);
@@ -251,7 +270,9 @@ impl FileView {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
-        (self.can_edit(cx) && self.preview.is_none()).then(|| self.code.read(cx).input_focus(cx))
+        let code =
+            || matches!(self.body, Body::Text { .. }).then(|| self.code.read(cx).input_focus(cx));
+        (self.preview.as_ref().map(|p| p.read(cx).focus_handle(cx))).or_else(code)
     }
 
     pub(super) fn position(&self, cx: &App) -> Option<crate::dock::ViewPosition> {
@@ -317,8 +338,13 @@ impl FileView {
         let editable = self.editable(cx);
         let unsaved = self.code.read(cx).unsaved();
         self.load_error = content.as_ref().err().cloned();
+        let mut fixed = None;
         let (observed, conflicted) = match content {
-            Ok(Loaded::File(Content::Text { text })) => (Some(Some(text)), None),
+            Ok(Loaded::File(Content::Text { text, fixed: why })) => {
+                // What was typed before stays, to be saved elsewhere.
+                fixed = why.filter(|_| editable && !unsaved && draft.is_none());
+                (Some(Some(text)), None)
+            }
             Ok(Loaded::File(Content::Conflicted { text, deleted })) => {
                 (Some(Some(text)), Some(deleted))
             }
@@ -335,12 +361,13 @@ impl FileView {
             Ok(Loaded::File(c)) => return self.placeholder(content::describe(&c), cx),
             Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
+        let editable = editable && fixed.is_none();
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
         // The person may have gone elsewhere while it was read.
         let left = self.keys.take().is_some_and(|at| at != window.focused(cx));
         let shown = reveal && !left && crate::dock::can_focus_doc_view(self.viewer, cx);
         let restored = self.restored.take();
-        let file = editable.then(|| (self.scope.clone(), self.source()));
+        let file = (editable || unsaved).then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());
         self.code.update(cx, |c, cx| {
             c.set_editable(editable, cx);
@@ -362,7 +389,8 @@ impl FileView {
                 c.detach_plugin(cx);
             }
         });
-        self.body = Body::Text { conflicted };
+        let fixed = fixed.map(Into::into);
+        self.body = Body::Text { conflicted, fixed };
         if !self.is_markdown() || reveal {
             self.preview = None;
         }
@@ -384,7 +412,13 @@ impl FileView {
     }
 
     fn is_markdown(&self) -> bool {
-        matches!(self.body, Body::Text { conflicted: None }) && is_markdown(&self.loc.path)
+        matches!(
+            self.body,
+            Body::Text {
+                conflicted: None,
+                ..
+            }
+        ) && is_markdown(&self.loc.path)
     }
 
     fn links(&self) -> Links {
@@ -457,7 +491,7 @@ impl FileView {
             Some(rev) => Some(format!("{name} @ {rev}")),
             None => (!viewer::is_single_repo(scope, &l.repo, cx)).then(|| name.to_string()),
         };
-        let editable = self.editable(cx);
+        let editable = self.can_edit(cx);
         let load = self._load.as_ref().filter(|_| editable);
         let save =
             load.and_then(|(load, _)| Code::save_button(&self.code, load.resource(), window, cx));
@@ -518,9 +552,9 @@ impl Render for FileView {
         let bar = matches!(self.body, Body::Text { .. })
             .then(|| self.code.read(cx).plugin_bar(cx))
             .flatten();
-        let conflicted = match self.body {
-            Body::Text { conflicted } => conflicted,
-            _ => None,
+        let (conflicted, fixed) = match &self.body {
+            Body::Text { conflicted, fixed } => (*conflicted, fixed.clone()),
+            _ => (None, None),
         };
         column()
             .size_full()
@@ -528,6 +562,7 @@ impl Render for FileView {
             .gap(space::SM)
             .child(self.head(window, cx))
             .children(bar)
+            .children(fixed.map(|why| banner("file.fixed", why).tone(Tone::Dim)))
             .children(conflicted.map(head::conflicts))
             .children(changed)
             .children(failed)

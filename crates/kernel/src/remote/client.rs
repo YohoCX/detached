@@ -48,6 +48,7 @@ pub struct Remote {
     last_error: Option<String>,
     attempt: u32,
     devices: Option<Devices>,
+    repaired: usize,
     snapshot_gen: u64,
     retry: mpsc::Sender<()>,
     _follow: Task<()>,
@@ -110,6 +111,7 @@ impl Remote {
                 last_error: None,
                 attempt: 0,
                 devices: None,
+                repaired: 0,
                 snapshot_gen: 0,
                 retry,
                 _follow: crate::spawn_entity(cx, async move |this, cx| {
@@ -147,6 +149,11 @@ impl Remote {
 
     pub fn devices(&self) -> Option<&Devices> {
         self.devices.as_ref()
+    }
+
+    /// How many times a device it knew was paired with it anew.
+    pub fn repaired(&self) -> usize {
+        self.repaired
     }
 
     pub fn snapshot_gen(&self) -> u64 {
@@ -576,6 +583,11 @@ async fn receive(
         this.update(cx, |remote, cx| {
             if let Some(devices) = apply(scope, ticket, body, false, cx)? {
                 remote.set_devices(Some(devices), cx);
+            }
+            let repaired = device_changes.iter().filter(|c| c.repaired).count();
+            if repaired > 0 {
+                remote.repaired += repaired;
+                cx.notify();
             }
             if let Machine::Host(host) = &scope.id().machine {
                 for change in device_changes {

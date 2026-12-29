@@ -19,7 +19,7 @@ use gpui_kit::{
 use kit::TestSupportExt;
 use kit::Tone;
 use kit::basis::{column, row, scroll, small, walks};
-use kit::controls::{Select, select};
+use kit::controls::{Select, Spot, select};
 use kit::fmt::count;
 use kit::tokens::{prose, space};
 
@@ -60,6 +60,8 @@ pub(super) struct Form {
     /// Code shown whole, by its card and its number there.
     unfolded: HashSet<(usize, usize)>,
     focus: FocusHandle,
+    /// Where the first line of the card `at` stands.
+    spot: Spot,
     scroll: ScrollHandle,
     tick: Task<()>,
 }
@@ -84,6 +86,7 @@ impl Form {
             over: None,
             unfolded: HashSet::new(),
             focus: cx.focus_handle(),
+            spot: Spot::default(),
             scroll: ScrollHandle::new(),
             tick: Task::ready(()),
         }
@@ -163,6 +166,10 @@ impl Form {
         self.read.cards.get(self.at).map(|card| card.line)
     }
 
+    pub(super) fn place(&self) -> Bounds<Pixels> {
+        self.spot.get()
+    }
+
     fn point(&mut self, over: Option<usize>, cx: &mut Context<Self>) {
         self.over = over;
         cx.notify();
@@ -194,9 +201,17 @@ impl Form {
         let variables = count(missing, "variable", "variables");
         let words = format!("Choose an environment to fill in {variables}");
         let form = cx.weak_entity();
-        let pick = environments("plugin.form.env", &self.environments, move |name, cx| {
-            form.update(cx, |_, cx| cx.emit(FormEvent::Pick(name))).ok();
-        });
+        let pick = environments(
+            "plugin.form.env",
+            &self.environments,
+            move |name, window, cx| {
+                form.update(cx, |form, cx| {
+                    form.focus.focus(window, cx);
+                    cx.emit(FormEvent::Pick(name));
+                })
+                .ok();
+            },
+        );
         let line = row()
             .id("plugin.form.needs")
             .test_support()
@@ -217,12 +232,12 @@ impl Form {
 fn environments(
     id: &'static str,
     all: &[String],
-    pick: impl Fn(String, &mut App) + 'static,
+    pick: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> Select {
     let names = all.to_vec();
-    select(id, "Environment", all.to_vec()).on_pick(move |ix, _, cx| {
+    select(id, "Environment", all.to_vec()).on_pick(move |ix, window, cx| {
         if let Some(name) = names.get(ix) {
-            pick(name.clone(), cx);
+            pick(name.clone(), window, cx);
         }
     })
 }

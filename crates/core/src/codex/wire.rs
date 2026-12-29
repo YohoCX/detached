@@ -66,7 +66,14 @@ pub(super) fn to_model(v: &Value) -> Option<Model> {
         label: v["displayName"].as_str()?.into(),
         auto: true,
         efforts: efforts(v),
+        images: Some(images(v)),
     })
+}
+
+/// Whether `model` takes images; one that does not say takes them.
+pub(super) fn images(model: &Value) -> bool {
+    let takes = model["inputModalities"].as_array();
+    takes.is_none_or(|m| m.iter().any(|v| v == "image"))
 }
 
 pub(super) fn efforts(v: &Value) -> Vec<String> {
@@ -220,23 +227,21 @@ pub(super) fn ask(method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask
         "item/tool/requestUserInput" => ("other", "Codex asks".into()),
         _ => return None,
     };
-    let questions = array(&p["questions"])
-        .iter()
-        .filter_map(|q| {
-            Some(Question {
-                question: q["question"].as_str()?.into(),
-                header: q["header"].as_str()?.into(),
-                multi: false,
-                options: array(&q["options"])
-                    .iter()
-                    .filter_map(|o| {
-                        Some(Choice {
-                            label: o["label"].as_str()?.into(),
-                            description: text(&o["description"]).into(),
-                        })
+    let questions = questions(p)
+        .into_iter()
+        .map(|(q, question)| Question {
+            question,
+            header: text(&q["header"]).into(),
+            multi: false,
+            options: array(&q["options"])
+                .iter()
+                .filter_map(|o| {
+                    Some(Choice {
+                        label: o["label"].as_str()?.into(),
+                        description: text(&o["description"]).into(),
                     })
-                    .collect(),
-            })
+                })
+                .collect(),
         })
         .collect();
     let mut input = p.clone();
@@ -274,15 +279,28 @@ fn decision(p: &Value, picked: &str) -> bool {
         .is_none_or(|decisions| decisions.iter().any(|v| v == picked))
 }
 
+/// The questions by what they are answered to: one asked twice gets a number.
+fn questions(p: &Value) -> Vec<(&Value, String)> {
+    let mut all: Vec<(&Value, String)> = vec![];
+    for q in array(&p["questions"]) {
+        let (Some(words), Some(_)) = (q["question"].as_str(), q["header"].as_str()) else {
+            continue;
+        };
+        let numbered = (2..).map(|n| format!("{words} ({n})"));
+        let mut names = std::iter::once(words.to_owned()).chain(numbered);
+        let name = names.find(|name| all.iter().all(|(_, other)| other != name));
+        all.push((q, name.unwrap_or_default()));
+    }
+    all
+}
+
 pub(super) fn answer(method: &str, p: &Value, answer: Answer) -> Value {
     match method {
         "item/tool/requestUserInput" => {
             let mut answers = serde_json::Map::new();
             if let Answer::Answers(picked) = answer {
-                for q in array(&p["questions"]) {
-                    if let Some((id, answer)) =
-                        q["id"].as_str().zip(picked.get(text(&q["question"])))
-                    {
+                for (q, key) in questions(p) {
+                    if let Some((id, answer)) = q["id"].as_str().zip(picked.get(&key)) {
                         answers.insert(id.into(), json!({"answers": [answer]}));
                     }
                 }
@@ -316,41 +334,50 @@ pub(super) fn thought(v: &Value) -> String {
         .join("\n")
 }
 
+/// What a person sent: the words, then the files by their names in the chat.
+pub(super) fn message(content: &Value) -> Vec<Update> {
+    let mut out = vec![];
+    let mut words = vec![];
+    let (mut chips, mut label) = (vec![], None);
+    for input in array(content) {
+        match input["type"].as_str() {
+            Some("text" | "input_text") => {
+                let t = text(&input["text"]);
+                if let Some(name) = backend::Chip::label_of(t) {
+                    label = Some(name);
+                } else if let Some(chip) = Part::chip_of_text(t) {
+                    chips.push(chip.named(label.take()));
+                } else {
+                    words.push(t);
+                }
+            }
+            Some("image" | "localImage" | "input_image") => {
+                let url = input.get("url").or(input.get("image_url"));
+                let mime = url
+                    .map_or("", text)
+                    .strip_prefix("data:")
+                    .and_then(|v| v.split(';').next())
+                    .unwrap_or("image/png");
+                chips.push(backend::Chip::image(mime).named(label.take()));
+            }
+            _ => {}
+        }
+    }
+    if !words.is_empty() {
+        out.push(Update::User(words.join("\n")));
+    }
+    if !chips.is_empty() {
+        out.push(Update::Attached(chips));
+    }
+    out
+}
+
 pub(super) fn past_turn(turn: &Value) -> Vec<Update> {
     let mut out = vec![];
     for item in array(&turn["items"]) {
         match item["type"].as_str() {
             Some("userMessage") => {
-                let mut words = vec![];
-                let (mut chips, mut label) = (vec![], None);
-                for input in array(&item["content"]) {
-                    match input["type"].as_str() {
-                        Some("text") => {
-                            let t = text(&input["text"]);
-                            if let Some(name) = backend::Chip::label_of(t) {
-                                label = Some(name);
-                            } else if let Some(chip) = Part::chip_of_text(t) {
-                                chips.push(chip.named(label.take()));
-                            } else {
-                                words.push(t);
-                            }
-                        }
-                        Some("image" | "localImage") => {
-                            let mime = text(&input["url"])
-                                .strip_prefix("data:")
-                                .and_then(|v| v.split(';').next())
-                                .unwrap_or("image/png");
-                            chips.push(backend::Chip::image(mime).named(label.take()));
-                        }
-                        _ => {}
-                    }
-                }
-                if !words.is_empty() {
-                    out.push(Update::User(words.join("\n")));
-                }
-                if !chips.is_empty() {
-                    out.push(Update::Attached(chips));
-                }
+                out.extend(message(&item["content"]));
             }
             Some("agentMessage" | "plan") => out.push(Update::Text(text(&item["text"]).into())),
             Some("reasoning") => out.push(Update::Thought(thought(item))),

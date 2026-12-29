@@ -2,12 +2,13 @@
 //! after core's revision moved reloads it on a worker.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Deref;
 use std::rc::Rc;
 
 use detached_core::{api, settings};
 use gpui::{App, AppContext, Context, Entity, Global, Subscription};
+use serde::de::DeserializeOwned;
 
 use crate::activity::{Activity, Level, Notice};
 use crate::blocking;
@@ -39,6 +40,7 @@ pub struct Settings {
     revision: Option<u64>,
     /// The blocks of the file that could not be read, as they were told of.
     invalid: Vec<String>,
+    extra_invalid: HashSet<String>,
     loading: bool,
     host_boot: Option<String>,
 }
@@ -164,6 +166,7 @@ impl Settings {
             value,
             revision: Some(revision),
             invalid: vec![],
+            extra_invalid: HashSet::new(),
             loading: false,
             host_boot: remote.map(|(boot, _)| boot.to_owned()),
         };
@@ -186,6 +189,16 @@ impl Settings {
         cx.defer(move |cx| Workspace::redraw(cx, |w| w.scope_id().machine == machine));
     }
 
+    /// Shows an edit that is on its way to the disk of the machine.
+    pub(crate) fn show(cx: &mut App, scope: &ScopeId, edit: impl FnOnce(&mut settings::Settings)) {
+        if let Some(settings) = Self::entity_in(cx, scope) {
+            settings.update(cx, |s, cx| {
+                edit(&mut s.value);
+                cx.notify();
+            });
+        }
+    }
+
     pub fn revision(&self) -> Option<u64> {
         self.revision
     }
@@ -198,6 +211,44 @@ impl Settings {
     pub fn get(cx: &App) -> &settings::Settings {
         cx.global::<Snapshot>().0.read(cx)
     }
+
+    /// Warns once while `name` in `settings.json` cannot be read as `T`.
+    pub fn check_block<T: DeserializeOwned>(name: &str, cx: &mut App) {
+        let Some(snapshot) = cx.try_global::<Snapshot>().map(|s| s.0.clone()) else {
+            return;
+        };
+        let warn = snapshot.update(cx, |s, _| {
+            if s.revision.is_none() {
+                return false;
+            }
+            if s.value.invalid::<T>(name) {
+                s.extra_invalid.insert(name.into())
+            } else {
+                s.extra_invalid.remove(name);
+                false
+            }
+        });
+        if warn {
+            warn_block(name, cx);
+        }
+    }
+}
+
+fn warn_block(name: &str, cx: &mut App) {
+    let file = crate::core(cx).config_dir.join("settings.json");
+    crate::activity::notify(
+        Notice {
+            level: Level::Warn,
+            title: format!("Could not read \"{name}\" in settings.json"),
+            body: Some(
+                "Using defaults for this block. Its saved value is kept until the block is edited."
+                    .into(),
+            ),
+            reveal: Some(file),
+            ..Notice::default()
+        },
+        cx,
+    );
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -205,10 +256,17 @@ pub(crate) fn init(cx: &mut App) {
         value: Default::default(),
         revision: None,
         invalid: vec![],
+        extra_invalid: HashSet::new(),
         loading: false,
         host_boot: None,
     });
     cx.set_global(Snapshot(s));
+    refresh(cx);
+}
+
+/// Reads the snapshot anew, as it shows what was not saved.
+pub(crate) fn reload(cx: &mut App) {
+    Settings::global(cx).update(cx, |s, _| s.revision = None);
     refresh(cx);
 }
 
@@ -236,44 +294,37 @@ pub(crate) fn refresh(cx: &mut App) {
         let (revision, value, issues, aside) = load.await;
         cx.update(|cx| {
             let was = snapshot.read(cx);
-            let problem = value.file_problem().filter(|p| was.file_problem() != Some(p));
+            let problem = value
+                .file_problem()
+                .filter(|p| was.file_problem() != Some(p));
             let new = |name: &&String| !was.invalid.contains(name);
             let new: Vec<_> = issues.iter().filter(new).cloned().collect();
             for problem in aside.iter().chain(problem) {
                 Activity::config_problem(problem, cx);
             }
-            let file = crate::core(cx).config_dir.join("settings.json");
             for name in new {
-                crate::activity::notify(
-                    Notice {
-                        level: Level::Warn,
-                        title: format!("Could not read \"{name}\" in settings.json"),
-                        body: Some("Using defaults for this block. Its saved value is kept until the block is edited.".into()),
-                        reveal: Some(file.clone()),
-                        ..Notice::default()
-                    },
-                    cx,
-                );
+                warn_block(&name, cx);
             }
             let before = &snapshot.read(cx).mr_remotes;
             let remotes = before
                 .keys()
                 .filter(|repo| before.get(*repo) != value.mr_remotes.get(*repo))
-                .chain(value.mr_remotes.keys().filter(|repo| !before.contains_key(*repo)))
+                .chain(
+                    value
+                        .mr_remotes
+                        .keys()
+                        .filter(|repo| !before.contains_key(*repo)),
+                )
                 .cloned()
                 .collect::<Vec<_>>();
             let shared = settings::repo_defaults::BLOCK;
-            let checks_changed =
-                snapshot.read(cx).other.get(shared) != value.other.get(shared);
+            let checks_changed = snapshot.read(cx).other.get(shared) != value.other.get(shared);
             let changes = extension_changes(snapshot.read(cx), &value);
             snapshot.update(cx, |s, cx| {
-                *s = Settings {
-                    value,
-                    revision: Some(revision),
-                    invalid: issues,
-                    loading: false,
-                    host_boot: None,
-                };
+                s.value = value;
+                s.revision = Some(revision);
+                s.invalid = issues;
+                s.loading = false;
                 cx.notify();
             });
             for on in changes {
@@ -281,7 +332,11 @@ pub(crate) fn refresh(cx: &mut App) {
             }
             if checks_changed {
                 let mains: Vec<_> = Workspace::all(cx)
-                    .flat_map(|w| w.repos_in(w.local_id()).iter().map(move |r| (w.local_id(), r)))
+                    .flat_map(|w| {
+                        w.repos_in(w.local_id())
+                            .iter()
+                            .map(move |r| (w.local_id(), r))
+                    })
                     .filter(|(_, r)| r.worktree_of.is_none())
                     .map(|(scope, r)| (scope.clone(), r.path.clone()))
                     .collect();
@@ -289,7 +344,9 @@ pub(crate) fn refresh(cx: &mut App) {
                     crate::invalidate::process_definitions_changed(cx, &scope, &repo);
                 }
             }
-            for repo in remotes {
+            let checkouts = |repo: &String| crate::invalidate::checkouts_of(cx, repo);
+            let checkouts: BTreeSet<_> = remotes.iter().flat_map(checkouts).collect();
+            for repo in checkouts {
                 crate::invalidate::mr_remote(cx, repo);
             }
             refresh(cx);

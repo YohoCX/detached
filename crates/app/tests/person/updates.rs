@@ -168,8 +168,9 @@ fn a_machine_that_serves_is_updated_and_restarted_only_after_a_yes() {
     me.sees_no("Update and restart");
     assert!(done.lock().unwrap().is_empty());
     me.press("Update");
-    me.press("Update and restart");
+    me.press_and_at_once("Update and restart", &["secondary-n"]);
     me.sees("The package manager refused the update");
+    me.goes_to("Machines");
     assert_eq!(*done.lock().unwrap(), ["9.9.9"]);
     me.press("Restart");
     me.press("Cancel");

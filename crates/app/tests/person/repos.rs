@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use detached_core::api;
 use detached_core::git::testutil::Sandbox;
 
 use crate::common;
@@ -203,6 +204,22 @@ everywhere!(a_fetch_that_hangs_is_seen_and_stopped, |place| {
     me.sees_no("Fetching");
 });
 
+everywhere!(a_pull_asked_for_during_a_fetch_says_why_not, |place| {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let me = &mut Person::at(place, |sb| {
+        common::behind(sb, "api");
+        let web = common::repo(sb, "web");
+        let url = format!("http://{}/web.git", silent.local_addr().unwrap());
+        sb.git(&web, &["remote", "add", "origin", &url]);
+        sb.git(&web, &["config", "remote.origin.proxy", ""]);
+    });
+    me.goes_to("Repositories");
+    me.press("Fetch");
+    me.sees("Fetching 1 of 2");
+    me.orders("Pull all repositories");
+    me.sees("Fetch all is still running");
+});
+
 everywhere!(branches_gone_from_the_servers_are_forgotten, |place| {
     let me = &mut Person::at(place, |sb| {
         for name in ["api", "web"] {
@@ -303,6 +320,69 @@ everywhere!(
     }
 );
 
+/// Lets `git` clone only once the file it gives is gone.
+#[cfg(unix)]
+fn clones_late(sb: &Sandbox) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (late, held) = (sb.path("late-git"), sb.path("held"));
+    std::fs::write(&held, "").unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' clone '*) while [ -e '{}' ]; do sleep 0.05; done;; esac\nexec '{}' \"$@\"\n",
+        held.display(),
+        sb.state.env().git.display(),
+    );
+    std::fs::write(&late, script).unwrap();
+    std::fs::set_permissions(&late, std::fs::Permissions::from_mode(0o755)).unwrap();
+    api::set_git_path(&sb.state, Some(late.display().to_string())).unwrap();
+    held
+}
+
+fn begins_to_clone(me: &mut Person, name: &str) {
+    let link = me.sb.path(name).display().to_string();
+    me.goes_to("Repositories");
+    me.press("Add");
+    me.press("A link");
+    me.press_field("Link");
+    me.types(&format!("file://{link}"));
+}
+
+#[cfg(unix)]
+everywhere!(a_clone_goes_on_in_another_workspace, |place| {
+    let mut held = None;
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        std::fs::remove_dir_all(common::pushed(sb, "later")).unwrap();
+        held = Some(clones_late(sb));
+    });
+    begins_to_clone(me, "later.git");
+    me.press("Clone");
+    me.sees("It goes on when this window is closed.");
+    me.key("escape");
+    me.key("secondary-o");
+    me.press("New workspace");
+    me.types("Family");
+    me.key("enter");
+    me.sees("Add a repository");
+    std::fs::remove_file(held.unwrap()).unwrap();
+    let made = me.sb.path("repos/later/README.md");
+    me.comes_to("it is not cloned", |_| made.exists());
+    me.stands_still();
+    me.sees("Add a repository");
+});
+
+everywhere!(
+    a_clone_that_failed_is_told_once_its_sheet_is_closed,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        begins_to_clone(me, "nowhere.git");
+        me.press_and_at_once("Clone", &["escape"]);
+        me.sees("nowhere.git");
+        me.press("Dismiss");
+        me.press("Add");
+        me.sees("nowhere.git");
+    }
+);
+
 everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
@@ -323,6 +403,35 @@ everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     me.sees_no("Removed");
     me.press("api");
     me.sees("Pick a file");
+    me.press_by("New mission here", "More");
+    me.press("Read only");
+    me.sees_no("New mission here");
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Remove from the list");
+    me.press("Put back");
+    me.sees_no("Removed");
+    me.menu_of("api");
+    me.sees("Compare with the main branch");
+    me.sees_no("New mission here");
+});
+
+everywhere!(a_folder_whose_repository_is_gone_says_so, |place| {
+    let mut alone = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        alone = sb.clone_pair("alone");
+        let ws = common::mission::workspace(sb);
+        api::add_folder(&sb.state, Some(ws), alone.display().to_string()).unwrap();
+    });
+    me.goes_to("Repositories");
+    me.sees("alone");
+    me.comes_to_rest();
+    me.sees_no("There is no repository in this folder now");
+    std::fs::remove_dir_all(&alone).unwrap();
+    me.sees("There is no repository in this folder now");
+    me.press("Remove from the list");
+    me.sees_no("alone");
 });
 
 everywhere!(a_repository_off_the_list_is_put_back_in_settings, |place| {
@@ -355,6 +464,21 @@ everywhere!(the_menu_of_a_row_stays_when_one_over_it_goes, |place| {
     me.sees("Remove from the list");
 });
 
+everywhere!(a_workspace_one_gave_up_does_not_open, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-o");
+    me.press("New workspace");
+    me.types("Family");
+    me.keys_at_once(&["enter", "enter", "escape"]);
+    me.key("secondary-o");
+    me.sees("Family");
+    me.stands_still();
+    me.sees_no("already exists");
+    me.key("escape");
+    me.goes_to("Repositories");
+    me.sees("api");
+});
+
 everywhere!(a_repository_is_compared_with_its_main_branch, |place| {
     let me = &mut Person::at(place, |sb| {
         let api = common::pushed(sb, "api");
@@ -379,8 +503,12 @@ everywhere!(
     |place| {
         let me = &mut Person::at(place, |sb| {
             let api = common::pushed(sb, "api");
-            for name in ["one", "two", "three"] {
+            for name in ["one", "two", "three", "new"] {
                 worktree(sb, &api, name);
+            }
+            for name in ["one", "two"] {
+                sb.commit(&sb.path(name), name, "done\n", name);
+                sb.git(&api, &["merge", "-q", "--no-edit", name]);
             }
             sb.commit(&sb.path("three"), "wip.txt", "wip\n", "Not merged");
         });
@@ -396,6 +524,8 @@ everywhere!(
             [there("one"), there("two"), there("three")],
             [false, true, true]
         );
+        me.press("3 worktrees");
+        me.sees("no commits of its own");
     }
 );
 
@@ -598,4 +728,53 @@ everywhere!(a_stopped_sync_is_not_a_failure, |place| {
     me.press_by("Prune web", "Stop");
     me.sees("Pruned 1 of 2 repositories");
     batch_stopped(me, "Pruned");
+});
+
+everywhere!(
+    a_repository_that_could_not_be_read_is_tried_again,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        me.goes_to("Repositories");
+        me.press("api");
+        me.sees("Pick a file");
+        let (api, none) = (me.sb.path("repos/api"), me.sb.path("no-git"));
+        let there = |me: &mut Person, does: &mut dyn FnMut(&mut Person)| match place {
+            Place::OtherMachine => me.over_there(does),
+            _ => does(me),
+        };
+        let mut git = none;
+        let mut swap = |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                let env = &mut kernel::core(cx).env.write().unwrap().git;
+                std::mem::swap(env, &mut git);
+            });
+        };
+        there(me, &mut |me| {
+            swap(me);
+            let api = api.display().to_string();
+            me.cx
+                .update(|_, cx| kernel::invalidate::status(cx, &api).detach());
+            common::settle(&me.cx);
+        });
+        me.sees("Try again");
+        there(me, &mut swap);
+        me.press("Try again");
+        me.sees("Pick a file");
+    }
+);
+
+everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.press_item("Open in");
+    me.press_item("Terminal");
+    me.sees("Close web");
+    me.types("echo ok > from-menu.txt");
+    me.key("enter");
+    let made = me.sb.path("repos/web/from-menu.txt");
+    me.comes_to("the shell did not run in web", |_| made.exists());
 });

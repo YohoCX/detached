@@ -334,10 +334,10 @@ pub(super) fn access(
             trusted: access.trusted,
         });
     }
-    let add_extra = |path: &str, access: &mut Access| {
+    let add_extra = |path: &str, main: Option<&str>, access: &mut Access| {
         if let Ok(project) = trust::project(&env, Path::new(path)) {
             let trusted = project.refuses(spec.provider.trust).is_none()
-                && trust::trusted(&core.config_dir, path, &project);
+                && trust::trusted_worktree(core, path, main, &project);
             if access.trusted && trusted {
                 access.dirs.push(path.to_owned());
             }
@@ -360,14 +360,14 @@ pub(super) fn access(
             if knowledge::is_read_only_in(&settings, ws, Path::new(&repo.path), None) {
                 continue;
             }
-            add_extra(&repo.path, &mut access);
+            add_extra(&repo.path, repo.worktree_of.as_deref(), &mut access);
         }
         access.repos = Some(repos);
     } else if room.is_none() && !spec.session_repos.is_empty() {
         let base = Path::new(&spec.repo);
         for (_, path) in &spec.session_repos {
             if !Path::new(path).starts_with(base) {
-                add_extra(path, &mut access);
+                add_extra(path, None, &mut access);
             }
         }
     }
@@ -423,7 +423,7 @@ pub(super) fn start(
     }
     let repo = (!spec.session_chat && Path::new(&spec.repo).join(".git").exists())
         .then_some(spec.repo.as_str());
-    spec.skills = Skills::load_in(core, ws.as_deref(), repo).map_or_else(
+    spec.skills = Skills::load_trusted(core, ws.as_deref(), repo, spec.trusted).map_or_else(
         |_| vec![],
         |s| {
             if plugin_skills {

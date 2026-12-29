@@ -35,6 +35,13 @@ pub(super) fn worked(env: &Env, checkout: &Path, target: Option<&str>) -> bool {
     out(env, checkout, &args, Kind::Read).is_ok_and(|log| log.lines().any(own))
 }
 
+/// `worked`, of a worktree of `repo`.
+pub fn has_work(env: &Env, repo: &Path, worktree: &Path) -> bool {
+    let target = ["symbolic-ref", "-q", "--short", "HEAD"];
+    let target = out(env, repo, &target, Kind::Read);
+    worked(env, worktree, target.ok().as_deref().map(str::trim))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::fixture;

@@ -3,11 +3,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use detached_core::api;
 use detached_core::error::{Error, Result};
 use detached_core::sessions::Workset;
 use detached_core::state::{AppState, Cancel};
 use detached_core::types::MrFilter;
+use detached_core::{api, chat_index};
 use futures::channel::mpsc;
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, select};
 use futures::{SinkExt, Stream, StreamExt, stream};
@@ -137,7 +137,7 @@ pub(super) fn dispatch_write(
         Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
         Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
         Call::RetitleChat { id, title } => {
-            let done = crate::session::retitle(id, title, cx);
+            let done = crate::session::retitle(id, title, chat_index::retitle, cx);
             cx.spawn(async move |_| done.await.map(|_| Reply::Written))
         }
         call @ (Call::StartCouncil(_)
@@ -207,6 +207,7 @@ fn edit_plugin(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<
         Call::EditPlugin(edit) => crate::plugins::change(edit, scope, remote, cx),
         Call::PluginFileKeep {
             path,
+            from,
             environment,
             name,
             value,
@@ -215,8 +216,8 @@ fn edit_plugin(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<
             let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
             blocking::run(cx, move || {
                 let variable = (name.as_str(), value.as_str());
-                let path = (&*ws, Path::new(&path));
-                crate::plugins::files::keep(&core, path, environment.as_deref(), variable, to)
+                let (at, path) = ((&*ws, from.as_deref()), Path::new(&path));
+                crate::plugins::files::keep(&core, at, path, environment.as_deref(), variable, to)
             })
         }
         Call::PluginPrivateNew { repo, kind, name } => {
@@ -406,9 +407,12 @@ fn dispatch_repo_read(
         Call::CommitSubjects { repo, shas } => {
             api::commit_subjects(core, &repo, &shas).map(Reply::CommitSubjects)
         }
-        Call::BranchesContaining { repo, sha } => {
-            api::branches_containing(core, &repo, &sha).map(Reply::BranchesContaining)
-        }
+        Call::BranchesContaining {
+            repo,
+            sha,
+            worktree,
+        } => api::branches_containing(core, &repo, &sha, worktree.as_deref())
+            .map(Reply::BranchesContaining),
         Call::CommitUrl { repo, sha } => api::commit_url(core, &repo, &sha).map(Reply::CommitUrl),
         Call::Find { repos, rev, query } => history::find(
             &repos,
@@ -506,16 +510,19 @@ fn dispatch_plugin_read(
         Call::PluginFileRead {
             plugin,
             path,
+            from,
             text,
             environment,
         } => {
             let file = (Path::new(&path), text.as_str());
             let environment = environment.as_deref();
-            crate::plugins::files::read(core, workspace, &plugin, file, environment, cancel)
+            let at = (&**workspace, from.as_deref());
+            crate::plugins::files::read(core, at, &plugin, file, environment, cancel)
         }
         Call::PluginFileRun {
             plugin,
             path,
+            from,
             text,
             mark,
             environment,
@@ -527,11 +534,13 @@ fn dispatch_plugin_read(
                 mark,
                 environment: environment.as_deref(),
             };
-            crate::plugins::files::run(core, workspace, &plugin, &input, screen, cancel)
+            let at = (&**workspace, from.as_deref());
+            crate::plugins::files::run(core, at, &plugin, &input, screen, cancel)
         }
         Call::PluginFileComplete {
             plugin,
             path,
+            from,
             text,
             line,
             column,
@@ -542,10 +551,12 @@ fn dispatch_plugin_read(
                 line,
                 column,
             };
-            crate::plugins::files::complete(core, workspace, &plugin, &input, cancel)
+            let at = (&**workspace, from.as_deref());
+            crate::plugins::files::complete(core, at, &plugin, &input, cancel)
         }
-        Call::PluginFileEnvironments { path } => {
-            crate::plugins::files::environments(core, (workspace, Path::new(&path)))
+        Call::PluginFileEnvironments { path, from } => {
+            let at = (&**workspace, from.as_deref());
+            crate::plugins::files::environments(core, at, Path::new(&path))
         }
         Call::PluginFileWaiting { plugin } => {
             Ok(crate::plugins::files::waiting(core, workspace, &plugin))
@@ -574,6 +585,10 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
             let ws = (!workspace.is_empty()).then_some(workspace.as_str());
             detached_core::skills::Skills::load_in(core, ws, repo.as_deref()).map(Reply::Skills)
         }
+        Call::Docs { repo } => Ok(Reply::Docs(detached_core::docs::Docs::load(
+            &core.env(),
+            Path::new(&repo),
+        ))),
         Call::EnvOverrides { checkout } => {
             crate::secrets::overrides(core, workspace, &checkout).map(Reply::EnvOverrides)
         }

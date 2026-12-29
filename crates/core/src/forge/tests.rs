@@ -1777,7 +1777,7 @@ fn github_run_dispatches_and_returns_the_new_run() {
         workflow: Some("3".into()),
         variables: vec![("env".into(), "staging".into())],
     };
-    let p = run_pipeline(&t.sb.state, &t.repo, &input).unwrap();
+    let p = run_pipeline(&t.sb.state, &t.repo, &input).unwrap().unwrap();
     assert_eq!(
         (p.id, p.status, p.cancellable),
         (12, PipelineStatus::Pending, true)
@@ -2214,4 +2214,130 @@ fn refused_token_is_returned_as_refusal() {
     let err = list_mrs(&gh.sb.state, &gh.repo, MrFilter::Open).unwrap_err();
     assert!(matches!(err, Error::Refused(_)), "{err:?}");
     assert!(err.to_string().starts_with("401"), "{err}");
+}
+
+#[test]
+fn a_limit_of_one_account_does_not_hold_back_another() {
+    let limit = route(&format!("GET {GL}/merge_requests/1"), 429, json!({}));
+    let mut routes = vec![limit.with("Retry-After", "60")];
+    routes.extend(gl_mr_routes(1));
+    let t = gitlab(routes);
+    assert!(err(get_mr(&t.sb.state, &t.repo, 1)).starts_with("Rate limited"));
+    let first = crate::accounts::load(&t.sb.state.config_dir)
+        .unwrap()
+        .remove(0);
+    crate::accounts::remove(&t.sb.state, &first.id).unwrap();
+    let other = AccountInput {
+        id: None,
+        provider: first.provider,
+        base_url: first.base_url,
+        username: "other".into(),
+        label: "Other".into(),
+        token: Some("tok".into()),
+    };
+    crate::accounts::save(&t.sb.state, other).unwrap();
+    assert_eq!(get_mr(&t.sb.state, &t.repo, 1).unwrap().number, 1);
+}
+
+#[test]
+fn what_the_server_did_stands_though_the_next_step_fails() {
+    let input = CreateMr {
+        title: "T".into(),
+        description: "D".into(),
+        target_branch: "main".into(),
+        draft: true,
+    };
+    // Neither request can be read back.
+    for (github, answer) in [(false, json!({"iid": 5})), (true, json!({"number": 5}))] {
+        let (key, path) = match github {
+            true => (format!("POST {GH}/pulls"), "owner/app"),
+            false => (format!("POST {GL}/merge_requests"), "group/app"),
+        };
+        let remotes = [("origin", path)];
+        let t = setup(
+            github,
+            vec![route(&key, 201, answer)],
+            &remotes,
+            Some("origin/feature"),
+        );
+        let mr = create_mr(&t.sb.state, &t.repo, &input).unwrap();
+        assert_eq!((mr.number, mr.title.as_str(), mr.draft), (5, "T", true));
+        assert_eq!(
+            (&*mr.source_branch, &*mr.target_branch),
+            ("feature", "main")
+        );
+    }
+
+    let mut routes = gh_pr_routes(1, "owner/app");
+    routes.extend([
+        route(
+            &format!("PUT {GH}/pulls/1/merge"),
+            200,
+            json!({"merged": true}),
+        ),
+        get(GH, gh_repo("owner/app", true)),
+        get(
+            &format!("{GH}/git/ref/heads/feature"),
+            json!({"object": {"sha": "bbb"}}),
+        ),
+        route(
+            &format!("DELETE {GH}/git/refs/heads/feature"),
+            403,
+            json!({"message": "Protected branch"}),
+        ),
+    ]);
+    let t = github(routes);
+    let merge = MrAction::Merge {
+        method: MergeMethod::Merge,
+        delete_source_branch: true,
+        auto_merge: false,
+        head_sha: "bbb".into(),
+    };
+    mr_action(&t.sb.state, &t.repo, 1, &merge).unwrap();
+    assert_eq!(t.fake.writes().len(), 2);
+
+    let query = "event=workflow_dispatch&branch=feature&per_page=1";
+    let runs = format!("GET {GH}/actions/workflows/3/runs?{query}");
+    let t = github(vec![
+        route(&runs, 200, json!({ "workflow_runs": [] })),
+        route(&runs, 502, json!({"message": "Bad gateway"})),
+        route(
+            &format!("POST {GH}/actions/workflows/3/dispatches"),
+            204,
+            Value::Null,
+        ),
+    ]);
+    let input = RunPipeline {
+        project: t.project("owner/app"),
+        branch: "feature".into(),
+        workflow: Some("3".into()),
+        variables: vec![],
+    };
+    run_pipeline(&t.sb.state, &t.repo, &input).unwrap();
+    assert_eq!(t.fake.writes().len(), 1);
+}
+
+#[test]
+fn no_request_is_made_without_the_commits_that_are_only_here() {
+    let t = gitlab(vec![]);
+    t.sb.commit(&t.repo, "f", "y\n", "Only here");
+    let input = CreateMr {
+        title: "T".into(),
+        description: String::new(),
+        target_branch: "main".into(),
+        draft: false,
+    };
+    let (_, target_project, source_project, source_branch) =
+        new_from(&t.sb.state, &t.repo).unwrap();
+    let new = NewMr {
+        open: None,
+        title: String::new(),
+        target_branch: "main".into(),
+        target_project,
+        source_project,
+        source_branch,
+    };
+    let error = err(create_mr_from(&t.sb.state, &t.repo, &input, &new));
+    assert!(error.contains("unpushed commits"), "{error}");
+    assert!(t.fake.writes().is_empty());
 }

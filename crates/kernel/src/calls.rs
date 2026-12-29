@@ -38,8 +38,8 @@ mod wire;
 mod worksets;
 
 pub use chat::{
-    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, EARLIER, Earlier,
-    HistoryEdit, IMAGE_MAX, OpenChat, Start,
+    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, EARLIER, Earlier, GONE,
+    HistoryEdit, IMAGE_MAX, OpenChat, Start, TEXT_MAX, TabChat,
 };
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
@@ -62,7 +62,9 @@ pub use serve::{serve, serve_local};
 pub use settings::{SettingsEdit, SettingsPage};
 use wire::{BUFFER, payload, response};
 pub use wire::{Call, MAX_FRAME, Pipe};
-pub(crate) use wire::{Reply, Request, Response, closed, decode, encode, invalid, send};
+pub(crate) use wire::{
+    Reply, Request, Response, closed, decode, decode_apart, encode, invalid, send,
+};
 pub(crate) use worksets::WorksetReply;
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
@@ -138,6 +140,12 @@ impl ScopeId {
                 )
             }
         }
+    }
+
+    /// What the keys of `ui_key` for all that lies under `head` begin with.
+    pub(crate) fn ui_prefix(&self, prefix: &str, head: &str) -> String {
+        let key = self.ui_key(prefix, &[head, ""]);
+        key.strip_suffix(r#"""]]"#).unwrap_or(&key).to_owned()
     }
 }
 
@@ -251,6 +259,14 @@ impl Scope {
         connection.is_some_and(|c| c.version.level < 1)
     }
 
+    /// The version of Detached on this scope's machine; this one's while that is not known.
+    pub fn app_version(&self) -> detached_core::adapters::Version {
+        let connection = self.connection().ok().flatten();
+        connection
+            .and_then(|c| c.version.build.parse().ok())
+            .unwrap_or_else(detached_core::adapters::app_version)
+    }
+
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
         self.connection()
             .ok()
@@ -260,6 +276,13 @@ impl Scope {
     pub fn status(&self, cx: &App, repo: String) -> Task<Result<RepoStatus>> {
         self.query(cx, Call::Status { repo }, |reply| match reply {
             Reply::Status(status) => Ok(status),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn docs(&self, cx: &App, repo: String) -> Task<Result<detached_core::docs::Docs>> {
+        self.query(cx, Call::Docs { repo }, |reply| match reply {
+            Reply::Docs(docs) => Ok(docs),
             _ => Err(invalid()),
         })
     }
@@ -544,7 +567,7 @@ impl Scope {
                         let reply = if transcript {
                             pages::read(frame, &mut rx, cx).await
                         } else {
-                            decode(&frame)
+                            decode_apart(frame, cx).await
                         };
                         Some((reply.and_then(|r| response(id, r)), rx))
                     });

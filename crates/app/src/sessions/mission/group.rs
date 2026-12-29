@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
+use detached_core::host::Op;
 use gpui_kit::{App, AppContext, Context, Entity, Subscription, prelude::FluentBuilder};
+use kernel::calls::Scope;
 use kernel::doc::Doc;
 use kernel::ports::{self, Owner, Port};
 use kernel::proc::{self as procs, Proc};
@@ -92,11 +94,12 @@ impl Services {
         if running > 0 {
             parts.push(format!("{running} running"));
         }
+        let scope = w.scope();
         let mut rows: Vec<_> = entries
             .iter()
             .take(super::LIMIT)
             .enumerate()
-            .map(|(at, (_, repo, p, port))| service(at, repo, p, *port))
+            .map(|(at, (_, repo, p, port))| service(at, scope, repo, p, *port))
             .collect();
         if entries.len() > super::LIMIT {
             rows.push(
@@ -108,13 +111,13 @@ impl Services {
             section("mission.services", "Services")
                 .summary(parts.join(", "))
                 .folded(super::folded("services", false, cx))
-                .on_fold(|to, w, cx| super::set_folded("services", to, w, cx))
+                .on_fold(|to, _, cx| super::set_folded("services", to, cx))
                 .rows(rows),
         )
     }
 }
 
-fn service(at: usize, repo: &str, p: &Proc, port: Option<u16>) -> ListRow {
+fn service(at: usize, scope: &Scope, repo: &str, p: &Proc, port: Option<u16>) -> ListRow {
     let (_, state) = stands(&p.state, p.ready);
     let port = port.map(|port| format!("port {port}"));
     let tip = [Some(&p.name), port.as_ref(), Some(&state)];
@@ -126,13 +129,13 @@ fn service(at: usize, repo: &str, p: &Proc, port: Option<u16>) -> ListRow {
         .aside(state);
     let doc = Doc::Process { repo: repo.into() };
     let row = row.on_click(move |_, w, cx| panel::open_doc(doc.clone(), w, cx));
-    let (repo, name) = (repo.to_owned(), p.name.clone());
+    let (scope, repo, name) = (scope.clone(), repo.to_owned(), p.name.clone());
     let act = match p.running() {
         true => icon_button("stop", Icon::Stop, "Stop").on_click(move |_, _, cx| {
-            procs::stop(cx, &repo, &name, false).detach();
+            crate::processes::control(&scope, repo.clone(), name.clone(), Op::Stop, cx);
         }),
         false => icon_button("again", Icon::Refresh, "Start again").on_click(move |_, _, cx| {
-            procs::start(cx, &repo, &name, false).detach();
+            crate::processes::control(&scope, repo.clone(), name.clone(), Op::Start, cx);
         }),
     };
     row.action(act)

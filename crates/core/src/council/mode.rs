@@ -69,6 +69,10 @@ const STAGES: &[&str] = &[
     "scout",
 ];
 
+pub(crate) fn is_stage(role: &str) -> bool {
+    STAGES.contains(&role)
+}
+
 /// How much of a mode sits: an agent's call is standard unless it says otherwise, the owner's deep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -275,7 +279,8 @@ fn split(text: &str) -> Result<(&str, &str)> {
 }
 
 pub fn parse_mode(name: &str, text: &str) -> Result<Mode> {
-    let (head, text) = split(text)?;
+    let text = text.replace("\r\n", "\n");
+    let (head, text) = split(&text)?;
     let h: Head = toml::from_str(head).map_err(|e| Error::Other(format!("{name}: {e}")))?;
     if h.graph.first() != Some(&Stage::Find) || h.seat.is_empty() {
         return Err(Error::Other(format!(
@@ -298,7 +303,8 @@ pub fn parse_mode(name: &str, text: &str) -> Result<Mode> {
 }
 
 pub fn parse_role(name: &str, text: &str) -> Result<Role> {
-    let (head, text) = split(text)?;
+    let text = text.replace("\r\n", "\n");
+    let (head, text) = split(&text)?;
     let h: RoleHead = toml::from_str(head).map_err(|e| Error::Other(format!("{name}: {e}")))?;
     Ok(Role {
         name: name.into(),
@@ -398,5 +404,15 @@ mod tests {
             role(&sb.state, &repo, "bugs").unwrap().lenses,
             ["bugs", "impl"]
         );
+    }
+
+    #[test]
+    fn a_file_with_windows_line_ends_reads_the_same() {
+        let of = |name| BUILTIN.iter().find(|(n, _)| *n == name).unwrap().1;
+        let windows = |name| of(name).replace('\n', "\r\n");
+        let mode = parse_mode("review", &windows("review")).unwrap();
+        assert_eq!(mode, parse_mode("review", of("review")).unwrap());
+        let role = parse_role("bugs", &windows("bugs")).unwrap();
+        assert_eq!(role, parse_role("bugs", of("bugs")).unwrap());
     }
 }

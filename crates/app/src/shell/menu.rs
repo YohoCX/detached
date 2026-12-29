@@ -89,9 +89,9 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     }
     let update = Update::global(cx).read(cx);
     let version = update.release.as_ref()?.version.to_string();
-    let deb = update.install == Some(Install::Deb);
-    let ready = !deb && update.state == UpdateState::Ready;
-    let label = update_label(deb, &update.state, &version);
+    let packaged = update.install.as_ref().is_some_and(Install::packaged);
+    let ready = !packaged && update.state == UpdateState::Ready;
+    let label = update_label(packaged, &update.state, &version);
     let line = action_row("update", label, Icon::Refresh, |_, cx| {
         settings::open(cx, "updates");
     });
@@ -103,8 +103,8 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     })
 }
 
-fn update_label(deb: bool, state: &UpdateState, version: &str) -> String {
-    if deb {
+fn update_label(packaged: bool, state: &UpdateState, version: &str) -> String {
+    if packaged {
         return format!("Version {version} is out");
     }
     match state {

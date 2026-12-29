@@ -2539,11 +2539,7 @@ fn closing_an_interrupted_run_records_an_unreadable_finder_tree_as_kept(cx: &mut
     assert_eq!(state.ended, Some(End::Interrupted));
     assert_eq!(state.kept.len(), 1);
     assert_eq!(state.kept[0].0, "f1");
-    assert!(
-        state.kept[0].1.starts_with("detached-run/r1/f1 ("),
-        "{:?}",
-        state.kept
-    );
+    assert_eq!(state.kept[0].1, "detached-run/r1/f1");
     assert!(state.kept[0].2);
     assert!(finder.is_dir());
 }

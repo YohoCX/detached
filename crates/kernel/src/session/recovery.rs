@@ -154,6 +154,7 @@ impl Session {
             return;
         }
         drop_from_all(cx, previous.entity_id());
+        self.given = previous.update(cx, |s, _| s.given.take());
         if matches!(self.state, State::Ended(_)) {
             previous.update(cx, |s, cx| {
                 s.clear_recovery("take_over ended");
@@ -176,9 +177,9 @@ impl Session {
                 self.rules = take(&mut s.rules);
             }
             self.queue.append(&mut s.queue);
+            self.editing = s.editing.take();
             if s.restart_at.take().is_some() || self.renewal.replaces || s.is_passive() {
                 self.resume = take(&mut s.resume);
-                self.given = s.given.take();
                 self.retries = take(&mut s.retries);
                 self.assembly_resume = s.assembly_resume.take();
                 self.resume_at = s.resume_at.take();
@@ -203,7 +204,7 @@ impl Session {
         self.task(cx, async move |this, cx| {
             clock::until(at, cx).await;
             this.update(cx, |s, cx| {
-                if s.resume_at == Some(at) && s.state == State::Idle {
+                if s.resume_at == Some(at) && s.can_wait() {
                     s.try_now(cx);
                 }
             })
@@ -367,7 +368,7 @@ impl Session {
         if let Some(pending) = &mut self.steering {
             pending.return_on_rejection = true;
         }
-        if matches!(end, End::Closed | End::Trust) {
+        if self.cancelled || matches!(end, End::Closed | End::Trust) {
             self.given = None;
         }
         self.cancel_plugins();
@@ -435,6 +436,20 @@ impl Session {
         cx.notify();
     }
 
+    /// Files are being put back, or it is looked up which.
+    pub(super) fn restores(&self) -> bool {
+        let working = |i: &Item| {
+            matches!(
+                i,
+                Item::Changes {
+                    back: Back::Working,
+                    ..
+                }
+            )
+        };
+        self.items.iter().any(working)
+    }
+
     /// Lists what going back to before the turn of the `Changes` at `item` would change, or what
     /// undoing its restore would.
     pub fn restore(
@@ -447,6 +462,10 @@ impl Session {
             || Error::Other("The restore preview changed. Review the current preview.".into());
         if self.is_mirror() || self.busy() {
             return Task::ready(Err(stale()));
+        }
+        if self.restores() {
+            let why = "Files are still being put back. Try again in a moment.";
+            return Task::ready(Err(Error::Other(why.into())));
         }
         let Some(Item::Changes {
             repo,
@@ -542,6 +561,9 @@ impl Session {
                             Err(e) => restored.unwrap_or(Back::Failed(e.to_string())),
                         };
                         crate::invalidate::status_in(cx, &s.workspace, repo).detach();
+                    }
+                    if s.state == State::Idle && (!s.queue.is_empty() || s.wake_due.is_some()) {
+                        s.next_turn(cx);
                     }
                     cx.notify();
                 })

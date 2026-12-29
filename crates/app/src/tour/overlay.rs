@@ -10,7 +10,7 @@ use gpui_kit::{
     WindowId, anchored, canvas, deferred, div, point, px, size,
 };
 
-use kit::basis::{heading, panel, row, small, tiny};
+use kit::basis::{give_back, heading, panel, row, small, tiny};
 use kit::controls::{button, keys};
 use kit::tokens::{RING, height, radius, space, width};
 
@@ -65,9 +65,14 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
         let _start = cx.subscribe_in(
             &ctrl,
             window,
-            move |host: &mut TourOverlay, _, e: &Start, window, cx| {
+            move |_: &mut TourOverlay, _, e: &Start, window, cx| {
                 if e.window == id {
-                    host.begin(e.guide, e.steps.clone(), window, cx);
+                    let (guide, steps) = (e.guide, e.steps.clone());
+                    settings::close(cx);
+                    // Settings give the keyboard back first.
+                    cx.defer_in(window, move |host, window, cx| {
+                        host.begin(guide, steps, window, cx)
+                    });
                 }
             },
         );
@@ -122,7 +127,6 @@ impl TourOverlay {
         if steps.is_empty() {
             return;
         }
-        settings::close(cx);
         if self.active.is_none() {
             self.return_focus = window.focused(cx);
             let page = pages::current(window, cx);
@@ -216,7 +220,7 @@ impl TourOverlay {
             shell::set_menu(menu, window, cx);
         }
         if let Some(focus) = self.return_focus.take() {
-            window.focus(&focus, cx);
+            give_back(focus, window, cx);
         }
         cx.notify();
         window.refresh();

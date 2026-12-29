@@ -674,8 +674,8 @@ fn a_read_gives_cards_and_variables_and_drops_what_is_not_in_the_text() {
                 {"title": "nowhere"},
             ],
             "variables": [
-                {"name": "a", "state": "value", "text": long, "place": "In this file"},
-                {"name": "b", "state": "secret", "text": "s3cret"},
+                {"name": "a", "state": "value", "text": long, "source": long, "place": "In this file"},
+                {"name": "b", "state": "secret", "text": "s3cret", "source": "s3cret"},
                 {"name": "c", "state": "made", "text": "1", "from": 1},
                 {"name": "d", "state": "missing", "text": "s3cret", "from": 5},
                 {"name": "e", "state": "odd"},
@@ -712,6 +712,7 @@ fn a_read_gives_cards_and_variables_and_drops_what_is_not_in_the_text() {
                 text: "{\n}".into(),
             }],
             first: vec![1],
+            lacks: None,
         }]
     );
     let variables: Vec<_> = read.variables.iter().collect();
@@ -719,6 +720,10 @@ fn a_read_gives_cards_and_variables_and_drops_what_is_not_in_the_text() {
         panic!("{variables:?}");
     };
     assert_eq!(a.text.as_ref().unwrap().len(), MAX_LABEL_CHARS);
-    assert_eq!((&b.text, &d.text, d.from), (&None, &None, None));
+    assert_eq!(a.source.as_deref(), Some(long.as_str()));
+    assert_eq!(
+        (&b.text, &b.source, &d.text, d.from),
+        (&None, &None, &None, None)
+    );
     assert_eq!((c.text.as_deref(), c.from), (Some("1"), Some(1)));
 }

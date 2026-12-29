@@ -150,6 +150,21 @@ impl Forge {
         lock(&self.state).delay = ms;
     }
 
+    /// Holds back what is asked under a path with these words, until another call with None.
+    pub fn holds(&self, path: Option<&str>) {
+        lock(&self.state).held = path.map(Into::into);
+    }
+
+    /// Fails API paths containing `part` with 500; empty clears it.
+    pub fn fail(&self, part: &str) {
+        lock(&self.state).fail = part.into();
+    }
+
+    /// Answers changes with 502 and does not make them, while `on`.
+    pub fn breaks(&self, on: bool) {
+        lock(&self.state).broken = on;
+    }
+
     /// When true, GitLab `/trace` ignores `Range` headers and replies 200 with the full log.
     pub fn set_ignore_range(&self, ignore: bool) {
         lock(&self.state).ignore_range = ignore;
@@ -162,6 +177,17 @@ impl Forge {
         let p = projects.position(|p| p.forge == forge && p.path == path);
         let live = s.live.entry((p.expect("project exists"), mr)).or_default();
         live.reviewers.push(user.into());
+    }
+
+    /// Whether a merge request on GitLab asks to be squashed and to delete its branch.
+    pub fn ask_tidy(&self, path: &str, mr: u64, tidy: bool) {
+        let mut s = lock(&self.state);
+        let mut projects = s.projects.iter();
+        let p = projects.position(|p| p.forge == Kind::Gitlab && p.path == path);
+        s.live
+            .entry((p.expect("project exists"), mr))
+            .or_default()
+            .tidy = tidy;
     }
 
     /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
@@ -228,6 +254,9 @@ pub(crate) struct State {
     pub requests: Vec<Request>,
     pub writes: Vec<Write>,
     pub delay: u64,
+    held: Option<String>,
+    fail: String,
+    broken: bool,
     /// The last id given to a new pipeline, job or review.
     pub next: u64,
     /// By project index and MR number.
@@ -269,6 +298,24 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The state again once an answer under `path` may go.
+fn slowed<'a>(
+    s: MutexGuard<'_, State>,
+    state: &'a Mutex<State>,
+    path: &str,
+) -> MutexGuard<'a, State> {
+    let mut delay = Duration::from_millis(s.delay);
+    drop(s);
+    loop {
+        thread::sleep(delay);
+        let s = lock(state);
+        if !s.held.as_ref().is_some_and(|held| path.contains(held)) {
+            return s;
+        }
+        delay = Duration::from_millis(5);
+    }
+}
+
 fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     let ok = || Reply::json(200, Value::Null);
     let mut s = lock(state);
@@ -292,10 +339,7 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         _ => {}
     }
     if req.path.contains(".git/") {
-        let delay = Duration::from_millis(s.delay);
-        drop(s);
-        thread::sleep(delay);
-        s = lock(state);
+        s = slowed(s, state, &req.path);
     }
     if let Some(r) = mrs::control(&mut s, req) {
         return r;
@@ -321,10 +365,7 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
             path: path.clone(),
         });
         s.answering += 1;
-        let delay = Duration::from_millis(s.delay);
-        drop(s);
-        thread::sleep(delay);
-        let mut s = lock(state);
+        let mut s = slowed(s, state, &req.path);
         s.answering -= 1;
         if !jira::check_auth(&s.jira, cloud, req) {
             return Reply::json(401, json!({ "errorMessages": ["Unauthorized"] }));
@@ -354,10 +395,7 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         path: path.clone(),
     });
     s.answering += 1;
-    let delay = Duration::from_millis(s.delay);
-    drop(s);
-    thread::sleep(delay);
-    let mut s = lock(state);
+    let mut s = slowed(s, state, &req.path);
     s.answering -= 1;
     if gh.is_some() && req.header("authorization") != Some("Bearer ghe-token") {
         return Reply::json(401, json!({ "message": "Bad credentials" }));
@@ -365,10 +403,16 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     if gh.is_none() && req.header("private-token") != Some("gitlab-token") {
         return Reply::json(401, json!({ "message": "401 Unauthorized" }));
     }
+    if !s.fail.is_empty() && path.contains(&s.fail) {
+        return Reply::json(500, json!({ "message": "500 Internal Server Error" }));
+    }
     let query = req.body["query"]
         .as_str()
         .is_some_and(|q| q.starts_with("query"));
     if req.method != "GET" && !query {
+        if s.broken {
+            return Reply::json(502, json!({ "message": "Bad gateway" }));
+        }
         let (method, body) = (req.method.clone(), req.body.clone());
         s.writes.push(Write { method, path, body });
     }

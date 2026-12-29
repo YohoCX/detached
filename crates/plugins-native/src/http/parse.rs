@@ -75,6 +75,13 @@ impl Request {
         scripts.filter_map(|script| script.read.as_ref().ok())
     }
 
+    /// The names its scripts set for it alone, in time to be sent.
+    pub fn own(&self) -> impl Iterator<Item = &String> {
+        let before = self.before.iter();
+        let notes = before.filter_map(|script| script.read.as_ref().ok());
+        notes.flat_map(|notes| &notes.own)
+    }
+
     pub fn has_type(&self, kind: &str) -> bool {
         self.headers.iter().any(|(_, name, value)| {
             name.eq_ignore_ascii_case("content-type")

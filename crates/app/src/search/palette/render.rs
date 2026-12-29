@@ -1,6 +1,5 @@
 //! The palette over the window and its keys.
 
-use kernel::own::own;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt;
@@ -12,10 +11,9 @@ use kit::controls::field;
 use kit::input::{Enter, Escape, MoveDown, MoveUp};
 use kit::patterns::palette;
 
-use super::items::resolve_sel;
 use super::{
     AttachExternalDoc, HandoverPlaces, Item, Mode, NextGroup, Palette, PaletteMoveDown,
-    PaletteMoveUp, PrevGroup, Row, RowMenu, Search, close, scope,
+    PaletteMoveUp, PrevGroup, Row, RowMenu, close, scope,
 };
 use crate::actions;
 use crate::keymap;
@@ -45,7 +43,7 @@ impl Palette {
         let this = cx.entity();
         let scope = scope(cx);
         let pick = move |next, window: &mut Window, cx: &mut gpui_kit::App| {
-            own::<Search>(cx).scope = next;
+            super::super::set_scope(next, cx);
             let input = this.read(cx).input.clone();
             input.update(cx, |s, cx| s.focus(window, cx));
         };
@@ -54,18 +52,14 @@ impl Palette {
 
     fn handover_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
-        let trigger = self.return_focus.take().and_then(|f| f.upgrade());
         close(cx);
-        if let Some(trigger) = trigger {
-            window.focus(&trigger, cx);
-        }
         crate::repos::open_places_sessions(query, window, cx);
     }
 
     /// The menu of the lit chat.
     fn row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let lit = rows.get(resolve_sel(&rows, self.sel));
+        let lit = rows.get(self.lit(&rows, cx));
         if let Some(Item::Chat(_, _, chat)) = lit.map(|r| &r.item) {
             let at = self.spot.get().bottom_left();
             self.chat_menu(chat, at, window, cx);
@@ -90,7 +84,7 @@ impl Render for Palette {
             return div();
         };
         let rows = Rc::new(self.rows(window, cx));
-        self.sel = resolve_sel(&rows, self.sel);
+        self.sel = self.lit(&rows, cx);
         let title = mode.title();
         let typed = !self.input.read(cx).value().trim().is_empty();
         let repos = (mode == Mode::File).then(|| self.repo_menu(cx)).flatten();
@@ -155,11 +149,11 @@ impl Palette {
                 this.jump(jump.0, w, cx);
                 cx.stop_propagation();
             }))
-            .when(mode == Mode::Tabs, |d| {
+            .when(mode == Mode::Tabs && super::super::held(cx), |d| {
                 d.on_modifiers_changed(cx.listener(
                     |this, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
                         if !e.modifiers.control {
-                            this.choose(this.sel, w, cx);
+                            this.choose(w, cx);
                         }
                     },
                 ))
@@ -169,8 +163,7 @@ impl Palette {
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                let sel = resolve_sel(&this.rows(window, cx), this.sel);
-                this.choose(sel, window, cx);
+                this.choose(window, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, w, cx| {

@@ -16,7 +16,7 @@ mod places;
 pub use places::{
     Environments, Level, Place, environments, open_to_agents, places, set_open_to_agents,
 };
-pub(crate) use places::{adopt, prune, remove_workspace};
+pub(crate) use places::{adopt, copy_repo, prune, remove_workspace};
 
 /// Settings' block: profile -> its variables' names.
 pub const BLOCK: &str = "envProfiles";
@@ -70,6 +70,26 @@ pub fn save_in(
             return Err(Error::Other(format!("{profile} is there already.")));
         }
         merged(old.as_ref(), vars)
+    })
+}
+
+/// Saves `vars` over those that had the names `was`; one added since stays.
+pub fn save_over(
+    state: &AppState,
+    place: &Place,
+    profile: &str,
+    vars: &[(String, String)],
+    was: &[String],
+) -> Result<()> {
+    check_vars(vars)?;
+    edit(state, place, profile, |old| {
+        let mut values = merged(old.as_ref(), vars)?;
+        for (name, value) in old.into_iter().flatten() {
+            if !was.contains(&name) {
+                values.entry(name).or_insert(value);
+            }
+        }
+        Ok(values)
     })
 }
 

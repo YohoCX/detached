@@ -1,7 +1,9 @@
 //! What the list of tasks tells a person.
 
-use crate::common;
-use crate::hand::everywhere;
+use detached_core::sessions::tasks::State;
+
+use crate::common::{self, mission::topic};
+use crate::hand::{Person, everywhere};
 use crate::work::begins_over;
 
 /// The lead gives a task to a worker, which ends each turn without a report.
@@ -97,3 +99,36 @@ fake: act {"action": "track", "args": {"items": [{"title": "Look around", "brief
         me.sees("done.txt");
     }
 );
+
+everywhere!(words_for_a_task_stay_until_it_has_them, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        common::step_by_step(sb);
+        common::pushed(sb, "web");
+        let topic = topic(sb, &["api"]);
+        topic.add_task(sb, "Pick the currency", State::Waiting);
+        of = Some(topic);
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.press("Answer");
+    me.types("Euro");
+    me.finds_written("Euro");
+    me.goes_to("Home");
+    me.restarts();
+    me.press("Retry payments");
+    me.press("Answer");
+    me.finds_written("Euro");
+    if place == Place::OtherMachine {
+        me.loses_the_line_at("enter");
+        me.comes_to_rest();
+        me.has_the_line_again();
+        me.finds_written("Euro");
+        me.press_field("A task");
+    }
+    me.key("enter");
+    me.sees_no("Waits for you");
+    me.press("Add a task");
+    let look = me.stands_still();
+    assert!(!look.holds("Euro"), "{}", look.describe());
+});

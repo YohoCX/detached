@@ -9,11 +9,14 @@ use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::doc::DiffDoc;
 use kernel::resource::Interest;
+use kit::Tone;
+use kit::controls::button;
 use kit::diff::{File, Line, Mode, State};
 use kit::highlight::Language;
+use kit::patterns::{Banner, banner};
 
 use super::content::describe;
-use super::lines::{LineChange, line_changes, order, starts};
+use super::lines::{LineChange, count, line_changes, order, starts};
 
 pub(crate) enum Shown {
     Reading,
@@ -32,12 +35,16 @@ pub(crate) struct Patch {
     /// What `state` shows, by the patch it came from.
     pub(crate) of: Option<FilePatch>,
     pub(crate) shown: Shown,
+    /// Why the last reading failed, while an earlier one shows.
+    error: Option<SharedString>,
     pub(crate) state: Entity<State>,
     pub(crate) changes: Rc<Vec<LineChange>>,
     /// A new file or a deleted one, which has nothing for the other column.
     pub(crate) whole: bool,
     /// The line to open at in place of the first change.
     at: Option<Line>,
+    /// The file whose text is shown, until that of `doc` is read.
+    pub(crate) shown_of: Option<DiffDoc>,
     _read: Task<()>,
 }
 
@@ -100,10 +107,12 @@ impl Patch {
             patch: None,
             of: None,
             shown: Shown::Reading,
+            error: None,
             state: cx.new(|cx| State::new(Mode::Unified, cx)),
             changes: Rc::default(),
             whole: false,
             at: None,
+            shown_of: None,
             _read: Task::ready(()),
         }
     }
@@ -120,6 +129,7 @@ impl Patch {
         self.doc = doc;
         self.at = at;
         self.of = None;
+        self.error = None;
         self.changes = Rc::default();
         self._read = Task::ready(());
         self.landed(cx);
@@ -142,9 +152,29 @@ impl Patch {
         }
     }
 
+    /// Lines added and removed.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let all = self.changes.iter();
+        all.fold((0, 0), |(new, old), c| {
+            (new + count(c.new), old + count(c.old))
+        })
+    }
+
+    pub(crate) fn failed(&self) -> Option<Banner> {
+        let (error, patch) = (self.error.clone()?, self.patch.as_ref()?.resource().clone());
+        let again = button("diff.again", "Read it again")
+            .on_click(move |_, _, cx| patch.update(cx, |patch, cx| patch.refresh(cx)));
+        Some(banner("diff.failed", error).tone(Tone::Bad).button(again))
+    }
+
     /// The first line that differs.
     pub(crate) fn first_change(&self) -> Option<Line> {
         starts(&self.changes).first().copied()
+    }
+
+    /// Where `line` stands in the new file.
+    pub(crate) fn new_line(&self, line: Line) -> usize {
+        order(&self.changes, line).0
     }
 
     /// The change after `at` or before it, round the end.
@@ -176,10 +206,13 @@ impl Patch {
         let Some(patch) = loaded.value.clone() else {
             if let Some(error) = &loaded.error {
                 self.shown = Shown::Words(error.clone().into());
+                self.shown_of = self.doc.clone();
             }
             return;
         };
+        self.error = loaded.error.clone().map(Into::into);
         if self.of.as_ref() == Some(&patch) {
+            self._read = Task::ready(());
             return;
         }
         let path = doc.path.clone();
@@ -205,6 +238,7 @@ impl Patch {
         self.whole = matches!(&patch, FilePatch::Patch(text)
             if gone(text) || head(text).any(|line| line == "--- /dev/null"));
         self.of = Some(patch);
+        self.shown_of = self.doc.clone();
         self.changes = Rc::new(changes);
         self.shown = match file {
             Ok(file) => {

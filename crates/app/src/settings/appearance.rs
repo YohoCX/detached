@@ -3,16 +3,18 @@
 use std::path::Path;
 
 use detached_core::os;
+use detached_core::owner::DisplayEnv;
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE};
-use gpui_kit::base::RadioGroup;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kit::Tone;
 use kit::controls::{button, segmented, toggle};
-use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
+use kit::patterns::{
+    motion_toggle, said, setting, settings, settings_page, stepper, theme_tile, theme_tiles,
+};
 use kit::theme::file::File;
 use kit::tokens::space;
 
@@ -51,9 +53,9 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
 
 fn open_folder(cx: &mut App) {
     let dir = kernel::core(cx).config_dir.join("themes");
-    let open = |dir: &Path| {
+    let open = |dir: &Path, on: Option<&DisplayEnv>| {
         appearance::seed(dir)?;
-        os::open_path(dir)
+        os::open_path(dir, on)
     };
     notice_failure(outside(dir, open, cx), cx);
 }
@@ -70,27 +72,17 @@ impl Page {
                 .picked(name == current)
                 .on_click(move |_, _, cx| appearance::choose(&name, cx))
         });
-        RadioGroup::new("settings.theme")
-            .aria_label("Theme")
-            .grid()
-            .grid_cols(4)
-            .gap(space::LG)
-            .children(tiles)
+        theme_tiles(4, tiles)
     }
 }
 
 fn backgrounds(cx: &App) -> impl IntoElement + use<> {
     let now = ground::background(cx);
-    let still = !now.ground.moves();
-    let motion = toggle("settings.ground.motion", "Motion")
-        .on(now.motion && !still)
-        .disabled(still)
-        .when(still, |t| t.tip("This background does not move"))
-        .on_change(|on, _, cx| {
-            let mut to = ground::background(cx);
-            to.motion = on;
-            ground::set_background(to, cx);
-        });
+    let motion = motion_toggle("settings.ground.motion", &now, |on, _, cx| {
+        let mut to = ground::background(cx);
+        to.motion = on;
+        ground::set_background(to, cx);
+    });
     let behind = toggle("settings.ground.behind", "Behind the chat")
         .on(now.behind_chat)
         .on_change(|on, _, cx| {
@@ -157,7 +149,7 @@ impl Render for Page {
         let pinches = ["Enlarge the picture", "Change the text size"];
         let pinch = segmented("settings.pinch", "Pinch", pinches)
             .picked(appearance::pinch_text(cx).into())
-            .on_pick(|n, window, cx| appearance::set_pinch_text(n == 1, window, cx));
+            .on_pick(|n, _, cx| appearance::set_pinch_text(n == 1, cx));
         let files = setting("settings.files", "Theme files")
             .about("Each file is a theme over the one it extends; an edit shows at once")
             .control(

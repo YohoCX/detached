@@ -49,7 +49,9 @@ pub use schema::{
     SettingKind, SettingValue, TAB_ICONS, Tab, Worktree,
 };
 use validate::{MAX_FILE_EXT_LEN, MAX_FILE_EXTENSIONS, valid_file_ext, valid_file_name};
-use validate::{bare, check_runner, consent_files, inside, manifest, needs_consent};
+use validate::{
+    bare, check_runner, consent_files, inside, manifest, manifest_to_install, needs_consent,
+};
 pub(crate) use validate::{id, setting_key, valid};
 
 pub const BLOCK: &str = "plugins";
@@ -268,7 +270,7 @@ pub(crate) fn install_from(
 ) -> Result<Plugin> {
     let from = from.canonicalize()?;
     let (files, links) = source.read(&from)?;
-    let m = manifest(&files, &links)?;
+    let m = manifest_to_install(&files, &links)?;
     let settings = crate::settings::lock(state)?;
     let root = root(state, scope)?;
     let dir = root.join(&m.id);
@@ -312,7 +314,7 @@ pub(crate) fn replace_from(
     let dir = home(state, p)?;
     let from = from.canonicalize()?;
     let (files, links) = source.read(&from)?;
-    if manifest(&files, &links)?.id != p.manifest.id {
+    if manifest_to_install(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
     // Windows moves no folder that a program runs in.

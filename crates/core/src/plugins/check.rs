@@ -19,7 +19,7 @@ pub use files::{FileCaseReport, FileRunReport, FilesTestReport};
 pub use runner::{HookRunReport, HookTestReport, TrackerSmokeReport};
 
 use super::mcp::{self, Server, ToolInfo};
-use super::{MAX, Manifest, expand_plugin_dir, id, manifest, other, program};
+use super::{MAX, Manifest, expand_plugin_dir, id, manifest, other};
 use crate::error::Result;
 use crate::proc;
 use crate::state::Cancel;
@@ -219,6 +219,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "detail",
         "url",
         "poll_secs",
+        "icon",
     ];
     const ACTION: &[&str] = &["id", "title", "run", "confirm"];
     const GLOBAL_ACTION: &[&str] = &["id", "title", "run", "confirm", "output"];
@@ -511,7 +512,7 @@ pub fn test_plugin(dir: &Path, opts: &TestOptions, cancel: &Cancel) -> Result<Te
         .map(|(_, v)| v.as_os_str())
         .unwrap_or_default();
     let spec = proc::Spec {
-        program: program(&dir, &mcp_def.run[0], path)?,
+        program: runner::resolve_program(&dir, &m, &mcp_def.run[0], path, cancel)?,
         args: mcp_def.run[1..]
             .iter()
             .map(|a| expand_plugin_dir(a, &dir))

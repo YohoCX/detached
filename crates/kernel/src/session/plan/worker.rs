@@ -13,7 +13,7 @@ use futures::channel::oneshot;
 use gpui::{App, AsyncApp};
 
 use super::super::access::Step;
-use super::super::{End, Item, Session, State, Worker, limits, work};
+use super::super::{End, Item, PromptState, Session, State, Worker, limits, work};
 use super::run::{Open, Run};
 use crate::settings::Settings;
 use crate::{blocking, inbox};
@@ -92,7 +92,8 @@ impl Run {
 
     async fn worked(&self, cx: &mut AsyncApp, open: &Open) -> Result<Turn, Stuck> {
         let Open { list, task, run } = open;
-        let past = run.worker.clone();
+        let provider = cx.update(|cx| provider_of(crate::core(cx), list, task));
+        let past = (run.worker.clone()).filter(|_| run.worker_is_of(&provider));
         let ready = cx.update(|cx| {
             let core = crate::core(cx).clone();
             let (owner, run) = (self.owner.clone(), run.clone());
@@ -136,7 +137,9 @@ impl Run {
                 plugins,
                 cx,
             );
-            self.control(cx).worker = Some(worker.session.downgrade());
+            let control = self.control(cx);
+            control.given = vec![(None, run.notes.clone())];
+            control.worker = Some(worker.session.downgrade());
             Ok(worker)
         });
         let mut worker = match worker {
@@ -158,7 +161,8 @@ impl Run {
         open: &Open,
         prompt: String,
     ) -> Result<Turn, Stuck> {
-        let past = open.run.worker.as_ref();
+        let provider = worker.session.read_with(cx, |s, _| s.spec.provider.id);
+        let past = (open.run.worker.as_ref()).filter(|_| open.run.worker_is_of(provider));
         let id = match worker.ready(cx).await {
             Ok(id) => id,
             Err(why) if past.is_some() => {
@@ -192,16 +196,28 @@ impl Run {
             worker.begin(prompt, None, cx);
             Ok(())
         })?;
-        let (notes, mut heard) = (open.run.notes.len(), None);
+        let (notes, mut heard) = (open.run.notes.clone(), None);
         let has_it = |cx: &mut App| {
             heard = Some(self.saving(cx, move |_, run| {
-                run.worker = Some(id);
-                run.notes.drain(..notes.min(run.notes.len()));
+                (run.worker, run.provider) = (Some(id), Some(provider.into()));
+                run.told(&notes);
             }));
         };
         worker.finish(cx, has_it).await;
         if let Some(heard) = heard {
             heard.await?;
+        }
+        let told = cx.update(|cx| {
+            let given = std::mem::take(&mut self.control(cx).given);
+            let s = worker.session.read(cx);
+            let has = |id: Option<String>| s.prompt_state(&id?).filter(|p| *p == PromptState::Sent);
+            let told = given
+                .into_iter()
+                .filter(|(id, _)| has(id.clone()).is_some());
+            told.flat_map(|(_, notes)| notes).collect::<Vec<_>>()
+        });
+        if !told.is_empty() {
+            self.save(cx, move |_, run| run.told(&told)).await?;
         }
         let reset = cx.update(|cx| {
             let s = worker.session.read(cx);

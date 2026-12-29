@@ -223,11 +223,47 @@ pub fn create<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -
 
 /// Writes `def` over the one of its name, or as a new item where the repo's Sharing page puts them.
 pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> Result<()> {
-    let repo = repo.into();
+    put(state, repo.into(), None, def)
+}
+
+/// Writes `def`, made from `was`, unless somebody changed the definition since; when only `agents`
+/// is new, it is set on what stands now.
+pub fn change<'a>(
+    state: &AppState,
+    repo: impl Into<At<'a>>,
+    was: &Definition,
+    def: &Definition,
+) -> Result<()> {
+    put(state, repo.into(), Some(was), def)
+}
+
+fn put(state: &AppState, repo: At, was: Option<&Definition>, def: &Definition) -> Result<()> {
     crate::knowledge::require_writable(state, repo.path)?;
-    let files = definition_file(def)?;
     let store = RepoStore::open(state, repo.path)?;
     let name = format!("{}{EXT}", def.name);
+    let lock = state.locks.get(&store.local);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut def = def.clone();
+    if let Some(was) = was {
+        let agents = def.agents;
+        let with = |of: &Definition| Definition {
+            agents,
+            ..of.clone()
+        };
+        let only_agents = agents != was.agents && def == with(was);
+        match entry(state, repo, &def.name)?.map(|e| e.def) {
+            Some(Err(Unusable::NotAccepted)) => {}
+            Some(Ok(now)) if only_agents => def = with(&now),
+            Some(Ok(now)) if now == *was => {}
+            _ => {
+                return Err(Error::Other(format!(
+                    "{} changed meanwhile, so nothing was saved.",
+                    def.name
+                )));
+            }
+        }
+    }
+    let files = definition_file(&def)?;
     match find(state, &store, &def.name)? {
         Some(item) if !item.trusted => Err(Error::Other(format!(
             "Accept {} on the Sharing page before changing it.",
@@ -237,8 +273,8 @@ pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> 
             store::atomic(&item.path, &files[Path::new("")])?;
             store::remember(state, &item.path, &store::hash(&files, &Default::default()))
         }
-        None if repo_defaults::own_check(state, repo, &store, def)? => Ok(()),
-        None => store.write(state, Kind::Processes, &name, &files),
+        None if repo_defaults::own_check(state, repo, &store, &def)? => Ok(()),
+        None => store.write_locked(state, Kind::Processes, &name, &files),
     }
 }
 
@@ -301,6 +337,8 @@ pub fn check(def: &Definition) -> Result<()> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     Line(String),
+    /// A line not ended yet, a question say; the next `Open` or `Line` takes its place.
+    Open(String),
     /// A line matched the readiness pattern; once.
     Ready,
     /// The leader's code, None after a signal; once what it started has ended too, and after the
@@ -343,6 +381,8 @@ impl Given {
 pub struct Stopper {
     pid: u32,
     ended: Arc<(Mutex<bool>, Condvar)>,
+    #[cfg(unix)]
+    session: Arc<crate::os::Session>,
     #[cfg(windows)]
     job: Arc<crate::proc::job::Job>,
 }
@@ -490,7 +530,7 @@ impl Stopper {
         self.pid
     }
 
-    /// Asks its process group to end, kills it after `proc::GRACE`; returns once all of it ended.
+    /// Asks its session to end, kills it after `proc::GRACE`; returns once all of it ended.
     /// On Windows its job is ended at once.
     pub fn stop(&self) {
         for term in [true, false] {
@@ -498,7 +538,7 @@ impl Stopper {
                 return;
             }
             #[cfg(unix)]
-            crate::os::kill(self.pid, term);
+            self.session.signal(term);
             #[cfg(windows)]
             let _ = (term, self.job.kill());
             if self.ended(crate::proc::GRACE) {

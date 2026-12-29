@@ -24,11 +24,13 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::ui_state;
 use kernel::workset;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, column, scroll};
+use kit::controls::button;
 use kit::fmt::count;
 use kit::patterns::{Section, empty, list_row, section};
 use kit::tokens::space;
@@ -36,7 +38,7 @@ use kit::tokens::space;
 use super::state::agents_work;
 use super::team::councils::Councils;
 use super::{checks, team};
-use crate::dock::{self, DocKind, chat_comes, chat_in_sight};
+use crate::dock::{self, DocKind, chat_comes, chat_in_sight, focus_seen};
 use crate::pages::Badge;
 use facts::{Facts, set};
 use next::{Act, Next};
@@ -64,7 +66,7 @@ pub(super) fn folded(name: &str, all_done: bool, cx: &App) -> bool {
         || all_done && !cx.try_global::<Opened>().is_some_and(opened)
 }
 
-pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut App) {
+pub(super) fn set_folded(name: &str, folded: bool, cx: &mut App) {
     let key = format!("mission.fold.{name}");
     let slot = fold_slot(name, cx);
     if folded {
@@ -74,7 +76,7 @@ pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut
         ui_state::remove(&key, cx);
         cx.default_global::<Opened>().0.insert(slot);
     }
-    window.refresh();
+    cx.refresh_windows();
 }
 
 /// The panel's first tab.
@@ -172,7 +174,6 @@ impl Mission {
             .map(|id| workset::overlaps(cx, &id));
         if self.overlaps.as_ref().map(Interest::resource) != overlaps.as_ref() {
             self.overlaps = overlaps.map(|o| Interest::shared_view(o, cx));
-            self.message = false;
         }
         self.tasks.follow(cx);
         self.councils.follow(cx);
@@ -204,18 +205,28 @@ impl Mission {
 
     /// What other missions change in the same places.
     fn elsewhere(&self, cx: &App) -> Option<Section> {
-        let overlaps = self.overlaps.as_ref()?.loaded(cx)?.value.as_ref()?;
+        let compared = self.overlaps.as_ref()?;
+        let known = compared.known(cx);
+        let overlaps = match known {
+            Known::Is(overlaps, _) => &overlaps[..],
+            _ => &[],
+        };
         let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
         let rows = overlaps.iter().enumerate().map(|(i, o)| {
             let what = match o.conflicts.len() {
                 0 => count(o.paths.len(), "file", "files"),
                 n => count(n, "conflict", "conflicts"),
             };
-            let of = w
-                .sessions()
-                .iter()
-                .find(|s| s.name == o.session || s.id == o.session);
-            let id = of.map(|s| s.id.clone());
+            let workspace = o.workspace.as_ref().unwrap_or(&scope.workspace).clone();
+            let there = ScopeId {
+                workspace,
+                ..scope.clone()
+            };
+            // 0.11.3 sends only the name.
+            let mut others = (w.sessions().iter()).filter(|s| s.id != w.session_id());
+            let named = || Some(others.find(|s| s.name == o.session)?.id.clone());
+            let id = o.session_id.clone().or_else(named);
             let order = (o.merge_order.len() > 1)
                 .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
             let said: Vec<_> = order.into_iter().chain(places(o)).collect();
@@ -225,11 +236,26 @@ impl Mission {
                 .under(said.join(" · "))
                 .tip(said.join("\n"));
             match id {
-                Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
+                Some(id) if there == scope => {
+                    row.on_click(move |_, w, cx| super::api::resume(&id, w, cx))
+                }
+                Some(id) => row.on_click(move |_, w, cx| {
+                    crate::repos::open_place(there.clone(), Some(id.clone()), w, cx);
+                }),
                 None => row,
             }
         });
-        let rows: Vec<_> = rows.collect();
+        let failed = known.error().map(|why| {
+            let compared = compared.resource().clone();
+            let again = button("mission.overlaps.again", "Try again")
+                .quiet()
+                .on_click(move |_, _, cx| compared.update(cx, |r, cx| r.refresh(cx)));
+            list_row("mission.overlaps.failed", "Could not be compared")
+                .tone(Tone::Dim)
+                .under(why.to_owned())
+                .offers(again)
+        });
+        let rows: Vec<_> = rows.chain(failed).collect();
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
 }

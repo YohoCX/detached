@@ -145,6 +145,7 @@ pub(super) fn insert(scope: ScopeId, chat: Entity<Chat>, cx: &mut App) {
     wake_host(cx);
 }
 
+/// What was written in it and waits is put by with its conversation.
 pub fn close(chat: &Entity<Chat>, cx: &mut App) {
     let data = chat.read(cx);
     if data.is_mirror() {
@@ -156,6 +157,10 @@ pub fn close(chat: &Entity<Chat>, cx: &mut App) {
     }
     wake_host(cx);
     chat.update(cx, |chat, cx| {
+        let said = chat.conversation(cx).map(str::to_owned);
+        if let Some(id) = said.filter(|_| !chat.put_away(cx)) {
+            chat.put_by(&id, cx);
+        }
         chat.end(cx);
         chat.forget_kept(cx);
     });
@@ -164,9 +169,6 @@ pub fn close(chat: &Entity<Chat>, cx: &mut App) {
 /// Closes the chat and puts what was said in it in History.
 pub(crate) fn end(chat: &Entity<Chat>, cx: &mut App) -> Task<Result<()>> {
     let said = chat.read(cx).conversation(cx).map(str::to_owned);
-    if let Some(id) = &said {
-        chat.update(cx, |chat, cx| chat.put_by(id, cx));
-    }
     close(chat, cx);
     match said {
         Some(id) => session::archive(id, true, cx),

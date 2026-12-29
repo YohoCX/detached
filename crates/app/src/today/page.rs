@@ -7,8 +7,8 @@ use detached_core::api::SessionBase;
 use detached_core::sessions::acceptance::Row;
 use detached_core::types::MrFilter;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::forge::Listed;
 use kernel::resource::Interest;
@@ -64,15 +64,11 @@ impl Today {
             kernel::council::live::observe_all(cx, |_, cx| cx.notify()),
             kernel::council::fixes::observe_all(cx, |_, cx| cx.notify()),
             acceptance::observe_all(cx, |_, cx| cx.notify()),
-            cx.observe_window_activation(window, |_, window, cx| {
-                away::activated(window.is_window_active(), cx);
-                cx.notify();
-            }),
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         ];
-        away::activated(true, cx);
         Self {
             field: cx.new(|cx| Field::new(window, cx)),
-            picks: AskPicks::default(),
+            picks: AskPicks::new(cx.focus_handle(), false),
             confirm: None,
             reviews: HashMap::new(),
             previews: HashMap::new(),
@@ -156,6 +152,7 @@ impl Today {
     /// Keeps the page fresh, and lets go of all it holds once another one is open.
     fn watch(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let mut due = cx.background_executor().now();
             loop {
                 let pause = this.update_in(cx, |this, window, cx| {
                     if !pages::is_open(pages::TODAY, window, cx) {
@@ -167,7 +164,12 @@ impl Today {
                         this.shown = None;
                         return None;
                     }
-                    this.follow(cx);
+                    // The seconds of what works only draw; what changes is followed by itself.
+                    let now = cx.background_executor().now();
+                    if now >= due {
+                        this.follow(cx);
+                        due = now + CALM;
+                    }
                     cx.notify();
                     let works = work::any_working(cx);
                     Some(if works { SECOND } else { CALM })
@@ -188,7 +190,8 @@ impl Today {
             .px(space::SM)
             .child(tiny("Needs you").faint())
             .child(tiny(needs.len().to_string()).faint());
-        column().gap(space::SM).child(head).children(cards)
+        let list = column().track_focus(self.picks.focus());
+        list.gap(space::SM).child(head).children(cards)
     }
 }
 

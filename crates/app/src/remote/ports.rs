@@ -59,6 +59,8 @@ type ForwardOpener = Rc<dyn Fn(String, u16, u16, &App) -> Task<Result<Forward>>>
 
 struct Entry {
     local: u16,
+    /// The port one chose, or got at first; `local` is another one while it is taken.
+    wish: u16,
     state: ForwardState,
     active: usize,
     last_error: Option<String>,
@@ -132,10 +134,8 @@ impl Forwards {
     fn saved_for(&self, host_id: &str) -> Vec<(u16, u16)> {
         self.entries
             .iter()
-            .filter(|((id, _), entry)| {
-                id == host_id && !matches!(entry.state, ForwardState::Failed(_))
-            })
-            .map(|((_, remote), entry)| (*remote, entry.local))
+            .filter(|((id, _), _)| id == host_id)
+            .map(|((_, remote), entry)| (*remote, entry.wish))
             .collect()
     }
 
@@ -411,6 +411,7 @@ impl Forwards {
             key.clone(),
             Entry {
                 local: requested,
+                wish: requested,
                 state: ForwardState::Starting,
                 active: 0,
                 last_error: None,
@@ -434,8 +435,7 @@ impl Forwards {
                 match result {
                     Ok(forward) => {
                         let bound = forward.local;
-                        let fell_back = requested != 0 && bound != requested;
-                        if fell_back {
+                        if bound != requested {
                             kernel::activity::say(
                                 format!(
                                     "Port {requested} was in use; forwarding :{remote} on localhost:{bound}"
@@ -448,8 +448,8 @@ impl Forwards {
                         let mut error_rx = forward.last_error.clone();
                         let active = *active_rx.borrow();
                         let online = Self::host_online(&host_id, cx);
-                        entry.local = bound;
-                        entry.active = active;
+                        (entry.local, entry.active) = (bound, active);
+                        entry.wish = if local == 0 { bound } else { local };
                         entry.last_error = None;
                         entry.state = if online {
                             ForwardState::Listening
@@ -521,7 +521,7 @@ impl Forwards {
                         });
                         entry.forward = Some(forward);
                         entry._watch = Some(watch);
-                        if persist || fell_back {
+                        if persist {
                             this.persist_host(&host_id, cx);
                         }
                         if let Some(url) = open {

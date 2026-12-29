@@ -155,7 +155,9 @@ pub(super) fn edit_worktree(
         }
     };
     let repos = Workspace::get(cx).repos_in(scope);
-    let Some(info) = repos.iter().find(|r| r.path == repo) else {
+    // The main checkout itself may lie outside the folders of the workspace.
+    let of_main = || (repos.iter()).find(|r| r.worktree_of.as_ref() == Some(&repo));
+    let Some(info) = repos.iter().find(|r| r.path == repo).or_else(of_main) else {
         return Task::ready(Err(Error::Other(
             "The repository is no longer listed".into(),
         )));
@@ -248,8 +250,28 @@ mod tests {
         assert!(matches!(refused, WriteOutcome::Refused(e) if e.to_string().contains("make")));
         assert!(tree.join("draft").exists());
         cx.update(|cx| workset::register_shell_blocker(cx, |_, _| None));
+        #[cfg(unix)]
+        let (ptys, shell, ws) = {
+            use detached_core::proc::pty::CommandBuilder;
+
+            let ptys = cx.read(crate::pty::Ptys::get);
+            ptys.set_emulator(|_| {
+                Ok(crate::pty::Emulator {
+                    change: Box::new(|_| {}),
+                    snapshot: None,
+                })
+            });
+            let ws = scope.id().workspace.clone();
+            let place = crate::pty::Place::new(ws.clone(), tree.clone());
+            let sh = Some(CommandBuilder::new("/bin/sh"));
+            let shell = ptys.open_shell(place, sh, None).unwrap();
+            assert!(ptys.keeps(&ws, shell));
+            (ptys, shell, ws)
+        };
         assert!(matches!(remove(cx), WriteOutcome::Confirmed(_)));
         assert!(!tree.exists());
+        #[cfg(unix)]
+        assert!(!ptys.keeps(&ws, shell));
     }
 
     #[gpui::test]

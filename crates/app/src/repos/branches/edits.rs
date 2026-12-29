@@ -9,17 +9,17 @@ use detached_core::types::{DeleteResult, RemoteBranch};
 use futures::channel::mpsc;
 use futures::future::{Either, select};
 use futures::{FutureExt, StreamExt};
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{App, AsyncApp, Entity, EntityId, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
 use kernel::workset::acceptance;
 
+use super::sheets;
 use super::state::{Branch, BranchState};
-use super::{LIST, list, sheets};
 use crate::repos::CheckoutTarget;
 use crate::repos::api::checkout_in;
-use crate::window;
+use crate::{pages, window};
 
 pub(super) fn checkout_branch(state: &Entity<BranchState>, b: &Branch, cx: &mut App) {
     let (scope, repo) = {
@@ -152,7 +152,8 @@ pub(super) fn run_edit(
     let scope_id = scope.id().clone();
     crate::spawn_window(window, cx, async move |cx| {
         let done = done.await;
-        cx.update(|window, cx| {
+        let app: &mut AsyncApp = cx;
+        app.update(|cx| {
             state.update(cx, |s, cx| {
                 s.busy = false;
                 s.refresh(cx);
@@ -161,25 +162,43 @@ pub(super) fn run_edit(
             if !scope_id.is_local() {
                 invalidate::status_in(cx, &scope_id, &repo).detach();
             }
+        });
+        let why = done.as_ref().err().map(|e| e.to_string());
+        let told = cx.update(|window, cx| {
             then(done, window, cx);
             if let Some(next) = state.update(cx, |s, _| s.next.pop_front()) {
                 next(window, cx);
             }
-        })
-        .ok();
+        });
+        if let (Err(_), Some(why)) = (told, why) {
+            let app: &mut AsyncApp = cx;
+            app.update(|cx| kernel::activity::say(why, true, cx));
+        }
     })
     .detach();
 }
 
-/// Shows the list the sheet that asked came from, in its place.
-fn back(state: &Entity<BranchState>, window: &mut Window, cx: &mut App) {
-    if !state.read(cx).listed {
-        return;
+/// Where the person is: the sheet and the page.
+type At = (Option<EntityId>, pages::Page);
+
+fn at(window: &Window, cx: &App) -> At {
+    (window::sheet_in(window, cx), pages::current(window, cx))
+}
+
+/// Asks whether to delete `name` all the same; somewhere else than `from` only says that it stays.
+fn stays(
+    name: &str,
+    from: &At,
+    ask: impl FnOnce(&mut Window, &mut App),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (sheet, page) = at(window, cx);
+    if (sheet.is_none() || sheet == from.0) && page == from.1 {
+        return ask(window, cx);
     }
-    if window::afloat(window, cx).is_some_and(|name| name != LIST && name.starts_with("branches."))
-    {
-        list::open(state.clone(), window, cx);
-    }
+    let why = format!("{name} was not deleted: it is not fully merged");
+    kernel::activity::say(why, true, cx);
 }
 
 pub(super) fn delete_local(
@@ -190,6 +209,7 @@ pub(super) fn delete_local(
     cx: &mut App,
 ) {
     let st = state.clone();
+    let from = at(window, cx);
     run_edit(
         &state,
         BranchEdit::Delete {
@@ -198,13 +218,16 @@ pub(super) fn delete_local(
         },
         move |r, window, cx| match r {
             Ok(BranchResult::Deleted(DeleteResult::NotMerged { commits })) => {
-                sheets::not_merged(st, name, commits, window, cx);
+                let on = name.clone();
+                let ask = |window: &mut Window, cx: &mut App| {
+                    sheets::not_merged(st, name, commits, window, cx);
+                };
+                stays(&on, &from, ask, window, cx);
             }
             Ok(BranchResult::Deleted(DeleteResult::Deleted)) => {
                 kernel::activity::say(format!("Deleted branch {name}"), false, cx);
-                back(&st, window, cx);
             }
-            Ok(_) => back(&st, window, cx),
+            Ok(_) => {}
             Err(e) => notify_error(format!("{name} was not deleted"), e.to_string(), cx),
         },
         window,
@@ -229,13 +252,13 @@ pub(super) fn set_upstream(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let st = state.clone();
     run_edit(
         state,
         BranchEdit::SetUpstream { branch, upstream },
-        move |done, window, cx| match done {
-            Ok(_) => back(&st, window, cx),
-            Err(e) => notify_error("The tracking branch did not change", e.to_string(), cx),
+        move |done, _, cx| {
+            if let Err(e) = done {
+                notify_error("The tracking branch did not change", e.to_string(), cx);
+            }
         },
         window,
         cx,
@@ -244,8 +267,9 @@ pub(super) fn set_upstream(
 
 pub(super) fn delete_remote(
     state: &Entity<BranchState>,
-    b: &RemoteBranch,
-    full: &str,
+    b: RemoteBranch,
+    asks: bool,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let (scope, repo) = {
@@ -255,13 +279,23 @@ pub(super) fn delete_remote(
     let Some(repo) = repo else {
         return;
     };
-    let (remote, name, full) = (b.remote.clone(), b.name.clone(), full.to_string());
+    let (remote, name) = (b.remote.clone(), b.name.clone());
+    let full = format!("{remote}/{name}");
     let activity = Activity::global(cx);
-    let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
-    let state = state.downgrade();
-    kernel::spawn(cx, async move |cx| {
+    let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name, asks });
+    let (state, from) = (state.downgrade(), at(window, cx));
+    crate::spawn_window(window, cx, async move |cx| {
         let done = done.await;
         state.update(cx, |s, cx| s.refresh(cx)).ok();
+        if let Ok(BranchResult::Deleted(DeleteResult::NotMerged { commits })) = done {
+            let ask = |window: &mut Window, cx: &mut App| {
+                if let Some(state) = state.upgrade() {
+                    sheets::remote_not_merged(state, b, commits, window, cx);
+                }
+            };
+            _ = cx.update(|window, cx| stays(&full, &from, ask, window, cx));
+            return;
+        }
         activity.update(cx, |a, cx| match done {
             Ok(_) => a.say(format!("Deleted {full} on the remote"), false, cx),
             Err(e) => {

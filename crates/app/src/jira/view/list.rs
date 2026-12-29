@@ -251,26 +251,30 @@ impl JiraView {
         let Some(page) = page else {
             return div().flex_1().into_any_element();
         };
-        if page.issues.is_empty() {
-            return empty("No issues found").id("jira.none").into_any_element();
-        }
         let selected = self.selected_key.as_deref();
-        let rows: Vec<ListRow> = page
-            .issues
-            .iter()
-            .enumerate()
-            .map(|(i, issue)| self.issue_row(i, issue, selected == Some(issue.key.as_str()), cx))
-            .collect();
+        let count = page.issues.len();
+        // Each row lies in the scroll itself, for the marked one to be brought into sight.
+        let mut rows = page.issues.iter().enumerate().map(|(i, issue)| {
+            let row = self.issue_row(i, issue, selected == Some(issue.key.as_str()), cx);
+            div()
+                .px(space::SM)
+                .pt(if i == 0 { space::SM } else { space::XS })
+                .when(i + 1 == count, |d| d.pb(space::SM))
+                .child(row)
+        });
+        let Some(first) = rows.next() else {
+            return empty("No issues found").id("jira.none").into_any_element();
+        };
+        let rows = scroll("jira.list", first)
+            .track(&self.list_scroll)
+            .children(rows);
         let pager = self.render_pager(&page, cx);
         column()
             .flex_1()
             .w_full()
             .min_h_0()
             .gap_0()
-            .child(scroll(
-                "jira.list",
-                column().w_full().gap(space::XS).p(space::SM).children(rows),
-            ))
+            .child(rows)
             .children(pager)
             .into_any_element()
     }

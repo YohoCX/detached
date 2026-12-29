@@ -1,58 +1,25 @@
 //! Keeping what is not saved in a mission's tabs before the mission goes.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use detached_core::drafts::{Draft, Key};
 use detached_core::error::{Error, Result};
+use detached_core::sessions::MAIN;
 use detached_core::sessions::finish::{Outcome, Record};
-use gpui_kit::{App, AsyncWindowContext, Entity, Task, Window};
+use gpui_kit::{App, AsyncWindowContext, Entity, Global, Task, Window};
 use kernel::activity::{Notice, ToastAction};
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::dock::{self, DocTab, remove_doc, unseen_files};
+use crate::dock::{DocTab, remove_doc, tabs_in};
 use crate::util::base_name;
+
+pub(in crate::sessions) use crate::dock::{Unseen, unseen};
 
 pub(super) fn doc_id(doc: &Doc) -> String {
     serde_json::to_string(doc).unwrap_or_default()
-}
-
-/// A draft from before a restart, in a tab that was not on screen since.
-#[derive(Clone)]
-pub(in crate::sessions) struct Unseen {
-    pub session: String,
-    pub doc: Doc,
-    pub file: PathBuf,
-}
-
-impl Unseen {
-    pub fn name(&self) -> String {
-        base_name(&self.file.to_string_lossy()).to_owned()
-    }
-}
-
-pub(in crate::sessions) fn unseen(
-    scope: &ScopeId,
-    sessions: &[String],
-    cx: &App,
-) -> Task<Vec<Unseen>> {
-    let files = sessions.iter().flat_map(|session| {
-        let files = unseen_files(scope, session, cx).into_iter();
-        files.map(|(doc, file)| (session.clone(), doc, scope.draft_key(file)))
-    });
-    let files: Vec<_> = files.collect();
-    let data = kernel::core(cx).data_dir.clone();
-    kernel::blocking::run(cx, move || {
-        let files = files.into_iter();
-        let drafts = files.filter(|(_, _, key)| key.load(&data).is_some());
-        let unseen = |(session, doc, key): (_, _, Key)| Unseen {
-            session,
-            doc,
-            file: key.file(),
-        };
-        drafts.map(unseen).collect()
-    })
 }
 
 /// The tabs of `sessions` with text that is not saved.
@@ -61,7 +28,7 @@ pub(in crate::sessions) fn unsaved(
     sessions: impl Fn(&str) -> bool,
     cx: &App,
 ) -> Vec<Entity<DocTab>> {
-    let mut tabs = dock::tabs_in(scope, cx);
+    let mut tabs = tabs_in(scope, cx);
     tabs.retain(|tab| {
         let tab = tab.read(cx);
         tab.session.as_deref().is_some_and(&sessions) && tab.unsaved(cx)
@@ -83,45 +50,83 @@ pub(in crate::sessions) fn keep(
         Ok(drafts) => drafts,
         Err(e) => return Task::ready(Err(e)),
     };
-    for tab in tabs {
-        tab.update(cx, |tab, _| tab.kept = true);
-    }
     let data = kernel::core(cx).data_dir.clone();
-    kernel::blocking::run(cx, move || {
+    let kept = kernel::blocking::save(cx, move || {
         let save = |(key, draft): (Key, Draft)| key.save(&data, &draft).map(|()| key.file());
-        drafts.into_iter().map(save).collect()
-    })
+        drafts.into_iter().map(save).collect::<Result<_>>()
+    });
+    let tabs = tabs.to_vec();
+    kernel::spawn_or(
+        cx,
+        || Err(kernel::app_closed()),
+        async move |cx| {
+            let files = kept.await?;
+            for tab in tabs {
+                tab.update(cx, |tab, _| tab.kept = true);
+            }
+            Ok(files)
+        },
+    )
 }
+
+/// The missions that were not finished when last looked at.
+#[derive(Default)]
+struct Live(HashSet<(ScopeId, String)>);
+
+impl Global for Live {}
 
 /// Keeps what is not saved in the missions that an agent or another window ended.
 pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
-    let scope = w.scope().id();
-    let ended = |id: &str| (w.sessions().iter()).any(|s| s.id == id && s.archived.is_some());
-    let mut tabs = unsaved(scope, ended, cx);
-    tabs.retain(|tab| !tab.read(cx).kept);
-    if tabs.is_empty() {
+    let scope = w.scope().id().clone();
+    let ids = |archived: bool| {
+        let sets = w.sessions().iter();
+        let sets = sets.filter(move |set| set.archived.is_some() == archived);
+        sets.map(|set| set.id.clone()).collect::<Vec<_>>()
+    };
+    let (live, mut ended) = (ids(false), ids(true));
+    let was = &mut cx.default_global::<Live>().0;
+    ended.retain(|id| was.remove(&(scope.clone(), id.clone())));
+    was.extend(live.into_iter().map(|id| (scope.clone(), id)));
+    if ended.is_empty() {
         return;
     }
-    let kept = keep(&tabs, cx);
-    let done = window.spawn(cx, async move |cx| {
-        let Ok(files) = kept.await else { return };
+    let mut tabs = unsaved(&scope, |id| ended.iter().any(|e| e == id), cx);
+    tabs.retain(|tab| !tab.read(cx).kept);
+    let (kept, unseen) = (keep(&tabs, cx), unseen(&scope, &ended, cx));
+    crate::spawn_window(window, cx, async move |cx| {
+        let (kept, unseen) = (kept.await, unseen.await);
         _ = cx.update(|window, cx| {
-            for tab in tabs {
-                remove_doc(tab, window, cx);
+            match kept {
+                Ok(files) => {
+                    for tab in tabs {
+                        remove_doc(tab, window, cx);
+                    }
+                    files.into_iter().for_each(|file| say_kept(file, cx));
+                }
+                Err(e) => {
+                    let e = format!("Could not keep what is not saved in a finished mission: {e}");
+                    kernel::activity::say(e, true, cx);
+                }
             }
-            files.into_iter().for_each(|file| say_kept(file, cx));
+            unseen.into_iter().for_each(|d| say_kept(d.file, cx));
         });
-    });
-    done.detach();
+    })
+    .detach();
 }
 
 pub(in crate::sessions) fn say_kept(file: PathBuf, cx: &mut App) {
     let path = file.display().to_string();
+    let open = ToastAction::Doc {
+        scope: Workspace::get(cx).scope().id().clone(),
+        // Its own mission is over.
+        session: MAIN.into(),
+        doc: Doc::Loose(path.clone()),
+    };
     let notice = Notice {
         title: format!("{} is kept as a draft", base_name(&path)),
         body: Some("It was not saved when its mission ended.".into()),
-        action: Some(("Open".into(), ToastAction::Doc(Doc::Loose(path)))),
+        action: Some(("Open".into(), open)),
         duration_ms: Some(0),
         ..Default::default()
     };
@@ -131,11 +136,13 @@ pub(in crate::sessions) fn say_kept(file: PathBuf, cx: &mut App) {
 pub(in crate::sessions) fn close_tabs(
     scope: &ScopeId,
     session: &str,
+    goes: impl Fn(&Doc) -> bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    for tab in dock::tabs_in(scope, cx) {
-        if tab.read(cx).session.as_deref() == Some(session) {
+    for tab in tabs_in(scope, cx) {
+        let at = tab.read(cx);
+        if at.session.as_deref() == Some(session) && goes(&at.doc) {
             remove_doc(tab, window, cx);
         }
     }

@@ -7,7 +7,7 @@ use gpui_kit::SystemNotificationResponse;
 use serde_json::json;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::begins_over;
 
 const FIRST: &str = r#"Retry payments
@@ -43,6 +43,17 @@ everywhere!(an_act_is_allowed_once_or_for_good_or_not_at_all, |place| {
     done(me, "rm -rf build", "Four done");
 });
 
+everywhere!(
+    an_act_allowed_twice_on_a_slow_line_is_answered_once,
+    |place| {
+        let me = &mut begins(place, FIRST);
+        me.press_again_at_once("Allow once");
+        me.hears("One done");
+        me.stands_still();
+        me.sees_no("no longer waiting");
+    }
+);
+
 everywhere!(questions_are_answered_one_after_another, |place| {
     let me = &mut begins(place, "Retry payments\nfake: question two");
     me.press("Right");
@@ -57,6 +68,13 @@ everywhere!(questions_are_answered_one_after_another, |place| {
     me.types("2 of them");
     me.key("enter");
     me.sees(r#"answered {"And then?":"2 of them","Which one?":"Left"}"#);
+    me.says("And now\nfake: question two");
+    me.press("In my own words");
+    me.types("Both");
+    me.key("enter");
+    me.sees("Down");
+    me.key("1");
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Both"}"#);
     me.says("And now\nfake: question two");
     me.press("Skip all");
     me.sees("answered null");
@@ -197,6 +215,27 @@ everywhere!(what_workers_ask_is_answered_in_the_lead_s_chat, |place| {
 });
 
 #[test]
+fn a_no_to_a_worker_says_what_to_do_instead() {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(Place::Here, words, "{}", common::mark_trusted);
+    me.sees("Payments wait");
+    let api = me.tree("feature/mission");
+    let brief = "Clean it\nfake: bash docker stop foreign-redis; say Cleaned";
+    let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
+    let act = act.to_string().replace(';', "\\u003b");
+    me.says(&format!("Share it out\nfake: act {act}; say Shared"));
+    me.sees("Stop the container foreign-redis");
+    me.press("Add a tool");
+    me.press_by("Checks", "Agents");
+    me.press_page("Clean it");
+    me.press("Tell it what to do");
+    me.types("Stop ours alone");
+    me.key("enter");
+    me.sees("Refused by you: Stop ours alone");
+    me.hears("Cleaned");
+}
+
+#[test]
 fn an_ask_is_answered_over_the_other_apps() {
     let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
     me.sees("Payments wait");
@@ -205,7 +244,8 @@ fn an_ask_is_answered_over_the_other_apps() {
     me.looks_away();
     me.in_the_small_window(|me| {
         me.key("1");
-        me.press("Allow once");
+        me.walks_to("tab", "Allow once");
+        me.key("enter");
     });
     me.sees("picked allow");
     me.says("fake: question");
@@ -220,6 +260,21 @@ fn an_ask_is_answered_over_the_other_apps() {
     let windows = me.cx.clone();
     me.comes_to("the small window stays", |_| windows.windows().len() == 1);
     me.press("Right");
+}
+
+#[test]
+fn the_keys_of_the_small_window_go_on_when_a_field_of_it_goes() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
+    me.sees("Payments wait");
+    common::start_alerts(&mut me.cx, true);
+    me.says("fake: question two");
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.press_by("Which one?", "In my own words");
+        me.press("Right");
+        me.key("1");
+    });
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Right"}"#);
 }
 
 #[test]
@@ -252,7 +307,12 @@ fn a_chat_that_waits_says_so_while_the_person_is_away() {
 
 /// A person at a chat in a repository that is a folder of its own, whose settings run `hi`.
 fn alone(place: Place) -> Person {
+    alone_with(place, |_| ())
+}
+
+fn alone_with(place: Place, more: impl FnOnce(&Sandbox)) -> Person {
     let mut me = Person::at(place, |sb| {
+        more(sb);
         let alone = sb.path("alone");
         std::fs::rename(common::repo(sb, "api"), &alone).unwrap();
         std::fs::create_dir(alone.join(".claude")).unwrap();
@@ -264,10 +324,69 @@ fn alone(place: Place) -> Person {
     me
 }
 
-fn runs(sb: &Sandbox, command: &str) {
+fn hook(command: &str) -> String {
     let hook = json!({"type": "command", "command": command});
-    let all = json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string();
-    std::fs::write(sb.path("alone/.claude/settings.json"), all).unwrap();
+    json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string()
+}
+
+fn runs(sb: &Sandbox, command: &str) {
+    std::fs::write(sb.path("alone/.claude/settings.json"), hook(command)).unwrap();
+}
+
+everywhere!(
+    what_the_repository_of_a_mission_runs_waits_until_it_is_trusted,
+    |place| {
+        let words = "Retry payments\nfake: repos";
+        let me = &mut begins_over(place, words, "{}", |sb, api| {
+            std::fs::create_dir(api.join(".claude")).unwrap();
+            sb.commit(api, ".claude/settings.json", &hook("echo hi"), "Hooks");
+            sb.git(api, &["push", "-q"]);
+        });
+        me.sees("Trust the agent settings of api?");
+        me.sees("Hook Stop: echo hi");
+        me.hears("given 0 repositories");
+        me.press("Not now");
+        me.sees_no("Hook Stop");
+        me.says("Look\nfake: say Two done");
+        me.hears("Two done");
+        me.sees_no("Hook Stop");
+        match place {
+            Place::OtherMachine => me.starts_anew_there(),
+            _ => me.restarts(),
+        }
+        me.goes_to("Retry payments");
+        me.press("Trust");
+        me.sees_no("Hook Stop");
+        me.says("Look\nfake: repos");
+        me.hears("given 1 repositories");
+        me.key("secondary-n");
+        me.press("api");
+        me.key("secondary-n");
+        me.types("Refunds\nfake: repos");
+        me.key("enter");
+        me.hears("given 1 repositories");
+        me.sees_no("Hook Stop");
+    }
+);
+
+#[test]
+fn an_agent_that_needs_trust_asks_until_it_has_it() {
+    for place in [Place::Here, Place::OtherMachine] {
+        let me = &mut alone_with(place, common::codex);
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.press("Not now");
+        me.sees_no("Hook Stop");
+        me.says("Look\nacp: say Here I am");
+        me.sees("Hook Stop: echo hi");
+        me.press("Trust");
+        if place == Place::OtherMachine {
+            me.press("Put back in the box");
+        }
+        me.key("enter");
+        me.hears("Here I am");
+    }
 }
 
 #[test]
@@ -276,8 +395,12 @@ fn what_a_repository_runs_waits_until_it_is_trusted() {
         let me = &mut alone(place);
         me.says("fake: settings");
         me.hears("project settings off");
+        me.says("fake: wait gate; say It goes on");
+        me.sees("Working");
         me.press("Trust");
         me.sees_no("Hook Stop");
+        std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+        me.hears("It goes on");
         me.says("fake: settings");
         me.hears("project settings on");
     }
@@ -312,4 +435,110 @@ fn trusted_anew(place: Place) {
     me.sees("Hook Stop: echo bye");
     me.press("Not now");
     me.sees_no("Hook Stop");
+}
+
+#[test]
+fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
+    let words = concat!(
+        "Retry payments\nfake: ",
+        r#"ask Bash {"command":"echo first"}; ask Bash {"command":"echo second"}; say Both done"#,
+    );
+    let me = &mut begins(Place::Here, words);
+    me.sees("echo first");
+    me.press("Allow once");
+    me.sees("echo second");
+    me.clicks_second("Allow once");
+    assert!(!me.stands_still().answers("Both done"));
+    me.press("Tell it what to do");
+    me.types("use the cache instead");
+    me.press("Stop");
+    me.sees("Not answered");
+    me.finds_written("use the cache instead");
+    me.press_field("Message");
+    me.key("secondary-a");
+    me.key("backspace");
+
+    let unsent = |me: &mut Person| {
+        let look = me.stands_still();
+        assert_eq!(look.called("Send answer")[0].disabled(), Some(true));
+    };
+    me.says("Again\nfake: question two");
+    me.press("Left");
+    me.sees("And then?");
+    me.clicks_second("Up");
+    unsent(me);
+    me.press("Skip all");
+    me.sees("answered null");
+    // One of many is ticked and unticked as fast as one likes.
+    me.says("Again\nfake: question multi");
+    me.press_twice("Left");
+    unsent(me);
+}
+
+/// What stands over the message box and its digits, by the keyboard alone.
+#[test]
+fn a_question_is_answered_with_the_keyboard() {
+    let digit = |look: &Look| {
+        let left = look.called("Left");
+        let mut texts = look.texts.iter().filter(|t| t.text() == "1");
+        texts.any(|t| {
+            left.iter()
+                .any(|choice| t.path().starts_with(choice.path()))
+        })
+    };
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question two");
+    me.comes_to("no digit at the choice", digit);
+    me.types("draft");
+    me.comes_to("a digit that would only be written", |l| !digit(l));
+    me.key("secondary-a");
+    me.key("backspace");
+    me.comes_to("the digit is not back", digit);
+    me.press("In my own words");
+    me.key("secondary-.");
+    me.sees("Not answered");
+    me.types("goes on");
+    me.finds_written("goes on");
+    me.key("secondary-a");
+    me.key("backspace");
+
+    me.says("fake: question multi-two");
+    me.goes_to("Home");
+    me.sees("Left");
+    me.walks_to("tab", "Left");
+    me.key("space");
+    me.comes_to("Space does not pick a choice", |l| {
+        l.called("Left").iter().any(|e| e.checked() == Some(true))
+    });
+}
+
+everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("Payments wait");
+    let brief = "Clean containers\nfake: bash docker stop foreign-redis";
+    let args = json!({"repo": me.tree("feature/mission"), "brief": brief});
+    let act = json!({"action": "work", "args": args});
+    me.says(&format!("Clean\nfake: act {act}; say Clean given"));
+    me.hears("Clean given");
+    me.sees("Stop the container foreign-redis");
+    if me.stands_still().buttons("Hide the panel") > 0 {
+        me.press("Hide the panel");
+    }
+    me.comes_to("the panel stays", |l| l.buttons("Show the panel") > 0);
+    let look = me.stands_still();
+    assert!(look.answers("Clean containers"), "{}", look.describe());
+});
+
+#[test]
+fn enter_after_an_answer_on_home_begins_no_mission() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question");
+    me.goes_to("Home");
+    me.types("Half written");
+    me.press("In my own words");
+    me.types("Both");
+    me.key("enter");
+    me.sees("Nothing needs you");
+    me.key("enter");
+    me.stands_still();
+    me.comes_to("the draft has begun", |look| look.holds("Half written"));
 }

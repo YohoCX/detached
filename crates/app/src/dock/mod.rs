@@ -18,25 +18,26 @@ mod tools;
 use chats::all_tabs;
 pub(crate) use chats::{
     add as add_chat, beside_first, chat, chat_comes, chat_focused, click as click_chat,
-    focus as focus_chat, show_first,
+    focus as focus_chat, has_chat, show_first,
 };
-pub(crate) use closing::{close_chat, close_chat_later, close_docs_where, remove_doc, running};
+pub(crate) use closing::{
+    close_chat, close_chat_later, close_chat_there, close_docs_where, remove_doc, running,
+};
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
-pub(crate) use drafts::pending_drafts;
 use drafts::save_drafts;
 pub(crate) use file_tabs::{close_other_files, file, files, move_file, select_file};
 use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, chat_in_sight, columns, find_in_chat, hide_panel, panel_alone, place,
-    set_panel_width, set_place, show_panel, to_chat, toggle_fill,
+    Fill, bring_panel, chat_in_sight, columns, find_in_chat, focus_seen, hide_panel, panel_alone,
+    place, set_panel_width, set_place, show_panel, to_chat, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
 use saved::{SavedLayout, persist, persist_key, saved_focus};
-pub(crate) use saved::{session_chats, unseen_files};
+pub(crate) use saved::{Unseen, session_chats, unseen};
 pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_rename};
 pub use tabs::tabs_of;
 pub(crate) use tabs::{
@@ -72,7 +73,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Registration};
-use crate::panel;
+use crate::{pages, panel};
 use detached_core::sessions::MAIN;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -96,12 +97,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     all.extend(panes::register(cx).into_iter().chain([skin::register(cx)]));
     cx.on_app_quit(|cx| {
         each::<Layouts>(cx, save_current);
-        let done = save_drafts(cx);
-        async move {
-            if let Some(done) = done {
-                let _ = done.await;
-            }
-        }
+        save_drafts(cx);
+        std::future::ready(())
     })
     .detach();
     all.push(actions::register(cx, "app.quit", |_, cx| quit(cx)));
@@ -128,8 +125,8 @@ pub(crate) fn forget_workspace_in(id: &ScopeId, window: &mut Window, cx: &mut Ap
 struct Layouts {
     current: String,
     visible: bool,
-    /// Whether the window is on a mission's page.
-    on_mission: bool,
+    /// Whether its mission is on screen, and whether the chat of it is.
+    sight: (bool, bool),
     areas: HashMap<String, (ScopeId, Entity<DockArea>)>,
     chats: HashMap<String, Held>,
     files: HashMap<String, Held>,
@@ -204,7 +201,7 @@ fn let_go(scope: Option<&ScopeId>, cx: &mut App) {
         .map(|(key, _)| key.clone())
         .collect();
     if !keys.is_empty() {
-        let _ = save_drafts(cx);
+        save_drafts(cx);
     }
     for key in keys {
         persist_key(&key, cx);
@@ -284,7 +281,8 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     });
     cx.default_global::<SavedChats>().0.get_mut().remove(&key);
     let areas = &mut own::<Layouts>(cx).areas;
-    areas.insert(key.clone(), (scope, area.clone()));
+    areas.insert(key.clone(), (scope.clone(), area.clone()));
+    saved::show_drafts(scope, session, window, cx);
     let save = move |area: &Entity<DockArea>, cx: &mut App| {
         persist(&key, area, cx);
         panes::changed(area, cx);
@@ -539,9 +537,10 @@ pub(crate) fn set_visible(visible: bool, cx: &mut App) {
     sync_chat_visibility(cx);
 }
 
-pub(crate) fn set_on_mission(on: bool, cx: &mut App) {
+/// Whether the mission of the window at hand is on screen, and whether its chat is.
+pub(crate) fn set_in_sight(sight: (bool, bool), cx: &mut App) {
     let layouts = own::<Layouts>(cx);
-    if std::mem::replace(&mut layouts.on_mission, on) != on {
+    if std::mem::replace(&mut layouts.sight, sight) != sight {
         sync_chat_visibility(cx);
     }
 }
@@ -553,17 +552,24 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
 }
 
 /// Tells the tabs of the window at hand whether they are on screen; gives its chat that is.
-fn sync_visible(cx: &mut App) -> Option<(String, u32)> {
+fn sync_visible(cx: &mut App) -> Option<SeenChat> {
     let mut shown = None;
     let mut visible_tabs = HashSet::new();
     let layouts = owned::<Layouts>(cx)?;
-    let on_screen = layouts.visible && layouts.on_mission;
+    let on_screen = layouts.visible && layouts.sight.0;
+    let chat_seen = layouts.sight.1;
     let all = layouts.tabs(cx);
     if let Some(area) = current_area(cx).filter(|_| on_screen) {
-        if let Some(tab) = chat(cx) {
+        if let Some(tab) = chat(cx).filter(|_| chat_seen) {
             visible_tabs.insert(tab.entity_id());
             if let Doc::Chat { repo, n } = &tab.read(cx).doc {
-                shown = Some((repo.clone(), *n));
+                let w = Workspace::get(cx);
+                shown = Some((
+                    w.scope().id().clone(),
+                    w.session_id().to_owned(),
+                    repo.clone(),
+                    *n,
+                ));
             }
         }
         for tab in terminals::visible_tabs(cx) {
@@ -603,6 +609,11 @@ fn visit(tab: &mut DocTab, cx: &mut Context<DocTab>) {
 }
 
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
+    if let Some(tab) = files(cx).0.into_iter().find(|t| t.panel_id(cx) == id) {
+        let doc = tab.read(cx).doc.clone();
+        open_doc(doc, false, w, cx);
+        return file_tabs::select_file(&tab, w, cx);
+    }
     hooks::enter_session(w, cx);
     if terminals::select_panel_id(id, w, cx) {
         return;
@@ -759,6 +770,27 @@ pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
     }
     hooks::enter_session(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
+}
+
+/// The strip that the keys for the next tab go along, and which of its tabs is in sight.
+pub(crate) fn tabs_at_hand(window: &mut Window, cx: &mut App) -> (Vec<(PanelId, String)>, usize) {
+    let on_mission = pages::is_open(pages::MISSION, window, cx);
+    if pages::is_floating(window, cx) {
+        return Default::default();
+    }
+    let shells = (on_mission && terminals::focused(cx)).then(|| terminals::tabs(cx));
+    let strip = shells
+        .map(|(tabs, at, _)| (tabs, at))
+        .filter(|s| s.0.len() > 1);
+    let strip = strip.or_else(|| file_tabs::at_hand(window, cx).filter(|s| s.0.len() > 1));
+    match strip {
+        Some((tabs, at)) => {
+            let named = |t: &Entity<DocTab>| (t.panel_id(cx), t.read(cx).title(cx).to_string());
+            (tabs.iter().map(named).collect(), at)
+        }
+        None if on_mission => focused_tabs(cx),
+        None => Default::default(),
+    }
 }
 
 pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {

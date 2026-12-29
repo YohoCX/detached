@@ -31,10 +31,8 @@ pub fn links(mr: &MergeRequest) -> Links {
     }
 }
 
-/// `!N` on GitLab, `#N` on GitHub.
 pub fn number(mr: &MergeRequest) -> String {
-    let sign = if is_gitlab(mr) { '!' } else { '#' };
-    format!("{sign}{}", mr.number)
+    mr.label()
 }
 
 /// The title without a draft's `Draft:`, `[draft]` or `(draft)`.
@@ -141,6 +139,8 @@ mod tests {
             has_conflicts: false,
             blocking: None,
             merge_methods: vec![],
+            squash: false,
+            delete_source_branch: false,
             can_delete_source_branch: false,
             auto_merge: false,
             pipeline: None,

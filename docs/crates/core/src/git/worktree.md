@@ -25,7 +25,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
 - `preview(…)` → `Preview { path, decision, recipe, bases, new_branch }`; `check_branch`.
 - `create(state, repo, main, folder, branch, base, cancel, progress)` → the new path.
 - `cleanup(state, repo, path)` → `Cleanup` (changes, untracked, ignored, ignored_repos, submodules,
-  locked, detached, teardown); `clean()`.
+  locked, detached, teardown, `edited`: copies that are not as in the checkout); `clean()`; `goes()`
+  names what git ignores there.
 - `remove(state, repo, path, force, expected, cancel, progress)`; the branch stays.
 - `cancelled(cancel)`: the `Error::Cancelled` check other modules reuse.
 - Crate: `prepare`, `add`, `finish` with `Steps` (the session's record hook), `generation` /
@@ -38,9 +39,12 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
 3. `add`: `pull::fetch` first; a failure is reported and the refs at hand are used.
 4. Under `git::locked`: a local branch is checked out, else `origin/<branch>` tracked, else a new
    branch from `base`, the recipe's base (`origin/<base>` when it exists) or HEAD (`worktree.rs:402`).
-5. A session retry (`existing`) removes a prunable registration at the same path first; a locked
+5. A session puts what was left in the folder of a gone worktree aside as `<name>.left` (`put_aside`) and
+   lets git forget the gone worktree that still holds the branch, unless another mission claims it. A
+   session retry (`existing`) removes a prunable registration at the same path first; a locked
    one refuses.
-6. `hookless`: `git -c core.hooksPath=<empty temp dir> worktree add -q … -- <path> <start>`.
+6. `hookless_checkout`: `git -c core.hooksPath=<empty temp dir> worktree add -q … -- <path> <start>`,
+   with the account's token when `<start>` keeps files in LFS.
 7. `finish` copies each listed file that exists: a regular file inside the checkout, staged in the
    worktree's git dir and published with `persist_noclobber`, so a file already there is kept.
 8. Install: a provider's through `plugins::execute`, else the recipe's script through `os::shell`
@@ -50,7 +54,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
     same common dir; it counts changes, untracked and ignored files, `modules/`, `locked`. An
     ignored entry holding a `.git` is an ignored repo: `clean()` refuses it, as removal deletes it.
 11. `remove` refuses a different registration (git dir or generation vs `expected`), a detached
-    HEAD or a lock always, and anything not `clean()` without `force`.
+    HEAD or a lock always, and anything not `clean()` without `force`. Right before the removal
+    `AppState::leaving` ends the shells that stand in it.
 12. Teardown runs in the worktree; a failure stops removal unless `force`, and a provider's always.
 13. Under the lock it rechecks registration and branch, then runs
     `hookless worktree remove [--force]` from the common dir (`worktree.rs:747`).
@@ -64,8 +69,9 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
 - Recipe copies are staged as `detached-copy-*` in the worktree's git dir, or beside the worktree
   when that is on another disk; a git dir inside the worktree refuses the copy.
 - A copy whose parent in the new branch is a file or symlink "leaves the worktree" and is refused.
-- Cancel kills a recipe script's process group; a Write git call is never cut.
-- `preview` refuses a branch checked out in another worktree; `add` leaves that check to git.
+- Cancel, and the quit of the app (`AppState::stop_scripts`), kill a recipe script's process group; a
+  Write git call is never cut.
+- `preview` refuses a branch checked out in another worktree that is there; `add` leaves that check to git.
 - `remove` runs git from the common dir: Windows cannot delete a folder that is git's cwd.
 
 ## Tests

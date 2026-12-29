@@ -36,23 +36,25 @@ pub use found::{
     Found, found, found_group, found_line, found_separator, row_action, row_icon, row_mark,
     row_more,
 };
-pub use ground_picker::{Background, GroundPicker, GroundTiles, ground_picker, ground_tiles};
+pub use ground_picker::{
+    Background, GroundPicker, GroundTiles, ground_picker, ground_tiles, motion_toggle,
+};
 pub use list_row::{ACTS, ListRow, YIELDS, list_row};
 pub use meter::{Meter, meter};
-pub use movable::movable;
+pub use movable::{Carried, movable};
 pub use notice::{Notice, more_notices, notice, notices};
 pub use page::{Page, page, page_body};
 pub use palette::{Palette, palette};
 pub use pick::{Pick, agent, gauge, pick};
 pub use section::{Section, section};
 pub use setting::{
-    Setting, Settings, Sought, named, said, setting, settings, settings_page, stepper,
+    Setting, Settings, named, said, seek, setting, settings, settings_page, stepper,
 };
 pub use sheet::{Over, Sheet, over, sheet};
 pub use step::{Step, step};
 pub use table::{Column, Sort, Table, col, table};
 pub use tabs::{Tab, Tabs, follow, tab, tabs};
 pub use talk::{Bubble, Happened, Held, bubble, happened, held};
-pub use theme_tile::{ThemeTile, theme_tile};
+pub use theme_tile::{ThemeTile, ThemeTiles, theme_tile, theme_tiles};
 pub use tree::{Node, Tree, node, tree};
 pub use work::{Work, work};

@@ -8,7 +8,7 @@ fn side(rev: &str) -> Side {
 
 fn text(c: Content) -> String {
     match c {
-        Content::Text { text } => text,
+        Content::Text { text, .. } => text,
         c => panic!("not text: {c:?}"),
     }
 }
@@ -205,6 +205,11 @@ fn conflicted_binary_and_too_large() {
         text(content(&sb.state, &work, &Side::Head, "f").unwrap()),
         "main\n"
     );
+    std::fs::write(work.join("f"), b"<<<<<<< a\x80\n").unwrap();
+    assert!(matches!(
+        content(&sb.state, &work, &Side::Worktree, "f").unwrap(),
+        Content::Conflicted { .. }
+    ));
     sb.git(&work, &["merge", "--abort"]);
 
     std::fs::write(work.join("bin"), b"abc\0def").unwrap();
@@ -335,6 +340,7 @@ fn repo_reads_keep_symlinks_at_the_checkout_boundary_and_skip_special_files() {
         read("linked.svg"),
         Content::Text {
             text: outside.join("secret.svg").display().to_string(),
+            fixed: Some("It is a link, so it can only be read.".into()),
         }
     );
     assert_eq!(
@@ -490,7 +496,13 @@ fn loose_files_are_text_binary_or_too_large() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("f");
     std::fs::write(&f, "hi").unwrap();
-    assert_eq!(loose(&f).unwrap(), Content::Text { text: "hi".into() });
+    assert_eq!(
+        loose(&f).unwrap(),
+        Content::Text {
+            text: "hi".into(),
+            fixed: None,
+        }
+    );
     std::fs::write(&f, [0xff, 0xfe]).unwrap();
     assert_eq!(loose(&f).unwrap(), Content::Binary);
     std::fs::write(&f, vec![b'x'; MAX_SIZE as usize + 1]).unwrap();
@@ -573,4 +585,37 @@ fn lines_are_counted_before_the_first_commit() {
     let counts = working_line_counts(&sb.state.env(), &repo).unwrap();
     assert_eq!(counts["staged"], Some((2, 0)));
     assert_eq!(counts["untracked"], Some((1, 0)));
+}
+
+#[test]
+fn a_rev_against_the_worktree_includes_untracked_and_conflicted_files() {
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    let base = sb.git(&work, &["rev-parse", "HEAD"]);
+    sb.git(&work, &["switch", "-qc", "side"]);
+    sb.commit(&work, "f", "side\n", "side");
+    sb.git(&work, &["switch", "-q", "main"]);
+    sb.commit(&work, "committed.txt", "c\n", "committed");
+    sb.commit(&work, "f", "main\n", "main");
+    let env = sb.state.env();
+    run(
+        &env,
+        &work,
+        &["merge", "side"],
+        Kind::Write,
+        Opts::default(),
+    )
+    .unwrap();
+    fs::write(work.join("untracked.txt"), "new\n").unwrap();
+
+    let changes = list_changes(&env, &work, &side(&base), &Side::Worktree).unwrap();
+    let all = changes.iter().map(|c| (&*c.path, c.index, c.conflicted));
+    let mut all: Vec<_> = all.collect();
+    all.sort();
+    let want = [
+        ("committed.txt", 'A', false),
+        ("f", 'U', true),
+        ("untracked.txt", '?', false),
+    ];
+    assert_eq!(all, want);
 }

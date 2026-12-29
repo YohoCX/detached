@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use futures::channel::oneshot::{Receiver, channel};
 use gpui_kit::base::dock::NodeId;
 use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, SharedString, Window};
+use kernel::calls::ScopeId;
 use kit::controls::Menu;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,15 +45,17 @@ pub(crate) struct StripEnds {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalBelow {
-    pub local_shell_folder: fn(Option<String>, &mut App) -> Option<String>,
-    pub open_local_below: fn(String, &mut Window, &mut App),
+    pub shell_folder: fn(Option<String>, &mut App) -> Option<String>,
+    pub open_below: fn(String, &mut Window, &mut App),
     pub catch_up: fn(&mut Window, &mut App),
 }
 
 pub(crate) type CheckoutCallback = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 pub(crate) type CheckoutPicker = fn(&'static str, CheckoutCallback, &mut Window, &mut App);
 pub(crate) type NewTabBuilder = fn(Menu, PaneTarget, &mut App) -> Menu;
-pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
+/// The workspace, the mission, the folder and the number of a chat on screen.
+pub(crate) type SeenChat = (ScopeId, String, String, u32);
+pub(crate) type ChatVisibilityFn = fn(&[SeenChat], &mut App);
 pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
 pub(crate) type FocusBlockerFn = fn(&App) -> bool;
 /// What is asked before work or changes go. `Ok(true)` is `keep`, the button that loses nothing.
@@ -225,14 +228,14 @@ pub(super) fn strip_ends(cx: &App) -> Option<StripEnds> {
     cx.try_global::<Hooks>()?.strip_ends
 }
 
-pub(super) fn local_shell_folder(cwd: Option<String>, cx: &mut App) -> Option<String> {
+pub(super) fn shell_folder(cwd: Option<String>, cx: &mut App) -> Option<String> {
     let below = cx.try_global::<Hooks>()?.terminal_below?;
-    (below.local_shell_folder)(cwd, cx)
+    (below.shell_folder)(cwd, cx)
 }
 
-pub(super) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
+pub(super) fn open_below(cwd: String, window: &mut Window, cx: &mut App) {
     if let Some(below) = cx.try_global::<Hooks>().and_then(|h| h.terminal_below) {
-        (below.open_local_below)(cwd, window, cx);
+        (below.open_below)(cwd, window, cx);
     }
 }
 
@@ -253,7 +256,7 @@ pub(super) fn choose_checkout(
     }
 }
 
-pub(super) fn chat_visibility(shown: &[(String, u32)], cx: &mut App) {
+pub(super) fn chat_visibility(shown: &[SeenChat], cx: &mut App) {
     if let Some(hook) = cx.try_global::<Hooks>().and_then(|h| h.chat_visibility) {
         hook(shown, cx);
     }

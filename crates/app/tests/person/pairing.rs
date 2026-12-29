@@ -1,9 +1,13 @@
 //! Two computers meet: a code from one, the same words on both, a yes on each side.
 
 use detached_app::util::LOCAL_NAME;
+use detached_core::remote::Invitation;
+use kernel::calls::Pipe;
+use kernel::remote::Pairing;
+use kernel::remote::devices::{self, Command, Reply};
 
 use crate::common;
-use crate::hand::Person;
+use crate::hand::{Person, Place};
 
 /// Copies a new code of the machine beside.
 fn code(me: &mut Person) -> String {
@@ -115,6 +119,52 @@ fn two_computers_meet_by_a_code_and_the_same_words() {
     gives(me, &again);
     me.press("Done");
     me.sees("Direct, ");
+}
+
+#[test]
+fn a_new_code_leaves_a_machine_the_name_one_gave_it() {
+    let me = &mut beside();
+    for again in [false, true] {
+        let code = code(me);
+        gives(me, &code);
+        match again {
+            true => me.press("Done"),
+            false => agree(me),
+        }
+        me.over_there(|me| me.key("escape"));
+        me.key("secondary-o");
+        if !again {
+            let own = detached_core::os::host_name().unwrap();
+            me.press(&format!("More for {own}"));
+            me.press("Rename…");
+            me.key("secondary-a");
+            me.types("Attic");
+            me.key("enter");
+            me.key("escape");
+            me.key("secondary-o");
+        }
+        me.sees("Attic");
+        me.key("escape");
+    }
+}
+
+#[test]
+fn a_computer_that_waits_is_told_of_when_the_code_is_closed() {
+    let me = &mut beside();
+    let first = code(me);
+    me.over_there(|me| me.key("escape"));
+    gives(me, &first);
+    me.sees("Compare the words");
+    me.over_there(|me| {
+        me.goes_to("Home");
+        me.sees("Laptop wants in");
+        me.press("Compare");
+        me.sees("All four the same?");
+        me.key("escape");
+        me.press("Compare");
+        me.press("Same words");
+        me.sees("Waiting for the same answer on Laptop");
+    });
 }
 
 #[test]
@@ -324,7 +374,6 @@ fn a_host_that_drops_after_approving_does_not_retry_the_spent_code() {
 
     use detached_core::error::Error;
     use detached_core::remote::Knock;
-    use kernel::calls::Pipe;
 
     let me = &mut Person::at(crate::hand::Place::Here, |_| ());
     let n = Arc::new(AtomicUsize::new(0));
@@ -366,7 +415,7 @@ fn a_host_that_drops_after_approving_does_not_retry_the_spent_code() {
 fn a_machine_of_another_version_tells_both_versions_without_try_again() {
     use futures::channel::mpsc;
     use futures::{SinkExt, StreamExt};
-    use kernel::calls::{Pipe, serve};
+    use kernel::calls::serve;
     use kernel::remote::Version;
     use serde_json::{Value, json};
 
@@ -416,4 +465,66 @@ fn a_machine_of_another_version_tells_both_versions_without_try_again() {
     );
     assert_eq!(look.buttons("Try again"), 0, "{}", look.describe());
     assert_eq!(look.buttons("Another code"), 1, "{}", look.describe());
+}
+
+/// A device knocks at the machine beside with a code of its.
+fn knocks(me: &mut Person, endpoint: &str, code: &str, name: &str) -> Pairing {
+    let mut out = None;
+    me.over_there(|host| {
+        let (client, server) = Pipe::pair();
+        let (endpoint, code, name) = (endpoint.to_owned(), code.to_owned(), name.to_owned());
+        let knocked = host.cx.update(|_, cx| {
+            kernel::calls::serve(cx, server, endpoint).detach();
+            cx.spawn(async move |cx| kernel::remote::knock(client, code, name, cx).await)
+        });
+        out = Some(host.cx.foreground_executor().block_test(knocked).unwrap());
+    });
+    out.unwrap()
+}
+
+fn over_there(me: &mut Person, command: Command) -> Reply {
+    let mut out = None;
+    me.over_there(|host| {
+        let done = host.cx.update(|_, cx| devices::local(cx, command));
+        out = Some(host.cx.foreground_executor().block_test(done).unwrap());
+    });
+    out.unwrap()
+}
+
+#[test]
+fn the_code_of_another_machine_waits_for_the_device_it_was_given_to() {
+    let me = &mut Person::at(Place::OtherMachine, |_| ());
+    over_there(me, Command::SetEnabled(true));
+    let issues = |me: &mut Person| match over_there(me, Command::Invite) {
+        Reply::Invite(invite) => invite.code,
+        _ => panic!("no code"),
+    };
+    let code = issues(me);
+    let desk = knocks(me, "desk", &code, "Desk");
+    let knock = desk.knock.id.clone();
+    over_there(me, Command::Approve { knock });
+    let other = issues(me);
+
+    let shows = |me: &mut Person| {
+        me.press("Connect a machine");
+        me.press("Let one connect to this computer");
+        me.sees("Connect to Home");
+        me.press("Copy the code");
+        let copied = me.cx.read_from_clipboard().and_then(|c| c.text());
+        Invitation::decode(&copied.unwrap()).unwrap().code
+    };
+    me.goes_to("Machines");
+    let ours = shows(me);
+    let _other = knocks(me, "other", &other, "Other laptop");
+    let look = me.stands_still_for(500);
+    assert_eq!(look.times("Other laptop wants in"), 0);
+    let _ours = knocks(me, "tablet", &ours, "My tablet");
+    me.sees("My tablet wants in");
+    me.press("They differ");
+    me.sees_no("My tablet wants in");
+
+    let ours = shows(me);
+    let _desk = knocks(me, "desk", &ours, "Desk");
+    me.sees("Desk was already paired; reconnected");
+    me.sees_no("Copy the code");
 }

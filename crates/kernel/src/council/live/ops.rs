@@ -157,10 +157,10 @@ fn close_locked(
     {
         let name = f.file_name().to_string_lossy().into_owned();
         let branch = format!("{}/{run}/{name}", tree::PREFIX);
-        if let Some(event) = tree::finish_finder(core, path, &f.path(), name, branch, &sha) {
+        if let Some(kept) = tree::leave(core, path, (&f.path(), &name), &branch, &sha) {
             let at = record::now();
-            r.append(at, &event)?;
-            state.apply(at, &event);
+            r.append(at, &kept)?;
+            state.apply(at, &kept);
         }
     }
     _ = tree::remove(core, path, &root.join("pinned"));

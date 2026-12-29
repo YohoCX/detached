@@ -1,9 +1,8 @@
 //! What cannot be undone in History: each says first what goes and what stays.
 
 use detached_core::backend::{Kind, Past, Spec};
-use detached_core::error::Result;
 use detached_core::sessions::{Stage, Workset};
-use gpui_kit::{App, Context, Task, Window};
+use gpui_kit::{App, Context, Window};
 use kernel::calls::{EditSession, HistoryEdit, Scope};
 use kernel::doc::Doc;
 use kernel::session;
@@ -11,6 +10,7 @@ use kernel::workspace::Workspace;
 
 use super::missions::Entry;
 use super::{Archive, reach};
+use crate::pages;
 use crate::sessions::delete::{self, Mission};
 use crate::sessions::provision;
 use crate::settings;
@@ -39,11 +39,23 @@ impl Archive {
         let title = format!("Erase the line of {}?", entry.line.name);
         let says = "Its turns stay in Usage, without a name. This cannot be undone.";
         let go = move |_: &mut Window, cx: &mut App| {
-            _ = this.update(cx, |this, cx| {
-                this.open = None;
-                let done = scope.edit_session(cx, EditSession::EraseLine(entry.line.id.clone()));
-                this.then_reload(done, cx);
-            });
+            let done = scope.edit_session(cx, EditSession::EraseLine(entry.line.id.clone()));
+            let (this, id) = (this.clone(), entry.line.id.clone());
+            kernel::spawn(cx, async move |cx| {
+                let done = done.await;
+                cx.update(|cx| {
+                    let erased = done.is_ok();
+                    if let Err(e) = done {
+                        kernel::activity::say(e.to_string(), true, cx);
+                    }
+                    _ = this.update(cx, |this, cx| {
+                        this.open
+                            .take_if(|o| erased && o.mission.as_ref() == Some(&id));
+                        this.reload(cx);
+                    });
+                });
+            })
+            .detach();
         };
         confirm("history.sure", title, says, ("Erase", go)).show(window, cx);
     }
@@ -55,12 +67,11 @@ impl Archive {
         cx: &mut Context<Self>,
     ) {
         let scope = Workspace::get(cx).scope().clone();
-        let this = cx.weak_entity();
         let title = format!("Delete {}?", kit::fmt::count(chats.len(), "chat", "chats"));
         let says =
             "Chats that Detached started and nothing uses go for good, with what was said in them.";
         let go = move |window: &mut Window, cx: &mut App| {
-            _ = this.update(cx, |_, cx| clear(scope.clone(), chats.clone(), window, cx));
+            clear(scope.clone(), chats.clone(), window, cx);
         };
         confirm("history.sure", title, says, ("Delete", go)).show(window, cx);
     }
@@ -89,30 +100,16 @@ impl Archive {
             return provision::resume(scope, set, window, cx);
         }
         let done = scope.edit_session(cx, EditSession::Resume(entry.line.id.clone()));
-        let entry = entry.clone();
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let done = done.await;
-            _ = this.update_in(cx, |this, window, cx| match done {
-                Ok(_) => {
-                    this.open = None;
-                    cx.defer_in(window, move |_, window, cx| {
-                        super::missions::enter(&entry, window, cx);
-                    });
-                }
-                Err(e) => kernel::activity::say(e.to_string(), true, cx),
-            });
-        })
-        .detach();
-    }
-
-    fn then_reload<T: 'static>(&self, done: Task<Result<T>>, cx: &mut Context<Self>) {
+        let (entry, handle) = (entry.clone(), window.window_handle());
         kernel::spawn_entity(cx, async move |this, cx| {
-            let done = done.await;
-            _ = this.update(cx, |this, cx| {
-                if let Err(e) = done {
-                    kernel::activity::say(e.to_string(), true, cx);
+            if let Err(e) = done.await {
+                return cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+            }
+            _ = this.update(cx, |this, _| this.open = None);
+            _ = handle.update(cx, |_, window, cx| {
+                if pages::is_open(pages::HISTORY, window, cx) {
+                    super::missions::enter(&entry, window, cx);
                 }
-                this.reload(cx);
             });
         })
         .detach();
@@ -156,11 +153,12 @@ pub(super) fn has_trees(entry: &Entry, cx: &App) -> bool {
     !workset(entry, cx).is_some_and(gone)
 }
 
-fn clear(scope: Scope, chats: Vec<Past>, window: &mut Window, cx: &mut Context<Archive>) {
-    crate::spawn_entity_in(window, cx, async move |this, cx| {
+fn clear(scope: Scope, chats: Vec<Past>, window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    kernel::spawn(cx, async move |cx| {
         for past in chats {
             let (repo, id) = (past.cwd.clone().unwrap_or_default(), past.id.clone());
-            let done = this.update(cx, |_, cx| {
+            let done = cx.update(|cx| {
                 if scope.id().is_local() {
                     // The folder may be gone, and the scope's edit looks for the chat in it.
                     let agent = crate::chat::provider(&past.provider);
@@ -174,19 +172,19 @@ fn clear(scope: Scope, chats: Vec<Past>, window: &mut Window, cx: &mut Context<A
                 };
                 scope.edit_chat_history(cx, edit)
             });
-            let Ok(done) = done else { break };
-            let done = done.await;
-            _ = this.update_in(cx, |_, window, cx| match done {
-                Ok(()) if scope.id().is_local() => {
-                    crate::chat::forget(&past.id, cx);
-                    let gone = |doc: &Doc| {
-                        matches!(doc, Doc::PastChat { provider, id, .. }
-                            if *provider == past.provider && *id == past.id)
-                    };
-                    crate::dock::close_docs(gone, window, cx);
-                }
-                Ok(()) => {}
-                Err(e) => kernel::activity::say(e.to_string(), true, cx),
+            if let Err(e) = done.await {
+                cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+                continue;
+            }
+            if scope.id().is_local() {
+                cx.update(|cx| crate::chat::forget(&past.id, cx));
+            }
+            _ = handle.update(cx, |_, window, cx| {
+                let gone = |doc: &Doc| {
+                    matches!(doc, Doc::PastChat { provider, id, .. }
+                        if *provider == past.provider && *id == past.id)
+                };
+                crate::dock::close_docs(&scope.id().machine, gone, window, cx);
             });
         }
     })

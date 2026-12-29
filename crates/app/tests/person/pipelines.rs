@@ -2,9 +2,11 @@
 
 use detached_forge_fake::{Forge, Job, Kind, Pipeline, Seed, Status};
 use gpui_kit::{point, px};
+use kernel::workspace::Workspace;
 use serde_json::json;
 
-use crate::hand::{Person, Place, everywhere};
+use crate::common;
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::reviews::{self, sent};
 
 const GITLAB: (Kind, &str) = (Kind::Gitlab, "group/app");
@@ -124,19 +126,33 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.finds_written("hush-hush");
     me.press_by("Add variable", "feature");
     me.press_line("main");
+    forge.delay(1000);
     me.press("Run");
+    me.key("escape");
     me.sees_no("Run pipeline");
     let variable = json!({ "key": "TOKEN", "value": "hush-hush" });
     let run = json!({ "ref": "main", "variables": [variable] });
-    assert_eq!(sent(forge, "/pipeline"), [run]);
+    me.comes_to("the run goes out", |_| {
+        sent(forge, "/pipeline") == [run.clone()]
+    });
+    forge.delay(0);
+    me.comes_to("the button is back", |look| look.buttons("Run…") == 1);
+    me.comes_to_rest();
+    let kept = |me: &mut Person| {
+        me.finds_written("TOKEN");
+        let look = me.stands_still();
+        let mut values = look.things.iter().filter_map(|e| e.value());
+        assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    };
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    kept(me);
     me.restarts();
     me.goes_to("Pipelines");
     picks(me, "github", "gitlab");
     me.press("Run…");
-    me.finds_written("TOKEN");
-    let look = me.stands_still();
-    let mut values = look.things.iter().filter_map(|e| e.value());
-    assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    kept(me);
     me.press("Repository");
     me.press("github");
     me.press("Add input");
@@ -157,6 +173,38 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.sees("Inputs");
     me.sees("CI");
 });
+
+everywhere!(
+    a_variable_of_the_last_run_goes_out_only_with_a_value,
+    |place| {
+        let (me, forge) = &mut servers(place);
+        picks(me, "github", "gitlab");
+        let runs = |me: &mut Person| {
+            me.press("Run");
+            me.sees_no("Run pipeline");
+            sent(forge, "/pipeline").pop().unwrap()["variables"].clone()
+        };
+        me.press("Run…");
+        me.press("Add variable");
+        me.goes_into("Key");
+        me.types("DEPLOY_ENV");
+        me.goes_into("Value");
+        me.types("stage");
+        let stage = json!([{ "key": "DEPLOY_ENV", "value": "stage" }]);
+        assert_eq!(runs(me), stage);
+        for _ in 0..2 {
+            me.press("Run…");
+            me.finds_written("DEPLOY_ENV");
+            assert_eq!(runs(me), json!([]));
+        }
+        me.press("Run…");
+        me.press_by("Run", "Remove");
+        me.press("Add variable");
+        me.goes_into("Key");
+        me.types("DEPLOY_ENV");
+        assert_eq!(runs(me), json!([{ "key": "DEPLOY_ENV", "value": "" }]));
+    }
+);
 
 everywhere!(a_log_is_followed_to_its_end, |place| {
     let (me, forge) = &mut servers(place);
@@ -279,6 +327,25 @@ fn the_keyboard_walks_the_runs_and_their_jobs() {
     me.key("enter");
     me.sees("build");
 }
+
+everywhere!(
+    a_form_for_another_repository_leaves_the_first_one_as_it_was,
+    |place| {
+        let (me, _forge) = &mut servers(place);
+        me.press("Run…");
+        me.press("Repository");
+        me.press_item("gitlab");
+        me.press("Add variable");
+        me.goes_into("Value");
+        me.types("hush-hush");
+        me.press("Repository");
+        me.press_item("github");
+        me.sees("Inputs");
+        me.press("Repository");
+        me.press_item("gitlab");
+        me.finds_written("hush-hush");
+    }
+);
 
 everywhere!(the_workflow_one_picks_is_run, |place| {
     let (me, forge) = &mut servers(place);
@@ -609,4 +676,232 @@ everywhere!(try_again_repeats_a_failed_pipeline_action, |place| {
     me.press("Try again");
     me.sees_no("404");
     me.sees("feature work");
+});
+
+everywhere!(
+    a_run_that_starts_late_leaves_another_repository_alone,
+    |place| {
+        let (me, forge) = &mut servers(place);
+        picks(me, "github", "gitlab");
+        forge.breaks(true);
+        forge.holds(Some("/play"));
+        me.press("Start deploy");
+        picks(me, "gitlab", "github");
+        me.press("Run…");
+        me.press("Add input");
+        me.goes_into("Key");
+        me.types("level");
+        forge.holds(None);
+        me.sees("Could not update job");
+        me.finds_written("level");
+    }
+);
+
+#[test]
+fn run_again_retries_only_failed_workflows_and_all_when_all_passed() {
+    let (mut me, forge, mut seed) = reviews::servers(Place::Here, |seed| {
+        let github = &mut seed.projects[1].pipelines;
+        let sha = github[0].sha.clone();
+        let lint = Job {
+            id: 203,
+            name: "lint".into(),
+            stage: "lint".into(),
+            status: Status::Failed,
+            log: "lint failed\n".into(),
+            downstream: false,
+        };
+        github.push(Pipeline {
+            id: 202,
+            r#ref: "feature".into(),
+            sha,
+            status: Status::Failed,
+            jobs: vec![lint],
+            source: None,
+        });
+    });
+    me.press("New chat");
+    me.key("secondary-i");
+    me.sees("lint");
+    let github = me.cx.update(|_, cx| {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
+        let github = w
+            .session_repos()
+            .iter()
+            .find(|r| r.path.ends_with("github"))
+            .expect("github repo")
+            .path
+            .clone();
+        let res = kernel::forge::loaded_pipelines_in(cx, &scope, &github, Some(1))
+            .expect("github pipelines loaded");
+        res.update(cx, |r, cx| {
+            for run in r.value.as_mut().expect("pipelines value") {
+                run.workflow_id = Some(run.id);
+            }
+            cx.notify();
+        });
+        github
+    });
+    me.sees("build");
+    me.sees("lint");
+    me.press("Run again");
+    me.comes_to("failed workflow was not retried", |_| {
+        forge
+            .writes()
+            .iter()
+            .any(|w| w.path.ends_with("/runs/202/rerun-failed-jobs"))
+    });
+    me.stands_still();
+    let paths: Vec<_> = forge.writes().into_iter().map(|w| w.path).collect();
+    assert!(
+        !paths.iter().any(|p| p.ends_with("/runs/200/rerun")),
+        "passing workflow was re-run: {paths:?}"
+    );
+    seed.projects[1].pipelines.truncate(1);
+    forge.reset(seed);
+    me.cx.update(|_, cx| {
+        let scope = Workspace::get(cx).scope().id().clone();
+        if let Some(res) = kernel::forge::loaded_pipelines_in(cx, &scope, &github, Some(1)) {
+            res.update(cx, |r, cx| r.refresh(cx));
+        }
+    });
+    me.sees_no("lint");
+    me.sees("build");
+    me.press("Run again");
+    me.comes_to("wholly green workflow was not re-run", |_| {
+        forge
+            .writes()
+            .iter()
+            .any(|w| w.path.ends_with("/runs/200/rerun"))
+    });
+}
+
+#[test]
+fn a_log_over_the_page_scrolls_with_the_keyboard() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = crate::common::mission::topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+        let log = (0..120).map(|n| format!("line {n:03} {}\n", "x".repeat(400)));
+        topic.seed.projects[0].pipelines[0].jobs[0].log = log.collect();
+        topic.forge.reset(topic.seed.clone());
+        of = Some(topic);
+    });
+    let left = |look: &Look| {
+        let mut lines = look.things.iter();
+        let line = lines.find(|e| e.label().is_some_and(|l| l.starts_with("line 119 ")))?;
+        Some(line.bounds().left())
+    };
+    me.goes_to("Retry payments");
+    me.orders("Pipelines");
+    me.sees("Current branch");
+    me.key("enter");
+    me.sees("lint");
+    me.key("down");
+    me.key("enter");
+    me.sees("line 119");
+    for (key, seen, gone) in [
+        ("home", "line 000", "line 119"),
+        ("pagedown", "line 040", "line 000"),
+        ("pageup", "line 000", "line 119"),
+        ("end", "line 119", "line 000"),
+    ] {
+        me.key(key);
+        me.sees(seen);
+        me.sees_no(gone);
+    }
+    let start = me.until("no last line", left);
+    me.key("right");
+    me.comes_to("Right shows no more of a line", |l| left(l) < Some(start));
+    me.key("left");
+    me.comes_to("Left does not go back", |l| left(l) == Some(start));
+    me.key("left");
+    me.sees("Current branch");
+}
+
+everywhere!(
+    a_branch_that_is_nowhere_else_runs_a_pipeline_of_main,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let (forge, _) = common::make_forge(sb, &sb.path("repos"));
+            sb.git(&sb.path("repos/gitlab"), &["switch", "-qc", "local-only"]);
+            of = Some(forge);
+        });
+        let forge = of.unwrap();
+        me.goes_to("More");
+        me.goes_to("Pipelines");
+        me.press("Run…");
+        me.press("Repository");
+        me.press("gitlab");
+        me.sees("Add variable");
+        me.press_by("Add variable", "local-only");
+        me.press_line("main");
+        me.press("Run");
+        me.sees_no("Run pipeline");
+        let run = json!({ "ref": "main", "variables": [] });
+        assert_eq!(sent(&forge, "/pipeline"), [run]);
+    }
+);
+
+everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
+    let (mut me, _forge, _) = reviews::servers(place, runs);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["remote", "remove", "origin"]);
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    me.sees_no("Run pipeline");
+    me.sees("gitlab has no account or no remote to run pipelines with");
+});
+
+everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
+    let (me, _forge) = &mut servers(place);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["checkout", "-q", "--detach"]);
+    me.goes_to("Repositories");
+    me.sees("no branch");
+    me.goes_to("Pipelines");
+    picks(me, "github", "gitlab");
+    me.press("Run…");
+    me.sees("Run pipeline");
+    me.cannot_as("Run", "Choose a branch");
+});
+
+#[test]
+fn a_run_says_that_it_reads_and_why_it_cannot_start() {
+    let (me, _forge) = &mut servers(Place::Here);
+    let hold = me.has_no_free_thread();
+    me.press("Run…");
+    me.cannot_as("Run…", "Busy");
+    drop(hold);
+    me.sees("Run pipeline");
+    me.key("escape");
+    me.sees_no("Run pipeline");
+
+    let hold = me.has_no_free_thread();
+    me.press("Cancel");
+    me.cannot_as("Run…", "Another action is running");
+    assert_eq!(me.stands_still().times("Another action is running"), 0);
+    me.key("n");
+    me.sees("Another action is running");
+    drop(hold);
+    me.sees("Cancelled");
+}
+
+everywhere!(jobs_stay_when_their_server_goes_down, |place| {
+    let (me, forge) = &mut servers(place);
+    picks(me, "github", "All repos");
+    me.press("Current branch");
+    me.press("All branches");
+    me.press("gitlab · main");
+    me.sees("lint");
+    forge.fail("/jobs");
+    me.press("Refresh");
+    me.sees("500");
+    let look = me.stands_still();
+    assert!(look.things.iter().any(|e| e.label() == Some("lint")));
 });

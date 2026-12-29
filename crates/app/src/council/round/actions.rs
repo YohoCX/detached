@@ -18,7 +18,6 @@ impl RunView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_dismiss(window, cx);
         let run = CouncilRef {
             repo: self.repo.clone(),
             task: self.task.clone(),
@@ -30,7 +29,19 @@ impl RunView {
             reason,
         };
         let route = super::super::live::current_route(&self.scope, cx);
-        super::super::live::report(route.council_action(cx, run, action), cx);
+        let done = route.council_action(cx, run, action);
+        let id = id.to_owned();
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let done = done.await;
+            _ = this.update_in(cx, |this, window, cx| match done {
+                Ok(()) if this.reason.as_ref().is_some_and(|r| r.finding == id) => {
+                    this.cancel_dismiss(window, cx);
+                }
+                Ok(()) => {}
+                Err(e) => kernel::activity::say(e.to_string(), true, cx),
+            });
+        })
+        .detach();
     }
 
     /// Whether `id` takes a Fix now, and its card, when selected, is not already on its way.

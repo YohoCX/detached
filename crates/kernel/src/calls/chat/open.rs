@@ -1,9 +1,15 @@
 //! What opens a chat: a new mission, a worker's, one more on a checkout, a past conversation.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::ui_state;
 
 /// What an agent reads of the conversation its mission goes on with, in the mission's own folder.
 pub const EARLIER: &str = "earlier-chat.md";
+
+/// Why a past conversation cannot go on.
+pub const GONE: &str = "Folder is gone; open this chat read-only from History.";
 
 /// A chat to show: its workset, folder, conversation and first prompt.
 type Place = (
@@ -21,7 +27,12 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
         OpenChat::Mission => return mission(scope, None, cx),
         OpenChat::Start(start) => return begin(scope, *start, cx),
         OpenChat::GoOn(earlier) => return mission(scope, Some(earlier), cx),
-        OpenChat::Tab { workset, repo, n } => return tab(scope, workset, repo, n, cx),
+        OpenChat::Tab {
+            workset,
+            repo,
+            n,
+            gone,
+        } => return tab(scope, workset, repo, n, gone, cx),
         _ => {}
     }
     crate::spawn_or(
@@ -58,9 +69,7 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
                 Some(place) => show(place, &scope, cx),
                 None => {
                     session::history_changed(cx);
-                    Err(error(
-                        "Folder is gone; open this chat read-only from the Archive.",
-                    ))
+                    Err(error(GONE))
                 }
             })
         },
@@ -134,8 +143,9 @@ fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Resul
         if let Some((provider, text, e)) = earlier {
             sessions::prepare_chat(&core, &repo)?;
             std::fs::write(Path::new(&repo).join(EARLIER), text)?;
-            if !e.title.trim().is_empty() {
-                set.name = sessions::name_by_prompt(&core, &workspace, &set.id, &e.title)?;
+            // A title that no mission may have leaves the usual name.
+            if let Ok(name) = sessions::name_by_prompt(&core, &workspace, &set.id, &e.title) {
+                set.name = name;
             }
             agent = Some(provider);
         }
@@ -163,17 +173,54 @@ fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Resul
     )
 }
 
+/// The last missions that `Start` began: its receipt, their workspace and id.
+const BEGUN: &str = "missions.begun";
+const BEGUNS: usize = 32;
+type Begun = (String, String, String);
+
+/// One start at a time: the same one may come again before the first has made its mission.
+#[derive(Default)]
+struct OneStart(Arc<futures::lock::Mutex<()>>);
+
+impl gpui::Global for OneStart {}
+
 fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
     let agent = match provider(&start.provider) {
         Ok(p) if chat::provider_config(cx).shows(p) => p,
         _ => return Task::ready(Err(error("This agent is not available"))),
     };
-    let opened = mission(scope, None, cx);
+    if let Err(e) = whole(&start.prompt) {
+        return Task::ready(Err(e));
+    }
+    let core = crate::core(cx).clone();
+    let one = cx.default_global::<OneStart>().0.clone();
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let Reply::ChatOpened(at) = opened.await? else {
+            let _one = one.lock().await;
+            let begun = cx.update(|cx| {
+                let all: Vec<Begun> = ui_state::get(BEGUN, cx).unwrap_or_default();
+                all.into_iter()
+                    .rfind(|b| Some(&b.0) == start.receipt.as_ref())
+            });
+            if let Some((_, ws, id)) = begun {
+                let at = ScopeId::local(ws.clone());
+                let open = OpenChat::New {
+                    workset: id.clone(),
+                    repo: None,
+                    prompt: None,
+                };
+                let live = move || {
+                    let set = sessions::get(&core, &ws, &id);
+                    set.is_ok_and(|set| set.archived.is_none())
+                };
+                if cx.update(|cx| crate::blocking::run(cx, live)).await {
+                    return cx.update(|cx| self::open(open, &at, cx)).await;
+                }
+            }
+            let made = cx.update(|cx| mission(scope, None, cx));
+            let Reply::ChatOpened(at) = made.await? else {
                 return Err(invalid());
             };
             cx.update(|cx| {
@@ -193,6 +240,11 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
                     chat.begin(start.begin, first, cx);
                     Ok::<_, Error>(())
                 })?;
+                if let Some(receipt) = start.receipt {
+                    let mut all: Vec<Begun> = ui_state::get(BEGUN, cx).unwrap_or_default();
+                    all.push((receipt, at.workspace.clone(), at.workset.clone()));
+                    ui_state::set(BEGUN, &all[all.len().saturating_sub(BEGUNS)..], cx);
+                }
                 Ok(Reply::ChatOpened(at))
             })
         },
@@ -210,6 +262,10 @@ impl Earlier {
             text += &match item {
                 Item::User(_) if item.own_line().is_some() => continue,
                 Item::User(words) => format!("\n## The person\n\n{words}\n"),
+                Item::Attached(files) => {
+                    let names: Vec<_> = files.into_iter().map(|file| file.name).collect();
+                    format!("\n- Attached: {}\n", names.join(", "))
+                }
                 Item::Text(words) => format!("\n## The agent\n\n{words}\n"),
                 Item::Tool(tool) => {
                     format!("\n- {}\n", tool.title.or(tool.kind).unwrap_or_default())
@@ -276,8 +332,16 @@ fn may_open(workset: &str, scope: &ScopeId, cx: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Opens the chat of a tab as a restart of this machine does; `Written` when it has ended.
-fn tab(scope: ScopeId, workset: String, repo: String, n: u32, cx: &mut App) -> Task<Result<Reply>> {
+/// Opens the chat of a tab as a restart of this machine does; `Written` when it has ended, or its
+/// folder is `gone` and who asks cannot read that.
+fn tab(
+    scope: ScopeId,
+    workset: String,
+    repo: String,
+    n: u32,
+    gone: bool,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
     let (tx, rx) = oneshot::channel();
     chat::when_indexed(cx, move |cx| {
         let open = |cx: &mut App| {
@@ -286,8 +350,21 @@ fn tab(scope: ScopeId, workset: String, repo: String, n: u32, cx: &mut App) -> T
             }
             let ws = scope.workspace.clone();
             let past = chat::archived_at_cached(&ws, &workset, &repo, n, cx);
-            if past.is_some_and(|past| past.archived) {
+            let is_gone = !Path::new(&repo).is_dir();
+            if past.as_ref().is_some_and(|past| past.archived) {
                 return Ok(Reply::Written);
+            }
+            if let Some(past) = past.filter(|_| is_gone) {
+                session::archive(past.id.clone(), true, cx).detach();
+                return Ok(match gone {
+                    true => Reply::ChatGone(Earlier {
+                        provider: past.provider.id.into(),
+                        repo: past.repo,
+                        id: past.id,
+                        title: past.title,
+                    }),
+                    false => Reply::Written,
+                });
             }
             may_open(&workset, &scope, cx)?;
             let checkouts: Vec<_> = Waiting::get(cx).checkouts(&ws, &workset).cloned().collect();

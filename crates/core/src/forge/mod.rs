@@ -96,7 +96,8 @@ pub trait Forge: Sync {
     fn job_action(&self, p: &Project, id: u64, a: JobAction) -> Result<()>;
     fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk>;
     fn workflows(&self, p: &Project) -> Result<Vec<Workflow>>;
-    fn run(&self, input: &RunPipeline) -> Result<Pipeline>;
+    /// None when it was started and is not to be seen yet.
+    fn run(&self, input: &RunPipeline) -> Result<Option<Pipeline>>;
 }
 
 /// MRs per list, the most recently updated.
@@ -116,8 +117,8 @@ struct Heard {
 pub struct Cache {
     /// Merged and closed MRs by account, project and number.
     done: Mutex<CapMap<String, MergeRequest, DONE_CAP>>,
-    /// Per API base: until when (unix seconds) it rate-limits us.
-    limited: Mutex<BTreeMap<String, i64>>,
+    /// By API base and account: until when (unix seconds) it rate-limits us.
+    limited: Mutex<BTreeMap<(String, String), i64>>,
     heard: Mutex<BTreeMap<String, Heard>>,
     /// GitHub GETs by account and URL: the ETag and the reply it came with.
     etags: Mutex<http::Etags>,
@@ -348,16 +349,18 @@ pub fn pipeline_project(state: &AppState, repo: &Path) -> Result<Project> {
     }
 }
 
+pub(crate) const BLOCK: &str = "forge";
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct ForgeSettings {
+pub(crate) struct Settings {
     delete_source_branch: bool,
 }
 
 /// Whether the user's settings opt into deleting the source branch when an agent merges an MR.
 pub fn delete_source_branch_on_merge(settings: &crate::settings::Settings) -> bool {
     settings
-        .block::<ForgeSettings>("forge")
+        .block::<Settings>(BLOCK)
         .is_some_and(|f| f.delete_source_branch)
 }
 
@@ -391,7 +394,7 @@ pub fn strip_ansi(raw: &str) -> String {
             }
             out.push_str(&line[at..i]);
             i += match bytes[i] {
-                0x1b => escape_len(&line[i..]),
+                0x1b => crate::ansi::escape_len(&line[i..]),
                 b'\r' => {
                     out.clear();
                     1
@@ -430,41 +433,6 @@ fn gitlab_section_len(s: &str) -> Option<usize> {
     Some(s.len() - r.len())
 }
 
-fn escape_len(s: &str) -> usize {
-    let b = s.as_bytes();
-    let next_char = |tail: &str| tail.chars().next().map_or(0, char::len_utf8);
-    match b.get(1) {
-        Some(b'[') => {
-            let params = b[2..]
-                .iter()
-                .take_while(|&&c| (0x30..=0x3f).contains(&c))
-                .count();
-            let mid = b[2 + params..]
-                .iter()
-                .take_while(|&&c| (0x20..=0x2f).contains(&c))
-                .count();
-            let end = 2 + params + mid;
-            if b.get(end).is_some_and(|&f| (0x40..=0x7e).contains(&f)) {
-                return end + 1;
-            }
-        }
-        Some(b']') => {
-            let k = 2 + b[2..]
-                .iter()
-                .take_while(|&&c| c != 0x07 && c != 0x1b)
-                .count();
-            match b.get(k) {
-                Some(0x07) => return k + 1,
-                Some(0x1b) if b.get(k + 1) == Some(&b'\\') => return k + 2,
-                _ => return b.len(),
-            }
-        }
-        Some(b'(' | b')' | b'*' | b'+') => return 2 + next_char(&s[2..]),
-        _ => {}
-    }
-    1 + next_char(&s[1..])
-}
-
 /// The ref holding MR `number`'s head on its forge.
 pub fn head_ref(m: &MergeRequest) -> String {
     match m.provider {
@@ -478,6 +446,11 @@ pub fn head_ref(m: &MergeRequest) -> String {
 /// The name of the remote that holds the repo's MRs.
 pub fn mr_remote(state: &AppState, repo: &Path) -> Result<String> {
     Ok(project::mr(state, repo)?.name)
+}
+
+/// The project of the remote that holds the repo's MRs.
+pub fn mr_project(state: &AppState, repo: &Path) -> Result<Project> {
+    project::mr(state, repo)?.project()
 }
 
 pub fn mr_action(state: &AppState, repo: &Path, number: u64, action: &MrAction) -> Result<()> {
@@ -512,7 +485,9 @@ pub fn new_mr(state: &AppState, repo: &Path) -> Result<NewMr> {
         &["log", "-1", "--format=%s"],
         Kind::Read,
     )?;
+    let open = f.find_mr(&p, &src, &branch).ok().flatten();
     Ok(NewMr {
+        open: open.map(|mr| mr.label()),
         target_branch: f.default_branch(&p)?,
         source_project: src,
         source_branch: branch,
@@ -541,12 +516,13 @@ fn create_from(
     source: Option<&NewMr>,
 ) -> Result<MergeRequest> {
     let (f, p, src, branch) = new_from(state, repo)?;
-    if source.is_some_and(|s| {
-        (&s.target_project, &s.source_project, &s.source_branch) != (&p, &src, &branch)
-    }) {
-        return Err(Error::Other(
-            "The merge request source or project changed. Reopen the form.".into(),
-        ));
+    if let Some(s) = source {
+        if (&s.target_project, &s.source_project, &s.source_branch) != (&p, &src, &branch) {
+            return Err(Error::Other(
+                "The merge request source or project changed. Reopen the form.".into(),
+            ));
+        }
+        check_pushed(state, repo)?;
     }
     f.create(&p, &src, &branch, input)
 }
@@ -567,7 +543,7 @@ pub(crate) fn push_source(
         .find(|r| r.name == at.0)
         .ok_or_else(|| Error::Other("The push remote is not on a forge.".into()))?;
     let p = src.project()?;
-    if p.host != project.host || at.1 == target {
+    if p.host != project.host || (p == project && at.1 == target) {
         return Err(Error::Other(
             "Choose a source branch on the MR forge, distinct from its target.".into(),
         ));
@@ -661,8 +637,59 @@ pub fn workflows(state: &AppState, repo: &Path, project: &Project) -> Result<Vec
     forge_for(state, repo, project)?.workflows(project)
 }
 
-pub fn run_pipeline(state: &AppState, repo: &Path, input: &RunPipeline) -> Result<Pipeline> {
+pub fn run_pipeline(
+    state: &AppState,
+    repo: &Path,
+    input: &RunPipeline,
+) -> Result<Option<Pipeline>> {
     forge_for(state, repo, &input.project)?.run(input)
+}
+
+/// The request `number` that was just made as `input` and could not be read back.
+fn made(
+    account: &Account,
+    (p, source): (&Project, &Project),
+    branch: &str,
+    input: &CreateMr,
+    (number, web_url): (u64, &Value),
+) -> MergeRequest {
+    MergeRequest {
+        provider: account.provider.clone(),
+        number,
+        title: input.title.clone(),
+        description: input.description.clone(),
+        state: MrState::Open,
+        draft: input.draft,
+        author: account.username.clone(),
+        source_project: source.clone(),
+        source_branch: branch.into(),
+        target_project: p.clone(),
+        target_branch: input.target_branch.clone(),
+        base_sha: String::new(),
+        start_sha: String::new(),
+        head_sha: String::new(),
+        labels: vec![],
+        reviewers: vec![],
+        approved_by: vec![],
+        approved: false,
+        approvals_required: None,
+        has_conflicts: false,
+        blocking: Some("not read yet".to_owned().into()),
+        merge_methods: vec![],
+        squash: false,
+        delete_source_branch: false,
+        can_delete_source_branch: false,
+        auto_merge: false,
+        pipeline: None,
+        web_url: s(web_url),
+        project_url: String::new(),
+        updated: crate::os::now(),
+    }
+}
+
+/// The bare title, whether it is a draft's or not.
+pub(crate) fn bare_title(title: &str) -> String {
+    gitlab::draft_title(title, false)
 }
 
 fn s(v: &Value) -> String {

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,6 +43,7 @@ impl Backend for Codex {
             limits: true,
             stop_task: true,
             steer: true,
+            hears_why: false,
             blocks: &[],
         }
     }
@@ -53,7 +54,7 @@ impl Backend for Codex {
         spec: &Spec,
         events: Events,
     ) -> Result<Box<dyn backend::Session>> {
-        start(core, spec, None, events)
+        start(core, spec, None, events, true)
     }
 
     fn resume(
@@ -63,7 +64,7 @@ impl Backend for Codex {
         id: &str,
         events: Events,
     ) -> Result<Box<dyn backend::Session>> {
-        start(core, spec, Some(id), events)
+        start(core, spec, Some(id), events, true)
     }
 
     fn past(&self, core: &AppState, spec: &Spec) -> Result<Vec<Past>> {
@@ -203,12 +204,22 @@ fn start_mode(spec: &Spec) -> Result<Mode> {
     }
 }
 
-fn start(
-    core: &AppState,
-    spec: &Spec,
-    resume: Option<&str>,
-    events: Events,
-) -> Result<Box<dyn backend::Session>> {
+/// What Detached adds to a chat, with the skills Codex does not find itself.
+fn instructions(spec: &Spec) -> Option<String> {
+    let skills = (spec.tools.as_ref()).map(|_| crate::skills::selected(spec));
+    let skills = skills.filter(|all| !all.is_empty()).map(|all| {
+        let how = "read one with detached_read { skills(name: \"<name>\") { body files } } before \
+                   applying it";
+        crate::skills::index(how, all.into_iter().map(|s| (s.name.clone(), s)))
+    });
+    match (spec.instructions(), skills) {
+        (Some(ours), Some(skills)) => Some(format!("{ours}\n{skills}")),
+        (ours, skills) => ours.or(skills),
+    }
+}
+
+/// Where Codex may run the chat of `spec`.
+fn folder(spec: &Spec) -> Result<PathBuf> {
     if spec.kind == Kind::Chat && !spec.trusted {
         return Err(Error::Other(
             "Codex loads this repo's own agent settings itself, so it runs here only once you trust them".into(),
@@ -223,6 +234,18 @@ fn start(
     if cwd.to_str().is_none() {
         return Err(Error::Other("Codex needs a UTF-8 workspace path.".into()));
     }
+    Ok(cwd)
+}
+
+/// `replays`: whether Codex tells a resumed thread's past itself.
+fn start(
+    core: &AppState,
+    spec: &Spec,
+    resume: Option<&str>,
+    events: Events,
+    replays: bool,
+) -> Result<Box<dyn backend::Session>> {
+    let cwd = folder(spec)?;
     let deadline = deadline(spec);
     let mode = start_mode(spec)?;
     if spec.kind == Kind::Untrusted {
@@ -262,11 +285,6 @@ fn start(
             .or(fallback)
             .is_none_or(|m| wire::efforts(m).iter().any(|e| e == effort))
     });
-    if let (Some(effort), None, false) = (&spec.effort, effort, spec.validate_choices) {
-        return Err(Error::Other(format!(
-            "Codex offers no reasoning effort {effort} for this model."
-        )));
-    }
     let (sandbox, policy, approval, reviewer) = policy(mode, spec.kind, spec.guard.is_some());
     let mut params = json!({
         "cwd": cwd,
@@ -278,7 +296,7 @@ fn start(
         params["config"]["shell_environment_policy"] =
             json!({"set": {(crate::git::ALLOW_PROTOCOL): ""}});
     }
-    if let Some(instructions) = spec.instructions() {
+    if let Some(instructions) = instructions(spec) {
         params["developerInstructions"] = json!(instructions);
     }
     let mut dirs = spec.extra_dirs.clone();
@@ -331,9 +349,14 @@ fn start(
         model: text(&opened["model"]).into(),
         effort: opened["reasoningEffort"].as_str().map(String::from),
     };
-    let replay = resume.map(|id| {
-        let result = replay(&mut client, id, deadline);
-        result.or_else(|_| history::transcript(core, id))
+    let past = (resume.filter(|_| replays)).map(|id| replay(&mut client, id, deadline));
+    if past.is_some() && client.closed() {
+        // A history too long for one line ended Codex: its file shows it instead.
+        return start(core, spec, resume, events, false);
+    }
+    let replay = resume.map(|id| match past {
+        Some(Ok(past)) => Ok(past),
+        _ => history::transcript(core, id),
     });
     let account = client
         .call(
@@ -477,17 +500,17 @@ impl backend::Session for Open {
     }
 
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), None))
+        self.send(Input::Prompt(prompt.clone(), None))
     }
 
     fn prompt_in_mode(&self, prompt: &Prompt, mode: Mode) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), Some(mode)))
+        self.send(Input::Prompt(prompt.clone(), Some(mode)))
     }
 
     fn steer(&self, prompt: &Prompt, ack: backend::SteerAck) -> Result<bool> {
         let reply = transport::SteerReply::new(ack);
         if let Err(mpsc::SendError(Input::Steer(_, mut reply))) =
-            self.send.send(Input::Steer(wire::prompt(prompt), reply))
+            self.send.send(Input::Steer(prompt.clone(), reply))
         {
             reply.disarm();
             return Err(disconnected());

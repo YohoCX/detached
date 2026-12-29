@@ -19,7 +19,7 @@ use futures::channel::{mpsc, oneshot};
 use gpui::{App, AsyncApp, Entity, Subscription, Task};
 use serde_json::{Value, json};
 
-use super::{End, Item, OpenOpts, Session, State, Submission, Worker};
+use super::{End, Item, OpenOpts, Session, State, Worker};
 use crate::settings::Settings;
 use crate::{blocking, inbox};
 
@@ -170,7 +170,7 @@ impl Live {
     pub(super) fn begin(&self, prompt: String, scope: Option<Scope>, cx: &mut App) {
         self.session.update(cx, |s, cx| {
             s.worker_scope = scope;
-            let given = Submission::from(Prompt::from(prompt.clone())).given_after(&s.items);
+            let given = s.to_give(Prompt::from(prompt.clone()).into());
             s.push_item(Item::User(prompt));
             s.give(given, cx);
         });

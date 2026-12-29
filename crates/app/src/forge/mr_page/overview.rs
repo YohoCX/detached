@@ -12,7 +12,7 @@ use kit::controls::{Button, button, field, icon_button, item, menu, menu_button,
 use kit::tokens::{space, width};
 
 use super::super::mr::is_gitlab;
-use super::review::PendingReview;
+use super::review::{PendingReview, SUMMARY};
 use super::{MrPage, Tab};
 use crate::window::confirm;
 
@@ -86,7 +86,9 @@ impl MrPage {
                     comments.map(|c| small(format!("{}:{} · {}", c.path, c.line, c.body)).dim()),
                 )
                 .when(pending.attempted && !self.busy, |d| {
-                    d.child(warn("Check the pull request for the submitted review before starting a new one."))
+                    d.child(warn(
+                        "It may have arrived. Look at the pull request before you send it again.",
+                    ))
                 })
                 .when(!pending.matches(m), |d| {
                     d.child(warn("These comments are on an earlier revision."))
@@ -95,7 +97,7 @@ impl MrPage {
         column()
             .gap(space::SM)
             .child(small("Your review").strong())
-            .child(field("mr.review", &self.review, "Review summary").disabled(!open))
+            .child(field("mr.review", &self.review, "Review summary").disabled(!open || self.busy))
             .children(pending)
     }
 
@@ -232,8 +234,12 @@ impl MrPage {
             return vec![];
         };
         let blank = self.review.read(cx).value().trim().is_empty();
-        let ready = m.state == MrState::Open && !blank && pending.matches(m) && !pending.attempted;
-        let submit = button("mr.review.submit", "Submit review")
+        let ready = m.state == MrState::Open && !blank && pending.matches(m);
+        let words = match pending.attempted && !self.busy {
+            true => "Send again",
+            false => "Submit review",
+        };
+        let submit = button("mr.review.submit", words)
             .disabled(self.busy || !ready)
             .grey(blank.then_some("Write the review first"))
             .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx)));
@@ -262,6 +268,7 @@ impl MrPage {
         if ui_state::get::<PendingReview>(&self.review_key, cx) == self.pending_review {
             ui_state::set(&self.review_key, None::<PendingReview>, cx);
             self.review.update(cx, |s, cx| s.set_value("", window, cx));
+            self.drafts.put(SUMMARY, "", cx);
         }
         self.pending_review = ui_state::get(&self.review_key, cx);
         cx.notify();

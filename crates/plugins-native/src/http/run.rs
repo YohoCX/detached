@@ -1,11 +1,11 @@
 //! Sends a request through Detached and tells the answer.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::fill::{Env, Scope, plain};
+use super::fill::{Env, Scope, is_form, placeholders, plain};
 use super::parse::{Body, HttpFile, Problem, Request, parse};
 use super::script::{Around, Made, Response, Script};
 use super::server::Host;
@@ -58,12 +58,16 @@ pub fn send(
     }
 
     let name = environment.unwrap_or_default();
-    let all = environments(host, path)?;
+    let scripted = !(request.before.is_empty() && request.after.is_empty());
+    let (all, unread) = match environments(host, path) {
+        Err(why) if environment.is_none() && !scripted => (Vec::new(), Some(why)),
+        all => (all?, None),
+    };
     let (envs, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|env| env.name == name);
     if environment.is_some() && envs.is_empty() {
         return Err(format!("There is no environment `{name}`"));
     }
-    let kept = state.kept(path);
+    let kept = state.kept(path, name);
     let mut made = Made {
         globals: kept.clone(),
         ..Made::default()
@@ -80,7 +84,7 @@ pub fn send(
         known.all(|script| script.run(around, made))
     };
     let goes_on = run_all(&request.before, None, &mut made);
-    state.keep(path, made.globals.clone());
+    state.keep(path, name, made.globals.clone());
     if !goes_on {
         return Ok(Sent {
             call: Value::Null,
@@ -100,6 +104,7 @@ pub fn send(
             let names: Vec<_> = others.iter().map(|env| env.name.as_str()).collect();
             words.push(format!("Choose an environment: {}", names.join(", ")));
         }
+        words.extend(unread);
         words.join("\n")
     })?;
     if environment.is_some() {
@@ -110,16 +115,34 @@ pub fn send(
         && !request.after.is_empty()
     {
         run_all(&request.after, Some(&answer.response()), &mut made);
-        state.keep(path, made.globals.clone());
+        state.keep(path, name, made.globals.clone());
     }
     Ok(Sent { call, answer, made })
+}
+
+/// The path of a body's file with its names filled; a secret is not put into one.
+pub fn body_name(scope: Scope, line: usize, file: &str) -> Result<String, Vec<Problem>> {
+    let mut problems = Vec::new();
+    let filled = scope.text(line, file, &mut problems);
+    let secrets = placeholders(&filled).into_iter();
+    problems.extend(secrets.map(|(_, name)| Problem {
+        line,
+        error: true,
+        text: format!("The secret `{name}` cannot be in the name of a file"),
+        name: Some(name.to_owned()),
+    }));
+    match problems.is_empty() {
+        true => Ok(filled),
+        false => Err(problems),
+    }
 }
 
 /// What `host/send` takes: all names are filled but those of secrets.
 fn prepare(scope: Scope, path: &Path, request: &Request) -> Result<Value, Vec<Problem>> {
     let mut filled = scope.request(request)?;
     if let Body::File(line, file) = &request.body {
-        let text = read_body(path, file).map_err(|text| {
+        let file = body_name(scope, *line, file)?;
+        let text = read_body(path, &file).map_err(|text| {
             vec![Problem {
                 line: *line,
                 error: true,
@@ -128,7 +151,10 @@ fn prepare(scope: Scope, path: &Path, request: &Request) -> Result<Value, Vec<Pr
             }]
         })?;
         let mut problems = Vec::new();
-        filled.body = Some(scope.text(*line, &text, &mut problems));
+        filled.body = Some(match is_form(&filled.headers) {
+            true => scope.form(*line, &text, &mut false, &mut problems),
+            false => scope.text(*line, &text, &mut problems),
+        });
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -174,8 +200,15 @@ pub fn body_path(file: &Path, body: &str) -> Result<PathBuf, String> {
     let path = real(&dir.join(body))?;
     let git = git_dir(dir);
     let root = real(git.as_deref().and_then(Path::parent).unwrap_or(dir))?;
-    if !path.starts_with(root) {
+    if !path.starts_with(&root) {
         return Err(format!("`{body}` is outside the repository's folder"));
+    }
+    let mut inside = path.strip_prefix(&root).unwrap_or(&path).components();
+    let part = |part: Option<Component>, name: &str| {
+        part.is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(name))
+    };
+    if part(inside.next(), ".git") && !part(inside.next(), "detached") {
+        return Err(format!("`{body}` is git's own and is not sent"));
     }
     if !path.is_file() {
         return Err(format!("`{body}` is not a file"));

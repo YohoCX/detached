@@ -170,6 +170,24 @@ pub(crate) fn remove_workspace(state: &AppState, workspace: &str) -> Result<()> 
     }
 }
 
+/// Gives the repository at `to` the values of the one at `from`, before Settings name them.
+pub(crate) fn copy_repo(state: &AppState, workspace: &str, from: &str, to: &str) -> Result<()> {
+    let of = |repo: &str| Place::Repository(workspace.into(), repo.into());
+    let names = of(from).names(&state.get_settings());
+    if names.is_empty() {
+        return Ok(());
+    }
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let mut all = read_to_change(state)?;
+    for profile in names.keys() {
+        if let Some(vars) = all.get(&of(from).key(profile)).cloned() {
+            all.entry(of(to).key(profile)).or_insert(vars);
+        }
+    }
+    write(state, &all)
+}
+
 /// Drops the values of `workspace` that Settings no longer name.
 pub(crate) fn prune(state: &AppState, workspace: &str) -> Result<()> {
     let _settings = crate::settings::lock(state)?;

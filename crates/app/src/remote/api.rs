@@ -425,12 +425,12 @@ pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
     for scope in &scopes {
         crate::dock::forget_workspace_in(scope, window, cx);
         Remote::forget(scope, cx);
-        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(scope, cx));
+        Workspace::remove_scope(scope, cx);
     }
     let active = Workspace::get(cx).scope().id().clone();
     if matches!(&active.machine, Machine::Host(id) if id == host_id) {
         crate::dock::forget_workspace_in(&active, window, cx);
-        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&active, cx));
+        Workspace::remove_scope(&active, cx);
     }
 }
 
@@ -572,6 +572,8 @@ pub fn host_key_id(data: &std::path::Path) -> Result<String> {
 
 pub fn install(service: bool, cx: &mut App) {
     super::install_inner(service, cx);
+    super::pair::watch_knocks(cx);
+    super::watch_blocks(cx);
 }
 
 /// Before the windows open, as one of them may come back to a workspace there.

@@ -48,7 +48,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
         let scope = Workspace::get(cx).scope().clone();
         if let Some(settings) = Settings::entity_in(cx, scope.id()) {
             cx.observe(&settings, |page: &mut Page, _, cx| {
-                if page.pending.as_ref() == Some(&page.saved_pricing(cx)) {
+                if page.written || page.pending.as_ref() == Some(&page.saved_pricing(cx)) {
                     page.pending = None;
                 }
                 cx.notify();
@@ -67,6 +67,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
             scope,
             seen: Interest::view(seen, cx),
             pending: None,
+            written: false,
             editing: None,
             fault: None,
         }
@@ -87,6 +88,8 @@ struct Page {
     seen: Interest<Vec<String>>,
     /// The prices with changes that are not saved yet.
     pending: Option<Pricing>,
+    /// They were saved, and the settings have not come back yet.
+    written: bool,
     editing: Option<Editing>,
     fault: Option<String>,
 }
@@ -374,18 +377,26 @@ impl Page {
             Some(price) => _ = next.models.insert(model.clone(), price),
             None => _ = next.models.remove(&model),
         }
-        self.pending = Some(next);
-        let edit = SettingsEdit::Price { model, price };
+        (self.pending, self.written) = (Some(next.clone()), false);
+        let edit = SettingsEdit::Price {
+            model: model.clone(),
+            price,
+        };
         let saved = self.scope.edit_settings(cx, edit);
         kernel::spawn_entity(cx, async move |this, cx| {
             let saved = saved.await;
-            if saved.is_err() {
-                this.update(cx, |page: &mut Page, cx| {
+            this.update(cx, |page: &mut Page, cx| {
+                if page.pending.as_ref() != Some(&next) {
+                    return;
+                }
+                let came = page.saved_pricing(cx).models.get(&model) == price.as_ref();
+                page.written = true;
+                if saved.is_err() || came {
                     page.pending = None;
-                    cx.notify();
-                })
-                .ok();
-            }
+                }
+                cx.notify();
+            })
+            .ok();
             cx.update(|cx| notice_failure(Task::ready(saved), cx));
         })
         .detach();

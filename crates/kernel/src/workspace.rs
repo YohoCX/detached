@@ -154,37 +154,28 @@ impl Workspace {
     }
 
     /// Removes a remote scope; the window that shows it returns to a local workspace.
-    pub fn remove_scope(&mut self, id: &ScopeId, cx: &mut Context<Self>) {
-        let _ = self.leave_scope(id, None, cx);
+    pub fn remove_scope(id: &ScopeId, cx: &mut App) {
+        let _ = Self::leave_scope(id, None, cx);
     }
 
     /// Removes a remote scope; a window showing it moves to `next`, else returns to a local
     /// workspace. Returns whether a window was showing `id`.
-    pub fn leave_scope(
-        &mut self,
-        id: &ScopeId,
-        next: Option<Scope>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn leave_scope(id: &ScopeId, next: Option<Scope>, cx: &mut App) -> bool {
         if id.is_local() {
             return false;
         }
-        let go = |w: &mut Self, cx: &mut Context<Self>| match next {
-            Some(scope) => w.open_scope(scope, cx),
-            None => w.go_home(cx),
-        };
-        let moved = if self.active == *id {
-            go(self, cx);
-            true
-        } else if let Some(other) = self.other_with(id, cx) {
-            other.update(cx, go);
-            true
-        } else {
-            false
-        };
-        if self.sources.update(cx, |s, _| s.0.remove(id)).is_some() {
+        let mut moved = false;
+        Self::update_showing(id, cx, |w, cx| {
+            moved = true;
+            match next {
+                Some(scope) => w.open_scope(scope, cx),
+                None => w.go_home(cx),
+            }
+        });
+        let sources = Self::sources(cx);
+        if sources.update(cx, |s, _| s.0.remove(id)).is_some() {
             crate::waiting::clear_scope(id, cx);
-            cx.notify();
+            Self::redraw(cx, |_| true);
         }
         moved
     }

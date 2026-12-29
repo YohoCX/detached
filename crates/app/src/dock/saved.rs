@@ -2,21 +2,24 @@
 
 use std::path::PathBuf;
 
+use detached_core::drafts::Key;
 use gpui_kit::base::dock::{DockArea, DockAreaState, PanelInfo, PanelState};
-use gpui_kit::{App, Entity};
+use gpui_kit::{App, Entity, Task, Window};
 use kernel::calls::{FileSource, ScopeId};
 use kernel::doc::Doc;
 use kernel::own::{every, owned};
 use kernel::ui_state;
+use kernel::workspace::Workspace;
 use serde::{Deserialize, Serialize};
 
 use super::held::{self, Held, Saved as SavedHeld};
 use super::place::Place;
 use super::terminals::{SavedStrip, Strip};
 use super::{
-    Layouts, SavedChats, VERSION, current_area, doc, file_tabs, layout_key, panes, session_key,
-    tabs_in,
+    DocTab, Layouts, SavedChats, VERSION, current_area, doc, file_tabs, layout_key, panes,
+    session_key, tabs_in,
 };
+use crate::util::base_name;
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct SavedLayout {
@@ -108,7 +111,7 @@ pub(super) fn session_layout(key: &str, cx: &App) -> Option<SavedLayout> {
 }
 
 /// The files in the session's tabs that were not on screen yet: a draft of theirs is on disk alone.
-pub(crate) fn unseen_files(scope: &ScopeId, session: &str, cx: &App) -> Vec<(Doc, PathBuf)> {
+fn unseen_files(scope: &ScopeId, session: &str, cx: &App) -> Vec<(Doc, PathBuf)> {
     let Some(mut layout) = session_layout(&scope.ui_key("session", &[session, "layout"]), cx)
     else {
         return vec![];
@@ -136,6 +139,63 @@ pub(crate) fn unseen_files(scope: &ScopeId, session: &str, cx: &App) -> Vec<(Doc
             Some((doc, source.draft_path()?))
         })
         .collect()
+}
+
+/// A draft from before a restart, in a tab that was not on screen since.
+#[derive(Clone)]
+pub(crate) struct Unseen {
+    pub session: String,
+    pub doc: Doc,
+    pub file: PathBuf,
+}
+
+impl Unseen {
+    pub fn name(&self) -> String {
+        base_name(&self.file.to_string_lossy()).to_owned()
+    }
+}
+
+pub(crate) fn unseen(scope: &ScopeId, sessions: &[String], cx: &App) -> Task<Vec<Unseen>> {
+    let files = sessions.iter().flat_map(|session| {
+        let files = unseen_files(scope, session, cx).into_iter();
+        files.map(|(doc, file)| (session.clone(), doc, scope.draft_key(file)))
+    });
+    let files: Vec<_> = files.collect();
+    let data = kernel::core(cx).data_dir.clone();
+    kernel::blocking::run(cx, move || {
+        let files = files.into_iter();
+        let drafts = files.filter(|(_, _, key)| key.load(&data).is_some());
+        let unseen = |(session, doc, key): (_, _, Key)| Unseen {
+            session,
+            doc,
+            file: key.file(),
+        };
+        drafts.map(unseen).collect()
+    })
+}
+
+/// Builds the tabs that have a draft, so that they say it and ask before they close.
+pub(super) fn show_drafts(scope: ScopeId, session: String, window: &mut Window, cx: &mut App) {
+    let unseen = unseen(&scope, &[session], cx);
+    crate::spawn_window(window, cx, async move |cx| {
+        let unseen = unseen.await;
+        _ = cx.update(|window, cx| {
+            // A view works where the window is.
+            if Workspace::get(cx).scope().id() != &scope {
+                return;
+            }
+            for tab in tabs_in(&scope, cx) {
+                let has = |tab: &DocTab| {
+                    let mut drafts = unseen.iter();
+                    drafts.any(|d| tab.session.as_ref() == Some(&d.session) && tab.doc == d.doc)
+                };
+                if has(tab.read(cx)) {
+                    tab.update(cx, |tab, cx| _ = tab.mount(window, cx));
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 /// The document of a tab of this session that was saved open.
