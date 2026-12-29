@@ -341,7 +341,12 @@ pub fn change<T>(
     let out = f(&mut list)?;
     if list != before {
         crate::store::atomic(&path, &serde_json::to_vec_pretty(&list)?)?;
-        memory::save(&path, &list)?;
+        if let Err(e) = memory::save(&path, &list) {
+            crate::logger::warn(
+                "mission",
+                format!("The notes of {session} were not written: {e}"),
+            );
+        }
     }
     Ok((list, out))
 }
