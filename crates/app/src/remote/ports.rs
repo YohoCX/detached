@@ -1,13 +1,13 @@
 //! Ports of other machines forwarded to this one, and the notice about a process that opened one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::pin::pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex as SyncMutex};
 
 use detached_core::error::{Error, Result};
 use detached_remote::{EndpointAddr, Forward};
-use futures::future::{Either, select};
+use futures::FutureExt;
+use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Empty, Entity, Global, InteractiveElement, IntoElement,
@@ -30,10 +30,12 @@ use crate::{pages, util};
 mod address;
 mod line;
 mod page;
+mod tunnel;
 
 use address::{at_port, own_port};
 pub use page::open_for;
 pub(super) use page::{open, register};
+use tunnel::{Closing, Waiter};
 
 pub const MAX_FORWARDS_PER_HOST: usize = 32;
 
@@ -57,16 +59,17 @@ pub struct ForwardView {
 
 type ForwardOpener = Rc<dyn Fn(String, u16, u16, &App) -> Task<Result<Forward>>>;
 
-struct Entry {
-    local: u16,
+pub(super) struct Entry {
+    pub(super) local: u16,
     /// The port one chose, or got at first; `local` is another one while it is taken.
     wish: u16,
-    state: ForwardState,
-    active: usize,
-    last_error: Option<String>,
+    pub(super) state: ForwardState,
+    pub(super) active: usize,
+    pub(super) last_error: Option<String>,
     addr: Option<Arc<SyncMutex<EndpointAddr>>>,
     forward: Option<Forward>,
-    generation: u64,
+    binding: Option<Waiter>,
+    pub(super) generation: u64,
     _watch: Option<Task<()>>,
 }
 
@@ -89,7 +92,8 @@ impl Entry {
 }
 
 pub struct Forwards {
-    entries: BTreeMap<(String, u16), Entry>,
+    pub(super) entries: BTreeMap<(String, u16), Entry>,
+    pub(super) closing: Closing,
     next_gen: u64,
     opener: Option<ForwardOpener>,
     baselined_scopes: HashSet<ScopeId>,
@@ -110,6 +114,7 @@ impl Forwards {
         let entity = cx.new(|cx| {
             let mut this = Self {
                 entries: BTreeMap::new(),
+                closing: Closing::default(),
                 next_gen: 0,
                 opener: None,
                 baselined_scopes: HashSet::new(),
@@ -170,8 +175,7 @@ impl Forwards {
             .collect();
         for host_id in host_ids {
             if is_host_removed(&host_id, cx) {
-                self.entries.retain(|(id, _), _| id != &host_id);
-                changed = true;
+                changed |= self.drop_host_entries(&host_id, cx);
                 continue;
             }
             let scope = ScopeId {
@@ -183,8 +187,7 @@ impl Forwards {
             };
             match &host.state {
                 LinkState::Refused(Access::Revoked | Access::Unknown) => {
-                    self.entries.retain(|(id, _), _| id != &host_id);
-                    changed = true;
+                    changed |= self.drop_host_entries(&host_id, cx);
                 }
                 LinkState::Online => {
                     let latest = host_addr(&host_id, cx);
@@ -347,6 +350,29 @@ impl Forwards {
         .detach();
     }
 
+    fn retire(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        if let Some(forward) = entry.forward {
+            self.closing.track(forward.local, forward.close(), cx);
+        } else if let Some(binding) = entry.binding {
+            self.closing.track(entry.local, binding, cx);
+        }
+    }
+
+    fn drop_host_entries(&mut self, host_id: &str, cx: &mut Context<Self>) -> bool {
+        let keys: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|(id, _)| id == host_id)
+            .cloned()
+            .collect();
+        for key in &keys {
+            if let Some(entry) = self.entries.remove(key) {
+                self.retire(entry, cx);
+            }
+        }
+        !keys.is_empty()
+    }
+
     fn start_inner(
         &mut self,
         host_id: String,
@@ -384,29 +410,27 @@ impl Forwards {
             return;
         }
 
-        self.next_gen += 1;
-        let generation = self.next_gen;
-        let requested = if local == 0 { remote } else { local };
-        let (addr_slot, bind_task) = if let Some(opener) = self.opener.clone() {
-            (None, opener(host_id.clone(), remote, requested, cx))
+        let opener = self.opener.clone();
+        let addr_slot = if opener.is_some() {
+            None
         } else {
             let Some(addr) = host_addr(&host_id, cx) else {
                 kernel::activity::say("Host connection address is unavailable.", true, cx);
                 return;
             };
-            let slot = Arc::new(SyncMutex::new(addr));
-            let dial_slot = slot.clone();
-            let link = super::client(cx);
-            let task = cx.spawn(async move |_, _| {
-                let link = link.await?;
-                link.forward(dial_slot, remote, requested)
-                    .await
-                    .map_err(|e| Error::Other(e.to_string()))
-            });
-            (Some(slot), task)
+            Some(Arc::new(SyncMutex::new(addr)))
         };
 
-        // Drop any previous listener for this key before binding a replacement.
+        if let Some(old) = self.entries.remove(&key) {
+            self.retire(old, cx);
+        }
+        self.next_gen += 1;
+        let generation = self.next_gen;
+        let requested = if local == 0 { remote } else { local };
+        let wait = self.closing.wait(requested);
+        let (bind_tx, bind_rx) = oneshot::channel::<()>();
+        let binding: Waiter = bind_rx.map(|_| ()).boxed_local().shared();
+        let dial_slot = addr_slot.clone();
         self.entries.insert(
             key.clone(),
             Entry {
@@ -417,6 +441,7 @@ impl Forwards {
                 last_error: None,
                 addr: addr_slot,
                 forward: None,
+                binding: Some(binding),
                 generation,
                 _watch: None,
             },
@@ -424,139 +449,122 @@ impl Forwards {
         cx.notify();
 
         kernel::spawn_entity(cx, async move |this, cx| {
+            if let Some(wait) = wait {
+                wait.await;
+            }
+            let bind_task = this.update(cx, |this, cx| {
+                let alive = this
+                    .entries
+                    .get(&key)
+                    .is_some_and(|e| e.generation == generation);
+                if !alive {
+                    return None;
+                }
+                if let Some(opener) = opener {
+                    Some(opener(key.0.clone(), remote, requested, cx))
+                } else {
+                    let slot = dial_slot?;
+                    let link = super::client(cx);
+                    Some(cx.spawn(async move |_, _| {
+                        let link = link.await?;
+                        link.forward(slot, remote, requested)
+                            .await
+                            .map_err(|e| Error::Other(e.to_string()))
+                    }))
+                }
+            });
+            let Ok(Some(bind_task)) = bind_task else {
+                drop(bind_tx);
+                return;
+            };
             let result = bind_task.await;
-            this.update(cx, |this, cx| {
-                let Some(entry) = this.entries.get_mut(&key) else {
-                    return;
-                };
-                if entry.generation != generation {
-                    return;
+            let stale = this.update(cx, |this, cx| {
+                if this
+                    .entries
+                    .get(&key)
+                    .is_none_or(|e| e.generation != generation)
+                {
+                    return result.ok();
                 }
-                match result {
-                    Ok(forward) => {
-                        let bound = forward.local;
-                        if bound != requested {
-                            kernel::activity::say(
-                                format!(
-                                    "Port {requested} could not be used; forwarding :{remote} on localhost:{bound}"
-                                ),
-                                false,
-                                cx,
-                            );
-                        }
-                        let mut active_rx = forward.active.clone();
-                        let mut error_rx = forward.last_error.clone();
-                        let active = *active_rx.borrow();
-                        let online = Self::host_online(&host_id, cx);
-                        (entry.local, entry.active) = (bound, active);
-                        entry.wish = if local == 0 { bound } else { local };
-                        entry.last_error = None;
-                        entry.state = if online {
-                            ForwardState::Listening
-                        } else {
-                            ForwardState::Offline
-                        };
-                        let watch_key = key.clone();
-                        let watch = kernel::spawn_entity(cx, async move |this, cx| {
-                            loop {
-                                let event = {
-                                    let a = pin!(active_rx.changed());
-                                    let e = pin!(error_rx.changed());
-                                    match select(a, e).await {
-                                        Either::Left((Ok(()), _)) => Some(true),
-                                        Either::Right((Ok(()), _)) => Some(false),
-                                        _ => None,
-                                    }
-                                };
-                                match event {
-                                    Some(true) => {
-                                        let count = *active_rx.borrow();
-                                        let res = this.update(cx, |this, cx| {
-                                            if let Some(entry) = this.entries.get_mut(&watch_key)
-                                                && entry.generation == generation
-                                            {
-                                                entry.active = count;
-                                                cx.notify();
-                                            }
-                                        });
-                                        if res.is_err() {
-                                            break;
-                                        }
-                                    }
-                                    Some(false) => {
-                                        let err = error_rx.borrow().clone();
-                                        let res = this.update(cx, |this, cx| {
-                                            let Some(entry) = this.entries.get_mut(&watch_key)
-                                            else {
-                                                return;
-                                            };
-                                            if entry.generation != generation {
-                                                return;
-                                            }
-                                            let changed = entry.last_error != err;
-                                            entry.last_error = err.clone();
-                                            if changed && let Some(msg) = err {
-                                                let text = if entry.state == ForwardState::Offline {
-                                                    format!(
-                                                        "Forward localhost:{} → :{remote} is offline: {msg}",
-                                                        entry.local
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "Forward localhost:{} → :{remote}: {msg}",
-                                                        entry.local
-                                                    )
-                                                };
-                                                kernel::activity::say(text, true, cx);
-                                            }
-                                            cx.notify();
-                                        });
-                                        if res.is_err() {
-                                            break;
-                                        }
-                                    }
-                                    None => break,
-                                }
-                            }
-                        });
-                        entry.forward = Some(forward);
-                        entry._watch = Some(watch);
-                        if persist {
-                            this.persist_host(&host_id, cx);
-                        }
-                        if let Some(url) = open {
-                            util::open_link(&at_port(&url, bound), cx);
-                        }
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        entry.state = ForwardState::Failed(msg.clone());
-                        entry.last_error = Some(msg.clone());
-                        kernel::activity::say(
-                            format!("Could not forward :{remote}: {msg}"),
-                            true,
-                            cx,
-                        );
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
+                this.apply_start(&key, local, open, persist, result, cx);
+                None
+            });
+            if let Ok(Some(forward)) = stale {
+                forward.close().await;
+            }
+            drop(bind_tx);
         })
         .detach();
     }
 
+    fn apply_start(
+        &mut self,
+        key: &(String, u16),
+        local: u16,
+        open: Option<String>,
+        persist: bool,
+        result: Result<Forward>,
+        cx: &mut Context<Self>,
+    ) {
+        let (host_id, remote) = (&key.0, key.1);
+        let requested = if local == 0 { remote } else { local };
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        entry.binding = None;
+        match result {
+            Ok(forward) => {
+                let bound = forward.local;
+                if bound != requested {
+                    kernel::activity::say(
+                        format!(
+                            "Port {requested} could not be used; forwarding :{remote} on localhost:{bound}"
+                        ),
+                        false,
+                        cx,
+                    );
+                }
+                let active = *forward.active.borrow();
+                let online = Self::host_online(host_id, cx);
+                let generation = entry.generation;
+                (entry.local, entry.active) = (bound, active);
+                entry.wish = if local == 0 { bound } else { local };
+                entry.last_error = None;
+                entry.state = if online {
+                    ForwardState::Listening
+                } else {
+                    ForwardState::Offline
+                };
+                let watch = tunnel::watch(key.clone(), remote, generation, &forward, cx);
+                entry.forward = Some(forward);
+                entry._watch = Some(watch);
+                if persist {
+                    self.persist_host(host_id, cx);
+                }
+                if let Some(url) = open {
+                    util::open_link(&at_port(&url, bound), cx);
+                }
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                entry.state = ForwardState::Failed(msg.clone());
+                entry.last_error = Some(msg);
+                kernel::activity::say(format!("Could not forward :{remote}: {err}"), true, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn stop_inner(&mut self, host_id: &str, remote: u16, cx: &mut Context<Self>) {
-        if self.entries.remove(&(host_id.to_owned(), remote)).is_some() {
+        if let Some(entry) = self.entries.remove(&(host_id.to_owned(), remote)) {
+            self.retire(entry, cx);
             self.persist_host(host_id, cx);
             cx.notify();
         }
     }
 
     fn drop_host_inner(&mut self, host_id: &str, cx: &mut Context<Self>) {
-        let before = self.entries.len();
-        self.entries.retain(|(id, _), _| id != host_id);
-        if self.entries.len() != before {
+        if self.drop_host_entries(host_id, cx) {
             cx.notify();
         }
     }
@@ -763,31 +771,4 @@ impl Render for ForwardsPill {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::parse_ready_port;
-
-    #[test]
-    fn parses_loopback_and_wildcard_ports_from_ready_lines() {
-        assert_eq!(
-            parse_ready_port("Local: http://localhost:5173/"),
-            Some(5173)
-        );
-        assert_eq!(
-            parse_ready_port("ready at http://127.0.0.1:8080/api"),
-            Some(8080)
-        );
-        assert_eq!(parse_ready_port("listening on 0.0.0.0:3000"), Some(3000));
-        assert_eq!(parse_ready_port("serving on [::1]:4000"), Some(4000));
-        assert_eq!(parse_ready_port("bound [::]:9090"), Some(9090));
-        assert_eq!(parse_ready_port("LOCALHOST:80"), Some(80));
-        assert_eq!(parse_ready_port("listening on 192.168.1.5:5432"), None);
-        assert_eq!(parse_ready_port("connected to notlocalhost:5173"), None);
-        assert_eq!(parse_ready_port("my-localhost:5173"), None);
-        assert_eq!(
-            parse_ready_port("notlocalhost:5173 and http://localhost:3000"),
-            Some(3000)
-        );
-        assert_eq!(parse_ready_port("localhost:0"), None);
-        assert_eq!(parse_ready_port("started ok"), None);
-    }
-}
+mod tests;

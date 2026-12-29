@@ -486,7 +486,8 @@ impl Render for Page {
             Some(_) => "",
         };
         let about = format!(
-            "US dollars for a million tokens. Built-in prices are of {BUILTIN_PRICES_AS_OF}.{hint}"
+            "US dollars for a million tokens. Used only where the agent does not tell its cost. \
+             Built-in prices are of {BUILTIN_PRICES_AS_OF}.{hint}"
         );
         let shown_failed = matches!(self.seen.read(cx).known(), Known::Failed(_))
             && self.pricing(cx).models.is_empty();

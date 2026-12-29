@@ -13,6 +13,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, mpsc as queue, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::link::{DIAL, Incoming, Link};
@@ -86,7 +87,16 @@ pub struct Forward {
     pub local: u16,
     pub active: watch::Receiver<usize>,
     pub last_error: watch::Receiver<Option<String>>,
-    _task: AbortOnDropHandle<()>,
+    stop: CancellationToken,
+    task: AbortOnDropHandle<()>,
+}
+
+impl Forward {
+    /// Stops accepting and waits until the local listening sockets are closed.
+    pub async fn close(self) {
+        self.stop.cancel();
+        _ = self.task.await;
+    }
 }
 
 struct ActiveGuard(watch::Sender<usize>);
@@ -118,10 +128,14 @@ impl Link {
             let (active_tx, active) = watch::channel(0);
             let (error_tx, last_error) = watch::channel(None);
             let permits = Arc::new(Semaphore::new(MAX_FORWARD_STREAMS));
+            let stop = CancellationToken::new();
+            let cancel = stop.clone();
             let task = AbortOnDropHandle::new(tokio::spawn(async move {
                 let mut tasks = JoinSet::new();
                 loop {
                     let permit = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
                         _ = tasks.join_next(), if !tasks.is_empty() => continue,
                         permit = permits.clone().acquire_owned() => match permit {
                             Ok(permit) => permit,
@@ -129,6 +143,8 @@ impl Link {
                         },
                     };
                     let tcp = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
                         _ = tasks.join_next(), if !tasks.is_empty() => continue,
                         accepted = accept_pair(&v4, v6.as_ref()) => match accepted {
                             Ok(tcp) => tcp,
@@ -144,12 +160,15 @@ impl Link {
                         proxy_client(link, host, remote, tcp, active_tx, error_tx).await;
                     });
                 }
+                drop((v4, v6));
+                tasks.shutdown().await;
             }));
             Ok(Forward {
                 local: bound,
                 active,
                 last_error,
-                _task: task,
+                stop,
+                task,
             })
         })
         .await

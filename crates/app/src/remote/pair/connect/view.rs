@@ -22,7 +22,7 @@ impl Render for ConnectSheet {
         let now = cx.background_executor().now();
         let (body, acts): (AnyElement, Vec<Button>) = match &self.step {
             ConnectStep::Choose => (choices(cx).into_any_element(), vec![]),
-            ConnectStep::Paste(way) => self.paste(*way, cx),
+            ConnectStep::Paste => self.paste(cx),
             ConnectStep::Waiting {
                 invitation,
                 deadline,
@@ -42,7 +42,7 @@ impl Render for ConnectSheet {
             acts,
         );
         match self.step {
-            ConnectStep::Paste(_) => sheet.first(&self.code_input.focus_handle(cx)),
+            ConnectStep::Paste => sheet.first(&self.code_input.focus_handle(cx)),
             _ => sheet,
         }
     }
@@ -72,8 +72,8 @@ fn choices(cx: &Context<ConnectSheet>) -> impl IntoElement + use<> {
 }
 
 impl ConnectSheet {
-    fn paste(&self, way: Way, cx: &Context<Self>) -> (AnyElement, Vec<Button>) {
-        let command = (way == Way::Server).then(|| {
+    fn paste(&self, cx: &Context<Self>) -> (AnyElement, Vec<Button>) {
+        let command = (self.way == Way::Server).then(|| {
             column()
                 .gap(space::XS)
                 .child(row().child(code(PAIR)).child(copy(

@@ -2386,3 +2386,119 @@ fn noisy_updates_from_another_workspace_do_not_starve_the_heartbeat(cx: &mut Tes
         cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
     }
 }
+
+#[gpui::test]
+fn self_authored_device_changes_are_not_echoed_back_to_the_actor(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let mut watcher = cx.new_app();
+    let _host = crate::boot(&mut host);
+    let _owner = crate::boot(cx);
+    let _watcher = crate::boot(&mut watcher);
+    let ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let foreground = cx.foreground_executor().clone();
+    manage(&host, Command::SetEnabled(true)).unwrap();
+
+    let pair_named = |app: &TestAppContext, endpoint: &str, name: &str| {
+        let open = device_pipe(&host, endpoint);
+        let code = invite(&host);
+        let pipe = foreground.block_test(open()).unwrap();
+        let name = name.to_owned();
+        let task = app.update(|cx| cx.spawn(async move |cx| knock(pipe, code, name, cx).await));
+        let pairing = foreground.block_test(task).unwrap();
+        let knock = pairing.knock.id.clone();
+        manage(&host, Command::Approve { knock }).unwrap();
+        foreground
+            .block_test(pairing.wait(std::future::ready(true)))
+            .unwrap();
+        open
+    };
+    let owner_pipe = pair_named(cx, "owner", "Owner");
+    let watcher_pipe = pair_named(&watcher, "watcher", "Watcher");
+    let joiner_pipe = device_pipe(&host, "joiner");
+
+    let owner = cx.update(|cx| Remote::connect("home".into(), ws.clone(), owner_pipe, cx));
+    let peer = watcher.update(|cx| Remote::connect("home".into(), ws, watcher_pipe, cx));
+    crate::wait_until(cx, |cx| owner.read(cx).state() == &LinkState::Online);
+    crate::wait_until(&mut watcher, |cx| {
+        peer.read(cx).state() == &LinkState::Online
+    });
+
+    let run = |command| foreground.block_test(cx.read(|cx| owner.read(cx).manage(command, cx)));
+    let WriteOutcome::Confirmed(devices::Reply::Invite(inv)) = run(Command::Invite) else {
+        panic!("expected invitation");
+    };
+    let pairing = join(cx, &joiner_pipe, inv.code).unwrap();
+    let knock = pairing.knock.id.clone();
+    let reply = run(Command::Approve { knock });
+    assert!(matches!(
+        reply,
+        WriteOutcome::Confirmed(devices::Reply::Done)
+    ));
+    foreground
+        .block_test(pairing.wait(std::future::ready(true)))
+        .unwrap();
+    tick(cx, crate::blocking::FRAME);
+    crate::wait_until(cx, |cx| {
+        owner
+            .read(cx)
+            .devices()
+            .is_some_and(|d| d.paired.contains_key("joiner"))
+    });
+    crate::wait_until(&mut watcher, |cx| {
+        peer.read(cx)
+            .devices()
+            .is_some_and(|d| d.paired.contains_key("joiner"))
+    });
+    let count = |app: &TestAppContext, title: &str| {
+        app.read(|cx| {
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .filter(|n| n.title == title)
+                .count()
+        })
+    };
+    assert_eq!(count(cx, "New device paired: Laptop"), 0);
+    assert_eq!(count(&watcher, "New device paired: Laptop"), 1);
+
+    let reply = run(Command::Revoke {
+        endpoint: "joiner".into(),
+    });
+    assert!(matches!(
+        reply,
+        WriteOutcome::Confirmed(devices::Reply::Done)
+    ));
+    tick(cx, crate::blocking::FRAME);
+    crate::wait_until(cx, |cx| {
+        owner
+            .read(cx)
+            .devices()
+            .is_some_and(|d| !d.paired.contains_key("joiner"))
+    });
+    crate::wait_until(&mut watcher, |cx| {
+        peer.read(cx)
+            .devices()
+            .is_some_and(|d| !d.paired.contains_key("joiner"))
+    });
+    assert_eq!(count(cx, "Device revoked: Laptop"), 0);
+    assert_eq!(count(&watcher, "Device revoked: Laptop"), 1);
+    assert_eq!(count(&watcher, "New device paired: Laptop"), 0);
+
+    // Revocations made on the host itself still announce to connected peers.
+    manage(
+        &host,
+        Command::Revoke {
+            endpoint: "watcher".into(),
+        },
+    )
+    .unwrap();
+    tick(cx, crate::blocking::FRAME);
+    crate::wait_until(cx, |cx| {
+        owner
+            .read(cx)
+            .devices()
+            .is_some_and(|d| !d.paired.contains_key("watcher"))
+    });
+    assert_eq!(count(cx, "Device revoked: Watcher"), 1);
+}
