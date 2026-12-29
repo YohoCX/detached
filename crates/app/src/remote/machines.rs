@@ -8,7 +8,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::{Machine, ScopeId};
+use kernel::calls::{Machine, Scope, ScopeId};
 use kernel::remote::LinkState;
 use kernel::remote::devices::{self, Access, Command, Devices, Knock};
 use kernel::update;
@@ -96,7 +96,7 @@ fn view(_: &Page, window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Machines {
-    updates: HashMap<ScopeId, Entity<HostUpdates>>,
+    updates: HashMap<Machine, Entity<HostUpdates>>,
     fault: Option<String>,
     remotes: Vec<Subscription>,
     _subs: Vec<Subscription>,
@@ -150,22 +150,28 @@ impl Machines {
         self.follow_updates(cx);
     }
 
-    /// A machine tells its version and what is new for it once it is connected.
+    /// A machine tells its version and what is new for it while online or on an older protocol.
     fn follow_updates(&mut self, cx: &mut Context<Self>) {
-        let mut scopes: Vec<_> = (remote::hosts(cx).iter())
-            .filter(|h| reach(&h.state) == Reach::Online)
-            .map(|h| h.remote.read(cx).scope().clone())
+        let mut entries: Vec<(Scope, bool)> = (remote::hosts(cx).iter())
+            .map(|h| (h.remote.read(cx).scope().clone(), can_update(&h.state)))
             .collect();
         if update::serving_host(cx) {
             let ws = Workspace::get(cx);
-            scopes.extend(ws.scope_in(ws.local_id()).cloned());
+            if let Some(scope) = ws.scope_in(ws.local_id()).cloned() {
+                entries.push((scope, true));
+            }
         }
-        self.updates
-            .retain(|id, _| scopes.iter().any(|s| s.id() == id));
-        for scope in scopes {
-            if !self.updates.contains_key(scope.id()) {
-                let id = scope.id().clone();
-                self.updates.insert(id, host_updates(scope, cx));
+        self.updates.retain(|machine, entity| {
+            entries.iter().any(|(scope, reachable)| {
+                scope.id().machine == *machine && (*reachable || entity.read(cx).active())
+            })
+        });
+        for (scope, reachable) in entries {
+            let machine = scope.id().machine.clone();
+            if let Some(entity) = self.updates.get(&machine) {
+                entity.update(cx, |host, cx| host.set_scope(scope, reachable, cx));
+            } else if reachable {
+                self.updates.insert(machine, host_updates(scope, cx));
             }
         }
         cx.notify();
@@ -234,7 +240,7 @@ impl Machines {
             settings()
                 .title(name.clone())
                 .child(row)
-                .children(self.updates.get(&scope).cloned())
+                .children(self.updates.get(&scope.machine).cloned())
                 .children(devices.map(|d| self.visitors(&name, host.as_ref(), d, cx)))
                 .when_some(host, |s, host| s.child(forget(&host))),
         )
@@ -408,6 +414,14 @@ enum Reach {
     Pair,
     Update,
     None,
+}
+
+fn can_update(state: &LinkState) -> bool {
+    match state {
+        LinkState::Online => true,
+        LinkState::Incompatible { client, host } => host.protocol < client.protocol,
+        _ => false,
+    }
 }
 
 fn reach(state: &LinkState) -> Reach {

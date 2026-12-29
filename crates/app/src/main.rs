@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use detached_app::{actions, files, keymap, owner, shell};
+use detached_core::app_log;
 use detached_core::logger;
 use detached_core::owner::Bound;
 use detached_core::state::AppState;
@@ -15,6 +18,9 @@ use kernel::ui_state;
 
 #[cfg(debug_assertions)]
 mod session_cli;
+
+/// Set once interactive desktop launch is decided, so headless and CLI runs never pop dialogs.
+static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct Launch {
     smoke: bool,
@@ -54,6 +60,7 @@ fn main() {
         && args.iter().any(|a| a == "--host-service");
     let headless =
         !smoke && !session && (service || args.iter().any(|a| a == "--headless") || no_display());
+    INTERACTIVE.store(!smoke && !session && !headless, Ordering::Relaxed);
     let paths = if session {
         vec![]
     } else {
@@ -167,7 +174,23 @@ fn run(launch: Launch) {
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
         if kernel::workspace::windows(cx).is_empty() {
-            owner::show(owner::current_display(), cx).detach();
+            let shown = owner::show(owner::current_display(), cx);
+            kernel::spawn(cx, async move |cx| {
+                if let Err(e) = shown.await {
+                    let msg = e.to_string();
+                    if cx.update(|cx| kernel::workspace::windows(cx).is_empty()) {
+                        record_failure(&msg);
+                        if should_alert() {
+                            cx.background_executor()
+                                .spawn(async move { detached_core::os::alert("Detached", &msg) })
+                                .detach();
+                        }
+                    } else {
+                        cx.update(|cx| kernel::activity::say(msg, true, cx));
+                    }
+                }
+            })
+            .detach();
         }
     });
     app.run(move |cx: &mut App| {
@@ -418,10 +441,29 @@ fn no_display() -> bool {
     }
 }
 
-fn fail(e: impl std::fmt::Display) -> ! {
-    eprintln!("detached: {e}");
+fn record_failure(msg: &str) {
+    eprintln!("detached: {msg}");
+    if let Ok(tiers) = Tiers::detect() {
+        app_log::keep(&tiers.data, logger::Level::Error, msg);
+    }
     start_log("a start that failed");
-    logger::end(&format!("Detached cannot go on: {e}"));
+    logger::flush();
+}
+
+fn should_alert() -> bool {
+    detached_core::os::should_alert(
+        !INTERACTIVE.load(Ordering::Relaxed),
+        std::io::stderr().is_terminal(),
+    )
+}
+
+fn fail(e: impl std::fmt::Display) -> ! {
+    let msg = e.to_string();
+    record_failure(&msg);
+    logger::end(&format!("Detached cannot go on: {msg}"));
+    if should_alert() {
+        detached_core::os::alert("Detached", &msg);
+    }
     std::process::exit(1);
 }
 

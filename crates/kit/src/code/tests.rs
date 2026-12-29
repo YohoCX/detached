@@ -637,3 +637,86 @@ fn stale_matches_are_not_shown_stepped_or_replaced_while_searching(cx: &mut Test
     stand.draw();
     assert_eq!(stand.selected().0, 13..19);
 }
+
+#[gpui_kit::test]
+fn log_list_starts_at_the_end_follows_growth_and_pauses_on_scroll_up(cx: &mut TestAppContext) {
+    use super::LogList;
+    use gpui_kit::{ScrollDelta, ScrollEvent};
+
+    struct LogHost {
+        lines: Vec<String>,
+        list: LogList,
+    }
+
+    impl Render for LogHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.list.sync(self.lines.len());
+            let line = cx.processor(|this, ix: usize, _, _| {
+                div().h(height::line()).child(this.lines[ix].clone())
+            });
+            div()
+                .id("log.host")
+                .flex()
+                .flex_col()
+                .w(px(400.))
+                .h(px(140.))
+                .child(self.list.view("log.list", (self.lines.len(), 0), line, cx))
+        }
+    }
+
+    cx.update(dress);
+    let mut host = None;
+    let window = cx.update(|cx| {
+        cx.open_window(WindowOptions::default(), |_, cx| {
+            let view = cx.new(|_| LogHost {
+                lines: (0..40).map(|i| format!("line-{i:02}")).collect(),
+                list: LogList::new(),
+            });
+            host = Some(view.clone());
+            view
+        })
+        .unwrap()
+    });
+    let host = host.unwrap();
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| window.render_frame(cx));
+    };
+    let shown = |vcx: &mut VisualTestContext, needle: &str| {
+        vcx.update(|window, _| texts(window).iter().any(|t| t.text() == needle))
+    };
+
+    draw(&mut vcx);
+    assert!(shown(&mut vcx, "line-39"));
+    assert!(!shown(&mut vcx, "line-00"));
+    assert!(host.read_with(&vcx, |h, _| h.list.following()));
+
+    host.update(&mut vcx, |h, cx| {
+        h.lines.push("line-40".into());
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(shown(&mut vcx, "line-40"));
+
+    vcx.simulate_event(ScrollEvent {
+        position: point(px(100.), px(70.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(300.))),
+        ..Default::default()
+    });
+    draw(&mut vcx);
+    assert!(!host.read_with(&vcx, |h, _| h.list.following()));
+    host.update(&mut vcx, |h, cx| {
+        h.lines.push("line-41".into());
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(!shown(&mut vcx, "line-41"));
+
+    host.update(&mut vcx, |h, cx| {
+        h.list.follow();
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(host.read_with(&vcx, |h, _| h.list.following()));
+    assert!(shown(&mut vcx, "line-41"));
+}

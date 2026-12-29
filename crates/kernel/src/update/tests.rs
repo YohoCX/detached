@@ -377,3 +377,188 @@ fn a_build_that_is_not_an_install_never_checks(cx: &mut TestAppContext) {
     });
     assert_eq!(state(cx), State::Idle);
 }
+
+#[gpui::test]
+fn host_updates_work_across_protocols_and_non_service_reports_version(cx: &mut TestAppContext) {
+    use futures::channel::mpsc as async_mpsc;
+    use futures::{SinkExt, StreamExt};
+
+    use crate::calls::{Call, Pipe, Request, decode, encode, serve};
+    use crate::remote::{Version, devices, knock};
+
+    let mut host = cx.new_app();
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let _host_dirs = boot(&mut host, &server, &key, Install::Deb);
+    let _client_dir = crate::boot(cx);
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let foreground = cx.foreground_executor().clone();
+
+    // A non-service host still reports its version without claiming service controls.
+    let plain = host
+        .read(|host| cx.update(|cx| Remote::loopback("plain".into(), workspace.clone(), host, cx)));
+    wait_until(cx, |cx| plain.read(cx).state() == &LinkState::Online);
+    let plain_scope = cx.read(|cx| plain.read(cx).scope().clone());
+    let (target, status) = foreground
+        .block_test(cx.read(|cx| plain_scope.check_host_update(cx)))
+        .unwrap();
+    assert_eq!(status.version, "0.3.0");
+    assert!(!status.service);
+    assert_eq!(status.offer.unwrap(), None);
+    let refused = foreground.block_test(cx.update(|cx| target.confirm(cx, HostAction::Restart)));
+    assert!(matches!(
+        refused,
+        WriteOutcome::Refused(error) if error.to_string().contains("not running as a host service")
+    ));
+    drop(plain);
+
+    // Pair "laptop" and turn on the host service.
+    let fake = FakeInstaller::default();
+    host.update(|cx| serve_host(fake.clone(), cx));
+    let manage = |cmd| {
+        let task = host.update(|cx| devices::local(cx, cmd));
+        host.foreground_executor().block_test(task).unwrap()
+    };
+    manage(devices::Command::SetEnabled(true));
+    let devices::Reply::Invite(invite) = manage(devices::Command::Invite) else {
+        panic!("expected invite");
+    };
+    let (client_pipe, host_pipe) = Pipe::pair();
+    let _pair_serve = host.update(|cx| serve(cx, host_pipe, "laptop".into()));
+    let pairing = foreground
+        .block_test(cx.update(|cx| {
+            cx.spawn(async move |cx| knock(client_pipe, invite.code, "Laptop".into(), cx).await)
+        }))
+        .unwrap();
+    manage(devices::Command::Approve {
+        knock: pairing.knock.id.clone(),
+    });
+    foreground
+        .block_test(pairing.wait(std::future::ready(true)))
+        .unwrap();
+
+    // Unpaired stranger is still refused even for HostUpdateStatus across protocols.
+    let newer = Version {
+        protocol: Version::current().protocol + 1,
+        ..Version::current()
+    };
+    let raw_call = |endpoint: &str, call: Call| -> serde_json::Value {
+        let (mut client_pipe, host_pipe) = Pipe::pair();
+        let _served = host.update(|cx| serve(cx, host_pipe, endpoint.into()));
+        let req = Request::Start {
+            id: 1,
+            workspace: workspace.clone(),
+            version: newer.clone(),
+            ticket: None,
+            call: Box::new(call),
+            cancelled: false,
+        };
+        foreground.block_test(async {
+            client_pipe.send(&req).await.unwrap();
+            client_pipe.recv::<serde_json::Value>().await.unwrap()["reply"].clone()
+        })
+    };
+    assert!(
+        raw_call("stranger", Call::HostUpdateStatus)
+            .get("refused")
+            .is_some()
+    );
+    let refused = raw_call("laptop", Call::RemoteInfo)["refused"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(refused.contains("Update the older one"), "{refused}");
+
+    // Paired client on a newer protocol sees Incompatible, still fails normal calls, and updates the host.
+    let (tx, mut rx) = async_mpsc::unbounded::<Pipe>();
+    host.update(|cx| {
+        crate::spawn(cx, async move |cx| {
+            while let Some(mut client_side) = rx.next().await {
+                let (mut host_in, host_pipe) = Pipe::pair();
+                cx.update(|cx| serve(cx, host_pipe, "laptop".into()))
+                    .detach();
+                cx.spawn(async move |_| {
+                    let mut first = true;
+                    while let Some(mut frame) = client_side.rx.next().await {
+                        if first {
+                            first = false;
+                            if let Ok(mut v) = decode::<serde_json::Value>(&frame)
+                                && let Some(p) = v.pointer_mut("/start/version/protocol")
+                            {
+                                *p = serde_json::json!(Version::current().protocol + 1);
+                                if let Ok(encoded) = encode(&v) {
+                                    frame = encoded;
+                                }
+                            }
+                        }
+                        if host_in.tx.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                cx.spawn(async move |_| {
+                    let mut first = true;
+                    while let Some(mut frame) = host_in.rx.next().await {
+                        if first {
+                            first = false;
+                            if let Ok(mut v) = decode::<serde_json::Value>(&frame)
+                                && let Some(p) = v.get_mut("protocol")
+                            {
+                                *p = serde_json::json!(Version::current().protocol - 1);
+                                if let Ok(encoded) = encode(&v) {
+                                    frame = encoded;
+                                }
+                            }
+                        }
+                        if client_side.tx.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        })
+        .detach();
+    });
+    let remote = cx.update(|cx| {
+        Remote::connect(
+            "home".into(),
+            workspace.clone(),
+            move || {
+                let (client, side) = Pipe::pair();
+                std::future::ready(
+                    tx.unbounded_send(side)
+                        .map(|()| client)
+                        .map_err(|_| Error::Other("closed".into())),
+                )
+            },
+            cx,
+        )
+    });
+    wait_until(cx, |cx| {
+        matches!(remote.read(cx).state(), LinkState::Incompatible { .. })
+    });
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    assert!(
+        foreground
+            .block_test(cx.read(|cx| scope.status(cx, "/repo".into())))
+            .is_err()
+    );
+    let (target, status) = foreground
+        .block_test(cx.read(|cx| scope.check_host_update(cx)))
+        .unwrap();
+    assert_eq!(status.version, "0.3.0");
+    assert!(status.service);
+    assert_eq!(status.offer.unwrap().as_deref(), Some("9.9.9"));
+    let done = foreground.block_test(cx.update(|cx| {
+        target.confirm(
+            cx,
+            HostAction::Install {
+                version: "9.9.9".into(),
+            },
+        )
+    }));
+    assert!(matches!(done, WriteOutcome::Confirmed(())));
+    assert_eq!(*fake.events.lock().unwrap(), ["install 9.9.9", "restart"]);
+}
