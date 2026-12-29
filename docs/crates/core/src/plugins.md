@@ -28,7 +28,7 @@ resolves the commands their tabs and worktree recipes run. The UI side is
 - `plugins::git` (re-exported on `plugins`) — `install_git`, `fetch_git`, `check_git_update`,
   `fetch_git_update`, `update_git`, `GitSource`, `GitUpdate`, `ManifestDiff`, `SectionDiff`:
   shallow-fetches a tag, branch, or full SHA (optional `subdir`) with git hooks and submodules off,
-  diffs commands/secrets/hooks/mcp/skills on update check, and re-enters consent on update.
+  diffs commands/binaries/secrets/hooks/mcp/skills/playbooks on update check, and re-enters consent on update.
 - `plugins::rpc` (crate) — line-delimited JSON-RPC 2.0 stdio daemon pool keyed by `(Scope, id)`
   for `[tracker]` plugins (see [core::tracker](tracker.md)).
 - `plugins::log` — per-`(scope, id)` 256 KB ring log under `cache_dir/plugins` recording MCP/docs

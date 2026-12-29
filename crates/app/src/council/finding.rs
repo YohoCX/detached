@@ -1,13 +1,23 @@
 //! The row of a finding, the same wherever findings are listed.
 
-use detached_core::council::record::{Ending, State};
+use detached_core::council::record::{Ending, Of, State};
 use detached_core::council::track::{Fate, Thread};
 use detached_core::council::{Counts, Run};
 use detached_core::said::Warning;
 use gpui_kit::{ElementId, SharedString};
+use kernel::council::Rounds;
 use kit::Tone;
 use kit::basis::tiny;
 use kit::patterns::{ListRow, list_row};
+
+/// What a person calls the task: a question by its own words.
+pub(super) fn name_of(rounds: &Rounds, task: &str) -> String {
+    let mut of = rounds.records.iter().filter(|((t, _), _)| t == task);
+    match of.find_map(|(_, s)| Some(&s.started.as_ref()?.subject.of)) {
+        Some(Of::Question { text }) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        _ => task.into(),
+    }
+}
 
 /// From the worst on.
 pub(super) const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];

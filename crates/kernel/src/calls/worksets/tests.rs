@@ -551,3 +551,22 @@ fn a_connected_host_sends_its_ledger_and_usage_and_erases_a_line(cx: &mut TestAp
     executor.block_test(erase).unwrap();
     assert_eq!(ids(cx), [live.id]);
 }
+
+#[gpui::test]
+fn another_machine_is_asked_for_the_days_of_this_one(cx: &mut TestAppContext) {
+    let (client, mut host) = crate::calls::Pipe::pair();
+    let client = std::cell::RefCell::new(Some(client));
+    let scope = Scope::remote("home".into(), "ws".into(), move || {
+        let pipe = client.borrow_mut().take().unwrap();
+        async move { Ok(pipe) }
+    });
+    let _asked = cx.read(|cx| scope.usage(cx, Period::Today));
+    let sent = cx.foreground_executor().block_test(host.recv()).unwrap();
+    let crate::calls::Request::Start { call, .. } = sent else {
+        panic!("not a call");
+    };
+    assert!(matches!(
+        *call,
+        Call::WorksetQuery(WorksetQuery::Usage(Period::Custom { .. }))
+    ));
+}

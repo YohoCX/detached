@@ -253,6 +253,10 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
         }
         return Err(update);
     }
+    if super::is_host() {
+        let job = crate::launchd::job();
+        return super::relaunch(&["/bin/launchctl", "kickstart", &job].map(AsRef::as_ref));
+    }
     super::relaunch(&["/usr/bin/open".as_ref(), app.as_os_str()])
 }
 
