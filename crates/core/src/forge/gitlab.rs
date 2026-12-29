@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
-use super::http::Api;
+use super::http::{Api, optional};
 use super::log::chunk_reply;
 use super::*;
 use crate::logger;
@@ -105,11 +105,14 @@ impl GitLab {
         let known = self.paths.lock().unwrap().get(&id).cloned();
         let path = match known {
             Some(path) => path,
-            None => {
-                let path = s(&self.api.get(&format!("/projects/{id}"))?["path_with_namespace"]);
-                self.paths.lock().unwrap().insert(id, path.clone());
-                path
-            }
+            None => match optional(self.api.get(&format!("/projects/{id}")))? {
+                Some(v) => {
+                    let path = s(&v["path_with_namespace"]);
+                    self.paths.lock().unwrap().insert(id, path.clone());
+                    path
+                }
+                None => String::new(),
+            },
         };
         Ok(Project {
             host: p.host.clone(),
@@ -125,9 +128,11 @@ impl GitLab {
     fn full(&self, p: &Project, v: &Value, project: &Value) -> Result<MergeRequest> {
         use MergeMethod::*;
         let n = v["iid"].as_u64().unwrap_or_default();
-        let approvals = self
-            .api
-            .get(&format!("{}/merge_requests/{n}/approvals", pr(p)))?;
+        let approvals = optional(
+            self.api
+                .get(&format!("{}/merge_requests/{n}/approvals", pr(p))),
+        )?
+        .unwrap_or(Value::Null);
         let source_project = match v["source_project_id"].as_u64() {
             Some(id) if Some(id) == v["target_project_id"].as_u64() => p.clone(),
             Some(_) => self.project_of(p, &v["source_project_id"])?,

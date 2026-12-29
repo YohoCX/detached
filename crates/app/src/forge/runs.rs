@@ -68,9 +68,12 @@ impl Runs {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let repos: HashMap<_, _> = (w.session_repos().iter())
-            .filter_map(|r| Some((r.path.clone(), branch_key(&r.path, cx)?)))
-            .collect();
+        let repos: HashMap<_, _> = match w.session_id() == detached_core::sessions::MAIN {
+            true => HashMap::new(),
+            false => (w.session_repos().iter())
+                .filter_map(|r| Some((r.path.clone(), branch_key(&r.path, cx)?)))
+                .collect(),
+        };
         if self.scope != *scope.id() {
             self.scope = scope.id().clone();
             self.branches.clear();
@@ -140,5 +143,75 @@ impl Runs {
         };
         let lines: Vec<_> = lines.into_iter().map(|(_, line)| line).collect();
         Some((tone, lines.join("\n").into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions::adopt;
+    use gpui_kit::TestAppContext;
+    use kernel::repo::Repo;
+
+    use super::*;
+
+    fn wait(cx: &mut TestAppContext, mut ready: impl FnMut(&App) -> bool) {
+        let start = Instant::now();
+        while !cx.read(&mut ready) {
+            assert!(
+                start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(15)),
+                "timed out waiting for workspace"
+            );
+            let tick = cx.executor().timer(Duration::from_millis(10));
+            cx.foreground_executor().block_test(tick);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn runs_only_watches_a_missions_repositories(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let api = sb.clone_pair("api");
+        let web = sb.clone_pair("web");
+        let (api_str, web_str) = (api.display().to_string(), web.display().to_string());
+        sb.state.add_folder(None, api_str.clone()).unwrap();
+        sb.state.add_folder(None, web_str.clone()).unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let feat = sb.path("feat");
+        let feat_str = feat.display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "feat", &feat_str]);
+        sb.git(&feat, &["push", "-q", "-u", "origin", "feat"]);
+        let set = adopt(&sb.state, &ws, "Fix", std::slice::from_ref(&feat_str)).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+
+        cx.executor().allow_parking();
+        cx.update(|cx| kernel::init(Arc::new(state), cx));
+        wait(cx, |cx| {
+            !kernel::invalidate::rescanning(cx)
+                && Repo::get(cx, &api_str).is_some_and(|r| r.status().is_some())
+                && Repo::get(cx, &web_str).is_some_and(|r| r.status().is_some())
+        });
+
+        let runs = cx.update(watch_runs);
+        cx.run_until_parked();
+        assert!(
+            runs.read_with(cx, |r, _| r.branches.is_empty()),
+            "MAIN watched {} repos",
+            runs.read_with(cx, |r, _| r.branches.len())
+        );
+
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(&set.id, cx));
+        });
+        wait(cx, |cx| {
+            Repo::get(cx, &feat_str).is_some_and(|r| r.status().is_some())
+        });
+        cx.run_until_parked();
+        runs.read_with(cx, |r, _| {
+            assert_eq!(r.branches.len(), 1);
+            assert!(r.branches.contains_key(&feat_str));
+        });
     }
 }

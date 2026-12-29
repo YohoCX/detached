@@ -583,3 +583,33 @@ everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
     me.sees_no("New merge request");
     assert!(forge.writes().is_empty());
 });
+
+everywhere!(
+    a_busy_github_repository_finds_my_requests_and_tells_when_the_list_is_cut,
+    |place| {
+        let (me, _forge, _) = &mut servers(place, |seed| {
+            let mrs = &mut seed.projects[1].mrs;
+            let mut mine = mrs[0].clone();
+            (mine.number, mine.title, mine.author) = (1, "My old request".into(), "TESTER".into());
+            mrs.clear();
+            mrs.push(mine.clone());
+            for n in 2..=61 {
+                let mut other = mine.clone();
+                (other.number, other.title, other.author) =
+                    (n, format!("Other {n}"), "maria".into());
+                other.source_branch = format!("other-{n}");
+                mrs.push(other);
+            }
+        });
+        me.goes_to("More");
+        me.goes_to("Merge requests");
+        me.sees("The 50 changed last");
+        me.press("State");
+        me.press("Mine");
+        me.sees("My old request");
+        me.sees_no("The 50 changed last");
+        me.press("State");
+        me.press("All states");
+        me.sees("The 50 changed last");
+    }
+);

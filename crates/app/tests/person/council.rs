@@ -495,6 +495,30 @@ everywhere!(ideas_for_a_question_are_ranked, |place| {
     me.sees("3 of 3 ideas ranked");
 });
 
+everywhere!(a_self_check_shows_its_answer, |place| {
+    let (me, _topic) = &mut finds(place);
+    let answer = "Retry backs off to 6400 ms and stops at six.";
+    let done = format!(
+        r#"act {{"action": "done", "args": {{"nothing_found": true, "note": "{answer}"}}}}"#
+    );
+    role(&me.sb, "facts", &done);
+    me.press("Start a Council");
+    me.press("What to review");
+    me.press("Question");
+    me.press("Self-check");
+    me.goes_into("Your question");
+    me.types("How far does retry back off?");
+    me.press("Start");
+    me.sees("1/1 reported");
+    let look = me.stands_still();
+    let shown = look.times(answer) > 0
+        || look
+            .things
+            .iter()
+            .any(|e| e.visible() && e.label().is_some_and(|l| l.contains(answer)));
+    assert!(shown, "{answer:?} never showed{}", look.describe());
+});
+
 everywhere!(who_takes_part_is_kept_for_the_next_council, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {

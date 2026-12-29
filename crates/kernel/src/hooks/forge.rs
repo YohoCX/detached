@@ -6,7 +6,9 @@ use detached_core::types::{MergeRequest, MrFilter, MrState, Pipeline, PipelineSt
 use gpui::App;
 use serde_json::{Value, json};
 
-use super::{Hooks, event_base, fire, hook_cwd, matching_hooks, repo_branch, run_matches};
+use super::{
+    Hooks, event_base, fire, hook_cwd, matching_hooks, may_have_hooks, repo_branch, run_matches,
+};
 use crate::blocking;
 use crate::calls::ForgeView;
 use crate::forge::Listed;
@@ -290,8 +292,11 @@ fn fire_pipeline_failed(workspace: String, repo: String, pipeline: Pipeline, cx:
     if cx.try_global::<Hooks>().is_none_or(|h| h.quitting) {
         return;
     }
-    let core = crate::core(cx).clone();
     let ws = (!workspace.is_empty()).then(|| workspace.clone());
+    if !may_have_hooks(ws.as_deref(), cx) {
+        return;
+    }
+    let core = crate::core(cx).clone();
     crate::spawn(cx, async move |cx| {
         let (c, w, r, p) = (core.clone(), ws.clone(), repo.clone(), pipeline.clone());
         let prepared = cx

@@ -507,18 +507,26 @@ impl Palette {
         // Until the answer comes, only what fits the new words stays.
         let had: Vec<_> = self.files.iter().map(|row| row.item.clone()).collect();
         self.files = hits(&had, &query);
-        let scope = Workspace::get(cx).scope();
-        let found = scope.quick_open(cx, repos, rev.clone(), query, limit);
+        let scope = Workspace::get(cx).scope().clone();
         self.file_load = Some(cx.spawn(async move |this, cx| {
-            let found = found.await;
+            cx.background_executor()
+                .timer(Duration::from_millis(75))
+                .await;
+            let found = cx
+                .update(|cx| scope.quick_open(cx, repos, rev.clone(), query, limit))
+                .await;
             this.update(cx, |this, cx| {
                 if this.seq != seq {
                     return;
                 }
-                let found = found.unwrap_or_else(|error| {
-                    kernel::activity::say(error.to_string(), true, cx);
-                    vec![]
-                });
+                let found = match found {
+                    Ok(found) => found,
+                    Err(detached_core::error::Error::Cancelled) => return,
+                    Err(error) => {
+                        kernel::activity::say(error.to_string(), true, cx);
+                        vec![]
+                    }
+                };
                 let line = this.file_line;
                 this.files = found
                     .into_iter()

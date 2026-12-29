@@ -52,7 +52,7 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
 10. Lists follow up to 50 pages: GitHub's `Link: rel="next"` only on the same API base, GitLab's
     `X-Next-Page`.
 11. MR lists are one GraphQL request (50, newest update first); GitLab falls back to REST, two
-    requests per MR, eight at a time. GitHub filters Mine, Review and Assigned locally.
+    requests per MR, eight at a time. GitHub uses GraphQL `search` for Mine, Review and Assigned.
 12. `get_mr` serves merged MRs from `Cache`; `mr_action_on` drops the entry after the action.
 13. Branch pipelines come from the source project at the tracking SHA; jobs, actions and logs go
     to the project the pipeline names (`forge_for`: a remote naming it, else one on its host).

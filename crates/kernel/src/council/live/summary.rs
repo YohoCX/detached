@@ -95,6 +95,15 @@ pub(crate) fn summary(
         }
         return text + &details;
     }
+    if mode == "self-check" {
+        for (_, note) in s.cases() {
+            let note = note.trim();
+            if !note.is_empty() {
+                text.push_str(&format!("answer: {}\n", cut(note, 1000)));
+            }
+        }
+        return text + &details;
+    }
     findings_summary(&mut text, s, &details);
     text + &details
 }

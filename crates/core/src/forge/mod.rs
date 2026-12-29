@@ -103,7 +103,7 @@ pub trait Forge: Sync {
 }
 
 /// MRs per list, the most recently updated.
-const LIST: usize = 50;
+pub const LIST: usize = 50;
 const DONE_CAP: usize = 256;
 
 /// Whether an API base answers, in unix seconds.

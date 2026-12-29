@@ -214,3 +214,16 @@ fn a_brainstorm_clusters_and_ranks_its_ideas_and_a_rank_without_a_reason_is_refu
     assert_failed(&s, "rank", "It called `done` without ranking every idea.");
     assert!(s.clusters().iter().all(|(c, _)| c.rank.is_none()));
 }
+
+#[gpui::test]
+fn a_self_check_summary_gives_the_answer_instead_of_counts(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    let answer = "x stays one because nothing writes to it.";
+    let done = json!({"action": "done", "args": {"nothing_found": true, "note": answer}});
+    role(&f, "facts", &format!("fake: act {done}"));
+    let s = ended(&ask(&f, "self-check", cx), cx);
+    let text = live::summary("r1", "Self check “Should x be two?”", &s, None, true);
+    assert!(text.contains(answer), "{text}");
+    assert!(!text.contains("confirmed: 0"), "{text}");
+}
