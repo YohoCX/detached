@@ -495,9 +495,9 @@ fn no_tip_comes_over_the_menu_of_a_mission() {
         let mut texts = look.texts.iter();
         texts.any(|t| t.visible() && is_tip(t.text()))
     };
-    me.points_at("Retry payments");
+    me.points_at("Retry payments, unread");
     me.comes_to("its tip", has_tip);
-    me.menu_of("Retry payments");
+    me.menu_of("Retry payments, unread");
     me.sees("Archive");
     me.waits(1);
     assert!(!has_tip(&Look::of(&mut me.cx)));

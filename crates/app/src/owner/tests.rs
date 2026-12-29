@@ -90,7 +90,7 @@ fn a_windowless_host_shows_on_ask_activates_when_open_and_returns_headless(
     let bound = owner::bind(&owner::socket(&data)).unwrap();
     cx.update(|cx| {
         watch_window_close(true, cx);
-        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+        attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap();
     });
     let (windowed, log) = install_fake_windowing(cx, None);
     assert!(cx.update(|cx| cx.windows().is_empty()));
@@ -137,7 +137,7 @@ fn closing_the_last_window_can_keep_live_chats_in_the_background(cx: &mut TestAp
     let bound = owner::bind(&owner::socket(&data)).unwrap();
     cx.update(|cx| {
         watch_window_close(false, cx);
-        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+        attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap();
     });
     let (windowed, _) = install_fake_windowing(cx, None);
     send_show(cx, &data, DisplayEnv::default()).unwrap();
@@ -163,7 +163,7 @@ fn closing_the_last_window_can_keep_live_chats_in_the_background(cx: &mut TestAp
 fn a_failed_windowing_switch_returns_the_error_and_opens_no_window(cx: &mut TestAppContext) {
     let (_dir, data) = boot_windowless(cx);
     let bound = owner::bind(&owner::socket(&data)).unwrap();
-    cx.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+    cx.update(|cx| attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap());
     let (windowed, log) = install_fake_windowing(cx, Some("cannot reach display"));
 
     let err = send_show(cx, &data, DisplayEnv::default())
@@ -179,7 +179,7 @@ fn a_failed_windowing_switch_returns_the_error_and_opens_no_window(cx: &mut Test
 fn concurrent_shows_while_headless_open_only_one_window(cx: &mut TestAppContext) {
     let (_dir, data) = boot_windowless(cx);
     let bound = owner::bind(&owner::socket(&data)).unwrap();
-    cx.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+    cx.update(|cx| attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap());
 
     let (tx, rx) = oneshot::channel::<()>();
     let rx = Rc::new(RefCell::new(Some(rx)));
@@ -224,7 +224,7 @@ fn dropping_app_during_go_headless_resolves_transition_to_error(cx: &mut TestApp
     let mut secondary = cx.new_app();
     let (_dir, data) = boot_windowless(&mut secondary);
     let bound = owner::bind(&owner::socket(&data)).unwrap();
-    secondary.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+    secondary.update(|cx| attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap());
 
     let (_tx, rx) = oneshot::channel::<()>();
     let rx = Rc::new(RefCell::new(Some(rx)));
@@ -343,7 +343,7 @@ fn boot_two_windows(
     let (_tabs, handle) = cx.update(|cx| {
         setup(
             owner::socket(&data),
-            |q, cx| kernel::host::query(cx, &kernel::host::Identity::owner(), q),
+            |scope, q, cx| kernel::host::query_in(cx, scope, &kernel::host::Identity::owner(), q),
             cx,
         )
     });
@@ -443,7 +443,7 @@ fn keeping_work_in_the_background_survives_an_ask_window(cx: &mut TestAppContext
     let bound = owner::bind(&owner::socket(&data)).unwrap();
     cx.update(|cx| {
         watch_window_close(false, cx);
-        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+        attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap();
     });
     let (windowed, _) = install_fake_windowing(cx, None);
     send_show(cx, &data, DisplayEnv::default()).unwrap();
@@ -491,7 +491,7 @@ fn quitting_without_a_window_opens_one_when_work_is_running(cx: &mut TestAppCont
     let bound = owner::bind(&owner::socket(&data)).unwrap();
     cx.update(|cx| {
         watch_window_close(false, cx);
-        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+        attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap();
     });
     let (windowed, log) = install_fake_windowing(cx, None);
 
@@ -550,7 +550,7 @@ fn a_windowless_run_leaves_a_crash_notice_for_the_first_window(cx: &mut TestAppC
     cx.run_until_parked();
 
     let bound = owner::bind(&owner::socket(&data)).unwrap();
-    cx.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+    cx.update(|cx| attach(bound, |_, _, _| Task::ready(Ok(Value::Null)), cx).unwrap());
     let _ = install_fake_windowing(cx, None);
     send_show(cx, &data, DisplayEnv::default()).unwrap();
 

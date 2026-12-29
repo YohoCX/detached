@@ -231,8 +231,10 @@ everywhere!(a_plugin_gets_the_values_one_sets, |place| {
         me.sees(way);
     }
     me.press("Strict mode");
+    me.has_set("Strict mode", "on");
     me.press("Output format");
     me.press("json");
+    me.has_set("Output format", "json");
     let lock = |core: &AppState| core.config_dir.join(".settings.lock");
     me.another_saves(|core| {
         _ = fs::remove_file(lock(core));
@@ -715,7 +717,9 @@ fn the_keys_walk_past_rows_that_are_alike() {
         me.sees(says);
         let look = me.stands_still();
         let picked = look.things.iter().filter(|e| {
-            e.label().is_some_and(|l| l.starts_with("Alert")) && e.selected() == Some(true)
+            e.role() == Some(gpui_kit::Role::ListItem)
+                && e.label().is_some_and(|l| l.starts_with("Alert"))
+                && e.selected() == Some(true)
         });
         assert_eq!(picked.count(), 1);
     };
