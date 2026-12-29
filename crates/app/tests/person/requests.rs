@@ -549,7 +549,7 @@ everywhere!(
             let path = topic.seed.projects[0].path.clone();
             let forge = topic.seed.projects[0].forge;
             topic.forge.ask_review(forge, &path, 9, "tester");
-            topic.forge.fail("/merge_requests");
+            topic.forge.fail("/gitlab/api");
             crate::common::repo(sb, "plain");
             of = Some(topic);
         });

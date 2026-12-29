@@ -60,6 +60,10 @@ impl Session {
                         let wanted = matches!(wanted, Ok(true));
                         let ended =
                             (!wanted).then(|| cx.update(|cx| shared::end(&scope, pty.clone(), cx)));
+                        if wanted {
+                            let pty = pty.clone();
+                            cx.update(|cx| shared::remember_opened(pty, cx));
+                        }
                         drop(opening);
                         cx.update(shared::settled);
                         if let Some(ended) = ended {

@@ -21,6 +21,8 @@ use crate::dock::{
 struct Asked {
     /// Held by each shell that is being opened in a workspace.
     opening: HashMap<ScopeId, Rc<()>>,
+    /// Opened here, before the host's feed includes it.
+    opened: Vec<HostedPty>,
     ended: Vec<HostedPty>,
 }
 
@@ -30,6 +32,11 @@ impl Global for Asked {}
 pub(super) fn opening(scope: &ScopeId, cx: &mut App) -> Rc<()> {
     let opening = &mut cx.default_global::<Asked>().opening;
     opening.entry(scope.clone()).or_default().clone()
+}
+
+/// Keeps `shell` in its strip until the host's list includes it.
+pub(super) fn remember_opened(shell: HostedPty, cx: &mut App) {
+    cx.default_global::<Asked>().opened.push(shell);
 }
 
 /// The strips waited for a shell.
@@ -81,7 +88,9 @@ pub(super) fn end(scope: &Scope, shell: HostedPty, cx: &mut App) -> Task<()> {
             })
         }
     };
-    cx.default_global::<Asked>().ended.push(shell.clone());
+    let asked = cx.default_global::<Asked>();
+    asked.opened.retain(|s| !s.same(&shell));
+    asked.ended.push(shell.clone());
     kernel::spawn(cx, async move |cx| {
         if let Some(why) = done.await {
             cx.update(|cx| {
@@ -181,6 +190,8 @@ pub(crate) fn catch_up(window: &mut Window, cx: &mut App) {
         return;
     }
     now.retain(|(shell, _)| !asked.ended.iter().any(|s| s.same(shell)));
+    asked.opened.retain(|shell| find(&now, shell).is_none());
+    let pending = asked.opened.clone();
     let (tabs, ..) = terminal_tabs(cx);
     let Some(before) = terminals_seen(now.clone(), cx) else {
         return;
@@ -195,7 +206,11 @@ pub(crate) fn catch_up(window: &mut Window, cx: &mut App) {
         let was = before
             .as_ref()
             .map_or(!scope.is_local(), |b| find(b, &shell).is_some());
-        if !elsewhere && was && find(&now, &shell).is_none() {
+        if !elsewhere
+            && was
+            && find(&now, &shell).is_none()
+            && !pending.iter().any(|s| s.same(&shell))
+        {
             remove_doc(tab, window, cx);
         } else {
             left.push((shell, tab));

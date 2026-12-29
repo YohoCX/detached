@@ -966,7 +966,22 @@ fn an_agent_hears_after_a_restart_that_its_process_is_no_longer_watched(cx: &mut
 fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     cx: &mut TestAppContext,
 ) {
+    use detached_core::git::runner::{Kind as Git, out};
+
     let (_dir, forge, a, _) = crate::host::tests::boot(cx);
+    let env = cx.read(|cx| crate::core(cx).env());
+    for args in [
+        &["update-ref", "refs/remotes/origin/main", "HEAD"][..],
+        &["branch", "-q", "--set-upstream-to=origin/main"][..],
+    ] {
+        out(&env, Path::new(&a), args, Git::Write).unwrap();
+    }
+    cx.update(|cx| crate::invalidate::status(cx, &a).detach());
+    wait_until(cx, |cx| {
+        crate::repo::Repo::get(cx, &a)
+            .and_then(crate::repo::Repo::status)
+            .is_some_and(|s| s.upstream.as_deref() == Some("origin/main"))
+    });
     let sha = cx.read(|cx| crate::repo::Repo::get(cx, &a).unwrap().status.clone());
     let sha = match sha {
         Some(Ok(s)) => s.head.unwrap_or_default(),
@@ -1033,7 +1048,14 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
             super::watch::restore(cx, saved);
         });
     };
+    let wait_held = |loads, cx: &mut TestAppContext| {
+        wait_until(cx, |cx| {
+            held.read(cx).loads() > loads && !held.read(cx).loading()
+        });
+    };
+    let loads = cx.read(|cx| held.read(cx).loads());
     restart(cx);
+    wait_held(loads, cx);
     cx.read(|cx| assert_eq!(Messages::get(cx).watches().count(), 1));
     forge.reset(seed(vec![
         pipeline(7, Status::Running),
@@ -1087,8 +1109,10 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].text, "Pipeline 7 on main in a: success.");
 
+    let loads = cx.read(|cx| held.read(cx).loads());
     cx.update(|cx| watch(cx, "late", &Identity::owner(), &w))
         .unwrap();
+    wait_held(loads, cx);
     tick(cx);
     cx.update(|cx| clock::sleep(cx, Duration::from_secs(3500)));
     tick(cx);

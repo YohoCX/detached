@@ -976,7 +976,6 @@ everywhere!(
 
         me.goes_to("Retry payments");
         fs::write(&hold, "").unwrap();
-        me.press("Checks");
         me.points_at("Repository's check");
         me.press("Run it");
         let running = started.clone();
@@ -996,12 +995,29 @@ everywhere!(
 everywhere!(
     waiting_task_on_all_repositories_appears_in_menu_and_matches_home,
     |place| {
+        let mut file = std::path::PathBuf::new();
         let me = &mut Person::at(place, |sb| {
             common::pushed(sb, "api");
             let ws = common::mission::workspace(sb);
-            let mut waits = Edit::add("Pick a target".into(), State::Waiting);
-            waits.items[0].why = Some("Staging or production".into());
-            tasks::edit(&sb.state, &ws, sessions::MAIN, &waits).unwrap();
+            file = sb
+                .state
+                .data_dir
+                .join("workspaces")
+                .join(&ws)
+                .join("sessions")
+                .join(sessions::MAIN)
+                .join("tasks.json");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let saved = json!({
+                "next": 1,
+                "tasks": [{
+                    "id": 1,
+                    "title": "Pick a target",
+                    "state": "waiting",
+                    "why": "Staging or production",
+                }],
+            });
+            fs::write(&file, saved.to_string()).unwrap();
         });
         me.sees("1 mission needs you");
         me.sees("Staging or production");
@@ -1017,11 +1033,11 @@ everywhere!(
         me.press("Needs you 1");
         me.goes_to("Home");
 
-        let done = me.cx.update(|_, cx| {
+        fs::remove_file(&file).unwrap();
+        me.cx.update(|_, cx| {
             let scope = kernel::workspace::Workspace::get(cx).scope().clone();
-            kernel::workset::tasks::edit(cx, scope, sessions::MAIN.into(), Edit::drop_task(1))
+            kernel::workset::tasks::get(cx, scope).update(cx, |r, cx| r.refresh(cx));
         });
-        me.cx.foreground_executor().block_test(done).unwrap();
         me.sees("Nothing needs you");
         let look = me.stands_still();
         assert_eq!(look.times("All repositories"), 0, "{}", look.describe());

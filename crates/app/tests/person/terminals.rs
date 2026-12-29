@@ -193,6 +193,7 @@ everywhere!(terminals_stand_side_by_side_after_a_restart_too, |place| {
     me.press("Terminal");
     me.press("Split");
     me.line("terminal.beside");
+    me.sees_no("Connecting to the shell…");
     me.restarts();
     me.goes_to("Mend it");
     me.line("terminal.beside");

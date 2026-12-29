@@ -251,9 +251,14 @@ fn cached_branches_show_no_branches_match_after_a_refresh_error() {
     me.press_tab("Branches");
     me.sees("spike");
 
-    let config = me.sb.path("repos/api/.git/config");
-    let saved = std::fs::read(&config).unwrap();
-    std::fs::write(&config, "[broken").unwrap();
+    let mut git = me.sb.path("no-git");
+    let mut swap = |me: &mut Person| {
+        me.cx.update(|_, cx| {
+            let env = &mut kernel::core(cx).env.write().unwrap().git;
+            std::mem::swap(env, &mut git);
+        });
+    };
+    swap(me);
     me.cx.update(|_, cx| {
         let w = kernel::workspace::Workspace::get(cx);
         let scope = w.scope().clone();
@@ -275,7 +280,7 @@ fn cached_branches_show_no_branches_match_after_a_refresh_error() {
     me.sees("No branches match.");
     assert_eq!(me.stands_still().times("The branches could not be read"), 0);
 
-    std::fs::write(&config, saved).unwrap();
+    swap(me);
     me.press("Try again");
     me.sees_no("Could not refresh branches");
     me.sees("No branches match.");

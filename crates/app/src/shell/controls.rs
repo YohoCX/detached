@@ -168,13 +168,16 @@ pub(super) fn set_app_active(active: bool, cx: &mut App) {
 /// Fires app-wide activation transitions only when leaving or returning to Detached as a whole.
 pub(super) fn app_activation(active: bool, cx: &mut App) {
     if !active {
-        cx.defer(|cx| {
-            if !crate::window::main_active(cx)
-                && std::mem::replace(&mut cx.default_global::<AppActive>().0, false)
-            {
-                kernel::invalidate::deactivated(cx);
-            }
-        });
+        kernel::spawn(cx, async move |cx| {
+            cx.update(|cx| {
+                if !crate::window::main_active(cx)
+                    && std::mem::replace(&mut cx.default_global::<AppActive>().0, false)
+                {
+                    kernel::invalidate::deactivated(cx);
+                }
+            });
+        })
+        .detach();
     } else if !std::mem::replace(&mut cx.default_global::<AppActive>().0, true) {
         kernel::invalidate::activated(cx);
     }

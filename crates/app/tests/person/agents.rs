@@ -513,8 +513,9 @@ everywhere!(
 everywhere!(
     a_chat_awaiting_a_worker_does_not_offer_another_agent,
     |place| {
-        let me = &mut begins_over(place, WORDS, "{}", |sb, _| {
+        let me = &mut begins_over(place, WORDS, "{}", |sb, api| {
             common::codex(sb);
+            common::mark_trusted(sb, api);
             sb.state
                 .change_block(BLOCK, |c: &mut Config| c.council = CouncilStart::Free)
                 .unwrap();
