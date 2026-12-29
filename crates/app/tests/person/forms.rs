@@ -2,6 +2,8 @@
 
 use std::env::{consts::EXE_SUFFIX, join_paths, split_paths};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
@@ -315,75 +317,25 @@ fn a_table_is_walked_with_the_keys() {
     me.sees("Copy selected row: Database db-59");
 }
 
-struct LocalHttp {
-    addr: std::net::SocketAddr,
-    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl LocalHttp {
-    fn start() -> Self {
-        use std::io::{BufRead, BufReader, Write};
-        use std::net::TcpListener;
-        use std::sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-        };
-        use std::time::Duration;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (seen_c, stop_c) = (seen.clone(), stop.clone());
-        let thread = std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                if stop_c.load(Ordering::Relaxed) {
-                    break;
-                }
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut raw = String::new();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
-                    raw.push_str(&line);
-                }
-                seen_c.lock().unwrap().push(raw);
-                let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
-                let _ = stream.write_all(reply);
-            }
-        });
-        Self {
-            addr,
-            seen,
-            stop,
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for LocalHttp {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = std::net::TcpStream::connect(self.addr);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 everywhere!(
     fill_keeps_long_and_referenced_values_intact_and_does_not_save_file_vars_to_env,
     |place| {
-        let server = LocalHttp::start();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tell, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && lines.read_line(&mut head).unwrap() > 0 {}
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            stream.write_all(answer).unwrap();
+            tell.send(head).unwrap();
+        });
         let token = "t".repeat(900);
         let env = serde_json::json!({
             "dev": {
-                "host": format!("http://{}", server.addr),
+                "host": format!("http://{}", addr),
                 "endpoint": "{{host}}/check",
                 "payload": token,
             }
@@ -427,7 +379,7 @@ everywhere!(
         me.press_by("Check", "Send");
         me.sees("200 OK");
 
-        let received = server.seen.lock().unwrap().join("\n").to_ascii_lowercase();
+        let received = heard.recv().unwrap().to_ascii_lowercase();
         assert!(
             received.contains(&format!("x-payload: {token}")),
             "server received truncated payload: {received}"

@@ -3,8 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{MAX_PART_BYTES, field, items, label, other, printable, words};
-use crate::error::Result;
+use super::{MAX_PART_BYTES, field, items, label, printable, words};
 
 /// Of rows, pieces, steps and the like in one card.
 const MAX_FIELDS: usize = 200;
@@ -66,13 +65,13 @@ pub struct Variable {
     /// Its value; never that of a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Uncut text as written, with any `{{names}}`; never set for a secret.
+    /// The value as it is written, whole and with its `{{names}}`; none for a secret or one too long.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// Where it is kept, in words.
     #[serde(default)]
     pub place: String,
-    /// The line of the mark or file variable that makes it.
+    /// The line of the mark that makes it, or of the file that sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<u32>,
 }
@@ -146,35 +145,18 @@ fn code(item: &Value) -> Code {
     }
 }
 
-pub(super) fn variable(item: &Value, inside: impl Fn(&u32) -> bool) -> Result<Option<Variable>> {
-    let Some(state) = field(item, "state") else {
-        return Ok(None);
-    };
-    let Some(name) = Some(words(item, "name")).filter(|name| !name.trim().is_empty()) else {
-        return Ok(None);
-    };
+pub(super) fn variable(item: &Value, inside: impl Fn(&u32) -> bool) -> Option<Variable> {
+    let state = field(item, "state")?;
     let shown = matches!(state, VariableState::Value | VariableState::Made);
     let text = item.get("text").and_then(Value::as_str);
-    let source = match item
-        .get("source")
-        .and_then(Value::as_str)
-        .filter(|_| state == VariableState::Value)
-    {
-        Some(raw) if raw.len() > MAX_PART_BYTES => {
-            return Err(other(format!(
-                "Variable `{name}` exceeds {} KB",
-                MAX_PART_BYTES / 1024
-            )));
-        }
-        Some(raw) => Some(raw.to_owned()),
-        None => None,
-    };
-    Ok(Some(Variable {
-        name,
+    let source = item.get("source").and_then(Value::as_str);
+    let source = source.filter(|s| state == VariableState::Value && s.len() <= MAX_PART_BYTES);
+    Some(Variable {
+        name: Some(words(item, "name")).filter(|name| !name.trim().is_empty())?,
         state,
         text: text.filter(|_| shown).map(label),
-        source,
+        source: source.map(Into::into),
         place: words(item, "place"),
         from: field(item, "from").filter(inside),
-    }))
+    })
 }

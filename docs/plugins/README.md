@@ -260,7 +260,7 @@ every command/server of the plugin as `PLUGIN_OPT_<UPPER_KEY>`.
     - `color.kind`: `"keyword" | "string" | "number" | "comment" | "name" | "variable" | "type"`
     - `problem.level`: `"error" | "warning"`; without `start` and `end` it is about the whole line
     - `card`: `{"line", "title", "about", "kind", "head": [piece], "rows": [{"name", "value": [piece]}], "steps": [{"when", "text"}], "code": [{"title", "language", "text"}], "first": [line]}`; a `piece` is `{"text": "…"}` or `{"variable": "NAME"}`
-    - `variable`: `{"name", "state": "value|secret|made|missing", "text?", "place", "from?"}`
+    - `variable`: `{"name", "state": "value|secret|made|missing", "text?", "source?", "place", "from?"}`; `source` is a plain value whole, as it is written
   - `files/run` `{path, text, mark, environment?}` (`mark`: the line of a mark) → `{"title", "state": "good|warns|bad", "parts": [{"title", "kind": "json|text|markdown|table", "text?", "columns?", "rows?"}]}`
   - `files/complete` `{path, text, line, column}` → `{"items": [{"label", "insert", "about?"}]}`
   - Calls come one at a time, with `tools/call` when `[mcp]` serves them too. During one the plugin may send its own requests (`method` and `id`) on the same pipe, at most 64; one that Detached does not serve gets `method not found` (`-32601`), and so does one sent after the answer.

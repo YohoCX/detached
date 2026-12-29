@@ -725,11 +725,4 @@ fn a_read_gives_cards_and_variables_and_drops_what_is_not_in_the_text() {
         (&None, &None, &None, None)
     );
     assert_eq!((c.text.as_deref(), c.from), (Some("1"), Some(1)));
-
-    let huge = "x".repeat(MAX_PART_BYTES + 1);
-    let refused = parse_read_result(
-        &json!({"variables": [{"name": "a", "state": "value", "source": huge}]}),
-        "GET\n",
-    );
-    assert!(refused.is_err());
 }

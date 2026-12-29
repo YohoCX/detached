@@ -20,7 +20,7 @@ pub(in crate::files) enum FillEvent {
     Keep(Vec<Filled>),
     /// Runs the mark that makes the variable.
     Run(u32),
-    /// Opens the file in Edit mode at the `@name` definition line.
+    /// Goes to the line of the file that sets the variable.
     EditLine(u32),
 }
 
@@ -36,23 +36,18 @@ struct Entry {
     name: String,
     typed: Entity<FieldState>,
     secret: bool,
-    initial: Option<String>,
-    initial_secret: bool,
+    /// What it began with, none where the whole value is not known, and whether as a secret.
+    was: (Option<String>, bool),
     _typed: Subscription,
 }
 
-enum Shown {
-    Made {
-        name: String,
-        by: SharedString,
-        line: Option<u32>,
-        value: Option<String>,
-    },
-    InFile {
-        name: String,
-        line: u32,
-        value: Option<String>,
-    },
+/// A variable that a script or the file itself sets, so nothing is typed for it.
+struct Shown {
+    name: String,
+    by: SharedString,
+    line: u32,
+    value: Option<String>,
+    made: bool,
 }
 
 pub(in crate::files) struct Fill {
@@ -78,19 +73,19 @@ impl Fill {
         cx: &mut Context<Self>,
     ) -> Self {
         let shown = match names {
-            [name] => find(read, name).and_then(|v| match v.state {
-                VariableState::Made => Some(Shown::Made {
+            [name] => find(read, name).and_then(|v| {
+                let (made, line) = (v.state == VariableState::Made, v.from?);
+                let by = match made {
+                    true => maker(read, v)?,
+                    false => format!("Set on line {line} of this file"),
+                };
+                Some(Shown {
                     name: name.clone(),
-                    by: maker(read, v).unwrap_or_else(|| v.place.clone()).into(),
-                    line: v.from,
-                    value: v.text.clone(),
-                }),
-                VariableState::Value => v.from.map(|line| Shown::InFile {
-                    name: name.clone(),
+                    by: by.into(),
                     line,
                     value: v.text.clone(),
-                }),
-                _ => None,
+                    made,
+                })
             }),
             _ => None,
         };
@@ -134,12 +129,9 @@ impl Fill {
         read: &ReadResult,
         cx: &mut Context<Self>,
     ) -> bool {
-        match &mut self.shown {
-            Some(Shown::Made { name, value, .. } | Shown::InFile { name, value, .. }) => {
-                *value = find(read, name).and_then(|v| v.text.clone());
-                cx.notify();
-            }
-            None => {}
+        if let Some(shown) = &mut self.shown {
+            shown.value = find(read, &shown.name).and_then(|v| v.text.clone());
+            cx.notify();
         }
         if self.then.is_some() && !self.saving {
             self.entries.retain(|entry| is_missing(read, &entry.name));
@@ -174,25 +166,20 @@ impl Fill {
         if self.saving || !self.is_filled(cx) {
             return;
         }
-        let filled: Vec<_> = self
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                let value = entry.typed.read(cx).value().to_string();
-                let changed = once
-                    || entry.secret != entry.initial_secret
-                    || entry.initial.as_deref() != Some(value.as_str());
-                changed.then(|| Filled {
-                    name: entry.name.clone(),
-                    value,
-                    to: match (once, entry.secret) {
-                        (true, _) => Keep::Once,
-                        (false, true) => Keep::Secret,
-                        (false, false) => Keep::File,
-                    },
-                })
+        let filled = self.entries.iter().filter_map(|entry| {
+            let value = entry.typed.read(cx).value().to_string();
+            let now = (Some(value.clone()), entry.secret);
+            (once || now != entry.was).then(|| Filled {
+                name: entry.name.clone(),
+                value,
+                to: match (once, entry.secret) {
+                    (true, _) => Keep::Once,
+                    (false, true) => Keep::Secret,
+                    (false, false) => Keep::File,
+                },
             })
-            .collect();
+        });
+        let filled: Vec<_> = filled.collect();
         if filled.is_empty() {
             cx.emit(FillEvent::Close);
             return;
@@ -264,40 +251,18 @@ impl Fill {
     }
 
     fn shown(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        match shown {
-            Shown::Made {
-                name,
-                by,
-                line,
-                value,
-            } => {
-                let run = line.map(|line| {
-                    button("plugin.fill.run", "Run it now")
-                        .main()
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(FillEvent::Run(line))))
-                });
-                column()
-                    .child(code(name.clone()).strong())
-                    .children(value.clone().map(|value| code(value).wraps()))
-                    .child(small(by.clone()).dim().wraps())
-                    .children(run.map(|run| row().child(run)))
-            }
-            Shown::InFile { name, line, value } => {
-                let line = *line;
-                let edit = button("plugin.fill.edit", "Edit in file")
-                    .main()
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FillEvent::EditLine(line))));
-                column()
-                    .child(code(name.clone()).strong())
-                    .children(value.clone().map(|value| code(value).wraps()))
-                    .child(
-                        small(format!("Set on line {line} of this file"))
-                            .dim()
-                            .wraps(),
-                    )
-                    .child(row().child(edit))
-            }
-        }
+        let line = shown.line;
+        let go = match shown.made {
+            true => button("plugin.fill.run", "Run it now")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(FillEvent::Run(line)))),
+            false => button("plugin.fill.edit", "Edit in file")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(FillEvent::EditLine(line)))),
+        };
+        column()
+            .child(code(shown.name.clone()).strong())
+            .children(shown.value.clone().map(|value| code(value).wraps()))
+            .child(small(shown.by.clone()).dim().wraps())
+            .child(row().child(go.main()))
     }
 
     fn content(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -338,25 +303,20 @@ impl Entry {
             Some(VariableState::Value) => false,
             _ => sounds_secret(name),
         };
-        let source = of
-            .filter(|v| v.state == VariableState::Value)
-            .and_then(|v| v.source.clone());
-        let hint = if of.is_some_and(|v| {
-            v.state == VariableState::Secret
-                || (v.state == VariableState::Value && v.source.is_none())
-        }) {
-            "New value"
-        } else {
-            "Value"
-        };
-        let has_source = source.is_some();
+        let source = of.and_then(|v| v.source.clone());
+        let kept = matches!(
+            of.map(|v| v.state),
+            Some(VariableState::Secret | VariableState::Value)
+        );
+        let hint = if kept { "New value" } else { "Value" };
+        let whole = source.is_some();
         let typed = cx.new(|cx| {
             FieldState::new(window, cx)
                 .placeholder(hint)
                 .default_value(source.unwrap_or_default())
                 .masked(secret)
         });
-        let initial = has_source.then(|| typed.read(cx).value().to_string());
+        let was = (whole.then(|| typed.read(cx).value().to_string()), secret);
         let _typed = cx.subscribe_in(
             &typed,
             window,
@@ -370,8 +330,7 @@ impl Entry {
             name: name.to_owned(),
             typed,
             secret,
-            initial,
-            initial_secret: secret,
+            was,
             _typed,
         }
     }
