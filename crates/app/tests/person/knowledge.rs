@@ -112,6 +112,7 @@ everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
     me.sees_no("Checkout");
     me.key("escape");
     me.goes_to("Repositories");
+    me.press("1 worktree");
     me.menu_of("typos");
     me.sees("Fetch");
     me.sees_no("New mission here");
