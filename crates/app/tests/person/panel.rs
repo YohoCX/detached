@@ -596,7 +596,7 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "command = [1]\n").unwrap();
         for item in store.list(&sb.state, store::Kind::Processes).unwrap() {
-            store.accept(&sb.state, &item).unwrap();
+            store.accept(&sb.state, &item.unwrap()).unwrap();
         }
         of = Some(topic);
     });
@@ -703,7 +703,7 @@ everywhere!(
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(&file, "command = [1]\n").unwrap();
             for item in store.list(&sb.state, store::Kind::Processes).unwrap() {
-                store.accept(&sb.state, &item).unwrap();
+                store.accept(&sb.state, &item.unwrap()).unwrap();
             }
             of = Some(topic);
         });

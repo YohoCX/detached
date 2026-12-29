@@ -417,7 +417,7 @@ mod tests {
         let checkout = tree.display().to_string();
         sb.git(&repo, &["worktree", "add", "-qb", "retry", &checkout]);
         sb.commit(&tree, "work.txt", "done\n", "Work");
-        sessions::adopt(&sb.state, &ws, "Retry", &[checkout.clone()]).unwrap();
+        sessions::adopt(&sb.state, &ws, "Retry", std::slice::from_ref(&checkout)).unwrap();
 
         cx.update(|cx| crate::init(Arc::new(sb.state), cx));
         crate::wait_until(cx, |cx| {

@@ -1030,7 +1030,8 @@ everywhere!(
             common::pushed(sb, "api");
             let docs = common::pushed(sb, "docs");
             fs::write(docs.join("README.md"), "dirty\n").unwrap();
-            let guide = common::behind(sb, "guide");
+            common::behind(sb, "guide");
+            let guide = sb.path("repos/guide");
             let ws = common::mission::workspace(sb);
             for path in [&docs, &guide] {
                 detached_core::api::set_repo_read_only(

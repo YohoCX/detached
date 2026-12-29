@@ -584,15 +584,19 @@ mod tests {
             loose: false,
             barred: None,
         };
-        let ready = || row(Merge::FastForward, Ok(Status::Passed));
+        let forward = || Merge::FastForward {
+            head: "abc".into(),
+            tree: None,
+        };
+        let ready = || row(forward(), Ok(Status::Passed));
         assert_eq!(super::verdict_of(&[]), super::Preview::NotReady);
         assert_eq!(super::verdict_of(&[ready()]), super::Preview::Ready);
         assert_eq!(
-            super::verdict_of(&[row(Merge::FastForward, Err(Unusable::NotAccepted))]),
+            super::verdict_of(&[row(forward(), Err(Unusable::NotAccepted))]),
             super::Preview::Ready
         );
         assert_eq!(
-            super::verdict_of(&[row(Merge::FastForward, Ok(Status::Failed("lint".into())))]),
+            super::verdict_of(&[row(forward(), Ok(Status::Failed("lint".into())))]),
             super::Preview::NotReady
         );
         assert_eq!(
