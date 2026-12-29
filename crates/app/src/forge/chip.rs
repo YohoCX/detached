@@ -83,7 +83,13 @@ impl MrChip {
             .insert(window.window_handle().window_id(), this.clone());
         let create = actions::register(cx, "mr.create", move |window, cx| {
             if dock::repo_ambiguous(cx) {
-                crate::search::choose_checkout("Create Merge Request", create_mr_for, window, cx);
+                crate::search::choose_checkout(
+                    "Create Merge Request",
+                    false,
+                    create_mr_for,
+                    window,
+                    cx,
+                );
                 return;
             }
             let target = dock::active_repo(cx);

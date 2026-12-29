@@ -11,7 +11,7 @@ crates/core/src/claude.rs start_in 155
 crates/core/src/codex.rs start 165
 crates/core/src/council.rs import 139
 crates/core/src/council/graphs.rs read_graphs 137
-crates/core/src/council/run.rs prepare 158
+crates/core/src/council/run.rs prepare 157
 crates/core/src/forge/github.rs act 151
 crates/core/src/forge/gitlab.rs act 135
 crates/core/src/git/log.rs stream 173

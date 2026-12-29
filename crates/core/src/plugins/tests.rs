@@ -2148,6 +2148,67 @@ fn secrets_reach_every_plugin_command_and_enforce_required() {
 }
 
 #[test]
+fn what_a_failed_command_says_has_no_secret_in_it() {
+    let sb = sandbox();
+    let src = sb.path("src/leaks");
+    put(
+        &src.join("plugin.toml"),
+        r#"detached = 2
+id = "leaks"
+name = "Leaks"
+
+[[hooks]]
+id = "on-branch"
+on = ["branch.created"]
+run = ["pg-dev", "secret-value-42"]
+
+[[tabs]]
+id = "items"
+title = "Items"
+source = ["pg-dev", "secret-value-42"]
+
+[[tabs]]
+id = "fine"
+title = "Fine"
+source = ["pg-dev", "args", "secret-value-42"]
+
+[[secrets]]
+name = "API_TOKEN"
+title = "Token"
+"#,
+    );
+    let p = ready(&sb, &src);
+    crate::secrets::save_plugin(
+        &sb.state,
+        &p.scope,
+        &p.manifest.id,
+        &[("API_TOKEN".into(), Some("secret-value-42".into()))],
+    )
+    .unwrap();
+    let cancel = Cancel::default();
+    let run = |cmd| execute(&sb.state, &p, cmd, sb.dir.path(), None, &cancel).unwrap();
+    let time = Duration::from_secs(60);
+    let hook = execute_hook(
+        &sb.state,
+        &p,
+        "on-branch",
+        sb.dir.path(),
+        vec![],
+        time,
+        &cancel,
+    );
+    for out in [run(Cmd::Source("items")), hook.unwrap()] {
+        let why = err(out.success());
+        assert!(
+            why.contains("[redacted]") && !why.contains("secret-value"),
+            "{why}"
+        );
+    }
+    let data = run(Cmd::Source("fine")).success().unwrap();
+    assert!(String::from_utf8_lossy(&data).contains("secret-value-42"));
+}
+
+#[test]
 fn parse_output_reads_notice_and_inbox() {
     let both = br#"{"notice":{"level":"info","title":"Done"},"inbox":{"session":"current","text":"Check logs"}}"#;
     assert_eq!(

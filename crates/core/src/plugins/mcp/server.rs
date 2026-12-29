@@ -19,6 +19,7 @@ type Waiters = Arc<Mutex<HashMap<u64, mpsc::Sender<Incoming>>>>;
 
 pub(in crate::plugins) struct Server {
     proc: Proc,
+    redact: Vec<String>,
     outbox: Arc<Outbox>,
     pending: Waiters,
     asks: Arc<Asks>,
@@ -76,8 +77,8 @@ impl Server {
             return Err(Error::Cancelled);
         }
         let mut proc = match sink {
-            Some(sink) => Proc::spawn_logged(spec, redact, sink)?,
-            None => Proc::spawn_redacted(spec, redact)?,
+            Some(sink) => Proc::spawn_logged(spec, redact.clone(), sink)?,
+            None => Proc::spawn_redacted(spec, redact.clone())?,
         };
         let stdin = proc
             .stdin
@@ -98,6 +99,7 @@ impl Server {
             .spawn(move || read_stdout(stdout, r_pending, &r_asks, &r_outbox, r_dead))?;
         let server = Self {
             proc,
+            redact,
             outbox,
             pending,
             asks,
@@ -191,7 +193,7 @@ impl Server {
         self.pending.lock().unwrap().remove(&id);
         pipe::refuse_rest(&rx, &self.outbox);
         let broken = match reply {
-            Ok(Ok(Ok(reply))) => return result_of(&reply),
+            Ok(Ok(Ok(reply))) => return pipe::without_secrets(result_of(&reply), &self.redact),
             Ok(Ok(Err(e))) => return Err(self.exit_error(&e.to_string())),
             Ok(Err(broken)) => broken,
             Err(e) => return Err(self.exit_error(&format!("Failed to write to MCP server: {e}"))),

@@ -115,13 +115,29 @@ everywhere!(skills_are_listed_and_turned_off, |place| {
 everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
-        common::pushed(sb, "docs");
+        let docs = common::pushed(sb, "docs");
+        let tree = sb.path("repos/typos").display().to_string();
+        sb.git(&docs, &["worktree", "add", "-qb", "typos", &tree]);
     });
     me.goes_to("Repositories");
     me.menu_of("docs");
     me.press("Read only");
     me.press("docs");
     me.sees_no("New mission here");
+    me.press_tab("Log");
+    me.menu_of("initial");
+    me.sees("Copy hash");
+    me.sees_no("New branch from here…");
+    me.sees_no("Checkout");
+    me.key("escape");
+    me.goes_to("Repositories");
+    me.press("1 worktree");
+    me.menu_of("typos");
+    me.sees("Fetch");
+    me.sees_no("New mission here");
+    me.key("escape");
+    me.press("docs");
+    me.press_tab("Files");
     me.press("README.md");
     me.sees("Read only");
     me.sees_no("Edit");
@@ -136,4 +152,11 @@ everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
     me.press_tab("Settings");
     me.press("Read only");
     me.sees("New mission here");
+    me.goes_to("Repositories");
+    me.menu_of("typos");
+    me.press("New mission here");
+    me.comes_to("docs alone is not picked", |look| {
+        let on = look.things.iter().filter(|e| e.checked() == Some(true));
+        on.filter_map(|e| e.label()).eq(["docs"])
+    });
 });

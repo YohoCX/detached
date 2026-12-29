@@ -42,6 +42,11 @@ impl Item {
         }
     }
 
+    /// Begins a turn of the person. Words and the files after them are one turn.
+    pub fn is_user_turn(&self) -> bool {
+        matches!(self, Item::User(_) | Item::Attached(_))
+    }
+
     /// What the person wrote.
     pub fn asked(&self) -> Option<&str> {
         match self {

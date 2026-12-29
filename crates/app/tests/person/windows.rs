@@ -185,6 +185,24 @@ fn a_closed_window_ends_nothing_that_it_showed() {
 }
 
 #[test]
+fn a_change_of_a_waiting_message_outlives_its_window() {
+    let me = &mut two();
+    begins(me, "Clean up\nfake: say Payments wait; wait gate");
+    me.sees("Payments wait");
+    me.types("Refunds too");
+    me.key("enter");
+    me.press("Refunds too");
+    me.types(" and fees");
+    me.finds_written("Refunds too and fees");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.goes_to("Clean up");
+    me.sees("Refunds too and fees");
+}
+
+#[test]
 fn a_file_not_saved_holds_back_only_its_own_window() {
     let me = &mut two();
     let edits = |me: &mut Person| {

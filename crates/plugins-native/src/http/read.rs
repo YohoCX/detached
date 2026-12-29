@@ -49,7 +49,7 @@ pub fn read(state: &State, host: &mut dyn Host, params: &Value) -> Result<Value,
     let known = envs.as_deref().unwrap_or_default();
     let at = known.iter().position(|env| env.name == asked);
     let picked = at.map_or(&[][..], |at| &known[at..=at]);
-    let kept = state.kept(path);
+    let kept = state.kept(path, asked);
     let scope = Scope {
         variables: &doc.variables,
         kept: &kept,
@@ -200,8 +200,8 @@ fn names(
     let notes = doc.requests.iter().flat_map(Request::notes);
     let made = notes.flat_map(|notes| notes.sets.iter().chain(&notes.own));
     made.for_each(|name| add(name, "from a script"));
-    let kept = state.kept(path);
-    kept.keys().for_each(|name| add(name, "from a script"));
+    let kept = state.names(path);
+    kept.iter().for_each(|name| add(name, "from a script"));
     for env in environments(host, path).unwrap_or_default() {
         env.secrets.iter().for_each(|name| add(name, "secret"));
         env.values.keys().for_each(|name| add(name, "environment"));

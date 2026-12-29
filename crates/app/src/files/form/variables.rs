@@ -81,10 +81,29 @@ pub(super) fn tip(read: &ReadResult, name: &str, environment: Option<&str>) -> S
 
 /// Whether what has this name is better hidden at first.
 pub(super) fn sounds_secret(name: &str) -> bool {
-    let name = name.to_lowercase();
-    ["secret", "token", "password", "key"]
-        .iter()
-        .any(|word| name.contains(word))
+    const ANYWHERE: [&str; 9] = [
+        "secret",
+        "token",
+        "password",
+        "passphrase",
+        "pwd",
+        "key",
+        "credential",
+        "cookie",
+        "jwt",
+    ];
+    /// Parts of ordinary words too, as of `author` and `shipping`.
+    const WHOLE: [&str; 4] = ["pass", "auth", "pin", "session"];
+    let mut words = String::new();
+    for c in name.chars() {
+        if c.is_uppercase() && words.ends_with(char::is_lowercase) {
+            words.push(' ');
+        }
+        words.push(if c.is_alphabetic() { c } else { ' ' });
+    }
+    let (name, words) = (name.to_lowercase(), words.to_lowercase());
+    ANYWHERE.iter().any(|word| name.contains(word))
+        || words.split_whitespace().any(|word| WHOLE.contains(&word))
 }
 
 /// Each `{{name}}` of a text, with its bytes.
@@ -175,6 +194,41 @@ mod tests {
                 variable("password", VariableState::Secret, None),
             ],
             ..ReadResult::default()
+        }
+    }
+
+    #[test]
+    fn a_name_that_sounds_like_a_secret_is_hidden_at_first() {
+        let secret = [
+            "API_KEY",
+            "dbPassword",
+            "passphrase",
+            "DB_PASS",
+            "pwd",
+            "auth",
+            "basicAuth",
+            "credentials",
+            "sessionCookie",
+            "id.jwt",
+            "cardPin",
+            "SESSION",
+            "PIN2",
+        ];
+        let open = [
+            "host",
+            "author",
+            "authority",
+            "shipping",
+            "compass",
+            "bypassed",
+            "opinion",
+            "id",
+        ];
+        for name in secret {
+            assert!(sounds_secret(name), "{name}");
+        }
+        for name in open {
+            assert!(!sounds_secret(name), "{name}");
         }
     }
 

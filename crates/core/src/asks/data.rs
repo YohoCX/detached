@@ -47,6 +47,8 @@ const PG_VALUES: &[&str] = &[
 /// What a tool call is about to make: by its words, and by what is new in the lists after it.
 #[derive(Default)]
 pub(super) struct Begun {
+    /// Compose projects of which nothing was there: theirs, however the call ends.
+    projects: Vec<(Kind, String)>,
     known: Vec<(Kind, String)>,
     watches: Vec<Watch>,
 }
@@ -162,7 +164,7 @@ impl Scene<'_> {
         }
         let after = |act: &str| {
             let last = act.rsplit(' ').next();
-            let at = says(words, act).then(|| words.iter().position(|w| Some(*w) == last))??;
+            let at = says(cmd, act).then(|| words.iter().position(|w| Some(*w) == last))??;
             Some(&words[at + 1..])
         };
         for act in ["pg-dev db drop", "redis-dev clear", "mysqladmin drop"] {
@@ -193,9 +195,11 @@ impl Scene<'_> {
         {
             return Some(lost(DROP, WHY).title("Clear a Redis database"));
         }
-        if words
-            .iter()
-            .any(|w| ["db:drop", "db:reset", "db:drop:all"].contains(w))
+        let searches = ["grep", "egrep", "rg", "ag", "ack"].contains(&words[0]);
+        if !searches
+            && words
+                .iter()
+                .any(|w| ["db:drop", "db:reset", "db:drop:all"].contains(w))
             || words.windows(2).any(|w| w == ["migrate", "reset"]) && words.contains(&"prisma")
         {
             return Some(lost(DROP, WHY).title("Delete a database"));
@@ -217,7 +221,8 @@ impl Scene<'_> {
         None
     }
 
-    /// Those of `names` that the mission did not make; none only when it made them all.
+    /// Those of `names` that the mission did not make; none only when it made them all, or they are
+    /// not there, as in `docker rm -f x; docker run --name x`.
     pub(super) fn foreign<'a>(
         &self,
         kind: Kind,
@@ -226,8 +231,35 @@ impl Scene<'_> {
     ) -> Option<Vec<&'a str>> {
         let server = server(cmd);
         let own = |name: &str| self.made.has(kind, &key(&server, name));
-        let others: Vec<&str> = names.iter().copied().filter(|n| !own(n)).collect();
+        let mut others: Vec<&str> = names.iter().copied().filter(|n| !own(n)).collect();
+        let list: Option<&[&str]> = match kind {
+            Kind::Container => Some(&["ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.Names}}"]),
+            Kind::Volume => Some(&["volume", "ls", "-q"]),
+            _ => None,
+        };
+        let list = list.filter(|_| !others.is_empty() && !cmd.elsewhere);
+        let there = list.and_then(|args| List::of(kind, &docker(cmd), args).read(&self.core.env()));
+        if let Some(there) = there {
+            let plain = |c: char| c.is_alphanumeric() || "_.-".contains(c);
+            let is = |row: &str, name: &str| {
+                let mut words = row.split([' ', ',']);
+                words.any(|w| w == name || w.len() == 64 && w.starts_with(name))
+            };
+            others.retain(|n| !n.chars().all(plain) || there.iter().any(|row| is(row, n)));
+        }
         (names.is_empty() || !others.is_empty()).then_some(others)
+    }
+
+    /// Whether the project of a `docker compose` call has no containers.
+    pub(super) fn idle(&self, cmd: &Cmd) -> bool {
+        let list = [
+            container::project(cmd),
+            &["ps", "-a", "-q"].map(String::from),
+        ]
+        .concat();
+        let list: Vec<&str> = list.iter().map(String::as_str).collect();
+        let there = List::of(Kind::Container, cmd, &list).read(&self.core.env());
+        !cmd.elsewhere && cmd.or.is_none() && there.is_some_and(|there| there.is_empty())
     }
 
     /// Notes what `script` is about to make; what is there already is not its own.
@@ -251,12 +283,18 @@ impl Scene<'_> {
         let sure = all.iter().filter(|c| c.decides);
         let known = sure.flat_map(|cmd| self.made_by(cmd));
         let known = known.filter(|(kind, name)| !there(*kind, name)).collect();
-        Begun { known, watches }
+        let projects = all.iter().flat_map(|cmd| self.composed(cmd)).collect();
+        Begun {
+            projects,
+            known,
+            watches,
+        }
     }
 
     /// What the call made, now that it is over.
     pub(super) fn made(&self, begun: Begun, succeeded: bool) -> Vec<(Kind, String)> {
-        let mut made = if succeeded { begun.known } else { vec![] };
+        let mut made = begun.projects;
+        made.extend(begun.known.into_iter().filter(|_| succeeded));
         let env = self.core.env();
         for Watch { list, said, before } in begun.watches {
             let after = list.read(&env).unwrap_or_default();
@@ -293,7 +331,13 @@ impl Scene<'_> {
             }
             "psql" | "mysql" | "mariadb" if sure => databases(&text, "create"),
             "pg-dev" => self.provisioned(cmd, &words).into_iter().collect(),
-            "docker" | "podman" | "docker-compose" => return self.contained(cmd, &words),
+            "docker" | "podman" => {
+                let runs =
+                    container::act(cmd).is_some_and(|(act, _)| ["run", "create"].contains(&act));
+                let name = cmd.value("--name").filter(|_| runs);
+                let own = name.map(|n| (Kind::Container, key(&server(cmd), n)));
+                return own.into_iter().collect();
+            }
             _ => vec![],
         };
         let server = server(cmd);
@@ -304,9 +348,9 @@ impl Scene<'_> {
     }
 
     fn provisioned(&self, cmd: &Cmd, words: &[&str]) -> Option<String> {
-        let name = if says(words, "pg-dev db create") {
+        let name = if says(cmd, "pg-dev db create") {
             words.get(3)?.to_string()
-        } else if says(words, "pg-dev provision") {
+        } else if says(cmd, "pg-dev provision") {
             let tree = cmd
                 .value("--worktree")
                 .map_or(String::new(), |w| format!("_{w}"));
@@ -319,29 +363,26 @@ impl Scene<'_> {
         (!there.contains(&format!("\"{name}\""))).then_some(name)
     }
 
-    fn contained(&self, cmd: &Cmd, words: &[&str]) -> Vec<(Kind, String)> {
-        let server = server(cmd);
-        if let Some(project) = compose(cmd, words, &["up"]) {
-            let label = format!("label=com.docker.compose.project={project}");
-            let docker = docker(cmd);
-            let none = |kind, args: &[&str]| {
-                let args = [args, &["-q", "-f", &label]].concat();
-                let there = List::of(kind, &docker, &args).read(&self.core.env());
-                there
-                    .is_some_and(|t| t.is_empty())
-                    .then(|| (kind, key(&server, &project)))
-            };
-            let volume = none(Kind::Volume, &["volume", "ls"]);
-            return volume
-                .into_iter()
-                .chain(none(Kind::Container, &["ps"]))
-                .collect();
-        }
-        let runs = container::act(cmd).is_some_and(|(act, _)| ["run", "create"].contains(&act));
-        let name = cmd.value("--name").filter(|_| runs);
-        name.map(|n| (Kind::Container, key(&server, n)))
-            .into_iter()
-            .collect()
+    /// The project that `docker compose up` makes, when nothing of it is there.
+    fn composed(&self, cmd: &Cmd) -> Vec<(Kind, String)> {
+        let words = plain(cmd);
+        let project = (!words.is_empty()).then(|| compose(cmd, &words, &["up"]));
+        let Some(project) = project.flatten() else {
+            return vec![];
+        };
+        let label = format!("label=com.docker.compose.project={project}");
+        let docker = docker(cmd);
+        let lists = [
+            (Kind::Volume, vec!["volume", "ls"]),
+            (Kind::Container, vec!["ps"]),
+        ];
+        let lists = lists.into_iter().filter(|(kind, list)| {
+            let list = [list, &["-q", "-f", &label][..]].concat();
+            let there = List::of(*kind, &docker, &list).read(&self.core.env());
+            there.is_some_and(|there| there.is_empty())
+        });
+        let name = key(&server(cmd), &project);
+        lists.map(|(kind, _)| (kind, name.clone())).collect()
     }
 }
 

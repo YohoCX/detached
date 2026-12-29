@@ -163,7 +163,7 @@ fn open_detached(path: &Path, _: Option<&DisplayEnv>) -> std::io::Result<()> {
     };
     let _com = ComGuard(hr >= 0);
 
-    let wide: Vec<u16> = super::strip_verbatim_drive(path)
+    let wide: Vec<u16> = super::paths::strip_verbatim_drive(path)
         .as_os_str()
         .encode_wide()
         .chain([0])

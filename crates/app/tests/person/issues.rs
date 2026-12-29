@@ -115,6 +115,21 @@ everywhere!(an_issue_goes_from_the_list_into_work, |place| {
     me.sees("From an issue");
 });
 
+everywhere!(
+    an_issue_is_not_asked_about_where_nothing_is_written,
+    |place| {
+        let (me, _tracker) = &mut issues(place, |_| ());
+        me.goes_to("Repositories");
+        me.menu_of("github");
+        me.press("Read only");
+        me.goes_to("Issues");
+        me.press("Fix login timeout");
+        me.press("Ask agent");
+        me.sees("What should we work on in gitlab?");
+        me.finds_written("Fix login timeout");
+    }
+);
+
 everywhere!(a_card_is_moved_on_its_board, |place| {
     let (me, tracker) = &mut issues(place, |_| ());
     me.press("Board");

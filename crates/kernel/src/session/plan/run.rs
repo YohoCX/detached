@@ -72,6 +72,7 @@ pub(super) fn start(cx: &mut App, owner: Owner, task: &Entry, lead: Option<&Lead
             rests: !placed,
             poke,
             worker: None,
+            given: vec![],
             op: None,
             _run: task_run,
         },

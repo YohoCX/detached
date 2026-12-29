@@ -124,19 +124,33 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.finds_written("hush-hush");
     me.press_by("Add variable", "feature");
     me.press_line("main");
+    forge.delay(1000);
     me.press("Run");
+    me.key("escape");
     me.sees_no("Run pipeline");
     let variable = json!({ "key": "TOKEN", "value": "hush-hush" });
     let run = json!({ "ref": "main", "variables": [variable] });
-    assert_eq!(sent(forge, "/pipeline"), [run]);
+    me.comes_to("the run goes out", |_| {
+        sent(forge, "/pipeline") == [run.clone()]
+    });
+    forge.delay(0);
+    me.comes_to("the button is back", |look| look.buttons("Run…") == 1);
+    me.comes_to_rest();
+    let kept = |me: &mut Person| {
+        me.finds_written("TOKEN");
+        let look = me.stands_still();
+        let mut values = look.things.iter().filter_map(|e| e.value());
+        assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    };
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    kept(me);
     me.restarts();
     me.goes_to("Pipelines");
     picks(me, "github", "gitlab");
     me.press("Run…");
-    me.finds_written("TOKEN");
-    let look = me.stands_still();
-    let mut values = look.things.iter().filter_map(|e| e.value());
-    assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    kept(me);
     me.press("Repository");
     me.press("github");
     me.press("Add input");

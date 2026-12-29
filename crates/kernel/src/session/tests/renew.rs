@@ -75,12 +75,7 @@ pub(super) fn swapped(
 fn a_restart_waits_for_the_turn_and_keeps_the_queue_model_and_mode(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let chat = chat_in(&f, Mode::Ask, cx);
-    let returned = std::rc::Rc::new(std::cell::Cell::new(false));
-    let seen = returned.clone();
-    cx.update(|cx| {
-        cx.subscribe(&chat, move |_, _: &chat::Returned, _| seen.set(true))
-            .detach();
-    });
+    chat.update(cx, |c, _| c.has_box = true);
     chat.update(cx, |c, cx| c.set(Setting::Model("opus".into()), cx))
         .unwrap();
     send(&chat, "wait go; say first", cx);
@@ -112,7 +107,7 @@ fn a_restart_waits_for_the_turn_and_keeps_the_queue_model_and_mode(cx: &mut Test
         );
         assert!(s.newer().is_none() && !s.renewing());
     });
-    assert!(!returned.get());
+    assert!(!chat.read_with(cx, |c, _| c.has_returned()));
 }
 
 #[gpui::test]

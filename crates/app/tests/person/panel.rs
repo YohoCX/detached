@@ -198,6 +198,7 @@ fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
     me.sees_no("Send 1 note");
 
     me.press_tab("Files");
+    me.press("src");
     me.press("retry.rs");
     me.press_field("Ask to change this file");
     me.types("Wait longer");
@@ -207,7 +208,9 @@ fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
     me.finds_written("Wait longer");
     me.press("Send to the chat");
     me.sees("Wait longer");
-    me.comes_to("the field is empty", |look| look.times("Wait longer") == 1);
+    me.comes_to("the words are still in the field", |look| {
+        !look.holds("Wait longer")
+    });
 }
 
 everywhere!(what_was_looked_at_is_marked_until_it_changes, |place| {
@@ -270,6 +273,33 @@ everywhere!(checks_run_where_agents_may_work, |place| {
     me.press("Run all");
     me.sees("2 passed");
     me.sees_no("Run all");
+});
+
+everywhere!(a_check_that_may_not_run_says_why, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        let check = Definition {
+            name: gate::NAME.into(),
+            command: "true".into(),
+            agents: Agents::Start,
+            ..Definition::default()
+        };
+        let tree = &topic.trees[0];
+        processes::save(&sb.state, tree, &check).unwrap();
+        common::mark_trusted(sb, &topic.repos[0]);
+        let branch = sb.git(tree, &["branch", "--show-current"]);
+        sb.git(tree, &["remote", "add", "fork", "."]);
+        for (of, to) in [("remote", "fork"), ("merge", "refs/heads/main")] {
+            sb.git(tree, &["config", &format!("branch.{branch}.{of}"), to]);
+        }
+        of = Some(topic);
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.sees("Agents may not work here: its upstream is refs/heads/main on fork.");
+    me.sees_no("Run all");
+    me.sees_no("Run it");
 });
 
 everywhere!(work_on_no_branch_waits_until_it_is_somewhere, |place| {
