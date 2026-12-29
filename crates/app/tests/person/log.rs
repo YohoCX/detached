@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use detached_core::git::testutil::Sandbox;
 use detached_forge_fake::Seed;
-use gpui_kit::Modifiers;
+use gpui_kit::{Modifiers, point, px};
 
 use crate::common;
 use crate::hand::{Look, Person, Place, everywhere};
@@ -349,4 +349,68 @@ fn quick_look_keeps_inline_keys_and_steps_by_identity() {
             .filter(|e| e.label() == Some("README.md"));
         files.any(|e| e.selected() == Some(true))
     });
+}
+
+#[test]
+fn a_long_log_keeps_its_place_when_new_commits_arrive() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::repo(sb, "api");
+        let mut all = String::new();
+        for n in 1..=1500 {
+            let who = format!("Ann <ann@example.com> {} +0000", 1_700_000_000 + n);
+            let says = format!("data <<END\nStep {n}\nEND\n\n");
+            write!(all, "commit refs/heads/long\ncommitter {who}\n{says}").unwrap();
+        }
+        let mut git = Command::new(sb.state.env().git);
+        let git = git.args(["fast-import", "--quiet"]).current_dir(&api);
+        let mut git = git.stdin(Stdio::piped()).spawn().unwrap();
+        git.stdin.take().unwrap().write_all(all.as_bytes()).unwrap();
+        assert!(git.wait().unwrap().success());
+        sb.git(&api, &["checkout", "-q", "long"]);
+    });
+    // The step on top, and how high it stands.
+    let top = |me: &mut Person| {
+        let look = me.stands_still();
+        let steps = look.things.iter().filter(|e| e.visible()).filter_map(|e| {
+            let step = e.label()?.strip_prefix("Step ")?;
+            Some((e.bounds().top(), step.to_owned()))
+        });
+        steps.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap()).unwrap()
+    };
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Log");
+    me.sees("Step 1495");
+    let at = me.place_of("Step 1495");
+    for _ in 0..5 {
+        me.rolls(at, point(px(0.), px(-6_000.)));
+    }
+    let before = top(me);
+    assert!(before.1.parse::<usize>().unwrap() < 900, "{before:?}");
+    let api = me.sb.path("repos/api");
+    me.sb
+        .git(&api, &["commit", "-q", "--allow-empty", "-m", "Newer"]);
+    me.sees("1,502 commits");
+    assert_eq!(top(me), before);
+}
+
+#[test]
+fn commits_that_a_filter_hides_are_no_longer_picked() {
+    let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));
+    opens(me);
+    let more = me.cx.read(Modifiers::secondary_key);
+    me.press("Cap the delay");
+    me.holding(more, |me| me.press("Tidy up"));
+    me.press("All branches");
+    me.press_line("HEAD");
+    me.sees_no("Cap the delay");
+    me.menu_of("Tidy up");
+    assert_eq!(me.stands_still().buttons("Compare the two"), 0);
+    me.key("escape");
+
+    me.press("Mend the second line");
+    me.press_field("Text or hash");
+    me.types("untidy");
+    me.sees("1 commit");
+    assert_eq!(me.stands_still().times("Why it was untidy."), 0);
 }
