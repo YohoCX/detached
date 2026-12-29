@@ -1105,6 +1105,58 @@ fn the_last_window_that_closes_leaves_its_workspace_to_the_next(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_window_on_another_machine_keeps_its_local_workspace_across_restart(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let [one, two, three] = ["One", "Two", "Three"].map(|name| {
+        let id = sb.state.save_workspace(name.into(), None).unwrap();
+        let folder = sb.clone_pair(&name.to_lowercase()).display().to_string();
+        sb.state.add_folder(Some(id.clone()), folder).unwrap();
+        ScopeId::local(id)
+    });
+    let Sandbox { dir: _dir, state } = sb;
+    let offline = |host: &str, ws: &str| {
+        Scope::remote(host.into(), ws.into(), || async {
+            Err(detached_core::error::Error::Other("offline".into()))
+        })
+    };
+    let away_one = offline("home", "remote-1");
+    let away_two = offline("home", "remote-2");
+    cx.update(|cx| {
+        ui_state::set("window.open", [0usize, 1], cx);
+        ui_state::set("workspace.current", &two.workspace, cx);
+        ui_state::set("workspace.current@2", &three.workspace, cx);
+        ui_state::set("workspace.away", away_one.id(), cx);
+        ui_state::set("workspace.away@2", away_two.id(), cx);
+        crate::init(Arc::new(state), cx);
+        // Matches `shell::open_windows`: remote scopes are opened before the first listing finishes.
+        attach(WindowId::from(1), cx);
+        Workspace::global(cx).update(cx, |w, cx| w.open_scope(away_one, cx));
+        prepare(1, Some(away_two), cx);
+        attach(WindowId::from(2), cx);
+    });
+    wait_until(cx, |cx| !crate::invalidate::rescanning(cx));
+    cx.update(|cx| {
+        let first_local = cx.at_window(Some(WindowId::from(1)), |cx| {
+            Workspace::get(cx).local_id().clone()
+        });
+        let second_local = cx.at_window(Some(WindowId::from(2)), |cx| {
+            Workspace::get(cx).local_id().clone()
+        });
+        assert_ne!(first_local, one);
+        assert_eq!(first_local, two);
+        assert_eq!(second_local, three);
+        assert_eq!(
+            ui_state::get::<String>("workspace.current", cx),
+            Some(two.workspace.clone())
+        );
+        assert_eq!(
+            ui_state::get::<String>("workspace.current@2", cx),
+            Some(three.workspace.clone())
+        );
+    });
+}
+
+#[gpui::test]
 fn a_window_goes_home_to_a_workspace_that_no_other_window_has(cx: &mut TestAppContext) {
     let (_dir, [one, two, _], windows) = boot_two(cx);
     let remote = Scope::remote("home".into(), "ws".into(), || async {

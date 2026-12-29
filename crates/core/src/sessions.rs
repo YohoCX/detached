@@ -7,14 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::council::run;
 use crate::error::{Error, Result};
 use crate::git::worktree;
 use crate::paths::directories;
 use crate::said::Step;
 use crate::settings::FileProblem;
 use crate::state::AppState;
-use crate::types::RepoInfo;
 
 const MANIFEST: &str = "manifest.json";
 pub const MAIN: &str = "main";
@@ -358,196 +356,6 @@ fn segment(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-pub fn list(core: &AppState, workspace: &str) -> Result<Listing> {
-    list_for(core, workspace, &core.list_repos(workspace))
-}
-
-pub fn list_for(core: &AppState, workspace: &str, attached: &[RepoInfo]) -> Result<Listing> {
-    list_worksets(core, workspace, attached, true)
-}
-
-fn list_worksets(
-    core: &AppState,
-    workspace: &str,
-    attached: &[RepoInfo],
-    migrate: bool,
-) -> Result<Listing> {
-    if !segment(workspace) {
-        return Err(Error::Other("Invalid workspace id".into()));
-    }
-    let attached = attached
-        .iter()
-        .filter(|r| r.worktree_of.is_none())
-        .map(|r| real(Path::new(&r.path)))
-        .collect();
-    let (sets, problems) = read_worksets(core, Some(workspace), attached, migrate)?;
-    Ok(Listing {
-        sets: sets.into_iter().map(|(_, set)| set).collect(),
-        problems,
-    })
-}
-
-fn push_problem(problems: &mut Vec<FileProblem>, file: PathBuf, error: Error) {
-    problems.push(FileProblem {
-        file,
-        error: error.to_string(),
-        backup: None,
-    });
-}
-
-fn collect_manifests(
-    core: &AppState,
-    problems: &mut Vec<FileProblem>,
-) -> Result<Vec<(PathBuf, Workset)>> {
-    let mut manifests = vec![];
-    for dir in workspace_dirs(core)? {
-        let parent = dir.join("sessions");
-        match directories(&parent) {
-            Ok(dirs) => {
-                for path in dirs.into_iter().map(|p| p.join(MANIFEST)) {
-                    match manifest(&path) {
-                        Ok(Some(set)) => manifests.push((dir.clone(), set)),
-                        Ok(None) => {}
-                        Err(error) => push_problem(problems, path, error),
-                    }
-                }
-            }
-            Err(error) => push_problem(problems, parent, error),
-        }
-    }
-    manifests.sort_by(|(x, a), (y, b)| (a.created, &a.id, x).cmp(&(b.created, &b.id, y)));
-    Ok(manifests)
-}
-
-fn persist_migrations(
-    file: &Path,
-    set: &mut Workset,
-    migrations: Vec<(usize, PathBuf)>,
-) -> Result<()> {
-    if let Some(mut saved) = manifest(file)? {
-        for (i, registration) in migrations {
-            saved.members[i].bind(registration)?;
-            set.members[i]
-                .generation
-                .clone_from(&saved.members[i].generation);
-        }
-        crate::store::atomic(file, &serde_json::to_vec_pretty(&saved)?)?;
-    }
-    Ok(())
-}
-
-/// A mission and its workspace.
-type Placed = (String, Workset);
-
-fn read_worksets(
-    core: &AppState,
-    workspace: Option<&str>,
-    attached: HashSet<PathBuf>,
-    migrate: bool,
-) -> Result<(Vec<Placed>, Vec<FileProblem>)> {
-    let migration_lock = migrate
-        .then(|| lock_file(core).ok().filter(|file| file.try_lock().is_ok()))
-        .flatten();
-    let mut problems = vec![];
-    let manifests = collect_manifests(core, &mut problems)?;
-    let env = core.env();
-    let mut repos = HashMap::new();
-    let mut claimed = HashSet::new();
-    let mut sets = vec![];
-    for (dir, mut set) in manifests {
-        let of = dir.file_name().unwrap_or_default().to_string_lossy();
-        let here = workspace.is_none_or(|id| of == id);
-        let manifest_path = dir.join("sessions").join(&set.id).join(MANIFEST);
-        let mut migrations = vec![];
-        for (i, member) in set.members.iter_mut().enumerate() {
-            let path = real(Path::new(&member.path));
-            if !holds_claim(core, &manifest_path, member) {
-                if member.stage == Stage::Adding {
-                    member.stage = Stage::Pending;
-                    member.state = MemberState::Provisioning;
-                }
-                continue;
-            }
-            let first = claimed.insert(path.clone());
-            if !here {
-                continue;
-            }
-            if member.stage == Stage::Adding && !present(&path) {
-                member.state = if first {
-                    MemberState::Provisioning
-                } else {
-                    MemberState::Conflict
-                };
-                continue;
-            }
-            member.state = if !first {
-                MemberState::Conflict
-            } else if !attached.contains(&real(Path::new(&member.repo))) {
-                MemberState::Unavailable
-            } else if !present(&path) {
-                MemberState::Missing
-            } else {
-                match repos.entry(member.repo.clone()).or_insert_with(|| {
-                    let repo = Path::new(&member.repo);
-                    Ok::<_, Error>((
-                        real(&run::common(core, repo)?),
-                        worktree::linked(&env, repo)?,
-                    ))
-                }) {
-                    Err(_) => MemberState::Unavailable,
-                    Ok((common, trees)) => match trees
-                        .iter()
-                        .find(|t| t.prunable.is_none() && real(&t.path) == path)
-                    {
-                        Some(tree) => {
-                            if let Some(registration) =
-                                member_registration(&env, common, &path, member, tree)
-                            {
-                                if member.generation.is_none() && member.stage != Stage::Adding {
-                                    migrations.push((i, registration.clone()));
-                                }
-                                member.registration = Some(registration);
-                                member.branch.clone_from(&tree.branch);
-                                match member.stage {
-                                    Stage::Adding | Stage::Copy => MemberState::CopyFailed,
-                                    Stage::Install => MemberState::InstallFailed,
-                                    _ => MemberState::Ready,
-                                }
-                            } else {
-                                MemberState::Unavailable
-                            }
-                        }
-                        None => MemberState::Missing,
-                    },
-                }
-            };
-            member.busy = matches!(
-                member.state,
-                MemberState::CopyFailed | MemberState::InstallFailed
-            ) && core.session_op_busy(&manifest_path, Path::new(&member.repo));
-            if member.stage == Stage::Removing && member.state == MemberState::Missing {
-                member.stage = Stage::Removed;
-                member.state = MemberState::Removed;
-            }
-        }
-        if here {
-            if migration_lock.is_some()
-                && !migrations.is_empty()
-                && let Err(error) = persist_migrations(&manifest_path, &mut set, migrations)
-            {
-                push_problem(&mut problems, manifest_path, error);
-            }
-            if set.draft && set.members.iter().any(|m| m.state.usable()) {
-                set.draft = false;
-            }
-            if !set.draft {
-                sets.push((of.clone().into_owned(), set));
-            }
-        }
-    }
-    Ok((sets, problems))
-}
-
 fn workspace_dirs(core: &AppState) -> Result<impl Iterator<Item = PathBuf>> {
     Ok(core
         .saved_workspaces()?
@@ -556,18 +364,10 @@ fn workspace_dirs(core: &AppState) -> Result<impl Iterator<Item = PathBuf>> {
 }
 
 fn registration(env: &crate::env::Env, common: &Path, path: &Path) -> Option<PathBuf> {
-    use crate::git::runner::{Kind, out};
-    let args = [
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-dir",
-        "--git-common-dir",
-    ];
-    let dirs = out(env, path, &args, Kind::Read).ok()?;
-    let mut dirs = dirs.lines().map(|s| real(Path::new(s)));
-    let git = dirs.next()?;
+    let git = real(&crate::git::git_dir(env, path).ok()?);
+    let got_common = real(&crate::git::git_common_dir(env, path).ok()?);
     let registrations = common.join("worktrees");
-    (dirs.next().as_deref() == Some(common)
+    (got_common == common
         && git.parent() == Some(registrations.as_path())
         && fs::read_to_string(git.join("gitdir"))
             .is_ok_and(|link| real(&git.join(link.trim_end())) == real(&path.join(".git"))))
@@ -750,6 +550,7 @@ mod candidates;
 mod delete;
 pub mod finish;
 pub mod ledger;
+mod listing;
 mod naming;
 mod overlap;
 mod provision;
@@ -757,9 +558,11 @@ pub mod tasks;
 pub use base::ComparisonBase;
 use base::comparison_base;
 pub use beginning::{Beginning, Planned, begin_worktrees, plan_beginning};
-pub use candidates::candidates;
 use candidates::candidates_for;
+pub use candidates::{candidates, repo_candidates};
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record};
+pub use listing::{LinkedTrees, list, list_all, list_for};
+use listing::{Placed, collect_manifests, read_worksets};
 use naming::name;
 pub use naming::{Named, name_by_prompt, name_mission, rename, waits_for_name};
 pub use overlap::{Conflict, Overlap, overlaps, suggest_merge_order};

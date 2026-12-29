@@ -105,7 +105,7 @@ pub(super) struct Archive {
     /// The missions of the active workspace as last seen; a change reads the lines again.
     seen: Vec<(String, String, Option<i64>)>,
     shown: bool,
-    _subs: [Subscription; 4],
+    _subs: [Subscription; 5],
 }
 
 impl Archive {
@@ -116,6 +116,7 @@ impl Archive {
             shelves: vec![],
             _subs: [
                 Workspace::observe(cx, Self::sync),
+                Workspace::observe_listings(cx, Self::sync),
                 cx.observe(&Settings::global(cx), |this, _, cx| this.sync(cx)),
                 cx.observe(&hosts, |this, _, cx| this.sync(cx)),
                 cx.subscribe_in(&words, window, |this, _, event, window, cx| match event {
@@ -172,10 +173,14 @@ impl Archive {
                     );
                     Shelf {
                         machine: machine.clone(),
-                        record: Interest::view(record, cx),
+                        record: Interest::observe_view(record, true, Self::prune_filter, cx),
                     }
                 })
                 .collect();
+        } else {
+            for (shelf, machine) in self.shelves.iter_mut().zip(machines) {
+                shelf.machine.name = machine.name;
+            }
         }
         let sets = Workspace::get(cx).sessions().iter();
         let seen: Vec<_> = sets
@@ -197,6 +202,8 @@ impl Archive {
             });
             self.seen = seen;
         }
+        self.sync_open(cx);
+        self.prune_filter(cx);
         cx.notify();
     }
 

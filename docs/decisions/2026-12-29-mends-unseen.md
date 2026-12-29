@@ -41,10 +41,11 @@ Tests: `holding_false_pauses_polling_while_keeping_the_value`,
 After viewing a repository's Docs tab once, every file save or window focus spawned two sequential `git log` commands
 per covered doc, and every turn end read all docs from disk even when the turn changed no files.
 
-- `kernel::docs::get` subscribes to `On::Head` alongside `On::Status` and caches each covered doc's `newer` commits by
-  `(path, covers)` for the current `HEAD` on local repos. When `HEAD` matches and every covered doc is cached, it reads
-  texts with `Docs::read` without spawning git.
-- `DocsApp` pauses its interest when hidden; `turn_changes` skips `Docs::read` when `files.is_empty()`.
+- `kernel::docs::get` subscribes to `On::status_changed` and `On::Head` and caches each covered doc's `newer` commits
+  by `(path, covers)` for the current `HEAD` on local repos. When `HEAD` matches and every covered doc is cached, it
+  reads texts with `Docs::read` without spawning git.
+- `DocsApp` pauses its interest when hidden; `turn_changes` skips `list_changes` when `end == start` and skips
+  `Docs::read` when `files.is_empty()`.
 
 Rejected: collapsing `Docs::load` into one `git log --name-only` pass (unneeded once unchanged-`HEAD` reloads run zero
 git commands and hidden tabs stay paused); dropping `On::Status` (editing a doc's text before committing must still
@@ -58,8 +59,9 @@ Test: `docs_staleness_runs_git_log_only_when_head_moves_and_docs_is_seen`.
 Editing one file reloaded every unrelated open file and diff tab, reloaded the edited file twice (`On::File` then
 `On::Status`), and refreshed the file tree even when the tree pane was hidden.
 
-- `content::repo_inputs`, `changes::patch` and `Tree` listings listen to `On::Changed(repo)` instead of repo-wide
-  `On::Status(repo)`, while keeping `On::File` for worktree files and diffs.
+- `content::repo_inputs` listens to `On::Head` and `On::File`; `changes::patch` listens to `On::Head`, `On::Refs` for
+  revision sides, `On::status_changed` for index sides and `On::File` for worktree sides; `Tree` listings listen to
+  `On::status_changed`.
 - Creating or moving a private plugin file emits `invalidate::status_changed` so `tree.private` refreshes.
 - `Tree` takes initial visibility and pauses its interests via `hold(false)` whenever the tree or `Files` view hides.
 
@@ -77,9 +79,9 @@ session after closing files or workspaces, and every debounced edit of a plugin 
 
 - `result::forget_file` runs deferred on tab close and preview replace and drops a file's results once no remaining
   open tab shows it; `result::forget_workspace` clears a workspace's results when forgotten.
-- `PluginFile` watches environments through a `resource::named_for_view` interest on `http-client.env.json` and
-  `http-client.private.env.json` (`On::File`), refreshed on settings changes, checkout switches (`OpenedAnew`), and
-  saving filled variables rather than on every `files/read`.
+- `PluginFile` watches environments through a `resource::named_for_view` interest on `On::Environments`,
+  `http-client.env.json` and `http-client.private.env.json` (`On::File`), refreshed on settings changes, checkout
+  switches (`OpenedAnew`), and saving filled variables rather than on every `files/read`.
 
 Rejected: keeping a byte-capped global LRU over closed tabs (closed tabs should not retain unmasked secrets); bundling
 environment lists into every `ReadResult` wire reply.

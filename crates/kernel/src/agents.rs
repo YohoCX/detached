@@ -242,15 +242,34 @@ impl Agents {
     }
 
     /// Takes what was found when this was `seen`, or looks again when a choice was saved since.
-    fn apply(&mut self, rows: Scan, seen: (usize, usize), cx: &mut Context<Self>) {
+    fn apply(
+        &mut self,
+        rows: Scan,
+        seen: (usize, usize),
+        probe: Option<&'static Provider>,
+        cx: &mut Context<Self>,
+    ) {
         if seen.1 != self.saves {
             return self.load_with(true, cx);
         }
-        self.loaded = true;
-        for (row, (installed, cli)) in self.rows.iter_mut().zip(rows) {
-            row.cli = cli;
+        let was_loaded = std::mem::replace(&mut self.loaded, true);
+        fn ready(c: Option<&CliInfo>) -> Option<&CliInfo> {
+            c.filter(|c| c.version.is_some() && c.login != LoginStatus::LoggedOut)
+        }
+        for (row, (installed, cli, switched)) in self.rows.iter_mut().zip(rows) {
             if seen.0 == self.puts {
                 row.installed = installed;
+            }
+            let was = std::mem::replace(&mut row.cli, cli);
+            let now = ready(row.cli.as_ref());
+            let logged_in = was.as_ref().map(|w| w.login) == Some(LoginStatus::LoggedOut);
+            let force = now.is_some() && (switched || logged_in);
+            let changed = was_loaded
+                && now.is_some_and(|n| {
+                    ready(was.as_ref()).is_none_or(|w| w.path != n.path || w.version != n.version)
+                });
+            if changed || force || probe.is_some_and(|p| p.id == row.provider.id) {
+                crate::session::probe::start_provider_with(cx, row.provider, force).detach();
             }
         }
     }
@@ -288,7 +307,7 @@ impl Agents {
             let (scan, limits_updated, stored) = done.await;
             this.update(cx, |a, cx| {
                 a.loading = false;
-                a.apply(scan, seen, cx);
+                a.apply(scan, seen, None, cx);
                 if a.catalog.is_none() {
                     a.catalog = stored;
                 }
@@ -450,6 +469,7 @@ impl Agents {
 
     fn save(
         &mut self,
+        probe: Option<&'static Provider>,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Config) + Send + 'static,
     ) -> Task<Result<Reply>> {
@@ -474,7 +494,7 @@ impl Agents {
                     cx.notify();
                     match done {
                         Ok(((scan, limits_updated), seen)) => {
-                            a.apply(scan, seen, cx);
+                            a.apply(scan, seen, probe, cx);
                             if limits_updated {
                                 crate::invalidate::limits_changed(cx);
                             }
@@ -544,22 +564,23 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
                 }
                 Edit::Rollback(id) => agents.rollback(provider(&id)?.id, cx),
                 Edit::Cli(id, path) => {
-                    let id = provider(&id)?.id;
-                    return Ok(agents.save(cx, move |config| {
-                        if path.trim().is_empty() {
-                            config.cli.remove(id);
+                    let p = provider(&id)?;
+                    return Ok(agents.save(Some(p), cx, move |config| {
+                        let path = path.trim();
+                        if path.is_empty() {
+                            config.cli.remove(p.id);
                         } else {
-                            config.cli.insert(id.into(), path.trim().into());
+                            config.cli.insert(p.id.into(), path.into());
                         }
                     }));
                 }
                 Edit::Enabled(id, on) => {
-                    let provider = provider(&id)?;
-                    return Ok(agents.save(cx, move |config| config.set_enabled(provider, on)));
+                    let p = provider(&id)?;
+                    return Ok(agents.save(on.then_some(p), cx, move |c| c.set_enabled(p, on)));
                 }
                 Edit::AltAdapter(id, on) => {
-                    let provider = provider(&id)?;
-                    return Ok(agents.save(cx, move |config| config.set_alt_adapter(provider, on)));
+                    let p = provider(&id)?;
+                    return Ok(agents.save(Some(p), cx, move |c| c.set_alt_adapter(p, on)));
                 }
                 Edit::KeepAwake(mode) => {
                     let core = crate::core(cx).clone();

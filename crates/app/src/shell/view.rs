@@ -9,7 +9,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
-use kernel::council::{self as kernel_council, fixes, live};
+use kernel::council::{fixes, live};
 use kernel::resource::Interest;
 use kernel::session;
 use kernel::workspace::Workspace;
@@ -17,7 +17,7 @@ use kit::basis::column;
 use kit::frame::{Over, frame, next_keys};
 use kit::tokens::{space, window as size};
 
-use super::{Shell, bar, current_view, data, ground, mission, remote_state};
+use super::{Shell, bar, current_view, ground, mission, remote_state};
 use crate::dock::{columns, focus_chat, hide_panel, set_in_sight, set_panel_width};
 use crate::sizes;
 use crate::{actions, appearance, chat, keymap, pages, settings, window};
@@ -140,24 +140,6 @@ impl Shell {
             });
         }
         self.review_bases.retain(|id, _| bases.contains(id));
-        let repos = data::workspace_repos(cx);
-        self.remote_rounds.retain(|(id, path), _| {
-            id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
-        });
-        if !scope.id().is_local() {
-            for (path, ..) in &repos {
-                self.remote_rounds
-                    .entry((scope.id().clone(), path.clone()))
-                    .or_insert_with(|| {
-                        Interest::observe_view(
-                            kernel_council::rounds(cx, path),
-                            true,
-                            |_, _| {},
-                            cx,
-                        )
-                    });
-            }
-        }
 
         for s in session::all(cx).collect::<Vec<_>>() {
             let id = s.entity_id();

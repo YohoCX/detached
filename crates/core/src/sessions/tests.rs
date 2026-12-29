@@ -1046,6 +1046,71 @@ fn resume_recreates_a_legacy_worktree_and_keeps_its_recorded_base() {
 }
 
 #[test]
+fn recreates_a_missing_worktree_under_a_symlinked_folder() {
+    let sb = Sandbox::new();
+    let real = sb.path("real");
+    fs::create_dir(&real).unwrap();
+    sb.clone_pair("real/api");
+    let link = sb.path("link");
+    crate::testutil::symlink_dir(&real, &link).unwrap();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws.clone()), link.display().to_string())
+        .unwrap();
+    let repo = link.join("api");
+    let req = request(&repo, "feature/sym", None);
+    let set = mission(&sb.state, &ws, "Symlinked", &[req]).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let ready = provision(
+        &sb.state,
+        job(&ws, &set.id, &set.members[0].repo, &cancel),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ready.members[0].stage, Stage::Ready);
+    let tree = Path::new(&ready.members[0].path);
+    assert!(tree.is_dir());
+
+    archive(&sb.state, &ws, &set.id).unwrap();
+    fs::remove_dir_all(tree).unwrap();
+    resume(&sb.state, &ws, &set.id, true).unwrap();
+    let recreated = provision(
+        &sb.state,
+        job(&ws, &set.id, &ready.members[0].repo, &cancel),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        recreated.members[0].stage,
+        Stage::Ready,
+        "{:?}",
+        recreated.members[0].error
+    );
+    assert!(tree.is_dir());
+    assert!(
+        resume(&sb.state, &ws, &set.id, false)
+            .unwrap()
+            .archived
+            .is_none()
+    );
+
+    sb.state
+        .add_folder(Some(ws.clone()), real.display().to_string())
+        .unwrap();
+    sb.state
+        .remove_folder(ws.clone(), link.display().to_string())
+        .unwrap();
+    let extra = sb.path("extra-wt");
+    let extra_s = extra.display().to_string();
+    sb.git(
+        &real.join("api"),
+        &["worktree", "add", "-b", "extra", &extra_s],
+    );
+    let dup = add_existing(&sb.state, &ws, &set.id, &extra_s).unwrap_err();
+    assert!(dup.to_string().contains("already in the session"), "{dup}");
+}
+
+#[test]
 fn ignored_only_members_are_clean_and_removed_without_force() {
     let (sb, ws, repo, _) = setup();
     sb.commit(&repo, ".gitignore", ".env.local\nnode_modules/\n", "ignore");
@@ -2299,4 +2364,127 @@ fn pre_add_failure_does_not_hijack_existing_worktree_or_use_diverged_base() {
             .contains("changed while creating")
     );
     assert!(!Path::new(&after2.members[0].path).exists());
+}
+
+#[test]
+fn listing_and_chat_repos_avoid_duplicate_worktree_lists_and_rev_parse() {
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let api = sb.clone_pair("api");
+    let web = sb.clone_pair("web");
+    for repo in [&api, &web] {
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+    }
+    let make = |repo: &Path, name: &str| {
+        let tree = sb.path(name);
+        let at = tree.display().to_string();
+        sb.git(repo, &["worktree", "add", "-qb", name, &at]);
+        adopt(&sb.state, &ws, name, &[at]).unwrap()
+    };
+    let m1 = make(&api, "m1");
+    let _m2 = make(&api, "m2");
+    let m3 = make(&api, "m3");
+    archive(&sb.state, &ws, &m3.id).unwrap();
+    let _m4 = make(&web, "m4");
+
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let read = || -> Vec<String> {
+        fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+            .collect()
+    };
+
+    let listing = list(&sb.state, &ws).unwrap();
+    assert_eq!(
+        listing.sets.iter().filter(|s| s.archived.is_none()).count(),
+        3
+    );
+    assert_eq!(
+        listing.sets.iter().filter(|s| s.archived.is_some()).count(),
+        1
+    );
+    let ran = read();
+    let wt = ran.iter().filter(|c| c.starts_with("git worktree")).count();
+    let rp = ran
+        .iter()
+        .filter(|c| c.starts_with("git rev-parse"))
+        .count();
+    assert!(wt <= 2, "{wt} worktree calls in list:\n{}", ran.join("\n"));
+    assert_eq!(rp, 0, "rev-parse calls in list:\n{}", ran.join("\n"));
+
+    let before = ran.len();
+    let repos = chat_repos(&sb.state, &ws, &m1.id).unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].path, m1.members[0].path);
+    let ran = read().split_off(before);
+    let wt = ran.iter().filter(|c| c.starts_with("git worktree")).count();
+    let rp = ran
+        .iter()
+        .filter(|c| c.starts_with("git rev-parse"))
+        .count();
+    assert_eq!(
+        wt,
+        0,
+        "{wt} worktree calls in chat_repos:\n{}",
+        ran.join("\n")
+    );
+    assert_eq!(rp, 0, "rev-parse calls in chat_repos:\n{}", ran.join("\n"));
+}
+
+#[test]
+fn candidates_skips_status_for_refused_worktrees() {
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let api = sb.clone_pair("api");
+    sb.state
+        .add_folder(Some(ws.clone()), api.display().to_string())
+        .unwrap();
+    let add = |name: &str| {
+        let tree = sb.path(name);
+        sb.git(
+            &api,
+            &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+        );
+        tree
+    };
+    let taken = add("taken");
+    adopt(&sb.state, &ws, "Taken", &[taken.display().to_string()]).unwrap();
+    let locked = add("locked");
+    sb.git(&api, &["worktree", "lock", locked.to_str().unwrap()]);
+    let free = add("free");
+    fs::write(free.join("draft.txt"), "draft\n").unwrap();
+
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let rows = candidates(&sb.state, &ws).unwrap();
+    assert_eq!(rows.len(), 3);
+    let by_branch = |b: &str| {
+        rows.iter()
+            .find(|r| r.branch.as_deref() == Some(b))
+            .unwrap()
+    };
+    assert!(by_branch("taken").refusal.is_some() && by_branch("taken").changes.is_none());
+    assert!(by_branch("locked").refusal.is_some() && by_branch("locked").changes.is_none());
+    assert!(by_branch("free").refusal.is_none() && by_branch("free").changes == Some(1));
+    let ran = fs::read_to_string(&trace).unwrap_or_default();
+    let statuses = ran
+        .lines()
+        .filter(|l| l.contains("built-in: git status"))
+        .count();
+    assert_eq!(statuses, 1, "{statuses} git status runs:\n{ran}");
 }

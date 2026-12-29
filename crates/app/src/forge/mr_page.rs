@@ -148,6 +148,13 @@ impl MrPage {
         }
     }
 
+    pub(super) fn shown(&mut self, cx: &mut Context<Self>) {
+        let detail = self.detail.read(cx);
+        if detail.at.is_some() && !detail.loading() {
+            self.detail.refresh(cx);
+        }
+    }
+
     pub fn new(
         repo: String,
         number: u64,

@@ -15,6 +15,7 @@ pub const ALLOWLIST_DOMAIN: &[u8] = b"detached relay allowlist v1\0";
 pub const ADMISSION_DOMAIN: &[u8] = b"detached relay admission v1\0";
 pub const GRANT_DOMAIN: &[u8] = b"detached relay grant v1\0";
 pub const INVITE_SECONDS: u64 = 300;
+pub const CLOCK_SKEW_SECONDS: u64 = 60;
 const CODE_PREFIX: &str = "dtch-srv-1:";
 
 pub fn enrollment_code(domain: &str, code: &[u8; 32]) -> String {

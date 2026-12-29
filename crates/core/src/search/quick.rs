@@ -10,9 +10,10 @@ use crate::capped::CapMap;
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::files;
+use crate::state::Cancel;
 use crate::types::FileMatch;
 
-const CAP: usize = 32;
+const CAP: usize = 256;
 
 type Key = (String, Option<String>);
 
@@ -23,11 +24,21 @@ pub struct Cache(Mutex<CapMap<Key, Arc<Vec<String>>, CAP>>);
 
 impl Cache {
     pub fn paths(&self, env: &Env, repo: &str, rev: Option<&str>) -> Result<Arc<Vec<String>>> {
+        self.paths_with(env, repo, rev, None)
+    }
+
+    pub(crate) fn paths_with(
+        &self,
+        env: &Env,
+        repo: &str,
+        rev: Option<&str>,
+        cancel: Option<&Cancel>,
+    ) -> Result<Arc<Vec<String>>> {
         let key = (repo.to_string(), rev.map(String::from));
         if let Some(p) = self.0.lock().unwrap().get(&key) {
             return Ok(p.clone());
         }
-        let p = Arc::new(files::paths(env, Path::new(repo), rev)?);
+        let p = Arc::new(files::paths_with(env, Path::new(repo), rev, cancel)?);
         self.0.lock().unwrap().insert(key, p.clone());
         Ok(p)
     }
@@ -148,6 +159,44 @@ mod tests {
         assert!(!has_later());
         cache.invalidate(repo);
         assert!(has_later());
+    }
+
+    #[test]
+    fn sixty_repos_stay_cached_across_queries() {
+        let sb = Sandbox::new();
+        let env = sb.state.env();
+        let cache = Cache::default();
+        let repos: Vec<String> = (0..60)
+            .map(|i| {
+                let dir = sb.path(&format!("r-{i:02}"));
+                std::fs::create_dir(&dir).unwrap();
+                std::fs::write(dir.join("a.txt"), "").unwrap();
+                dir.display().to_string()
+            })
+            .collect();
+        for repo in &repos {
+            assert_eq!(*cache.paths(&env, repo, None).unwrap(), ["a.txt"]);
+        }
+        for repo in &repos {
+            std::fs::write(Path::new(repo).join("later.txt"), "").unwrap();
+        }
+        let rewalked = repos
+            .iter()
+            .filter(|repo| {
+                cache
+                    .paths(&env, repo, None)
+                    .unwrap()
+                    .contains(&"later.txt".to_string())
+            })
+            .count();
+        assert_eq!(rewalked, 0);
+
+        let op = sb.state.ops.id();
+        sb.state.ops.cancel(op);
+        assert!(matches!(
+            crate::api::quick_open_op(&sb.state, &repos, None, "a", 10, op),
+            Err(crate::error::Error::Cancelled)
+        ));
     }
 
     #[test]

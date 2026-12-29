@@ -115,6 +115,18 @@ pub fn shown(window: &mut Window, cx: &mut App) -> Option<(String, &'static str)
     Some((page.path.to_string(), page.at))
 }
 
+/// The repository page currently shown and its active tab, without building one.
+pub fn showing(window: &Window, cx: &App) -> Option<(String, &'static str)> {
+    if !pages::is_open(pages::REPOSITORY, window, cx) {
+        return None;
+    }
+    let page = pages::shown_view(window, cx)?
+        .downcast::<Repository>()
+        .ok()?;
+    let page = page.read(cx);
+    Some((page.path.to_string(), page.at))
+}
+
 struct Repository {
     path: SharedString,
     at: &'static str,

@@ -29,7 +29,7 @@ const OUTPUT_LINES: usize = 40;
 #[derive(Clone)]
 enum Row {
     Asked(String),
-    Happened(&'static str),
+    Happened(SharedString),
     Said(String),
     Attached(String),
     Work(Vec<Tool>),
@@ -39,7 +39,7 @@ fn rows(items: Vec<Item>) -> Vec<Row> {
     let mut rows = vec![];
     for item in items {
         if let Some(line) = item.own_line() {
-            rows.push(Row::Happened(line));
+            rows.push(Row::Happened(line.into()));
             continue;
         }
         match (item, rows.last_mut()) {
@@ -47,6 +47,7 @@ fn rows(items: Vec<Item>) -> Vec<Row> {
             (Item::Tool(tool), _) => rows.push(Row::Work(vec![tool])),
             (Item::User(text), _) => rows.push(Row::Asked(text)),
             (Item::Text(text), _) => rows.push(Row::Said(text)),
+            (Item::Note(text), _) => rows.push(Row::Happened(text.into())),
             (Item::Attached(chips), _) => {
                 let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
                 rows.push(Row::Attached(names.join(", ")));

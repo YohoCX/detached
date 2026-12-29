@@ -1,16 +1,18 @@
 //! File lists for the tree and quick open.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::collections::HashMap;
+use std::path::{Component, Path};
+use std::sync::atomic::Ordering;
 
-use ignore::WalkBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{Match, WalkBuilder};
 
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::arg;
-use crate::git::runner::{Kind, Opts, out, run};
+use crate::git::runner::{Kind, Opts, run};
 use crate::git::status;
+use crate::git::{arg, git_common_dir};
+use crate::state::Cancel;
 use crate::types::{FileChange, FileEntry};
 
 /// A working-tree walk with git's ignore rules.
@@ -73,23 +75,50 @@ pub fn revision_file(env: &Env, repo: &Path, rev: &str, path: &str) -> Result<bo
 
 /// Working-tree files (None) or the files at `rev`, sorted.
 pub fn paths(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<String>> {
+    paths_with(env, repo, rev, None)
+}
+
+pub(crate) fn paths_with(
+    env: &Env,
+    repo: &Path,
+    rev: Option<&str>,
+    cancel: Option<&Cancel>,
+) -> Result<Vec<String>> {
+    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    if cancelled() {
+        return Err(Error::Cancelled);
+    }
     let mut v: Vec<String> = match rev {
-        Some(rev) => out(
+        Some(rev) => run(
             env,
             repo,
             &["ls-tree", "-r", "-z", "--name-only", arg(rev)?],
             Kind::Read,
+            Opts {
+                cancel,
+                ..Default::default()
+            },
         )?
+        .ok()?
+        .text()
         .split('\0')
         .filter(|p| !p.is_empty())
         .map(String::from)
         .collect(),
-        None => walker(repo)
-            .build()
-            .flatten()
-            .filter(|e| e.file_type().is_some_and(|t| !t.is_dir()))
-            .filter_map(|e| Some(slashed(e.path().strip_prefix(repo).ok()?.to_str()?)))
-            .collect(),
+        None => {
+            let mut found = vec![];
+            for e in walker(repo).build().flatten() {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                if e.file_type().is_some_and(|t| !t.is_dir())
+                    && let Some(path) = e.path().strip_prefix(repo).ok().and_then(Path::to_str)
+                {
+                    found.push(slashed(path));
+                }
+            }
+            found
+        }
     };
     v.sort_unstable();
     Ok(v)
@@ -113,7 +142,7 @@ pub fn list_files(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<FileE
     let files = paths(env, repo, rev)?;
     let changes = match rev {
         Some(_) => vec![],
-        None => status::status(env, repo)?.changes,
+        None => status::summary(env, repo)?.changes,
     };
     Ok(file_entries(files, &changes))
 }
@@ -201,69 +230,138 @@ pub fn change_hidden(state: &crate::state::AppState, pattern: String, add: bool)
 }
 
 pub fn tree(env: &Env, repo: &Path, rev: Option<&str>) -> Result<Vec<FileEntry>> {
+    tree_with_changes(env, repo, rev, None)
+}
+
+pub fn tree_with_changes(
+    env: &Env,
+    repo: &Path,
+    rev: Option<&str>,
+    changes: Option<&[FileChange]>,
+) -> Result<Vec<FileEntry>> {
     if rev.is_some() {
         return list_files(env, repo, rev);
     }
-    let mut files = vec![];
-    let mut visible = HashSet::new();
-    for e in walker(repo).build().flatten() {
-        if e.file_type().is_some_and(|t| !t.is_dir())
-            && let Some(path) = e.path().strip_prefix(repo).ok().and_then(Path::to_str)
-        {
-            files.push(slashed(path));
+    let owned;
+    let changes = match changes {
+        Some(changes) => changes,
+        None => {
+            owned = status::summary(env, repo)?.changes;
+            &owned
         }
-        visible.insert(e.into_path());
-    }
-    let mut entries = file_entries(files, &status::status(env, repo)?.changes);
-    fn visit(
-        repo: &Path,
-        dir: &Path,
-        dot: bool,
-        visible: &HashSet<PathBuf>,
-        entries: &mut Vec<FileEntry>,
-    ) -> Result<()> {
-        for e in std::fs::read_dir(dir)? {
-            let e = e?;
-            let path = e.path();
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if name == ".git" {
-                continue;
-            }
-            let relative = slashed(&path.strip_prefix(repo).unwrap().to_string_lossy());
-            let dot = dot || name.starts_with('.');
-            let ignored = !visible.contains(&path);
-            if ignored && !dot {
-                continue;
-            }
-            let is_dir = e.file_type()?.is_dir();
-            if is_dir {
-                if ignored && checkout(&path) {
-                    continue;
-                }
-                entries.push(FileEntry {
-                    path: format!("{relative}/"),
-                    change: None,
-                    ignored,
-                    lazy: ignored,
-                });
-                if !ignored {
-                    visit(repo, &path, dot, visible, entries)?;
-                }
-            } else if ignored {
-                entries.push(FileEntry {
-                    path: relative,
-                    change: None,
-                    ignored: true,
-                    lazy: false,
-                });
+    };
+    let by_path: HashMap<&str, &FileChange> =
+        changes.iter().map(|c| (c.path.as_str(), c)).collect();
+    let mut ignores = vec![Gitignore::global().0];
+    if let Ok(common) = git_common_dir(env, repo) {
+        let exclude = common.join("info").join("exclude");
+        if exclude.is_file() {
+            let mut b = GitignoreBuilder::new(repo);
+            let _ = b.add(exclude);
+            if let Ok(gi) = b.build() {
+                ignores.push(gi);
             }
         }
-        Ok(())
     }
-    visit(repo, repo, false, &visible, &mut entries)?;
+    let mut entries = Vec::new();
+    visit_tree(repo, repo, false, &mut ignores, &by_path, &mut entries)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
+}
+
+fn is_ignored(ignores: &[Gitignore], path: &Path, is_dir: bool) -> bool {
+    for gi in ignores.iter().rev() {
+        match gi.matched(path, is_dir) {
+            Match::Ignore(_) => return true,
+            Match::Whitelist(_) => return false,
+            Match::None => {}
+        }
+    }
+    false
+}
+
+fn visit_tree(
+    repo: &Path,
+    dir: &Path,
+    dot: bool,
+    ignores: &mut Vec<Gitignore>,
+    by_path: &HashMap<&str, &FileChange>,
+    entries: &mut Vec<FileEntry>,
+) -> Result<()> {
+    let mut items = Vec::new();
+    let mut has_gitignore = false;
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_name() == ".gitignore" {
+            has_gitignore = true;
+        }
+        items.push(e);
+    }
+    if has_gitignore {
+        ignores.push(Gitignore::new(dir.join(".gitignore")).0);
+    }
+    let result = visit_items(repo, items, dot, ignores, by_path, entries);
+    if has_gitignore {
+        ignores.pop();
+    }
+    result
+}
+
+fn visit_items(
+    repo: &Path,
+    items: Vec<std::fs::DirEntry>,
+    dot: bool,
+    ignores: &mut Vec<Gitignore>,
+    by_path: &HashMap<&str, &FileChange>,
+    entries: &mut Vec<FileEntry>,
+) -> Result<()> {
+    for e in items {
+        let name = e.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let path = e.path();
+        let is_dir = e.file_type()?.is_dir();
+        if is_dir && checkout(&path) {
+            continue;
+        }
+        let dot = dot || name.to_string_lossy().starts_with('.');
+        let ignored = is_ignored(ignores, &path, is_dir);
+        if ignored && !dot {
+            continue;
+        }
+        let Some(rel) = path.strip_prefix(repo).ok().and_then(Path::to_str) else {
+            continue;
+        };
+        let relative = slashed(rel);
+        if is_dir {
+            entries.push(FileEntry {
+                path: format!("{relative}/"),
+                change: None,
+                ignored,
+                lazy: ignored,
+            });
+            if !ignored {
+                visit_tree(repo, &path, dot, ignores, by_path, entries)?;
+            }
+        } else if ignored {
+            entries.push(FileEntry {
+                path: relative,
+                change: None,
+                ignored: true,
+                lazy: false,
+            });
+        } else {
+            let change = by_path.get(relative.as_str()).map(|c| (*c).clone());
+            entries.push(FileEntry {
+                path: relative,
+                change,
+                ignored: false,
+                lazy: false,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// One level beneath an ignored folder; descendants stay lazy.

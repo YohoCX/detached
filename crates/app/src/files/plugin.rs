@@ -626,7 +626,7 @@ fn env_inputs(file: &File, cx: &App) -> Vec<On> {
         return vec![];
     };
     let root = file.repo.as_deref().map(Path::new);
-    let mut out = Vec::new();
+    let mut out = vec![On::Environments];
     loop {
         for name in ["http-client.env.json", "http-client.private.env.json"] {
             out.push(On::File(cur.join(name).to_string_lossy().into_owned()));
@@ -673,13 +673,13 @@ fn notes_of(read: &ReadResult) -> Notes {
 }
 
 fn choice_key(path: &str) -> String {
-    let p = Path::new(path);
-    let tag = p
+    let name = base_name(path);
+    let tag = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
         .filter(|e| !e.is_empty())
         .map(|e| format!(".{}", e.to_ascii_lowercase()))
-        .unwrap_or_else(|| base_name(path).to_owned());
+        .unwrap_or_else(|| name.to_owned());
     format!("plugin.file.{tag}")
 }
 

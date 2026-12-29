@@ -98,21 +98,24 @@ pub fn search(
     };
     let max_results = max_results.clamp(1, 100);
     let enc_jql = forge::enc(jql);
-    let v = if let Some(tok) = page_token.filter(|t| !t.is_empty())
-        && client.is_cloud()
-    {
-        client.get(&format!(
+    let jql_url = |tok: Option<&str>| match tok {
+        Some(tok) => format!(
             "/search/jql?jql={enc_jql}&maxResults={max_results}&fields={FIELDS}&nextPageToken={}",
             forge::enc(tok)
-        ))?
+        ),
+        None => format!("/search/jql?jql={enc_jql}&maxResults={max_results}&fields={FIELDS}"),
+    };
+    let tok = page_token.filter(|t| !t.is_empty());
+    let v = if client.is_cloud() && (tok.is_some() || state.jira_cache.is_jql_only(&client.account))
+    {
+        client.get(&jql_url(tok))?
     } else {
         let query =
             format!("jql={enc_jql}&startAt={start_at}&maxResults={max_results}&fields={FIELDS}");
         let (status, v) = client.call("GET", &format!("/search?{query}"), None)?;
         if status == 410 && client.is_cloud() {
-            client.get(&format!(
-                "/search/jql?jql={enc_jql}&maxResults={max_results}&fields={FIELDS}"
-            ))?
+            state.jira_cache.mark_jql_only(&client.account);
+            client.get(&jql_url(None))?
         } else if status >= 400 {
             return Err(jira_error(status, &v));
         } else {

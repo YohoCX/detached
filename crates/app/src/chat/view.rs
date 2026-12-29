@@ -80,6 +80,7 @@ pub struct ChatView {
     kept: kept::Kept,
     /// The item that was found, marked.
     found: Option<At>,
+    finding: bool,
     suggest: Option<Suggest>,
     /// Lines of work that show their steps, by the first of them.
     open_work: HashSet<(EntityId, usize)>,
@@ -186,6 +187,7 @@ impl ChatView {
             changed: None,
             kept,
             found: None,
+            finding: false,
             suggest: None,
             open_work: HashSet::new(),
             open_said: HashSet::new(),
@@ -283,6 +285,7 @@ impl ChatView {
                 }
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
+                this.take_kept_draft(window, cx);
                 this.follow_edited(window, cx);
                 this.keep_telling(window, cx);
                 this.keep(cx);
@@ -333,7 +336,7 @@ impl ChatView {
         });
         let key = HostDrafts::key(chat.read(cx));
         cx.default_global::<HostDrafts>().0.remove(&key);
-        let views = crate::dock::open_views(cx).into_iter();
+        let views = super::open_views(cx).into_iter();
         for view in views.filter_map(|(_, view)| view.downcast::<Self>().ok()) {
             if view.read(cx).shows(chat) {
                 view.update(cx, |view, cx| {
@@ -517,7 +520,7 @@ pub(super) fn outdated(view: &gpui_kit::AnyView, cx: &App) -> bool {
 /// What is written in the views that are outdated goes to the next ones, which may be made before
 /// these are released.
 pub(super) fn hand_on_outdated(cx: &mut App) {
-    for (_, view) in crate::dock::open_views(cx) {
+    for (_, view) in super::open_views(cx) {
         if outdated(&view, cx)
             && let Ok(view) = view.downcast::<ChatView>()
         {
@@ -584,6 +587,7 @@ impl Render for ChatView {
         let preparing = self.session.read(cx).preparing().cloned();
         // The terminal has the room of the talk.
         let only_foot = crate::terminal::is_expanded(cx);
+        self.finding = find_open && !only_foot;
         let body = match (preparing, fresh) {
             _ if only_foot => div().child(composer),
             (Some(preparing), _) => column()

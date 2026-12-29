@@ -453,6 +453,8 @@ impl DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = cx.entity_id();
+        actions::while_drawn(&self._actions, id, window, cx);
         self.prepare(window, cx);
         let conflicted = self.conflicted(cx).map(|(_, deleted)| deleted);
         let view = cx.entity();

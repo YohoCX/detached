@@ -20,7 +20,9 @@ pub fn open_link(url: &str, cx: &mut App) {
 
 /// Opens a link of `kind` after checking the policy; file checks and launches run off the UI thread.
 pub fn open_link_as(url: &str, kind: LinkKind, cx: &mut App) {
-    let home = url.starts_with("~/").then(os::home_dir).flatten();
+    let home = (url.starts_with("~/") || (cfg!(windows) && url.starts_with(r"~\")))
+        .then(os::home_dir)
+        .flatten();
     match links::policy(url, home.as_deref()) {
         Ok(LinkTarget::Address(address)) => cx.open_url(&address),
         Ok(LinkTarget::File(path)) => {

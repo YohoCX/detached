@@ -18,7 +18,9 @@ use kernel::chat::{self as model, Chats};
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, close_docs_where, focus_blocked, register_chat_visibility, unmount_where};
+use crate::dock::{
+    self, close_docs_where, focus_blocked, open_views, register_chat_visibility, unmount_where,
+};
 use crate::shell::popups::alerts;
 
 fn register_dock(cx: &mut App) {

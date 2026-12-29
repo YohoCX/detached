@@ -266,6 +266,8 @@ impl Loose {
 
 impl Render for Loose {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = cx.entity_id();
+        actions::while_drawn(&self._actions, id, window, cx);
         let body = match (&self.body, &self.preview) {
             (Body::Loading, _) => head::loading(),
             (Body::Text, Some(preview)) => {

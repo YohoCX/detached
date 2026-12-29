@@ -26,7 +26,7 @@ pub(crate) use closing::{
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 use drafts::save_drafts;
-pub(crate) use file_tabs::{close_other_files, file, files, move_file, select_file};
+pub(crate) use file_tabs::{close_other_files, file, files, files_of, move_file, select_file};
 use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;

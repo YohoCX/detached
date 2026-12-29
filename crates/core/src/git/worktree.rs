@@ -54,7 +54,7 @@ pub struct Recipe {
     pub(crate) provider: Option<plugins::Plugin>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Linked {
     pub path: PathBuf,
     pub head: String,
@@ -508,7 +508,9 @@ pub(crate) fn add(
         }
         if existing
             && let Some(tree) = linked(&env, repo)?.into_iter().find(|t| {
-                t.prunable.is_some() && t.branch.as_deref() == Some(branch) && t.path == path
+                t.prunable.is_some()
+                    && t.branch.as_deref() == Some(branch)
+                    && os::real(&t.path) == os::real(path)
             })
         {
             if tree.locked.is_some() {
@@ -518,7 +520,8 @@ pub(crate) fn add(
                 )));
             }
             check_destination(path)?;
-            hookless(&env, repo, &["worktree", "remove", "--", &to])?;
+            let gone = tree.path.to_string_lossy();
+            hookless(&env, repo, &["worktree", "remove", "--", &gone])?;
         }
         if let Some(flag) = attempted {
             flag.set(true);

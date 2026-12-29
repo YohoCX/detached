@@ -24,7 +24,7 @@ fn remember(cache: &RefCell<Option<(String, Stale)>>, head: String, docs: &Docs)
     *cache.borrow_mut() = Some((head, stale));
 }
 
-/// `repo`'s docs, reading texts on status and running git log for staleness only when HEAD moved.
+/// `repo`'s docs, reading texts on status changes and running git log for staleness only when HEAD moved.
 pub fn get(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Docs>> {
     let repo = repo.to_string();
     let key = format!("docs:{repo}");
@@ -32,7 +32,10 @@ pub fn get(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Docs>> {
         fresh_for: Some(Duration::ZERO),
         poll: None,
     };
-    let on = vec![On::Status(repo.clone()), On::Head(repo.clone())];
+    let on = vec![
+        On::status_changed(scope.id(), repo.clone()),
+        On::Head(repo.clone()),
+    ];
     let cached: Rc<RefCell<Option<(String, Stale)>>> = Rc::default();
     resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
         let head = Repo::get_in(cx, scope.id(), &repo).and_then(|r| r.status()?.head.clone());

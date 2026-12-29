@@ -116,28 +116,28 @@ struct TurnDiff {
 
 type RepoChanges = (std::result::Result<Option<TurnDiff>, Error>, String);
 
-fn turn_changes(
-    core: &AppState,
-    repo: &str,
-    start: String,
-) -> std::result::Result<Option<TurnDiff>, Error> {
+fn turn_changes(core: &AppState, repo: &str, start: String) -> Result<Option<TurnDiff>, Error> {
     git::if_present(Path::new(repo), || {
         let end = api::snapshot(core, repo)?;
-        let from = Side::Rev { rev: start.clone() };
-        let to = Side::Rev { rev: end.clone() };
-        let files = api::list_changes(core, repo, &from, &to)?;
-        let (needs, lines) = if files.is_empty() {
-            (vec![], None)
-        } else {
+        let (mut files, mut lines, mut needs) = (vec![], None, vec![]);
+        if end != start {
+            let from = Side::Rev { rev: start.clone() };
+            let to = Side::Rev { rev: end.clone() };
+            files = api::list_changes(core, repo, &from, &to)?;
+        }
+        if !files.is_empty() {
             let paths: Vec<String> = files
                 .iter()
                 .flat_map(|f| f.orig_path.iter().chain([&f.path]).cloned())
                 .collect();
-            let counts = api::compare_line_counts(core, repo, &format!("{start}..{end}")).ok();
-            let sum = |a: (usize, usize), b: &(usize, usize)| (a.0 + b.0, a.1 + b.1);
-            let lines = counts.map(|c| c.values().flatten().fold((0, 0), sum));
-            (Docs::read(Path::new(repo)).may_need(&paths), lines)
-        };
+            needs = Docs::read(Path::new(repo)).may_need(&paths);
+            let range = format!("{start}..{end}");
+            let counts = api::compare_line_counts(core, repo, &range).ok();
+            lines = counts.map(|c| {
+                let counted = c.values().flatten();
+                counted.fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1))
+            });
+        }
         Ok(TurnDiff {
             start,
             end,
@@ -491,9 +491,8 @@ impl Session {
         let core = crate::core(cx).clone();
         let (spec, accept, room) = (self.spec.clone(), self.accept(), self.room());
         blocking::run(cx, move || {
-            let all: Vec<_> = (starts.into_iter())
-                .map(|(r, start)| (turn_changes(&core, &r, start), r))
-                .collect();
+            let all =
+                super::turns::each_repo(starts, |(r, start)| (turn_changes(&core, &r, start), r));
             let found = access(&core, &spec, accept.as_deref(), room.as_ref());
             (all, found)
         })

@@ -120,8 +120,8 @@ fn agreed(
     cx: &mut App,
 ) -> impl Future<Output = bool> + use<> {
     let answer = preview.confirmation.clone().map(|says| {
-        let args = preview.args.iter().map(|arg| arg.to_string_lossy());
-        let command = std::iter::once(preview.program.to_string_lossy())
+        let args = preview.args.iter().map(kernel::plugins::Arg::text);
+        let command = std::iter::once(preview.program.to_string_lossy().into_owned())
             .chain(args)
             .collect::<Vec<_>>()
             .join(" ");

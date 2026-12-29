@@ -16,6 +16,10 @@ const PAGES: usize = 50;
 const QUIET: i64 = 60;
 const LOG_CAP: usize = 24 * 1024 * 1024;
 
+pub fn is_backoff(error: &str) -> bool {
+    error.contains("; retrying after ")
+}
+
 pub(super) struct LogReply {
     pub bytes: Vec<u8>,
     pub partial: bool,

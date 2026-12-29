@@ -38,6 +38,7 @@ pub(super) struct Today {
     pub(super) previews: HashMap<String, Interest<Vec<Row>>>,
     /// By the mission's id.
     pub(super) steps: HashMap<String, NextStep>,
+    runs: HashMap<(kernel::calls::ScopeId, String), Subscription>,
     /// The repositories that are up to date are unfolded.
     pub(super) shows_done: bool,
     bases: HashMap<String, Interest<SessionBase>>,
@@ -73,6 +74,7 @@ impl Today {
             reviews: HashMap::new(),
             previews: HashMap::new(),
             steps: HashMap::new(),
+            runs: HashMap::new(),
             shows_done: false,
             bases: HashMap::new(),
             tasks: None,
@@ -89,6 +91,7 @@ impl Today {
         self.seen = seen;
         if !seen {
             self.shown = None;
+            self.runs.clear();
         } else {
             self.follow(cx);
         }
@@ -164,6 +167,7 @@ impl Today {
             });
         }
         let mut ahead = HashSet::new();
+        let mut runs = HashSet::new();
         let sets = sets.iter().filter(|s| sessions::has_commits_ahead(s, cx));
         let sets: Vec<_> = sets.collect();
         self.steps
@@ -176,8 +180,15 @@ impl Today {
                 Interest::shared_view(acceptance::preview(cx, scope.clone(), set), cx)
             });
             ahead.insert(key);
+            let run_key = (scope.id().clone(), set.id.clone());
+            self.runs.entry(run_key.clone()).or_insert_with(|| {
+                let run = acceptance::run(cx, scope.id(), &set.id);
+                cx.observe(&run, |_, _, cx| cx.notify())
+            });
+            runs.insert(run_key);
         }
         self.previews.retain(|key, _| ahead.contains(key));
+        self.runs.retain(|key, _| runs.contains(key));
     }
 
     /// Keeps the page fresh while it is on screen.
@@ -249,5 +260,97 @@ impl Render for Today {
             .children(away)
             .children(repositories)
             .map(|page| div().size_full().child(page))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions;
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn today_redraws_when_a_missions_acceptance_run_changes(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        let tree = sb.path("retry");
+        let checkout = tree.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "retry", &checkout]);
+        sb.commit(&tree, "work.txt", "done\n", "Work");
+        let set = sessions::adopt(&sb.state, &ws, "Retry payments", &[checkout]).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::actions::init(cx);
+            kernel::ui_state::install(Default::default(), cx);
+            cx.set_global(kernel::plugins::CatalogSource {
+                url: String::new(),
+                key: String::new(),
+            });
+            kernel::init(Arc::new(state), cx);
+            crate::register(cx);
+        });
+        kernel::wait_until(cx, |cx| {
+            kernel::settings::Settings::global(cx)
+                .read(cx)
+                .revision()
+                .is_some()
+                && !kernel::invalidate::rescanning(cx)
+        });
+
+        let (base, cx) = cx.add_window_view(|window, cx| {
+            let today = cx.new(|cx| Today::new(window, cx));
+            gpui_kit::base::Root::new(today, window, cx)
+        });
+        let today = cx.update(|_, cx| base.read(cx).view().clone().downcast::<Today>().unwrap());
+        let started = Instant::now();
+        loop {
+            today.update(cx, |t, cx| t.follow(cx));
+            cx.run_until_parked();
+            if cx.read(|cx| today.read(cx).steps.contains_key(&set.id)) {
+                break;
+            }
+            assert!(
+                started.elapsed() < detached_core::testutil::scaled(Duration::from_secs(30)),
+                "timed out waiting for Today to track mission"
+            );
+            let tick = cx.executor().timer(Duration::from_millis(10));
+            cx.foreground_executor().block_test(tick);
+        }
+
+        let hits = Rc::new(Cell::new(0usize));
+        let count = hits.clone();
+        let _obs = cx.update(|_, cx| cx.observe(&today, move |_, _| count.set(count.get() + 1)));
+        let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
+
+        for running in [true, false] {
+            hits.set(0);
+            cx.update(|_, cx| {
+                acceptance::run(cx, &scope, &set.id).update(cx, |run, cx| {
+                    run.running = running;
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            assert!(
+                hits.get() > 0,
+                "Today did not redraw when acceptance run changed (running={running})"
+            );
+        }
+        cx.update(|_, cx| kernel::end(cx));
     }
 }

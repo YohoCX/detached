@@ -95,6 +95,14 @@ impl Workspace {
         )
     }
 
+    /// Calls `f` when any workspace's listing changes, here or on a host.
+    pub fn observe_listings<V: 'static>(
+        cx: &mut Context<V>,
+        f: impl Fn(&mut V, &mut Context<V>) + 'static,
+    ) -> Subscription {
+        cx.observe(&Self::sources(cx), move |v, _, cx| f(v, cx))
+    }
+
     pub fn view<'a>(&'a self, cx: &'a App) -> View<'a> {
         View {
             window: self,
@@ -111,16 +119,25 @@ impl Workspace {
     }
 
     pub fn switch(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.raise_other(&ScopeId::local(id.clone()), cx).is_some() {
+        let target = ScopeId::local(id.clone());
+        if self.raise_other(&target, cx).is_some() {
             return;
         }
-        let loaded = self.view(cx).loaded_in(&self.local);
-        if id == self.local.workspace && loaded {
-            if self.to.take().is_some() {
+        if self.view(cx).loaded_in(&target) {
+            let switched = self.local != target;
+            let pending = self.to.take().is_some();
+            if switched {
+                crate::nav::migrate(&target, cx);
+                crate::autofetch::cancel(&self.local, cx);
+                self.local = target.clone();
+            }
+            if switched || pending || self.active != target {
                 self.reveal = None;
+            }
+            self.activate(target, cx);
+            if switched || pending {
                 crate::invalidate::relist(cx);
             }
-            self.activate(self.local.clone(), cx);
         } else if self.view(cx).wanted().as_ref() != Some(&id) {
             self.reveal = None;
             crate::autofetch::cancel(&self.local, cx);
@@ -148,7 +165,11 @@ impl Workspace {
             return;
         }
         self.sources.update(cx, |s, _| _ = s.ensure(scope));
-        self.to = None;
+        if let Some(to) = self.to.take()
+            && self.local.workspace.is_empty()
+        {
+            self.local = ScopeId::local(to);
+        }
         self.reveal = None;
         self.activate(id, cx);
     }

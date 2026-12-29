@@ -2,7 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use detached_core::git::testutil::Sandbox;
-use gpui_kit::{AppContext, TestAppContext};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AppContext, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Render, Styled,
+    TestAppContext, VisualTestContext, WindowOptions, div, point,
+};
+use tempfile::TempDir;
 
 use super::*;
 
@@ -115,6 +120,185 @@ fn a_console_named_by_its_program_keeps_our_name(cx: &mut TestAppContext) {
             assert_eq!(s.tab_title(cx), "Retry payments");
         });
     });
+}
+
+struct Frame(Entity<Session>);
+
+impl Render for Frame {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().h(kit::tokens::height::head()).w_full())
+            .child(div().flex_1().min_h_0().child(self.0.clone()))
+    }
+}
+
+fn mount_session(cx: &mut TestAppContext) -> (TempDir, Entity<Session>, VisualTestContext) {
+    let Sandbox { dir, state } = Sandbox::new();
+    cx.executor().allow_parking();
+    let (session, window) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(kit::Theme::default());
+        kernel::ui_state::init(dir.path(), cx);
+        kernel::init(Arc::new(state), cx);
+        let session = cx.new(|cx| {
+            let mut s = Session::with_screen(
+                Screen::new(None).unwrap(),
+                PathBuf::new(),
+                None,
+                None,
+                Task::ready(()),
+                cx,
+            );
+            s.docked = true;
+            s
+        });
+        let window = cx
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| Frame(session.clone()))
+            })
+            .unwrap();
+        (session, window)
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.update(|w, cx| {
+        w.refresh();
+        w.render_frame(cx);
+    });
+    (dir, session, vcx)
+}
+
+#[gpui_kit::test]
+fn links_after_grapheme_clusters_align_with_screen_columns(cx: &mut TestAppContext) {
+    let (_dir, session, mut vcx) = mount_session(cx);
+    let cases = [
+        ("👍🏽", "https://example.invalid/skin", "h"),
+        ("👨‍👩‍👧‍👦", "https://example.invalid/zwj", "h"),
+        ("🏳️‍🌈", "https://example.invalid/flag", "h"),
+        ("🇺🇸", "https://example.invalid/us", "h"),
+        ("⚠️", "/tmp/warn.rs:7", "/"),
+    ];
+    let text: String = cases
+        .iter()
+        .map(|(emoji, link, _)| format!("{emoji} {link}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    session.update(&mut vcx, |s, _| {
+        super::super::lock(&s.term).advance(text.as_bytes());
+    });
+    vcx.update(|w, cx| {
+        w.refresh();
+        w.render_frame(cx);
+    });
+    let mut screen_cols = vec![None; cases.len()];
+    session.read_with(&vcx, |s, _| {
+        super::super::lock(&s.term).screen(|c| {
+            if let Some((_, _, first)) = cases.get(c.row)
+                && screen_cols[c.row].is_none()
+                && c.text == *first
+            {
+                screen_cols[c.row] = Some(c.col);
+            }
+        });
+        assert_eq!(s.links.len(), cases.len(), "{:?}", s.links);
+        for (row, ((_, link, _), found)) in cases.iter().zip(&s.links).enumerate() {
+            let expected = screen_cols[row].expect("link start on screen");
+            assert_eq!(found.display, *link);
+            assert_eq!(
+                found.spans,
+                vec![super::super::links::LinkSpan {
+                    row: row as u16,
+                    col: expected as u16,
+                    len: link.len() as u16,
+                }],
+                "row {row} ({link})"
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn mouse_release_outside_finishes_drag_for_every_button(cx: &mut TestAppContext) {
+    let (_dir, session, mut vcx) = mount_session(cx);
+    session.update(&mut vcx, |s, _| {
+        super::super::lock(&s.term).advance(b"alpha beta\r\ngamma delta");
+    });
+    vcx.update(|w, cx| {
+        let focus = session.read(cx).focus.clone();
+        w.focus(&focus, cx);
+        w.refresh();
+        w.render_frame(cx);
+    });
+    let (bounds, cell) = session.read_with(&vcx, |s, _| s.layout.unwrap());
+    let at =
+        |row: f32, col: f32| bounds.origin + point(cell.width * col, cell.height * (row + 0.5));
+    let outside = point(at(0., 5.5).x, kit::tokens::space::SM);
+    assert!(!bounds.contains(&outside));
+
+    vcx.simulate_mouse_move(at(0., 0.1), None, Modifiers::none());
+    vcx.simulate_mouse_down(at(0., 0.1), MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(at(0., 5.5), MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    assert!(!session.read_with(&vcx, |s, _| s.pressed));
+    let selected = session.read_with(&vcx, |s, _| {
+        super::super::lock(&s.term).selection_to_string()
+    });
+    assert!(
+        selected.as_deref().is_some_and(|t| t.contains("alpha")),
+        "{selected:?}"
+    );
+
+    vcx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(at(1., 3.5), MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(at(1., 3.5), MouseButton::Left, Modifiers::none());
+    assert_eq!(
+        session.read_with(&vcx, |s, _| {
+            super::super::lock(&s.term).selection_to_string()
+        }),
+        selected
+    );
+
+    session.update(&mut vcx, |s, _| {
+        super::super::lock(&s.term).advance(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+    });
+    for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+        vcx.update(|w, cx| {
+            let focus = session.read(cx).focus.clone();
+            w.focus(&focus, cx);
+            w.refresh();
+            w.render_frame(cx);
+        });
+        vcx.simulate_mouse_move(at(0., 1.5), None, Modifiers::none());
+        vcx.simulate_mouse_down(at(0., 1.5), button, Modifiers::none());
+        assert_eq!(session.read_with(&vcx, |s, _| s.reported), Some(button));
+        vcx.simulate_mouse_move(outside, button, Modifiers::none());
+        vcx.simulate_mouse_up(outside, button, Modifiers::none());
+        assert_eq!(session.read_with(&vcx, |s, _| s.reported), None);
+        vcx.simulate_mouse_down(outside, button, Modifiers::none());
+        vcx.simulate_mouse_move(at(0., 1.5), button, Modifiers::none());
+        vcx.simulate_mouse_up(at(0., 1.5), button, Modifiers::none());
+        assert_eq!(session.read_with(&vcx, |s, _| s.reported), None);
+
+        vcx.update(|w, cx| {
+            w.blur(cx);
+            w.refresh();
+            w.render_frame(cx);
+        });
+        vcx.simulate_mouse_move(at(0., 1.5), None, Modifiers::none());
+        vcx.simulate_mouse_down(at(0., 1.5), button, Modifiers::none());
+        assert_eq!(session.read_with(&vcx, |s, _| s.focus_click), Some(button));
+        vcx.simulate_mouse_move(outside, button, Modifiers::none());
+        vcx.simulate_mouse_up(outside, button, Modifiers::none());
+        assert_eq!(
+            session.read_with(&vcx, |s, _| s.focus_click),
+            None,
+            "{button:?}"
+        );
+    }
 }
 
 #[gpui_kit::test]
