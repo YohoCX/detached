@@ -517,7 +517,10 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     me.sees("0.2.0. Shows rows");
     me.press("This one");
     me.press("Install");
+    let busy = me.has_no_free_thread();
     me.press("Allow");
+    me.cannot("Not now");
+    drop(busy);
     me.sees("In Work alone");
     me.press("Update");
     me.press("Allow");

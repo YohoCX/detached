@@ -128,6 +128,9 @@ fn a_computer_that_waits_is_told_of_when_the_code_is_closed() {
         me.goes_to("Home");
         me.sees("Laptop wants in");
         me.press("Compare");
+        me.sees("All four the same?");
+        me.key("escape");
+        me.press("Compare");
         me.press("Same words");
         me.sees("Waiting for the same answer on Laptop");
     });

@@ -185,7 +185,10 @@ everywhere!(
         me.press("import, no value");
         me.sees("Save to dev");
         me.types("seventh");
+        let busy = me.has_no_free_thread();
         me.press("Only this time");
+        me.cannot("Only this time");
+        drop(busy);
         me.sees_no("import, no value");
         assert!(!kept(me).contains("seventh"));
     }

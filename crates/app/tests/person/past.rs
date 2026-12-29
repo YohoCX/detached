@@ -287,6 +287,38 @@ everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     me.finds_written("conversation");
 });
 
+#[test]
+fn old_chats_go_for_good_though_another_workspace_is_opened() {
+    let me = &mut Person::at(Place::OtherWorkspace, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let api = common::pushed(sb, "api");
+        for (n, words) in [(1, "How do we ship it?"), (2, "What did we ship?")] {
+            let id = said(sb, n, &api, words);
+            chat_index::created(&sb.state, &id, "codex").unwrap();
+            chat_index::archive(&sb.state, &id, true).unwrap();
+        }
+    });
+    let opens = |me: &mut Person| {
+        me.goes_to("History");
+        me.press_by("Repository", "More");
+        me.press("Chats without a mission");
+    };
+    opens(me);
+    me.press("Clear…");
+    me.sees("Delete 2 chats?");
+    let busy = me.has_no_free_thread();
+    me.press("Delete");
+    me.key("secondary-o");
+    me.press("Default");
+    me.sees_no("Chats without a mission");
+    drop(busy);
+    me.key("secondary-o");
+    me.press("Work");
+    opens(me);
+    me.sees("Every chat belongs to a mission.");
+}
+
 everywhere!(every_chat_of_a_past_mission_is_read, |place| {
     let me = &mut Person::at(place, |sb| {
         let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
