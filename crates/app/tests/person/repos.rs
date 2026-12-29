@@ -157,6 +157,35 @@ everywhere!(
     }
 );
 
+everywhere!(a_failed_sync_clears_once_mended, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::behind(sb, "web");
+        sb.commit(&sb.path("repos/web"), "mine.txt", "mine\n", "Mine");
+        let lost = common::repo(sb, "lost");
+        let nowhere = sb.path("nowhere.git").display().to_string();
+        sb.git(&lost, &["remote", "add", "origin", &nowhere]);
+    });
+    me.goes_to("Repositories");
+    me.press("Fetch");
+    me.sees("the remote is unreachable");
+    me.sees("Needs a hand 1");
+    me.menu_of("web");
+    me.press_by("Branches", "Pull");
+    me.sees("Diverged (↑1 ↓1), not updated");
+    me.sees("Needs a hand 2");
+    let web = me.sb.path("repos/web");
+    me.sb.git(&web, &["reset", "--hard", "origin/main"]);
+    me.sees("Needs a hand 1");
+    let lost = me.sb.path("repos/lost");
+    let origin = me.sb.path("web.git").display().to_string();
+    me.sb.git(&lost, &["remote", "set-url", "origin", &origin]);
+    me.menu_of("lost");
+    me.press_by("Branches", "Fetch");
+    me.sees_no("Needs a hand 1");
+    me.press("Needs a hand");
+    me.sees("Nothing needs a hand.");
+});
+
 everywhere!(a_fetch_that_hangs_is_seen_and_stopped, |place| {
     // Takes connections and never answers.
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -258,6 +287,38 @@ everywhere!(repositories_come_from_a_folder_or_a_link, |place| {
     me.press("Clone");
     me.sees("Pick a file");
 });
+
+everywhere!(
+    editing_the_folder_in_add_hides_stale_repositories,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            for path in ["first/docs", "first/notes", "second/tools"] {
+                let at = sb.path(path);
+                std::fs::create_dir_all(&at).unwrap();
+                sb.git(&at, &["init", "-q"]);
+            }
+        });
+        let first = me.sb.path("first").display().to_string();
+        let second = me.sb.path("second").display().to_string();
+        me.goes_to("Repositories");
+        me.press("Add");
+        me.types(&first);
+        me.key("enter");
+        me.sees("docs");
+        me.sees("Add 2");
+
+        me.key("secondary-a");
+        me.types(&second);
+        me.sees_no("docs");
+        me.sees_no("notes");
+        me.cannot_as("Add", "Look in this folder first");
+
+        me.press("Look here");
+        me.sees("tools");
+        me.sees("Add 1");
+    }
+);
 
 /// Lets `git` clone only once the file it gives is gone.
 #[cfg(unix)]
@@ -600,6 +661,77 @@ fn the_keyboard_walks_the_requests() {
     me.key("enter");
     me.sees("Adds the feature.");
 }
+
+everywhere!(a_stopped_sync_is_not_a_failure, |place| {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let me = &mut Person::at(place, |sb| {
+        common::behind(sb, "api");
+        common::behind(sb, "web");
+        let web = sb.path("repos/web");
+        let url = format!("http://{}/web.git", silent.local_addr().unwrap());
+        sb.git(&web, &["remote", "set-url", "origin", &url]);
+        sb.git(&web, &["config", "remote.origin.proxy", ""]);
+    });
+    let batch_stopped = |me: &mut Person, verb: &str| {
+        let line = format!("{verb} 1 of 2 repositories, 1 stopped");
+        let look = me.stands_still();
+        assert!(look.times(&line) > 0, "{}", look.describe());
+        assert_eq!(look.times("cancelled"), 0, "{}", look.describe());
+        assert_eq!(look.buttons("Copy"), 0, "{}", look.describe());
+        assert!(
+            look.called("Needs a hand 1").is_empty(),
+            "{}",
+            look.describe()
+        );
+        me.waits(11);
+        me.sees_no("1 stopped");
+    };
+    me.goes_to("Repositories");
+
+    me.press("Fetch");
+    me.sees("Fetching 1 of 2");
+    me.press_by("Fetch web", "Stop");
+    me.sees("Fetched 1 of 2 repositories");
+    me.sees_no("Fetching");
+    batch_stopped(me, "Fetched");
+
+    me.press("Pull 2");
+    me.sees("Pulling 1 of 2");
+    me.press_by("Pull web", "Stop");
+    me.sees("Pulled 1 of 2 repositories");
+    me.sees_no("Pulling");
+    batch_stopped(me, "Pulled");
+
+    for (item, op) in [("Fetch", "Fetch web"), ("Pull", "Pull web")] {
+        me.menu_of("web");
+        me.press_item(item);
+        me.press_by(op, "Stop");
+        me.sees_no(op);
+        let look = me.stands_still();
+        assert_eq!(look.times("failed"), 0, "{}", look.describe());
+        assert_eq!(look.times("cancelled"), 0, "{}", look.describe());
+        assert!(
+            look.called("Needs a hand 1").is_empty(),
+            "{}",
+            look.describe()
+        );
+    }
+
+    me.menu_of("web");
+    me.press("Branches");
+    me.press("Forget branches gone from the server");
+    me.press_by("Prune web", "Stop");
+    me.sees_no("Prune web");
+    let look = me.stands_still();
+    assert_eq!(look.times("Prune failed"), 0, "{}", look.describe());
+    assert_eq!(look.times("cancelled"), 0, "{}", look.describe());
+
+    me.press_by("Add", "More");
+    me.press("Forget branches gone from the servers");
+    me.press_by("Prune web", "Stop");
+    me.sees("Pruned 1 of 2 repositories");
+    batch_stopped(me, "Pruned");
+});
 
 everywhere!(
     a_repository_that_could_not_be_read_is_tried_again,

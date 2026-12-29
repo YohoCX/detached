@@ -96,6 +96,15 @@ impl Check {
             .filter_map(|(url, ms)| Some((url.clone(), (*ms)?)))
             .collect()
     }
+
+    fn relay_errors(&self) -> BTreeMap<String, String> {
+        let net = if self.scope.id().is_local() {
+            self.here.as_ref()
+        } else {
+            self.there.as_ref()
+        };
+        net.map(|net| net.relay_errors.clone()).unwrap_or_default()
+    }
 }
 
 impl Render for Check {
@@ -118,10 +127,19 @@ impl Render for Check {
         let ways = ways.into_iter().flatten().filter_map(|(id, name, net)| {
             Some(setting((id, 0usize), name).says(id, way_out(net.as_ref()?)))
         });
-        let relays = speeds(&relays(&self.scope, cx), &self.latencies());
-        let relays = relays.into_iter().enumerate().map(|(n, (name, line))| {
-            setting(("network.check.relay.row", n), name).says(("network.check.relay", n), line)
-        });
+        let relays = speeds_with(
+            &relays(&self.scope, cx),
+            &self.latencies(),
+            &self.relay_errors(),
+        );
+        let relays = relays
+            .into_iter()
+            .enumerate()
+            .map(|(n, (name, line, tone))| {
+                setting(("network.check.relay.row", n), name)
+                    .says(("network.check.relay", n), line)
+                    .tone(tone)
+            });
         settings()
             .child(
                 setting("network.verdict.row", title)
@@ -207,8 +225,20 @@ fn verdict(
     }
 }
 
-/// Every relay in use with how fast it answers; the public ones as one, by the fastest.
+#[cfg(test)]
 fn speeds(relays: &Relays, latencies: &BTreeMap<String, u32>) -> Vec<(String, String)> {
+    speeds_with(relays, latencies, &BTreeMap::new())
+        .into_iter()
+        .map(|(name, line, _)| (name, line))
+        .collect()
+}
+
+/// Every relay in use with how fast it answers; the public ones as one, by the fastest.
+fn speeds_with(
+    relays: &Relays,
+    latencies: &BTreeMap<String, u32>,
+    errors: &BTreeMap<String, String>,
+) -> Vec<(String, String, Tone)> {
     let owned = |url: &str| relays.owned.iter().any(|r| r.url.as_str() == url);
     let public = (latencies.iter())
         .filter(|(url, _)| !owned(url))
@@ -217,22 +247,39 @@ fn speeds(relays: &Relays, latencies: &BTreeMap<String, u32>) -> Vec<(String, St
     let mut all: Vec<_> = (relays.owned.iter())
         .map(|r| {
             let url = r.url.as_str();
-            (relay_display_name(url), latencies.get(url).copied())
+            (
+                relay_display_name(url),
+                latencies.get(url).copied(),
+                errors.get(url).cloned(),
+            )
         })
         .collect();
     if relays.public {
-        all.push(("Public relays".into(), public));
+        all.push(("Public relays".into(), public, None));
     }
-    let fastest = all.iter().filter_map(|(_, ms)| *ms).min();
+    let fastest = all
+        .iter()
+        .filter(|(_, _, err)| err.is_none())
+        .filter_map(|(_, ms, _)| *ms)
+        .min();
     let several = all.len() > 1;
     all.into_iter()
-        .map(|(name, ms)| {
-            let line = match ms {
-                None => "No answer".into(),
-                Some(ms) if several && Some(ms) == fastest => format!("{ms} ms, the fastest"),
-                Some(ms) => format!("{ms} ms"),
-            };
-            (name, line)
+        .map(|(name, ms, err)| match err {
+            Some(err) => {
+                let line = match ms {
+                    Some(ms) => format!("{ms} ms · {err}"),
+                    None => err,
+                };
+                (name, line, Tone::Bad)
+            }
+            None => {
+                let line = match ms {
+                    None => "No answer".into(),
+                    Some(ms) if several && Some(ms) == fastest => format!("{ms} ms, the fastest"),
+                    Some(ms) => format!("{ms} ms"),
+                };
+                (name, line, Tone::Dim)
+            }
         })
         .collect()
 }
@@ -298,5 +345,41 @@ mod tests {
         assert_eq!(lines[1], ("Public relays".into(), "190 ms".into()));
         relays.public = false;
         assert_eq!(speeds(&relays, &latencies).len(), 1);
+    }
+
+    #[test]
+    fn a_refusing_own_relay_shows_its_error_and_is_not_fastest() {
+        let url = "https://relay.example.dev/";
+        let refused = "It does not know this computer any more, add it again";
+        let relays = Relays {
+            public: true,
+            owned: vec![OwnedRelay {
+                url: url.parse().unwrap(),
+                id: SecretKey::generate().public(),
+            }],
+        };
+        let latencies = [
+            (url.to_owned(), 18),
+            ("https://one.example.org/".to_owned(), 190),
+        ]
+        .into();
+        let errors = [(url.to_owned(), refused.to_owned())].into();
+        let lines = speeds_with(&relays, &latencies, &errors);
+        assert_eq!(
+            lines[0],
+            (
+                "relay.example.dev".into(),
+                format!("18 ms · {refused}"),
+                Tone::Bad
+            )
+        );
+        assert_eq!(
+            lines[1],
+            (
+                "Public relays".into(),
+                "190 ms, the fastest".into(),
+                Tone::Dim
+            )
+        );
     }
 }

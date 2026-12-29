@@ -66,6 +66,8 @@ fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
         true,
         move |repo, _, cx| {
             let scope_id = scope.id().clone();
+            let before = kernel::repo::Repo::get_in(cx, &scope_id, &repo)
+                .and_then(kernel::repo::Repo::branch);
             let branch = name.clone();
             let done = scope.edit_branch(
                 cx,
@@ -81,7 +83,19 @@ fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
                 cx.update(|cx| {
                     invalidate::status_in(cx, &scope_id, &repo).detach();
                     match result {
-                        Ok(BranchResult::Created(_)) | Ok(_) => {
+                        Ok(BranchResult::Created(Some(Ok(
+                            detached_core::types::CheckoutResult::Switched { warning: None },
+                        )))) => {
+                            crate::repos::remember_recent(cx, &scope_id, &repo, &branch, before);
+                            kernel::activity::say(format!("Created branch {branch}"), false, cx);
+                        }
+                        Ok(BranchResult::Created(Some(checkout))) => {
+                            let checkout = checkout.map_err(detached_core::error::Error::Other);
+                            crate::repos::finish_checkout(
+                                cx, &scope_id, &repo, &branch, before, false, checkout,
+                            );
+                        }
+                        Ok(_) => {
                             kernel::activity::say(format!("Created branch {branch}"), false, cx);
                         }
                         Err(e) => {

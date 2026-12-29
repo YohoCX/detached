@@ -547,9 +547,7 @@ impl Live {
                 }
             },
             Request::Steer(..) => unreachable!("Steer replies use their response frame."),
-            Request::Interrupt => {
-                // The turn can complete before its interrupt reaches Codex.
-            }
+            Request::Interrupt => {}
             Request::Clean(outcome) => {
                 if let Err(why) = result {
                     let note = format!("Codex could not stop its background commands: {why}");
@@ -557,8 +555,7 @@ impl Live {
                 }
                 self.pending
                     .retain(|_, (_, r)| !matches!(r, Request::Tasks));
-                self.tasks_at = None;
-                self.tasks_dirty = false;
+                (self.tasks_at, self.tasks_dirty) = (None, false);
                 self.update(Update::Tasks(vec![]));
                 if let Some(outcome) = outcome {
                     self.finish(outcome);
@@ -568,9 +565,8 @@ impl Live {
                 match &result {
                     Ok(_) => {
                         self.settings = next;
-                        self.update(Update::Config(
-                            self.settings.config(self.kind, &self.models),
-                        ));
+                        let config = self.settings.config(self.kind, &self.models);
+                        self.update(Update::Config(config));
                     }
                     Err(e) => self.update(Update::Refused(e.clone())),
                 }
@@ -625,6 +621,10 @@ impl Live {
                 }
             },
             Request::Terminate => {
+                if let Err(why) = result {
+                    let note = format!("Could not stop the background command: {why}");
+                    self.update(Update::Note(note));
+                }
                 self.list_tasks()?;
             }
         }

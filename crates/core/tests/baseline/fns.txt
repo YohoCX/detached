@@ -17,7 +17,7 @@ crates/core/src/git/log.rs stream 173
 crates/core/src/git/runner.rs once 156
 crates/core/src/plugins/mcp.rs ensure_server 141
 crates/core/src/plugins/validate.rs manifest 214
-crates/core/src/processes/gate.rs run_check 152
+crates/core/src/processes/gate.rs run_check 150
 crates/core/src/sessions/acceptance.rs accept 122
 crates/core/src/sessions/acceptance/draft.rs one_turn 195
 crates/kernel/src/calls/serve.rs serve_request 139
@@ -26,6 +26,6 @@ crates/kernel/src/council/fixes.rs action 153
 crates/kernel/src/council/launch.rs start 162
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/pty.rs spawn 158
-crates/kernel/src/remote/client.rs follow 185
+crates/kernel/src/remote/client.rs follow 167
 crates/kernel/src/session/open.rs start 121
 crates/kernel/src/session/work.rs start 133

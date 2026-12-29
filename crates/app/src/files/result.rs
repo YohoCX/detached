@@ -97,16 +97,18 @@ pub(super) fn forget_file(scope: &ScopeId, path: &str, cx: &mut App) {
         let tab = tab.read(cx);
         !tab.archived() && doc_path(&tab.doc).as_deref() == Some(path)
     });
-    if !still_open && let Some(all) = cx.try_global_mut::<Results>() {
-        all.0.retain(|(s, p, _), _| s != scope || p != path);
+    if !still_open {
+        cx.default_global::<Results>()
+            .0
+            .retain(|(s, p, _), _| s != scope || p != path);
     }
 }
 
 /// Drops all cached run results belonging to `scope`.
 pub(crate) fn forget_workspace(scope: &ScopeId, cx: &mut App) {
-    if let Some(all) = cx.try_global_mut::<Results>() {
-        all.0.retain(|(s, _, _), _| s != scope);
-    }
+    cx.default_global::<Results>()
+        .0
+        .retain(|(s, _, _), _| s != scope);
 }
 
 #[derive(Clone, Copy)]

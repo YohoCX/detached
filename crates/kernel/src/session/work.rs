@@ -11,6 +11,7 @@ use detached_core::plugins::PluginFilter;
 use detached_core::run_record::{self, Estimate, Scope};
 use detached_core::said::Why;
 use detached_core::sessions;
+use detached_core::sessions::tasks::Stuck;
 use detached_core::settings::WorkLimit;
 use detached_core::types::RepoInfo;
 use futures::StreamExt;
@@ -32,13 +33,15 @@ pub(super) fn settings_broken(cx: &App) -> bool {
         || s.invalid::<detached_core::council::marks::Council>(detached_core::council::marks::BLOCK)
 }
 
-pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
+pub(super) fn policy(cx: &App) -> Result<CouncilStart, Stuck> {
     if settings_broken(cx) {
-        return Err("Could not read settings.json.".into());
+        return Err(Stuck::Error(Error::Other(
+            "Could not read settings.json.".into(),
+        )));
     }
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
     match config.council {
-        CouncilStart::Never => Err("The user does not let agents start workers.".into()),
+        CouncilStart::Never => Err(Stuck::Forbidden),
         other => Ok(other),
     }
 }
@@ -245,7 +248,7 @@ pub(super) fn start(
         if !me.read(cx).same_turn(Some(at)) {
             return Err(CANCELLED.to_string());
         }
-        self::policy(cx)
+        self::policy(cx).map_err(|why| why.to_agent())
     };
     if let Err(e) = policy(&me, cx) {
         return Task::ready(Err(e));

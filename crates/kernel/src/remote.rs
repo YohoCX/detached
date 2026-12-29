@@ -52,13 +52,21 @@ impl Version {
             protocol: 18,
             build: env!("CARGO_PKG_VERSION").into(),
             plugin_files: true,
-            level: 2,
+            level: 3,
         }
     }
 
     /// Builds that speak the same protocol link; the build is only shown.
     pub fn compatible(&self) -> bool {
         self.protocol == Self::current().protocol
+    }
+
+    /// Words for `self` when its protocol does not match `other`.
+    pub fn mismatch(&self, other: &Self) -> String {
+        format!(
+            "This computer has version {}, the other one {}. Update the older one.",
+            self.build, other.build
+        )
     }
 }
 
@@ -70,6 +78,8 @@ pub struct NetEndpoint {
     pub mapping_varies_v6: Option<bool>,
     pub preferred_relay: Option<String>,
     pub relay_latencies: BTreeMap<String, Option<u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub relay_errors: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,7 +133,7 @@ pub fn serve_relay_enroll(
     cx.set_global(EnrollProvider(Rc::new(handler)));
 }
 
-pub(crate) fn host_info(cx: &App) -> HostInfo {
+pub fn host_info(cx: &App) -> HostInfo {
     let log = logger::path(&crate::core(cx).data_dir);
     let info = match cx.try_global::<InfoProvider>() {
         Some(provider) => (provider.0)(cx),
@@ -263,7 +273,8 @@ pub(crate) async fn serve_knock(
         Some(endpoint) if asks.version.compatible() => {
             cx.update(|cx| devices::knock(cx, endpoint, asks)).await
         }
-        _ => Err(protocol()),
+        Some(_) => Err(Error::Other(asks.version.mismatch(&Version::current()))),
+        None => Err(protocol()),
     };
     let (knock, mut resolution) = match result {
         Ok(pairing) => pairing,
@@ -305,9 +316,7 @@ pub(crate) async fn within<T>(
     let timer = cx.background_executor().timer(duration);
     pin_mut!(future);
     match select(timer, future).await {
-        Either::Left(_) => Err(Error::Other(
-            "The other machine did not answer in time".into(),
-        )),
+        Either::Left(_) => Err(Error::Link("The other machine did not answer in time")),
         Either::Right((result, _)) => result,
     }
 }

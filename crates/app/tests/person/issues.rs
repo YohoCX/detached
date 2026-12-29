@@ -496,6 +496,52 @@ fn a_board_rolls_one_way_at_a_time() {
     me.sees("Extra 4");
 }
 
+everywhere!(
+    a_branch_from_an_issue_tells_checkout_failures_and_skips_read_only_repos,
+    |place| {
+        let (me, _tracker) = &mut tracked(place, |sb, _, _| {
+            common::pushed(sb, "api");
+            let ws = common::mission::workspace(sb);
+            let github = sb.path("repos/github").display().to_string();
+            detached_core::api::set_repo_read_only(&sb.state, ws, github, true).unwrap();
+            let gitlab = sb.path("repos/gitlab");
+            sb.git(&gitlab, &["switch", "-qc", "side"]);
+            sb.commit(&gitlab, "README.md", "side\n", "Side");
+            sb.git(&gitlab, &["switch", "-q", "feature"]);
+            sb.commit(&gitlab, "README.md", "feature\n", "Feature");
+            let _ = detached_core::git::runner::run(
+                &sb.state.env(),
+                &gitlab,
+                &["merge", "side"],
+                detached_core::git::runner::Kind::Write,
+                detached_core::git::runner::Opts::default(),
+            );
+        });
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.press("Branch");
+        me.sees("gitlab");
+        me.sees("api");
+        me.sees_no("github");
+        me.press_line("gitlab");
+        me.sees("Checkout of DET-101-fix-login-timeout-on-slow-networks refused");
+        me.sees_no("Created branch");
+        let on = me
+            .sb
+            .git(&me.sb.path("repos/gitlab"), &["branch", "--show-current"]);
+        assert_eq!(on, "feature");
+        me.goes_to("Repositories");
+        for repo in ["gitlab", "api"] {
+            me.menu_of(repo);
+            me.press("Read only");
+        }
+        me.goes_to("Issues");
+        me.press("Branch");
+        me.sees("No writable repository");
+    }
+);
+
 #[test]
 fn hidden_selection_is_not_moved_or_opened_on_the_board() {
     let (me, tracker) = &mut issues(Place::Here, |_| ());

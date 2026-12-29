@@ -299,14 +299,14 @@ impl Repository {
 
 /// Asks where the repository is now.
 pub(super) fn locate(scope: Scope, path: String, window: &mut Window, cx: &mut App) {
-    let picked = cx.prompt_for_paths(PathPromptOptions {
+    let options = PathPromptOptions {
         files: false,
         directories: true,
         multiple: false,
         prompt: None,
-    });
+    };
     crate::spawn_window(window, cx, async move |cx| {
-        let Ok(Ok(Some(paths))) = picked.await else {
+        let Some(paths) = crate::util::ask_paths(options, cx).await else {
             return;
         };
         let now = paths.first().map(|p| p.to_string_lossy().into_owned());

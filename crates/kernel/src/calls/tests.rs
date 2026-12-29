@@ -760,6 +760,50 @@ fn an_edit_this_version_does_not_know_is_refused_in_words(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn incompatible_version_calls_name_both_builds(cx: &mut TestAppContext) {
+    let _app = crate::boot(cx);
+    let old = Version {
+        protocol: Version::current().protocol - 1,
+        build: "0.10.0".into(),
+        ..Version::current()
+    };
+    let want = old.mismatch(&Version::current());
+
+    let (mut client, host) = Pipe::pair();
+    let _served = cx.update(|cx| serve_local(cx, host));
+    let devices: std::result::Result<crate::remote::devices::Reply, String> =
+        cx.foreground_executor().block_test(async {
+            client
+                .send(&Request::Devices {
+                    version: old.clone(),
+                    command: crate::remote::devices::Command::List,
+                })
+                .await
+                .unwrap();
+            client.recv().await.unwrap()
+        });
+    assert_eq!(devices.err().as_deref(), Some(want.as_str()));
+
+    let (mut client, host) = Pipe::pair();
+    let _served = cx.update(|cx| serve_local(cx, host));
+    let start: Response = cx.foreground_executor().block_test(async {
+        client
+            .send(&Request::Start {
+                id: 9,
+                workspace: "workspace".into(),
+                version: old,
+                ticket: None,
+                call: Box::new(Call::CancelOp { op: 1 }),
+                cancelled: false,
+            })
+            .await
+            .unwrap();
+        client.recv().await.unwrap()
+    });
+    assert!(matches!(start.reply, Reply::Refused(why) if why == want));
+}
+
+#[gpui::test]
 fn findings_of_a_repository_outside_the_workspace_are_not_touched_from_afar(
     cx: &mut TestAppContext,
 ) {
@@ -811,6 +855,155 @@ fn a_file_goes_as_its_text_a_picture_or_a_link() {
         assert_eq!(file.outside, !name.starts_with("repo"), "{name}");
     }
     assert!(Attachment::load(dir.path(), &repo).is_err());
+}
+
+fn write_codex_rollout(sb: &Sandbox, id: &str, cwd: &str, message: &str) {
+    let dir = sb.path("codex/sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl"));
+    let meta = serde_json::json!({"type": "session_meta", "payload": {"cwd": cwd}});
+    let turn = serde_json::json!({
+        "type": "event_msg",
+        "payload": {"type": "user_message", "message": message}
+    });
+    std::fs::write(file, format!("{meta}\n{turn}\n")).unwrap();
+}
+
+#[gpui::test]
+fn unarchiving_a_chat_whose_folder_is_gone_is_refused(cx: &mut TestAppContext) {
+    use detached_core::chat_index;
+
+    let sb = Sandbox::new();
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("CODEX_HOME".into(), sb.path("codex").display().to_string()));
+    let gone = sb.path("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let gone_str = gone.display().to_string();
+    let id = "00000000-0000-0000-0000-000000000001";
+    write_codex_rollout(&sb, id, &gone_str, "Hello");
+    chat_index::created_in(&sb.state, id, "codex", Some(&gone_str)).unwrap();
+    chat_index::archive(&sb.state, id, true).unwrap();
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let _dir = boot(cx, sb);
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let edit = HistoryEdit {
+        provider: "codex".into(),
+        repo: gone_str,
+        id: id.into(),
+        archived: Some(false),
+    };
+    let task = cx.read(|cx| scope.edit_chat_history(cx, edit));
+    let err = cx
+        .foreground_executor()
+        .block_test(task)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "Its folder is gone, the conversation can only be read");
+    let core = cx.read(|cx| crate::core(cx).clone());
+    assert!(chat_index::index(&core)[id].archived);
+}
+
+#[gpui::test]
+fn opening_a_mission_chat_does_not_fall_back_to_a_blank_chat_when_its_past_chat_cannot_open(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::chat_index::{self, Home};
+    use detached_core::sessions;
+
+    let sb = Sandbox::new();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.vars
+            .push(("CODEX_HOME".into(), sb.path("codex").display().to_string()));
+        env.vars.push((
+            "CLAUDE_CONFIG_DIR".into(),
+            sb.path("claude").display().to_string(),
+        ));
+    }
+    let (ws, empty_set) = sessions::new_mission(&sb.state, None).unwrap();
+    let (_, disabled_set) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+    let (_, missing_set) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+
+    let disabled_dir = sessions::chat_root(&sb.state, &ws, &disabled_set.id)
+        .unwrap()
+        .join("c1");
+    std::fs::create_dir_all(&disabled_dir).unwrap();
+    let disabled_cwd = disabled_dir.display().to_string();
+    let disabled_id = "00000000-0000-0000-0000-000000000002";
+    write_codex_rollout(&sb, disabled_id, &disabled_cwd, "Earlier");
+    chat_index::created_in(&sb.state, disabled_id, "codex", Some(&disabled_cwd)).unwrap();
+    chat_index::place(
+        &sb.state,
+        disabled_id,
+        &disabled_cwd,
+        Home {
+            workspace: ws.clone(),
+            session: disabled_set.id.clone(),
+            provider: Some("codex".into()),
+            ..Home::default()
+        },
+    )
+    .unwrap();
+
+    let missing_dir = sessions::chat_root(&sb.state, &ws, &missing_set.id)
+        .unwrap()
+        .join("c2");
+    std::fs::create_dir_all(&missing_dir).unwrap();
+    let missing_cwd = missing_dir.display().to_string();
+    let missing_id = "00000000-0000-0000-0000-000000000003";
+    chat_index::created_in(&sb.state, missing_id, "claude", Some(&missing_cwd)).unwrap();
+    chat_index::place(
+        &sb.state,
+        missing_id,
+        &missing_cwd,
+        Home {
+            workspace: ws.clone(),
+            session: missing_set.id.clone(),
+            provider: Some("claude".into()),
+            ..Home::default()
+        },
+    )
+    .unwrap();
+
+    let _dir = boot(cx, sb);
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let open = |workset: &str, cx: &mut TestAppContext| {
+        let task = cx.read(|cx| {
+            scope.open_chat(
+                cx,
+                OpenChat::New {
+                    workset: workset.into(),
+                    repo: None,
+                    prompt: None,
+                },
+            )
+        });
+        cx.foreground_executor().block_test(task)
+    };
+
+    let err = open(&disabled_set.id, cx).err().unwrap().to_string();
+    assert_eq!(err, "This agent is disabled on the host");
+    cx.read(|cx| {
+        assert!(
+            crate::chat::all(scope.id(), cx).all(|c| !c.read(cx).owned_by(&ws, &disabled_set.id))
+        );
+    });
+
+    let err = open(&missing_set.id, cx).err().unwrap().to_string();
+    assert_eq!(err, "The conversation is no longer available");
+    cx.read(|cx| {
+        assert!(
+            crate::chat::all(scope.id(), cx).all(|c| !c.read(cx).owned_by(&ws, &missing_set.id))
+        );
+    });
+
+    let opened = open(&empty_set.id, cx).unwrap();
+    assert_eq!(opened.workset, empty_set.id);
 }
 
 #[gpui::test]

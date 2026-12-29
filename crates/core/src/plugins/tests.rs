@@ -1024,6 +1024,60 @@ fn mcp_spec_expands_plugin_dir_uses_plugin_cwd_and_remove_clears_secrets() {
 }
 
 #[test]
+fn remove_stops_when_secrets_cannot_be_deleted() {
+    use crate::accounts::store::TokenStore;
+
+    struct Locked;
+    impl TokenStore for Locked {
+        fn get(&self, _: &str) -> Result<Option<String>> {
+            Err(other("locked"))
+        }
+        fn set(&self, _: &str, _: &str) -> Result<()> {
+            Err(other("locked"))
+        }
+        fn delete(&self, _: &str) -> Result<()> {
+            Err(other("locked"))
+        }
+    }
+
+    let mut sb = sandbox();
+    let dir = sb.path("src/sec-demo");
+    put(
+        &dir.join("plugin.toml"),
+        "detached = 2\nid = \"sec-demo\"\nname = \"Sec Demo\"\n[[secrets]]\nname = \"TOK\"\ntitle = \"Tok\"\n",
+    );
+    let p = ready(&sb, &dir);
+    crate::secrets::save_plugin(
+        &sb.state,
+        &Scope::Global,
+        "sec-demo",
+        &[("TOK".into(), Some("secret-val".into()))],
+    )
+    .unwrap();
+
+    let keys = sb.state.tokens.clone();
+    sb.state.tokens = Arc::new(Locked);
+    let failed = err(remove(&sb.state, &p));
+    assert!(failed.contains("credential store"), "{failed}");
+    assert!(p.dir.exists());
+    assert_eq!(list(&sb.state, None).unwrap().len(), 1);
+    assert!(block(&sb)["global"].get("sec-demo").is_some());
+
+    sb.state.tokens = keys;
+    assert_eq!(
+        crate::secrets::plugin_names(&sb.state, &Scope::Global, "sec-demo").unwrap(),
+        ["TOK"]
+    );
+    remove(&sb.state, &p).unwrap();
+    assert!(!p.dir.exists());
+    assert!(
+        crate::secrets::plugin_names(&sb.state, &Scope::Global, "sec-demo")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_skill_only_plugin_requires_consent_and_fixture_has_local_postgres_skill() {
     let sb = sandbox();
     let dir = folder(&sb, "docs-only", "");

@@ -639,4 +639,24 @@ impl Session {
             .unwrap()
             .store(true, Ordering::SeqCst);
     }
+
+    pub(crate) fn end_reason(&self) -> Option<String> {
+        self.failure
+            .as_ref()
+            .map(|f| f.text.clone())
+            .or_else(|| match &self.state {
+                State::Ended(end) => Some(end.clone().reason()),
+                _ => None,
+            })
+    }
+}
+
+impl End {
+    pub(crate) fn reason(self) -> String {
+        match self {
+            Self::Crashed(e) | Self::Failed(e) => e,
+            Self::Trust => "Its tree's agent settings changed.".into(),
+            Self::Closed | Self::Hibernated => "Its session closed.".into(),
+        }
+    }
 }

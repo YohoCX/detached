@@ -82,7 +82,11 @@ pub(super) fn machines(notes: &[MachineNote]) -> Option<impl IntoElement + use<>
         MachineNote::AsOf { name, saved_at_ms } => {
             format!("{name}: as of {}", at(saved_at_ms / 1000, now()))
         }
-        MachineNote::Missing { name } => format!("{name} could not be reached"),
+        MachineNote::Missing { name, why: None } => format!("{name} could not be reached"),
+        MachineNote::Missing {
+            name,
+            why: Some(why),
+        } => format!("{name}: {why}"),
     };
     let line = notes.iter().map(words).collect::<Vec<_>>().join(" · ");
     (!line.is_empty()).then(|| {

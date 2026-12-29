@@ -281,6 +281,103 @@ async fn own_relay_enrollment_admission_and_roster_sync_recover_a_lost_reply() {
 }
 
 #[tokio::test]
+async fn own_relay_records_403_and_409_and_clears_once_accepted() {
+    use std::sync::atomic::AtomicU16;
+
+    let (certs, tls) = self_signed_tls_certs_and_config();
+    let builder = || builder().ca_tls_config(CaTlsConfig::custom_roots(certs.clone()));
+    let (host, _) = loopback(builder(), relays(vec![])).await;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let relay = own(format!("https://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap());
+    let code = Arc::new(AtomicU16::new(StatusCode::FORBIDDEN.as_u16()));
+    let status = code.clone();
+    let _fixture = AbortOnDropHandle::new(tokio::spawn(async move {
+        let acceptor = TlsAcceptor::from(Arc::new(tls));
+        let mut clients = JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = clients.join_next(), if !clients.is_empty() => {}
+                accepted = listener.accept() => {
+                    let (tcp, _) = accepted.unwrap();
+                    let (acceptor, status) = (acceptor.clone(), status.clone());
+                    clients.spawn(async move {
+                        let stream = acceptor.accept(tcp).await.unwrap();
+                        let service = service_fn(
+                            move |request: hyper::Request<hyper::body::Incoming>| {
+                                let status = status.clone();
+                                async move {
+                                    let _ = request.into_body().collect().await;
+                                    let raw = status.load(Ordering::SeqCst);
+                                    let code = StatusCode::from_u16(raw).unwrap();
+                                    let reply = Response::builder()
+                                        .status(code)
+                                        .body(Full::new(Bytes::new()))
+                                        .unwrap();
+                                    Ok::<_, std::io::Error>(reply)
+                                }
+                            },
+                        );
+                        let _ = http1::Builder::new()
+                            .serve_connection(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            }
+        }
+    }));
+
+    let mut watch = host.watch_relay_sync();
+    let mut roster = Roster {
+        revision: 1,
+        enabled: true,
+        devices: Default::default(),
+    };
+    host.sync_roster(vec![relay.clone()], roster.clone());
+    timeout(
+        WAIT,
+        watch.wait_for(|m| m.get(&relay.url) == Some(&RelaySync::UnknownHost)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        host.relay_errors()
+            .get(relay.url.as_str())
+            .map(String::as_str),
+        Some("It does not know this computer any more, add it again")
+    );
+
+    code.store(StatusCode::CONFLICT.as_u16(), Ordering::SeqCst);
+    roster.revision += 1;
+    host.sync_roster(vec![relay.clone()], roster.clone());
+    timeout(
+        WAIT,
+        watch.wait_for(|m| m.get(&relay.url) == Some(&RelaySync::Conflict)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(host.relay_errors().contains_key(relay.url.as_str()));
+
+    code.store(StatusCode::NO_CONTENT.as_u16(), Ordering::SeqCst);
+    roster.revision += 1;
+    host.sync_roster(vec![relay.clone()], roster);
+    timeout(
+        WAIT,
+        watch.wait_for(|m| m.get(&relay.url) == Some(&RelaySync::Ok)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(host.relay_errors().is_empty());
+    host.close().await;
+}
+
+#[tokio::test]
 async fn own_relay_grant_tolerates_clock_skew_and_sync_now_waits_for_relay() {
     let (certs, tls) = self_signed_tls_certs_and_config();
     let builder = || builder().ca_tls_config(CaTlsConfig::custom_roots(certs.clone()));

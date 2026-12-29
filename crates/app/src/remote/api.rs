@@ -560,19 +560,19 @@ pub fn client_network(cx: &App) -> NetEndpoint {
     let Some(transport) = cx.try_global::<Transport>() else {
         return NetEndpoint::default();
     };
-    if let Some(report) = transport
+    if let Some(net) = transport
         .client
         .try_lock()
-        .and_then(|g| g.as_ref().map(Link::network_report))
+        .and_then(|g| g.as_ref().map(|l| net_endpoint(l.network_report(), l)))
     {
-        return net_endpoint(report);
+        return net;
     }
-    if let Some(report) = transport
+    if let Some(net) = transport
         .host
         .try_lock()
-        .and_then(|g| g.as_ref().map(Link::network_report))
+        .and_then(|g| g.as_ref().map(|l| net_endpoint(l.network_report(), l)))
     {
-        return net_endpoint(report);
+        return net;
     }
     NetEndpoint::default()
 }

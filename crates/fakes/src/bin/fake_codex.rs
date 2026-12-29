@@ -143,6 +143,11 @@ impl Fake {
                 }
                 json!({"data": tasks})
             }
+            Some("thread/backgroundTerminals/terminate")
+                if self.home.join("refuse-terminate").exists() =>
+            {
+                return error(id, "terminate refused");
+            }
             Some("thread/backgroundTerminals/terminate") => {
                 let process_id = p["processId"].as_str().and_then(|id| id.parse().ok());
                 let terminated = self

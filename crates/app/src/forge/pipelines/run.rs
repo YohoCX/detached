@@ -15,7 +15,7 @@ use kit::patterns::{said, sheet};
 use kit::tokens::space;
 
 use super::super::named;
-use super::Pipelines;
+use super::{ActNote, Pipelines, RetryAct};
 use crate::repos::{Chosen, branch_button, branch_pick, short_names};
 
 pub(super) struct RunForm {
@@ -127,6 +127,9 @@ impl Pipelines {
         if candidates.is_empty() {
             return;
         }
+        if self.note.take().is_some() {
+            cx.notify();
+        }
         self.asking = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut outcome = None;
             for repo in candidates {
@@ -156,16 +159,24 @@ impl Pipelines {
                         let setup = hosts
                             .and_then(|h| h.setup.as_ref())
                             .map(ToString::to_string);
-                        this.note = Some(setup.unwrap_or_else(|| {
+                        let error = setup.unwrap_or_else(|| {
                             let name = Workspace::get(cx).name_of_in(this.scope.id(), &repo);
                             format!("{name} has no account or no remote to run pipelines with")
-                        }));
+                        });
+                        this.note = Some(ActNote { error, retry: None });
                     }
                     Ok(Some(form)) => {
                         this.note = None;
                         this.mount_run_form(repo, form, window, cx);
                     }
-                    Err(e) => this.note = Some(e.to_string()),
+                    Err(e) => {
+                        let error = e.to_string();
+                        super::super::note_login(this.scope.id(), &error, cx);
+                        this.note = Some(ActNote {
+                            error,
+                            retry: Some(RetryAct::OpenRun(repo)),
+                        });
+                    }
                 }
                 cx.notify();
             });
@@ -331,7 +342,10 @@ impl Pipelines {
             .busy(self.busy || self.asking.is_some())
             .grey(why)
             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)));
-        let error = self.note.clone().map(|e| said("run.error", e, Tone::Bad));
+        let error = self
+            .note
+            .as_ref()
+            .map(|n| said("run.error", n.error.clone(), Tone::Bad));
         sheet("run.form", "Run pipeline", close)
             .children(self.run_project_field(f, cx))
             .child(self.run_branch_field(f, cx))

@@ -176,15 +176,29 @@ impl Workspace {
 
     /// Removes a remote scope; the window that shows it returns to a local workspace.
     pub fn remove_scope(id: &ScopeId, cx: &mut App) {
+        let _ = Self::leave_scope(id, None, cx);
+    }
+
+    /// Removes a remote scope; a window showing it moves to `next`, else returns to a local
+    /// workspace. Returns whether a window was showing `id`.
+    pub fn leave_scope(id: &ScopeId, next: Option<Scope>, cx: &mut App) -> bool {
         if id.is_local() {
-            return;
+            return false;
         }
-        Self::update_showing(id, cx, Self::go_home);
+        let mut moved = false;
+        Self::update_showing(id, cx, |w, cx| {
+            moved = true;
+            match next {
+                Some(scope) => w.open_scope(scope, cx),
+                None => w.go_home(cx),
+            }
+        });
         let sources = Self::sources(cx);
         if sources.update(cx, |s, _| s.0.remove(id)).is_some() {
             crate::waiting::clear_scope(id, cx);
             Self::redraw(cx, |_| true);
         }
+        moved
     }
 
     fn go_home(&mut self, cx: &mut Context<Self>) {

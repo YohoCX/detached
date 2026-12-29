@@ -265,7 +265,7 @@ pub fn apply(
     apply_row(core, job, selection, action).unwrap_or_else(|e| Outcome::Failed(e.to_string()))
 }
 
-fn apply_row(
+pub fn apply_row(
     core: &AppState,
     job: super::Job<'_>,
     expected: &Selection,
@@ -305,6 +305,7 @@ fn apply_row(
             .ok_or_else(|| Error::Other(row.commit.as_ref().err().cloned().unwrap_or_default()))?;
         if current.base != expected.base
             || current.commit != expected.commit
+            // A request may go into another branch than the one the work began at.
             || current.target != expected.target && !matches!(action, Action::Publish { .. })
         {
             return Err(err(

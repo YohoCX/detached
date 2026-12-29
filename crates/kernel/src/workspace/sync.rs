@@ -385,7 +385,7 @@ impl Sources {
             r.update(cx, |r, cx| {
                 let moved = r.status().is_some() && head(r.status()) != new;
                 let changed = r.status != status;
-                r.status = status;
+                r.set_status(status);
                 cx.notify();
                 (moved, changed)
             })

@@ -793,6 +793,37 @@ fn a_council_beyond_a_lost_line_is_told_as_old() {
     me.sees("Nothing found in this round.");
 }
 
+everywhere!(
+    a_fix_cut_off_waits_and_an_answer_without_commits_is_kept,
+    |place| {
+        let (me, _topic) = &mut finds(place);
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.press("Start");
+        me.sees("Six is too much");
+        role(&me.sb, "f1", DONE);
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.types("\nfake: write src/retry.rs mended; commit Mend it; write src/wip.txt partial; limited-until 4102444800\n");
+        me.press("Start");
+        me.sees("cut off");
+        me.sees("not committed");
+        me.sees_no("re-check passed");
+        me.sees_no("re-check running");
+        me.press("Re-check");
+        me.sees("re-check passed: fix ready");
+        me.press("Throw away");
+        me.press_by("Cancel", "Throw away");
+        me.sees_no("re-check passed");
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.types("\nfake: say The caller already caps retries at six.\n");
+        me.press("Start");
+        me.sees("The caller already caps retries at six.");
+    }
+);
+
 everywhere!(a_question_stays_when_its_council_cannot_start, |place| {
     let (me, topic) = &mut finds(place);
     me.press("Start a Council");

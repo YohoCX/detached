@@ -65,6 +65,7 @@ impl Today {
             cx.observe_global::<kernel::chat::Chats>(|_, cx| cx.notify()),
             kernel::council::live::observe_all(cx, |_, cx| cx.notify()),
             kernel::council::fixes::observe_all(cx, |_, cx| cx.notify()),
+            acceptance::observe_all(cx, |_, cx| cx.notify()),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         ];
         Self {

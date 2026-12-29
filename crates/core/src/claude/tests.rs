@@ -1637,6 +1637,94 @@ fn a_full_fable_window_holds_fable_and_not_opus() {
 }
 
 #[test]
+fn a_refused_switch_without_ack_reports_refusal_and_a_closed_session_errors() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"lacks":["set_model","apply_flag_settings","set_permission_mode"]}"#,
+    )
+    .unwrap();
+    let mut spec = chat(&run);
+    spec.mode = "auto".into();
+    spec.effort = Some("low".into());
+    let s = open(&run, &spec).unwrap();
+    s.0.set(Setting::Model("haiku".into())).unwrap();
+    s.0.set(Setting::Effort("high".into())).unwrap();
+    s.0.set(Setting::Mode("ask".into())).unwrap();
+    let (said, events) = turn(&s, "model; effort");
+    assert_eq!(said, "default autoeffort low");
+    let refused: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Update(Update::Refused(why)) => Some(why.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert!(refused[0].contains("set_model"), "{refused:?}");
+    assert!(refused[1].contains("apply_flag_settings"), "{refused:?}");
+    assert!(refused[2].contains("set_permission_mode"), "{refused:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Update(Update::Lacks(Piece::Effort))))
+    );
+    s.0.kill();
+    until(&s.1, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
+    assert!(s.0.set(Setting::Model("haiku".into())).is_err());
+}
+
+#[test]
+fn a_refused_stop_task_reports_a_note_and_only_unsupported_drops_the_piece() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"refuse_stop":"task still busy"}"#,
+    )
+    .unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.stop_task("t1");
+    let (said, events) = turn(&s, "say ok");
+    assert_eq!(said, "ok");
+    let notes: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Update(Update::Note(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("task still busy")),
+        "{notes:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Update(Update::Lacks(Piece::StopTask))))
+    );
+    drop(s);
+
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"lacks":["stop_task"]}"#,
+    )
+    .unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.stop_task("t1");
+    let (said, events) = turn(&s, "say ok");
+    assert_eq!(said, "ok");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Update(Update::Lacks(Piece::StopTask))))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Update(Update::Note(text)) if text.contains("unsupported_request: stop_task")
+    )));
+}
+
+#[test]
 fn a_context_usage_that_comes_after_the_next_turn_is_not_told() {
     let run = boot();
     let config = run.sb.dir.path().join("claude-config");

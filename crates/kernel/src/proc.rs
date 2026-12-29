@@ -41,7 +41,7 @@ pub const LOG: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum State {
-    /// Not started yet.
+    /// Not running, or stopped when asked.
     Stopped,
     Starting,
     Running,
@@ -65,6 +65,7 @@ pub struct Proc {
     log_reset: u64,
     mirrored_running: Option<bool>,
     run: Option<Run>,
+    asked: bool,
     /// Bumped by each stop: a start or restart from before one does not run.
     stops: u64,
     /// Spawns and stops under way.
@@ -90,6 +91,7 @@ impl Proc {
             log_reset: 0,
             mirrored_running: None,
             run: None,
+            asked: false,
             stops: 0,
             busy: 0,
             idle: vec![],
@@ -135,7 +137,10 @@ impl Proc {
                 }
                 Output::Exit(code) => {
                     status = true;
-                    self.state = State::Exited(code);
+                    self.state = match self.asked {
+                        true => State::Stopped,
+                        false => State::Exited(code),
+                    };
                     self.run = None;
                 }
             }
@@ -189,6 +194,8 @@ pub fn init(cx: &mut App) {
             .filter_map(|p| {
                 p.update(cx, |p, _| {
                     p.stops += 1;
+                    p.asked = true;
+                    p.state = State::Stopped;
                     p._drain = None;
                     p.run.take()
                 })
@@ -587,7 +594,7 @@ fn run(
     }
     p.update(cx, |p, cx| {
         (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
-        p.workspace = ws.clone();
+        (p.asked, p._drain, p.workspace) = (false, None, ws.clone());
         p.busy += 1;
         (p._drain, p.log, p.open) = (None, VecDeque::new(), false);
         p.log_revision += 1;
@@ -651,6 +658,7 @@ fn run(
 fn halt(cx: &mut App, p: Entity<Proc>) -> Task<u64> {
     let (stops, busy) = p.update(cx, |p, _| {
         p.stops += 1;
+        p.asked |= p.busy > 0 || p.running();
         let busy = (p.busy > 0).then(|| {
             let (tx, rx) = oneshot::channel();
             p.idle.push(tx);
@@ -667,13 +675,17 @@ fn halt(cx: &mut App, p: Entity<Proc>) -> Task<u64> {
             }
             let stopper = p.update(cx, |p, _| {
                 let stopper = p.run.as_ref().map(Run::stopper);
-                p.busy += stopper.is_some() as u32;
+                if stopper.is_some() {
+                    p.asked = true;
+                    p.busy += 1;
+                }
                 stopper
             });
             if let Some(stopper) = stopper {
                 cx.update(|cx| blocking::run(cx, move || stopper.stop()))
                     .await;
                 p.update(cx, |p, cx| {
+                    p.state = State::Stopped;
                     p.run = None;
                     p.done();
                     changed(cx);

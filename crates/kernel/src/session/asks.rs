@@ -280,6 +280,7 @@ impl Session {
                 let auto = Model::find(&self.models, &m).is_some_and(|m| m.auto);
                 if self.spec.mode == AUTO
                     && auto
+                    && self.option("mode") != Some(AUTO)
                     && let Err(e) = o.set(Setting::Mode(AUTO.into()))
                 {
                     self.note(e.to_string());

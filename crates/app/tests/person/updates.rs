@@ -182,6 +182,22 @@ fn a_machine_that_serves_is_updated_and_restarted_only_after_a_yes() {
     });
 }
 
+#[test]
+fn a_failed_update_install_from_the_menu_tells_the_person() {
+    let me = &mut Person::at(Place::Here, |_| {});
+    let _served = installed(me);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    me.sees("Restart now");
+    me.press("Back");
+    me.sees("Version 9.9.9 is ready");
+    me.press("Restart");
+    me.sees("Update to 9.9.9 failed");
+    me.sees("Update failed:");
+    me.sees("Stays until dismissed");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_update_names_a_running_terminal_command_and_not_an_idle_prompt() {

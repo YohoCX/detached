@@ -88,10 +88,17 @@ impl Edit {
         }
     }
 
-    pub fn add(title: String, state: State) -> Self {
+    pub fn add(text: String, state: State) -> Self {
+        let trimmed = text.trim();
+        let (title, brief) = if trimmed.chars().count() > TITLE_MAX {
+            (short_title(trimmed), Some(trimmed.to_owned()))
+        } else {
+            (text, None)
+        };
         Self {
             items: vec![Item {
                 title: Some(title),
+                brief,
                 state: Some(state),
                 ..Item::default()
             }],
@@ -168,6 +175,23 @@ impl Edit {
 }
 
 const TITLE_MAX: usize = 80;
+
+fn short_title(text: &str) -> String {
+    let first = text.lines().next().unwrap_or(text).trim();
+    if first.chars().count() <= TITLE_MAX {
+        return first.to_owned();
+    }
+    let cut = first
+        .char_indices()
+        .nth(TITLE_MAX - 1)
+        .map_or(first.len(), |(i, _)| i);
+    let head = &first[..cut];
+    let head = head
+        .rfind(char::is_whitespace)
+        .filter(|&i| i > 0)
+        .map_or(head, |i| head[..i].trim_end());
+    format!("{head}…")
+}
 
 fn check_titles(edit: &Edit) -> Result<()> {
     for item in &edit.items {

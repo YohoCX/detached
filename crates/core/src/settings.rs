@@ -601,12 +601,12 @@ impl AppState {
     /// Drops workspace `id` from the settings; its folders and repos stay where they are.
     pub fn remove_workspace(&self, id: String) -> Result<()> {
         let folders = crate::sessions::workspace_folders(self, &id);
+        crate::secrets::remove_workspace(self, &id)?;
         self.update_field("workspaces", |s| {
             s.workspaces.retain(|w| w.id != id);
             crate::knowledge::prune_workspace(s, &id);
             repo_defaults::prune_workspace(s, &id);
         })?;
-        let _ = crate::secrets::prune(self, &id);
         let _ = crate::chat_index::archive_workspace(self, &id, &folders);
         Ok(())
     }

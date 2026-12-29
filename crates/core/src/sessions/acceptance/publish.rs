@@ -102,7 +102,7 @@ pub(super) fn publish(
     let (remote, branch, track) = forge::push_source(core, checkout, &commit.branch, target)?;
     let remote = git::arg(&remote)?;
     send(core, checkout, &commit.sha, remote, &branch, job)?;
-    let mr = || {
+    let mr = || -> Result<_> {
         worktree::cancelled(job.cancel)?;
         if track {
             // `--set-upstream-to` refuses a branch that a narrow fetch does not bring.
@@ -125,8 +125,9 @@ pub(super) fn publish(
                 "The checked-out commit or its push branch changed.".into(),
             ));
         }
+        worktree::cancelled(job.cancel)?;
         if let Some(mr) = api::current_mr(core, path)? {
-            if mr.target_branch != target {
+            if mr.target_branch != new.target_branch {
                 return Err(Error::Other(format!(
                     "An MR for this branch already targets {}.",
                     mr.target_branch
@@ -148,9 +149,11 @@ pub(super) fn publish(
         worktree::cancelled(job.cancel)?;
         api::create_mr(core, path, new)
     };
-    Ok(Outcome::Published(
-        mr().map(Box::new).map_err(|e| e.to_string()),
-    ))
+    match mr() {
+        Ok(mr) => Ok(Outcome::Published(Ok(Box::new(mr)))),
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(e) => Ok(Outcome::Published(Err(e.to_string()))),
+    }
 }
 
 #[cfg(test)]
@@ -423,6 +426,59 @@ mod tests {
         let went = send(&sb, &ws, &set.id, &row(), &Action::Push);
         assert!(matches!(went, Outcome::Failed(_)), "{went:?}");
         assert_eq!(sb.git(&server, &["rev-parse", "main"]), main);
+    }
+
+    #[test]
+    fn publishing_releases_git_locks_before_forge_requests() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api").canonicalize().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let account = AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: base_url.clone(),
+            username: "tester".into(),
+            label: "Fake".into(),
+            token: Some("gitlab-token".into()),
+        };
+        api::save_account(&sb.state, account).unwrap();
+        let url = format!("{base_url}/group/api.git");
+        sb.git(&repo, &["remote", "set-url", "origin", &url]);
+        let bare = sb.path("origin.git").display().to_string();
+        sb.git(&repo, &["remote", "set-url", "--push", "origin", &bare]);
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        let folder = repo.display().to_string();
+        sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        let tree = sb.path("fix");
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", "fix", tree.to_str().unwrap()],
+        );
+        let tree = tree.canonicalize().unwrap();
+        let path = tree.display().to_string();
+        let set = sessions::adopt(&sb.state, &ws, "Fix", &[path]).unwrap();
+        sb.commit(&tree, "fix", "one", "Fix it");
+        let mut row = review(&sb.state, &ws, &set)[0].selection().unwrap();
+        row.target = Some("main".into());
+
+        let repo_lock = sb.state.locks.get(&repo);
+        let tree_lock = sb.state.locks.get(&tree);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf);
+            let free = (repo_lock.try_lock().is_ok(), tree_lock.try_lock().is_ok());
+            let reply = b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(reply);
+            free
+        });
+        let went = send(&sb, &ws, &set.id, &row, &request());
+        assert_eq!(server.join().unwrap(), (true, true));
+        assert!(matches!(went, Outcome::Published(Err(_))), "{went:?}");
     }
 
     #[test]

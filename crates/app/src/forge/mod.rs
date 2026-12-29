@@ -18,11 +18,13 @@ mod thread;
 pub use api::*;
 
 use detached_core::error::Error;
+use detached_core::said::Refusal;
 use gpui_kit::{
     AnyView, App, AppContext, Div, FocusHandle, Focusable, IntoElement, ParentElement,
     SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
+use kit::controls::{Button, button};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
@@ -32,6 +34,7 @@ use crate::panel::{self, Shelf, ToolSpec};
 use crate::util::now;
 use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
@@ -277,4 +280,25 @@ fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
 fn framed(inner: impl IntoElement) -> Div {
     let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
     row().w_full().justify_center().px(space::XL).child(inner)
+}
+
+pub(super) fn is_login(error: &str) -> bool {
+    matches!(Refusal::from(error), Refusal::Login(_))
+        || error
+            .split_once(": ")
+            .is_some_and(|(_, rest)| matches!(Refusal::from(rest), Refusal::Login(_)))
+}
+
+pub(super) fn note_login(scope: &ScopeId, error: &str, cx: &mut App) {
+    if is_login(error) {
+        crate::settings::mark_token_refused(scope, cx);
+    }
+}
+
+pub(super) fn error_action(id: &'static str, error: &str, retry: Button) -> Button {
+    if is_login(error) {
+        button(id, "Open Accounts").on_click(|_, _, cx| crate::settings::open(cx, "accounts"))
+    } else {
+        retry
+    }
 }

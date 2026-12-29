@@ -2199,6 +2199,41 @@ fn issue_comments_and_metadata_work_on_gitlab_and_github() {
 }
 
 #[test]
+fn refused_token_is_returned_as_refusal() {
+    let gl = gitlab(vec![
+        route(
+            "POST /gitlab/api/graphql",
+            401,
+            json!({"message": "401 Unauthorized"}),
+        ),
+        route(
+            &format!("GET {GL}/merge_requests"),
+            401,
+            json!({"message": "401 Unauthorized"}),
+        ),
+    ]);
+    let err = list_mrs(&gl.sb.state, &gl.repo, MrFilter::Open).unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    assert!(err.to_string().starts_with("401"), "{err}");
+
+    let gh = github(vec![
+        route(
+            "POST /ghe/api/graphql",
+            401,
+            json!({"message": "Bad credentials"}),
+        ),
+        route(
+            &format!("GET {GH}/pulls"),
+            401,
+            json!({"message": "Bad credentials"}),
+        ),
+    ]);
+    let err = list_mrs(&gh.sb.state, &gh.repo, MrFilter::Open).unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    assert!(err.to_string().starts_with("401"), "{err}");
+}
+
+#[test]
 fn a_limit_of_one_account_does_not_hold_back_another() {
     let limit = route(&format!("GET {GL}/merge_requests/1"), 429, json!({}));
     let mut routes = vec![limit.with("Retry-After", "60")];

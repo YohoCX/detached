@@ -57,6 +57,21 @@ enum BranchFilter {
 
 type JobMap = HashMap<(String, u64), (Project, PipelineStatus, Interest<Vec<Stage>>)>;
 
+#[derive(Clone)]
+pub(super) enum RetryAct {
+    Edit {
+        repo: String,
+        edit: Box<ForgeEdit>,
+        refresh_pipeline: Option<u64>,
+    },
+    OpenRun(String),
+}
+
+pub(super) struct ActNote {
+    pub(super) error: String,
+    pub(super) retry: Option<RetryAct>,
+}
+
 /// Pipelines for one repo or all session repos; with `mr`, that MR's pipelines alone.
 pub struct Pipelines {
     read_only: bool,
@@ -82,8 +97,8 @@ pub struct Pipelines {
     at: Option<keys::At>,
     /// The next frame scrolls there.
     reveal: bool,
-    /// The last action's error.
-    note: Option<String>,
+    /// The last action's error and how to repeat it.
+    note: Option<ActNote>,
     busy: bool,
     run: Option<run::RunForm>,
     /// What forms closed without Cancel had, for their next opening; in memory only, a value may
@@ -313,11 +328,18 @@ impl Pipelines {
         cx: &mut Context<Self>,
     ) {
         self.cache = None;
-        let list = list.read(cx);
-        if list.loading() || list.error.is_some() {
+        let (loading, error, pipelines) = {
+            let list = list.read(cx);
+            (list.loading(), list.error.clone(), list.value.clone())
+        };
+        if let Some(err) = error {
+            super::note_login(self.scope.id(), &err, cx);
             return;
         }
-        let Some(pipelines) = list.value.clone() else {
+        if loading {
+            return;
+        }
+        let Some(pipelines) = pipelines else {
             return;
         };
         let ids: HashSet<u64> = pipelines.iter().map(|p| p.id).collect();
@@ -518,6 +540,11 @@ impl Pipelines {
             ForgeEdit::Job { .. } => "Could not update job",
             ForgeEdit::Review { .. } => unreachable!(),
         };
+        let retry = RetryAct::Edit {
+            repo: repo.clone(),
+            edit: Box::new(edit.clone()),
+            refresh_pipeline,
+        };
         let done = self.scope.edit_forge(cx, repo.clone(), edit);
         kernel::spawn_entity(cx, async move |this, cx| {
             let Err(e) = done.await else {
@@ -545,13 +572,30 @@ impl Pipelines {
             crate::tell(&this, cx, format!("{failure}: {e}"), |this, _, cx| {
                 let here = this.act_seq == seq;
                 if here {
-                    (this.busy, this.note) = (false, Some(e.to_string()));
+                    let error = e.to_string();
+                    super::note_login(this.scope.id(), &error, cx);
+                    let note = ActNote {
+                        error,
+                        retry: Some(retry.clone()),
+                    };
+                    (this.busy, this.note) = (false, Some(note));
                     cx.notify();
                 }
                 here
             });
         })
         .detach();
+    }
+
+    fn retry_act(&mut self, act: RetryAct, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            RetryAct::Edit {
+                repo,
+                edit,
+                refresh_pipeline,
+            } => self.act(repo, *edit, refresh_pipeline, cx),
+            RetryAct::OpenRun(repo) => self.open_run_for(Some(repo), window, cx),
+        }
     }
 
     /// The runs of a request stand under its tabs, any others in the frame of their page.
@@ -614,7 +658,7 @@ impl Pipelines {
 impl Render for Pipelines {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ringed = self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
-        let (body, bar_note, setup_off) = if self.active_repos.is_empty() {
+        let (body, read_error, setup_off) = if self.active_repos.is_empty() {
             let add = button("pipelines.addRepo", "Add a repository")
                 .on_click(|_, window, cx| repos::open_add(window, cx));
             let state = empty("No repository").id("pipelines.note").button(add);
@@ -628,10 +672,21 @@ impl Render for Pipelines {
         };
 
         let show_controls = self.mr.is_none() && !self.active_repos.is_empty() && !setup_off;
-        let stale = bar_note.filter(|_| self.run.is_none()).map(|e| {
-            let retry = button("pipelines.retry", "Try again")
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-            self.placed(banner("pipelines.note", e).tone(Tone::Bad).button(retry))
+        let note = match (&self.note, read_error) {
+            _ if self.run.is_some() => None,
+            (Some(act), _) => Some((act.error.clone(), act.retry.clone())),
+            (None, Some(err)) => Some((err, None)),
+            (None, None) => None,
+        };
+        let stale = note.map(|(e, act)| {
+            let retry = button("pipelines.retry", "Try again").on_click(cx.listener(
+                move |this, _, window, cx| match act.clone() {
+                    Some(act) => this.retry_act(act, window, cx),
+                    None => this.refresh(cx),
+                },
+            ));
+            let act = super::error_action("pipelines.accounts", &e, retry);
+            self.placed(banner("pipelines.note", e).tone(Tone::Bad).button(act))
                 .flex_none()
                 .pb(space::MD)
         });

@@ -403,6 +403,7 @@ impl Update {
                 Err(e) => {
                     this.update(cx, |u, cx| {
                         u.state = failed("The installation", &e);
+                        crate::activity::say(format!("Update failed: {e}"), true, cx);
                         cx.notify();
                     })
                     .ok();
