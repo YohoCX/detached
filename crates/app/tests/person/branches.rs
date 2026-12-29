@@ -155,7 +155,13 @@ everywhere!(what_is_in_the_way_of_a_checkout_is_put_aside, |place| {
 });
 
 everywhere!(a_branch_that_stays_says_so_where_one_is_now, |place| {
-    let me = &mut Person::at(place, seed);
+    let me = &mut Person::at(place, |sb| {
+        seed(sb);
+        let api = sb.path("repos/api");
+        let args = ["commit-tree", "spike^{tree}", "-p", "spike", "-m", "Go on"];
+        let tip = sb.git(&api, &args);
+        sb.git(&api, &["branch", "-qf", "spike", tip.trim()]);
+    });
     opens(me);
     me.press_tab("Branches");
     me.menu_of("spike");

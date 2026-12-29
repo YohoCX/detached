@@ -317,6 +317,7 @@ fn what_is_known_is_reading_failed_or_a_value(cx: &mut TestAppContext) {
         poll: None,
     };
     let (r, _, fail) = counter(cx, policy);
+    fail.store(true, SeqCst);
     let held = cx.update(|cx| Interest::new(r.clone(), cx));
     let check = |cx: &TestAppContext, want: Known<'_, usize>| {
         cx.read(|cx| {
@@ -325,7 +326,6 @@ fn what_is_known_is_reading_failed_or_a_value(cx: &mut TestAppContext) {
         });
     };
     check(cx, Known::Reading);
-    fail.store(true, SeqCst);
     settle(cx, &r);
     check(cx, Known::Failed("down"));
 

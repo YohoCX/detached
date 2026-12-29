@@ -305,3 +305,30 @@ fn scouts_share_capped_facts_board_and_never_repeat_answered_question(cx: &mut T
         assert_eq!(board[0]["question"], "Where is x defined?");
     }
 }
+
+#[gpui::test]
+fn only_sides_that_made_their_case_are_answered(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    three_providers(&f);
+    role(&f, "thesis", &format!("fake: {}", noted("THESIS")));
+    role(&f, "antithesis", &format!("acp: {}", noted("ANTI")));
+    role(&f, "challenger", "acp: say no-done");
+    let agree = noted("POSITION: agree\nOBJECTION: none\nAll agree.");
+    role(&f, "rebuttal", &format!("fake: {agree}\nacp: {agree}"));
+    judge(&f, "Two sides.");
+    let rebuts = |s: &State| -> Vec<String> {
+        let all = s.participants.iter().filter(|p| p.stage == Stage::Rebut);
+        all.map(|p| p.name.clone()).collect()
+    };
+    let p = ask(&f, cx);
+    let s = ended(&p, cx);
+    assert_eq!(rebuts(&s), ["rebut-thesis", "rebut-antithesis"]);
+    let others = &data(&f, &p, "rebut-thesis", cx)["others"];
+    assert_eq!(others.as_array().unwrap().len(), 1);
+
+    role(&f, "antithesis", "acp: say no-done");
+    let s = ended(&ask(&f, cx), cx);
+    assert_eq!(rebuts(&s), [""; 0]);
+    assert!(s.synthesis.is_some());
+}

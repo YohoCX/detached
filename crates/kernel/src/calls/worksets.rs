@@ -260,6 +260,7 @@ impl Scope {
     }
 
     pub fn usage(&self, cx: &App, period: Period) -> Task<Result<Report>> {
+        let period = period.of_here();
         self.workset_query(cx, WorksetQuery::Usage(period), |reply| match reply {
             WorksetReply::Usage(report) => Some(*report),
             _ => None,
