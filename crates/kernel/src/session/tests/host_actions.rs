@@ -117,6 +117,7 @@ fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folde
     let apply = s.update(cx, |s, cx| {
         let apply = s.restore(&change_id, RestoreAction::Confirm(preview), cx);
         s.prompt("say went on".into(), cx);
+        s.next_turn(cx);
         assert_eq!(s.state, State::Idle, "it writes while files are put back");
         apply
     });
