@@ -146,6 +146,23 @@ pub(crate) fn finds(place: Place) -> (Person, Topic) {
     (me, of.unwrap())
 }
 
+#[test]
+fn findings_nobody_has_seen_wait_at_home() {
+    let (me, _topic) = &mut finds(Place::Here);
+    me.press("Start a Council");
+    me.press("Start");
+    me.looks_away();
+    me.sees("new · open");
+    me.comes_to_rest();
+    me.goes_to("Home");
+    me.sees("1 mission needs you");
+    me.press("Open");
+    me.sees("new · open");
+    me.cx.update(|w, _| w.activate_window());
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+}
+
 everywhere!(what_a_council_found_is_put_off_and_dismissed, |place| {
     let (me, _topic) = &mut finds(place);
     me.press("Start a Council");

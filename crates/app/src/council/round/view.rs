@@ -165,7 +165,7 @@ impl RunView {
 }
 
 impl Render for RunView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.read_only {
             let run = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round);
             if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
@@ -181,7 +181,7 @@ impl Render for RunView {
             );
             if !ended || !waits {
                 self.read = false;
-            } else if !self.read && self.scope.is_connected() {
+            } else if !self.read && self.scope.is_connected() && window.is_window_active() {
                 super::super::read(&self.scope, of, cx);
                 self.read = true;
             }
