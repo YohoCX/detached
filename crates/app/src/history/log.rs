@@ -84,6 +84,8 @@ pub struct Log {
     spot: Spot,
     /// The list's width, which decides whether rows show the author.
     width: Pixels,
+    /// The list's height, for Page Up and Page Down.
+    height: Pixels,
     /// The whole log's width: a narrow one stacks its parts.
     room: Pixels,
     filters: Filters,
@@ -97,8 +99,10 @@ pub struct Log {
     /// The selected rows by SHA, so a reload keeps them.
     sel: HashSet<String>,
     jump: Option<String>,
-    /// Where Shift ranges and the arrows start: its row, and its SHA, which a reload may move.
+    /// Where Shift ranges start: its row, and its SHA, which a reload may move.
     anchor: (usize, String),
+    /// The moving end of the selection, where arrows step from.
+    cursor: (usize, String),
     focus: FocusHandle,
     comparison: CommitComparison,
     /// The side panel's commits, newest first, its comparison and the view.
@@ -189,6 +193,7 @@ impl Log {
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
             width: px(0.),
+            height: px(0.),
             room: px(0.),
             filters: Filters::default(),
             own: repo.map(|repo| Filters {
@@ -202,6 +207,7 @@ impl Log {
             sel: HashSet::new(),
             jump: None,
             anchor: Default::default(),
+            cursor: Default::default(),
             focus: cx.focus_handle().tab_stop(true),
             comparison: CommitComparison::Range,
             details: None,
@@ -402,17 +408,27 @@ impl Log {
 
     fn set_anchor(&mut self, i: usize) {
         self.anchor = (i, self.rows[i].sha.clone());
+        self.cursor = self.anchor.clone();
+    }
+
+    fn at(&self, mark: &(usize, String)) -> usize {
+        if self.rows.get(mark.0).is_some_and(|r| r.sha == mark.1) {
+            return mark.0;
+        }
+        self.index(&mark.1).unwrap_or(mark.0)
     }
 
     fn anchor(&self) -> usize {
-        if self
-            .rows
-            .get(self.anchor.0)
-            .is_some_and(|r| r.sha == self.anchor.1)
-        {
-            return self.anchor.0;
-        }
-        self.index(&self.anchor.1).unwrap_or(self.anchor.0)
+        self.at(&self.anchor)
+    }
+
+    fn cursor(&self) -> usize {
+        self.at(&self.cursor)
+    }
+
+    pub(super) fn page(&self) -> usize {
+        let rows = (self.height / kit::tokens::height::row()).floor() as usize;
+        rows.saturating_sub(1).max(1)
     }
 
     pub(super) fn select_path(
@@ -466,6 +482,8 @@ impl Log {
         self.sel = pick(&self.rows, &self.sel, self.anchor(), i, how);
         if how != Pick::Range {
             self.set_anchor(i);
+        } else {
+            self.cursor = (i, self.rows[i].sha.clone());
         }
         self.comparison = if worktree {
             CommitComparison::Worktree
@@ -477,18 +495,30 @@ impl Log {
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
-    /// Up or down from the anchor, or row 0 when nothing is selected.
-    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+    fn move_by(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
-        let i = match (self.sel.is_empty(), down) {
-            (true, _) => 0,
-            (false, true) => self.anchor() + 1,
-            (false, false) => self.anchor().saturating_sub(1),
-        }
-        .min(last);
-        self.choose(i, Pick::One, false, cx);
+        let to = match self.sel.is_empty() {
+            true => 0,
+            false => self
+                .cursor()
+                .min(last)
+                .saturating_add_signed(delta)
+                .min(last),
+        };
+        self.move_to(to, extend, cx);
+    }
+
+    fn move_to(&mut self, to: usize, extend: bool, cx: &mut Context<Self>) {
+        let Some(last) = self.rows.len().checked_sub(1) else {
+            return;
+        };
+        let how = match extend && !self.sel.is_empty() {
+            true => Pick::Range,
+            false => Pick::One,
+        };
+        self.choose(to.min(last), how, false, cx);
     }
 
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -8,11 +8,11 @@ use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::plugins::{self, Plugin, Scope};
 use detached_core::testutil::fake_tracker;
 use detached_forge_fake::{Forge, JiraSeed, Seed};
-use gpui_kit::{point, px};
+use gpui_kit::{ElementId, Role, point, px};
 use serde_json::json;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::reviews::sent;
 use crate::work::begins_over;
 
@@ -370,4 +370,74 @@ fn a_board_rolls_one_way_at_a_time() {
     assert_eq!((aside.x < at.x, aside.y), (true, down.y));
     me.press("More columns");
     me.sees("Extra 4");
+}
+
+#[test]
+fn the_marked_issue_stays_in_sight_with_the_keyboard() {
+    let (me, _tracker) = &mut issues(Place::Here, |seed| {
+        for n in 200..230 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{n}"), format!("Small thing {n}"));
+            let key = more.key.clone();
+            seed.issues.push(more);
+            seed.boards[0].sprints[0].issue_keys.push(key.clone());
+            seed.boards[0].issue_keys.push(key);
+        }
+        for n in 1..=4 {
+            let mut more = seed.boards[0].columns[0].clone();
+            (more.name, more.status_ids) = (format!("Extra {n}"), vec![format!("9{n}")]);
+            seed.boards[0].columns.push(more);
+        }
+        let mut far = seed.issues[1].clone();
+        far.key = "DET-300".into();
+        far.summary = "Far card".into();
+        far.status = "Extra 4".into();
+        far.status_id = "94".into();
+        seed.issues.push(far);
+        seed.boards[0].sprints[0].issue_keys.push("DET-300".into());
+        seed.boards[0].issue_keys.push("DET-300".into());
+    });
+    let marked_in = |look: &Look, view_id: &'static str, needle: &str| {
+        let box_el = look
+            .things
+            .iter()
+            .find(|e| e.path().last() == Some(&ElementId::from(view_id)))?;
+        let item = look.things.iter().find(|e| {
+            e.role() == Some(Role::ListItem)
+                && e.selected() == Some(true)
+                && e.label().is_some_and(|l| l.contains(needle))
+        })?;
+        let (v, b) = (box_el.bounds(), item.bounds());
+        Some(
+            b.left() >= v.left() - px(1.)
+                && b.right() <= v.right() + px(1.)
+                && b.top() >= v.top() - px(1.)
+                && b.bottom() <= v.bottom() + px(1.),
+        )
+    };
+    me.sizes(900., 600.);
+    me.goes_into("Search by words, key or JQL");
+    me.key("backspace");
+    me.key("end");
+    me.comes_to("marked issue in list went out of sight", |l| {
+        marked_in(l, "jira.list", "Far card") == Some(true)
+    });
+    me.key("home");
+    me.comes_to("first issue in list did not return to sight", |l| {
+        marked_in(l, "jira.list", "Fix login timeout") == Some(true)
+    });
+    me.press("Board");
+    me.sees("Small thing 200");
+    me.key("left");
+    for _ in 0..25 {
+        me.key("down");
+    }
+    me.comes_to("marked card in column went out of sight", |l| {
+        marked_in(l, "jira.board.columns", "DET-224") == Some(true)
+    });
+    me.key("right");
+    me.key("right");
+    me.comes_to("marked card in far column went out of sight", |l| {
+        marked_in(l, "jira.board.columns", "DET-300") == Some(true)
+    });
 }

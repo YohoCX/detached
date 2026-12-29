@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use detached_core::tracker::{Board, BoardColumn, BoardData, Issue, StatusCategory, extract_keys};
-use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, ScrollHandle, Subscription, Window};
+use gpui_kit::{
+    App, AppContext, Context, Entity, FocusHandle, Point, ScrollHandle, Subscription, Window,
+};
 use kernel::calls::JiraBoards;
 use kernel::forge as kernel_forge;
 use kernel::jira as kernel_jira;
@@ -44,6 +46,7 @@ pub(in super::super) struct BoardState {
     pub(super) optimistic: HashMap<String, OptimisticStatus>,
     pub focus: FocusHandle,
     pub(super) columns: ScrollHandle,
+    pub(super) col_scrolls: Vec<ScrollHandle>,
     _filter_sub: Subscription,
 }
 
@@ -78,6 +81,7 @@ impl BoardState {
             type_filter: None,
             optimistic: HashMap::new(),
             columns: ScrollHandle::new(),
+            col_scrolls: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             _filter_sub,
         }
@@ -89,6 +93,8 @@ impl BoardState {
         self.user_picked = false;
         self.data = None;
         self.optimistic.clear();
+        self.col_scrolls.clear();
+        self.columns.set_offset(Point::default());
     }
 }
 
@@ -231,6 +237,8 @@ impl JiraView {
         self.board.selected_board_id = Some(board.id.clone());
         self.board.user_picked = true;
         self.board.optimistic.clear();
+        self.board.col_scrolls.clear();
+        self.board.columns.set_offset(Point::default());
         self.selected_key = None;
         ui_state::set(&board_state_key(self.source.as_ref()), &board.id, cx);
         self.watch_board_data(Some(board), cx);
@@ -441,6 +449,9 @@ impl JiraView {
         match mode {
             ViewMode::Board => {
                 self.ensure_board_loaded(cx);
+                if let Some(key) = self.selected_key.clone() {
+                    self.reveal_board_card(&key, cx);
+                }
                 self.board.focus.focus(window, cx);
             }
             ViewMode::List => {
@@ -448,6 +459,11 @@ impl JiraView {
                     && let Some(first) = self.issues(cx).first()
                 {
                     self.watch_detail(first.key.clone(), cx);
+                }
+                if let Some(key) = self.selected_key.as_deref()
+                    && let Some(at) = self.issues(cx).iter().position(|i| i.key == key)
+                {
+                    self.list_scroll.scroll_to_item(at);
                 }
                 self.focus.focus(window, cx);
             }

@@ -165,3 +165,54 @@ fn what_lies_behind_is_chosen_at_the_foot_of_the_menu() {
         l.called("Snow").iter().any(|e| e.checked() == Some(true))
     });
 }
+
+#[test]
+fn themes_are_walked_with_arrows() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        std::fs::create_dir_all(sb.state.config_dir.join("themes")).unwrap();
+        std::fs::write(
+            sb.state.config_dir.join("themes/mine.json"),
+            r##"{"name": "Mine", "dark": {"primary": "#ff0000"}}"##,
+        )
+        .unwrap();
+    });
+    me.key("secondary-,");
+    me.sees("Mine");
+    me.press("Graphite");
+    me.key("down");
+    me.comes_to("Down did not move focus to Mine", |l| {
+        l.called("Mine").iter().any(|e| e.focused() == Some(true))
+    });
+    me.key("up");
+    me.comes_to("Up did not move focus back to Graphite", |l| {
+        l.called("Graphite")
+            .iter()
+            .any(|e| e.focused() == Some(true))
+    });
+    me.key("end");
+    me.comes_to("End did not move focus to Mine", |l| {
+        l.called("Mine").iter().any(|e| e.focused() == Some(true))
+    });
+    me.key("home");
+    me.comes_to("Home did not move focus back to Graphite", |l| {
+        l.called("Graphite")
+            .iter()
+            .any(|e| e.focused() == Some(true))
+    });
+    me.key("right");
+    me.comes_to("Right did not move focus to Fleet", |l| {
+        l.called("Fleet").iter().any(|e| e.focused() == Some(true))
+    });
+    me.key("enter");
+    me.comes_to("Enter did not pick Fleet", |l| {
+        l.called("Fleet").iter().any(|e| e.checked() == Some(true))
+    });
+    me.key("tab");
+    me.comes_to("Tab stopped on another theme tile", |l| {
+        let names = ["Graphite", "Fleet", "Dracula", "Catppuccin", "Mine"];
+        names
+            .iter()
+            .all(|name| !l.called(name).iter().any(|e| e.focused() == Some(true)))
+    });
+}

@@ -3,7 +3,7 @@
 use detached_core::tracker::{Issue, SearchPage, StatusCategory};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    Point, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kit::basis::{Icon, code, column, divider, row, scroll, tiny};
 use kit::controls::{Menu, button, icon_button, item, menu, tag, tip};
@@ -205,6 +205,7 @@ impl JiraView {
                                                 this.page_offset = offset;
                                                 this.cursor = cur;
                                             }
+                                            this.list_scroll.set_offset(Point::default());
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),
@@ -217,6 +218,7 @@ impl JiraView {
                                                 .push((this.page_offset, this.cursor.clone()));
                                             this.page_offset += page_len.max(1);
                                             this.cursor = next_cursor.clone();
+                                            this.list_scroll.set_offset(Point::default());
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),
@@ -251,26 +253,42 @@ impl JiraView {
         let Some(page) = page else {
             return div().flex_1().into_any_element();
         };
-        if page.issues.is_empty() {
-            return empty("No issues found").id("jira.none").into_any_element();
-        }
+        let count = page.issues.len();
         let selected = self.selected_key.as_deref();
-        let rows: Vec<ListRow> = page
+        let rows: Vec<AnyElement> = page
             .issues
             .iter()
             .enumerate()
-            .map(|(i, issue)| self.issue_row(i, issue, selected == Some(issue.key.as_str()), cx))
+            .map(|(i, issue)| {
+                let row = self.issue_row(i, issue, selected == Some(issue.key.as_str()), cx);
+                div()
+                    .w_full()
+                    .px(space::SM)
+                    .pt(if i == 0 { space::SM } else { space::XS / 2. })
+                    .pb(if i + 1 == count {
+                        space::SM
+                    } else {
+                        space::XS / 2.
+                    })
+                    .child(row)
+                    .into_any_element()
+            })
             .collect();
+        let mut rows = rows.into_iter();
+        let Some(first) = rows.next() else {
+            return empty("No issues found").id("jira.none").into_any_element();
+        };
         let pager = self.render_pager(&page, cx);
         column()
             .flex_1()
             .w_full()
             .min_h_0()
             .gap_0()
-            .child(scroll(
-                "jira.list",
-                column().w_full().gap(space::XS).p(space::SM).children(rows),
-            ))
+            .child(
+                scroll("jira.list", first)
+                    .track(&self.list_scroll)
+                    .children(rows),
+            )
             .children(pager)
             .into_any_element()
     }

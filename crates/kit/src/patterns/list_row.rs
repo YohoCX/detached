@@ -5,9 +5,10 @@ use std::rc::Rc;
 use gpui_kit::base::actions::{SelectLeft, SelectRight};
 use gpui_kit::base::{Button as Base, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, DefiniteLength, Div, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
+    AnyElement, App, Axis, ClickEvent, DefiniteLength, Div, ElementId, FocusHandle,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    relative,
 };
 
 use crate::Tone;
@@ -33,6 +34,7 @@ type Fold = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Acts = Rc<dyn Fn(&mut App) -> Menu>;
 /// Gives the row what can be dragged off it.
 pub(super) type Take = Box<dyn FnOnce(Base) -> Base>;
+type Wrap = Box<dyn FnOnce(AnyElement) -> AnyElement>;
 
 /// How a row takes the keyboard.
 pub(super) enum Hold {
@@ -83,6 +85,7 @@ pub struct ListRow {
     on_click: Option<Click>,
     beside_text: bool,
     take: Option<Take>,
+    wrap: Option<Wrap>,
 }
 
 pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> ListRow {
@@ -117,6 +120,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Lis
         on_click: None,
         beside_text: false,
         take: None,
+        wrap: None,
     }
 }
 
@@ -269,6 +273,21 @@ impl ListRow {
         self
     }
 
+    /// Lets the row be dragged to another's place in its list.
+    pub fn movable<T: Clone + 'static>(
+        mut self,
+        id: impl Into<ElementId>,
+        at: usize,
+        what: (T, SharedString),
+        on_drop: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let id = id.into();
+        self.wrap = Some(Box::new(move |el| {
+            super::movable(id, Axis::Vertical, at, what, el, on_drop).into_any_element()
+        }));
+        self
+    }
+
     pub(super) fn is_picked(&self) -> bool {
         self.picked
     }
@@ -332,23 +351,31 @@ fn arrow(branch: Branch, in_section: bool) -> AnyElement {
 
 impl RenderOnce for ListRow {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(make) = self.menu.take() else {
-            return self.draw(window, cx).into_any_element();
+        let wrap = self.wrap.take();
+        let drawn = match self.menu.take() {
+            None => self.draw(window, cx).into_any_element(),
+            Some(make) => {
+                let id = self.id.clone();
+                let shared = Shared::of(id.clone(), make.clone(), window, cx);
+                self.open = shared.is_open(cx);
+                if self.more {
+                    let show = shared.clone();
+                    let more = icon_button("more", Icon::More, "More").expanded(self.open);
+                    let more =
+                        more.on_click(move |e, window, cx| show.at(e.position(), window, cx));
+                    self.actions.push(more);
+                }
+                let row = self.draw(window, cx);
+                context_menu(id, row, move |cx| make(cx))
+                    .shared(&shared)
+                    .w_full()
+                    .into_any_element()
+            }
         };
-        let id = self.id.clone();
-        let shared = Shared::of(id.clone(), make.clone(), window, cx);
-        self.open = shared.is_open(cx);
-        if self.more {
-            let show = shared.clone();
-            let more = icon_button("more", Icon::More, "More").expanded(self.open);
-            let more = more.on_click(move |e, window, cx| show.at(e.position(), window, cx));
-            self.actions.push(more);
+        match wrap {
+            Some(wrap) => wrap(drawn),
+            None => drawn,
         }
-        let row = self.draw(window, cx);
-        context_menu(id, row, move |cx| make(cx))
-            .shared(&shared)
-            .w_full()
-            .into_any_element()
     }
 }
 

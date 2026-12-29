@@ -75,6 +75,7 @@ impl RenderOnce for Segmented {
         let corner = height::control() / 2.;
         let (n, off) = (self.options.len(), self.disabled);
         let on_pick = self.on_pick.filter(|_| !off);
+        let tip_why = self.tip.clone();
         let options = self.options.into_iter().enumerate().map(|(ix, option)| {
             let picked = ix == self.picked;
             let held = focus.clone();
@@ -84,6 +85,7 @@ impl RenderOnce for Segmented {
                 .checked(picked)
                 .disabled(off)
                 .set_position(ix + 1, n)
+                .when_some(tip_why.clone(), |o, t| o.aria_description(t))
                 .tab_stop(false)
                 .flex()
                 .items_center()
@@ -118,7 +120,9 @@ impl RenderOnce for Segmented {
             .gap(RING)
             .when(off, |g| g.opacity(0.5))
             .children(options)
-            .when_some(self.tip, |g, t| g.tooltip(tip(t)))
+            .when_some(self.tip, |g, t| {
+                g.aria_description(t.clone()).tooltip(tip(t))
+            })
             .when_some(on_pick, |g, f| {
                 walks(
                     g,
@@ -171,5 +175,22 @@ mod tests {
             w.within("off").click(("option", 1_usize), cx);
         });
         assert_eq!(picked.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_tip_is_read_out_as_the_description(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            segmented("off", "Off", ["Day", "Week"])
+                .disabled(true)
+                .tip("Cannot be changed")
+        });
+        cx.update(|w, _| {
+            for ix in 0..2_usize {
+                assert_eq!(
+                    w.within("off").find(("option", ix)).description(),
+                    Some("Cannot be changed")
+                );
+            }
+        });
     }
 }

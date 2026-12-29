@@ -1,5 +1,7 @@
 //! What the keyboard does, and how its keys are changed.
 
+use detached_core::sessions::tasks::State;
+
 use crate::common;
 use crate::hand::{Look, Person, Place, everywhere};
 
@@ -169,4 +171,79 @@ fn a_letter_of_ones_own_stays_a_letter_where_one_writes() {
     me.key("secondary-shift-space");
     me.key("a");
     me.sees("Missions show up here once you start one.");
+}
+
+#[test]
+fn a_shortcut_is_saved_and_cleared_with_the_keyboard() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("General", "Keys");
+    me.press("Go to file");
+    me.key("ctrl-f12");
+    me.key("tab");
+    me.key("enter");
+    me.sees_no("No keys");
+    me.sees("Reset");
+    me.comes_to("the recorded key is not in the list", |l| {
+        l.things.iter().any(|e| {
+            e.label() == Some("Go to file")
+                && e.description()
+                    .is_some_and(|d| d.to_ascii_lowercase().contains("f12"))
+        })
+    });
+    me.press("Go to file");
+    me.key("tab");
+    me.key("escape");
+    me.sees_no("No keys");
+    me.sees("Go to file");
+    me.press("Go to file");
+    me.key("tab");
+    me.key("enter");
+    me.sees_no("No keys");
+    me.comes_to("the shortcut was not cleared", |l| {
+        l.things
+            .iter()
+            .any(|e| e.label() == Some("Go to file") && e.description() == Some(""))
+    });
+}
+
+#[test]
+fn mission_tasks_are_walked_and_escaped_with_the_keyboard() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let t = common::mission::topic(sb, &["api"]);
+        t.add_task(sb, "First task", State::Later);
+        t.add_task(sb, "Second task", State::Later);
+        of = Some(t);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.sees("First task");
+    me.sees("Second task");
+    me.press("Add a task");
+    me.types("Draft task");
+    me.key("escape");
+    me.comes_to("escape did not close the task field", |l| {
+        !l.things.iter().any(|e| e.label() == Some("A task"))
+    });
+    me.sees_no("Draft task");
+    me.press("First task");
+    me.key("down");
+    me.key("shift-f10");
+    me.sees("Move up");
+    me.sees("It is done");
+    me.press_item("Move up");
+    me.sees_over("Second task", "First task");
+    me.press("Second task");
+    me.key("tab");
+    me.comes_to("task action is not reachable by keyboard", |l| {
+        l.called("Start now")
+            .iter()
+            .any(|e| e.focused() == Some(true))
+    });
+    me.key("tab");
+    me.comes_to("task menu button is not reachable by keyboard", |l| {
+        l.called("More").iter().any(|e| e.focused() == Some(true))
+    });
+    me.drags_to("Second task", "First task");
+    me.sees_over("First task", "Second task");
 }

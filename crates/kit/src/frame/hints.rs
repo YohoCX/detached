@@ -8,9 +8,9 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use crate::basis::{Found, column, panel, press, row, small, targets, tiny};
-use crate::theme::colors;
-use crate::tokens::{height, radius, space, window};
+use crate::basis::{Found, column, long, panel, press, row, scroll, small, targets, tiny};
+use crate::theme::{colors, theme};
+use crate::tokens::{height, radius, space, text, window};
 
 struct Label {
     code: String,
@@ -107,11 +107,15 @@ impl Labels {
         .absolute()
         .size_full();
         let (c, all) = (colors(cx), window.viewport_size());
+        let mut style = window.text_style();
+        style.font_family = theme(cx).mono.clone();
+        let badge_w = long("ww", text::code(), &style, window).ceil() + space::XS * 2.;
+        let badge_h = height::letter();
         let shown = |l: &&Label| self.first.is_none_or(|first| l.code.starts_with(first));
         let labels = self.labels.iter().filter(shown).map(|label| {
             let at = label.target.at;
-            let x = (at.x - space::LG).min(all.width - space::XL);
-            let y = (at.y - space::SM).min(all.height - space::XL);
+            let x = (at.x - space::LG).min(all.width - badge_w);
+            let y = (at.y - space::SM).min(all.height - badge_h);
             row()
                 .id(format!("key-hint.label.{}", label.code))
                 .test_support()
@@ -122,7 +126,7 @@ impl Labels {
                 .absolute()
                 .left(x.max(px(0.)))
                 .top(y.max(px(0.)))
-                .h(height::letter())
+                .h(badge_h)
                 .px(space::XS)
                 .rounded(radius::LETTER)
                 .bg(c.pri)
@@ -160,24 +164,30 @@ pub fn next_keys(groups: Vec<KeyGroup>, cx: &App) -> Option<Deferred> {
         column()
             .gap_0()
             .w(window::rail())
+            .max_w_full()
             .min_w_0()
             .child(tiny(group.title).dim())
             .children(group.keys.into_iter().map(line))
     };
-    let card = panel(cx)
-        .id("key-hint.card")
-        .test_support()
-        .flex_row()
+    let cols = row()
+        .flex_wrap()
+        .items_start()
         .min_w_0()
         .gap(space::XL)
         .px(space::XL)
         .py(space::LG)
         .children(groups.into_iter().map(group));
+    let card = panel(cx)
+        .id("key-hint.card")
+        .test_support()
+        .min_w_0()
+        .max_w_full()
+        .max_h_full()
+        .child(scroll("key-hint.scroll", cols));
     let place = (row().id("key-hint.which").test_support())
         .absolute()
-        .bottom(space::XL)
-        .left(space::XL)
-        .right(space::XL)
+        .inset(space::XL)
+        .items_end()
         .justify_center()
         .child(card);
     Some(deferred(place).with_priority(usize::MAX))
@@ -185,7 +195,17 @@ pub fn next_keys(groups: Vec<KeyGroup>, cx: &App) -> Option<Deferred> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, size};
+
     use super::*;
+    use crate::basis::target;
+    use crate::stage::stage;
+    use crate::theme::Theme;
+    use crate::tokens::BODY;
 
     #[test]
     fn labels_are_unique_pairs() {
@@ -193,5 +213,82 @@ mod tests {
         assert_eq!(codes.len(), 26 * 26);
         assert!(codes.contains("aa") && codes.contains("zz"));
         assert!(codes.iter().all(|s| s.len() == 2));
+    }
+
+    #[gpui_kit::test]
+    fn hints_and_next_keys_stay_inside_the_window(cx: &mut TestAppContext) {
+        let labels = Rc::new(RefCell::new(Labels::default()));
+        let show_next = Rc::new(Cell::new(false));
+        let (l, next) = (labels.clone(), show_next.clone());
+        let mut cx = stage(cx, move |w, cx| {
+            let groups = next.get().then(|| {
+                let col = |title, ids: &[&'static str]| KeyGroup {
+                    title,
+                    keys: ids
+                        .iter()
+                        .map(|id| (*id, "K".into(), "Open this action"))
+                        .collect(),
+                };
+                vec![
+                    col("Go to", &["g0", "g1", "g2", "g3", "g4", "g5", "g6"]),
+                    col(
+                        "Mission",
+                        &["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"],
+                    ),
+                    col("Tools", &["t0", "t1", "t2", "t3", "t4", "t5"]),
+                    col("Window", &["w0", "w1", "w2"]),
+                ]
+            });
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .size(px(8.))
+                        .child(target(None, Some("Corner".into()))),
+                )
+                .children(l.borrow_mut().render(w, cx, |_, _, _| ()))
+                .children(groups.and_then(|g| next_keys(g, cx)))
+        });
+        cx.update(|_, cx| {
+            Theme {
+                text: BODY * 2.,
+                ..Theme::default()
+            }
+            .install(cx);
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        let (view, badge, card, item) = cx.update(|w, cx| {
+            w.render_frame(cx);
+            labels.borrow_mut().open(w, cx);
+            w.render_frame(cx);
+            let badge = w.find("key-hint.label.aa").bounds();
+            labels.borrow_mut().clear();
+            show_next.set(true);
+            w.render_frame(cx);
+            let card = w.find("key-hint.card").bounds();
+            let item = w.find("key-hint.next.g0").bounds();
+            let view = w.viewport_size();
+            Theme::default().install(cx);
+            (view, badge, card, item)
+        });
+        assert!(
+            badge.left() >= px(0.)
+                && badge.top() >= px(0.)
+                && badge.right() <= view.width
+                && badge.bottom() <= view.height,
+            "hint badge clipped: {badge:?} in {view:?}"
+        );
+        assert!(
+            card.left() >= px(0.)
+                && card.top() >= px(0.)
+                && card.right() <= view.width
+                && card.bottom() <= view.height,
+            "next_keys card overflowed: {card:?} in {view:?}"
+        );
+        assert!(item.size.width >= px(200.), "column crushed: {item:?}");
     }
 }

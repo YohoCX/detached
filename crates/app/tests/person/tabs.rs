@@ -1,10 +1,10 @@
 //! The tabs of a mission: its tools, its files and its terminals.
 
-use gpui_kit::{Pixels, Point, point, px};
+use gpui_kit::{Pixels, Point, Role, point, px};
 
 use crate::common;
 use crate::files::BACK;
-use crate::hand::{Person, Place, everywhere, own};
+use crate::hand::{Look, Person, Place, everywhere, own};
 use crate::past;
 use crate::terminals::says_42;
 use crate::windows::three;
@@ -281,4 +281,70 @@ fn a_tool_follows_the_repository_until_one_picks_its_own() {
     looks_at(me, "api");
     me.press_tab("Docs");
     me.sees("web has no index of its docs.");
+}
+
+#[test]
+fn tabs_open_with_enter_and_space() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        of = Some(common::mission::topic(sb, &["api", "web"]));
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.shows_the_panel();
+    let focused_tab = |l: &Look, name: &str| {
+        l.things.iter().any(|e| {
+            e.role() == Some(Role::Tab) && e.label() == Some(name) && e.focused() == Some(true)
+        })
+    };
+    let step_to_tab = |me: &mut Person, dir: &str, name: &str| {
+        for _ in 0..40 {
+            if focused_tab(&me.stands_still_for(50), name) {
+                return;
+            }
+            me.key(dir);
+        }
+        panic!("tab {name:?} could not be focused by keyboard");
+    };
+    me.press_tab("Mission");
+    me.sees("Tasks");
+    step_to_tab(me, "tab", "Files");
+    me.key("enter");
+    me.sees_no("Tasks");
+    me.comes_to("Files tab did not open on Enter", |l| {
+        l.things.iter().any(|e| {
+            e.role() == Some(Role::Tab) && e.label() == Some("Files") && e.selected() == Some(true)
+        })
+    });
+    step_to_tab(me, "shift-tab", "Changes");
+    me.key("space");
+    me.sees("Uncommitted");
+    step_to_tab(me, "shift-tab", "Changes");
+    me.key("left");
+    me.sees("Tasks");
+    me.comes_to("Left did not move focus to Mission tab", |l| {
+        focused_tab(l, "Mission")
+    });
+    me.key("right");
+    me.sees("Uncommitted");
+    me.press("Terminal");
+    me.types(&says_42("trees"));
+    me.key("enter");
+    me.sees("trees-42");
+    me.press("New terminal");
+    me.press_item("web");
+    me.sees_no("trees-42");
+    me.press_tab("Mission");
+    step_to_tab(me, "shift-tab", "trees");
+    me.key("enter");
+    me.sees("trees-42");
+    me.press_tab("Mission");
+    step_to_tab(me, "shift-tab", "trees");
+    me.key("right");
+    me.sees_no("trees-42");
+    me.key("left");
+    me.sees("trees-42");
+    me.comes_to("Left did not keep focus on trees tab", |l| {
+        focused_tab(l, "trees")
+    });
 }

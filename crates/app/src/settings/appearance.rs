@@ -12,7 +12,7 @@ use gpui_kit::{
 use kernel::blocking;
 use kit::Tone;
 use kit::controls::{button, segmented, toggle};
-use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
+use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile, theme_tiles};
 use kit::theme::file::File;
 use kit::tokens::space;
 
@@ -70,12 +70,8 @@ impl Page {
                 .picked(name == current)
                 .on_click(move |_, _, cx| appearance::choose(&name, cx))
         });
-        RadioGroup::new("settings.theme")
-            .aria_label("Theme")
-            .grid()
-            .grid_cols(4)
-            .gap(space::LG)
-            .children(tiles)
+        let group = RadioGroup::new("settings.theme").aria_label("Theme");
+        theme_tiles("settings.theme", group, 4, tiles)
     }
 }
 
