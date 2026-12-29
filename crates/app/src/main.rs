@@ -121,7 +121,7 @@ fn main() {
     app.on_open_urls(move |u| _ = urls.unbounded_send(u));
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if kernel::workspace::windows(cx).is_empty() {
             owner::show(owner::current_display(), cx).detach();
         }
     });
