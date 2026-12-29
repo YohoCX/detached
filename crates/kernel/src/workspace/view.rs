@@ -195,6 +195,26 @@ impl<'a> View<'a> {
         self.sources.0.get(scope).map_or(path, |s| s.path_key(path))
     }
 
+    pub(crate) fn main_repo_in<'p>(self, scope: &ScopeId, path: &'p str) -> &'p str
+    where
+        'a: 'p,
+    {
+        let key = self.path_key_in(scope, path);
+        let main = self
+            .repos_in(scope)
+            .iter()
+            .find(|r| self.path_key_in(scope, &r.path) == key)
+            .and_then(|r| r.worktree_of.as_deref())
+            .or_else(|| {
+                self.sessions_in(scope)
+                    .iter()
+                    .flat_map(|s| &s.members)
+                    .find(|m| self.path_key_in(scope, &m.path) == key)
+                    .map(|m| m.repo.as_str())
+            });
+        self.path_key_in(scope, main.unwrap_or(key))
+    }
+
     pub(crate) fn local_has(self, workspace: &str, repo: &str) -> bool {
         self.sources
             .0

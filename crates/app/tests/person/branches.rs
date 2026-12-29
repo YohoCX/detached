@@ -154,6 +154,28 @@ everywhere!(what_is_in_the_way_of_a_checkout_is_put_aside, |place| {
     assert!(git(me, &["stash", "list"]).contains("detached: main -> spike"));
 });
 
+everywhere!(
+    a_linked_worktrees_branches_can_merge_a_missions_branch,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = crate::common::mission::topic(sb, &["api"]);
+            let extra = sb.path("extra").display().to_string();
+            sb.git(&topic.repos[0], &["worktree", "add", "-qb", "side", &extra]);
+            of = Some(topic);
+        });
+        me.sees("Ready to ship");
+        me.goes_to("Repositories");
+        me.press("2 worktrees");
+        me.press("extra");
+        me.press_tab("Branches");
+        me.sees("retry");
+        me.stands_still();
+        me.menu_of("retry");
+        me.sees("Merge into main");
+    }
+);
+
 everywhere!(a_branch_that_stays_says_so_where_one_is_now, |place| {
     let me = &mut Person::at(place, |sb| {
         seed(sb);

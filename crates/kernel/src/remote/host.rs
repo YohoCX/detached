@@ -268,15 +268,22 @@ pub(crate) fn feeds_older(cx: &App) -> bool {
 fn observe(
     scope: &ScopeId,
     moved: Rc<Cell<bool>>,
+    other: Rc<Cell<bool>>,
     pending: Rc<RefCell<BTreeSet<On>>>,
     cx: &mut App,
 ) -> (mpsc::Receiver<()>, Entity<()>, Vec<gpui::Subscription>) {
     let (tx, dirty) = mpsc::channel(0);
     let tx = Rc::new(RefCell::new(tx));
     let ring = move || _ = tx.borrow_mut().try_send(());
-    let on = || ring.clone();
-    let (listing, id) = (on(), scope.clone());
-    let (settings, agents, ops, devices) = (on(), on(), on(), on());
+    let on = || {
+        let (other, ring) = (other.clone(), ring.clone());
+        move || {
+            other.set(true);
+            ring();
+        }
+    };
+    let (listing, listing_other, id) = (ring.clone(), other.clone(), scope.clone());
+    let (settings, agents, ops, devices) = (ring.clone(), on(), on(), on());
     let (councils, waiting, history, recorded) = (on(), on(), on(), on());
     let (resources, runs, fixes, messages) = (on(), on(), on(), on());
     let shells = on();
@@ -287,6 +294,9 @@ fn observe(
                 let (ProjectionChanged::Listing(at) | ProjectionChanged::Status(at)) = event;
                 if at == &id {
                     moved.set(true);
+                    if matches!(event, ProjectionChanged::Listing(_)) {
+                        listing_other.set(true);
+                    }
                     listing();
                 }
             },
@@ -296,7 +306,7 @@ fn observe(
         cx.observe(&Activity::global(cx), move |_, _| ops()),
         proc::observe_host(cx, on()),
         devices::observe(cx, move |_| devices()),
-        chat::observe_host(cx, on()),
+        chat::observe_host(cx, ring.clone()),
         cx.observe_global::<Councils>(move |_| councils()),
         cx.observe(&Waiting::global(cx), move |_, _| waiting()),
         cx.observe_global::<HistoryRevision>(move |_| history()),
@@ -330,11 +340,15 @@ pub(crate) async fn subscribe(
     let scope = ScopeId::local(workspace);
     let peer_id = peer.clone();
     let moved = Rc::new(Cell::new(true));
+    let other = Rc::new(Cell::new(true));
     let pending = Rc::new(RefCell::new(BTreeSet::<On>::new()));
     let ((sub, lost), (mut dirty, watch_client, _observed)) = cx.update(|cx| {
         let sub = Subscription::new(scope.clone(), peer, version, cx);
         crate::session::resources::watch(cx);
-        (sub, observe(&scope, moved.clone(), pending.clone(), cx))
+        (
+            sub,
+            observe(&scope, moved.clone(), other.clone(), pending.clone(), cx),
+        )
     });
 
     let watch = |watches: WatchSet| {
@@ -352,7 +366,8 @@ pub(crate) async fn subscribe(
     let run = async {
         within(cx, DIAL, pipe.send(&welcome)).await?;
         within(cx, DIAL, async {
-            while !cx.update(|cx| Workspace::get(cx).loaded_in(&scope) && Settings::ready(cx)) {
+            Settings::when_ready(cx).await;
+            while !cx.update(|cx| Workspace::get(cx).loaded_in(&scope)) {
                 dirty.next().await.ok_or_else(closed)?;
             }
             Ok(())
@@ -373,8 +388,8 @@ pub(crate) async fn subscribe(
         });
         let mut transcripts = Transcripts::default();
         let capture = |last: Option<&Snapshot>| {
-            let moved = moved.take();
-            cx.update(|cx| Snapshot::capture(&scope, &mut transcripts, last, moved, cx))
+            let (moved, other) = (moved.take(), other.take());
+            cx.update(|cx| Snapshot::capture(&scope, &mut transcripts, last, moved, other, cx))
                 .ok_or_else(protocol)
         };
         feed(&mut pipe, &sub, &mut dirty, &pending, capture, watch, cx).await
@@ -451,7 +466,11 @@ async fn feed(
         .await?;
         sub.acknowledge_settings(last.settings.0, cx);
         seq += 1;
-        let device_revision = last.devices.as_ref().map_or(0, |devices| devices.revision);
+        let device_revision = last
+            .rest
+            .devices
+            .as_ref()
+            .map_or(0, |devices| devices.revision);
         let pulse_at = cx.background_executor().now() + HEARTBEAT;
         let next = async {
             loop {

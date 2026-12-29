@@ -133,12 +133,12 @@ pub(super) fn repo_inputs(repo: &str, rev: Option<&str>, path: &str) -> Vec<On> 
     if rev.is_some() {
         vec![On::Refs(repo.into()), On::Head(repo.into())]
     } else {
-        vec![On::Status(repo.into()), file_input(repo, path)]
+        vec![On::Head(repo.into()), file_input(repo, path)]
     }
 }
 
 pub(super) fn file_input(root: &str, path: &str) -> On {
-    On::File(Path::new(root).join(path).to_string_lossy().into_owned())
+    On::File(detached_core::any_path::join(root, path))
 }
 
 pub(super) fn tab_value(resource: &Resource<TabContent>, scope: &Scope) -> Option<TabContent> {
@@ -158,8 +158,13 @@ pub(super) fn tab_value(resource: &Resource<TabContent>, scope: &Scope) -> Optio
 }
 
 pub(crate) fn format(path: &Path) -> Option<ImageFormat> {
+    let name = path
+        .to_str()
+        .map(detached_core::any_path::base_name)
+        .map(Path::new)
+        .unwrap_or(path);
     Some(
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        match name.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "png" => ImageFormat::Png,
             "jpg" | "jpeg" => ImageFormat::Jpeg,
             "webp" => ImageFormat::Webp,
@@ -243,6 +248,20 @@ mod tests {
             ("md", false),
         ] {
             assert_eq!(wraps_path(path), wraps, "{path}");
+        }
+    }
+
+    #[test]
+    fn file_input_keeps_the_roots_path_syntax() {
+        for (root, want) in [
+            ("/repo", "/repo/src/a.rs"),
+            (r"C:\repo", r"C:\repo\src\a.rs"),
+            (r"\\host\share\repo", r"\\host\share\repo\src\a.rs"),
+        ] {
+            let On::File(got) = file_input(root, "src/a.rs") else {
+                panic!("expected On::File for {root}");
+            };
+            assert_eq!(got, want, "{root}");
         }
     }
 }

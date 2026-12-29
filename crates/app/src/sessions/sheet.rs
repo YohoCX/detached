@@ -74,7 +74,7 @@ impl Sheet {
         }
         self.name
             .update(cx, |input, cx| input.set_value("", window, cx));
-        let candidates = scope.worktree_candidates(cx);
+        let candidates = scope.worktree_candidates(cx, None);
         let load = cx.spawn(async move |this, cx| {
             let result = candidates.await;
             _ = this.update(cx, |s, cx| {
@@ -262,10 +262,11 @@ fn candidate(i: usize, tree: &Candidate, form: &Form, cx: &Context<Sheet>) -> Di
         .checked(form.selected.get(&tree.repo) == Some(&tree.path))
         .disabled(form.saving)
         .on_change(move |on, _, cx| sheet.update(cx, |s, cx| s.pick(&repo, &path, on, cx)));
+    let path = crate::util::shown_path(&tree.path, form.scope.id().is_local());
     let about = column()
         .pl(BOX + space::SM)
         .gap_0()
-        .child(tiny(crate::util::shorten_home(&tree.path)).dim().wraps())
+        .child(tiny(path).dim().wraps())
         .child(tiny(state).dim());
     column().gap_0().child(name).child(about)
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::discovery;
+use crate::git::{discovery, worktree};
 use crate::knowledge::norm;
 use crate::sessions::finish::HISTORY;
 use crate::state::AppState;
@@ -410,11 +410,19 @@ impl AppState {
 
     /// The repos of workspace `id`; none when there is no such workspace.
     pub fn list_repos(&self, id: &str) -> Vec<RepoInfo> {
+        self.list_repos_with_linked(id).0
+    }
+
+    /// The repos of workspace `id` together with the linked worktrees discovered per main repo.
+    pub fn list_repos_with_linked(
+        &self,
+        id: &str,
+    ) -> (Vec<RepoInfo>, HashMap<PathBuf, Vec<worktree::Linked>>) {
         let s = self.get_settings();
         s.workspaces
             .iter()
             .find(|w| w.id == id)
-            .map_or(vec![], |w| self.repos_of(w))
+            .map_or_else(|| (vec![], HashMap::new()), |w| self.repos_with_linked(w))
     }
 
     /// Every workspace's repos; one in several of them is listed once.
@@ -428,11 +436,13 @@ impl AppState {
     }
 
     pub(crate) fn repos_of(&self, w: &Workspace) -> Vec<RepoInfo> {
-        let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
-        discovery::add_linked(self, &mut repos, &w.excluded_repos);
-        discovery::tell_apart(&mut repos);
+        self.repos_with_linked(w).0
+    }
+
+    fn finalize_repos(&self, w: &Workspace, repos: &mut [RepoInfo]) {
+        discovery::tell_apart(repos);
         let settings = self.get_settings();
-        for repo in &mut repos {
+        for repo in repos {
             repo.read_only = crate::knowledge::is_read_only_in(
                 &settings,
                 &w.id,
@@ -440,7 +450,22 @@ impl AppState {
                 repo.worktree_of.as_deref(),
             );
         }
+    }
+
+    pub(crate) fn main_repos_of(&self, w: &Workspace) -> Vec<RepoInfo> {
+        let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
+        self.finalize_repos(w, &mut repos);
         repos
+    }
+
+    pub(crate) fn repos_with_linked(
+        &self,
+        w: &Workspace,
+    ) -> (Vec<RepoInfo>, HashMap<PathBuf, Vec<worktree::Linked>>) {
+        let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
+        let linked = discovery::add_linked_trees(self, &mut repos, &w.excluded_repos);
+        self.finalize_repos(w, &mut repos);
+        (repos, linked)
     }
 
     /// Gives every workspace without an id one, in one save; none when all have one.
@@ -507,14 +532,15 @@ impl AppState {
     }
 
     pub fn remove_folder(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
+        let trimmed = crate::any_path::trimmed(&path).to_owned();
         self.update(|s| {
             let w = s
                 .workspaces
                 .iter_mut()
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
-            w.folders.retain(|f| *f != path);
-            crate::knowledge::prune_folder(s, &id, &path);
+            w.folders.retain(|f| crate::any_path::trimmed(f) != trimmed);
+            crate::knowledge::prune_folder(s, &id, &trimmed);
             Ok(())
         })?;
         Ok(self.list_repos(&id))
@@ -533,6 +559,8 @@ impl AppState {
 
     /// Lists the repository at `to` in the place of the one at `from`, with what is set for it.
     pub fn relocate_repo(&self, id: String, from: String, to: String) -> Result<Vec<RepoInfo>> {
+        let from = crate::any_path::trimmed(&from).to_owned();
+        let to = crate::any_path::trimmed(&to).to_owned();
         let settings = lock(self)?;
         crate::secrets::copy_repo(self, &id, &from, &to)?;
         settings.update(|s| {
@@ -546,12 +574,19 @@ impl AppState {
             repo_defaults::copy_repo(s, &id, &from, &to);
             s.add_folder(index, to, read_only)?;
             let w = &mut s.workspaces[index];
-            if !w.folders.contains(&from) {
-                w.exclude(from);
-                return Ok(());
+            let before = w.folders.len();
+            w.folders.retain(|f| crate::any_path::trimmed(f) != from);
+            let was_folder = w.folders.len() < before;
+            let held_elsewhere = w
+                .folders
+                .iter()
+                .any(|f| crate::any_path::inside(&from, f).is_some());
+            if !was_folder || held_elsewhere {
+                w.exclude(from.clone());
             }
-            w.folders.retain(|f| *f != from);
-            crate::knowledge::prune_folder(s, &id, &from);
+            if was_folder {
+                crate::knowledge::prune_folder(s, &id, &from);
+            }
             Ok(())
         })?;
         drop(settings);
@@ -704,11 +739,16 @@ fn check_block_name(name: &str) -> Result<()> {
 impl Settings {
     /// Adds the folder to the workspace; what was taken off the list in it is listed again.
     fn add_folder(&mut self, index: usize, path: String, read_only: bool) -> Result<()> {
+        let path = crate::any_path::trimmed(&path).to_owned();
         let w = &mut self.workspaces[index];
         let added = norm(Path::new(&path));
         w.excluded_repos
             .retain(|p| !norm(Path::new(p)).starts_with(&added));
-        if !w.folders.contains(&path) {
+        if !w
+            .folders
+            .iter()
+            .any(|f| crate::any_path::trimmed(f) == path)
+        {
             w.folders.push(path.clone());
         }
         let id = w.id.clone();

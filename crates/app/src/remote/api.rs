@@ -25,6 +25,7 @@ use super::{
     GlobalHosts, RemoteHooks, Transport, check_network, endpoint, host_key, net_endpoint, other,
     pair, pipe, ports, transport_path, update_relays,
 };
+use crate::dock::{confirm_leave, forget_workspace_in};
 
 pub const RELAY_BLOCK: &str = "remote_relays";
 
@@ -361,6 +362,18 @@ pub fn switch_to_local(cx: &mut App) {
     Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&home, cx));
 }
 
+/// Wakes every offline workspace link of `host_id` now.
+pub fn retry_host(host_id: &str, cx: &App) {
+    for remote in Remote::all(cx) {
+        let r = remote.read(cx);
+        if matches!(&r.scope().id().machine, Machine::Host(id) if id == host_id)
+            && *r.state() != LinkState::Online
+        {
+            r.retry();
+        }
+    }
+}
+
 /// Shows the workspace of `host`, or without one of this computer, and does `act` in the window that
 /// has it.
 pub(crate) fn go_to_machine(
@@ -398,6 +411,10 @@ pub(crate) fn ask_to_remove(id: String, name: &str, window: &mut Window, cx: &mu
     .show(window, cx);
 }
 
+pub(super) fn running(cx: &App) -> Vec<String> {
+    crate::dock::running(cx)
+}
+
 fn host_scopes(host_id: &str, cx: &App) -> Vec<ScopeId> {
     let mut scopes = Vec::new();
     let mut push = |scope: ScopeId| {
@@ -409,7 +426,7 @@ fn host_scopes(host_id: &str, cx: &App) -> Vec<ScopeId> {
     if let Some(hosts) = cx.try_global::<GlobalHosts>()
         && let Some(rec) = hosts.0.read(cx).entries.get(host_id)
     {
-        for (link, _) in &rec.links {
+        for (link, _, _) in &rec.links {
             push(link.read(cx).scope().id().clone());
         }
     }
@@ -426,7 +443,7 @@ fn host_scopes(host_id: &str, cx: &App) -> Vec<ScopeId> {
 pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
     let scopes = host_scopes(host_id, cx);
     let id = host_id.to_owned();
-    crate::dock::confirm_leave(
+    confirm_leave(
         scopes,
         None,
         move |window, cx| finish_remove_host(&id, window, cx),
@@ -447,7 +464,7 @@ fn finish_remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
         hosts.removed.insert(host_id.to_owned());
         if let Some(rec) = hosts.entries.remove(host_id) {
             let links = rec.links.iter();
-            scopes.extend(links.map(|(link, _)| link.read(cx).scope().id().clone()));
+            scopes.extend(links.map(|(link, _, _)| link.read(cx).scope().id().clone()));
         }
         cx.notify();
     });
@@ -460,13 +477,13 @@ fn finish_remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
     }
     crate::repos::cancel_selection(cx);
     for scope in &scopes {
-        crate::dock::forget_workspace_in(scope, window, cx);
+        forget_workspace_in(scope, window, cx);
         Remote::forget(scope, cx);
         Workspace::remove_scope(scope, cx);
     }
     let active = Workspace::get(cx).scope().id().clone();
     if matches!(&active.machine, Machine::Host(id) if id == host_id) {
-        crate::dock::forget_workspace_in(&active, window, cx);
+        forget_workspace_in(&active, window, cx);
         Workspace::remove_scope(&active, cx);
     }
 }

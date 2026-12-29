@@ -1,14 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use detached_core::adapters::Provider;
+use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::backend::{self, Spec, Update};
 use detached_core::chat_index;
 use detached_core::error::{Error, Result};
 use detached_core::run_record;
 use detached_core::sessions::{self, ledger, ledger::Record};
-use detached_core::state::AppState;
+use detached_core::state::{AppState, Cancel};
 use gpui::{App, Entity, Task};
 
 use crate::blocking::{self, FRAME};
@@ -164,18 +165,22 @@ pub fn messages(updates: Vec<Update>) -> Vec<Item> {
                 _ => out.push(Item::Text(text)),
             },
             Update::Attached(chips) => out.push(Item::Attached(chips)),
+            Update::Note(text) => {
+                tools.clear();
+                out.push(Item::Note(text));
+            }
             _ => {
                 split = true;
                 continue;
             }
         }
-        split = matches!(out.last(), Some(Item::Tool(_)));
+        split = matches!(out.last(), Some(Item::Tool(_) | Item::Note(_)));
     }
     out
 }
 
 /// What was said, without the values an agent set.
-pub(crate) fn read_transcript(
+fn read_transcript(
     core: &AppState,
     provider: &'static Provider,
     repo: &str,
@@ -189,6 +194,128 @@ pub(crate) fn read_transcript(
         }
     }
     Ok(updates)
+}
+
+/// The conversation of `id` joined with every earlier one its chat had, with handover lines.
+pub(crate) fn read_whole_transcript(
+    core: &AppState,
+    provider: &'static Provider,
+    repo: &str,
+    id: &str,
+) -> Result<Vec<Update>> {
+    let index = chat_index::index(core);
+    let chain = crate::chat::earlier_in(&index, id);
+    if chain.is_empty() {
+        return read_transcript(core, provider, repo, id);
+    }
+    let mut all = Vec::new();
+    let mut last: Option<&'static Provider> = None;
+    for (p, cid, cwd) in chain {
+        let Ok(part) = read_transcript(core, p, cwd.as_deref().unwrap_or(repo), &cid) else {
+            continue;
+        };
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(prev) = last {
+            all.push(Update::Note(super::renew::divider(prev.id != p.id, p)));
+        }
+        all.extend(part);
+        last = Some(p);
+    }
+    let head = read_transcript(core, provider, repo, id)?;
+    if !head.is_empty() {
+        if let Some(prev) = last {
+            all.push(Update::Note(super::renew::divider(
+                prev.id != provider.id,
+                provider,
+            )));
+        }
+        all.extend(head);
+    }
+    Ok(all)
+}
+
+/// Conversation ids of `workspace` whose saved user or agent words contain `query`.
+pub(crate) fn search_words(
+    core: &AppState,
+    workspace: &str,
+    query: &str,
+    folders: &[String],
+    cancel: &Cancel,
+) -> Result<Vec<String>> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut seen = HashSet::new();
+    let mut chats = Vec::new();
+    let mut unhomed = false;
+    let index = chat_index::index(core);
+    for (id, entry) in &index {
+        if entry.archived {
+            continue;
+        }
+        let provider = entry
+            .home
+            .as_ref()
+            .and_then(|h| h.provider.as_deref())
+            .or(entry.owner.as_deref())
+            .and_then(|p| PROVIDERS.into_iter().find(|one| one.id == p));
+        let Some(provider) = provider else { continue };
+        if entry.deleted_by.iter().any(|d| d == provider.id) {
+            continue;
+        }
+        let Some(cwd) = entry.cwd.as_deref() else {
+            unhomed = true;
+            continue;
+        };
+        let belongs = entry
+            .home
+            .as_ref()
+            .is_some_and(|h| h.workspace == workspace)
+            || (entry.home.is_none()
+                && (sessions::chat_owner(core, cwd).is_some_and(|(ws, _)| ws == workspace)
+                    || folders.iter().any(|f| f == cwd)));
+        if belongs && seen.insert(id.clone()) {
+            chats.push((provider, cwd.to_owned(), id.clone()));
+        }
+    }
+    if unhomed && !folders.is_empty() {
+        for provider in PROVIDERS {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            for past in history(core, provider, folders).chats {
+                if past.owned
+                    && !past.archived()
+                    && let Some(cwd) = past.cwd
+                    && seen.insert(past.id.clone())
+                {
+                    chats.push((provider, cwd, past.id));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (provider, repo, id) in chats {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let Ok(updates) = read_transcript(core, provider, &repo, &id) else {
+            continue;
+        };
+        let matched = messages(updates).into_iter().any(|item| match item {
+            Item::Text(text) => text.to_lowercase().contains(&needle),
+            _ => item
+                .asked()
+                .is_some_and(|text| text.to_lowercase().contains(&needle)),
+        });
+        if matched {
+            found.push(id);
+        }
+    }
+    Ok(found)
 }
 
 pub fn transcript<T: Send + 'static>(
@@ -322,4 +449,101 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
             .await
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use detached_core::adapters::CLAUDE;
+    use detached_core::chat_index::{self, Home};
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::state::Cancel;
+    use serde_json::json;
+
+    use super::search_words;
+    use crate::calls::{Call, ChatQuery};
+
+    fn write_transcript(dir: &std::path::Path, id: &str, user: &str, reply: &str) {
+        let lines = [
+            json!({
+                "type": "user",
+                "uuid": "u1",
+                "message": {"role": "user", "content": user}
+            }),
+            json!({
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}
+            }),
+        ];
+        let body = lines.map(|l| l.to_string()).join("\n");
+        fs::write(dir.join(format!("{id}.jsonl")), body).unwrap();
+    }
+
+    #[test]
+    fn search_words_finds_saved_user_and_assistant_words_in_workspace_only() {
+        let mut sb = Sandbox::new();
+        let claude = sb.path("claude");
+        let projects = claude.join("projects/repo");
+        fs::create_dir_all(&projects).unwrap();
+        let repo = sb.path("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let repo = repo.display().to_string();
+        sb.state
+            .env
+            .get_mut()
+            .unwrap()
+            .vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude.display().to_string()));
+        let place = |id: &str, ws: &str, archived: bool| {
+            chat_index::created_in(&sb.state, id, CLAUDE.id, Some(&repo)).unwrap();
+            chat_index::place(
+                &sb.state,
+                id,
+                &repo,
+                Home {
+                    workspace: ws.into(),
+                    session: "s1".into(),
+                    provider: Some(CLAUDE.id.into()),
+                    ..Home::default()
+                },
+            )
+            .unwrap();
+            if archived {
+                chat_index::archive(&sb.state, id, true).unwrap();
+            }
+        };
+        write_transcript(&projects, "c1", "Check the quokka", "Xylophone");
+        write_transcript(&projects, "c2", "Check the quokka", "Xylophone");
+        write_transcript(&projects, "c3", "Check the quokka", "Xylophone");
+        place("c1", "ws1", false);
+        place("c2", "ws1", true);
+        place("c3", "ws2", false);
+
+        let cancel = Cancel::default();
+        assert_eq!(
+            search_words(&sb.state, "ws1", "QUOKKA", &[], &cancel).unwrap(),
+            ["c1"]
+        );
+        assert_eq!(
+            search_words(&sb.state, "ws1", "xylophone", &[], &cancel).unwrap(),
+            ["c1"]
+        );
+        assert!(
+            search_words(&sb.state, "ws1", "missing", &[], &cancel)
+                .unwrap()
+                .is_empty()
+        );
+
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(search_words(&sb.state, "ws1", "quokka", &[], &cancel).is_err());
+
+        let call = Call::ChatQuery(ChatQuery::Search {
+            query: "quokka".into(),
+            folders: vec![],
+        });
+        assert_eq!(call.level(), 2);
+    }
 }

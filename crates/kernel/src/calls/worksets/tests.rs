@@ -553,6 +553,182 @@ fn a_connected_host_sends_its_ledger_and_usage_and_erases_a_line(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn adopt_rename_and_finish_record_invalidate_history_resources(cx: &mut TestAppContext) {
+    use crate::resource::{self, Interest, On};
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let tree = sb.path("topic").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "topic", &tree]);
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let scope = Scope::local(ws);
+    let exec = cx.foreground_executor().clone();
+
+    let (ledger, notes) = cx.update(|cx| {
+        let on = vec![On::ChatHistory];
+        let l = resource::named_for_view(
+            cx,
+            scope.clone(),
+            "ledger".into(),
+            session::history_policy(),
+            on.clone(),
+            |s, cx| s.ledger(cx),
+        );
+        let n = resource::named_for_view(
+            cx,
+            scope.clone(),
+            "work.history".into(),
+            session::history_policy(),
+            on,
+            |s, cx| s.work_history(cx),
+        );
+        (Interest::new(l, cx), Interest::new(n, cx))
+    });
+    wait_until(cx, |cx| {
+        ledger.loaded(cx).is_some() && notes.loaded(cx).is_some()
+    });
+
+    let edit = |cx: &TestAppContext, edit| {
+        exec.block_test(cx.read(|cx| scope.edit_session(cx, edit)))
+            .unwrap()
+    };
+    let set = edit(
+        cx,
+        EditSession::Adopt {
+            name: "First".into(),
+            paths: vec![tree],
+        },
+    )
+    .unwrap();
+    wait_until(cx, |cx| {
+        ledger
+            .read(cx)
+            .value
+            .as_ref()
+            .is_some_and(|lines| lines.iter().any(|l| l.id == set.id && l.name == "First"))
+    });
+
+    edit(
+        cx,
+        EditSession::Rename {
+            id: set.id.clone(),
+            name: "Renamed".into(),
+        },
+    );
+    wait_until(cx, |cx| {
+        ledger
+            .read(cx)
+            .value
+            .as_ref()
+            .is_some_and(|lines| lines.iter().any(|l| l.id == set.id && l.name == "Renamed"))
+    });
+
+    let job = finish::Job::Archive {
+        session: set.id.clone(),
+        name: "Renamed".into(),
+    };
+    let finish_edit = |cx: &TestAppContext, edit| {
+        exec.block_test(cx.read(|cx| scope.edit_finish(cx, edit)))
+            .unwrap()
+    };
+    let rec = finish_edit(
+        cx,
+        finish::Edit::Begin {
+            target: finish::Target::Session(set.id.clone()),
+            summary: finish::Summary {
+                outcome: "Shipped it".into(),
+                ..Default::default()
+            },
+            jobs: vec![job.clone()],
+        },
+    );
+    edit(cx, EditSession::Archive(set.id.clone()));
+    wait_until(cx, |cx| {
+        let r = notes.read(cx);
+        !r.loading()
+            && r.value
+                .as_ref()
+                .is_some_and(|all| all.iter().any(|r| r.id == rec.id))
+    });
+    finish_edit(
+        cx,
+        finish::Edit::Record {
+            id: rec.id.clone(),
+            key: job.key(),
+            outcome: finish::Outcome::Confirmed("Archived".into()),
+        },
+    );
+    wait_until(cx, |cx| {
+        notes.read(cx).value.as_ref().is_some_and(|all| {
+            all.iter().any(|r| {
+                r.id == rec.id
+                    && matches!(
+                        r.results.get(&job.key()),
+                        Some(finish::Outcome::Confirmed(_))
+                    )
+            })
+        })
+    });
+}
+
+#[gpui::test]
+fn renaming_a_mission_returns_the_set_and_updates_the_workspace_at_once(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let tree = sb.path("topic").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "topic", &tree]);
+    let set = sessions::adopt(&sb.state, &ws, "Original", &[tree]).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let scope = Scope::local(ws);
+    wait_until(cx, |cx| {
+        Workspace::get(cx)
+            .sessions_in(scope.id())
+            .iter()
+            .any(|s| s.id == set.id && s.name == "Original")
+    });
+
+    let renamed = cx
+        .foreground_executor()
+        .block_test(cx.read(|cx| {
+            scope.edit_session(
+                cx,
+                EditSession::Rename {
+                    id: set.id.clone(),
+                    name: "Better name".into(),
+                },
+            )
+        }))
+        .unwrap();
+    assert_eq!(
+        renamed.as_ref().map(|s| s.name.as_str()),
+        Some("Better name")
+    );
+    assert_eq!(
+        cx.read(|cx| {
+            Workspace::get(cx)
+                .sessions_in(scope.id())
+                .iter()
+                .find(|s| s.id == set.id)
+                .map(|s| s.name.clone())
+        })
+        .as_deref(),
+        Some("Better name")
+    );
+}
+
+#[gpui::test]
 fn another_machine_is_asked_for_the_days_of_this_one(cx: &mut TestAppContext) {
     let (client, mut host) = crate::calls::Pipe::pair();
     let client = std::cell::RefCell::new(Some(client));
@@ -569,4 +745,111 @@ fn another_machine_is_asked_for_the_days_of_this_one(cx: &mut TestAppContext) {
         *call,
         Call::WorksetQuery(WorksetQuery::Usage(Period::Custom { .. }))
     ));
+}
+
+#[gpui::test]
+fn deleting_a_mission_waits_for_the_chat_index_and_handles_missing_transcripts(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use detached_core::adapters::{BLOCK, Config};
+    use detached_core::chat_index;
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let claude_dir = sb.path("claude");
+    let codex_dir = sb.path("codex");
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_dir.display().to_string()));
+        env.vars
+            .push(("CODEX_HOME".into(), codex_dir.display().to_string()));
+    }
+    let config = Config {
+        cli: [("codex".into(), "/nowhere/codex".into())].into(),
+        ..Config::default()
+    };
+    sb.state.set_block(BLOCK, config).unwrap();
+
+    let (_, set) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+    sessions::archive(&sb.state, &ws, &set.id).unwrap();
+    let cwd = sessions::chat_root(&sb.state, &ws, &set.id)
+        .unwrap()
+        .join("first");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.display().to_string();
+
+    let claude_live = "00000000-0000-0000-0000-000000000001";
+    let claude_gone = "00000000-0000-0000-0000-000000000002";
+    let codex_gone = "00000000-0000-0000-0000-000000000003";
+    let live_file = claude_dir
+        .join("projects/p")
+        .join(format!("{claude_live}.jsonl"));
+    std::fs::create_dir_all(live_file.parent().unwrap()).unwrap();
+    std::fs::write(&live_file, "{}\n").unwrap();
+    for (id, provider) in [
+        (claude_live, "claude"),
+        (claude_gone, "claude"),
+        (codex_gone, "codex"),
+    ] {
+        chat_index::created_in(&sb.state, id, provider, Some(&cwd)).unwrap();
+        let home = chat_index::Home {
+            workspace: ws.clone(),
+            session: set.id.clone(),
+            ..Default::default()
+        };
+        chat_index::place(&sb.state, id, &cwd, home).unwrap();
+    }
+
+    // Force startup chat_index::index into edit() so .chat-index.lock holds the index unread.
+    _ = std::fs::remove_file(sb.state.data_dir.join(".chat-homes"));
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(sb.state.data_dir.join(".chat-index.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+
+    let state = Arc::new(sb.state);
+    let _dir = sb.dir;
+    cx.update(|cx| crate::init(state.clone(), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let scope = Scope::local(ws.clone());
+    wait_until(cx, |cx| {
+        Workspace::get(cx)
+            .sessions_in(scope.id())
+            .iter()
+            .any(|s| s.id == set.id && s.archived.is_some())
+    });
+    cx.read(|cx| assert!(chat::owned_by(&ws, &set.id, cx).is_empty()));
+
+    let ended = Arc::new(AtomicBool::new(false));
+    let flag = ended.clone();
+    let _watch = cx.update(|cx| {
+        let activity = Activity::global(cx);
+        cx.subscribe(&activity, move |_, _: &crate::activity::OpEnded, _| {
+            flag.store(true, Ordering::SeqCst);
+        })
+    });
+
+    let deleting = cx.read(|cx| scope.edit_session(cx, EditSession::Delete(vec![set.id.clone()])));
+    wait_until(cx, |_| ended.load(Ordering::SeqCst));
+    cx.run_until_parked();
+    drop(lock);
+
+    cx.foreground_executor().block_test(deleting).unwrap();
+    assert!(sessions::get(&state, &ws, &set.id).is_err());
+    assert!(!live_file.exists());
+    let index = chat_index::index(&state);
+    for id in [claude_live, claude_gone, codex_gone] {
+        assert!(index[id].owner.is_none(), "{id} still owned");
+    }
 }

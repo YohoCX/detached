@@ -81,13 +81,14 @@ impl Place {
 
     /// Removes session `id`'s transcript and its folder.
     pub(crate) fn delete(&self, id: &str) -> Result<()> {
+        if !valid(id) {
+            return Err(Error::Other(format!("No session {id}.")));
+        }
         match self {
             Place::Here(dir) => delete(dir, id),
-            _ if !valid(id) => Err(Error::Other(format!("No session {id}."))),
             Place::Wsl(d, env) => {
                 let script = r#"for f in "$p"/*/"$1".jsonl; do
-                    [ -f "$f" ] && rm -rf "${f%.jsonl}" && exec rm "$f"; done
-                    echo "No session $1." >&2; exit 1"#;
+                    [ -f "$f" ] && rm -rf "${f%.jsonl}" && exec rm "$f"; done"#;
                 sh(d, env, None, script, &[id]).map(drop)
             }
         }
@@ -159,12 +160,29 @@ pub(crate) fn read(dir: &Path, id: &str, read_only: bool) -> Option<Vec<Update>>
 
 /// Removes a session's transcript and its folder of subagents and title.
 pub(crate) fn delete(dir: &Path, id: &str) -> Result<()> {
-    let file = file(dir, id).ok_or_else(|| Error::Other(format!("No session {id}.")))?;
+    if !valid(id) {
+        return Err(Error::Other(format!("No session {id}.")));
+    }
+    let projects = match fs::read_dir(dir.join("projects")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let file = projects
+        .flatten()
+        .map(|p| p.path().join(format!("{id}.jsonl")))
+        .find(|f| f.is_file());
+    let Some(file) = file else {
+        return Ok(());
+    };
     let folder = file.with_extension("");
     if folder.is_dir() {
         fs::remove_dir_all(folder)?;
     }
-    Ok(fs::remove_file(file)?)
+    match fs::remove_file(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => Ok(other?),
+    }
 }
 
 /// The past sessions of `cwd`, newest first.

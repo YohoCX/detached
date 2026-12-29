@@ -70,6 +70,7 @@ pub(crate) type AskFn = fn(Question, &mut Window, &mut App) -> Receiver<bool>;
 /// Whether the page in sight shows the file itself, so that the mission need not come forward.
 pub(crate) type FilePageFn = fn(&kernel::doc::Doc, &mut Window, &mut App) -> bool;
 pub(crate) type AppOpenerFn = fn(&mut Window, &mut App);
+pub(crate) type ShowMrFn = fn(&mut App, &mut Window, String, u64);
 
 #[derive(Clone, Copy)]
 pub(crate) struct PaneTarget {
@@ -96,6 +97,7 @@ struct Hooks {
     checkout_picker: Option<CheckoutPicker>,
     chat_visibility: Option<ChatVisibilityFn>,
     file_page: Option<FilePageFn>,
+    show_mr: Option<ShowMrFn>,
     ask: Option<AskFn>,
     live_work: Vec<(&'static str, LiveWorkFn)>,
     focus_blockers: Vec<(&'static str, FocusBlockerFn)>,
@@ -123,6 +125,16 @@ pub(crate) fn register_strip_ends(cx: &mut App, ends: StripEnds) {
 
 pub(crate) fn register_file_page(cx: &mut App, page: FilePageFn) {
     cx.default_global::<Hooks>().file_page = Some(page);
+}
+
+pub(crate) fn register_show_mr(cx: &mut App, show: ShowMrFn) {
+    cx.default_global::<Hooks>().show_mr = Some(show);
+}
+
+pub(crate) fn show_mr(repo: String, number: u64, window: &mut Window, cx: &mut App) {
+    if let Some(show) = cx.try_global::<Hooks>().and_then(|h| h.show_mr) {
+        show(cx, window, repo, number);
+    }
 }
 
 pub(crate) fn register_ask(cx: &mut App, ask: AskFn) {
@@ -308,6 +320,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         checkout_picker,
         chat_visibility,
         file_page,
+        show_mr,
         ask,
         live_work,
         focus_blockers,
@@ -326,6 +339,7 @@ pub(crate) fn missing_hooks(cx: &App) -> Vec<&'static str> {
         ("checkout_picker", checkout_picker.is_some()),
         ("chat_visibility", chat_visibility.is_some()),
         ("file_page", file_page.is_some()),
+        ("show_mr", show_mr.is_some()),
         ("ask", ask.is_some()),
         ("live_work", !live_work.is_empty()),
         ("focus_blockers", !focus_blockers.is_empty()),

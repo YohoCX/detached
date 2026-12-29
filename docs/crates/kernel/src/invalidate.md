@@ -22,8 +22,9 @@ to the rest.
   workspace, then a rescan. `RepoList::new` resolves symlinked aliases (blocking).
 - `activated`, `deactivated`, `set_visible` (polls tick only while the window shows).
 - `watch(cx)` starts the watcher once; `watching(cx)` is true when the applied set matches now.
-- Crate-internal inputs: `fetched`, `refs`, `saved_file`, `mr_remote`, `limits_changed`,
-  `process_definitions_changed`, `status_loaded`, `publish(scope, inputs)`.
+- Crate-internal inputs: `fetched`, `status_family`, `fetched_family`, `refs`, `saved_file`,
+  `mr_remote`, `mr_remotes`, `forge`, `plugin`, `limits_changed`, `process_definitions_changed`,
+  `checks_changed`, `status_loaded`, `publish(scope, inputs)`, `publish_local(inputs)`.
 - Crate-internal watch registry: `hold(scope, paths)` (a `Resource` with a scope and watchable
   `On` inputs), `watch_client(scope, emit)` and `set_watches` (a remote client's subscription).
 
@@ -33,13 +34,18 @@ to the rest.
    the head or branch moved, both published to the scope's clients. A status that differs from the
    last also gives `On::Changed`, which stays on this machine.
 3. `publish` sends inputs to local resources (`Input::Scoped`) and to each client feed of that
-   scope whose watch set holds the path; `On::Refs` and `On::Tasks` go to every feed of the scope.
-4. `process_definitions_changed` maps a worktree or session member to its main repo and publishes
-   `On::ProcessDefinitions` to every local interest on any checkout of that repo.
+   scope whose watch set holds the path; `On::Refs`, `On::Tasks`, `On::Jira`, `On::JiraIssue`,
+   `On::Plugins` and `On::PluginLog` go to every feed of the scope. `publish_local` broadcasts
+   machine-global changes to all local scopes and all connected client feeds.
+4. `process_definitions_changed` and `forge` map a worktree or session member to its main repo and
+   publish to every local interest on any checkout of that repo; `checks_changed` publishes
+   `On::ProcessDefinitions` across all local repo interests, and `mr_remotes` resets `On::MrRemote`
+   across local and subscribed scopes plus watched repos.
 5. `pass` lists in one blocking job: ids, settings, the current workspace's
    repos and sessions, other workspaces' repos and sessions as backing, waiting checkouts.
 6. The listing applies only if `Rescan::listed` did not move meanwhile (`listed`, `relist` on a
-   switch bump it); then the watcher follows and the `old_statuses` load.
+   switch bump it); then the watcher follows and the `old_statuses` load in their own task so a
+   later switch or listing does not wait on them.
 7. `Watched::new` builds the wanted set from the local listing, waiting checkouts, local session
    members (with worktree watches), client feeds' scopes and held paths.
 8. `follow` applies one set at a time; after it, newly watched worktrees load status and newly

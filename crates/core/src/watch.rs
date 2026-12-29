@@ -129,6 +129,27 @@ impl Watcher {
         files: &BTreeSet<String>,
         dirs: &BTreeSet<String>,
     ) {
+        self.apply_all(repos, worktrees, files, dirs, false);
+    }
+
+    pub fn rearm(
+        &self,
+        repos: &[RepoInfo],
+        worktrees: &[String],
+        files: &BTreeSet<String>,
+        dirs: &BTreeSet<String>,
+    ) {
+        self.apply_all(repos, worktrees, files, dirs, true);
+    }
+
+    fn apply_all(
+        &self,
+        repos: &[RepoInfo],
+        worktrees: &[String],
+        files: &BTreeSet<String>,
+        dirs: &BTreeSet<String>,
+        rearm: bool,
+    ) {
         let inner = &self.0;
         let _setup = inner.setup.lock().unwrap();
         let dirs_repos: Vec<Dirs> = repos.iter().filter_map(Dirs::of).collect();
@@ -206,6 +227,9 @@ impl Watcher {
             });
         (s.repos, s.git, s.current, s.files, s.dirs) =
             (dirs_repos, git, current, files, watched_dirs);
+        if rearm {
+            inner.unwatch_all(&mut s);
+        }
         drop(s);
         if changed {
             inner.walk();
@@ -299,6 +323,11 @@ impl Inner {
         let mut state = self.state.lock().unwrap();
         state.work = want;
         self.subscribe(&mut state);
+    }
+
+    fn unwatch_all(&self, state: &mut State) {
+        let old = std::mem::take(&mut state.watched);
+        self.apply(&old, Watches::new());
     }
 
     fn subscribe(&self, state: &mut State) {

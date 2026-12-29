@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use detached_core::error::Result;
 use detached_core::jira::{self, JiraAccount, JiraAccountInput, JiraAvatar};
@@ -152,7 +152,7 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
     let view = match read {
         JiraRead::Verify(id) => JiraView::Verify(jira::verify_account(core, &id)?),
         JiraRead::Sources => JiraView::Sources(tracker::sources(core, ws)),
-        JiraRead::Projects => JiraView::Projects(tracker::project_sources(core, ws)),
+        JiraRead::Projects => JiraView::Projects(tracker::project_sources_checked(core, ws)?),
         JiraRead::Search {
             source,
             query,
@@ -168,16 +168,15 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
             JiraView::IssueDetail(Box::new(detail))
         }
         JiraRead::Transitions { source, key } => {
-            let (_, detail) = tracker::get_issue(core, ws, source.as_ref(), &key)?;
-            JiraView::Transitions(detail.transitions)
+            JiraView::Transitions(tracker::transitions(core, ws, source.as_ref(), &key)?)
         }
         JiraRead::Boards { source, project } => {
-            let provider = open_or_default(core, ws, source.as_ref())?;
-            let boards = provider.boards(project.as_deref())?;
-            let me = match provider.verify() {
-                Ok(VerifyResult::Ok { user }) if !user.is_empty() => Some(user),
-                _ => None,
+            let src = match source {
+                Some(src) => src,
+                None => tracker::resolve_source(core, ws, None)?.source,
             };
+            let boards = tracker::open(core, ws, &src)?.boards(project.as_deref())?;
+            let me = tracker::verified_user(core, ws, &src);
             JiraView::Boards(JiraBoards { boards, me })
         }
         JiraRead::BoardData {
@@ -212,10 +211,10 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
         JiraEdit::Transition { key, to, .. } => Some((key.clone(), to.clone())),
         _ => None,
     };
-    let invalidations: Vec<On> = match &edit {
-        JiraEdit::SaveAccount(_) | JiraEdit::RemoveAccount(_) => vec![On::Jira],
-        JiraEdit::Transition { key, .. } => vec![On::Jira, On::JiraIssue(key.clone())],
-        JiraEdit::RememberMrTransition { .. } => vec![],
+    let invalidations: BTreeSet<On> = match &edit {
+        JiraEdit::SaveAccount(_) | JiraEdit::RemoveAccount(_) => [On::Jira].into(),
+        JiraEdit::Transition { key, .. } => [On::JiraIssue(key.clone())].into(),
+        JiraEdit::RememberMrTransition { .. } => BTreeSet::new(),
     };
     let done = blocking::run(cx, move || {
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
@@ -255,9 +254,7 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
                     let (ws, account) = (&scope.workspace, account.as_deref());
                     crate::hooks::issue_transitioned(ws, &key, &to, account, cx);
                 }
-                if !invalidations.is_empty() {
-                    invalidate::publish(cx, &scope, invalidations.into_iter().collect());
-                }
+                invalidate::publish_local(cx, invalidations);
             });
             Ok(reply)
         },

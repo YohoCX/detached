@@ -138,7 +138,7 @@ impl InviteSheet {
                         code: invite.code,
                         encoded,
                         qr,
-                        deadline: deadline_from(invite.expires_at, cx),
+                        deadline: deadline_from(invite.ttl, invite.expires_at, cx),
                     },
                     Err(err) => InviteState::Error(err.to_string()),
                 };

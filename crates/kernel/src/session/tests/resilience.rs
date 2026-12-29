@@ -538,6 +538,7 @@ fn startup_wake(saved_home: bool, watched: bool, cx: &mut TestAppContext) {
             pipeline: None,
             since: 1,
             from: None,
+            active: vec![],
         };
         saved.watches.insert(1, watch);
         store.save(&saved).unwrap();

@@ -11,7 +11,15 @@ use gpui_kit::{TestAppContext, test::TestWindowExt};
 use super::*;
 
 fn boot_windowless(cx: &mut TestAppContext) -> (tempfile::TempDir, PathBuf) {
+    boot_windowless_with(cx, |_| {})
+}
+
+fn boot_windowless_with(
+    cx: &mut TestAppContext,
+    seed: impl FnOnce(&detached_core::state::AppState),
+) -> (tempfile::TempDir, PathBuf) {
     let Sandbox { dir, state } = Sandbox::new();
+    seed(&state);
     let data = state.data_dir.clone();
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -368,4 +376,67 @@ fn quitting_without_a_window_opens_one_when_work_is_running(cx: &mut TestAppCont
     window.update(|w, cx| w.click("closing.cancel", cx));
     cx.run_until_parked();
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
+#[gpui_kit::test]
+fn a_windowless_run_leaves_a_crash_notice_for_the_first_window(cx: &mut TestAppContext) {
+    let crash = "2026-01-02T00-00-00.000Z.txt";
+    let (_dir, data) = boot_windowless_with(cx, |state| {
+        let crashes = state.config_dir.join("crashes");
+        std::fs::create_dir_all(&crashes).unwrap();
+        std::fs::write(crashes.join(crash), "panic").unwrap();
+    });
+    let assert_unseen = |cx: &mut TestAppContext| {
+        let done = cx.update(|cx| kernel::blocking::run(cx, || ()));
+        cx.foreground_executor().block_test(done);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| kernel::ui_state::get::<String>("crash.seen", cx)),
+            None
+        );
+        assert!(cx.read(|cx| {
+            kernel::activity::Activity::global(cx)
+                .read(cx)
+                .notices
+                .is_empty()
+        }));
+    };
+    assert_unseen(cx);
+    let check = cx.update(kernel::crash::check);
+    cx.foreground_executor().block_test(check);
+    assert_unseen(cx);
+
+    let smoke = cx.update(crate::shell::open_smoke).unwrap();
+    assert_unseen(cx);
+    cx.update(|cx| smoke.update(cx, |_, w, _| w.remove_window()))
+        .unwrap();
+    cx.run_until_parked();
+
+    let bound = owner::bind(&owner::socket(&data)).unwrap();
+    cx.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+    let _ = install_fake_windowing(cx, None);
+    send_show(cx, &data, DisplayEnv::default()).unwrap();
+
+    let start = Instant::now();
+    let seen = |cx: &TestAppContext| {
+        cx.read(|cx| kernel::ui_state::get::<String>("crash.seen", cx))
+            .as_deref()
+            == Some(crash)
+    };
+    while !seen(cx) {
+        assert!(
+            start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)),
+            "crash notice never appeared after opening the first window"
+        );
+        let tick = cx.executor().timer(Duration::from_millis(10));
+        cx.foreground_executor().block_test(tick);
+        cx.run_until_parked();
+    }
+    assert!(cx.read(|cx| {
+        kernel::activity::Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .any(|n| n.title.contains("hit an error"))
+    }));
 }

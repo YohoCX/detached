@@ -593,6 +593,7 @@ fn private_files(
     let key = format!("tree.private\0{repo}");
     let scope = Workspace::get(cx).scope().clone();
     let repo = repo.to_string();
+    let status = On::status_changed(scope.id(), repo.clone());
     resource::named_for_view(
         cx,
         scope,
@@ -601,7 +602,7 @@ fn private_files(
             fresh_for: None,
             poll: None,
         },
-        vec![On::Status(repo.clone()), On::Plugins],
+        vec![status, On::Plugins],
         move |scope, cx| scope.plugin_private_files(cx, repo.clone()),
     )
 }
@@ -617,12 +618,12 @@ fn listing(
     dir: Option<String>,
 ) -> Entity<Resource<Dir>> {
     let key = format!("tree\0{repo}\0{rev:?}\0{dir:?}");
+    let scope = Workspace::get(cx).scope().clone();
     let on = if rev.is_some() {
         vec![On::Refs(repo.into()), On::Head(repo.into())]
     } else {
-        vec![On::Status(repo.into())]
+        vec![On::status_changed(scope.id(), repo)]
     };
-    let scope = Workspace::get(cx).scope().clone();
     let repo = repo.to_string();
     resource::named_for_view(
         cx,

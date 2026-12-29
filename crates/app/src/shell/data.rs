@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use detached_core::sessions::{MAIN, MAIN_NAME, MemberState, Workset};
+use detached_core::sessions::{MAIN, MemberState, Workset};
 use gpui_kit::App;
 use kernel::repo::Repo;
 use kernel::session::Session;
@@ -13,31 +13,6 @@ use kit::fmt::capitalize;
 use crate::chat::{self, SessionChat};
 use crate::repos::status::{CheckoutStatus, listing_note, not_committed, unfinished};
 use crate::sessions::{self, MissionState, mission_state};
-
-pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
-    let w = Workspace::get(cx);
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for set in w.sessions().iter().filter(|s| s.visible()) {
-        for m in set.members.iter().filter(|m| m.state.usable()) {
-            if seen.insert(m.path.clone()) {
-                let name = w.name_of(&m.repo).to_owned();
-                out.push((m.path.clone(), name, set.name.clone(), set.id.clone()));
-            }
-        }
-    }
-    for r in w.repos().iter().filter(|r| r.worktree_of.is_none()) {
-        if seen.insert(r.path.clone()) {
-            out.push((
-                r.path.clone(),
-                r.name.clone(),
-                MAIN_NAME.into(),
-                MAIN.into(),
-            ));
-        }
-    }
-    out
-}
 
 pub struct SessionRowMeta {
     pub signal: Tone,

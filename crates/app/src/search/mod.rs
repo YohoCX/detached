@@ -100,6 +100,7 @@ fn set_scope(scope: RepoScope, cx: &mut App) {
 fn open(mode: Mode, cx: &mut App) {
     let many = scope(cx).mission_repos(Workspace::get(cx)).len() > 1;
     let s = own::<Search>(cx);
+    s.find = false;
     s.checkout = None;
     if s.mode == Some(mode) && mode == Mode::File {
         s.narrow = many;
@@ -119,6 +120,7 @@ fn open_tabs(by: isize, window: &mut Window, cx: &mut App) {
         if search.mode != Some(Mode::Tabs) {
             search.held = window.modifiers().control;
         }
+        search.find = false;
         search.mode = Some(Mode::Tabs);
         search.checkout = None;
         search.tab_step.set(search.tab_step.get() + by);

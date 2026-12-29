@@ -232,6 +232,9 @@ pub trait TrackerProvider: Sync {
     }
     fn search(&self, query: &str, cursor: Option<&str>, limit: u32) -> Result<SearchPage>;
     fn issue(&self, key: &str) -> Result<IssueDetail>;
+    fn transitions(&self, key: &str) -> Result<Vec<Transition>> {
+        Ok(self.issue(key)?.transitions)
+    }
     fn boards(&self, project: Option<&str>) -> Result<Vec<Board>>;
     fn board(&self, board: Option<&Board>, fallback_query: &str) -> Result<BoardData>;
     fn transition(&self, key: &str, to: &str) -> Result<TransitionResult>;
@@ -318,6 +321,10 @@ impl TrackerProvider for JiraTracker<'_> {
             transitions: jira::transitions(self.state, account, key).unwrap_or_default(),
             source: None,
         })
+    }
+
+    fn transitions(&self, key: &str) -> Result<Vec<Transition>> {
+        jira::transitions(self.state, Some(&self.account_id), key)
     }
 
     fn boards(&self, project: Option<&str>) -> Result<Vec<Board>> {
@@ -595,7 +602,7 @@ pub fn open<'a>(
     }
 }
 
-fn active_sources(state: &AppState, ws: Option<&str>) -> Result<Vec<TrackerInfo>> {
+pub(crate) fn active_sources(state: &AppState, ws: Option<&str>) -> Result<Vec<TrackerInfo>> {
     let all = sources(state, ws);
     if all.is_empty() {
         return Err(Error::Other(
@@ -622,18 +629,9 @@ pub fn resolve_source(
 
 /// Maps each project prefix to its owning tracker source (workspace plugin > global plugin > Jira).
 pub fn project_sources(state: &AppState, ws: Option<&str>) -> BTreeMap<String, TrackerSource> {
-    let mut map = BTreeMap::new();
-    for info in sources(state, ws) {
-        if let Ok(provider) = open(state, ws, &info.source)
-            && let Ok(list) = provider.projects()
-        {
-            for p in list {
-                map.entry(p.key).or_insert_with(|| info.source.clone());
-            }
-        }
-    }
-    map
+    project_sources_checked(state, ws).unwrap_or_default()
 }
+pub use crate::jira::{project_sources_checked, tracker_transitions as transitions, verified_user};
 
 /// Lists projects across all active trackers, deduplicated by prefix with precedence order.
 pub fn all_projects(
@@ -644,13 +642,10 @@ pub fn all_projects(
     let mut seen = HashSet::new();
     let mut last_err = None;
     for info in active_sources(state, ws)? {
-        match open(state, ws, &info.source).and_then(|p| p.projects()) {
+        match jira::cached_projects(state, ws, &info.source) {
             Ok(list) => {
-                for p in list {
-                    if seen.insert(p.key.clone()) {
-                        out.push((info.clone(), p));
-                    }
-                }
+                let fresh = list.into_iter().filter(|p| seen.insert(p.key.clone()));
+                out.extend(fresh.map(|p| (info.clone(), p)));
             }
             Err(e) => last_err = Some(e),
         }
@@ -678,16 +673,7 @@ pub fn get_issue(
             });
         return Ok((info, open(state, ws, src)?.issue(key)?));
     }
-    let mut all = active_sources(state, ws)?;
-    if all.len() > 1
-        && let Some(prefix) = key.split('-').next()
-        && let Some((_, mapped)) = project_sources(state, ws)
-            .into_iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(prefix))
-        && let Some(idx) = all.iter().position(|i| i.source == mapped)
-    {
-        all[..=idx].rotate_right(1);
-    }
+    let all = jira::ordered_sources(state, ws, key)?;
     let mut err = None;
     for info in all {
         match open(state, ws, &info.source).and_then(|p| p.issue(key)) {
@@ -707,6 +693,18 @@ pub fn source_for_key(
     if selector.is_some_and(|s| !s.trim().is_empty()) {
         return resolve_source(state, ws, selector);
     }
+    let all = active_sources(state, ws)?;
+    if let [only] = &all[..] {
+        return Ok(only.clone());
+    }
+    if let Some(prefix) = key.split('-').next()
+        && let Some((_, mapped)) = project_sources(state, ws)
+            .into_iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(prefix))
+        && let Some(info) = all.into_iter().find(|i| i.source == mapped)
+    {
+        return Ok(info);
+    }
     Ok(get_issue(state, ws, None, key)?.0)
 }
 
@@ -725,7 +723,7 @@ pub fn source_for_project(
     }
     let mut unread = String::new();
     for info in &all {
-        match open(state, ws, &info.source).and_then(|p| p.projects()) {
+        match jira::cached_projects(state, ws, &info.source) {
             Ok(list) if list.iter().any(|p| p.key.eq_ignore_ascii_case(project)) => {
                 return Ok(info.clone());
             }

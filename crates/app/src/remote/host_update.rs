@@ -121,7 +121,7 @@ impl HostUpdates {
     fn question(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let local = self.scope.id().is_local();
         let ends = match local {
-            true => match crate::dock::running(cx) {
+            true => match super::api::running(cx) {
                 live if !live.is_empty() => {
                     format!("This closes the window and ends {}.", live.join(", "))
                 }

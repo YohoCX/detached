@@ -13,7 +13,7 @@ use gpui_kit::{
 use kernel::calls::{Machine, Scope, ScopeId};
 use kernel::ports::{self as kports, Owner, Port};
 use kernel::remote::LinkState;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, filter_keys, list_keys, on_escape, row, small, tiny};
@@ -174,11 +174,16 @@ impl Ports {
 
     /// The lines to show, and how many of other programs are left out. A filter looks in all.
     fn lines(&self, cx: &App) -> (Vec<Line>, usize) {
-        let listening = self.listening.as_ref();
-        let ports = listening.and_then(|l| l.read(cx).value.clone());
+        let ports = match self.away(cx).is_some() {
+            true => vec![],
+            false => self
+                .listening
+                .as_ref()
+                .and_then(|l| l.read(cx).value.clone())
+                .unwrap_or_default(),
+        };
         let forwards = self.host().map(|id| for_host(id, cx));
         let typed = self.query.read(cx).text().to_string();
-        let ports = ports.unwrap_or_default();
         let repos = ports.iter().filter_map(|p| match &p.owner {
             Owner::Process { repo, .. } => Some(repo.as_str()),
             _ => None,
@@ -225,7 +230,9 @@ impl Ports {
                 start(host, port, line.local(), false, cx);
             }
             (Act::Stop, Some(host)) => stop(&host, port, cx),
-            (Act::Edit, Some(_)) if !line.shut() => self.edit(line, window, cx),
+            (Act::Edit, Some(_)) if !line.shut() && self.away(cx).is_none() => {
+                self.edit(line, window, cx)
+            }
             _ => {}
         }
     }
@@ -338,7 +345,7 @@ impl Ports {
             .is_some()
             .then(|| self.button(Act::Copy, "Copy URL", line, cx).quiet());
         let forwarded = line.forward.is_some();
-        let edit = (on_host && !line.shut()).then(|| {
+        let edit = (on_host && !line.shut() && self.away(cx).is_none()).then(|| {
             let words = match forwarded {
                 true => "Another local port…",
                 false => "Forward to another port…",
@@ -425,20 +432,29 @@ impl Ports {
 
     fn list(&self, cx: &Context<Self>) -> AnyElement {
         let quiet = |words: String| empty(words).id("ports.empty").into_any_element();
-        if let Some(name) = self.away(cx) {
-            return quiet(format!("Ports show once {name} is connected."));
-        }
+        let away = self.away(cx);
         let (lines, left) = self.lines(cx);
         let at = self.at(&lines);
         let typed = self.query.read(cx).text().len() > 0;
-        let reading = self.listening.as_ref().is_none_or(|l| l.read(cx).loading());
         let mut rows = vec![];
-        if lines.is_empty() {
-            rows.push(quiet(match (reading, typed) {
-                (true, _) => "Looking for ports…".into(),
-                (_, true) => "No port like this.".into(),
-                _ => "Nothing started from here listens on a port.".into(),
-            }));
+        if let Some(name) = away {
+            let note = format!("Ports show once {name} is connected.");
+            if lines.is_empty() {
+                return quiet(match typed {
+                    true => "No port like this.".into(),
+                    false => note,
+                });
+            }
+            rows.push(said("ports.away", note, Tone::Dim).into_any_element());
+        } else if lines.is_empty() {
+            match self.listening.as_ref().map(|l| l.read(cx).known()) {
+                None | Some(Known::Reading) => rows.push(quiet("Looking for ports…".into())),
+                Some(Known::Failed(_)) => {}
+                Some(Known::Is(..)) => rows.push(quiet(match typed {
+                    true => "No port like this.".into(),
+                    false => "Nothing started from here listens on a port.".into(),
+                })),
+            }
         }
         for (n, line) in lines.iter().enumerate() {
             rows.push(self.line(n, line, n == at, cx).into_any_element());
@@ -543,7 +559,13 @@ impl Render for Ports {
                 let slow = "It is reached through a relay, so its ports are slower";
                 p.child(said("ports.relay", slow, Tone::Dim))
             })
-            .children(error.map(|e| banner("ports.failed", e).tone(Tone::Bad)))
+            .children(error.map(|e| {
+                banner("ports.failed", e).tone(Tone::Bad).button(
+                    button("ports.failed.retry", "Try again")
+                        .quiet()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
+                )
+            }))
             .child(list);
         let root = filter_keys(div().size_full().child(view), &self.query, &self.focus);
         let this = cx.weak_entity();
