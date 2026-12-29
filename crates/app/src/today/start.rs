@@ -369,21 +369,27 @@ impl Field {
         };
         self.starting = true;
         cx.notify();
-        let draft = key("draft", &self.scope);
+        let (draft, branch) = (key("draft", &self.scope), key("branch", &self.scope));
+        let own = ui_state::value(&branch, cx).cloned();
         let scope = Workspace::get(cx).scope().clone();
         let begun = chat::begin(scope, start, cx);
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        let sent = text.clone();
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        kernel::spawn(cx, async move |cx| {
             let begun = begun.await;
-            // The page may be closed by now.
-            cx.update(|_, cx| {
+            // The page and its window may be gone by now.
+            cx.update(|cx| {
                 if begun && ui_state::get(&draft, cx).is_some_and(|d: String| d.trim() == text) {
                     ui_state::remove(&draft, cx);
                 }
-            })
-            .ok();
-            this.update_in(cx, |this, window, cx| {
+                if begun && ui_state::value(&branch, cx) == own.as_ref() {
+                    ui_state::remove(&branch, cx);
+                }
+            });
+            let done = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.starting = false;
-                if begun {
+                // What was written meanwhile is of the next one.
+                if begun && this.text.read(cx).value().trim() == sent {
                     this.forget_branch(cx);
                     this.picked.clear();
                     this.text
@@ -391,8 +397,10 @@ impl Field {
                     this.follow(cx);
                 }
                 cx.notify();
-            })
-            .ok();
+            };
+            _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| done(this, window, cx))
+            });
         })
         .detach();
     }

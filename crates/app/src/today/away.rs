@@ -36,27 +36,42 @@ struct News {
     seen: String,
 }
 
+fn of_chat(entity: &Entity<chat::Chat>, since: i64, cx: &App) -> Option<News> {
+    let chat = entity.read(cx);
+    let (_, mission) = chat.owner()?;
+    let done = matches!(chat.state(cx), chat::State::Done | chat::State::Stopped);
+    let at = chat.current()?.read(cx).last_run()?.finished_at_ms;
+    let seen = chat.scope().ui_key("sidebar.reviewed", &[mission]);
+    let read = ui_state::get::<i64>(&seen, cx).is_some_and(|read| read >= at);
+    (done && !read && at / 1000 >= since).then(|| News {
+        chat: entity.clone(),
+        at,
+        seen,
+    })
+}
+
 fn news(cx: &App) -> Vec<News> {
     let Some(since) = ui_state::get::<i64>(SINCE, cx) else {
         return vec![];
     };
-    let scope = Workspace::get(cx).scope().id();
-    let chats = kernel::chat::all(scope, cx).filter_map(|entity| {
-        let chat = entity.read(cx);
-        let (_, mission) = chat.owner()?;
-        let done = matches!(chat.state(cx), chat::State::Done | chat::State::Stopped);
-        let at = chat.current()?.read(cx).last_run()?.finished_at_ms;
-        let seen = scope.ui_key("sidebar.reviewed", &[mission]);
-        let read = ui_state::get::<i64>(&seen, cx).is_some_and(|read| read >= at);
-        (done && !read && at / 1000 >= since).then(|| News {
-            chat: entity.clone(),
-            at,
-            seen,
-        })
-    });
-    let mut all: Vec<_> = chats.collect();
+    let chats = kernel::chat::all(Workspace::get(cx).scope().id(), cx);
+    let mut all: Vec<_> = chats.filter_map(|chat| of_chat(chat, since, cx)).collect();
     all.sort_by_key(|n| std::cmp::Reverse(n.at));
     all
+}
+
+/// Marks these as read; once nothing is left in any workspace, what ends from now on is no news.
+fn read(news: &[(String, i64)], cx: &mut App) {
+    for (seen, at) in news {
+        ui_state::set(seen, *at, cx);
+    }
+    let since = ui_state::get::<i64>(SINCE, cx).unwrap_or_default();
+    let mut all = kernel::chat::locals(cx).chain(kernel::chat::mirrors(cx));
+    let left = all.any(|chat| of_chat(chat, since, cx).is_some());
+    drop(all);
+    if !left {
+        ui_state::set(SINCE, None::<i64>, cx);
+    }
 }
 
 fn said(chat: &chat::Chat, cx: &App) -> String {
@@ -65,7 +80,7 @@ fn said(chat: &chat::Chat, cx: &App) -> String {
 
 fn line(news: &News, cx: &App) -> ListRow {
     let chat = news.chat.read(cx);
-    let (seen, at, open) = (news.seen.clone(), news.at, news.chat.clone());
+    let (own, open) = ([(news.seen.clone(), news.at)], news.chat.clone());
     list_row(
         SharedString::from(format!("today.away.{}", chat.id())),
         chat_session(chat, cx),
@@ -74,7 +89,7 @@ fn line(news: &News, cx: &App) -> ListRow {
     .leading(mark(State::Quiet))
     .aside(util::ago(news.at / 1000, util::now()))
     .on_click(move |_, _, cx| {
-        ui_state::set(&seen, at, cx);
+        read(&own, cx);
         chat::show_chat(&open, cx);
     })
 }
@@ -82,16 +97,15 @@ fn line(news: &News, cx: &App) -> ListRow {
 pub(super) fn section_of(cx: &App) -> Option<impl IntoElement + use<>> {
     let news = news(cx);
     let rows: Vec<_> = news.iter().map(|n| line(n, cx)).collect();
+    let all: Vec<_> = news.into_iter().map(|n| (n.seen, n.at)).collect();
     (!rows.is_empty()).then(|| {
         section("today.away", "While you were away")
             .rows(rows)
-            .action(
-                button("today.away.read", "Mark as read")
-                    .quiet()
-                    .on_click(|_, window, cx| {
-                        ui_state::set(SINCE, None::<i64>, cx);
-                        window.refresh();
-                    }),
-            )
+            .action(button("today.away.read", "Mark as read").quiet().on_click(
+                move |_, window, cx| {
+                    read(&all, cx);
+                    window.refresh();
+                },
+            ))
     })
 }
