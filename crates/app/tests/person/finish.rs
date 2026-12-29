@@ -189,6 +189,41 @@ everywhere!(a_request_is_named_also_when_git_failed_at_first, |place| {
     me.sees("!142 is not merged");
 });
 
+everywhere!(finish_tells_what_it_could_not_read, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[("test", Status::Success)]);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.sees("Checks passed, ready to merge");
+    topic.forge.fail("/merge_requests");
+    me.restarts();
+    // The threads of the other machine cannot be held.
+    let busy = (place != Place::OtherMachine).then(|| me.has_no_free_thread());
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    if busy.is_some() {
+        me.waits(4);
+        me.sees("Still looking at what is left…");
+        assert_eq!(me.stands_still().times("Nothing is left"), 0);
+    }
+    drop(busy);
+    me.sees("its merge request could not be read");
+    me.press("Cancel");
+
+    let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    fs::write(me.sb.git(&topic.trees[0], &at), "no index").unwrap();
+    me.sees("Status unavailable");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("its files could not be read");
+    me.press("Cancel");
+});
+
 everywhere!(merged_work_is_finished_and_comes_back, |place| {
     let mut tree = std::path::PathBuf::new();
     let me = &mut Person::at(place, |sb| {

@@ -452,3 +452,30 @@ everywhere!(an_account_is_connected_where_it_is_missed, |place| {
     me.goes_to("Merge requests");
     me.sees("!1");
 });
+
+everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.sees("Ready to merge");
+    me.goes_into("The comment");
+    me.types("Still reading");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert_eq!(me.stands_still().buttons("Approve"), 1);
+    me.finds_written("Still reading");
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.press("Changes");
+    me.sees("README.md");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert!(me.stands_still().times("README.md") > 0);
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.sees("README.md");
+});

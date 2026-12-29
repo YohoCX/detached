@@ -192,7 +192,7 @@ impl MrPage {
                     this.set(mr, threads, cx);
                 } else if error.is_some() && (this.mr.is_none() || this.scope.is_connected()) {
                     this.error = error;
-                    this.merge = MergeWidget::default();
+                    this.resolve(cx);
                 }
             }
             cx.notify();
@@ -448,7 +448,7 @@ impl MrPage {
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         match (&self.error, &self.mr, self.tab, &self.refs) {
-            (Some(e), ..) => words("mr.error", e.clone()),
+            (Some(e), None, ..) => words("mr.error", e.clone()),
             (_, None, ..) => words("mr.loading", "Loading…"),
             (_, Some(m), Tab::Overview, _) => self.overview(m, cx).into_any_element(),
             (_, Some(_), Tab::Pipelines, _) => div()
@@ -465,6 +465,11 @@ impl MrPage {
 
 impl Render for MrPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stale = self.mr.as_ref().and(self.error.clone()).map(|why| {
+            let again = button("mr.again", "Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            banner("mr.stale", why).tone(Tone::Bad).button(again)
+        });
         let moved = matches!(&self.refs, Refs::Ready(r) if r.moved) && self.tab != Tab::Overview;
         let moved = moved.then(|| {
             let again = button("mr.moved_refresh", "Refresh")
@@ -501,6 +506,7 @@ impl Render for MrPage {
                 }
             })
             .child(self.header(window, cx))
+            .children(stale)
             .children(failure)
             .children(moved)
             .child(

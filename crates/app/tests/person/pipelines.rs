@@ -376,3 +376,65 @@ fn a_log_one_reads_stays_where_it_is() {
     me.rolls(at, point(px(0.), px(-900.)));
     me.sees("line 201");
 }
+
+everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
+    let (mut me, _forge, _) = reviews::servers(place, runs);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["remote", "remove", "origin"]);
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    me.sees_no("Run pipeline");
+    me.sees("gitlab has no account or no remote to run pipelines with");
+});
+
+everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
+    let (me, _forge) = &mut servers(place);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["checkout", "-q", "--detach"]);
+    me.goes_to("Repositories");
+    me.sees("no branch");
+    me.goes_to("Pipelines");
+    picks(me, "github", "gitlab");
+    me.press("Run…");
+    me.sees("Run pipeline");
+    me.cannot_as("Run", "Choose a branch");
+});
+
+#[test]
+fn a_run_says_that_it_reads_and_why_it_cannot_start() {
+    let (me, _forge) = &mut servers(Place::Here);
+    let hold = me.has_no_free_thread();
+    me.press("Run…");
+    me.cannot_as("Run…", "Busy");
+    drop(hold);
+    me.sees("Run pipeline");
+    me.key("escape");
+    me.sees_no("Run pipeline");
+
+    let hold = me.has_no_free_thread();
+    me.press("Cancel");
+    me.cannot_as("Run…", "Another action is running");
+    assert_eq!(me.stands_still().times("Another action is running"), 0);
+    me.key("n");
+    me.sees("Another action is running");
+    drop(hold);
+    me.sees("Cancelled");
+}
+
+everywhere!(jobs_stay_when_their_server_goes_down, |place| {
+    let (me, forge) = &mut servers(place);
+    picks(me, "github", "All repos");
+    me.press("Current branch");
+    me.press("All branches");
+    me.press("gitlab · main");
+    me.sees("lint");
+    forge.fail("/jobs");
+    me.press("Refresh");
+    me.sees("500");
+    let look = me.stands_still();
+    assert!(look.things.iter().any(|e| e.label() == Some("lint")));
+});

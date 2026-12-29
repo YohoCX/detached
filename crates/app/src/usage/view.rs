@@ -472,6 +472,7 @@ impl UsageView {
                     .child(export)
                     .child(
                         icon_button("usage.refresh", Icon::Refresh, "Refresh")
+                            .grey(self.fault.clone())
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),
             )

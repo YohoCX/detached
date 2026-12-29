@@ -913,3 +913,26 @@ fn an_older_hosts_report_counts_by_its_rows_without_the_estimate_it_got_wrong() 
     assert_eq!(turns(Period::Today, now + DAY_MS), Some(0));
     assert_eq!(turns(Period::Days7, now), None);
 }
+
+#[test]
+fn totals_add_up_with_what_has_no_price() {
+    let mut sum = Totals {
+        reported_cost: Some(0.50),
+        unpriced_models: vec!["beta".into()],
+        ..Totals::default()
+    };
+    let other = Totals {
+        unknown_cost_turns: 1,
+        unpriced_turns: 1,
+        unpriced_models: vec!["beta".into(), "alpha".into()],
+        estimated_cost: Some(1.25),
+        ..Totals::default()
+    };
+    sum.add(&other);
+    assert_eq!((sum.unknown_cost_turns, sum.unpriced_turns), (1, 1));
+    assert_eq!(sum.unpriced_models, ["alpha", "beta"]);
+    assert_eq!(
+        (sum.reported_cost, sum.estimated_cost),
+        (Some(0.50), Some(1.25))
+    );
+}

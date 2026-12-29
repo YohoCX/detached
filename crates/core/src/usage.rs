@@ -229,8 +229,7 @@ impl Totals {
         }
     }
 
-    /// Adds the sums of an older host, which names neither unknown costs nor models without a price.
-    fn merge_from(&mut self, other: &Self) {
+    pub fn add(&mut self, other: &Self) {
         self.turns = self.turns.saturating_add(other.turns);
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
@@ -246,17 +245,18 @@ impl Totals {
         self.input_includes_cache_turns = self
             .input_includes_cache_turns
             .saturating_add(other.input_includes_cache_turns);
+        self.unknown_cost_turns = self
+            .unknown_cost_turns
+            .saturating_add(other.unknown_cost_turns);
         self.unpriced_turns = self.unpriced_turns.saturating_add(other.unpriced_turns);
+        for model in &other.unpriced_models {
+            self.push_unpriced(model);
+        }
         self.duration_ms = self.duration_ms.saturating_add(other.duration_ms);
         if let Some(c) = other.reported_cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.reported_cost = Some(self.reported_cost.unwrap_or(0.0) + c);
         }
-        // An older host prices the cached input of Codex's old turns in full.
-        if other.input_includes_cache_turns > 0 {
-            self.unknown_cost_turns = self
-                .unknown_cost_turns
-                .saturating_add(other.input_includes_cache_turns);
-        } else if let Some(c) = other.estimated_cost.filter(|c| c.is_finite() && *c >= 0.0) {
+        if let Some(c) = other.estimated_cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.estimated_cost = Some(self.estimated_cost.unwrap_or(0.0) + c);
         }
         for (window, share) in &other.limit_share {
@@ -265,6 +265,17 @@ impl Totals {
                 entry.add(resets_at_ms, percent);
             }
         }
+    }
+
+    /// Adds the sums of an older host, which names neither unknown costs nor models without a price.
+    fn merge_from(&mut self, other: &Self) {
+        let mut other = other.clone();
+        // It prices the cached input of Codex's old turns in full.
+        if other.input_includes_cache_turns > 0 {
+            other.estimated_cost = None;
+            other.unknown_cost_turns = other.input_includes_cache_turns;
+        }
+        self.add(&other);
     }
 }
 
