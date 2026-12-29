@@ -102,11 +102,14 @@ impl DocKind for ToolDocs {
         .into()
     }
     fn activated(&self, view: &AnyView, w: &mut Window, cx: &mut App) {
-        if let Ok(tab) = view.clone().downcast::<Tab>()
-            && let Some(shown) = tab.read(cx).app.shown
-        {
-            shown(w, cx);
+        if let Some(keys) = self.input_focus(view, cx) {
+            w.focus(&keys, cx);
         }
+    }
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
+        let tab = view.clone().downcast::<Tab>().ok()?;
+        let tab = tab.read(cx);
+        (tab.app.keys?)(tab.view.as_ref()?, cx)
     }
     fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
         let tab = view.clone().downcast::<Tab>().ok()?;

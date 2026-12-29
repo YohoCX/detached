@@ -324,13 +324,16 @@ everywhere!(
 
 everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     let me = &mut Person::at(place, |sb| {
-        common::pushed(sb, "api");
+        let api = common::pushed(sb, "api");
         common::pushed(sb, "web");
+        let ws = common::mission::workspace(sb);
+        api::add_folder(&sb.state, Some(ws), api.display().to_string()).unwrap();
     });
     me.goes_to("Repositories");
     me.menu_of("api");
     me.press("Remove from the list");
     me.sees("api is off the list");
+    assert!(me.stands_still().called("api").is_empty());
     me.press("Undo");
     me.press("api");
     me.sees("Pick a file");
@@ -442,8 +445,12 @@ everywhere!(
     |place| {
         let me = &mut Person::at(place, |sb| {
             let api = common::pushed(sb, "api");
-            for name in ["one", "two", "three"] {
+            for name in ["one", "two", "three", "new"] {
                 worktree(sb, &api, name);
+            }
+            for name in ["one", "two"] {
+                sb.commit(&sb.path(name), name, "done\n", name);
+                sb.git(&api, &["merge", "-q", "--no-edit", name]);
             }
             sb.commit(&sb.path("three"), "wip.txt", "wip\n", "Not merged");
         });
@@ -459,6 +466,8 @@ everywhere!(
             [there("one"), there("two"), there("three")],
             [false, true, true]
         );
+        me.press("3 worktrees");
+        me.sees("no commits of its own");
     }
 );
 

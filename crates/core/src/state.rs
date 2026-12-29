@@ -144,6 +144,15 @@ impl AppState {
         self.env.read().unwrap().clone()
     }
 
+    /// Home folder for this state, honouring a sandbox's `HOME` override before the OS default.
+    pub fn home_dir(&self) -> Option<PathBuf> {
+        self.env_now()
+            .vars
+            .into_iter()
+            .find_map(|(k, v)| (k == "HOME").then(|| PathBuf::from(v)))
+            .or_else(crate::os::home_dir)
+    }
+
     /// Attached display variables, without waiting for login-shell detection.
     pub fn display(&self) -> Option<crate::owner::DisplayEnv> {
         self.env.read().unwrap().display.clone()

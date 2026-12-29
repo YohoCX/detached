@@ -26,7 +26,7 @@ matching enabled, consented `[[hooks]]` commands with typed JSON on `stdin`, rou
 3. `fire` finds matching active plugins (`Hook::matches` checks event and optional `branches`
    globs) on `blocking::run`, resolves cwd (repo > workspace first folder > `data_dir`), and runs
    `plugins::execute_hook` with the event JSON on `stdin` and a 30 s timeout.
-4. Stdout matching `{"notice"?, "inbox"?}` (strict `deny_unknown_fields`) notifies `Activity` (with
+4. Stdout matching `{"notice"?, "inbox"?}` (read by `plugins::parse_output`) notifies `Activity` (with
    optional `http(s)` Open action) and/or delivers to `inbox::deliver_plugin` (`from = "plugin:<id>"`,
    supporting `"current"` session resolution and the inbox wake cap). Non-JSON stdout and stderr
    tails are recorded via `plugins::log_hook_run` and `On::PluginLog` is invalidated.

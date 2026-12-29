@@ -712,6 +712,7 @@ fn a_read_gives_cards_and_variables_and_drops_what_is_not_in_the_text() {
                 text: "{\n}".into(),
             }],
             first: vec![1],
+            lacks: None,
         }]
     );
     let variables: Vec<_> = read.variables.iter().collect();

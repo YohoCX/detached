@@ -3,8 +3,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 
+use detached_core::any_path;
 use detached_core::git::discovery::tell_apart;
-use detached_core::git::files::slashed;
 use detached_core::types::RepoInfo;
 use gpui_kit::App;
 use kernel::calls::ScopeId;
@@ -276,17 +276,13 @@ fn disambiguate_items(group: &mut RepoGroup, all_counts: &HashMap<String, usize>
         }
         let prefix = match &group.folder {
             Some(folder) => {
-                let rel = item
-                    .logical_path
-                    .strip_prefix(folder.as_str())
-                    .unwrap_or_default()
-                    .trim_start_matches(['/', '\\']);
+                let rel = any_path::inside_slashed(&item.logical_path, folder).unwrap_or_default();
                 let between = rel
                     .strip_suffix(&item.name)
                     .unwrap_or_default()
-                    .trim_end_matches(['/', '\\']);
+                    .trim_end_matches('/');
                 if !between.is_empty() {
-                    format!("{}/", slashed(between))
+                    format!("{between}/")
                 } else {
                     depths[i] = 1;
                     parent_prefix(&item.logical_path, 1)

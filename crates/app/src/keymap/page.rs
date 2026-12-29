@@ -7,21 +7,21 @@ use detached_core::settings::Keymap;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    Keystroke, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Keystroke, Modifiers, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kit::Tone;
-use kit::basis::{column, row, small};
+use kit::basis::{column, on_escape, ring_inside, row, small};
 use kit::controls::{Button, FieldEvent, FieldState, button, keys, search};
 use kit::patterns::{ListRow, empty, list_row, said, setting, settings, settings_page};
-use kit::tokens::{height, space};
+use kit::tokens::{height, radius, space};
 
-use super::chord::{conflict, disjoint_scopes, format_recorded, key_name, matches_chord, strokes};
+use super::chord::{conflict, disjoint_scopes, format_recorded, key_name, strokes};
 use super::terminal::{reaches_terminal, toggle_terminal_keys};
 use super::{
-    Bound, Chord, DoubleShift, Keys, MAC, Platform, bind_config, bindings_for, chord_for, format,
-    keys_for, parse,
+    Bound, Chord, DoubleShift, Keys, MAC, Platform, Query, bind_config, bindings_for, chord_for,
+    format, keys_for, parse,
 };
 use crate::actions::{self, Action};
 use crate::util::shorten_home;
@@ -49,7 +49,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
         });
         Page {
             query,
-            capture: cx.focus_handle(),
+            capture: cx.focus_handle().tab_stop(true),
             return_focus: None,
             editing: None,
             recorded: Vec::new(),
@@ -93,13 +93,22 @@ impl Page {
         cx.notify();
     }
 
-    fn record(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn record(&mut self, k: &Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
         if self.editing.is_none() || self.saving || !self.capture.is_focused(window) {
             return false;
         }
-        if k.key.eq_ignore_ascii_case("escape") && !k.modifiers.modified() {
-            self.finish(window, cx);
-            return true;
+        let held = Modifiers {
+            shift: false,
+            ..k.modifiers
+        };
+        // Once there is something to save, Tab goes on to Save.
+        let leaves = match k.key.as_str() {
+            "escape" => !k.modifiers.modified(),
+            "tab" => !held.modified() && !self.recorded.is_empty(),
+            _ => false,
+        };
+        if leaves {
+            return false;
         }
         let now = cx.background_executor().now();
         if self.shift.key(k, now) {
@@ -373,30 +382,6 @@ fn clashes(taken: &[(&str, Chord)]) -> String {
     }
 }
 
-/// What the search asks for: words, and the keys they may name.
-struct Query {
-    words: String,
-    strokes: Option<Vec<String>>,
-}
-
-impl Query {
-    fn new(words: &str) -> Self {
-        let words = words.trim().to_lowercase();
-        let strokes = parse(&words, MAC).map(|c| strokes(&c));
-        Self { words, strokes }
-    }
-
-    fn finds(&self, a: &Action, bound: Option<&Bound>) -> bool {
-        self.words.is_empty()
-            || a.title.to_lowercase().contains(&self.words)
-            || a.id.to_lowercase().contains(&self.words)
-            || bound.is_some_and(|b| {
-                (b.visible.iter().filter(|(id, _)| *id == a.id))
-                    .any(|(_, c)| matches_chord(c, &self.words, self.strokes.as_deref(), MAC))
-            })
-    }
-}
-
 fn id(part: &str, action: &str) -> SharedString {
     format!("keymap.{part}.{action}").into()
 }
@@ -476,7 +461,9 @@ impl Page {
             _ => None,
         };
         let fault = self.error.as_ref();
-        column()
+        let c = kit::colors(cx);
+        let this = cx.weak_entity();
+        let bar = column()
             .gap(space::XS)
             .px(space::SM)
             .pb(space::SM)
@@ -487,9 +474,12 @@ impl Page {
                             .id("keymap.capture")
                             .test_support()
                             .track_focus(&self.capture)
+                            .focus_visible(move |s| ring_inside(s, c))
                             .aria_label("Record keys")
                             .flex_1()
                             .h(height::control())
+                            .px(space::SM)
+                            .rounded(radius::ROW)
                             .child(shown),
                     )
                     .child(
@@ -516,7 +506,17 @@ impl Page {
                 row()
                     .child(said("keymap.error", e.clone(), Tone::Bad))
                     .children(take)
-            }))
+            }));
+        on_escape(bar, move |window, cx| {
+            let leaves = this.update(cx, |page, cx| {
+                let leaves = !page.saving;
+                if leaves {
+                    page.finish(window, cx);
+                }
+                leaves
+            });
+            leaves.unwrap_or(false)
+        })
     }
 }
 
@@ -529,7 +529,7 @@ impl Render for Page {
             .into_iter()
             .filter_map(|group| {
                 let rows: Vec<_> = (all.iter().map(|(a, _)| *a))
-                    .filter(|a| a.group == group && query.finds(a, cx.try_global::<Bound>()))
+                    .filter(|a| a.group == group && query.finds(a, cx))
                     .map(|a| self.row(a, cx))
                     .collect();
                 let title = match group {

@@ -19,13 +19,14 @@ pub use api::*;
 
 use detached_core::error::Error;
 use gpui_kit::{
-    AnyView, App, AppContext, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    AnyView, App, AppContext, Div, FocusHandle, Focusable, IntoElement, ParentElement,
+    SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, DocKind};
+use crate::dock::{self, DocKind, register_show_mr};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::util::now;
@@ -44,7 +45,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.mergeRequests"),
         badge: None,
         view: |w, cx| cx.new(|cx| MrList::new(w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(mrs_repo),
     };
     let pipelines = ToolSpec {
@@ -56,7 +57,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.pipelines"),
         badge: None,
         view: |w, cx| cx.new(|cx| Pipelines::new(None, None, false, w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(pipelines_repo),
     };
     panel::register_tool(cx, mrs);
@@ -78,8 +79,14 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
     pages::focuses(cx, pages::MERGE_REQUESTS, pages::focus_for::<MrList>);
     pages::focuses(cx, pages::PIPELINES, pages::focus_for::<Pipelines>);
+    pages::on_shown(cx, pages::MERGE_REQUEST, |view, _, cx| {
+        if let Ok(mr) = view.clone().downcast::<MrPage>() {
+            mr.update(cx, |mr, cx| mr.shown(cx));
+        }
+    });
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
+    register_show_mr(cx, mr::show_mr);
     window::foot(cx, Foot::Center, 0, |w, cx| {
         cx.new(|cx| MrChip::new(w, cx)).into()
     });
@@ -143,8 +150,8 @@ impl DocKind for MrDocs {
         };
         let page = view.and_then(|v| v.clone().downcast::<MrPage>().ok());
         let named = page.and_then(|p| p.read(cx).title());
-        let base = named.unwrap_or_else(|| format!("!{number}"));
         let w = Workspace::get(cx);
+        let base = named.unwrap_or_else(|| mr::number_in(w.scope().id(), repo, *number, cx));
         if w.session_repos().len() >= 2 {
             format!("{} · {base}", w.name_of(repo)).into()
         } else {
@@ -154,7 +161,10 @@ impl DocKind for MrDocs {
 
     fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
         if let Ok(mr) = view.clone().downcast::<MrPage>() {
-            mr.read(cx).raise(cx);
+            mr.update(cx, |mr, cx| {
+                mr.raise(cx);
+                mr.shown(cx);
+            });
         }
     }
 
@@ -173,6 +183,16 @@ struct JobDocs;
 impl DocKind for JobDocs {
     fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
         cx.new(|cx| JobLog::new(doc.clone(), cx)).into()
+    }
+
+    fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
+        if let Some(focus) = self.input_focus(view, cx) {
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
+        Some(view.clone().downcast::<JobLog>().ok()?.focus_handle(cx))
     }
 
     fn id(&self, doc: &Doc) -> SharedString {

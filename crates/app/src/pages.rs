@@ -133,6 +133,9 @@ pub type PickedRepo = fn(&AnyView, &App) -> Option<String>;
 /// What gets keyboard focus when a page's view opens.
 pub type FocusOf = fn(&AnyView, &App) -> Option<FocusHandle>;
 
+/// Runs when a kept page's view comes back into sight.
+pub type Shown = fn(&AnyView, &mut Window, &mut App);
+
 #[derive(Clone, Copy)]
 pub(crate) struct OverHost {
     pub show: fn(Page, SharedString, AnyView, Option<FocusHandle>, &mut Window, &mut App),
@@ -150,6 +153,7 @@ struct Pages {
     specs: Vec<PageSpec>,
     picks: HashMap<&'static str, PickedRepo>,
     focuses: HashMap<&'static str, FocusOf>,
+    shown: HashMap<&'static str, Shown>,
     over: Option<OverHost>,
     windows: HashMap<WindowId, Open>,
 }
@@ -179,6 +183,11 @@ pub fn picks_repo(cx: &mut App, id: &'static str, repo: PickedRepo) {
 /// Registers what takes focus when page `id` opens.
 pub fn focuses(cx: &mut App, id: &'static str, focus: FocusOf) {
     cx.default_global::<Pages>().focuses.insert(id, focus);
+}
+
+/// Registers what runs when a kept view of page `id` is shown again.
+pub fn on_shown(cx: &mut App, id: &'static str, shown: Shown) {
+    cx.default_global::<Pages>().shown.insert(id, shown);
 }
 
 pub fn focus_for<V: Focusable>(view: &AnyView, cx: &App) -> Option<FocusHandle> {
@@ -279,12 +288,13 @@ pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
     if open.now == page {
         return;
     }
-    let was = std::mem::replace(&mut open.now, page);
+    let was = std::mem::replace(&mut open.now, page.clone());
     open.back.push(was);
     if open.back.len() > HISTORY_MOST {
         open.back.remove(0);
     }
     open.forward.clear();
+    notify_shown(&page, window, cx);
     window.refresh();
 }
 
@@ -307,11 +317,13 @@ pub fn over(page: Page, window: &mut Window, cx: &mut App) {
     if spec.floats
         && is_open(MISSION, window, cx)
         && let Some(host) = host
-        && let Some(view) = view_for(&page, window, cx)
     {
-        let focus = focus_of(&page.id, &view, cx);
-        (host.show)(page, spec.title, view, focus, window, cx);
-        return;
+        notify_shown(&page, window, cx);
+        if let Some(view) = view_for(&page, window, cx) {
+            let focus = focus_of(&page.id, &view, cx);
+            (host.show)(page, spec.title, view, focus, window, cx);
+            return;
+        }
     }
     open_page(page, window, cx);
     to_page(window, cx);
@@ -325,11 +337,13 @@ pub fn replace_over(page: Page, window: &mut Window, cx: &mut App) {
         && spec.floats
         && is_floating(window, cx)
         && let Some(host) = host
-        && let Some(view) = view_for(&page, window, cx)
     {
-        let focus = focus_of(&page.id, &view, cx);
-        (host.show)(page, spec.title, view, focus, window, cx);
-        return;
+        notify_shown(&page, window, cx);
+        if let Some(view) = view_for(&page, window, cx) {
+            let focus = focus_of(&page.id, &view, cx);
+            (host.show)(page, spec.title, view, focus, window, cx);
+            return;
+        }
     }
     open_page(page, window, cx);
 }
@@ -442,9 +456,23 @@ pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
     let Some(page) = from.pop() else {
         return false;
     };
-    to.push(std::mem::replace(&mut open.now, page));
+    to.push(std::mem::replace(&mut open.now, page.clone()));
+    notify_shown(&page, window, cx);
+    to_page(window, cx);
     window.refresh();
     true
+}
+
+fn notify_shown(page: &Page, window: &mut Window, cx: &mut App) {
+    let Some(shown) = cx
+        .try_global::<Pages>()
+        .and_then(|pages| pages.shown.get(page.id.as_ref()).copied())
+    else {
+        return;
+    };
+    if let Some(view) = opened(window, cx).views.get(page).cloned() {
+        shown(&view, window, cx);
+    }
 }
 
 /// The kept view of `page`, built on first use.

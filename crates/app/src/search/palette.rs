@@ -1,15 +1,18 @@
 //! One list over the window for missions, actions, files, branches and merge requests.
 
+mod docs;
 mod items;
+mod live;
 mod render;
 mod row;
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, KeyBinding, Pixels, Point, Subscription, Task,
-    UniformListScrollHandle, WeakFocusHandle, Window,
+    App, AppContext, Context, Entity, EntityId, FocusHandle, KeyBinding, Pixels, Point,
+    Subscription, Task, UniformListScrollHandle, Window,
 };
 use kit::input::{InputEvent, InputState};
 
@@ -31,13 +34,14 @@ use crate::actions::{self, Action, Registration};
 use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
-use crate::util::fuzzy;
+use crate::util::{Chosen, fuzzy};
 pub(super) use items::{GROUPS, action_group, action_icon};
-use items::{mr_number, resolve_sel};
+use items::{file_query, mr_number};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
 use kernel::own::{Own, owned};
+use kernel::resource::Interest;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
@@ -91,12 +95,39 @@ enum Item {
     /// The name over the rows after it.
     Group(String),
     ExternalDoc(detached_core::ext_docs::DocHit),
-    ExternalDocError(String),
+    Notice {
+        text: String,
+        error: bool,
+    },
 }
 
 impl Item {
     fn selectable(&self) -> bool {
-        !matches!(self, Item::Group(_) | Item::ExternalDocError(_))
+        !matches!(self, Item::Group(_) | Item::Notice { .. })
+    }
+
+    /// Tells it from the others, as the rows are made anew at each draw.
+    fn key(&self, cx: &App) -> String {
+        let id = match self {
+            Item::File(l) => format!("{}\0{:?}\0{}", l.repo, l.rev, l.path),
+            Item::Branch { repo, label, .. } => format!("{repo}\0{label}"),
+            Item::Mr { repo, number, .. } => format!("{repo}\0{number}"),
+            Item::Action(a, _) => a.id.into(),
+            Item::DockApp { name: id, .. } | Item::Settings { id, .. } => (*id).into(),
+            Item::Page { id, .. } => id.to_string(),
+            Item::Tab(_, id) => format!("{id:?}"),
+            Item::Recent(tab) => format!("{}\0{:?}", tab.session, tab.panel),
+            Item::Chat(_, _, chat) => chat.key(cx),
+            Item::Waiting(_, entry) => crate::waiting::key(entry),
+            Item::ExternalDoc(hit) => format!("{}\0{}", hit.provider, hit.id),
+            Item::Session(id, _)
+            | Item::Archived(id, _)
+            | Item::NewSession { name: id, .. }
+            | Item::Checkout { path: id, .. }
+            | Item::Group(id)
+            | Item::Notice { text: id, .. } => id.clone(),
+        };
+        format!("{:?}\0{id}", std::mem::discriminant(self))
     }
 
     /// What the query matches.
@@ -117,7 +148,7 @@ impl Item {
             | Item::Chat(title, ..)
             | Item::Waiting(title, _)
             | Item::Group(title)
-            | Item::ExternalDocError(title) => title,
+            | Item::Notice { text: title, .. } => title,
             Item::ExternalDoc(hit) => &hit.title,
         }
     }
@@ -150,6 +181,11 @@ fn hits(items: &[Item], query: &str) -> Vec<Row> {
         .collect()
 }
 
+/// The words last looked for in open chats, and by chat how far it was read and whether it has them.
+type Said = (String, HashMap<EntityId, (Vec<Seen>, bool)>);
+/// A session and the writes to its rows until they were read.
+type Seen = (EntityId, u64);
+
 /// The query, repos, rev and limit quick open was last asked; None when it was not asked.
 type Ask = Option<(String, Vec<String>, Option<String>, u32)>;
 
@@ -159,15 +195,27 @@ struct MrSearch {
     _load: Task<()>,
 }
 
+struct ChatSearch {
+    query: String,
+    matches: Option<HashSet<String>>,
+    _load: Task<()>,
+}
+
 pub struct Palette {
     scope: ScopeId,
     /// The mode this view last saw open.
     mode: Option<Mode>,
     input: Entity<InputState>,
+    /// The row that is lit now.
     sel: usize,
-    return_focus: Option<WeakFocusHandle>,
+    /// The row somebody lit; without one the first is.
+    picked: Option<Chosen<String>>,
+    /// Those that Switch tab goes through.
+    tabs: Vec<Item>,
+    return_focus: Option<FocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
+    file_line: Option<u32>,
     asked: Ask,
     seq: u64,
     file_load: Option<Task<()>>,
@@ -178,12 +226,15 @@ pub struct Palette {
     branches: Vec<Item>,
     branch_repos: Vec<String>,
     load: Option<Task<()>>,
+    mrs: HashMap<String, Interest<kernel::forge::Listed>>,
     ext_docs: Vec<detached_core::ext_docs::ProviderHits>,
     ext_docs_asked: Option<String>,
     ext_docs_seq: u64,
     ext_docs_load: Option<Task<()>>,
     ext_docs_notified: HashSet<String>,
     mr: Option<MrSearch>,
+    chats: Option<ChatSearch>,
+    said: RefCell<Said>,
     scroll: UniformListScrollHandle,
     /// Where the lit row stands.
     spot: Spot,
@@ -211,11 +262,12 @@ impl Palette {
             ),
             cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
-                    this.sel = 0;
+                    this.picked = None;
                     this.scroll = UniformListScrollHandle::new();
                     this.search(cx);
                     this.search_ext_docs(cx);
                     this.search_mr(cx);
+                    this.search_chats(cx);
                     cx.notify();
                 }
             }),
@@ -246,17 +298,20 @@ impl Palette {
             reg("vcs.popup", Mode::Vcs),
             reg("file.recent", Mode::Recent),
             reg("session.switch", Mode::Session),
-            actions::register(cx, "tabs.switcher", |_, cx| open_tabs(1, cx)),
-            actions::register(cx, "tabs.switcherBack", |_, cx| open_tabs(-1, cx)),
+            actions::register(cx, "tabs.switcher", |w, cx| open_tabs(1, w, cx)),
+            actions::register(cx, "tabs.switcherBack", |w, cx| open_tabs(-1, w, cx)),
         ];
         Palette {
             scope: Workspace::get(cx).scope().id().clone(),
             mode: None,
             input,
             sel: 0,
+            picked: None,
+            tabs: Vec::new(),
             return_focus: None,
             from_terminal: false,
             files: vec![],
+            file_line: None,
             asked: None,
             seq: 0,
             file_load: None,
@@ -265,12 +320,15 @@ impl Palette {
             branches: vec![],
             branch_repos: vec![],
             load: None,
+            mrs: HashMap::new(),
             ext_docs: vec![],
             ext_docs_asked: None,
             ext_docs_seq: 0,
             ext_docs_load: None,
             ext_docs_notified: HashSet::new(),
             mr: None,
+            chats: None,
+            said: RefCell::default(),
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
             mouse: None,
@@ -280,19 +338,16 @@ impl Palette {
     }
 
     /// A new mode resets the selection, opening clears the query and the scroll; the query field
-    /// takes focus.
+    /// keeps focus.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = mode(cx);
         if self.mode.is_none() && mode.is_some() {
             crate::window::sink(window, cx);
-            self.return_focus = window.focused(cx).map(|focus| focus.downgrade());
+            self.return_focus = window.focused(cx);
             self.from_terminal = keymap::in_terminal(window, cx);
         } else if mode.is_none() {
             self.from_terminal = false;
             self.ext_docs_notified.clear();
-            if let Some(trigger) = self.return_focus.take().and_then(|focus| focus.upgrade()) {
-                window.focus(&trigger, cx);
-            }
         }
         let previous = self.mode;
         if mode != self.mode {
@@ -311,14 +366,18 @@ impl Palette {
                 self.scroll = UniformListScrollHandle::new();
             }
             self.mode = mode;
-            self.sel = 0;
+            self.picked = None;
         }
-        if mode.is_some() {
+        if previous.is_some() && mode.is_some() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
         }
         if mode == Some(Mode::Tabs) {
             if previous != mode {
-                self.sel = crate::dock::focused_tabs(cx).1;
+                let (tabs, at) = crate::dock::tabs_at_hand(window, cx);
+                let tabs = tabs.into_iter().map(|(id, title)| Item::Tab(title, id));
+                self.tabs = tabs.collect();
+                let rows = self.rows(window, cx);
+                self.pick(at, &rows, cx);
             }
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
@@ -339,28 +398,30 @@ impl Palette {
             self.seq += 1;
             self.recent.clear();
             self.files.clear();
+            self.file_line = None;
             self.file_load = None;
             self.branch_repos.clear();
             self.branches.clear();
             self.load = None;
+            self.mrs.clear();
             self.clear_ext_docs();
             self.ext_docs_notified.clear();
             self.mr = None;
-            self.sel = 0;
+            self.chats = None;
+            self.picked = None;
         }
+        let (repos, rev) = super::source(&repo_scope, cx);
         if matches!(
             self.mode,
             Some(Mode::File | Mode::Recent | Mode::Everywhere)
         ) {
-            let repo = (self.mode == Some(Mode::File))
-                .then(|| repo_scope.resolve(Workspace::get(cx)).map(String::from))
-                .flatten();
+            let only = (self.mode == Some(Mode::File)).then(|| repos.clone());
             let recent = nav::recent(cx);
             self.recent_load = Some(cx.spawn(async move |this, cx| {
                 let recent = recent
                     .await
                     .into_iter()
-                    .filter(|l| repo.as_ref().is_none_or(|r| r == &l.repo))
+                    .filter(|l| only.as_ref().is_none_or(|all| all.contains(&l.repo)))
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
@@ -370,12 +431,12 @@ impl Palette {
             }));
         }
         let w = Workspace::get(cx);
-        let placeholder = match (self.mode, repo_scope.resolve(w)) {
-            (Some(Mode::File), Some(repo)) => {
-                let (_, rev) = super::source(&repo_scope, cx);
+        let placeholder = match (self.mode, repos.as_slice()) {
+            (Some(Mode::File), [repo]) => {
                 format!("Files in {}", at_rev(w.name_of(repo), rev.as_deref()))
             }
-            (Some(Mode::File), None) => format!("Files in {}", w.session_name()),
+            (Some(Mode::File), _) if repo_scope.is_workspace() => "Files in all repos".into(),
+            (Some(Mode::File), _) => format!("Files in {}", w.session_name()),
             (Some(Mode::Recent), _) => "Recent files".into(),
             (Some(Mode::Everywhere), _) => format!("Search in {}", w.session_name()),
             (Some(Mode::Action), _) => "Find an action".into(),
@@ -392,37 +453,48 @@ impl Palette {
         self.search(cx);
         self.search_ext_docs(cx);
         self.search_mr(cx);
+        self.search_chats(cx);
         self.load_branches(cx);
+        self.watch_mrs(cx);
         cx.notify();
     }
 
-    fn ask(&self, cx: &App) -> Ask {
+    fn ask(&self, cx: &App) -> (Ask, Option<u32>) {
         let scope = if self.mode == Some(Mode::Everywhere) {
             RepoScope::All
         } else {
             scope(cx)
         };
-        let query = self.input.read(cx).value().to_string();
         let (repos, rev) = super::source(&scope, cx);
         let limit = match self.mode {
             Some(Mode::File) => 50,
             Some(Mode::Everywhere) => 10,
-            _ => return None,
+            _ => return (None, None),
         };
-        if query.is_empty() || repos.is_empty() {
-            return None;
+        if repos.is_empty() {
+            return (None, None);
         }
-        Some((query, repos, rev, limit))
+        let raw = self.input.read(cx).value();
+        let Some((query, line, repos)) = file_query(&raw, repos) else {
+            return (None, None);
+        };
+        (Some((query, repos, rev, limit)), line)
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        let ask = self.ask(cx);
+        let (ask, line) = self.ask(cx);
+        self.file_line = line;
+        for row in &mut self.files {
+            if let Item::File(loc) = &mut row.item {
+                loc.line = line;
+            }
+        }
         if ask == self.asked {
             return;
         }
         if self.asked.as_ref().map(|a| (&a.1, &a.2)) != ask.as_ref().map(|a| (&a.1, &a.2)) {
             self.files.clear();
-            self.sel = 0;
+            self.picked = None;
         }
         self.asked = ask.clone();
         self.seq += 1;
@@ -432,6 +504,9 @@ impl Palette {
             self.files.clear();
             return;
         };
+        // Until the answer comes, only what fits the new words stays.
+        let had: Vec<_> = self.files.iter().map(|row| row.item.clone()).collect();
+        self.files = hits(&had, &query);
         let scope = Workspace::get(cx).scope();
         let found = scope.quick_open(cx, repos, rev.clone(), query, limit);
         self.file_load = Some(cx.spawn(async move |this, cx| {
@@ -444,6 +519,7 @@ impl Palette {
                     kernel::activity::say(error.to_string(), true, cx);
                     vec![]
                 });
+                let line = this.file_line;
                 this.files = found
                     .into_iter()
                     .map(|m| Row {
@@ -451,7 +527,7 @@ impl Palette {
                             repo: m.repo,
                             rev: rev.clone(),
                             path: m.path,
-                            line: None,
+                            line,
                             doc: None,
                         }),
                         indices: m.indices.into_iter().map(|i| i as usize).collect(),
@@ -515,143 +591,6 @@ impl Palette {
             })
             .ok();
         }));
-    }
-
-    fn clear_ext_docs(&mut self) {
-        self.ext_docs.clear();
-        self.ext_docs_asked = None;
-        self.ext_docs_seq += 1;
-        self.ext_docs_load = None;
-    }
-
-    fn ext_docs_active(&self) -> bool {
-        matches!(self.mode, Some(Mode::Everywhere | Mode::Action))
-    }
-
-    fn search_ext_docs(&mut self, cx: &mut Context<Self>) {
-        if !self.ext_docs_active() {
-            self.clear_ext_docs();
-            return;
-        }
-        let query = self.input.read(cx).value().trim().to_owned();
-        if query.is_empty() {
-            self.clear_ext_docs();
-            return;
-        }
-        if let Some(all) = kernel::plugins::loaded(cx, &self.scope)
-            && !all.iter().any(|p| {
-                !p.shadowed
-                    && p.state == detached_core::plugins::State::On
-                    && p.manifest.docs.is_some()
-            })
-        {
-            self.clear_ext_docs();
-            return;
-        }
-        if self.ext_docs_asked.as_deref() == Some(query.as_str()) {
-            return;
-        }
-        self.ext_docs_asked = Some(query.clone());
-        self.ext_docs_seq += 1;
-        let seq = self.ext_docs_seq;
-        let scope = Workspace::get(cx).scope().clone();
-        let scope_id = self.scope.clone();
-        self.ext_docs_load = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
-                .await;
-            let task = cx.update(|cx| scope.search_ext_docs(cx, query, None, 5));
-            let found = match task.await {
-                Ok(groups) => groups
-                    .into_iter()
-                    .filter(|g| !g.hits.is_empty() || g.error.is_some())
-                    .collect(),
-                Err(detached_core::error::Error::Cancelled) => vec![],
-                Err(e) => vec![detached_core::ext_docs::ProviderHits {
-                    provider: String::new(),
-                    provider_name: "External docs".into(),
-                    hits: vec![],
-                    error: Some(e.to_string()),
-                }],
-            };
-            _ = this.update(cx, |this, cx| {
-                if this.ext_docs_seq == seq && this.scope == scope_id {
-                    for group in &found {
-                        if let Some(error) = &group.error
-                            && this.ext_docs_notified.insert(group.provider.clone())
-                        {
-                            kernel::activity::notify(
-                                kernel::activity::Notice {
-                                    level: kernel::activity::Level::Warn,
-                                    title: format!("{} search failed", group.provider_name),
-                                    body: Some(error.clone()),
-                                    ..kernel::activity::Notice::default()
-                                },
-                                cx,
-                            );
-                        }
-                    }
-                    this.ext_docs = found;
-                    this.ext_docs_load = None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    fn append_ext_docs(&self, rows: &mut Vec<Row>) {
-        for group in &self.ext_docs {
-            if group.hits.is_empty() && group.error.is_none() {
-                continue;
-            }
-            rows.push(Row::group(&group.provider_name));
-            if let Some(error) = &group.error {
-                let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
-                let detail = if line.is_empty() {
-                    "Search failed"
-                } else {
-                    line.as_str()
-                };
-                rows.push(Row {
-                    item: Item::ExternalDocError(format!("{}: {detail}", group.provider_name)),
-                    indices: vec![],
-                });
-                continue;
-            }
-            for hit in &group.hits {
-                rows.push(Row {
-                    item: Item::ExternalDoc(hit.clone()),
-                    indices: vec![],
-                });
-            }
-        }
-    }
-
-    fn attach_doc(
-        &mut self,
-        hit: detached_core::ext_docs::DocHit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if Workspace::get(cx).scope().id() != &self.scope {
-            return;
-        }
-        let scope = Workspace::get(cx).scope().clone();
-        self.return_focus = None;
-        close(cx);
-        crate::plugins::attach_ext_doc_hit(scope, hit, window, cx);
-    }
-
-    fn attach_selected_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(window, cx);
-        let sel = resolve_sel(&rows, self.sel);
-        if let Some(Row {
-            item: Item::ExternalDoc(hit),
-            ..
-        }) = rows.into_iter().nth(sel)
-        {
-            self.attach_doc(hit, window, cx);
-        }
     }
 
     fn search_mr(&mut self, cx: &mut Context<Self>) {

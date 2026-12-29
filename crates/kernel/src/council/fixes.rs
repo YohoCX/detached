@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use detached_core::adapters;
 use detached_core::backend::{Kind, Spec};
 use detached_core::council::fix;
 use detached_core::council::record::{self, Event, State};
@@ -20,6 +19,7 @@ use super::live;
 use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::{FindingRef, FixAction, ScopeId};
+use crate::chat;
 use crate::host::Identity;
 use crate::session::{self, Item, Seat, Session, Told};
 use crate::workspace::Workspace;
@@ -243,9 +243,14 @@ fn subject_and_finding<'a>(
     s: &'a State,
     id: &FindingRef,
 ) -> Result<(&'a record::Subject, detached_core::host::Finding)> {
+    let same = |repo: &str| {
+        repo == id.repo
+            || detached_core::os::real(Path::new(repo))
+                == detached_core::os::real(Path::new(&id.repo))
+    };
     s.started
         .as_ref()
-        .filter(|s| s.subject.repo == id.repo)
+        .filter(|s| same(&s.subject.repo))
         .zip(s.found(&id.finding).filter(|f| record::verified(f)))
         .map(|(s, f)| {
             let body = f.told();
@@ -386,8 +391,11 @@ impl Fix {
 
     fn made(&mut self, m: fix::Made, brief: String, cx: &mut Context<Self>) {
         self.branch = m.branch.clone();
+        let Some(provider) = chat::default_provider_in(&self.scope, cx) else {
+            return self.failed("Turn an agent on in Installed agents".into(), cx);
+        };
         let tree = m.tree.display().to_string();
-        let mut spec = Spec::new(adapters::default_provider(), &tree, Kind::Chat);
+        let mut spec = Spec::new(provider, &tree, Kind::Chat);
         spec.mode = detached_core::backend::Mode::Full.as_str().into();
         let seat = Seat {
             who: Identity::fix(),
@@ -650,12 +658,6 @@ pub(crate) fn action(
                     crate::waiting::fix_changed(cx, &id.repo);
                 } else {
                     super::refresh_in(cx, &scope, &id.repo);
-                    let places = crate::waiting::Waiting::get(cx).places(&id.repo).to_vec();
-                    for (workspace, _) in places {
-                        if workspace != scope.workspace {
-                            super::refresh_in(cx, &ScopeId::local(workspace), &id.repo);
-                        }
-                    }
                 }
             });
             result

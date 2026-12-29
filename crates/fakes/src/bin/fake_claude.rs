@@ -56,7 +56,7 @@
 //!
 //! `fake-version` in the config dir is the version it reports.
 //! `fake.json` in the config dir sets what `initialize` answers as `account`, the `rate_limits`
-//! and `context` of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start;
+//! and `context` (or `contexts` by model) of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start;
 //! `context_wait` names a file its `get_context_usage` reply waits for.
 //! During initialization it waits for the `init_wait` file and exits early if `init_exit` is true.
 //!
@@ -156,6 +156,14 @@ fn send(out: &Out, v: Value) {
     let _ = o.flush();
 }
 
+/// Of the model in use where the file tells it by model.
+fn context(s: &Shared) -> &Value {
+    match &s.fake["contexts"][&s.model] {
+        Value::Null => &s.fake["context"],
+        c => c,
+    }
+}
+
 fn version(config: &Path) -> String {
     std::fs::read_to_string(config.join("fake-version"))
         .map_or_else(|_| VERSION.into(), |v| v.trim().into())
@@ -175,8 +183,17 @@ fn main() {
             return println!(concat!("{} (Claude", " Code)"), version(&config));
         }
         Some("auth") if args[1..] == ["status", "--json"] => {
-            let logged_out = config_dir().join("fake-logged-out").is_file();
-            println!("{}", json!({"loggedIn": !logged_out}));
+            let config = config_dir();
+            let logged_out = config.join("fake-logged-out").is_file();
+            let mut out = json!({"loggedIn": !logged_out});
+            if !logged_out
+                && let Ok(text) = std::fs::read_to_string(config.join("fake.json"))
+                && let Ok(fake) = serde_json::from_str::<Value>(&text)
+                && let Some(account) = fake["account"].as_object()
+            {
+                out.as_object_mut().unwrap().extend(account.clone());
+            }
+            println!("{out}");
             std::process::exit(i32::from(logged_out));
         }
         Some("--child" | "--deaf") => return std::thread::sleep(Duration::from_secs(300)),
@@ -342,7 +359,7 @@ fn main() {
                         s.effort = e.unwrap_or_default().into();
                         Some(json!({}))
                     }
-                    "get_context_usage" => Some(match &s.fake["context"] {
+                    "get_context_usage" => Some(match context(&s) {
                         _ if s.fake["context_wait"].is_string() => {
                             json!({"totalTokens": 1, "maxTokens": 2, "categories": []})
                         }

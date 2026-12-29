@@ -1000,3 +1000,21 @@ fn matches_chord_handles_mac_names_leaders_and_aliases() {
     assert!(check(&linux, "pane.next", "f6", false));
     assert!(check(&linux, "search.everywhere", "double shift", false));
 }
+
+#[gpui_kit::test]
+fn observe_fires_when_bindings_change(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+
+    let hits = Rc::new(Cell::new(0usize));
+    let count = hits.clone();
+    let _sub = cx.update(|cx| observe(cx, move |_| count.set(count.get() + 1)));
+    cx.update(|cx| bind(&BTreeMap::new(), cx));
+    cx.run_until_parked();
+    assert_eq!(hits.get(), 1);
+
+    let mut overrides = BTreeMap::new();
+    overrides.insert("vcs.fetch".into(), "Ctrl+Shift+Y".into());
+    cx.update(|cx| bind(&overrides, cx));
+    cx.run_until_parked();
+    assert_eq!(hits.get(), 2);
+}

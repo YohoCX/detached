@@ -17,7 +17,7 @@ use kit::tokens::{space, width};
 
 use super::framed;
 use crate::repos::{self, RepoScope};
-use kernel::calls::{ForgeEdit, PipelineHosts, Scope};
+use kernel::calls::{ForgeEdit, PipelineHosts, Scope, ScopeId};
 use kernel::forge;
 use kernel::resource::{Interest, Resource};
 use kernel::workspace::Workspace;
@@ -86,9 +86,12 @@ pub struct Pipelines {
     note: Option<String>,
     busy: bool,
     run: Option<run::RunForm>,
-    /// What a form closed without Cancel had, for its next opening.
-    left: Option<run::RunForm>,
+    /// What forms closed without Cancel had, for their next opening; in memory only, a value may
+    /// be a secret.
+    left: HashMap<(ScopeId, String), run::RunForm>,
     first_shown: bool,
+    /// Counts the acts and the repositories left, so an answer knows whether it still belongs here.
+    act_seq: u64,
     /// Reads what a run needs, for the form.
     asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -132,8 +135,9 @@ impl Pipelines {
             note: None,
             busy: false,
             run: None,
-            left: None,
+            left: HashMap::new(),
             first_shown: false,
+            act_seq: 0,
             asking: None,
             _subscriptions: subscriptions,
         };
@@ -165,7 +169,7 @@ impl Pipelines {
             return;
         }
         self.repo_scope = scope;
-        self.run = None;
+        self.leave_run();
         self.asking = None;
         self.sync(cx);
     }
@@ -221,7 +225,7 @@ impl Pipelines {
 
         if scope_changed {
             self.subjects.clear();
-            (self.run, self.left) = (None, None);
+            self.leave_run();
             self.asking = None;
         }
         if scope_changed || repos_changed {
@@ -229,6 +233,7 @@ impl Pipelines {
             self.jobs.clear();
             self.note = None;
             self.busy = false;
+            self.act_seq += 1;
         } else if all_changed {
             self.expanded.clear();
             self.jobs.clear();
@@ -431,7 +436,8 @@ impl Pipelines {
         }
         (self.busy, self.note) = (true, None);
         cx.notify();
-        let scope = self.scope.id().clone();
+        self.act_seq += 1;
+        let (scope, seq) = (self.scope.id().clone(), self.act_seq);
         let start = matches!(edit, ForgeEdit::Run(_));
         let failure = match &edit {
             ForgeEdit::Run(_) => "Could not start pipeline",
@@ -443,14 +449,16 @@ impl Pipelines {
         kernel::spawn_entity(cx, async move |this, cx| {
             let Err(e) = done.await else {
                 _ = this.update(cx, |this, cx| {
-                    if this.scope.id() != &scope {
+                    if start {
+                        // The form may have been left meanwhile.
+                        this.left.remove(&(scope, repo.clone()));
+                    }
+                    if this.act_seq != seq {
                         return;
                     }
                     this.busy = false;
                     if start {
-                        this.run = None;
-                        // The form may have been closed meanwhile.
-                        this.left.take_if(|left| left.repo == repo);
+                        this.run.take_if(|run| run.repo == repo);
                     }
                     if let Some(pid) = refresh_pipeline
                         && let Some((_, _, jobs)) = this.jobs.get(&(repo, pid))
@@ -462,7 +470,7 @@ impl Pipelines {
                 return;
             };
             crate::tell(&this, cx, format!("{failure}: {e}"), |this, _, cx| {
-                let here = this.scope.id() == &scope;
+                let here = this.act_seq == seq;
                 if here {
                     (this.busy, this.note) = (false, Some(e.to_string()));
                     cx.notify();

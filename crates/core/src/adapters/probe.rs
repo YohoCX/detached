@@ -58,12 +58,12 @@ pub fn login_probe(
     provider: &Provider,
     cli: &Path,
     env: &Env,
-) -> (LoginStatus, Vec<backend::Limit>) {
+) -> (LoginStatus, Option<backend::Account>, Vec<backend::Limit>) {
     let args: &[&str] = match provider.id {
         "claude" => &["auth", "status", "--json"],
         "codex" => &["login", "status"],
         "antigravity" => &["usage", "--json"],
-        _ => return (LoginStatus::Unknown, vec![]),
+        _ => return (LoginStatus::Unknown, None, vec![]),
     };
     match cli_probe(
         &mut cli_command(provider, cli, env, args),
@@ -71,14 +71,17 @@ pub fn login_probe(
     ) {
         Ok(out) => {
             let status = parse_login_status(provider, out.status.code(), &out.stdout, &out.stderr);
+            let account = (provider.id == "claude")
+                .then(|| parse_claude_account(&out.stdout))
+                .flatten();
             let limits = if provider.id == ANTIGRAVITY.id && out.status.success() {
                 parse_antigravity_limits(&out.stdout, crate::os::now_ms()).unwrap_or_default()
             } else {
                 vec![]
             };
-            (status, limits)
+            (status, account, limits)
         }
-        Err(_) => (LoginStatus::Unknown, vec![]),
+        Err(_) => (LoginStatus::Unknown, None, vec![]),
     }
 }
 
@@ -349,6 +352,14 @@ fn agy_reset(v: &serde_json::Value, read_at: u64) -> Option<u64> {
         .map(|s| read_at.saturating_add((s * 1000.0) as u64))
 }
 
+fn parse_claude_account(stdout: &[u8]) -> Option<backend::Account> {
+    let v: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    let has = ["email", "subscriptionType", "apiProvider", "apiKeySource"]
+        .iter()
+        .any(|k| v.get(*k).is_some_and(|f| !f.is_null()));
+    (v["loggedIn"] == true && has).then(|| crate::claude::account(&v))
+}
+
 fn parse_login_status(
     provider: &Provider,
     code: Option<i32>,
@@ -509,6 +520,18 @@ mod tests {
         assert_eq!(
             parse_login_status(&CLAUDE, Some(0), br#"{"loggedIn":true}"#, b""),
             LoggedIn
+        );
+        assert_eq!(parse_claude_account(br#"{"loggedIn":true}"#), None);
+        assert_eq!(
+            parse_claude_account(br#"{"loggedIn":true,"email":"a@b.c","subscriptionType":"max"}"#),
+            Some(backend::Account {
+                plan: "Claude Max".into(),
+                email: Some("a@b.c".into()),
+            })
+        );
+        assert_eq!(
+            parse_claude_account(br#"{"loggedIn":false,"email":"a@b.c"}"#),
+            None
         );
         assert_eq!(
             parse_login_status(&CLAUDE, Some(1), br#"{"loggedIn":false}"#, b""),

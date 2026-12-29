@@ -16,6 +16,14 @@ use crate::pages::{self, OverHost, Page};
 /// Pages of plain rows; the others draw only what is in view and need all the room.
 const FITS: [&str; 4] = [pages::USAGE, pages::PROCESSES, pages::PORTS, pages::DOCS];
 
+/// Sheets that ask about the workspace they were opened in, and go with it.
+const OF_WORKSPACE: [&str; 4] = [
+    "today.branch.sheet",
+    "council.form.sheet",
+    "branches.picker",
+    "branches.new",
+];
+
 /// One thing in the peek; `page` is its own page, when it has one.
 struct Shown {
     page: Option<Page>,
@@ -112,6 +120,8 @@ impl Render for Peek {
 struct Float {
     peek: Option<Entity<Peek>>,
     shown: Option<(&'static str, AnyView)>,
+    /// The workspace it was opened in.
+    of: Option<ScopeId>,
     /// What is chosen for the sheet under it.
     over: Option<AnyView>,
     _missions: Subscription,
@@ -143,12 +153,21 @@ pub(crate) fn register(cx: &mut App) {
         let float = cx.new(|cx| Float {
             peek: None,
             shown: None,
+            of: None,
             over: None,
             _missions: Workspace::observe(cx, |float: &mut Float, cx| {
                 if let Some(peek) = &float.peek
                     && peek.read(cx).of != mission(cx)
                 {
                     (float.peek, float.over) = (None, None);
+                    cx.notify();
+                }
+                let is_here = |name| {
+                    !OF_WORKSPACE.contains(&name)
+                        || float.of.as_ref() == Some(Workspace::get(cx).scope().id())
+                };
+                if float.shown.as_ref().is_some_and(|(name, _)| !is_here(name)) {
+                    (float.shown, float.over) = (None, None);
                     cx.notify();
                 }
             }),
@@ -185,6 +204,7 @@ fn set(view: Option<(&'static str, AnyView)>, window: &Window, cx: &mut App) {
     if let Some(float) = of(window, cx) {
         float.update(cx, |float, cx| {
             (float.shown, float.over) = (view, None);
+            float.of = Some(Workspace::get(cx).scope().id().clone());
             cx.notify();
         });
     }
@@ -284,6 +304,12 @@ pub(super) fn sheets(id: WindowId, cx: &App) -> Vec<EntityId> {
     shown.chain(&float.over).map(AnyView::entity_id).collect()
 }
 
+/// The sheet of this window.
+pub(crate) fn sheet_in(window: &Window, cx: &App) -> Option<EntityId> {
+    let float = of(window, cx)?;
+    Some(float.read(cx).shown.as_ref()?.1.entity_id())
+}
+
 fn pop_over(window: &mut Window, cx: &mut App) -> bool {
     peek_in(window.window_handle().window_id(), cx)
         .is_some_and(|peek| peek.update(cx, |peek, cx| peek.pop(window, cx)))
@@ -326,7 +352,7 @@ pub(crate) fn sink(window: &Window, cx: &mut App) {
 
 /// Takes the sheet `view` away; false when it is not there any more.
 pub(crate) fn sink_it(view: EntityId, window: &Window, cx: &mut App) -> bool {
-    let there = sheets(window.window_handle().window_id(), cx).first() == Some(&view);
+    let there = sheet_in(window, cx) == Some(view);
     if there {
         sink(window, cx);
     }

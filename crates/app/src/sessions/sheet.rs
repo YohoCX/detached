@@ -262,10 +262,11 @@ fn candidate(i: usize, tree: &Candidate, form: &Form, cx: &Context<Sheet>) -> Di
         .checked(form.selected.get(&tree.repo) == Some(&tree.path))
         .disabled(form.saving)
         .on_change(move |on, _, cx| sheet.update(cx, |s, cx| s.pick(&repo, &path, on, cx)));
+    let path = crate::util::shown_path(&tree.path, form.scope.id().is_local());
     let about = column()
         .pl(BOX + space::SM)
         .gap_0()
-        .child(tiny(crate::util::shorten_home(&tree.path)).dim().wraps())
+        .child(tiny(path).dim().wraps())
         .child(tiny(state).dim());
     column().gap_0().child(name).child(about)
 }

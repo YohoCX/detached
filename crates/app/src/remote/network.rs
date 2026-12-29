@@ -39,7 +39,8 @@ struct Network {
     check: Option<Entity<Check>>,
     busy: bool,
     fault: Option<String>,
-    task: Option<Task<()>>,
+    /// Counts the changes and the machines left, so an answer knows whether it still belongs here.
+    run: u64,
     _scope_subs: Vec<Subscription>,
     _subs: Vec<Subscription>,
 }
@@ -76,7 +77,7 @@ impl Network {
             check: None,
             busy: false,
             fault: None,
-            task: None,
+            run: 0,
             _scope_subs: vec![],
             _subs: subs,
         };
@@ -91,7 +92,8 @@ impl Network {
                 _ = this.update(cx, |this, cx| {
                     match login {
                         Ok(on) => this.start_at_login = Some(on),
-                        Err(e) => this.fault = Some(e.to_string()),
+                        Err(e) if this.scope.id().is_local() => this.fault = Some(e.to_string()),
+                        Err(_) => {}
                     }
                     cx.notify();
                 });
@@ -111,6 +113,8 @@ impl Network {
             self.check,
             self.fault,
         ) = (false, None, None, None, None);
+        self.busy = false;
+        self.run += 1;
         self._scope_subs.clear();
         match self.host(cx) {
             Some(host) => {
@@ -150,17 +154,28 @@ impl Network {
         cx: &mut Context<Self>,
     ) {
         (self.busy, self.fault) = (true, None);
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let done = work.await;
-            _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                match done {
-                    Ok(_) => then(this, cx),
-                    Err(e) => this.fault = Some(e.to_string()),
+        self.run += 1;
+        let run = self.run;
+        kernel::spawn_entity(cx, async move |this, cx| match work.await {
+            Ok(_) => {
+                _ = this.update(cx, |this, cx| {
+                    if this.run == run {
+                        this.busy = false;
+                        then(this, cx);
+                        cx.notify();
+                    }
+                });
+            }
+            Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                let here = this.run == run;
+                if here {
+                    (this.busy, this.fault) = (false, Some(why.to_owned()));
+                    cx.notify();
                 }
-                cx.notify();
-            });
-        }));
+                here && crate::window::in_sight(cx.entity_id(), cx)
+            }),
+        })
+        .detach();
         cx.notify();
     }
 

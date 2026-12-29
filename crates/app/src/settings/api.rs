@@ -1,5 +1,6 @@
 //! What features call to add a Settings page and to open Settings at one.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use detached_core::adapters::Provider;
@@ -155,9 +156,7 @@ pub(crate) fn shows_settings<P: Render>(page: fn(Scope) -> P, cx: &mut App) -> A
     cx.new(|cx| {
         cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify())
             .detach();
-        if let Some(settings) = Settings::entity_in(cx, scope.id()) {
-            cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        }
+        Settings::observe_shown(cx, |_, cx| cx.notify()).detach();
         page(scope)
     })
     .into()
@@ -227,6 +226,22 @@ pub(super) fn project_of(repo: String, cx: &App) -> String {
         .find(|r| r.path == repo)
         .and_then(|r| r.worktree_of.clone())
         .unwrap_or(repo)
+}
+
+/// What `all` has for the checkout `repo` itself, then what for its repository.
+pub(crate) fn kept_for<'a, T>(
+    all: &'a BTreeMap<String, T>,
+    (scope, repo): (&ScopeId, &str),
+    cx: &App,
+) -> impl Iterator<Item = &'a T> {
+    let w = Workspace::get(cx);
+    let listed = w.repos_in(scope).iter().find(|r| r.path == repo);
+    let main = listed.and_then(|r| r.worktree_of.clone());
+    let paths = std::iter::once(repo.to_owned()).chain(main);
+    paths.filter_map(move |path| {
+        let same = |k: &&String| w.path_key_in(scope, k) == w.path_key_in(scope, &path);
+        all.get(&path).or_else(|| all.get(all.keys().find(same)?))
+    })
 }
 
 /// Opens the page of a repository with a tab of it in sight, and gives what the tab shows.

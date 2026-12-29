@@ -32,7 +32,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         if completed {
             keep_words(&chat, cx);
             if !crate::shell::main_active(cx) && tell(cx) == Tell::Done {
-                super::tabs::alert_ended(&chat, "is done", cx);
+                super::tabs::alert_ended(&chat, "is done", None, cx);
             }
         }
     })
@@ -92,9 +92,9 @@ pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mu
                         provider, cwd.clone(), id.clone(), |rows| rows, cx,
                     )
                 })
-                .await;
+                .await
+                .map_err(|e| e.to_string())?;
             crate::terminal::run_command(command, cwd.clone(), window, cx).await?;
-            let before = before.map_err(|e| e.to_string())?;
             cx.update(|cx| {
                 kernel::session::transcript(
                     provider,

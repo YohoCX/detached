@@ -72,6 +72,19 @@ impl Chat {
         s.update(cx, |s, cx| s.answer(id, answer, cx))
     }
 
+    /// Whether only the main chat writes to its agent.
+    pub fn is_worker(&self, cx: &App) -> bool {
+        !self.is_mirror() && self.current().is_some_and(|s| s.read(cx).is_worker())
+    }
+
+    /// Refuses the ask `id` of a worker and tells it `why`.
+    pub fn refuse(&self, id: &str, why: &str, cx: &mut Context<Self>) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.refuse(id, why, cx))
+    }
+
     pub fn answer_questions(
         &self,
         id: &str,
@@ -251,11 +264,7 @@ impl Chat {
             conversation: self.conversation(cx).map(str::to_owned),
             topic: self.topic(cx).map(str::to_owned),
             title: self.title(cx).map(str::to_owned),
-            model: self
-                .current()
-                .and_then(|s| s.read(cx).option("model"))
-                .or(self.model.as_deref())
-                .map(str::to_owned),
+            model: self.works_on(cx).0.map(str::to_owned),
             current: self.current().map(Entity::entity_id),
         }
     }

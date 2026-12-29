@@ -24,6 +24,9 @@ pub struct Card {
     pub code: Vec<Code>,
     /// Lines of the marks that run before it, since they make what it uses.
     pub first: Vec<u32>,
+    /// The variables without a value that nothing before it makes; `None` from an older host or another plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacks: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +112,14 @@ pub(super) fn card(item: &Value, inside: impl Fn(&u32) -> bool) -> Option<Card> 
         text: words(step, "text"),
     };
     let first = items(item, "first").filter_map(|line| u32::deserialize(line).ok());
+    let lacks = item.get("lacks").and_then(Value::as_array).map(|all| {
+        all.iter()
+            .filter_map(Value::as_str)
+            .map(label)
+            .filter(|name| !name.is_empty())
+            .take(MAX_FIELDS)
+            .collect()
+    });
     Some(Card {
         line,
         title: words(item, "title"),
@@ -122,6 +133,7 @@ pub(super) fn card(item: &Value, inside: impl Fn(&u32) -> bool) -> Option<Card> 
             .filter(|first| *first != line && inside(first))
             .take(MAX_FIELDS)
             .collect(),
+        lacks,
     })
 }
 

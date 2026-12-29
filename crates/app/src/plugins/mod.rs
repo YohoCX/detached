@@ -7,11 +7,11 @@ mod tab;
 pub(crate) use api::*;
 
 use detached_core::error::{Error, Result};
-use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
+use detached_core::plugins::{ActionOutput, Plugin, Scope, State};
 use gpui_kit::{
     App, AsyncApp, ClipboardItem, IntoElement, ParentElement, SharedString, Styled, Window,
 };
-use kernel::activity::{Level, Notice, ToastAction};
+use kernel::activity::Notice;
 use kernel::plugins::{ActionResult, CommandPreview, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -119,8 +119,8 @@ fn agreed(
     cx: &mut App,
 ) -> impl Future<Output = bool> + use<> {
     let answer = preview.confirmation.clone().map(|says| {
-        let args = preview.args.iter().map(|arg| arg.to_string_lossy());
-        let command = std::iter::once(preview.program.to_string_lossy())
+        let args = preview.args.iter().map(kernel::plugins::Arg::text);
+        let command = std::iter::once(preview.program.to_string_lossy().into_owned())
             .chain(args)
             .collect::<Vec<_>>()
             .join(" ");
@@ -156,31 +156,7 @@ fn show_output(out: ActionResult, cx: &mut App) {
         kernel::activity::say(format!("{}: {warn}", out.title), true, cx);
     }
     if let Some(notice) = out.notice {
-        let level = match notice.level {
-            NoticeLevel::Info => Level::Info,
-            NoticeLevel::Warn => Level::Warn,
-            NoticeLevel::Error => Level::Error,
-        };
-        let title = if notice.title.trim().is_empty() {
-            out.title
-        } else {
-            notice.title
-        };
-        let body = notice.body.filter(|b| !b.trim().is_empty());
-        let action = notice
-            .url
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            .map(|u| ("Open".into(), ToastAction::Url(u)));
-        kernel::activity::notify(
-            Notice {
-                level,
-                title,
-                body,
-                action,
-                ..Notice::default()
-            },
-            cx,
-        );
+        kernel::activity::notify(kernel::plugins::output::notice(notice, &out.title), cx);
         return;
     }
     if out.inbox_routed {

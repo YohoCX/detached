@@ -2,10 +2,12 @@
 
 use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_forge_fake::{Forge, JiraSeed};
-use gpui_kit::{Pixels, point, px};
+use gpui_kit::{Pixels, Role, point, px};
+use kit::frame::{Chrome, set_chrome};
 
 use crate::common::mission::{Topic, topic};
-use crate::hand::{Line, Person, Place};
+use crate::hand::{Line, Look, Person, Place};
+use crate::past;
 
 /// How close to an end of the whole a line must go.
 const NEAR: f32 = 160.;
@@ -143,4 +145,87 @@ fn resizing_the_panel_by_keys_does_not_panic_in_a_small_window() {
     me.stands_still();
     me.key(left);
     me.key(right);
+}
+
+/// A mission in `api` with a changed file, in a window of `width` with the text twice as large.
+fn large(width: f32) -> Person {
+    let mut me = Person::at(Place::Here, |sb| {
+        sb.state.change_text_size(|_| 200).unwrap();
+        let (_, tree) = past::mission(sb, "api");
+        sb.commit(&tree, "README.md", "changed\n", "Change readme");
+    });
+    me.sizes(width, 640.);
+    me.press("api work");
+    me
+}
+
+#[test]
+fn nothing_is_cut_with_large_text_in_the_least_window() {
+    let me = &mut large(800.);
+    let whole = |look: &Look, names: &[&str]| {
+        for name in names {
+            let called = look.called(name);
+            let one = called.first().unwrap_or_else(|| panic!("no {name}"));
+            let at = one.bounds();
+            assert!(
+                one.visible() && at.left() >= px(0.) && at.right() <= look.window.right(),
+                "{name} at {at:?}{}",
+                look.describe()
+            );
+        }
+    };
+    me.press_field("Message");
+    me.key("secondary-f");
+    for kind in [Chrome::Mac, Chrome::Controls] {
+        me.cx.update(|_, cx| set_chrome(Some(kind), cx));
+        me.sees("Match case");
+        whole(
+            &me.stands_still(),
+            &["Match case", "Next", "Show the panel"],
+        );
+    }
+    me.key("escape");
+    me.key("secondary-,");
+    for kind in [Chrome::Mac, Chrome::Controls] {
+        me.cx.update(|_, cx| set_chrome(Some(kind), cx));
+        whole(&me.stands_still(), &["General", "Connections", "Plugins"]);
+    }
+    me.cx.update(|_, cx| set_chrome(None, cx));
+}
+
+#[test]
+fn large_text_parts_no_page_that_has_no_room() {
+    let me = &mut large(900.);
+    me.shows_the_panel();
+    let beside = me.stands_still().lines();
+    assert!(!beside.iter().any(|(name, _)| name == "frame"));
+    me.orders("Panel over the whole window");
+    me.press_tab("Changes");
+    me.press("README.md");
+    let side = |look: &Look, name| Some(look.called(name).first()?.bounds().left());
+    me.comes_to("the diff has two sides", |look| {
+        let old = side(look, "Select old line 1");
+        let new = side(look, "Select new line 1");
+        old.zip(new)
+            .is_some_and(|(old, new)| (new - old).abs() < px(150.))
+    });
+}
+
+#[test]
+fn tabs_get_their_names_back_when_the_text_is_small_again() {
+    let me = &mut large(2000.);
+    me.press("Hide the menu");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    let named = |look: &Look| {
+        let mut tabs = look.things.iter().filter(|e| e.role() == Some(Role::Tab));
+        tabs.any(|tab| look.words(tab).contains("Mission"))
+    };
+    me.comes_to("no name at a tab with room", named);
+    let line = me.line("frame");
+    let from = line.at.center();
+    me.drags(from, point(line.whole.right() - px(360.), from.y));
+    me.comes_to("the names have no room", |look| !named(look));
+    me.key("secondary-0");
+    me.comes_to("the names are not back", named);
 }

@@ -98,6 +98,7 @@ pub(super) fn table(
                 .child(body),
         );
     div()
+        .id(("md.wide", wide.start))
         .w_full()
         .child(
             div()

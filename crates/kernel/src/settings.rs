@@ -2,7 +2,7 @@
 //! after core's revision moved reloads it on a worker.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -16,20 +16,30 @@ use crate::calls::{Machine, ScopeId};
 use crate::resource::{self, Input, On};
 use crate::workspace::Workspace;
 
-fn extension_changes(before: &settings::Settings, after: &settings::Settings) -> Vec<On> {
-    let mut changes = Vec::new();
+fn extension_changes(before: &settings::Settings, after: &settings::Settings) -> BTreeSet<On> {
+    let mut changes = BTreeSet::new();
     if before.other.get(detached_core::plugins::BLOCK)
         != after.other.get(detached_core::plugins::BLOCK)
     {
-        changes.push(On::Plugins);
+        changes.insert(On::Plugins);
+    }
+    if before.other.get(detached_core::jira::BLOCK) != after.other.get(detached_core::jira::BLOCK) {
+        changes.insert(On::Jira);
     }
     let key = detached_core::skills::BLOCK;
     let shared = settings::repo_defaults::BLOCK;
+    let shared_changed = before.other.get(shared) != after.other.get(shared);
     if before.block::<detached_core::skills::Config>(key)
         != after.block::<detached_core::skills::Config>(key)
-        || before.other.get(shared) != after.other.get(shared)
+        || shared_changed
     {
-        changes.push(On::Skills);
+        changes.insert(On::Skills);
+    }
+    if before.other.get(detached_core::secrets::BLOCK)
+        != after.other.get(detached_core::secrets::BLOCK)
+        || shared_changed
+    {
+        changes.insert(On::Environments);
     }
     changes
 }
@@ -176,8 +186,8 @@ impl Settings {
                 *s = next;
                 cx.notify();
             });
-            for on in changes {
-                resource::input(cx, Input::Machine(machine, on));
+            if !changes.is_empty() {
+                resource::input(cx, Input::Machine(machine, &changes));
             }
         } else {
             let snapshot = cx.new(|_| next);
@@ -187,6 +197,16 @@ impl Settings {
         }
         let machine = machine.clone();
         cx.defer(move |cx| Workspace::redraw(cx, |w| w.scope_id().machine == machine));
+    }
+
+    /// Shows an edit that is on its way to the disk of the machine.
+    pub(crate) fn show(cx: &mut App, scope: &ScopeId, edit: impl FnOnce(&mut settings::Settings)) {
+        if let Some(settings) = Self::entity_in(cx, scope) {
+            settings.update(cx, |s, cx| {
+                edit(&mut s.value);
+                cx.notify();
+            });
+        }
     }
 
     pub fn revision(&self) -> Option<u64> {
@@ -254,6 +274,12 @@ pub(crate) fn init(cx: &mut App) {
     refresh(cx);
 }
 
+/// Reads the snapshot anew, as it shows what was not saved.
+pub(crate) fn reload(cx: &mut App) {
+    Settings::global(cx).update(cx, |s, _| s.revision = None);
+    refresh(cx);
+}
+
 /// Reloads the snapshot when core's revision moved since its last load.
 pub(crate) fn refresh(cx: &mut App) {
     let Some(snapshot) = cx.try_global::<Snapshot>().map(|s| s.0.clone()) else {
@@ -311,24 +337,15 @@ pub(crate) fn refresh(cx: &mut App) {
                 s.loading = false;
                 cx.notify();
             });
-            for on in changes {
-                resource::input(cx, Input::Machine(&Machine::Local, on));
+            if !changes.is_empty() {
+                resource::input(cx, Input::Machine(&Machine::Local, &changes));
             }
             if checks_changed {
-                let mains: Vec<_> = Workspace::all(cx)
-                    .flat_map(|w| {
-                        w.repos_in(w.local_id())
-                            .iter()
-                            .map(move |r| (w.local_id(), r))
-                    })
-                    .filter(|(_, r)| r.worktree_of.is_none())
-                    .map(|(scope, r)| (scope.clone(), r.path.clone()))
-                    .collect();
-                for (scope, repo) in mains {
-                    crate::invalidate::process_definitions_changed(cx, &scope, &repo);
-                }
+                crate::invalidate::checks_changed(cx);
             }
-            for repo in remotes {
+            let checkouts = |repo: &String| crate::invalidate::checkouts_of(cx, repo);
+            let checkouts: BTreeSet<_> = remotes.iter().flat_map(checkouts).collect();
+            for repo in checkouts {
                 crate::invalidate::mr_remote(cx, repo);
             }
             refresh(cx);
@@ -644,5 +661,23 @@ mod tests {
         assert!(extension_changes(&a, &c).contains(&On::Plugins));
         assert!(extension_changes(&settings::Settings::default(), &a).contains(&On::Plugins));
         assert!(extension_changes(&a, &settings::Settings::default()).contains(&On::Plugins));
+    }
+
+    #[test]
+    fn extension_changes_emits_jira_when_jira_block_changes() {
+        let with_jira = |v: serde_json::Value| {
+            let mut s = settings::Settings::default();
+            s.other.insert(detached_core::jira::BLOCK.into(), v);
+            s
+        };
+        let a = with_jira(serde_json::json!({"accounts": [{"id": "j1"}]}));
+        let mut b = a.clone();
+        b.git_path = Some("/usr/bin/git".into());
+        assert!(!extension_changes(&a, &b).contains(&On::Jira));
+
+        let c = with_jira(serde_json::json!({"accounts": []}));
+        assert!(extension_changes(&a, &c).contains(&On::Jira));
+        assert!(extension_changes(&settings::Settings::default(), &a).contains(&On::Jira));
+        assert!(extension_changes(&a, &settings::Settings::default()).contains(&On::Jira));
     }
 }

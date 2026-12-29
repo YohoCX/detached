@@ -2,11 +2,15 @@
 
 use std::fs;
 
+use detached_core::api;
 use detached_core::git::testutil::Sandbox;
 use detached_core::processes::{self, Agents, Definition, gate};
-use detached_core::sessions::{self, tasks::State};
+use detached_core::sessions::{self, tasks::Edit, tasks::State};
 use detached_core::store::{self, RepoStore, Scope};
 use detached_forge_fake::{Kind, Status};
+use gpui_kit::MouseButton;
+use gpui_kit::test::TestEventExt;
+use kernel::workspace::Workspace;
 use serde_json::{Value, json};
 
 use crate::common;
@@ -64,6 +68,10 @@ everywhere!(a_task_waits_until_agents_may_work_there, |place| {
     let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
     me.press("Retry payments");
     me.press("Add a task");
+    me.key("escape");
+    me.types("By hand");
+    me.finds_written("By hand");
+    me.press("Add a task");
     me.types("Parse");
     me.key("enter");
     me.sees("Agents may not work here");
@@ -98,6 +106,49 @@ everywhere!(tasks_are_put_in_order_ticked_off_and_removed, |place| {
     me.sees("1 of 2");
     me.sees_no("Tell");
 });
+
+#[test]
+fn reordering_a_task_uses_the_live_list() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        for title in ["Parse", "Test", "Tell", "Ship"] {
+            topic.add_task(sb, title, State::Later);
+        }
+    });
+    // The agent takes a task out.
+    let goes = |me: &mut Person, id: u32, title: &str| {
+        let done = me.cx.update(|_, cx| {
+            let w = Workspace::get(cx);
+            let (scope, mission) = (w.scope().clone(), w.session_id().to_owned());
+            kernel::workset::tasks::edit(cx, scope, mission, Edit::drop_task(id))
+        });
+        me.cx.foreground_executor().block_test(done).unwrap();
+        me.comes_to("the task is still there", |look| look.times(title) == 0);
+    };
+    me.press("Retry payments");
+    me.sees_over("Tell", "Ship");
+
+    let from = me.place_of("Parse");
+    let to = me.place_of("Test");
+    let left = Some(MouseButton::Left);
+    me.cx.update(|w, cx| {
+        w.pointer_move(from, None, cx);
+        w.pointer_down(from, MouseButton::Left, cx);
+        w.pointer_move(to, left, cx);
+    });
+    goes(me, 3, "Tell");
+    me.cx
+        .update(|w, cx| w.pointer_up(to, MouseButton::Left, cx));
+    me.sees_over("Test", "Parse");
+    me.sees_over("Parse", "Ship");
+
+    me.menu_of("Test");
+    let down = me.place_of("Move down");
+    goes(me, 1, "Parse");
+    me.clicks(down, false);
+    me.sees_over("Ship", "Test");
+    assert_eq!(me.stands_still().times("No task"), 0);
+}
 
 everywhere!(what_was_folded_stays_folded_in_every_mission, |place| {
     let mut of = None;
@@ -145,7 +196,18 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.press_by("api", "retry.rs");
     me.moves_over("1 added, 1 removed", "Write a note");
     me.press("Write a note");
-    me.types("Cap it at");
+    me.types("Cap it");
+    me.key("escape");
+    me.comes_to("the field stayed", |l| l.buttons("Add the note") == 0);
+    me.press("new_10.rs");
+    me.moves_over("1 added, 0 removed", "Write a note");
+    me.press("Write a note");
+    me.types("Say why");
+    me.key("escape");
+    me.press_by("api", "retry.rs");
+    me.moves_over("1 added, 1 removed", "Write a note");
+    me.press("Write a note");
+    me.types(" at");
     me.press("Add the note");
     me.press_by("Remove", "Edit");
     me.types(" a minute");
@@ -154,7 +216,6 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.press("new_10.rs");
     me.moves_over("1 added, 0 removed", "Write a note");
     me.press("Write a note");
-    me.types("Say why");
     me.press("Add the note");
     me.press("The notes");
     me.press("Cap it at a minute");
@@ -388,6 +449,46 @@ everywhere!(a_mission_says_which_other_conflicts_with_it, |place| {
     }
 });
 
+everywhere!(
+    overlapping_missions_open_by_id_and_across_workspaces,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let lines = |words: &str| {
+                let rows = (1..=20).map(|n| match n == 2 {
+                    true => format!("{words}\n"),
+                    false => format!("line {n}\n"),
+                });
+                rows.collect::<String>()
+            };
+            let api = common::repo(sb, "api");
+            sb.commit(&api, "shared.txt", &lines("line 2"), "base");
+            let ws = common::mission::workspace(sb);
+            let other = api::save_workspace(&sb.state, "Another".into(), None).unwrap();
+            let repos = sb.path("repos").display().to_string();
+            api::add_folder(&sb.state, Some(other.clone()), repos).unwrap();
+            for (name, branch, in_ws) in [
+                ("Twin", "first", &ws),
+                ("Twin", "second", &ws),
+                ("Far", "elsewhere", &other),
+            ] {
+                let tree = sb.path(branch);
+                let at = tree.display().to_string();
+                sb.git(&api, &["worktree", "add", "-qb", branch, &at]);
+                sb.commit(&tree, "shared.txt", &lines(branch), branch);
+                sessions::adopt(&sb.state, in_ws, name, &[at]).unwrap();
+            }
+        });
+        me.sizes(1600., 1000.);
+        me.goes_to("first");
+        me.sees("api · first");
+        me.sees("Changed elsewhere too");
+        me.press_by("Changed elsewhere too", "Twin");
+        me.sees("api · second");
+        me.press("Far");
+        me.sees("api · elsewhere");
+    }
+);
+
 everywhere!(agents_say_what_they_use_and_one_is_stopped, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {
@@ -506,6 +607,176 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
     me.sees("Unavailable");
 });
 
+everywhere!(a_long_message_between_agents_unfolds_on_click, |place| {
+    let mut of = None;
+    let tail = "final-detail-beyond-clip";
+    let long = format!("{} {tail}", "alpha beta gamma delta ".repeat(10));
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        fs::write(sb.path("claude/long-report"), &long).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.goes_to("Retry payments");
+    me.sees("What should we work on");
+    let repo = topic.trees[0].display().to_string();
+    let work = json!({
+        "action": "work",
+        "args": {"repo": repo, "brief": "Check the logs\nfake: show long-report"}
+    });
+    me.says(&format!(
+        "Share it out\nfake: act {work}; say Shared\nfake-wake: say Noted"
+    ));
+    me.sees("Noted");
+    me.press("Add a tool");
+    me.press_by("Checks", "Agents");
+    me.sees("Check the logs to Retry payments");
+    let row = |me: &mut Person| {
+        let look = me.stands_still();
+        let row = look.called("Check the logs to Retry payments")[0];
+        (look.words(row), row.bounds().size.height)
+    };
+    let (folded, folded_h) = row(me);
+    assert!(
+        !folded.contains(tail),
+        "long message starts folded: {folded}"
+    );
+    me.press("Check the logs to Retry payments");
+    let (open, open_h) = row(me);
+    assert!(
+        open.contains(tail) && open_h > folded_h,
+        "clicking unfolds the whole message: {open} ({folded_h:?} -> {open_h:?})"
+    );
+    me.press("Check the logs to Retry payments");
+    let (again, again_h) = row(me);
+    assert!(
+        !again.contains(tail) && again_h == folded_h,
+        "clicking again folds the message: {again} ({folded_h:?} -> {again_h:?})"
+    );
+});
+
+everywhere!(a_note_being_written_stays_on_its_line, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        fs::write(topic.trees[0].join("new.rs"), "one\n").unwrap();
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.press("retry.rs");
+    me.moves_over("1 added, 1 removed", "Write a note");
+    me.press("Write a note");
+    me.types("Cap it at a minute");
+    me.sees("Send 1 note");
+    me.press("new.rs");
+    me.sees("1 added, 0 removed");
+    me.moves_over("1 added, 0 removed", "Write a note");
+    me.press("Write a note");
+    me.types("Say why");
+    me.sees("Send 2 notes");
+    me.press("Cancel");
+    me.sees("Send 1 note");
+    me.press("retry.rs");
+    me.sees("Cap it at a minute");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.press("Send 1 note");
+    me.sees("Please address these notes on the changes");
+    me.sees("Cap it at a minute");
+});
+
+everywhere!(
+    a_broken_check_opens_processes_for_its_own_repository,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            let store = RepoStore::open(&sb.state, &topic.trees[1]).unwrap();
+            let file = store
+                .path(
+                    &sb.state,
+                    store::Kind::Processes,
+                    Scope::Local,
+                    "check.toml",
+                )
+                .unwrap();
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "command = [1]\n").unwrap();
+            for item in store.list(&sb.state, store::Kind::Processes).unwrap() {
+                store.accept(&sb.state, &item).unwrap();
+            }
+            of = Some(topic);
+        });
+        me.sizes(1600., 1000.);
+        me.press("Retry payments");
+        me.sees("check.toml, line 1: invalid type");
+        me.press("Repository's check");
+        me.sees("Processes · web");
+        me.sees("Unavailable");
+    }
+);
+
+#[test]
+fn split_notes_and_commit_messages_use_their_own_buttons() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        for (tree, body) in topic
+            .trees
+            .iter()
+            .zip(["fn from_api() {}\n", "fn from_web() {}\n"])
+        {
+            fs::write(tree.join("more.rs"), body).unwrap();
+            sb.git(tree, &["add", "more.rs"]);
+        }
+    });
+    me.sizes(1900., 1000.);
+    me.press("Retry payments");
+    me.press_tab("Changes");
+    me.press_by("api", "src/retry.rs");
+    me.comes_to("the two sides are not beside each other", |look| {
+        let line = Some("pub fn delay(attempt: u32) -> u64 {");
+        look.things.iter().filter(|e| e.label() == line).count() == 2
+    });
+    for (line, note) in [("old line 2", "Old note"), ("new line 2", "New note")] {
+        me.points_at(&format!("Select {line}"));
+        me.stands_still();
+        me.press("Write a note");
+        me.types(note);
+        me.press("Add the note");
+        me.sees(note);
+    }
+    // The right one of the two.
+    let at = |me: &mut Person, name: &str| {
+        let look = me.stands_still();
+        let places = look.called(name).into_iter().map(|e| e.bounds().center());
+        places
+            .max_by(|a, b| a.x.partial_cmp(&b.x).unwrap())
+            .unwrap()
+    };
+    let remove = at(me, "Remove");
+    me.clicks(remove, false);
+    me.sees_no("New note");
+    me.sees("Old note");
+
+    me.press_tab("Mission");
+    me.press("What to do with the changes");
+    me.press("Write a commit message");
+    me.sees("fn from_api() {}");
+    me.sees("fn from_web() {}");
+    let look = me.stands_still();
+    let copies = look.called("Copy").into_iter().map(|e| e.bounds().center());
+    let mut copies: Vec<_> = copies.collect();
+    copies.sort_by_key(|at| at.y);
+    for (at, words) in copies
+        .into_iter()
+        .zip(["fn from_api() {}", "fn from_web() {}"])
+    {
+        me.clicks(at, false);
+        me.has_copied(words);
+    }
+    me.comes_to_rest();
+}
+
 everywhere!(
     failed_checks_do_not_call_a_request_ready_to_merge,
     |place| {
@@ -583,3 +854,71 @@ everywhere!(a_message_to_a_worker_names_the_worker, |place| {
     me.hears("Nudged");
     me.sees("To Worker · Index the files: Check edge cases");
 });
+
+#[test]
+fn a_note_stays_with_its_line_in_every_comparison_until_the_line_changes() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        let file = topic.trees[0].join("src/retry.rs");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("    3\n", "    5\n")).unwrap();
+        of = Some(file);
+    });
+    let file = of.unwrap();
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.press_tab("Changes");
+    me.press("Uncommitted");
+    me.press("retry.rs");
+    me.points_at("Select new line 6");
+    me.press("Write a note");
+    me.types("Raise the limit");
+    me.press("Add the note");
+    me.sees("Raise the limit");
+
+    me.press("Uncommitted");
+    me.press("Against main");
+    me.press("retry.rs");
+    me.sees("2 added, 2 removed");
+    me.press_by("Remove", "Edit");
+    me.types(" to ten");
+    me.press("Add the note");
+    me.sees("Raise the limit to ten");
+    me.sees("Send 1 note");
+
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("    5\n", "    9999\n")).unwrap();
+    me.sees("9999");
+    me.sees_no("Raise the limit to ten");
+    me.press("The notes");
+    me.sees("Raise the limit to ten");
+}
+
+#[test]
+fn fix_it_sends_every_failed_check_of_every_repository() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = topic(sb, &["api", "web"]);
+        let checks = [
+            ("fmt", Status::Success),
+            ("lint", Status::Failed),
+            ("unit", Status::Failed),
+        ];
+        topic.open_mr(sb, 0, 142, &checks);
+        topic.open_mr(sb, 1, 143, &[("typecheck", Status::Failed)]);
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.sees("3 failed, 1 passed");
+    me.press("Fix it");
+    me.sees("$ lint");
+    let look = me.stands_still();
+    let mut said = look.things.iter().filter(|e| e.visible());
+    let sent = said.find_map(|e| e.label()?.strip_prefix("You: "));
+    let sent = sent.unwrap();
+    for words in ["$ lint", "$ unit", "$ typecheck", "web"] {
+        assert!(sent.contains(words), "no {words} in {sent}");
+    }
+    assert!(!sent.contains("fmt"), "{sent}");
+}

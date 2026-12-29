@@ -25,6 +25,7 @@ use kit::controls::{Menu, button, icon_button, item, menu, menu_button};
 use kit::patterns::{empty, tree};
 use kit::tokens::space;
 
+use super::plugin;
 use crate::dock;
 
 mod at;
@@ -61,14 +62,23 @@ struct Listing {
     files: Interest<Dir>,
     private: Interest<Vec<kernel::plugins::files::PrivateGroup>>,
     children: HashMap<String, Interest<Dir>>,
-    prev: Option<Entity<Resource<Dir>>>,
+    /// What is shown until `files` are read, with its ref.
+    prev: Option<(Option<String>, Entity<Resource<Dir>>)>,
 }
 
 impl Listing {
     fn listed<'a>(&self, cx: &'a App) -> Option<&'a Resource<Dir>> {
         self.files
             .loaded(cx)
-            .or_else(|| Some(self.prev.as_ref()?.read(cx)))
+            .or_else(|| Some(self.prev.as_ref()?.1.read(cx)))
+    }
+
+    /// The ref the rows on screen are of.
+    fn listed_rev(&self, cx: &App) -> Option<&String> {
+        match &self.prev {
+            Some((rev, _)) if self.files.loaded(cx).is_none() => rev.as_ref(),
+            _ => self.rev.as_ref(),
+        }
     }
 }
 
@@ -159,7 +169,7 @@ impl Tree {
             let prev = old.and_then(|root| {
                 let loaded = root.files.loaded(cx);
                 loaded
-                    .map(|_| root.files.resource().clone())
+                    .map(|_| (root.rev.clone(), root.files.resource().clone()))
                     .or_else(|| root.prev.clone())
             });
             let file = files(cx, &repo, rev.clone());
@@ -293,14 +303,21 @@ impl Tree {
                 let (repo, kind) = (line.repo.clone(), kind.clone());
                 return private::new_file(repo, kind, default_ext.clone(), window, cx);
             }
-            Kind::PrivateFile { item, .. } => private_doc(&line.repo, item),
+            Kind::PrivateFile { item, .. } => {
+                let doc = private_doc(&line.repo, item);
+                if let Doc::Loose(path) = &doc {
+                    let scope = Workspace::get(cx).scope().clone();
+                    plugin::opens_from(&scope, path, &line.repo, cx);
+                }
+                doc
+            }
             _ => {
                 let Some(listing) = self.roots.get(&line.repo).filter(|_| line.is_file()) else {
                     return;
                 };
                 let loc = Location {
                     repo: line.repo.clone(),
-                    rev: listing.rev.clone(),
+                    rev: listing.listed_rev(cx).cloned(),
                     path: line.path().into(),
                     line: None,
                     doc: None,
@@ -331,7 +348,7 @@ impl Tree {
             Ok(path) => {
                 let new = match share {
                     true => Doc::File(Location {
-                        repo,
+                        repo: repo.clone(),
                         rev: None,
                         path: private_rel(&kind, &name),
                         line: None,
@@ -340,6 +357,9 @@ impl Tree {
                     false => Doc::Loose(path.to_string_lossy().into_owned()),
                 };
                 _ = cx.update(|window, cx| {
+                    if let Doc::Loose(path) = &new {
+                        plugin::opens_from(&scope, path, &repo, cx);
+                    }
                     crate::panel::replace_file(old.clone(), new.clone(), window, cx);
                     if old_loose != old {
                         crate::panel::replace_file(old_loose, new, window, cx);
@@ -529,7 +549,7 @@ impl Render for Tree {
                         && loc.path == private_rel(&item.kind, &item.name)
                 }
                 (Kind::File(_), Doc::File(loc)) => {
-                    let rev = self.roots.get(&line.repo).and_then(|r| r.rev.as_ref());
+                    let rev = self.roots.get(&line.repo).and_then(|r| r.listed_rev(cx));
                     line.repo == loc.repo && line.path() == loc.path && rev == loc.rev.as_ref()
                 }
                 _ => false,

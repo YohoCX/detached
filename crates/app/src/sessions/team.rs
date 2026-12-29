@@ -48,7 +48,7 @@ pub(super) fn register(cx: &mut App) {
         action: Some("chat.workers"),
         badge: Some(badge),
         view: |_, cx| cx.new(Team::new).into(),
-        shown: None,
+        keys: None,
         repo: None,
     };
     panel::register_tool(cx, tool);
@@ -190,7 +190,7 @@ impl Members {
                 .tip("Agents the lead started")
                 .summary(parts.join(", "))
                 .folded(super::mission::folded("agents", all_done, cx))
-                .on_fold(|to, w, cx| super::mission::set_folded("agents", to, w, cx))
+                .on_fold(|to, _, cx| super::mission::set_folded("agents", to, cx))
                 .rows(rows),
         )
     }
@@ -424,6 +424,7 @@ struct Team {
     uses: Option<((ScopeId, String), Interest<Load>)>,
     /// Whether the last reading of what they use was drawn.
     drawn: bool,
+    open_messages: HashSet<(String, String)>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -444,7 +445,15 @@ impl Team {
             members,
             uses: None,
             drawn: false,
+            open_messages: HashSet::new(),
         }
+    }
+
+    pub(super) fn toggle_message(&mut self, id: (String, String), cx: &mut Context<Self>) {
+        if !self.open_messages.remove(&id) {
+            self.open_messages.insert(id);
+        }
+        cx.notify();
     }
 }
 
@@ -472,7 +481,7 @@ impl Render for Team {
         }
         workers.extend(fixers("team.fix", cx));
         let found = self.councils.findings(cx);
-        let messages = messages::rows(cx);
+        let messages = messages::rows(&self.open_messages, cx);
         let bare =
             workers.is_empty() && councils.is_empty() && found.is_empty() && messages.is_empty();
         let ask = || {

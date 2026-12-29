@@ -5,9 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, Global, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Styled,
-    Subscription, Task, WeakEntity, Window, actions,
-    base::input::{Escape, Search},
-    div,
+    Subscription, Task, WeakEntity, Window, actions, base::input::Escape, div,
     prelude::FluentBuilder,
 };
 pub use regex::Regex;
@@ -18,21 +16,20 @@ use crate::controls::{Button, FieldEvent, FieldState, field, icon_button};
 use crate::theme::theme;
 use crate::tokens::{radius, space, width};
 
-actions!(kit_find, [Next, Previous]);
+actions!(kit_find, [Search, Next, Previous]);
 
 /// A place is shown with so many lines around it, also to keep it off the bar.
 pub(crate) const AROUND: usize = 3;
 
-const CONTEXT: &str = "KitFind";
+pub(crate) const CONTEXT: &str = "KitFind";
 
 pub(crate) fn init(cx: &mut App) {
     let on = Some(CONTEXT);
-    let [open, next, previous] = match cfg!(target_os = "macos") {
-        true => ["cmd-f", "cmd-g", "cmd-shift-g"],
-        false => ["ctrl-f", "ctrl-g", "ctrl-shift-g"],
+    let [next, previous] = match cfg!(target_os = "macos") {
+        true => ["cmd-g", "cmd-shift-g"],
+        false => ["ctrl-g", "ctrl-shift-g"],
     };
     cx.bind_keys([
-        KeyBinding::new(open, Search, on),
         KeyBinding::new(next, Next, on),
         KeyBinding::new(previous, Previous, on),
         KeyBinding::new("escape", Escape, on),
@@ -46,7 +43,8 @@ pub trait Searched: Focusable + Sized {
     type Place: Clone + Send + 'static;
 
     fn searched(&self, cx: &App) -> Self::Text;
-    fn is_same(a: &Self::Text, b: &Self::Text) -> bool;
+    /// Whether `text` is still what is said, told without building it anew.
+    fn is_current(&self, text: &Self::Text, cx: &App) -> bool;
     /// Every place of `words`, in order. It may take long.
     fn places(text: &Self::Text, words: &Regex) -> Vec<Self::Place>;
     fn selected_words(&self, cx: &App) -> String;
@@ -65,6 +63,8 @@ pub struct Find<S: Searched> {
     /// The text that was searched last, and whether its places are still to come.
     text: Option<S::Text>,
     is_searching: bool,
+    /// Deferred step once the running search finishes: `Some(back)`.
+    jump: Option<bool>,
     /// None while nothing is looked for.
     places: Option<Rc<Vec<S::Place>>>,
     at: usize,
@@ -80,13 +80,9 @@ impl<S: Searched> Find<S> {
             FieldEvent::PressEnter { shift, .. } => find.step(*shift, cx),
             _ => {}
         });
-        let changed = cx.observe(state, |find, state, cx| {
-            if !find.is_open {
-                return;
-            }
-            let text = state.read(cx).searched(cx);
-            let is_old = |last| !S::is_same(last, &text);
-            if find.text.as_ref().is_none_or(is_old) {
+        let changed = cx.observe(state, |find, _, cx| {
+            // A search that runs looks at this itself when it ends.
+            if find.is_open && !find.is_searching && find.places.is_some() && !find.is_current(cx) {
                 find.search(false, cx);
             }
         });
@@ -97,6 +93,7 @@ impl<S: Searched> Find<S> {
             exact: false,
             text: None,
             is_searching: false,
+            jump: None,
             places: None,
             at: 0,
             _search: Task::ready(()),
@@ -108,17 +105,21 @@ impl<S: Searched> Find<S> {
         self.is_open
     }
 
-    /// The places found, unless the bar is closed, and which of them is the present one.
+    /// The places found, unless the bar is closed or searching, and which of them is present.
     pub fn found(&self) -> Option<(&Rc<Vec<S::Place>>, usize)> {
-        let places = self.places.as_ref().filter(|_| self.is_open)?;
+        let open = self.is_open && !self.is_searching;
+        let places = self.places.as_ref().filter(|_| open)?;
         Some((places, self.at))
+    }
+
+    fn is_current(&self, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        self.text.as_ref().is_some_and(|t| state.is_current(t, cx))
     }
 
     /// The same, unless the text has changed since they were found.
     pub fn fresh(&self, cx: &App) -> Option<(&Rc<Vec<S::Place>>, usize)> {
-        let text = self.state.read(cx).searched(cx);
-        let is_fresh = self.text.as_ref().is_some_and(|t| S::is_same(t, &text));
-        self.found().filter(|_| is_fresh && !self.is_searching)
+        self.found().filter(|_| self.is_current(cx))
     }
 
     pub fn present(&self, cx: &App) -> Option<S::Place> {
@@ -160,6 +161,7 @@ impl<S: Searched> Find<S> {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_open = false;
+        self.jump = None;
         self.state.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -171,6 +173,7 @@ impl<S: Searched> Find<S> {
         cx.notify();
         let pattern = self.pattern(cx);
         self.is_searching = pattern.is_some();
+        self.jump = (goes && self.is_searching).then_some(false);
         let Some(pattern) = pattern else {
             self.places = None;
             self._search = Task::ready(());
@@ -180,11 +183,21 @@ impl<S: Searched> Find<S> {
         self._search = cx.spawn(async move |find, cx| {
             let places = places.await;
             let _ = find.update(cx, |find, cx| {
+                if !find.is_current(cx) {
+                    let jump = find.jump;
+                    find.search(false, cx);
+                    find.jump = jump.filter(|_| find.is_searching);
+                    return;
+                }
+                let jump = find.jump.take();
                 let near = find.nearest(&places, false, cx);
                 find.is_searching = false;
+                find.at = match jump == Some(true) && !places.is_empty() {
+                    true => near.checked_sub(1).unwrap_or(places.len() - 1),
+                    false => near,
+                };
                 find.places = Some(places.into());
-                find.at = near;
-                if goes {
+                if find.is_open && jump.is_some() {
                     find.go(cx);
                 }
                 cx.notify();
@@ -201,6 +214,10 @@ impl<S: Searched> Find<S> {
     }
 
     fn step(&mut self, back: bool, cx: &mut Context<Self>) {
+        if self.is_searching {
+            self.jump = Some(back);
+            return;
+        }
         let Some(places) = self.places.clone().filter(|places| !places.is_empty()) else {
             return;
         };
@@ -221,6 +238,9 @@ impl<S: Searched> Find<S> {
     }
 
     fn count(&self) -> Option<String> {
+        if self.is_searching {
+            return Some("Searching…".into());
+        }
         let places = self.places.as_ref()?.len();
         Some(match places {
             0 => "Not found".into(),
@@ -359,7 +379,7 @@ fn bar<S: Searched>(
     cx: &App,
 ) -> impl IntoElement {
     let state = find.read(cx);
-    let none = state.places.as_ref().is_none_or(|places| places.is_empty());
+    let none = state.found().is_none_or(|(places, _)| places.is_empty());
     let count = state.count().map(|count| tiny(count).dim());
     let words = field("find.words", &state.words, "Find").bare();
     let case = icon_button("find.case", Icon::Case, "Match case")
@@ -400,6 +420,7 @@ pub fn find_bar(
     panel(cx)
         .occlude()
         .w(width::find())
+        .max_w_full()
         .p(space::XS)
         .rounded(radius::CARD)
         .child(column().gap(space::XS).child(line).children(under))
@@ -417,4 +438,86 @@ pub fn over_corner(bar: impl IntoElement, cx: &App) -> Div {
         .justify_end()
         .font_family(theme(cx).font.clone())
         .child(bar)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    struct Doc {
+        focus: FocusHandle,
+        text: Rc<str>,
+        builds: Cell<usize>,
+    }
+
+    impl Focusable for Doc {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus.clone()
+        }
+    }
+
+    impl Searched for Doc {
+        type Text = std::sync::Arc<str>;
+        type Place = usize;
+
+        fn searched(&self, _: &App) -> Self::Text {
+            self.builds.set(self.builds.get() + 1);
+            (&*self.text).into()
+        }
+
+        fn is_current(&self, text: &Self::Text, _: &App) -> bool {
+            **text == *self.text
+        }
+
+        fn places(text: &Self::Text, words: &Regex) -> Vec<usize> {
+            words.find_iter(text).map(|m| m.start()).collect()
+        }
+
+        fn selected_words(&self, _: &App) -> String {
+            String::new()
+        }
+
+        fn is_ahead(&self, _: &usize, _: Option<&usize>, _: bool) -> bool {
+            true
+        }
+
+        fn go_to(&mut self, _: &usize, _: &mut Context<Self>) {}
+    }
+
+    #[gpui_kit::test]
+    fn a_text_is_built_once_for_each_change_and_what_comes_is_found(cx: &mut TestAppContext) {
+        let doc = cx.new(|cx| Doc {
+            focus: cx.focus_handle(),
+            text: "one two one".into(),
+            builds: Cell::new(0),
+        });
+        let mut found = None;
+        let mut cx = crate::stage::stage(cx, |_, _| div());
+        cx.update(|window, cx| {
+            let find = cx.new(|cx| Find::new(&doc, window, cx));
+            find.update(cx, |f, cx| f.show(Some("one".into()), window, cx));
+            found = Some(find);
+        });
+        let find = found.unwrap();
+        let finds = |cx: &mut VisualTestContext, text: Option<&str>, count, builds| {
+            doc.update(cx, |doc, cx| {
+                doc.text = text.map_or(doc.text.clone(), Into::into);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for _ in 0..3 {
+                let fresh = cx.read(|cx| find.read(cx).fresh(cx).map(|(all, _)| all.len()));
+                assert_eq!(fresh, Some(count));
+            }
+            assert_eq!(cx.read(|cx| doc.read(cx).builds.take()), builds);
+        };
+        cx.run_until_parked();
+        cx.read(|cx| doc.read(cx).builds.take());
+        finds(&mut cx, None, 2, 0);
+        finds(&mut cx, Some("one two one one"), 3, 1);
+    }
 }

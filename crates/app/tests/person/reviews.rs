@@ -24,6 +24,10 @@ pub fn servers(place: Place, change: impl FnOnce(&mut Seed)) -> (Person, Forge, 
 /// Goes to the requests of both repositories; they have the same number and title.
 fn lists(me: &mut Person) {
     me.goes_to("More");
+    shows_all(me);
+}
+
+fn shows_all(me: &mut Person) {
     me.goes_to("Merge requests");
     me.press("github");
     me.press("All repos");
@@ -119,6 +123,47 @@ everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     assert_eq!(line, [&json!("README.md"), &json!(5), &json!(5)]);
     let last = &sent(forge, "/notes")[1];
     assert_eq!(last, &json!({ "body": "All in all, good" }));
+});
+
+everywhere!(words_on_a_request_wait_until_they_are_sent, |place| {
+    let (me, _forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("github · #1");
+    me.goes_into("The comment");
+    me.types("All in all");
+    me.goes_into("Review summary");
+    me.types("Not yet");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.types("Why this");
+    me.finds_written("Why this");
+    me.press("new.ts");
+    me.sees_no("Why this");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.finds_written("Why this");
+    me.restarts();
+    shows_all(me);
+    me.press("github · #1");
+    me.finds_written("All in all");
+    me.finds_written("Not yet");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.finds_written("Why this");
+    me.press("Comment");
+    me.press("Reply");
+    me.press("Overview");
+    me.goes_into("The comment");
+    me.press("Comment");
+    me.comes_to("the comment stands", |look| look.answers("All in all"));
+    me.restarts();
+    shows_all(me);
+    me.press("github · #1");
+    me.finds_written("Not yet");
+    let look = me.stands_still();
+    assert!(!look.holds("All in all"), "{}", look.describe());
 });
 
 everywhere!(words_wait_while_a_request_is_changed, |place| {
@@ -453,6 +498,48 @@ everywhere!(an_account_is_connected_where_it_is_missed, |place| {
     me.sees("!1");
 });
 
+everywhere!(
+    a_kept_merge_request_page_reloads_when_shown_again,
+    |place| {
+        let (me, forge, seed) = &mut servers(place, |_| ());
+        lists(me);
+        me.press("gitlab · !1");
+        me.sees("Ready to merge");
+        me.goes_to("Merge requests");
+        seed.projects[0].mrs[0].draft = true;
+        forge.reset(seed.clone());
+        me.press("gitlab · !1");
+        me.sees("Cannot merge: it is a draft");
+        me.cannot("Merge…");
+    }
+);
+
+#[test]
+fn opening_a_page_inside_a_list_keeps_its_menu_item_picked() {
+    let (me, _forge, _) = &mut servers(Place::Here, |_| ());
+    let picked = |me: &mut Person, name: &str| {
+        let look = me.stands_still();
+        look.called(name).into_iter().any(|e| {
+            e.visible() && e.role() == Some(gpui_kit::Role::ListItem) && e.selected() == Some(true)
+        })
+    };
+    me.goes_to("Repositories");
+    me.press("gitlab");
+    me.sees("Worktrees");
+    assert!(picked(me, "Repositories"), "Repositories stays picked");
+
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.goes_to("Less");
+    assert!(picked(me, "Merge requests"), "Merge requests is picked");
+    me.press("Add feature");
+    me.sees("Adds the feature.");
+    assert!(
+        picked(me, "Merge requests"),
+        "Merge requests stays visible and picked behind folded More"
+    );
+}
+
 everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);
@@ -478,4 +565,21 @@ everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
     me.press("Try again");
     me.sees_no("500");
     me.sees("README.md");
+});
+
+everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.press("github");
+    me.press("gitlab");
+    me.press("Create");
+    me.sees("!1 is open already for this branch");
+    me.sees_no("New merge request");
+    let repo = me.sb.path("repos/gitlab");
+    me.sb.commit(&repo, "late.txt", "late\n", "late work");
+    me.press("Create");
+    me.sees("1 commit is not pushed");
+    me.sees_no("New merge request");
+    assert!(forge.writes().is_empty());
 });

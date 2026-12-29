@@ -1046,6 +1046,71 @@ fn resume_recreates_a_legacy_worktree_and_keeps_its_recorded_base() {
 }
 
 #[test]
+fn recreates_a_missing_worktree_under_a_symlinked_folder() {
+    let sb = Sandbox::new();
+    let real = sb.path("real");
+    fs::create_dir(&real).unwrap();
+    sb.clone_pair("real/api");
+    let link = sb.path("link");
+    crate::testutil::symlink_dir(&real, &link).unwrap();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws.clone()), link.display().to_string())
+        .unwrap();
+    let repo = link.join("api");
+    let req = request(&repo, "feature/sym", None);
+    let set = mission(&sb.state, &ws, "Symlinked", &[req]).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let ready = provision(
+        &sb.state,
+        job(&ws, &set.id, &set.members[0].repo, &cancel),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ready.members[0].stage, Stage::Ready);
+    let tree = Path::new(&ready.members[0].path);
+    assert!(tree.is_dir());
+
+    archive(&sb.state, &ws, &set.id).unwrap();
+    fs::remove_dir_all(tree).unwrap();
+    resume(&sb.state, &ws, &set.id, true).unwrap();
+    let recreated = provision(
+        &sb.state,
+        job(&ws, &set.id, &ready.members[0].repo, &cancel),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        recreated.members[0].stage,
+        Stage::Ready,
+        "{:?}",
+        recreated.members[0].error
+    );
+    assert!(tree.is_dir());
+    assert!(
+        resume(&sb.state, &ws, &set.id, false)
+            .unwrap()
+            .archived
+            .is_none()
+    );
+
+    sb.state
+        .add_folder(Some(ws.clone()), real.display().to_string())
+        .unwrap();
+    sb.state
+        .remove_folder(ws.clone(), link.display().to_string())
+        .unwrap();
+    let extra = sb.path("extra-wt");
+    let extra_s = extra.display().to_string();
+    sb.git(
+        &real.join("api"),
+        &["worktree", "add", "-b", "extra", &extra_s],
+    );
+    let dup = add_existing(&sb.state, &ws, &set.id, &extra_s).unwrap_err();
+    assert!(dup.to_string().contains("already in the session"), "{dup}");
+}
+
+#[test]
 fn ignored_only_members_are_clean_and_removed_without_force() {
     let (sb, ws, repo, _) = setup();
     sb.commit(&repo, ".gitignore", ".env.local\nnode_modules/\n", "ignore");
@@ -1653,12 +1718,13 @@ fn finish_session_removes_clean_worktree_refuses_dirty_until_forced_and_archives
     let cancel = crate::state::Cancel::default();
 
     fs::write(Path::new(&path).join("dirty.txt"), "wip").unwrap();
-    let err = finish_session(&sb.state, &ws, &set.id, false, &cancel, &|_| {}).unwrap_err();
+    let err = finish_session(&sb.state, &ws, &set.id, &[], &cancel, &|_| {}).unwrap_err();
     assert!(matches!(err, Error::DirtyWorktree(_)), "{err}");
     assert!(Path::new(&path).exists());
     assert!(get(&sb.state, &ws, &set.id).unwrap().archived.is_none());
 
-    let forced = finish_session(&sb.state, &ws, &set.id, true, &cancel, &|_| {}).unwrap();
+    let lose = [path.clone()];
+    let forced = finish_session(&sb.state, &ws, &set.id, &lose, &cancel, &|_| {}).unwrap();
     assert_eq!(forced.removed, vec![path.clone()]);
     assert!(!Path::new(&path).exists());
     assert!(forced.set.archived.is_some());
@@ -1672,7 +1738,7 @@ fn finish_session_removes_clean_worktree_refuses_dirty_until_forced_and_archives
     assert_eq!(preview.set.id, clean.id);
     assert_eq!(preview.set.members.len(), 1);
     assert_eq!(preview.worktrees, vec![(clean_path.clone(), true)]);
-    let outcome = finish_session(&sb.state, &ws, &clean.id, false, &cancel, &|_| {}).unwrap();
+    let outcome = finish_session(&sb.state, &ws, &clean.id, &[], &cancel, &|_| {}).unwrap();
     assert_eq!(outcome.removed, vec![clean_path.clone()]);
     assert!(!Path::new(&clean_path).exists());
     assert!(outcome.set.archived.is_some());
@@ -1696,7 +1762,7 @@ fn a_finish_that_stops_halfway_says_what_is_done_and_goes_on_from_there() {
         .unwrap();
     let set = adopt(&sb.state, &ws, "Two", &[api.clone(), web.clone()]).unwrap();
     let cancel = crate::state::Cancel::default();
-    let finish = || finish_session(&sb.state, &ws, &set.id, false, &cancel, &|_| {});
+    let finish = || finish_session(&sb.state, &ws, &set.id, &[], &cancel, &|_| {});
 
     let why = finish().unwrap_err().to_string();
     let told = format!("Already removed: {api}. Still there: {web}.");

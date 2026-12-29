@@ -720,6 +720,85 @@ fn a_plan_the_list_never_had_is_written_into_it() {
     assert_eq!(rows, want);
 }
 
+#[cfg(unix)]
+#[test]
+fn landing_into_main_holds_the_main_checkout_lock() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    Goes::Main
+        .set(&sb.state, repo.display().to_string())
+        .unwrap();
+    let (a, a_done) = worked(&sb, &ws, &set, "a.txt", "a");
+    let Joined::At(sha) = tree::join(&sb.state, &a, "A", &a_done).unwrap() else {
+        panic!("nothing clashes");
+    };
+
+    let enter = sb.path("enter.fifo");
+    let go = sb.path("go.fifo");
+    let status = Command::new("mkfifo").args([&enter, &go]).status().unwrap();
+    assert!(status.success());
+
+    let probe = sb.path("git-probe");
+    let script = "#!/bin/sh\n\
+if [ \"$1\" = \"-C\" ] && [ \"$(cd \"$2\" && pwd -P)\" = \"$PROBE_REPO\" ]; then\n\
+  case \"$*\" in\n\
+    *\"merge --ff-only\"*)\n\
+      printf x > \"$PROBE_ENTER\"\n\
+      read _ < \"$PROBE_GO\"\n\
+      ;;\n\
+  esac\n\
+fi\n\
+exec \"$PROBE_GIT\" \"$@\"\n";
+    fs::write(&probe, script).unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let real_git = sb.state.env().git.clone();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.git = probe;
+        env.vars.extend([
+            ("PROBE_GIT".into(), real_git.display().to_string()),
+            ("PROBE_REPO".into(), repo.display().to_string()),
+            ("PROBE_ENTER".into(), enter.display().to_string()),
+            ("PROBE_GO".into(), go.display().to_string()),
+        ]);
+    }
+
+    let Sandbox { dir: _dir, state } = sb;
+    let core = Arc::new(state);
+    let worker = {
+        let (core, run, sha) = (core.clone(), a, sha);
+        std::thread::spawn(move || tree::land(&core, &run, &sha))
+    };
+
+    let mut byte = [0u8; 1];
+    fs::File::open(&enter)
+        .unwrap()
+        .read_exact(&mut byte)
+        .unwrap();
+    let held = core.locks.get(&repo).try_lock().is_err();
+    fs::write(&go, "\n").unwrap();
+
+    assert_eq!(worker.join().unwrap().unwrap(), Landed::Yes);
+    assert!(held, "landing into main must hold the main checkout lock");
+}
+
+#[test]
+fn a_change_is_told_as_saved_though_the_notes_of_it_are_not() {
+    let sb = Sandbox::new();
+    let (_, ws, set) = mission(&sb);
+    let file = file(&sb.state, &ws, &set.id).unwrap();
+    // No file can be written where a folder stands.
+    fs::create_dir_all(file.with_file_name("memory.md").join("in the way")).unwrap();
+    edit(&sb.state, &ws, &set.id, &items(vec![add("Parse")])).unwrap();
+    assert_eq!(list(&sb.state, &ws, &set.id).unwrap().tasks.len(), 1);
+}
+
 #[test]
 fn a_call_made_again_links_to_the_task_it_made_before() {
     let sb = Sandbox::new();

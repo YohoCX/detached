@@ -361,6 +361,18 @@ pub fn switch_to_local(cx: &mut App) {
     Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&home, cx));
 }
 
+/// Wakes every offline workspace link of `host_id` now.
+pub fn retry_host(host_id: &str, cx: &App) {
+    for remote in Remote::all(cx) {
+        let r = remote.read(cx);
+        if matches!(&r.scope().id().machine, Machine::Host(id) if id == host_id)
+            && *r.state() != LinkState::Online
+        {
+            r.retry();
+        }
+    }
+}
+
 /// Shows the workspace of `host`, or without one of this computer, and does `act` in the window that
 /// has it.
 pub(crate) fn go_to_machine(
@@ -410,7 +422,7 @@ pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
         hosts.removed.insert(host_id.to_owned());
         if let Some(rec) = hosts.entries.remove(host_id) {
             let links = rec.links.iter();
-            scopes.extend(links.map(|(link, _)| link.read(cx).scope().id().clone()));
+            scopes.extend(links.map(|(link, _, _)| link.read(cx).scope().id().clone()));
         }
         cx.notify();
     });
@@ -425,12 +437,12 @@ pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
     for scope in &scopes {
         crate::dock::forget_workspace_in(scope, window, cx);
         Remote::forget(scope, cx);
-        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(scope, cx));
+        Workspace::remove_scope(scope, cx);
     }
     let active = Workspace::get(cx).scope().id().clone();
     if matches!(&active.machine, Machine::Host(id) if id == host_id) {
         crate::dock::forget_workspace_in(&active, window, cx);
-        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&active, cx));
+        Workspace::remove_scope(&active, cx);
     }
 }
 

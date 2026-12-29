@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{App, Context, EntityId, FocusHandle, Focusable, ListOffset, Pixels};
+use kernel::chat::Chat;
 use kernel::session::{Answer, Item};
 use kit::find::{Regex, Searched};
 
@@ -10,12 +11,23 @@ use super::format::{kind, title};
 use super::transcript::Row;
 use super::{At, ChatView};
 
+/// The writes to a session's rows, and whether it can be cleared, by which what came before folds.
+type Stamp = (EntityId, u64, bool);
+
 /// What the transcript says, by item, and the state of the sessions it was read in.
 #[derive(Clone)]
 pub struct Said {
-    stamp: Vec<(EntityId, usize, u64, u64)>,
-    folded: bool,
+    stamp: Vec<Stamp>,
+    earlier: Option<usize>,
     texts: Arc<Vec<(At, String)>>,
+}
+
+fn stamps(chat: &Chat, cx: &App) -> impl Iterator<Item = Stamp> {
+    chat.sessions.iter().map(|session| {
+        let s = session.read(cx);
+        let clears = s.commands.iter().flatten().any(|c| c.name == "clear");
+        (session.entity_id(), s.items.writes(), clears)
+    })
 }
 
 impl Focusable for ChatView {
@@ -52,20 +64,16 @@ impl Searched for ChatView {
             };
             Some((*at, text))
         };
-        let stamp = chat.sessions.iter().map(|session| {
-            let s = session.read(cx);
-            let (all, last) = (s.structure_rev(), s.last_item_rev());
-            (session.entity_id(), s.items.len(), all, last)
-        });
         Said {
-            stamp: stamp.collect(),
-            folded,
+            stamp: stamps(chat, cx).collect(),
+            earlier: self.earlier,
             texts: Arc::new(feed[from..].iter().filter_map(text).collect()),
         }
     }
 
-    fn is_same(a: &Said, b: &Said) -> bool {
-        a.stamp == b.stamp && a.folded == b.folded
+    fn is_current(&self, said: &Said, cx: &App) -> bool {
+        let now = stamps(self.session.read(cx), cx);
+        self.earlier == said.earlier && now.eq(said.stamp.iter().copied())
     }
 
     fn places(said: &Said, words: &Regex) -> Vec<At> {

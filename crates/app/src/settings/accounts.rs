@@ -13,6 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::calls::{JiraEdit, Scope, ScopeId, SettingsEdit, SettingsPage};
+use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -162,9 +163,14 @@ pub(super) fn register(cx: &mut App) {
 fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let scope = Workspace::get(cx).scope().clone();
-        if let Some(settings) = Settings::entity_in(cx, scope.id()) {
-            cx.observe(&settings, |page: &mut Page, _, cx| page.reload(cx))
-                .detach();
+        Settings::observe_shown(cx, |page: &mut Page, cx| page.reload(cx)).detach();
+        if let Some(remote) = Remote::get(scope.id(), cx) {
+            cx.observe(&remote, |page: &mut Page, remote, cx| {
+                if remote.read(cx).state() == &LinkState::Online {
+                    page.reload(cx);
+                }
+            })
+            .detach();
         }
         let focus = cx.focus_handle();
         cx.observe_window_activation(window, |page: &mut Page, window, cx| {
@@ -207,8 +213,8 @@ struct Page {
     focus: FocusHandle,
     entries: Option<Vec<Entry>>,
     fault: Option<String>,
-    /// Per account; none while it is checked.
-    checks: HashMap<String, Option<VerifyResult>>,
+    /// Per account, with the reading of it; none while it is checked.
+    checks: HashMap<String, (Option<VerifyResult>, Task<()>)>,
     form: Option<Form>,
     /// A new account whose sheet was closed before it was connected.
     draft: Option<Form>,
@@ -262,28 +268,32 @@ impl Page {
 
     fn check(&mut self, entry: &Entry, cx: &mut Context<Self>) {
         let id = entry.id.clone();
-        self.checks.insert(id.clone(), None);
         let done = match entry.service {
             Jira => self.scope.verify_jira_account(cx, id.clone()),
             _ => self.scope.verify_account(cx, id.clone()),
         };
-        kernel::spawn_entity(cx, async move |this, cx| {
+        let of = id.clone();
+        let reads = kernel::spawn_entity(cx, async move |this, cx| {
             let check = done.await.unwrap_or_else(|e| VerifyResult::Failed {
                 status: None,
                 error: e.to_string().into(),
             });
             _ = this.update(cx, |page, cx| {
-                page.checks.insert(id, Some(check));
+                if let Some(entry) = page.checks.get_mut(&of) {
+                    entry.0 = Some(check);
+                }
                 page.count(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        // One that still runs goes with the entry it takes the place of.
+        self.checks.insert(id, (None, reads));
     }
 
     fn count(&self, cx: &mut App) {
-        let waits =
-            |c: &&Option<VerifyResult>| (c.as_ref()).is_some_and(|c| said_of(c).1 == Tone::Waits);
+        let waits = |(c, _): &&(Option<VerifyResult>, _)| {
+            (c.as_ref()).is_some_and(|c| said_of(c).1 == Tone::Waits)
+        };
         let refused = self.checks.values().filter(waits).count();
         let of = &mut cx.default_global::<Refused>().0;
         if of.insert(self.scope.id().clone(), refused) != Some(refused) {
@@ -463,7 +473,7 @@ impl Page {
     }
 
     fn row(&self, n: usize, entry: &Entry, cx: &Context<Self>) -> Setting {
-        let check = self.checks.get(&entry.id).and_then(Option::as_ref);
+        let check = self.checks.get(&entry.id).and_then(|(c, _)| c.as_ref());
         let (line, tone) = check.map_or(("Checking…".into(), Tone::Dim), said_of);
         let act = |id: &'static str, label: &'static str| {
             let entry = entry.clone();

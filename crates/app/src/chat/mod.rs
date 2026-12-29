@@ -18,7 +18,10 @@ use kernel::chat::{self as model, Chats};
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, close_docs_where, focus_blocked, register_chat_visibility, unmount_where};
+use crate::dock::{
+    self, close_docs_where, focus_blocked, open_views, register_chat_visibility, unmount_where,
+};
+use crate::shell::popups::alerts;
 
 fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "chat", tabs::ChatDocs);
@@ -32,6 +35,12 @@ fn close_late(cx: &mut App) {
     close_docs_where(view::is_settled, cx);
 }
 
+/// Makes room for chats of other machines that have come, or come again.
+fn unmount_outdated(cx: &mut App) {
+    view::hand_on_outdated(cx);
+    unmount_where(view::outdated, cx);
+}
+
 pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::settings::register_page_after(cx, "agents", "chat", "New missions", settings::page);
     register_dock(cx);
@@ -42,6 +51,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             .cloned()
             .collect();
         let mut open_after = Vec::new();
+        let kept = redirects.iter().any(|c| session::has_draft(c, cx));
         for chat in redirects {
             let redirect = chat.update(cx, |c, _| c.take_archived_redirect());
             model::close(&chat, cx);
@@ -62,13 +72,17 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 for r in open_after {
                     open::open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
                 }
+                if kept {
+                    let kept = "What you wrote is kept with the chat until its folder is back.";
+                    kernel::activity::say(kept, false, cx);
+                }
             });
         }
     })
     .detach();
     // A mission of another machine tells its end too; what it is when it first comes is no news.
     cx.observe_global::<Chats>(|cx| {
-        unmount_where(view::outdated, cx);
+        unmount_outdated(cx);
         for chat in model::mirrors(cx).cloned().collect::<Vec<_>>() {
             session::track(&chat, cx);
         }
@@ -102,7 +116,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 
 /// Shows the chat a clicked system notification names.
 fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) {
-    if crate::shell::popups::alerts::notification_response(&r.tag, cx) {
+    if alerts::notification_response(&r.tag, cx) {
         return;
     }
     let Some(target) = r
@@ -127,5 +141,5 @@ fn notification_response(r: gpui_kit::SystemNotificationResponse, cx: &mut App) 
             show_chat(&chat, cx);
         }
     };
-    crate::shell::popups::alerts::come_forward(scope.as_ref(), show, cx);
+    alerts::come_forward(scope.as_ref(), show, cx);
 }

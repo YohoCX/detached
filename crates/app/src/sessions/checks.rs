@@ -10,6 +10,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window,
 };
+use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
@@ -36,7 +37,7 @@ pub(super) fn register(cx: &mut App) {
         action: Some("room.ci"),
         badge: Some(badge),
         view: |_, cx| cx.new(ChecksTool::new).into(),
-        shown: None,
+        keys: None,
         repo: None,
     };
     panel::register_tool(cx, tool);
@@ -86,11 +87,14 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
             return Some(ask);
         }
         Err(Unusable::Broken(why)) if row.commit.is_ok() => {
+            let repo = row.checkout.clone();
             let broken = list_row(SharedString::from(id), "Repository's check")
                 .leading(forge::mark(&PipelineStatus::Failed, cx))
                 .aside("cannot run")
                 .under(why.clone())
-                .on_click(|_, w, cx| panel::open_tool("processes", w, cx));
+                .on_click(move |_, w, cx| {
+                    panel::open_doc(Doc::Process { repo: repo.clone() }, w, cx);
+                });
             return Some(broken);
         }
         Ok(Status::Unconfigured) | Err(_) => return None,
@@ -339,7 +343,7 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
     let mut s = section("mission.checks", "Checks")
         .summary(summary)
         .folded(super::mission::folded("checks", all_done, cx))
-        .on_fold(|to, w, cx| super::mission::set_folded("checks", to, w, cx))
+        .on_fold(|to, _, cx| super::mission::set_folded("checks", to, cx))
         .rows(list);
     if can_run_all {
         let facts = facts.clone();
@@ -382,9 +386,12 @@ impl ChecksTool {
         let all = icon_button(("checks.all", at), Icon::History, all)
             .on_click(move |_, w, cx| forge::show_runs(path.clone(), w, cx));
         let again = runs.iter().any(|run| run.retryable).then(|| {
+            let path = [repo.path.clone()];
             let again = button(("checks.again", at), "Run again").quiet();
             again.on_click(cx.listener(move |this, _, _, cx| {
-                run_again(&this.facts.read(cx).repos[at], cx);
+                for repo in this.facts.read(cx).repos_at(&path) {
+                    run_again(repo, cx);
+                }
             }))
         });
         Some(head.action(row().gap(space::XS).children(again).child(all)))

@@ -35,6 +35,7 @@ enum Kind {
 pub(super) struct Piece {
     col: usize,
     kind: Kind,
+    wide: bool,
     pub text: String,
     runs: Vec<(usize, Style)>,
 }
@@ -48,6 +49,29 @@ impl Piece {
         let text = StyledText::new(self.text).with_runs(runs);
         let left = cell * self.col as f32;
         Some(div().absolute().left(left).child(text))
+    }
+
+    /// Column and cell width of each character in `self.text`.
+    pub(super) fn char_cells(&self) -> impl Iterator<Item = (usize, usize)> {
+        let alone = self.kind == Kind::Alone;
+        let width = 1 + usize::from(self.wide);
+        self.text.chars().enumerate().map(move |(i, _)| {
+            if alone {
+                (self.col, width)
+            } else {
+                (self.col + i, 1)
+            }
+        })
+    }
+
+    pub(super) fn plain(text: String) -> Self {
+        Self {
+            col: 0,
+            kind: Kind::Text,
+            wide: false,
+            text,
+            runs: Vec::new(),
+        }
     }
 }
 
@@ -64,6 +88,7 @@ fn push(row: &mut Vec<Piece>, col: usize, text: &str, style: Style, wide: bool) 
         row.push(Piece {
             col,
             kind,
+            wide,
             text: String::new(),
             runs: Vec::new(),
         });
@@ -85,10 +110,10 @@ enum MatchKind {
     Selected,
 }
 
-fn match_at(matches: &[MatchSpan], row: usize, col: usize) -> MatchKind {
+fn match_at(matches: &[&MatchSpan], col: usize) -> MatchKind {
     let mut kind = MatchKind::None;
     for m in matches {
-        if m.row == row && (m.start_col..=m.end_col).contains(&col) {
+        if (m.start_col..=m.end_col).contains(&col) {
             if m.selected {
                 return MatchKind::Selected;
             }
@@ -163,12 +188,17 @@ pub(super) fn rows(
     let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
     let mut fills = Fills::default();
+    let mut in_row = (None, Vec::new());
     term.screen(|c| {
         cursor = cursor.or(c.cursor);
         if rows.len() <= c.row {
             rows.resize_with(c.row + 1, Vec::new);
         }
-        let hit = match_at(matches, c.row, c.col);
+        if in_row.0 != Some(c.row) {
+            let matches = matches.iter().filter(|m| m.row == c.row);
+            in_row = (Some(c.row), matches.collect());
+        }
+        let hit = match_at(&in_row.1, c.col);
         let (style, ground) = style(&c, focused, hit, t);
         if let Some(ground) = ground {
             fills.ground(c.row, c.col, 1 + usize::from(c.wide), ground);

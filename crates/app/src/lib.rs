@@ -158,7 +158,7 @@ mod tests {
                 let told = activity.read(cx).notices.iter();
                 let told = told.filter(|n| n.title == "No space").count();
                 assert_eq!((there, told), (view, usize::from(!(view && seen))));
-                activity.update(cx, |a, cx| a.dismiss_all(cx));
+                activity.update(cx, |a, _| a.notices.clear());
             });
         }
     }

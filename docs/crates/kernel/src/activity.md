@@ -37,8 +37,8 @@ projection to clients: [kernel::remote](remote.md).
    on separate lines, details dropped when equal to the body.
 5. Auto-dismiss: Info defaults to 6 s, Warn to none, `duration_ms` overrides; Error or a `Fail`
    signal never dismisses. A 250 ms tick counts down and skips paused ids (`activity.rs:253`).
-6. `say(_, false)` takes the place of the last ordinary message, `say(_, true)` that of the same
-   error, which stays until closed and is logged.
+6. `say(_, false)` takes the place of the last ordinary message, a failure (`Error` or `Fail`) by any
+   way that of the same one; it stays until closed and is logged.
 7. The log keeps 200 entries, dropping the oldest, and writes each to the log file ([core::logger](../../core/src/logger.md)),
    from which the next start reads them. A repeat of a kept row moves it to the end and raises its `count`.
 

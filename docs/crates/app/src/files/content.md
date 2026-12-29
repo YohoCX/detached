@@ -38,8 +38,9 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
    keeps line endings; on a mismatch Reload takes the host text and Keep mine adopts the new base
    for the next Save. A read started before the save is followed by a fresh one.
 6. A disconnected tab keeps its buffer; after a lost acknowledgment a fresh read can confirm the
-   save. Quit or an unprompted window close keeps dirty buffers in the client's draft store, and
-   opening the tab recovers the draft even with the host offline.
+   save. A dirty buffer goes to the client's draft store a second after the last change, every
+   eight seconds while one types without a rest, at quit and when a window closes; opening the tab
+   recovers the draft even with the host offline.
 7. The Files settings page and the tree's Hide edit the selected machine's hidden
    names; the tree reads them from that machine's settings snapshot.
 8. The session room's base-to-worktree diff and Preview lens read in the captured scope; Preview

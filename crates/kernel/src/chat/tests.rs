@@ -13,6 +13,7 @@ use super::index::index;
 use super::settings::stale_command_keys;
 use super::*;
 use crate::activity::Activity;
+use crate::calls::{Machine, ScopeId};
 use crate::wait_until;
 
 #[test]
@@ -426,12 +427,41 @@ fn the_agent_picked_for_the_next_turn_sets_what_one_can_do(cx: &mut TestAppConte
     });
     let commands = chat.read_with(cx, |c, cx| c.commands(cx)).unwrap();
     assert_eq!(commands, [command("compact")]);
-    let saved = chat.read_with(cx, |c, cx| c.save_defaults(cx));
+    let saved = chat.update(cx, |c, cx| c.save_defaults(cx));
+    let usual = |preset: Preset| {
+        assert_eq!(preset.provider, CODEX.id);
+        let model = &preset.providers[CODEX.id].model;
+        assert_eq!(model.as_deref(), Some("gpt-5.5"));
+    };
+    // A mission begun before they are on the disk has them too.
+    usual(cx.read(|cx| Preset::read(crate::settings::Settings::get(cx))));
     cx.foreground_executor().block_test(saved).unwrap();
-    let preset = cx.read(|cx| Preset::read(&crate::core(cx).get_settings()));
-    assert_eq!(preset.provider, CODEX.id);
-    let model = &preset.providers[CODEX.id].model;
-    assert_eq!(model.as_deref(), Some("gpt-5.5"));
+    usual(cx.read(|cx| Preset::read(&crate::core(cx).get_settings())));
     let sent = shows(cx, "r1");
     assert!(matches!(sent, WriteOutcome::Confirmed(())), "{sent:?}");
+}
+
+#[gpui::test]
+fn what_is_kept_of_a_mission_goes_with_it_on_any_machine(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    cx.update(|cx| {
+        for machine in [Machine::Local, Machine::Host("desk".into())] {
+            let scope = ScopeId {
+                machine,
+                workspace: "ws".into(),
+            };
+            for id in ["m1", "m10"] {
+                ui_state::set(&scope.ui_key(DRAFT, &[id, "/api", "1"]), "Hi", cx);
+                kept::keep_said(&scope, id, "Done", cx);
+            }
+            forget_mission(&scope, "m1", cx);
+            let left: Vec<_> = ui_state::values(cx).map(|(key, _)| key.clone()).collect();
+            assert!(
+                left.len() == 2 && left.iter().all(|key| key.contains("m10")),
+                "{left:?}"
+            );
+            forget_mission(&scope, "m10", cx);
+            assert_eq!(ui_state::values(cx).count(), 0);
+        }
+    });
 }

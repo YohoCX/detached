@@ -60,11 +60,12 @@ const BOARD_DATA_POLICY: Policy<BoardData> = Policy {
     poll: None,
 };
 
-/// True when the scope has a Jira account or at least one enabled plugin that may provide a tracker.
+/// True when the scope has a Jira account or a plugin, enabled or linked, that may provide a tracker.
 pub fn has_sources(cx: &App, scope: &ScopeId) -> bool {
+    let linked = scope.is_local() && !crate::plugins::dev_dirs(cx).is_empty();
     let ws = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());
-    Settings::in_scope(cx, scope)
-        .is_some_and(|s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws))
+    let has = |s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws);
+    linked || Settings::in_scope(cx, scope).is_some_and(has)
 }
 
 fn source_key(source: Option<&TrackerSource>) -> String {
@@ -249,14 +250,14 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 .into(),
         );
     }
+    let issue = |key| tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string());
     match act {
         TrackerAct::Transition { key, to } => {
             let key = key.trim();
             if key.is_empty() {
                 return Err("Issue key cannot be empty.".into());
             }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let (info, detail) = issue(key)?;
             let tr =
                 tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
             let target = info.source.target_of(tr);
@@ -279,8 +280,7 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
             if body.trim().is_empty() {
                 return Err("Comment body cannot be empty.".into());
             }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let (info, detail) = issue(key)?;
             Ok(Prepared {
                 info,
                 op: PreparedOp::Comment {
@@ -296,8 +296,7 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
             if key.is_empty() {
                 return Err("Issue key cannot be empty.".into());
             }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let (info, detail) = issue(key)?;
             Ok(Prepared {
                 info,
                 op: PreparedOp::Assign {
@@ -527,7 +526,7 @@ pub(crate) fn act(
                 if let Some(to) = &moved {
                     crate::hooks::issue_transitioned(&scope.workspace, &key, to, id.as_deref(), cx);
                 }
-                invalidate::publish(cx, &scope, [On::Jira, On::JiraIssue(key.clone())].into());
+                invalidate::publish_local(cx, [On::Jira, On::JiraIssue(key.clone())].into());
                 let recorded = if as_jira_alias {
                     Act::Jira(act)
                 } else {
@@ -694,30 +693,18 @@ mod tests {
         )
         .unwrap();
         let ws_id = sb.state.save_workspace("Work".into(), None).unwrap();
-        install_tracker_plugin(
-            &sb.state,
-            sb.dir.path(),
-            &plugins::Scope::Global,
-            "global-tracker",
-            "DET",
-            "global",
-        );
-        install_tracker_plugin(
-            &sb.state,
-            sb.dir.path(),
-            &plugins::Scope::Workspace(ws_id.clone()),
-            "ws-tracker",
-            "DET",
-            "ws",
-        );
-        install_tracker_plugin(
-            &sb.state,
-            sb.dir.path(),
-            &plugins::Scope::Global,
-            "linear",
-            "ENG",
-            "linear",
-        );
+        for (scope, id, prefix, tag) in [
+            (plugins::Scope::Global, "global-tracker", "DET", "global"),
+            (
+                plugins::Scope::Workspace(ws_id.clone()),
+                "ws-tracker",
+                "DET",
+                "ws",
+            ),
+            (plugins::Scope::Global, "linear", "ENG", "linear"),
+        ] {
+            install_tracker_plugin(&sb.state, sb.dir.path(), &scope, id, prefix, tag);
+        }
 
         let Sandbox { dir: _dir, state } = sb;
         cx.update(|cx| crate::init(Arc::new(state), cx));

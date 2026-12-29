@@ -74,7 +74,7 @@ fn resolve_target(target: &RevealTarget, cx: &App) -> Option<ResolvedReveal> {
         RevealTarget::Path(path) => Some(ResolvedReveal::Path(path.clone())),
         RevealTarget::AgentLink { md, folder } => {
             let md = md.upgrade()?;
-            let url = first_agent_file_link(md.read(cx).links())?.to_owned();
+            let url = first_agent_file_link(md.read(cx).links(), true)?.to_owned();
             Some(ResolvedReveal::AgentLink {
                 url,
                 folder: folder.clone(),
@@ -147,7 +147,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.project"),
         badge: None,
         view: |w, cx| cx.new(|cx| Files::new(Of::Session, w, cx)).into(),
-        shown: None,
+        keys: Some(view::tree_keys),
         repo: None,
     };
     panel::register_tool(cx, project);

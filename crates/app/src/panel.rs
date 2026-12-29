@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{AnyView, App, AppContext, Empty, Global, Window};
+use gpui_kit::{AnyView, App, AppContext, Empty, FocusHandle, Global, Window};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kit::basis::Icon;
@@ -34,8 +34,8 @@ pub struct ToolSpec {
     pub badge: Option<fn(&App) -> Option<Badge>>,
     /// Built when its tab first comes on screen.
     pub view: fn(&mut Window, &mut App) -> AnyView,
-    /// Runs each time its tab comes on screen.
-    pub shown: Option<fn(&mut Window, &mut App)>,
+    /// What in its view takes the keyboard.
+    pub keys: Option<fn(&AnyView, &App) -> Option<FocusHandle>>,
     /// The one repository the view is on, when it picks its own.
     pub repo: Option<fn(&AnyView, &App) -> Option<String>>,
 }

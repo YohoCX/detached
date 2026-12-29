@@ -211,9 +211,6 @@ fn prepare(
     if text.is_empty() && attached.is_empty() {
         return Ok(None);
     }
-    if attached.iter().any(|a| a.reading) {
-        return Err("Still reading the files".into());
-    }
     if let Some(note) = attached.iter().find_map(|a| a.note.as_ref()) {
         return Err(note.clone());
     }
@@ -307,6 +304,7 @@ impl ChatView {
     pub(super) fn send_paused(&self, cx: &App) -> bool {
         let chat = self.session.read(cx);
         !connected(chat, cx)
+            || self.is_gone(cx)
             || self.outgoing.iter().any(|entry| {
                 matches!(
                     entry.read(cx).status(chat, cx),
@@ -322,8 +320,17 @@ impl ChatView {
             return;
         }
         if self.send_paused(cx) {
-            // It goes once its machine has the one before it.
+            // It goes once its machine has the one before it, or has the chat again.
             self.unsent = connected(chat, cx).then_some(now);
+            if self.unsent.is_none() && !self.input.read(cx).value().trim().is_empty() {
+                let name = crate::remote::machine_name(&chat.scope().machine, cx);
+                let why = format!("{name} cannot be reached now: the message stays in the box");
+                kernel::activity::say(why, false, cx);
+            }
+            return;
+        }
+        if self.attached.iter().any(|a| a.reading) {
+            self.unsent = Some(now);
             return;
         }
         if chat.agent_missing(cx) {
@@ -367,6 +374,10 @@ impl ChatView {
         let Some(now) = self.unsent.filter(|_| !chat.agent_missing(cx)) else {
             return;
         };
+        let waits = !connected(chat, cx) && self.outgoing.is_empty();
+        if waits || self.is_gone(cx) || self.attached.iter().any(|a| a.reading) {
+            return;
+        }
         let before = self.outgoing.last().map(|sent| sent.read(cx));
         match before.map(|before| before.status(chat, cx)) {
             None | Some(Status::Queued | Status::Sent) => {

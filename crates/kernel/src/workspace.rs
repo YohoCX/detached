@@ -95,6 +95,14 @@ impl Workspace {
         )
     }
 
+    /// Calls `f` when any workspace's listing changes, here or on a host.
+    pub fn observe_listings<V: 'static>(
+        cx: &mut Context<V>,
+        f: impl Fn(&mut V, &mut Context<V>) + 'static,
+    ) -> Subscription {
+        cx.observe(&Self::sources(cx), move |v, _, cx| f(v, cx))
+    }
+
     pub fn view<'a>(&'a self, cx: &'a App) -> View<'a> {
         View {
             window: self,
@@ -154,18 +162,15 @@ impl Workspace {
     }
 
     /// Removes a remote scope; the window that shows it returns to a local workspace.
-    pub fn remove_scope(&mut self, id: &ScopeId, cx: &mut Context<Self>) {
+    pub fn remove_scope(id: &ScopeId, cx: &mut App) {
         if id.is_local() {
             return;
         }
-        if self.active == *id {
-            self.go_home(cx);
-        } else if let Some(other) = self.other_with(id, cx) {
-            other.update(cx, |w, cx| w.go_home(cx));
-        }
-        if self.sources.update(cx, |s, _| s.0.remove(id)).is_some() {
+        Self::update_showing(id, cx, Self::go_home);
+        let sources = Self::sources(cx);
+        if sources.update(cx, |s, _| s.0.remove(id)).is_some() {
             crate::waiting::clear_scope(id, cx);
-            cx.notify();
+            Self::redraw(cx, |_| true);
         }
     }
 

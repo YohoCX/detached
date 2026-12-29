@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use detached_core::adapters::CLAUDE;
+use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::{self, Kind, Mode, Prompt, Setting, Spec, SteerAck, SteerOutcome};
 use detached_core::chat_settings::Preset;
 use detached_core::git::runner::{Kind as Git, out};
@@ -610,6 +610,57 @@ fn the_owner_s_limit_holds_tasks_and_a_waiting_one_gives_its_place_back(cx: &mut
 }
 
 #[gpui::test]
+fn tasks_that_wait_take_the_model_picked_in_the_chat_since(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    m.edit(Edit::pause(true), cx);
+    let script = "write a.txt a; commit a; report-step Done";
+    m.track(json!({"items": [item("Try", "a.txt", script)]}), cx);
+    let haiku = || Some("haiku".to_owned());
+    assert_ne!(m.list().lead.unwrap().model, haiku());
+    m.chat
+        .update(cx, |s, _| s.set(Setting::Model("haiku".into())))
+        .unwrap();
+    wait_until(cx, |_| m.list().lead.unwrap().model == haiku());
+}
+
+#[gpui::test]
+fn a_mission_given_to_another_agent_gives_it_the_tasks_too(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let home = m.f.core.data_dir.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    {
+        let mut env = m.f.core.env.write().unwrap();
+        env.vars.retain(|(k, _)| k != "CODEX_HOME");
+        env.vars
+            .push(("CODEX_HOME".into(), home.display().to_string()));
+    }
+    let codex = detached_core::testutil::codex::fake().display().to_string();
+    let on = |c: &mut Config| _ = c.cli.insert(CODEX.id.into(), codex);
+    m.f.core.change_block(BLOCK, on).unwrap();
+    cx.update(crate::settings::refresh);
+    let ask = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    m.track(json!({"items": [item("Paint", "paint", &ask)]}), cx);
+    wait_until(cx, |cx| {
+        m.woken("Red or blue?", cx) == 1 && m.chat.read(cx).state == State::Idle
+    });
+    let of = |m: &Mission| {
+        let run = m.task(1).run.unwrap_or_default();
+        (run.provider.unwrap_or_default(), run.worker)
+    };
+    let (agent, first) = of(&m);
+    assert_eq!(agent, CLAUDE.id);
+    let moved = m.chat.update(cx, |s, cx| {
+        s.spec.provider = &CODEX;
+        lead_moved(cx, s, s.id.clone().unwrap())
+    });
+    cx.foreground_executor().block_test(moved).unwrap();
+    assert_eq!(m.list().lead.unwrap().provider, CODEX.id);
+    m.track(json!({"items": [{"id": 1, "note": "Blue"}]}), cx);
+    wait_until(cx, |_| of(&m).0 == CODEX.id);
+    assert!(first.is_some() && of(&m).1 != first);
+}
+
+#[gpui::test]
 fn a_place_given_back_is_taken_at_once(cx: &mut TestAppContext) {
     let asks = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
     let meets_edits = "write a.txt a; commit a; report-step Done";
@@ -862,4 +913,49 @@ fn a_plan_that_ran_at_the_update_stops_in_the_list_and_its_lead_hears_of_it(
     );
     m.until(2, TaskState::Done, cx);
     assert!(m.has("w.txt"));
+}
+
+#[gpui::test]
+fn landing_a_task_into_local_main_refreshes_the_main_repository(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    tasks::Goes::Main.set(&m.f.core, m.f.repo.clone()).unwrap();
+    assert_eq!(
+        tasks::Goes::of(
+            &m.f.core.get_settings(),
+            (&*m.owner.0, Path::new(&m.f.repo))
+        ),
+        tasks::Goes::Main
+    );
+    let before = cx
+        .read(|cx| {
+            crate::repo::Repo::get(cx, &m.f.repo)
+                .and_then(crate::repo::Repo::status)
+                .and_then(|s| s.head.clone())
+        })
+        .unwrap();
+
+    m.track(
+        json!({"items": [item("Land", "a.txt", "write a.txt a; commit a; report-step Landed")]}),
+        cx,
+    );
+    m.until(1, TaskState::Done, cx);
+    m.idle(cx);
+
+    let head = out(
+        &m.f.core.env(),
+        Path::new(&m.f.repo),
+        &["rev-parse", "HEAD"],
+        Git::Read,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    assert_ne!(head, before);
+    assert!(Path::new(&m.f.repo).join("a.txt").exists());
+    wait_until(cx, |cx| {
+        crate::repo::Repo::get(cx, &m.f.repo)
+            .and_then(crate::repo::Repo::status)
+            .and_then(|s| s.head.as_deref())
+            == Some(head.as_str())
+    });
 }

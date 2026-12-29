@@ -99,7 +99,8 @@ Omit `query` to list every active skill; read any listed file with `file(path: "
 ```graphql
 { sessions { id provider model title state repo { name } } }
 ```
-`state` is IDLE, RUNNING, WAITING (asks the owner) or ENDED.
+`state` is IDLE, RUNNING, WAITING (asks the owner) or ENDED. `title` is the name of the chat. A chat outside a
+mission sees all chats, those of other workspaces too; a chat of a mission sees those of its mission.
 
 ### Who can work and what is left
 ```graphql

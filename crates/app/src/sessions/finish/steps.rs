@@ -9,6 +9,7 @@ use detached_core::host::Op;
 use detached_core::sessions::finish::{Job, Record};
 use gpui_kit::AsyncWindowContext;
 use kernel::calls::{EditSession, Scope};
+use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use super::drafts::{close_tabs, doc_id, ensure_current_drafts, keep, unsaved, unseen};
@@ -109,7 +110,9 @@ pub(super) async fn execute(
         }
         Job::Tabs { session } => {
             ensure_current_drafts(scope, &session, record, cx).await?;
-            cx.update(|window, cx| close_tabs(scope.id(), &session, window, cx))
+            // What is written in its chats comes back with them.
+            let goes = |doc: &Doc| !matches!(doc, Doc::Chat { .. });
+            cx.update(|window, cx| close_tabs(scope.id(), &session, goes, window, cx))
                 .map_err(|_| Error::Cancelled)?;
             Ok("Tabs closed".into())
         }

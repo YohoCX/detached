@@ -24,8 +24,7 @@ use kit::tokens::space;
 
 use super::on_host;
 use crate::terminal::{self, Closed, Console, console};
-use crate::util::notice_failure;
-use crate::util::shorten_home;
+use crate::util::{notice_failure, shown_path};
 
 /// How often a login on the page is checked for having worked.
 const LOGIN_EVERY: Duration = Duration::from_secs(4);
@@ -325,13 +324,37 @@ impl Page {
         if self.at_work.as_ref().is_some_and(|w| w.agent == id) {
             return buttons;
         }
+        let local = self.scope.id().is_local();
         let line = match &r.cli {
             Some(cli) if cli.login == LoginStatus::LoggedIn => None,
-            Some(cli) => Some(("login", "Log in", adapters::login(p, &cli.path))),
-            None => missing.then(|| ("installer", "Install", adapters::installer(p).to_owned())),
+            Some(cli) => {
+                let cmd = local.then(|| adapters::login(p, &cli.path));
+                Some(("login", "Log in", cmd))
+            }
+            None => missing.then(|| {
+                let cmd = local.then(|| adapters::installer(p).to_owned());
+                ("installer", "Install", cmd)
+            }),
         };
         buttons.extend(line.map(|(what, label, line)| {
-            let run = button(at(id, what), label).tip(format!("Runs {line}"));
+            let other = self.at_work.as_ref().map(|w| {
+                let name = PROVIDERS
+                    .iter()
+                    .find(|p| p.id == w.agent)
+                    .map_or(w.agent, |p| p.name);
+                match w.installs {
+                    true => format!("Finish installing {name} first"),
+                    false => format!("Finish the login of {name} first"),
+                }
+            });
+            let tip = other.unwrap_or_else(|| match &line {
+                Some(line) => format!("Runs {line}"),
+                None => format!("Runs on {}", self.scope.called()),
+            });
+            let line = line.unwrap_or_default();
+            let run = button(at(id, what), label)
+                .disabled(self.at_work.is_some())
+                .tip(tip);
             run.on_click(cx.listener(move |page, _, window, cx| {
                 page.run(id, what == "installer", &line, window, cx);
             }))
@@ -346,7 +369,10 @@ impl Page {
         let own = config.cli.contains_key(id);
         let about = match found.map(Path::display) {
             Some(_) if own => "Your own path".into(),
-            Some(path) => format!("Found at {}", shorten_home(&path.to_string())),
+            Some(path) => format!(
+                "Found at {}",
+                shown_path(&path.to_string(), self.scope.id().is_local())
+            ),
             None => format!("{} is not on the path", p.cli),
         };
         let program = setting(at(id, "program"), "Program")

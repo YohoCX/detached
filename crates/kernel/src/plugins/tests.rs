@@ -512,6 +512,19 @@ run = ["pg-dev", "sleep"]
         1
     );
 
+    // Its first failure is told, the next ones stand in the log.
+    fs::write(&dbs, "nonsense").unwrap();
+    let failures = |cx: &App| {
+        let a = Activity::global(cx).read(cx);
+        let told = a.notices.iter().filter(|n| n.level == Level::Error);
+        let log = a.log.iter().filter(|e| e.level == Level::Error);
+        (told.count(), log.map(|e| e.count).sum::<u32>())
+    };
+    for times in 1..3 {
+        cx.executor().advance_clock(Duration::from_secs(60));
+        crate::wait_until(cx, |cx| failures(cx) == (1, times));
+    }
+
     // Turning the plugin off cancels the running schedule process and stops future ticks.
     let disable =
         cx.update(|cx| Scope::local(String::new()).edit_plugin(cx, Edit::Enable(install, false)));
@@ -1088,9 +1101,8 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     let local_takers = resolve(&mut host, task).unwrap();
     assert_eq!(local_takers.len(), 1);
     assert_eq!(local_takers[0].id, "demo");
-    let task = host.read(|cx| {
-        local_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
-    });
+    let task = host
+        .read(|cx| local_scope.plugin_file_read(cx, "demo".into(), "a.demo", text.clone(), None));
     let local_read = resolve(&mut host, task).unwrap();
     assert_eq!(local_read.marks.len(), 1);
 
@@ -1104,9 +1116,8 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     assert_eq!(takers.len(), 1);
     assert_eq!(takers[0].id, "demo");
 
-    let task = cx.read(|cx| {
-        remote_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
-    });
+    let task = cx
+        .read(|cx| remote_scope.plugin_file_read(cx, "demo".into(), "a.demo", text.clone(), None));
     let read = resolve(cx, task).unwrap();
     assert_eq!(
         read.marks,
@@ -1117,7 +1128,7 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     );
 
     let (query, run_task) = cx.read(|cx| {
-        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo".into(), text.clone(), 1, None)
+        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo", text.clone(), 1, None)
     });
     assert_ne!(query.id, 0);
     let run_out = resolve(cx, run_task).unwrap();
@@ -1126,7 +1137,7 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     assert_eq!(run_out.parts[0].text.as_deref(), Some("method not found"));
 
     let task = cx.read(|cx| {
-        remote_scope.plugin_file_complete(cx, "demo".into(), "a.demo".into(), "ru".into(), 1, 2)
+        remote_scope.plugin_file_complete(cx, "demo".into(), "a.demo", "ru".into(), 1, 2)
     });
     let comp = resolve(cx, task).unwrap();
     assert_eq!(comp.items.len(), 1);
@@ -1134,16 +1145,148 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
 
     // Cancel a remote run via its QueryId.
     let (hang_query, hang_task) = cx.read(|cx| {
-        remote_scope.plugin_file_run(
-            cx,
-            "demo".into(),
-            "a.demo".into(),
-            "run hang\n".into(),
-            1,
-            None,
-        )
+        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo", "run hang\n".into(), 1, None)
     });
     hang_query.cancel();
     let cancelled = resolve(cx, hang_task);
     assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+}
+
+#[gpui::test]
+fn dev_plugin_changes_invalidate_remote_plugin_lists(cx: &mut TestAppContext) {
+    use crate::remote::{LinkState, Remote};
+    use crate::workspace::Workspace;
+
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let sandbox = Sandbox::new();
+    let dev_dir = sandbox.path("dev-plug");
+    fs::create_dir(&dev_dir).unwrap();
+    fs::write(
+        dev_dir.join("plugin.toml"),
+        "detached = 2\nid = \"dev-plug\"\nname = \"Dev V1\"\n",
+    )
+    .unwrap();
+    let Sandbox { dir: _dir, state } = sandbox;
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx)));
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
+
+    let held = cx.update(|cx| Interest::new(list(cx, remote_scope.clone()), cx));
+    crate::wait_until(cx, |cx| {
+        held.read(cx).value.as_ref().is_some_and(Vec::is_empty)
+    });
+
+    let linked = host.update(|cx| add_dev_local(cx, plugins::Scope::Global, dev_dir.clone()));
+    let plugin = resolve(&mut host, linked).unwrap();
+    crate::wait_until(cx, |cx| {
+        held.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|all| all.iter().any(|p| p.manifest.name == "Dev V1"))
+    });
+
+    fs::write(
+        dev_dir.join("plugin.toml"),
+        "detached = 2\nid = \"dev-plug\"\nname = \"Dev V2\"\n",
+    )
+    .unwrap();
+    let canonical = detached_core::os::canonical(&dev_dir)
+        .unwrap()
+        .display()
+        .to_string();
+    host.update(|cx| dev_changed(cx, [canonical].into()));
+    crate::wait_until(cx, |cx| {
+        held.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|all| all.iter().any(|p| p.manifest.name == "Dev V2"))
+    });
+
+    let install: InstallRef = (&plugin).into();
+    let disable = host.update(|cx| Scope::local(ws).edit_plugin(cx, Edit::Enable(install, false)));
+    resolve(&mut host, disable).unwrap();
+    crate::wait_until(cx, |cx| {
+        held.read(cx).value.as_deref().is_some_and(|all| {
+            all.iter()
+                .any(|p| p.manifest.id == "dev-plug" && p.state == State::Off)
+        })
+    });
+}
+
+#[test]
+fn command_preview_round_trips_arguments_from_both_unix_and_windows() {
+    let unix = serde_json::json!({
+        "program": "/usr/bin/echo",
+        "args": [{"Unix": b"-n".to_vec()}, {"Unix": b"hello".to_vec()}],
+        "confirmation": "Run?",
+        "title": "Echo",
+    });
+    let windows = serde_json::json!({
+        "program": r"C:\tools\echo.exe",
+        "args": [
+            {"Windows": "-n".encode_utf16().collect::<Vec<_>>()},
+            {"Windows": "hello".encode_utf16().collect::<Vec<_>>()},
+        ],
+        "confirmation": "Run?",
+        "title": "Echo",
+    });
+    for (wire, native) in [(unix, cfg!(unix)), (windows, cfg!(windows))] {
+        let preview: CommandPreview = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&preview).unwrap(), wire);
+        let texts: Vec<_> = preview.args.iter().map(Arg::text).collect();
+        assert_eq!(texts, ["-n", "hello"]);
+        assert_eq!(preview.args_os().is_ok(), native);
+    }
+    assert_eq!(
+        serde_json::to_value(Arg::from("-n")).unwrap(),
+        serde_json::to_value(std::ffi::OsString::from("-n")).unwrap()
+    );
+}
+
+#[test]
+fn a_workspace_with_its_own_plugin_does_not_hear_what_the_global_one_asks() {
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Test".into(), None).unwrap();
+    let from = sb.path("source");
+    fs::create_dir(&from).unwrap();
+    let toml = "detached = 1\nid = \"sample\"\nname = \"Sample\"\n";
+    fs::write(from.join("plugin.toml"), toml).unwrap();
+    let all = plugins::install(&sb.state, &from, &plugins::Scope::Global).unwrap();
+    let _asks = sb.state.plugin_files.enter(&all, Some("Send it?".into()));
+    let asks = || match super::files::waiting(&sb.state, &ws, "sample") {
+        Reply::PluginFileWaiting(question) => question,
+        _ => unreachable!(),
+    };
+    assert_eq!(asks().as_deref(), Some("Send it?"));
+    plugins::install(&sb.state, &from, &plugins::Scope::Workspace(ws.clone())).unwrap();
+    assert_eq!(asks(), None);
+}
+
+#[gpui::test]
+fn a_plugin_that_warns_or_fails_is_told_by_the_system(cx: &mut TestAppContext) {
+    use crate::activity::ToastSignal;
+    let _dir = crate::boot(cx);
+    let key = ScheduleKey {
+        scope: plugins::Scope::Global,
+        plugin: "nightly".into(),
+        schedule: "nightly".into(),
+    };
+    for (level, want) in [
+        ("info", None),
+        ("warn", Some(ToastSignal::Wait)),
+        ("Error", Some(ToastSignal::Fail)),
+    ] {
+        let said = format!(r#"{{"notice": {{"level": "{level}", "title": "Told"}}}}"#);
+        let said = plugins::parse_output(said.as_bytes());
+        cx.update(|cx| output::finish_schedule("", "", &key, "Nightly", Ok(said), cx));
+        let signal = cx.read(|cx| Activity::global(cx).read(cx).notices.last().unwrap().signal);
+        assert_eq!(signal, want, "{level}");
+    }
 }

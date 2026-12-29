@@ -92,13 +92,12 @@ fn a_pipeline_polls_every_5_s_while_it_runs_and_every_minute_after(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_mr_list_polls_every_60_s(cx: &mut TestAppContext) {
+fn an_empty_mr_list_polls_every_5_minutes(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let value = Arc::new(Mutex::new(Some(Listed::Mrs(vec![]))));
     let (held, n) = counted(cx, MRS, &value);
-    assert_eq!(tick(cx, &held, &n, 59), 0);
+    assert_eq!(tick(cx, &held, &n, 299), 0);
     assert_eq!(tick(cx, &held, &n, 1), 1);
-    assert_eq!(tick(cx, &held, &n, 60), 1);
 }
 
 #[gpui::test]
@@ -507,6 +506,7 @@ fn names_what_is_missing_to_load_mrs() {
             remotes: vec!["origin".into()],
             account_id: account.map(String::from),
             ambiguous,
+            fits: None,
         }],
     };
     let says = |h: ForgeHosts| setup_problem(&h).unwrap();
@@ -828,4 +828,52 @@ fn a_branch_stands_by_the_newest_run_of_each_workflow_at_its_newest_commit() {
     runs[1].status = Skipped;
     assert_eq!(stands(&runs), (vec![9, 8], Some(9)));
     assert_eq!(stands(&[]), (vec![], None));
+}
+
+fn mr_detail(blocking: Option<&str>, pipeline: Option<&str>) -> crate::calls::MrDetail {
+    serde_json::from_value(json!({
+        "mr": {
+            "provider": "gitlab", "number": 1, "title": "MR", "description": "", "state": "open",
+            "draft": false, "author": "tester",
+            "sourceProject": { "host": "h", "path": "g/a" }, "sourceBranch": "feature",
+            "targetProject": { "host": "h", "path": "g/a" }, "targetBranch": "main",
+            "baseSha": "aaa", "headSha": "bbb",
+            "labels": [], "reviewers": [], "approvedBy": [], "approved": false,
+            "blocking": blocking, "mergeMethods": [], "canDeleteSourceBranch": false,
+            "autoMerge": false, "pipeline": pipeline, "webUrl": "", "projectUrl": "", "updated": 0,
+        },
+        "threads": [],
+    }))
+    .unwrap()
+}
+
+#[gpui::test]
+fn mr_detail_polls_every_5_s_while_running_and_every_minute_when_idle(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let value = Arc::new(Mutex::new(Some(mr_detail(Some("checking"), None))));
+    let (held, n) = counted(cx, MR_DETAIL, &value);
+    assert_eq!(tick(cx, &held, &n, 4), 0);
+    assert_eq!(tick(cx, &held, &n, 1), 1, "checking polls every 5 s");
+    cx.update(|cx| invalidate::set_visible(cx, false));
+    assert_eq!(tick(cx, &held, &n, 5), 0, "the window is hidden");
+    cx.update(|cx| invalidate::set_visible(cx, true));
+    *value.lock().unwrap() = Some(mr_detail(None, Some("running")));
+    assert_eq!(tick(cx, &held, &n, 5), 1);
+    assert_eq!(
+        tick(cx, &held, &n, 5),
+        1,
+        "running pipeline polls every 5 s"
+    );
+    *value.lock().unwrap() = Some(mr_detail(Some("ci still running"), None));
+    assert_eq!(tick(cx, &held, &n, 5), 1);
+    assert_eq!(tick(cx, &held, &n, 5), 1, "pipeline hold polls every 5 s");
+    *value.lock().unwrap() = Some(mr_detail(None, Some("success")));
+    assert_eq!(tick(cx, &held, &n, 5), 1);
+    assert_eq!(tick(cx, &held, &n, 5), 0, "idle MR stops fast polling");
+    assert_eq!(tick(cx, &held, &n, 50), 0);
+    // The minute is over at the first tick or the second.
+    assert!(
+        tick(cx, &held, &n, 10) > 0,
+        "idle MR still polls every minute"
+    );
 }

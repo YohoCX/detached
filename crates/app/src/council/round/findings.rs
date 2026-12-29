@@ -1,7 +1,5 @@
 //! The findings of a round: a row each, and the picked one beside them or open under its row.
 
-use std::path::Path;
-
 use gpui_kit::KeyDownEvent;
 use kit::basis::{heading, scroll, tiny};
 use kit::controls::{button, icon_button};
@@ -24,8 +22,7 @@ fn at(f: &Finding, file: &str) -> String {
 
 /// "watch.rs:228".
 fn short_place(f: &Finding) -> String {
-    let name = Path::new(&f.file).file_name().and_then(|s| s.to_str());
-    at(f, name.unwrap_or(&f.file))
+    at(f, crate::util::folder_name(&f.file))
 }
 
 fn id(what: &str, f: &Finding) -> SharedString {
@@ -306,26 +303,28 @@ impl RunView {
     ) -> AnyElement {
         let shown = self.visible_findings(run, cx);
         let beside = self.beside(cx).filter(|_| !shown.is_empty());
-        if std::mem::take(&mut self.bring)
-            && let Some(at) = shown
-                .iter()
-                .position(|f| self.selected.as_ref() == Some(&f.id))
-        {
-            let aside = run.set_aside.iter().any(|f| f.id == shown[at].id);
-            // `about` comes first, and the row of the aside ones before theirs.
-            let at = at + 1 + usize::from(aside);
-            match beside {
-                Some(_) => self.scroll.scroll_to_item(at),
-                None => self.scroll.scroll_to_top_of_item(at),
-            }
-        }
         let own = shown.len()
             - if self.show_aside {
                 run.set_aside.len()
             } else {
                 0
             };
-        let none = (own == 0 && !run.findings.is_empty()).then(|| {
+        let no_own = own == 0 && !run.findings.is_empty();
+        if std::mem::take(&mut self.bring)
+            && let Some(at) = shown
+                .iter()
+                .position(|f| self.selected.as_ref() == Some(&f.id))
+        {
+            let aside = at >= own;
+            // `about` comes first; before the aside ones their row and the word that there are no
+            // others.
+            let at = at + 1 + usize::from(aside) + usize::from(aside && no_own);
+            match beside {
+                Some(_) => self.scroll.scroll_to_item(at),
+                None => self.scroll.scroll_to_top_of_item(at),
+            }
+        }
+        let none = no_own.then(|| {
             div()
                 .id("council.findings.empty")
                 .test_support()
@@ -393,5 +392,27 @@ impl RunView {
             _ => return,
         }
         cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_place_uses_the_last_segment_for_unix_and_windows_paths() {
+        let finding = |file: &str, line| Finding {
+            file: file.into(),
+            line,
+            ..Default::default()
+        };
+        for (file, line, want) in [
+            ("src/retry.rs", 2, "retry.rs:2"),
+            (r"src\retry.rs", 2, "retry.rs:2"),
+            (r"crates\app\src\watch.rs", 228, "watch.rs:228"),
+            ("watch.rs", 0, "watch.rs"),
+        ] {
+            assert_eq!(short_place(&finding(file, line)), want, "{file}:{line}");
+        }
     }
 }

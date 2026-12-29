@@ -4,6 +4,7 @@ use detached_core::sessions::finish::{Job, Outcome, Record, Target};
 use gpui_kit::{
     App, Context, IntoElement, ParentElement, Render, Styled, Window, div, prelude::FluentBuilder,
 };
+use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, small};
@@ -12,12 +13,12 @@ use kit::patterns::{ListRow, Sheet as Over, banner, list_row, sheet};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::left::Left;
-use super::{FIELDS, Finish, Sheet, close, is_busy, plan};
+use super::{FIELDS, Finish, Sheet, plan};
 
 impl Render for Finish {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.0.clone().filter(|sheet| sheet.read(cx).shown);
-        div().children(shown)
+        let shown = self.0.iter().find(|sheet| sheet.read(cx).shown);
+        div().children(shown.cloned())
     }
 }
 
@@ -49,7 +50,10 @@ impl Sheet {
     fn asks(&self, cx: &Context<Self>) -> Over {
         let pending = self.pending();
         let rows: Vec<_> = match &pending {
-            Some(record) => record.jobs.iter().enumerate().map(done(record)).collect(),
+            Some(record) => {
+                let row = done(self.scope.id(), record, cx);
+                record.jobs.iter().enumerate().map(row).collect()
+            }
             None => {
                 let left = self.left(cx);
                 let sets = match self.target {
@@ -105,11 +109,14 @@ impl Sheet {
             (None, true) => "Nothing is left. The mission goes to History.",
             _ => "This is still left:",
         };
-        sheet("work.finish.sheet", self.title(cx), |_, cx| {
-            // A finish cut off leaves the mission half done.
-            if !is_busy(cx) {
-                close(cx);
-            }
+        let this = cx.entity();
+        sheet("work.finish.sheet", self.title(cx), move |_, cx| {
+            this.update(cx, |sheet, cx| {
+                // A finish cut off leaves the mission half done.
+                if !sheet.busy {
+                    sheet.close(cx);
+                }
+            });
         })
         .child(small(what).dim())
         .child(column().gap_0().mx(-space::SM).children(rows))
@@ -154,9 +161,17 @@ fn row(i: usize, left: Left) -> ListRow {
 }
 
 /// A job of a finish that began, with how it ended.
-fn done(record: &Record) -> impl Fn((usize, &Job)) -> ListRow + '_ {
-    |(i, job)| {
+fn done<'a>(
+    scope: &'a ScopeId,
+    record: &'a Record,
+    cx: &'a App,
+) -> impl Fn((usize, &Job)) -> ListRow + 'a {
+    move |(i, job)| {
         let row = list_row(("work.finish.job", i), plan::label(job));
+        let row = match plan::owner(scope, &record.target, job, &record.jobs, cx) {
+            Some(name) => row.folder(format!("{name} ")),
+            None => row,
+        };
         match record.results.get(&job.key()) {
             Some(Outcome::Confirmed(how)) => {
                 row.leading(dot(Tone::Good, "Done")).aside(how.clone())

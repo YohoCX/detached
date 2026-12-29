@@ -172,3 +172,16 @@ everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
         on.filter_map(|e| e.label()).eq(["docs"])
     });
 });
+
+#[test]
+fn cited_places_in_a_doc_are_opened_with_the_keyboard() {
+    let me = &mut Person::at(Place::Here, docs);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Docs");
+    me.press("docs · src");
+    me.sees("src/w.rs:3");
+    me.walks_to("tab", "src/w.rs:3");
+    me.key("enter");
+    me.finds_written("the third line");
+}

@@ -21,8 +21,9 @@ pub fn session_name_in(scope: &ScopeId, id: &str, cx: &App) -> String {
 
 fn repo_session_in(scope: &ScopeId, repo: &str, cx: &App) -> (String, String) {
     let w = Workspace::get(cx);
+    let key = |path| w.path_key_in(scope, path);
     for set in w.sessions_in(scope).iter().filter(|s| s.visible()) {
-        if set.members.iter().any(|m| m.path == repo) {
+        if set.members.iter().any(|m| key(&m.path) == key(repo)) {
             return (set.id.clone(), set.name.clone());
         }
     }
@@ -94,7 +95,12 @@ pub(crate) fn round_mission(
     if let Some(council) = live::find_in(scope, cx, repo, task, run) {
         return Some(council_mission(scope, council.read(cx), cx));
     }
-    let rounds = super::loaded_rounds_in(cx, scope, repo)?;
+    let rounds = super::loaded_rounds_in(cx, scope, repo).or_else(|| {
+        scope
+            .is_local()
+            .then(|| crate::waiting::Waiting::get(cx).rounds(repo, cx))
+            .flatten()
+    })?;
     let state = rounds.records.get(&(task.to_owned(), run.to_owned()))?;
     let mut askers = state.askers.iter();
     let id = askers

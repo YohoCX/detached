@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use detached_core::said::Refusal;
 use detached_core::sessions::{Beginning, Planned};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
@@ -30,14 +31,14 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// What the person chose; all else is as usual.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-struct Own {
+pub(super) struct Own {
     branch: Option<String>,
     bases: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
 pub(super) struct Plan {
-    own: Own,
+    pub(super) own: Own,
     asked: Option<(Beginning, Interest<Planned>)>,
     /// The last answer and what it is about.
     known: Option<(Beginning, Planned)>,
@@ -123,6 +124,24 @@ impl Field {
             self.plan.known = Some((of.clone(), plan.clone()));
             cx.notify();
         }
+        let (field, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let go_on = |_, window: &mut Window, cx: &mut App| {
+                field.update(cx, |field, cx| field.go_on(window, cx)).ok()
+            };
+            _ = window.update(cx, go_on);
+        });
+    }
+
+    /// Whether a start need not wait to hear if it can go from what the person chose. All that is
+    /// usual goes at once.
+    pub(super) fn planned(&self, cx: &App) -> bool {
+        let start = self.beginning(String::new(), cx);
+        let usual = start.branch.is_none() && start.bases.is_empty();
+        let failed = self.plan.asked.as_ref().is_some_and(|(of, plan)| {
+            *of == start && plan.loaded(cx).is_some_and(|plan| plan.error.is_some())
+        });
+        usual || start.repos.is_empty() || self.older(cx) || failed || self.known(cx).is_some()
     }
 
     /// The last answer, while it is still about what is chosen.
@@ -131,12 +150,23 @@ impl Field {
         (*of == self.beginning(String::new(), cx)).then_some(plan)
     }
 
-    /// Why it cannot start with what was chosen.
-    pub(super) fn wrong(&self, cx: &App) -> Option<&str> {
-        let plan = self.known(cx)?;
-        let from = plan.from.iter().filter_map(|from| from.as_ref().err());
-        let why = plan.branch.as_ref().err().into_iter().chain(from).next();
-        why.map(String::as_str)
+    /// Why it cannot start with what was chosen, and the repository whose worktree recipe waits for trust.
+    pub(super) fn wrong(&self, cx: &App) -> Option<(&str, Option<&str>)> {
+        let (of, plan) = self.plan.known.as_ref()?;
+        if *of != self.beginning(String::new(), cx) {
+            return None;
+        }
+        if let Err(why) = &plan.branch {
+            return Some((why.as_str(), None));
+        }
+        of.repos.iter().zip(&plan.from).find_map(|(repo, from)| {
+            let Err(why) = from else {
+                return None;
+            };
+            let trust = matches!(Refusal::from(why.as_str()), Refusal::NotAccepted(_))
+                .then_some(repo.as_str());
+            Some((why.as_str(), trust))
+        })
     }
 
     /// `New branch from main`.
@@ -199,9 +229,13 @@ impl Sheet {
                 .placeholder("The agent names it")
                 .default_value(now)
         });
-        let typed = cx.subscribe(&name, move |this, name, event: &FieldEvent, cx| {
-            if !matches!(event, FieldEvent::Change) {
-                return;
+        let typed = cx.subscribe_in(&name, window, |this, name, event, window, cx| {
+            match event {
+                FieldEvent::Change => {}
+                FieldEvent::PressEnter { .. } if this.field.read(cx).wrong(cx).is_none() => {
+                    return window::sink(window, cx);
+                }
+                _ => return,
             }
             let name = name.read(cx).value().trim().to_owned();
             this.field.update(cx, |field, cx| {

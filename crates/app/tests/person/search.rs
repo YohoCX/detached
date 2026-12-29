@@ -1,13 +1,16 @@
 //! Finding files, words, branches, pages and commands.
 
+use std::fs;
+
 use detached_core::git::testutil::Sandbox;
 use gpui_kit::Role;
 use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::common::mission::topic;
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::past;
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// Two repositories with files alike, each with a branch of its own.
 fn two(sb: &Sandbox) {
@@ -23,7 +26,12 @@ fn two(sb: &Sandbox) {
 }
 
 everywhere!(a_file_is_opened_by_a_part_of_its_name, |place| {
-    let me = &mut Person::at(place, two);
+    let me = &mut Person::at(place, |sb| {
+        two(sb);
+        let web = sb.path("repos/web");
+        std::fs::create_dir(web.join("sub")).unwrap();
+        sb.commit(&web, "sub/leaf.txt", "first\nsecond\n", "Sub");
+    });
     me.key("secondary-p");
     me.sees("No recent files");
     me.types("RETRY");
@@ -64,6 +72,36 @@ everywhere!(a_file_is_opened_by_a_part_of_its_name, |place| {
     me.types("next");
     me.press_line("next.txt");
     me.finds_written("only here");
+    me.key("secondary-p");
+    me.key("secondary-p");
+    me.types("Retry.rs:2:5");
+    me.comes_to("Retry.rs:2:5 not found", |l| {
+        let found = l.things.iter().filter(|e| e.label() == Some("Retry.rs"));
+        found
+            .filter(|e| e.role() == Some(Role::ListBoxOption))
+            .count()
+            == 2
+    });
+    me.key("enter");
+    me.finds_written("fn retry()");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("// later");
+    me.key("secondary-p");
+    me.types(r"sub\leaf.txt:2");
+    me.press_line("sub/leaf.txt");
+    me.finds_written("first");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("second");
+    let full = format!("{}:2", me.sb.path("repos/web/notes.txt").display());
+    me.key("secondary-p");
+    me.types(&full);
+    me.press_line("notes.txt");
+    me.finds_written("Retry in web");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("retry-7 and retry-42");
 });
 
 everywhere!(everything_is_found_in_one_place, |place| {
@@ -211,4 +249,183 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
     me.sees("Done");
     me.types("nd");
     me.finds_written("mend");
+});
+
+everywhere!(
+    a_terminal_of_another_mission_stays_in_the_switcher_when_typed,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            past::mission(sb, "api");
+            past::mission(sb, "web");
+        });
+        me.goes_to("api work");
+        me.press("Terminal");
+        me.types(&crate::terminals::says_42("srv"));
+        me.key("enter");
+        me.sees("srv-42");
+        me.press("Search or run a command");
+        me.types("Rename terminal tab");
+        me.key("enter");
+        me.types("deploy");
+        me.key("enter");
+        me.press_tab("deploy");
+        me.goes_to("web work");
+        me.sees_no("srv-42");
+        me.key("secondary-k");
+        me.sees("deploy");
+        me.types("deploy");
+        me.press_line("deploy");
+        me.sees("srv-42");
+        me.press_field("Message");
+        me.key("secondary-k");
+        me.types("deploy");
+        me.press_line("deploy");
+    }
+);
+
+#[test]
+fn search_everywhere_finds_a_setting_when_another_page_title_matches() {
+    let me = &mut Person::at(Place::Here, two);
+    for (query, page, on_page) in [
+        ("log", "Updates", "Command line"),
+        ("agent", "New missions", "Second opinion"),
+    ] {
+        me.taps_shift_twice();
+        me.types(query);
+        me.press_line(page);
+        me.sees(on_page);
+        me.key("escape");
+    }
+}
+
+everywhere!(a_chat_is_found_by_its_words_after_a_restart, |place| {
+    let me = &mut begins_over(place, "Mend it\nfake: say First answer", "{}", |sb, _| {
+        _ = past::mission(sb, "docs")
+    });
+    me.hears("First answer");
+    me.stands_still();
+    me.says("Check the quokka\nfake: say Xylophone");
+    me.hears("Xylophone");
+    me.stands_still();
+    me.says("Wrap up\nfake: say All done");
+    me.hears("All done");
+    me.stands_still();
+    me.goes_to("docs work");
+    me.sees_no("Xylophone");
+    me.sees_no("quokka");
+    if place == Place::OtherMachine {
+        me.starts_anew_there();
+    }
+    me.restarts();
+    me.sees_no("Xylophone");
+    me.key("secondary-k");
+    me.types("quokka");
+    me.comes_to("found by what was asked", |look| {
+        look.things.iter().any(|e| {
+            e.visible() && e.role() == Some(Role::ListBoxOption) && e.label() == Some("Mend it")
+        })
+    });
+    me.key("secondary-a");
+    me.types("xylophone");
+    me.press_line("Mend it");
+    me.hears("Xylophone");
+    if place == Place::OtherMachine {
+        me.is_older_there(Some(1));
+        me.goes_to("docs work");
+        me.key("secondary-k");
+        me.types("xylophone");
+        me.press_line("Mend it");
+        me.hears("Xylophone");
+        me.sees_no("Detached on that machine is older");
+    }
+});
+
+#[test]
+fn late_rows_keep_the_picked_item_under_enter() {
+    let first = "First\nfake: say First ready; wait gate; ask";
+    let me = &mut begins_over(Place::Here, first, "{}", |sb, _| common::step_by_step(sb));
+    me.hears("First ready");
+    me.key("secondary-n");
+    me.types("Second\nfake: say Second ready");
+    me.key("enter");
+    me.hears("Second ready");
+    me.goes_to("Home");
+    me.key("secondary-k");
+    me.sees("Missions");
+    let lit = |look: &Look| {
+        let mut rows = look.things.iter();
+        rows.any(|e| {
+            e.role() == Some(Role::ListBoxOption)
+                && e.label() == Some("Second")
+                && e.selected() == Some(true)
+        })
+    };
+    for _ in 0..20 {
+        me.key("down");
+        if lit(&me.stands_still_for(50)) {
+            break;
+        }
+    }
+    me.comes_to("the arrows do not come to it", lit);
+    fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees("Permission requested");
+    me.stands_still();
+    me.comes_to("another row is lit", lit);
+    me.key("enter");
+    me.sees("Second ready");
+}
+
+#[test]
+fn stale_results_do_not_open_on_a_new_query() {
+    let me = &mut Person::at(Place::Here, two);
+    me.key("secondary-shift-f");
+    me.types("retry");
+    me.sees("6 matches in 4 files");
+    me.key("secondary-a");
+    me.types("later");
+    me.key("enter");
+    me.sees("2 matches in 2 files");
+    me.key("escape");
+    me.sees_no("Retry.rs");
+
+    me.taps_shift_twice();
+    me.types("retry");
+    me.sees("Retry.rs");
+    me.key("secondary-a");
+    me.types("no-such-file");
+    me.key("enter");
+    me.finds_written("no-such-file");
+}
+
+everywhere!(the_picker_says_what_is_searched_in_a_mission, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let t = topic(sb, &["api", "web"]);
+        sb.commit(&t.trees[0], "alpha.txt", "needle-alpha\n", "Alpha");
+        sb.commit(&t.trees[1], "beta.txt", "needle-beta\n", "Beta");
+        let docs = common::pushed(sb, "docs");
+        sb.commit(&docs, "gamma.txt", "needle-gamma\n", "Gamma");
+    });
+    me.press("Retry payments");
+    me.key("secondary-p");
+    me.sees("Mission repos");
+    me.types("beta");
+    me.sees("beta.txt");
+    me.key("secondary-p");
+    me.sees("Nothing found");
+    me.key("secondary-p");
+    me.press("Mission repos");
+    me.press_item("Mission repos");
+    me.sees("beta.txt");
+    me.press("Mission repos");
+    me.press("All repos");
+    me.key("secondary-a");
+    me.types("gamma");
+    me.sees("gamma.txt");
+    me.key("escape");
+    me.key("secondary-shift-f");
+    me.types("needle-");
+    me.sees("3 matches in 3 files");
+    me.press("All repos");
+    me.press("Mission repos");
+    me.sees("2 matches in 2 files");
 });

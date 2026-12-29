@@ -1,6 +1,6 @@
 mod act;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use detached_core::backend::{Chip, Tool};
@@ -95,7 +95,8 @@ impl ChatView {
         let folder = PathBuf::from(&self.session.read(cx).repo);
         let scope_id = self.session.read(cx).scope().clone();
         let part = label.to_string();
-        let answer = answer_text(self.session.read(cx).sessions[pos.at.0].read(cx), pos.at.1);
+        let session = self.session.read(cx).sessions[pos.at.0].clone();
+        let answer = move |cx: &App| answer_text(session.read(cx), pos.at.1);
         let (click_part, click_answer, click_md) = (part.clone(), answer.clone(), md.clone());
         let mut row = self
             .row(pos.i, label)
@@ -109,7 +110,7 @@ impl ChatView {
                 if !handled {
                     cx.stop_propagation();
                     show_menu(
-                        copy_menu(click_part.clone(), click_answer.clone()),
+                        copy_menu(click_part.clone(), click_answer(cx)),
                         e.position,
                         window,
                         cx,
@@ -126,7 +127,8 @@ impl ChatView {
                     if asks(e) {
                         let b = bounds.get();
                         let at = gpui_kit::point(b.left() + space::MD, b.bottom());
-                        let menu = files::first_agent_file_link(md.read(cx).links())
+                        let local = scope_id.is_local();
+                        let menu = files::first_agent_file_link(md.read(cx).links(), local)
                             .and_then(|url| {
                                 let scope = Workspace::get(cx).scope_in(&scope_id).cloned()?;
                                 files::agent_link_menu(
@@ -138,7 +140,7 @@ impl ChatView {
                                     cx,
                                 )
                             })
-                            .unwrap_or_else(|| copy_menu(part.clone(), answer.clone()));
+                            .unwrap_or_else(|| copy_menu(part.clone(), answer(cx)));
                         show_menu(menu, at, window, cx);
                         cx.stop_propagation();
                     }
@@ -318,10 +320,9 @@ pub(in crate::chat::view) fn chat_scoped_repos(chat: &Chat, cx: &App) -> Vec<Str
     if all.iter().any(|r| r == &chat.repo) {
         return vec![chat.repo.clone()];
     }
-    let folder = Path::new(&chat.repo);
     let inside: Vec<String> = all
         .into_iter()
-        .filter(|r| Path::new(r).starts_with(folder))
+        .filter(|r| detached_core::any_path::inside(r, &chat.repo).is_some())
         .collect();
     if inside.is_empty() {
         vec![chat.repo.clone()]

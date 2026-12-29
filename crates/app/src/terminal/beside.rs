@@ -9,6 +9,7 @@ use kernel::calls::{Scope, WriteOutcome};
 use kernel::workspace::Workspace;
 
 use super::api::{home, track_plugin};
+use super::cells::Piece;
 use super::links::collect;
 use super::session::Session;
 
@@ -73,7 +74,7 @@ impl Session {
     pub(crate) fn said(&self) -> Said {
         let term = super::lock(&self.term);
         let text = term.plain_text(false);
-        let rows: Vec<String> = text.lines().map(String::from).collect();
+        let rows: Vec<_> = text.lines().map(|l| vec![Piece::plain(l.into())]).collect();
         let cols = u16::try_from(term.grid().cols).unwrap_or(u16::MAX);
         let links = collect(&rows, term.viewport_link_meta(), cols);
         Said {

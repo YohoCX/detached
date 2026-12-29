@@ -18,6 +18,10 @@ everywhere!(only_worktrees_that_can_go_are_counted, |place| {
             sb.git(&api, &["worktree", "add", "-qb", name, &at]);
             at
         });
+        for name in ["free", "locked", "theirs"] {
+            sb.commit(&sb.path(name), name, "done\n", name);
+            sb.git(&api, &["merge", "-q", "--no-edit", name]);
+        }
         sb.git(&api, &["worktree", "lock", &trees[1]]);
         // Another workspace over the same repository has a mission in the third.
         let other = api::save_workspace(&sb.state, "Another".into(), None).unwrap();

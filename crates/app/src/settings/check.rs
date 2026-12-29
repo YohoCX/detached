@@ -21,8 +21,6 @@ use kit::controls::{FieldEvent, FieldState, button, field, go_on};
 use kit::patterns::{Setting, setting};
 use kit::tokens::space;
 
-use crate::util::notice_failure;
-
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum CheckTarget {
     Default,
@@ -35,6 +33,7 @@ pub(super) struct Check {
     defs: Option<Interest<Vec<Entry>>>,
     scripts: Option<Interest<Vec<Candidate>>>,
     writing: Option<Entity<FieldState>>,
+    saving: bool,
 }
 
 impl Check {
@@ -59,6 +58,7 @@ impl Check {
             defs,
             scripts,
             writing: None,
+            saving: false,
         }
     }
 
@@ -185,10 +185,28 @@ impl Check {
         }
     }
 
+    /// The field stays until the machine has the check.
     fn send(&mut self, edit: SettingsEdit, cx: &mut Context<Self>) {
-        self.writing = None;
+        if self.saving {
+            return;
+        }
+        self.saving = true;
         cx.notify();
-        notice_failure(self.scope.edit_settings(cx, edit), cx);
+        let done = self.scope.edit_settings(cx, edit);
+        kernel::spawn_entity(cx, async move |check, cx| {
+            let done = done.await;
+            _ = check.update(cx, |check, cx| {
+                check.saving = false;
+                if done.is_ok() {
+                    check.writing = None;
+                }
+                cx.notify();
+            });
+            if let Err(e) = done {
+                cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+            }
+        })
+        .detach();
     }
 
     fn form(&self, writing: &Entity<FieldState>, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -230,7 +248,7 @@ impl Check {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(field(self.id("command"), writing, "Command")),
+                    .child(field(self.id("command"), writing, "Command").disabled(self.saving)),
             )
             .children(clear)
             .child(
@@ -244,6 +262,7 @@ impl Check {
             .child(
                 button(self.id("save"), "Use it")
                     .main()
+                    .busy(self.saving)
                     .grey(empty.then_some("Write a command first"))
                     .on_click(cx.listener(|check, _, _, cx| check.apply(cx))),
             );

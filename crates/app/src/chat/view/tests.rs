@@ -283,3 +283,110 @@ fn find_unfolds_refused_first_work_and_resolved_asks_and_keeps_reveal_focus(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn opening_a_past_chat_into_a_blank_view_restores_its_kept_draft_without_overwriting_typing(
+    cx: &mut TestAppContext,
+) {
+    let Sandbox { dir, state } = Sandbox::new();
+    let repo = dir.path().display().to_string();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::actions::init(cx);
+        ui_state::init(dir.path(), cx);
+        crate::keymap::bind(&BTreeMap::new(), cx);
+        kernel::init(Arc::new(state), cx);
+        crate::register(cx);
+        crate::appearance::init(cx);
+    });
+    let open_view = |cx: &mut TestAppContext, n: u32| {
+        let repo = repo.clone();
+        cx.update(|cx| {
+            let chat = kernel::chat::local(String::new(), MAIN.into(), repo, n, vec![], cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(size(px(800.), px(600.)), cx)),
+                ..WindowOptions::default()
+            };
+            let (window, view) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| ChatView::new(chat.clone(), window, cx))
+            })
+            .unwrap();
+            (window, view, chat)
+        })
+    };
+    let type_draft = |cx: &mut TestAppContext, window, view: &Entity<ChatView>, text: &str| {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                v.keep(cx);
+            });
+        })
+        .unwrap();
+        render(cx, window);
+    };
+
+    for (n, id, text) in [
+        (0, "conv-1", "Unsent draft"),
+        (1, "conv-2", "Shelved draft"),
+    ] {
+        let (window, view, chat) = open_view(cx, n);
+        type_draft(cx, window, &view, text);
+        cx.update(|cx| {
+            chat.update(cx, |c, cx| c.put_by(id, cx));
+            kernel::chat::close(&chat, cx);
+        });
+    }
+
+    // Simulate a 0.11.3 shelved draft that still carries `"cut": true`.
+    cx.update(|cx| {
+        let (key, mut legacy) = ui_state::values(cx)
+            .find(|(k, _)| k.starts_with(kernel::chat::DRAFT) && k.ends_with("conv-1"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .insert("cut".into(), true.into());
+        ui_state::set(&key, legacy, cx);
+    });
+
+    let (blank_window, blank_view, blank_chat) = open_view(cx, 2);
+    render(cx, blank_window);
+    assert_eq!(
+        cx.read(|cx| blank_view.read(cx).input.read(cx).value().to_string()),
+        ""
+    );
+    blank_chat.update(cx, |c, cx| c.open_past(&CLAUDE, "conv-1".into(), cx));
+    render(cx, blank_window);
+    assert_eq!(
+        cx.read(|cx| blank_view.read(cx).input.read(cx).value().to_string()),
+        "Unsent draft"
+    );
+    assert!(!cx.read(|cx| {
+        let key = blank_chat.read(cx).ui_key(kernel::chat::DRAFT);
+        ui_state::value(&key, cx)
+            .and_then(|v| v["cut"].as_bool())
+            .unwrap_or(false)
+    }));
+
+    let (typed_window, typed_view, typed_chat) = open_view(cx, 3);
+    type_draft(cx, typed_window, &typed_view, "Already typing");
+    typed_chat.update(cx, |c, cx| c.open_past(&CLAUDE, "conv-2".into(), cx));
+    render(cx, typed_window);
+    assert_eq!(
+        cx.read(|cx| typed_view.read(cx).input.read(cx).value().to_string()),
+        "Already typing"
+    );
+    cx.update_window(typed_window, |_, window, cx| {
+        typed_view.update(cx, |v, cx| v.clear_composer(window, cx));
+        typed_chat.update(cx, |_, cx| cx.notify());
+    })
+    .unwrap();
+    render(cx, typed_window);
+    assert_eq!(
+        cx.read(|cx| typed_view.read(cx).input.read(cx).value().to_string()),
+        ""
+    );
+}
