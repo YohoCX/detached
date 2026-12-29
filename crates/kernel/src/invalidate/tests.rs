@@ -1042,3 +1042,83 @@ fn a_transition_reloads_only_the_issue_search_and_board(cx: &mut TestAppContext)
     });
     assert!(cx.read(|cx| boards.read(cx).loads()) > bs0);
 }
+
+#[gpui::test]
+fn startup_and_mission_switch_read_each_repos_status_once_with_watcher(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions;
+
+    use crate::repo::Repo;
+
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let api = sb.clone_pair("api");
+    let api_str = api.display().to_string();
+    sb.state
+        .add_folder(Some(ws.clone()), api_str.clone())
+        .unwrap();
+    let wt = sb.path("topic");
+    let wt_str = wt.display().to_string();
+    sb.git(&api, &["worktree", "add", "-qb", "topic", &wt_str]);
+    let set = sessions::adopt(&sb.state, &ws, "Topic", std::slice::from_ref(&wt_str)).unwrap();
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let read = || -> Vec<String> {
+        std::fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+            .collect()
+    };
+
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| {
+        crate::init(Arc::new(state), cx);
+        watch(cx);
+    });
+    let ready = |cx: &App, path: &str| {
+        !rescanning(cx)
+            && watching(cx)
+            && !status_loading(cx, path)
+            && Repo::get(cx, path).and_then(Repo::status).is_some()
+            && crate::blocking::idle(cx)
+    };
+    wait_until(cx, |cx| ready(cx, &api_str));
+    cx.run_until_parked();
+    wait_until(cx, |cx| ready(cx, &api_str));
+    let startup = read();
+    let expected = cx.read(|cx| Workspace::get(cx).repos().len());
+    assert_eq!(expected, 2);
+    let startup_statuses = startup
+        .iter()
+        .filter(|c| c.starts_with("git status"))
+        .count();
+    assert_eq!(
+        startup_statuses,
+        expected,
+        "startup ran git status {startup_statuses} times for {expected} repos:\n{}",
+        startup.join("\n")
+    );
+
+    let before = startup.len();
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch_session(&set.id, cx)));
+    wait_until(cx, |cx| ready(cx, &wt_str));
+    cx.run_until_parked();
+    wait_until(cx, |cx| ready(cx, &wt_str));
+    let switched = read().split_off(before);
+    let switch_statuses = switched
+        .iter()
+        .filter(|c| c.starts_with("git status"))
+        .count();
+    assert_eq!(
+        switch_statuses,
+        1,
+        "mission switch ran git status {switch_statuses} times:\n{}",
+        switched.join("\n")
+    );
+}

@@ -271,16 +271,28 @@ pub(super) fn edit_settings(edit: FileSettingsEdit, cx: &App) -> Task<Result<Rep
     })
 }
 
+pub(super) fn cached_changes(cx: &App, scope: &ScopeId, repo: &str) -> Option<Vec<FileChange>> {
+    crate::workspace::Workspace::get(cx)
+        .repo_in(scope, repo)?
+        .read(cx)
+        .status
+        .as_ref()?
+        .as_ref()
+        .ok()
+        .map(|s| s.changes.clone())
+}
+
 pub(super) fn tree(
     core: &AppState,
     repo: &str,
     rev: Option<&str>,
     dir: Option<&str>,
+    cached: Option<&[FileChange]>,
 ) -> Result<Reply> {
     let repo = absolute(Path::new(repo))?;
     match dir {
         Some(dir) => files::children(repo, dir),
-        None => files::tree(&core.env(), repo, rev),
+        None => files::tree_with_changes(&core.env(), repo, rev, cached),
     }
     .map(Reply::FileTree)
 }
@@ -351,6 +363,7 @@ pub(super) fn compare(
     repo: &str,
     base: &str,
     target: Option<&str>,
+    cached: Option<Vec<FileChange>>,
 ) -> Result<Reply> {
     absolute(Path::new(repo))?;
     let info = match target {
@@ -361,7 +374,10 @@ pub(super) fn compare(
         rev: info.merge_base.clone(),
     };
     // Read before the comparison, so a file added or committed meanwhile is in one of the two.
-    let mut changes = api::list_changes(core, repo, &Side::Head, &Side::Worktree)?;
+    let mut changes = match cached {
+        Some(changes) => changes,
+        None => api::list_changes(core, repo, &Side::Head, &Side::Worktree)?,
+    };
     changes.retain(|c| c.conflicted || c.index == '?');
     let new: HashSet<String> = changes.iter().map(|c| c.path.clone()).collect();
     let since = api::list_changes(core, repo, &from, &Side::Worktree)?;
@@ -713,5 +729,69 @@ mod tests {
         assert!(err.to_string().contains("not a regular file"), "{err}");
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(fs::read_to_string(&outside).unwrap(), "original\n");
+    }
+
+    #[gpui::test]
+    fn compare_and_tree_reuse_cached_repo_status_without_git_status(cx: &mut TestAppContext) {
+        use crate::repo::Repo;
+        use crate::workspace::Workspace;
+
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("repo");
+        sb.commit(&work, "a.txt", "base\n", "base");
+        sb.git(&work, &["checkout", "-qb", "topic"]);
+        sb.commit(&work, "committed.txt", "c\n", "topic");
+        fs::write(work.join("a.txt"), "edited\n").unwrap();
+        fs::write(work.join("new.txt"), "new\n").unwrap();
+        let repo = work.display().to_string();
+        api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+        let trace = sb.path("git.trace");
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("GIT_TRACE".into(), trace.display().to_string()));
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        crate::wait_until(cx, |cx| {
+            !invalidate::rescanning(cx)
+                && !invalidate::status_loading(cx, &repo)
+                && Repo::get(cx, &repo).and_then(Repo::status).is_some()
+                && crate::blocking::idle(cx)
+        });
+        let read = || -> Vec<String> {
+            fs::read_to_string(&trace)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+                .collect()
+        };
+        let before = read().len();
+        let (compared, tree) = cx.read(|cx| {
+            let scope = Workspace::get(cx).scope();
+            (
+                scope.compare_files(cx, repo.clone(), "main".into(), None),
+                scope.file_tree(cx, repo.clone(), None, None),
+            )
+        });
+        cx.executor().allow_parking();
+        let (_, changes) = cx.foreground_executor().block_test(compared).unwrap();
+        let entries = cx.foreground_executor().block_test(tree).unwrap();
+        let paths: Vec<_> = changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "committed.txt", "new.txt"]);
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.path == "a.txt" && e.change.is_some())
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.path == "new.txt" && e.change.as_ref().is_some_and(|c| c.index == '?'))
+        );
+        let ran = read().split_off(before);
+        let statuses = ran.iter().filter(|c| c.starts_with("git status")).count();
+        assert_eq!(statuses, 0, "ran git status:\n{}", ran.join("\n"));
     }
 }

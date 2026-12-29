@@ -59,12 +59,38 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
     if repos.is_empty() {
         return Ok(vec![]);
     }
-    let attached = repos.iter().map(|r| real(Path::new(r))).collect();
-    let listing = read_worksets(core, attached)?;
+    let attached: HashSet<PathBuf> = repos.iter().map(|r| real(Path::new(r))).collect();
+    let key = |m: &Member| real(Path::new(&m.repo));
+    let mut problems = vec![];
+    let manifests = super::collect_manifests(core, &mut problems)?;
+    let Some((_, current)) = manifests
+        .iter()
+        .find(|(_, s)| s.id == session && s.visible())
+    else {
+        return Ok(vec![]);
+    };
+    let mine: HashSet<PathBuf> = current
+        .members
+        .iter()
+        .filter(|m| m.claims_path())
+        .map(key)
+        .filter(|r| attached.contains(r))
+        .collect();
+    let shared: HashSet<PathBuf> = manifests
+        .iter()
+        .filter(|(_, s)| s.id != session && s.visible())
+        .flat_map(|(_, s)| &s.members)
+        .filter(|m| m.claims_path())
+        .map(key)
+        .filter(|r| mine.contains(r))
+        .collect();
+    if shared.is_empty() {
+        return Ok(vec![]);
+    }
+    let listing = read_worksets(core, shared)?;
     let Some(current) = listing.sets.iter().find(|s| s.id == session && s.visible()) else {
         return Ok(vec![]);
     };
-    let key = |m: &Member| real(Path::new(&m.repo));
     let mut by_repo: HashMap<PathBuf, Vec<(&str, &Member)>> = HashMap::new();
     for m in current
         .members
@@ -673,5 +699,43 @@ mod tests {
             .filter(|l| l.contains("built-in: git merge-tree"))
             .count();
         assert!(merges <= 3, "{merges} merge-tree runs:\n{ran}");
+    }
+
+    #[test]
+    fn overlaps_runs_no_git_when_no_peer_shares_the_repo() {
+        let sb = Sandbox::new();
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        let make = |repo: &Path, name: &str| {
+            let path = sb.path(name);
+            sb.git(
+                repo,
+                &["worktree", "add", "-qb", name, path.to_str().unwrap()],
+            );
+            adopt(&sb.state, &ws, name, &[path.display().to_string()]).unwrap()
+        };
+        let api = sb.clone_pair("api");
+        let web = sb.clone_pair("web");
+        let repos = [api.display().to_string(), web.display().to_string()];
+        for repo in &repos {
+            sb.state.add_folder(Some(ws.clone()), repo.clone()).unwrap();
+        }
+        let solo = make(&api, "solo");
+        let _other = make(&web, "other");
+        let old = make(&api, "old");
+        archive(&sb.state, &ws, &old.id).unwrap();
+
+        let trace = sb.path("git.trace");
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("GIT_TRACE".into(), trace.display().to_string()));
+        assert!(overlaps(&sb.state, &solo.id, &repos).unwrap().is_empty());
+        let ran = fs::read_to_string(&trace).unwrap_or_default();
+        assert!(
+            !ran.contains("built-in: "),
+            "overlaps ran git without a peer:\n{ran}"
+        );
     }
 }

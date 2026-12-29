@@ -52,6 +52,17 @@ pub(crate) fn bump_status(cx: &mut App, scope: &ScopeId, path: &str) -> u64 {
     seq
 }
 
+pub(super) fn status_seq(cx: &App) -> u64 {
+    cx.try_global::<Loading>().map_or(0, |l| l.seq)
+}
+
+pub(super) fn status_started_since(cx: &App, scope: &ScopeId, path: &str, since: u64) -> bool {
+    cx.try_global::<Loading>().is_some_and(|l| {
+        let key = (scope.clone(), path.to_owned());
+        l.waiters.contains_key(&key) || l.latest.get(&key).is_some_and(|&s| s > since)
+    })
+}
+
 pub(crate) fn accept_status(cx: &mut App, scope: &ScopeId, path: &str, seq: u64) -> bool {
     let latest = &mut cx.default_global::<Loading>().latest;
     let key = (scope.clone(), path.into());

@@ -145,3 +145,74 @@ fn editing_an_unrelated_file_does_not_reload_open_file_or_diff_tabs() {
         "editing b.txt should not reload branches:\n{all}"
     );
 }
+
+#[test]
+fn adding_a_repository_checks_only_the_picked_repo_without_git_status() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        let web = common::pushed(sb, "web");
+        let ui = common::pushed(sb, "ui");
+        let docs = common::pushed(sb, "docs");
+        let ws = common::mission::workspace(sb);
+        let add = |repo: &std::path::Path, dir: &str, branch: &str| {
+            let at = sb.path(dir).display().to_string();
+            sb.git(repo, &["worktree", "add", "-qb", branch, &at]);
+            at
+        };
+        let work = add(&api, "work-api", "feat");
+        sessions::adopt(&sb.state, &ws, "Work", &[work]).unwrap();
+        let other = add(&api, "other-api", "other");
+        sessions::adopt(&sb.state, &ws, "Other", &[other]).unwrap();
+        add(&web, "web-feat", "feat");
+        add(&ui, "ui-extra", "extra");
+        add(&docs, "docs-extra", "extra");
+    });
+    me.press("Work");
+    me.sees("What should we work on");
+    me.comes_to_rest();
+    let before = me.gits().len();
+    me.menu_of("Work");
+    me.press("Add a repository…");
+    me.press("web");
+    me.sees("Use the worktree at");
+    me.stands_still_for(500);
+    let ran = me.gits().split_off(before);
+    let all = ran.join("\n");
+    let statuses = ran.iter().filter(|c| c.starts_with("git status")).count();
+    let worktrees = ran.iter().filter(|c| c.starts_with("git worktree")).count();
+    assert_eq!(statuses, 0, "Add a repository ran git status:\n{all}");
+    assert!(
+        worktrees <= 2,
+        "{worktrees} worktree calls for 1 picked repo:\n{all}"
+    );
+}
+
+#[test]
+fn connecting_to_another_machine_does_not_fetch_council_history_until_shown() {
+    let mut of = None;
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        of = Some(common::mission::topic(sb, &["api"]));
+        common::pushed(sb, "web");
+    });
+    let _topic = of;
+    me.sees("Retry payments");
+    me.comes_to_rest();
+    let has = |cx: &gpui_kit::App, name: &str| {
+        kernel::workspace::Workspace::get(cx)
+            .repos()
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|r| kernel::council::loaded_rounds(cx, &r.path))
+            .is_some()
+    };
+    let loaded = me.cx.update(|_, cx| has(cx, "api") || has(cx, "web"));
+    assert!(!loaded, "council history loaded before Councils was shown");
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    common::wait_until(&mut me.cx, |cx| cx.update(|_, cx| has(cx, "api")));
+    assert!(
+        !me.cx.update(|_, cx| has(cx, "web")),
+        "unshown repository loaded council history"
+    );
+}

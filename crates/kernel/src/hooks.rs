@@ -126,12 +126,21 @@ fn event_base(
     map
 }
 
+pub(super) fn may_have_hooks(ws: Option<&str>, cx: &App) -> bool {
+    !crate::settings::Settings::ready(cx)
+        || plugins::has_enabled(crate::settings::Settings::get(cx), ws)
+        || !crate::plugins::dev_dirs(cx).is_empty()
+}
+
 fn matching_hooks(
     core: &AppState,
     ws: Option<&str>,
     event: &str,
     branch: Option<&str>,
 ) -> Vec<(Plugin, Hook)> {
+    if !plugins::has_enabled(&core.get_settings(), ws) && plugins::dev_dirs(core).is_empty() {
+        return Vec::new();
+    }
     let Ok(all) = plugins::list(core, ws) else {
         return Vec::new();
     };
@@ -184,8 +193,11 @@ fn fire(
     if cx.try_global::<Hooks>().is_none_or(|h| h.quitting) {
         return;
     }
-    let core = crate::core(cx).clone();
     let ws = (!workspace.is_empty()).then(|| workspace.to_string());
+    if !may_have_hooks(ws.as_deref(), cx) {
+        return;
+    }
+    let core = crate::core(cx).clone();
     let ws_name = workspace.to_string();
     let repo_owned = repo.map(str::to_owned);
     let branch_owned = branch.map(str::to_owned);

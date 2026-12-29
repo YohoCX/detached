@@ -9,7 +9,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
-use kernel::council::{self as kernel_council, fixes, live};
+use kernel::council::{fixes, live};
 use kernel::resource::Interest;
 use kernel::session;
 use kernel::workspace::Workspace;
@@ -140,35 +140,6 @@ impl Shell {
             });
         }
         self.review_bases.retain(|id, _| bases.contains(id));
-        if scope.id().is_local() {
-            self.remote_rounds.clear();
-        } else {
-            let want = {
-                let w = Workspace::get(cx);
-                let mut want: HashSet<String> = w
-                    .repos()
-                    .iter()
-                    .filter(|r| r.worktree_of.is_none())
-                    .map(|r| w.path_key(&r.path).to_owned())
-                    .collect();
-                for set in w.sessions().iter().filter(|s| s.visible()) {
-                    for m in set.members.iter().filter(|m| m.state.usable()) {
-                        if !want.contains(w.path_key(&m.repo)) {
-                            want.insert(w.path_key(&m.path).to_owned());
-                        }
-                    }
-                }
-                want
-            };
-            self.remote_rounds
-                .retain(|(id, path), _| id == scope.id() && want.contains(path));
-            for path in want {
-                let key = (scope.id().clone(), path.clone());
-                self.remote_rounds.entry(key).or_insert_with(|| {
-                    Interest::shared_view(kernel_council::rounds(cx, &path), cx)
-                });
-            }
-        }
 
         for s in session::all(cx).collect::<Vec<_>>() {
             let id = s.entity_id();

@@ -316,6 +316,21 @@ fn prompt_receipt(cx: &App, scope: &ScopeId, chat: &str, receipt: &str, cancelle
 /// What is read off the main thread by what the app knows now.
 fn job(cx: &App, scope: &ScopeId, call: &Call) -> Option<Job> {
     Some(match call {
+        Call::FileTree {
+            repo,
+            rev: None,
+            dir: None,
+        } => {
+            let (core, repo) = (crate::core(cx).clone(), repo.clone());
+            let cached = files::cached_changes(cx, scope, &repo);
+            Box::new(move || files::tree(&core, &repo, None, None, cached.as_deref()))
+        }
+        Call::CompareFiles { repo, base, target } => {
+            let (core, repo) = (crate::core(cx).clone(), repo.clone());
+            let (base, target) = (base.clone(), target.clone());
+            let cached = files::cached_changes(cx, scope, &repo);
+            Box::new(move || files::compare(&core, &repo, &base, target.as_deref(), cached))
+        }
         Call::HostUpdateStatus => {
             let status = update::host_status(cx);
             Box::new(move || status().map(Reply::HostUpdateStatus))
@@ -324,8 +339,8 @@ fn job(cx: &App, scope: &ScopeId, call: &Call) -> Option<Job> {
             let ports = crate::ports::Snapshot::capture(cx);
             Box::new(move || ports.collect().map(Reply::Ports))
         }
-        Call::ProcessLog { repo, name } => {
-            let log = proc::log_tail(cx, scope, repo, name);
+        Call::ProcessLog { repo, name, since } => {
+            let log = proc::log_tail(cx, scope, repo, name, *since);
             Box::new(move || Ok(Reply::ProcessLog(log)))
         }
         Call::RemoteInfo => {
@@ -424,7 +439,7 @@ fn dispatch_repo_read(
         } => api::quick_open_op(core, &repos, rev.as_deref(), &query, limit, id)
             .map(Reply::QuickOpen),
         Call::FileTree { repo, rev, dir } => {
-            files::tree(core, &repo, rev.as_deref(), dir.as_deref())
+            files::tree(core, &repo, rev.as_deref(), dir.as_deref(), None)
         }
         Call::ReadFile { source, image } => files::read(core, source, image),
         Call::PreviewDocs(repo) => files::preview_docs(&repo),
@@ -433,7 +448,7 @@ fn dispatch_repo_read(
         }
         Call::FilePatch(doc) => files::patch(core, doc),
         Call::CompareFiles { repo, base, target } => {
-            files::compare(core, &repo, &base, target.as_deref())
+            files::compare(core, &repo, &base, target.as_deref(), None)
         }
         Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
             paths

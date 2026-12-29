@@ -23,8 +23,12 @@ use crate::workspace::{View, Workspace};
 
 mod define;
 mod environment;
+mod log;
 pub(crate) use define::define;
 pub(crate) use environment::set as set_environment;
+pub(crate) use log::log_tail;
+use log::refresh_log;
+pub use log::{LogReply, log_in};
 
 /// The `kind` of the ask that an agent's `define` shows.
 pub const DEFINE: &str = "define";
@@ -411,54 +415,6 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
     } else if any_status {
         let _ = cx.default_global::<Procs>();
     }
-}
-
-fn log_key(repo: &str, name: &str) -> String {
-    format!("process-log:{repo}:{name}")
-}
-
-fn refresh_log(scope: &ScopeId, repo: &str, name: &str, cx: &mut App) {
-    if let Some(resource) = resource::find_named::<Vec<String>>(cx, scope, &log_key(repo, name)) {
-        resource.update(cx, |log, cx| log.refresh(cx));
-    }
-}
-
-pub fn log_in(cx: &mut App, scope: Scope, repo: &str, name: &str) -> Entity<Resource<Vec<String>>> {
-    let key = log_key(repo, name);
-    let (repo, name) = (repo.to_owned(), name.to_owned());
-    resource::named_for_view(
-        cx,
-        scope,
-        key,
-        Policy {
-            fresh_for: None,
-            poll: None,
-        },
-        vec![],
-        move |scope, cx| scope.process_log(cx, repo.clone(), name.clone()),
-    )
-}
-
-pub(crate) fn log_tail(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Vec<String> {
-    let w = Workspace::get(cx);
-    let path = w.path_key_in(scope, repo);
-    let Some(run) = get(cx, repo, name).filter(|_| paths(scope, w).any(|p| p == path)) else {
-        return vec![];
-    };
-    // JSON escaping can expand each byte sixfold.
-    let mut left: usize = 4 * 1024 * 1024;
-    let mut tail: Vec<_> = run
-        .read(cx)
-        .log
-        .iter()
-        .rev()
-        .map_while(|line| {
-            left = left.checked_sub(line.len() + 1)?;
-            Some(line.clone())
-        })
-        .collect();
-    tail.reverse();
-    tail
 }
 
 #[derive(Serialize, Deserialize)]

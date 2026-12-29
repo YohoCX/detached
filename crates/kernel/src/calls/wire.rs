@@ -223,6 +223,8 @@ pub enum Call {
     ProcessLog {
         repo: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<u64>,
     },
     Ports,
     Sessions {
@@ -417,7 +419,7 @@ impl Call {
     /// The first level of `Version` that knows the call.
     pub(super) fn level(&self) -> u32 {
         match self {
-            Self::Docs { .. } => 2,
+            Self::Docs { .. } | Self::WorksetQuery(WorksetQuery::RepoCandidates(_)) => 2,
             Self::CouncilAction {
                 action: CouncilAction::Seen,
                 ..
@@ -649,7 +651,7 @@ pub(crate) enum Reply {
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
     CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
-    ProcessLog(Vec<String>),
+    ProcessLog(proc::LogReply),
     Ports(Vec<crate::ports::Port>),
     Sessions(Vec<crate::places::SessionPlace>),
     Sharing(Sharing),

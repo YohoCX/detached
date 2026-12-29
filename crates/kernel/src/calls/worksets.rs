@@ -39,6 +39,7 @@ pub struct ProvisionPreview {
 #[derive(Serialize, Deserialize)]
 pub enum WorksetQuery {
     Candidates,
+    RepoCandidates(String),
     Preview {
         shared: Option<(String, String)>,
         requests: Vec<Request>,
@@ -194,8 +195,14 @@ impl Scope {
         })
     }
 
-    pub fn worktree_candidates(&self, cx: &App) -> Task<Result<Vec<Candidate>>> {
-        self.workset_query(cx, WorksetQuery::Candidates, |reply| match reply {
+    pub fn worktree_candidates(
+        &self,
+        cx: &App,
+        repo: Option<String>,
+    ) -> Task<Result<Vec<Candidate>>> {
+        let repo = repo.filter(|_| self.host_level() >= 2);
+        let query = repo.map_or(WorksetQuery::Candidates, WorksetQuery::RepoCandidates);
+        self.workset_query(cx, query, |r| match r {
             WorksetReply::Candidates(rows) => Some(rows),
             _ => None,
         })
@@ -372,18 +379,17 @@ impl Scope {
 }
 
 pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Reply> {
+    use WorksetQuery as Q;
+    use WorksetReply as R;
     let reply = match query {
-        WorksetQuery::Ledger => WorksetReply::Ledger(ledger::lines(core)?),
-        WorksetQuery::Usage(period) => {
-            WorksetReply::Usage(Box::new(detached_core::usage::report(core, period)?))
-        }
-        WorksetQuery::Models => WorksetReply::Models(detached_core::usage::seen_models(core)?),
-        WorksetQuery::Plan(start) => {
-            WorksetReply::Plan(sessions::plan_beginning(core, ws, &start)?)
-        }
-        WorksetQuery::Load(_) => return Err(invalid()),
-        WorksetQuery::Candidates => WorksetReply::Candidates(sessions::candidates(core, ws)?),
-        WorksetQuery::Preview { shared, requests } => WorksetReply::Preview(ProvisionPreview {
+        Q::Ledger => R::Ledger(ledger::lines(core)?),
+        Q::Usage(p) => R::Usage(Box::new(detached_core::usage::report(core, p)?)),
+        Q::Models => R::Models(detached_core::usage::seen_models(core)?),
+        Q::Plan(start) => R::Plan(sessions::plan_beginning(core, ws, &start)?),
+        Q::Load(_) => return Err(invalid()),
+        Q::Candidates => R::Candidates(sessions::candidates(core, ws)?),
+        Q::RepoCandidates(r) => R::Candidates(sessions::repo_candidates(core, ws, Path::new(&r))?),
+        Q::Preview { shared, requests } => R::Preview(ProvisionPreview {
             shared: shared.map_or(Ok(()), |(repo, branch)| {
                 check_branch(core, Path::new(&repo), &branch).map_err(|e| e.to_string())
             }),
@@ -392,36 +398,27 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
                 .map(|request| sessions::preview(core, ws, request).map_err(Refusal::from))
                 .collect(),
         }),
-        WorksetQuery::Inspect(id) => WorksetReply::Inspected(
+        Q::Inspect(id) => R::Inspected(
             sessions::cleanup_preview(core, ws, &id)?
                 .into_iter()
                 .map(|(m, p)| (m, p.map_err(|e| e.to_string())))
                 .collect(),
         ),
-        WorksetQuery::InspectTree { repo, path } => {
-            let lost = api::inspect_worktree(core, &repo, &path)?;
-            WorksetReply::TreeInspected(Box::new(lost))
+        Q::InspectTree { repo, path } => {
+            R::TreeInspected(Box::new(api::inspect_worktree(core, &repo, &path)?))
         }
-        WorksetQuery::DeletePreview(ids) => {
-            WorksetReply::Deletions(sessions::delete_preview(core, ws, &ids)?)
+        Q::DeletePreview(ids) => R::Deletions(sessions::delete_preview(core, ws, &ids)?),
+        Q::Overlaps { session, repos } => R::Overlaps(sessions::overlaps(core, &session, &repos)?),
+        Q::Compare(member) => R::Compared(api::compare_session_base(core, &member)?),
+        Q::Commits { repo, base } => R::Commits(api::range_log(core, &repo, &base, "HEAD")?),
+        Q::AssemblyRepositories => {
+            R::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)
         }
-        WorksetQuery::Overlaps { session, repos } => {
-            WorksetReply::Overlaps(sessions::overlaps(core, &session, &repos)?)
+        Q::PreviewAssembly { id, act } => {
+            R::AssemblyPreview(sessions::preview_assembly(core, ws, &id, &act)?)
         }
-        WorksetQuery::Compare(member) => {
-            WorksetReply::Compared(api::compare_session_base(core, &member)?)
-        }
-        WorksetQuery::Commits { repo, base } => {
-            WorksetReply::Commits(api::range_log(core, &repo, &base, "HEAD")?)
-        }
-        WorksetQuery::AssemblyRepositories => {
-            WorksetReply::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)
-        }
-        WorksetQuery::PreviewAssembly { id, act } => {
-            WorksetReply::AssemblyPreview(sessions::preview_assembly(core, ws, &id, &act)?)
-        }
-        WorksetQuery::Tasks => WorksetReply::Tasks(tasks::all(core, ws)?),
-        WorksetQuery::FinishDraft(id) => WorksetReply::FinishDraft(finish::draft(core, ws, &id)?),
+        Q::Tasks => R::Tasks(tasks::all(core, ws)?),
+        Q::FinishDraft(id) => R::FinishDraft(finish::draft(core, ws, &id)?),
     };
     Ok(Reply::Workset(reply))
 }

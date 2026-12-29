@@ -724,3 +724,98 @@ fn cancel_all_stops_running_hooks_and_clears_queue(cx: &mut TestAppContext) {
             .is_empty()
     );
 }
+
+#[gpui::test]
+fn hooks_skip_scanning_plugins_when_none_are_enabled(cx: &mut TestAppContext) {
+    use detached_core::types::{Pipeline, PipelineStatus, Project};
+
+    let sb = Sandbox::new();
+    let write_plugin = |id: &str, extra: &str| {
+        let dir = sb.path(&format!("src/{id}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!("detached = 2\nid = \"{id}\"\nname = \"{id}\"\n{extra}"),
+        )
+        .unwrap();
+        dir
+    };
+    let off = write_plugin(
+        "off-hook",
+        "[[hooks]]\nid = \"h\"\non = [\"branch.created\", \"pipeline.failed\"]\nrun = [\"true\"]\n",
+    );
+    plugins::install(&sb.state, &off, &PluginScope::Global).unwrap();
+    fs::create_dir_all(sb.state.config_dir.join("plugins/stray-global")).unwrap();
+    let ws_off = sb.state.save_workspace("Off".into(), None).unwrap();
+    let ws_on = sb.state.save_workspace("On".into(), None).unwrap();
+    let ws_stray = sb.state.data_dir.join("workspaces").join(&ws_off);
+    fs::create_dir_all(ws_stray.join("plugins/stray-ws")).unwrap();
+    let on_src = write_plugin("ws-hook", "");
+
+    let Sandbox { dir: _dir, state } = sb;
+    let state = Arc::new(state);
+    cx.update(|cx| crate::init(state.clone(), cx));
+    wait_until(cx, |cx| {
+        crate::settings::loaded(cx) && !invalidate::rescanning(cx) && crate::blocking::idle(cx)
+    });
+    assert!(!plugins::log::scan_path(&state).exists());
+
+    let fire_both = |ws: &str, id: u64, cx: &mut TestAppContext| {
+        let failed = Pipeline {
+            id,
+            workflow_id: None,
+            project: Project {
+                host: "gitlab.example".into(),
+                path: "group/app".into(),
+            },
+            status: PipelineStatus::Failed,
+            ref_: "main".into(),
+            sha: "deadbeef".into(),
+            source: "push".into(),
+            created: 1,
+            started: None,
+            finished: None,
+            web_url: "https://gitlab.example/group/app/-/pipelines/1".into(),
+            cancellable: false,
+            retryable: false,
+        };
+        cx.update(|cx| {
+            branch_created(ws, "/tmp/repo", "feat/x", "main", cx);
+            observe_forge(
+                ws,
+                "/tmp/repo",
+                None,
+                &ForgeView::Pipelines(vec![failed]),
+                cx,
+            );
+        });
+        wait_until(cx, crate::blocking::idle);
+        cx.run_until_parked();
+        wait_until(cx, crate::blocking::idle);
+    };
+    fire_both("", 1, cx);
+    assert!(
+        !plugins::log::scan_path(&state).exists(),
+        "hooks scanned plugins with none enabled"
+    );
+
+    let (core, ws) = (state.clone(), ws_on.clone());
+    let enable = cx.update(|cx| {
+        crate::blocking::run(cx, move || {
+            let p = plugins::install(&core, &on_src, &PluginScope::Workspace(ws)).unwrap();
+            plugins::set_on(&core, &p, true).unwrap();
+            plugins::accept(&core, &p).unwrap();
+        })
+    });
+    cx.foreground_executor().block_test(enable);
+    wait_until(cx, |cx| {
+        plugins::has_enabled(crate::settings::Settings::get(cx), Some(&ws_on))
+            && crate::blocking::idle(cx)
+    });
+    fire_both(&ws_off, 2, cx);
+    let log = fs::read_to_string(plugins::log::scan_path(&state)).unwrap_or_default();
+    assert!(
+        !log.contains("stray-ws"),
+        "hooks scanned a workspace with no enabled plugins:\n{log}"
+    );
+}

@@ -44,12 +44,18 @@ pub(super) struct Snapshot {
     pub(super) listing: Arc<Listing>,
     pub(super) statuses: Arc<Statuses>,
     pub(super) settings: SettingsView,
+    pub(super) chats: BTreeMap<String, chat::Snapshot>,
+    pub(super) transcripts: ChatDeltas,
+    #[serde(flatten)]
+    pub(super) rest: Arc<Rest>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Rest {
     pub(super) agents: agents::Projection,
     pub(super) ops: Vec<Op>,
     pub(super) processes: Vec<RunView>,
     pub(super) devices: Option<Devices>,
-    pub(super) chats: BTreeMap<String, chat::Snapshot>,
-    pub(super) transcripts: ChatDeltas,
     pub(super) councils: council::Projection,
     pub(super) waiting: waiting::Snapshot,
     pub(super) acceptance: acceptance::Snapshot,
@@ -129,12 +135,13 @@ pub(crate) fn changes<'a, V: Clone + PartialEq + 'a>(
 }
 
 impl Snapshot {
-    /// `last` still has the listing and the statuses, unless they `moved`.
+    /// `last` still has the listing and statuses unless `moved`, and non-chat parts unless `other`.
     pub(super) fn capture(
         scope: &ScopeId,
         transcripts: &mut Transcripts,
         last: Option<&Self>,
         moved: bool,
+        other: bool,
         cx: &App,
     ) -> Option<Self> {
         let (listing, statuses) = match last {
@@ -150,31 +157,42 @@ impl Snapshot {
             Some(last) if last.settings.0 == revision => last.settings.clone(),
             _ => (revision, Arc::new((**settings).clone())),
         };
-        let snapshot = Self {
+        let chats = chat::capture(scope, transcripts, cx);
+        let chat_deltas = std::mem::take(&mut transcripts.chats);
+        let full = other || last.is_none();
+        let rest = match last {
+            Some(last) if !full => last.rest.clone(),
+            _ => Arc::new(Rest {
+                agents: agents::Projection::capture(cx),
+                ops: Activity::global(cx)
+                    .read(cx)
+                    .ops_in(scope)
+                    .cloned()
+                    .collect(),
+                processes: proc::capture(scope, cx),
+                devices: devices::snapshot(cx),
+                councils: council::Projection::capture(scope, cx),
+                waiting: waiting::capture(scope, transcripts, cx),
+                acceptance: acceptance::capture(scope, cx),
+                fixes: fixes::capture(scope, transcripts, cx),
+                messages: inbox::capture(scope, transcripts, cx),
+                history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
+                recorded: cx.try_global::<Recorded>().map_or(0, |r| r.0),
+                shells: Some(pty::capture(scope, cx)),
+            }),
+        };
+        // Only prune baselines when every subsystem's transcripts were visited.
+        if full {
+            transcripts.retain_seen();
+        }
+        Some(Self {
             listing,
             statuses,
             settings,
-            agents: agents::Projection::capture(cx),
-            ops: Activity::global(cx)
-                .read(cx)
-                .ops_in(scope)
-                .cloned()
-                .collect(),
-            processes: proc::capture(scope, cx),
-            devices: devices::snapshot(cx),
-            chats: chat::capture(scope, transcripts, cx),
-            transcripts: std::mem::take(&mut transcripts.chats),
-            councils: council::Projection::capture(scope, cx),
-            waiting: waiting::capture(scope, transcripts, cx),
-            acceptance: acceptance::capture(scope, cx),
-            fixes: fixes::capture(scope, transcripts, cx),
-            messages: inbox::capture(scope, transcripts, cx),
-            history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
-            recorded: cx.try_global::<Recorded>().map_or(0, |r| r.0),
-            shells: Some(pty::capture(scope, cx)),
-        };
-        transcripts.retain_seen();
-        Some(snapshot)
+            chats,
+            transcripts: chat_deltas,
+            rest,
+        })
     }
 
     /// `mail`: the client takes the messages in parts.
@@ -184,34 +202,68 @@ impl Snapshot {
             false => changes(&*before.statuses, &*self.statuses),
         };
         let listed = Arc::ptr_eq(&self.listing, &before.listing) || self.listing == before.listing;
-        Patch {
+        let mut patch = Patch {
             transcripts: self.transcripts.clone(),
             chats: changes(&before.chats, &self.chats),
-            councils: self.councils.patch(&before.councils),
-            acceptance: (before.acceptance != self.acceptance).then(|| self.acceptance.clone()),
-            fixes: (before.fixes != self.fixes).then(|| self.fixes.clone()),
-            messages: (!mail && before.messages != self.messages).then(|| self.messages.clone()),
-            mail: match mail {
-                true => self.messages.patch(&before.messages),
-                false => inbox::Patch::default(),
-            },
-            waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
-            history_changed: before.history != self.history,
-            recorded: before.recorded != self.recorded,
-            shells: (before.shells != self.shells)
-                .then(|| self.shells.clone())
-                .flatten(),
             listing: (!listed).then(|| self.listing.clone()),
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
-            agents: (before.agents != self.agents).then(|| self.agents.clone()),
-            ops: (before.ops != self.ops).then(|| self.ops.clone()),
-            processes: (before.processes != self.processes).then(|| self.processes.clone()),
-            devices: self
+            ..Patch::default()
+        };
+        if !Arc::ptr_eq(&self.rest, &before.rest) {
+            let (r, br) = (&*self.rest, &*before.rest);
+            patch.councils = r.councils.patch(&br.councils);
+            patch.acceptance = (br.acceptance != r.acceptance).then(|| r.acceptance.clone());
+            patch.fixes = (br.fixes != r.fixes).then(|| r.fixes.clone());
+            patch.messages = (!mail && br.messages != r.messages).then(|| r.messages.clone());
+            patch.mail = match mail {
+                true => r.messages.patch(&br.messages),
+                false => inbox::Patch::default(),
+            };
+            patch.waiting = (br.waiting != r.waiting).then(|| r.waiting.clone());
+            patch.history_changed = br.history != r.history;
+            patch.recorded = br.recorded != r.recorded;
+            patch.shells = (br.shells != r.shells).then(|| r.shells.clone()).flatten();
+            patch.agents = (br.agents != r.agents).then(|| r.agents.clone());
+            patch.ops = (br.ops != r.ops).then(|| r.ops.clone());
+            patch.processes = (br.processes != r.processes).then(|| r.processes.clone());
+            patch.devices = r
                 .devices
                 .as_ref()
-                .filter(|_| before.devices != self.devices)
-                .cloned(),
+                .filter(|_| br.devices != r.devices)
+                .cloned();
+        }
+        patch
+    }
+
+    fn into_patch(self) -> Patch {
+        let rest = Arc::unwrap_or_clone(self.rest);
+        Patch {
+            listing: Some(self.listing),
+            statuses: Arc::unwrap_or_clone(self.statuses)
+                .into_iter()
+                .map(|(path, status)| (path, Some(status)))
+                .collect(),
+            settings: Some(self.settings),
+            agents: Some(rest.agents),
+            ops: Some(rest.ops),
+            processes: Some(rest.processes),
+            devices: rest.devices,
+            waiting: Some(rest.waiting),
+            acceptance: Some(rest.acceptance),
+            fixes: Some(rest.fixes),
+            messages: Some(rest.messages),
+            mail: inbox::Patch::default(),
+            councils: rest.councils.full(),
+            history_changed: false,
+            recorded: false,
+            shells: rest.shells,
+            transcripts: self.transcripts,
+            chats: self
+                .chats
+                .into_iter()
+                .map(|(id, chat)| (id, Some(chat)))
+                .collect(),
         }
     }
 }
@@ -225,36 +277,7 @@ pub(super) fn apply(
 ) -> Result<Option<Devices>> {
     let id = scope.id();
     let (mut patch, fresh) = match body {
-        Body::Snapshot(snapshot) => (
-            Patch {
-                listing: Some(snapshot.listing),
-                statuses: Arc::unwrap_or_clone(snapshot.statuses)
-                    .into_iter()
-                    .map(|(path, status)| (path, Some(status)))
-                    .collect(),
-                settings: Some(snapshot.settings),
-                agents: Some(snapshot.agents),
-                ops: Some(snapshot.ops),
-                processes: Some(snapshot.processes),
-                devices: snapshot.devices,
-                waiting: Some(snapshot.waiting),
-                acceptance: Some(snapshot.acceptance),
-                fixes: Some(snapshot.fixes),
-                messages: Some(snapshot.messages),
-                mail: inbox::Patch::default(),
-                councils: snapshot.councils.full(),
-                history_changed: false,
-                recorded: false,
-                shells: snapshot.shells,
-                transcripts: snapshot.transcripts,
-                chats: snapshot
-                    .chats
-                    .into_iter()
-                    .map(|(id, chat)| (id, Some(chat)))
-                    .collect(),
-            },
-            true,
-        ),
+        Body::Snapshot(snapshot) => (snapshot.into_patch(), true),
         Body::Update(patch) => (*patch, false),
         Body::Pulse | Body::Refused(_) => return Ok(None),
     };

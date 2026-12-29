@@ -2232,3 +2232,51 @@ fn listing_and_chat_repos_avoid_duplicate_worktree_lists_and_rev_parse() {
     );
     assert_eq!(rp, 0, "rev-parse calls in chat_repos:\n{}", ran.join("\n"));
 }
+
+#[test]
+fn candidates_skips_status_for_refused_worktrees() {
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    let api = sb.clone_pair("api");
+    sb.state
+        .add_folder(Some(ws.clone()), api.display().to_string())
+        .unwrap();
+    let add = |name: &str| {
+        let tree = sb.path(name);
+        sb.git(
+            &api,
+            &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+        );
+        tree
+    };
+    let taken = add("taken");
+    adopt(&sb.state, &ws, "Taken", &[taken.display().to_string()]).unwrap();
+    let locked = add("locked");
+    sb.git(&api, &["worktree", "lock", locked.to_str().unwrap()]);
+    let free = add("free");
+    fs::write(free.join("draft.txt"), "draft\n").unwrap();
+
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let rows = candidates(&sb.state, &ws).unwrap();
+    assert_eq!(rows.len(), 3);
+    let by_branch = |b: &str| {
+        rows.iter()
+            .find(|r| r.branch.as_deref() == Some(b))
+            .unwrap()
+    };
+    assert!(by_branch("taken").refusal.is_some() && by_branch("taken").changes.is_none());
+    assert!(by_branch("locked").refusal.is_some() && by_branch("locked").changes.is_none());
+    assert!(by_branch("free").refusal.is_none() && by_branch("free").changes == Some(1));
+    let ran = fs::read_to_string(&trace).unwrap_or_default();
+    let statuses = ran
+        .lines()
+        .filter(|l| l.contains("built-in: git status"))
+        .count();
+    assert_eq!(statuses, 1, "{statuses} git status runs:\n{ran}");
+}
