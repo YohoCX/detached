@@ -31,12 +31,18 @@ pub(super) struct RunForm {
 struct RunVariable {
     key: Entity<FieldState>,
     value: Entity<FieldState>,
+    /// Put back from the last run: while empty it is not sent.
+    kept: bool,
     _changes: [Subscription; 2],
 }
 
 impl RunVariable {
+    fn name(&self, cx: &App) -> String {
+        self.key.read(cx).value().trim().to_owned()
+    }
+
     fn missing_key(&self, cx: &App) -> bool {
-        self.key.read(cx).value().trim().is_empty() && !self.value.read(cx).value().is_empty()
+        self.name(cx).is_empty() && !self.value.read(cx).value().is_empty()
     }
 }
 
@@ -166,6 +172,11 @@ impl Pipelines {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RunVariable {
+        let kept = default_key.is_some();
+        let hint = match kept {
+            true => "Not sent while empty",
+            false => "Value",
+        };
         let key = cx.new(|cx| {
             let f = FieldState::new(window, cx).placeholder("Key");
             match default_key {
@@ -173,12 +184,13 @@ impl Pipelines {
                 None => f,
             }
         });
-        let value = cx.new(|cx| FieldState::new(window, cx).placeholder("Value"));
+        let value = cx.new(|cx| FieldState::new(window, cx).placeholder(hint));
         let changes =
             [&key, &value].map(|input| cx.subscribe(input, |_, _, _: &FieldEvent, cx| cx.notify()));
         RunVariable {
             key,
             value,
+            kept,
             _changes: changes,
         }
     }
@@ -248,22 +260,14 @@ impl Pipelines {
             .and_then(|ix| f.workflows.get(ix))
             .filter(|_| f.github)
             .map(|w| w.id.clone());
-        let variables: Vec<(String, String)> = f
-            .vars
-            .iter()
-            .map(|var| {
-                (
-                    var.key.read(cx).value().to_string(),
-                    var.value.read(cx).value().to_string(),
-                )
-            })
-            .filter(|(k, _)| !k.trim().is_empty())
+        let named = || f.vars.iter().filter(|var| !var.name(cx).is_empty());
+        let variables = named()
+            .map(|var| (var, var.value.read(cx).value().to_string()))
+            .filter(|(var, value)| !(var.kept && value.is_empty()))
+            .map(|(var, value)| (var.name(cx), value))
             .collect();
         // Persist variable keys only; never persist values as they may be secrets.
-        let keys: Vec<String> = variables
-            .iter()
-            .map(|(k, _)| k.trim().to_string())
-            .collect();
+        let keys: Vec<String> = named().map(|var| var.name(cx)).collect();
         ui_state::set(&var_keys_key(&project), keys, cx);
         if let Some(workflow) = &workflow {
             ui_state::set(&workflow_key(&project), workflow, cx);
