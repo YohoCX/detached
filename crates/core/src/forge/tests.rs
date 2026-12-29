@@ -1073,9 +1073,14 @@ fn job_log_pages_send_bounded_ranges_on_gitlab_and_github() {
             Provider::GitlabSelfHosted,
             fake.gitlab(),
             "Fake GL",
-            "gl-tok",
+            "gitlab-token",
         ),
-        (Provider::GithubEnterprise, fake.ghe(), "Fake GH", "gh-tok"),
+        (
+            Provider::GithubEnterprise,
+            fake.ghe(),
+            "Fake GH",
+            "ghe-token",
+        ),
     ] {
         crate::accounts::save(
             &sb.state,

@@ -254,12 +254,17 @@ impl Shell {
         }
         if std::mem::take(&mut self.open_labels) {
             // Wait for a closing overlay or moved focus to paint before reading targets.
-            window.on_next_frame(|window, cx| {
+            window.defer(cx, |window, cx| {
                 if keymap::navigating(window)
                     && !cx.has_active_drag()
+                    && !window::covered(window, cx)
+                    && !crate::tour::runs(window, cx)
                     && let Some(shell) = super::shell(window, cx)
                 {
-                    shell.update(cx, |s, cx| s.labels.open(window, cx));
+                    shell.update(cx, |s, cx| {
+                        s.labels.open(window, cx);
+                        cx.notify();
+                    });
                     window.refresh();
                 }
             });
@@ -296,7 +301,8 @@ impl Shell {
         div()
             .key_context(keymap::CONTEXT)
             .track_focus(&self.focus)
-            .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
+            .capture_any_mouse_down(cx.listener(|this, e, w, cx| {
+                window::note_mouse(e, w, cx);
                 keymap::DoubleShift::reset(cx);
                 if this.labels.clear() {
                     w.refresh();

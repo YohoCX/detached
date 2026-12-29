@@ -215,6 +215,7 @@ impl JiraView {
                 _ => None,
             },
         );
+        let since = crate::window::Since::now(window, cx);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = fetch.await;
             _ = this.update(cx, |this, cx| {
@@ -250,7 +251,10 @@ impl JiraView {
                         many => {
                             let shown = this
                                 .update_in(cx, |this, window, cx| {
-                                    if this.mode == ViewMode::Board && this.shows(&card) {
+                                    if this.mode == ViewMode::Board
+                                        && this.shows(&card)
+                                        && since.here(window, cx)
+                                    {
                                         let name = format!("Move {key} to {}", target_col.name);
                                         this.choose(card, name, target_col_ix, many, window, cx);
                                         true

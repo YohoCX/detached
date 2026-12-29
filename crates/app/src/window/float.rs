@@ -11,6 +11,7 @@ use gpui_kit::{
 use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
 
+use crate::dock::{focus_blocked, register_focus_blocker};
 use crate::pages::{self, OverHost, Page};
 
 /// Pages of plain rows; the others draw only what is in view and need all the room.
@@ -137,7 +138,7 @@ struct Floats {
 impl Global for Floats {}
 
 pub(crate) fn register(cx: &mut App) {
-    crate::dock::register_focus_blocker(cx, "window.float", is_covered);
+    register_focus_blocker(cx, "window.float", is_covered);
     pages::set_over_host(
         cx,
         OverHost {
@@ -407,10 +408,19 @@ pub(crate) fn is_afloat(name: &str, cx: &App) -> bool {
     floats.any(|float| float.read(cx).shown.as_ref().is_some_and(|s| s.0 == name))
 }
 
+pub(super) fn blocked(cx: &App) -> bool {
+    focus_blocked(cx)
+}
+
 fn is_covered(cx: &App) -> bool {
+    let Some(window) = kernel::workspace::window(cx) else {
+        return false;
+    };
+    if super::covered_in(window, cx) {
+        return true;
+    }
     let floats = cx.try_global::<Floats>();
-    let window = kernel::workspace::window(cx);
-    let float = floats.and_then(|f| f.windows.get(&window?)?.upgrade());
+    let float = floats.and_then(|f| f.windows.get(&window)?.upgrade());
     float.is_some_and(|float| {
         let float = float.read(cx);
         float.shown.is_some() || float.over.is_some() || float.peek.is_some()

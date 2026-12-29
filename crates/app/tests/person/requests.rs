@@ -624,3 +624,39 @@ fn a_hidden_request_failure_notifies_without_reopening_and_names_its_workspace_r
     me.sees("Approve");
     me.sees("Retry payments");
 }
+
+#[test]
+fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() {
+    let (me, _topic) = &mut changes(Place::Here);
+    asks(me);
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees_no("New merge requests");
+    me.sees("Merge request !1 created in api");
+    me.sees("Merge request !1 created in web");
+
+    let (me, topic) = &mut changes(Place::Here);
+    asks(me);
+    me.types("Keep these words");
+    topic.forge.holds(Some("/merge_requests"));
+    topic.forge.fail("/merge_requests");
+    me.press("Create");
+    me.press("Hide");
+    me.sees_no("New merge requests");
+    me.press_field("Message");
+    me.types("still in chat");
+    topic.forge.holds(None);
+    me.sees("Could not create merge request");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("New merge requests"),
+        0,
+        "hidden failed MR form popped over chat{}",
+        look.describe()
+    );
+    me.finds_written("still in chat");
+
+    topic.forge.fail("");
+    asks(me);
+    me.finds_written("Keep these words");
+}

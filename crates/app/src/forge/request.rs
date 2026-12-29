@@ -463,7 +463,7 @@ impl Form {
             match went {
                 Ok(mr) => {
                     self.lines.retain(|line| line.repo != *repo);
-                    if !shown {
+                    if !shown || several {
                         created(&self.scope, &self.session, repo, mr, several, cx);
                     }
                 }

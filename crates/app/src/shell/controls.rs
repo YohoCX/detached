@@ -17,6 +17,7 @@ pub(super) fn shell(window: &Window, cx: &App) -> Option<Entity<Shell>> {
 }
 
 pub(crate) fn label_key(key: &gpui_kit::Keystroke, w: &mut Window, cx: &mut App) {
+    crate::window::note_key(key, w, cx);
     if let Some(shell) = shell(w, cx)
         && shell.read(cx).labels.is_open()
     {
