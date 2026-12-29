@@ -31,10 +31,8 @@ pub fn links(mr: &MergeRequest) -> Links {
     }
 }
 
-/// `!N` on GitLab, `#N` on GitHub.
 pub fn number(mr: &MergeRequest) -> String {
-    let sign = if is_gitlab(mr) { '!' } else { '#' };
-    format!("{sign}{}", mr.number)
+    mr.label()
 }
 
 /// The title without a draft's `Draft:`, `[draft]` or `(draft)`.

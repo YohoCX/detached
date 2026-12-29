@@ -479,3 +479,20 @@ everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
     me.sees_no("500");
     me.sees("README.md");
 });
+
+everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.press("github");
+    me.press("gitlab");
+    me.press("Create");
+    me.sees("!1 is open already for this branch");
+    me.sees_no("New merge request");
+    let repo = me.sb.path("repos/gitlab");
+    me.sb.commit(&repo, "late.txt", "late\n", "late work");
+    me.press("Create");
+    me.sees("1 commit is not pushed");
+    me.sees_no("New merge request");
+    assert!(forge.writes().is_empty());
+});

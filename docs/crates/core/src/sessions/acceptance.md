@@ -70,7 +70,8 @@ the branch's menu ("Merge into main") merge the reviewed commits locally or reba
 - Once the session branch moves during a rebase, the fast-forward finishes even if cancelled.
 - Publish pushes with `--no-verify` unless Git LFS is in play, which needs a trusted checkout.
   The push remote must have exactly one push URL; a new branch gets its upstream after the push.
-  An open MR for the branch with another target is an error.
+  An open MR for the branch with another target or other words is an error; the same words are one
+  sent again.
 - Drafts write the tree from a copy of the index into a temporary object store, so the checkout,
   index and object store are untouched. Patches over 128 KiB are refused. After the turn and on
   refresh a changed pair marks the draft stale and hides Copy message; unstaged edits do not.

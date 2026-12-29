@@ -22,6 +22,7 @@ use kernel::workset::acceptance;
 use kernel::workset::requests::{self, Opened};
 use kernel::workspace::Workspace;
 use kit::controls::{AreaState, FieldEvent, FieldState};
+use kit::fmt::count;
 use serde::{Deserialize, Serialize};
 
 use super::failed;
@@ -267,9 +268,16 @@ impl Form {
             let why = rows.and_then(Known::error).unwrap_or(NOT_PUSHED);
             return Way::No(why.into());
         }
+        if status.ahead > 0 {
+            let commits = count(status.ahead as usize, "commit is", "commits are");
+            return Way::No(format!("{commits} not pushed"));
+        }
         match &line.new {
             Some((branch, new)) if Some(branch) == status.branch.as_ref() => match new {
-                Ok(new) => Way::Pushed(new),
+                Ok(new) => match &new.open {
+                    Some(mr) => Way::No(format!("{mr} is open already for this branch")),
+                    None => Way::Pushed(new),
+                },
                 Err(why) => Way::No(why.clone()),
             },
             _ => Way::Unread,

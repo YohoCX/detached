@@ -51,7 +51,7 @@ fn mr_state(s: &str) -> MrState {
     }
 }
 
-fn draft_title(t: &str, draft: bool) -> String {
+pub(super) fn draft_title(t: &str, draft: bool) -> String {
     let lower = t.to_ascii_lowercase();
     let bare = ["draft:", "[draft]", "(draft)"]
         .iter()
@@ -552,7 +552,12 @@ impl Forge for GitLab {
         let v = self
             .api
             .send("POST", &format!("{}/merge_requests", pr(source)), Some(b))?;
-        self.mr(p, v["iid"].as_u64().unwrap_or_default())
+        let number = v["iid"].as_u64().unwrap_or_default();
+        let made = |_| {
+            let at = (number, &v["web_url"]);
+            made(&self.api.account, (p, source), branch, input, at)
+        };
+        Ok(self.mr(p, number).unwrap_or_else(made))
     }
 
     fn pipelines(
@@ -680,7 +685,7 @@ impl Forge for GitLab {
         Ok(vec![])
     }
 
-    fn run(&self, input: &RunPipeline) -> Result<Pipeline> {
+    fn run(&self, input: &RunPipeline) -> Result<Option<Pipeline>> {
         let variables: Vec<Value> = input
             .variables
             .iter()
@@ -692,6 +697,6 @@ impl Forge for GitLab {
             &format!("{}/pipeline", pr(&input.project)),
             Some(body),
         )?;
-        Ok(pipeline(&input.project, &v))
+        Ok(Some(pipeline(&input.project, &v)))
     }
 }

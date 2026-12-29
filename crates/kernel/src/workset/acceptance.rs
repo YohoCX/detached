@@ -80,6 +80,9 @@ pub struct Run {
     pub results: Vec<(Selection, Action, Outcome)>,
     #[serde(default)]
     pub drafts: HashMap<String, Draft>,
+    /// How many have ended; an older machine does not count them.
+    #[serde(default)]
+    pub ended: u64,
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -366,6 +369,7 @@ pub(crate) fn start(
                         r.results.push((row, action, outcome));
                     }
                     r.running = false;
+                    r.ended += 1;
                     cx.notify();
                 });
                 cx.global_mut::<Runs>();
@@ -636,6 +640,17 @@ mod tests {
         assert_eq!(results, cx.read(|cx| host_result.read(cx).results.clone()));
         assert!(matches!(results[0].2, Outcome::Merged));
         assert!(matches!(results[1].2, Outcome::Failed(_)));
+        // The same failure once more is told as soon as it is there.
+        let (tx, told) = std::sync::mpsc::channel();
+        let from = client.executor().now();
+        client.update(|cx| {
+            let rows = vec![rows[1].clone()];
+            let again =
+                crate::workset::requests::open_requests(cx, &scope, &set.id, rows, Action::Merge);
+            crate::spawn(cx, async move |_| _ = tx.send(again.await.is_ok())).detach();
+        });
+        wait_until(&mut client, |_| told.try_recv().is_ok());
+        assert!(client.executor().now() - from < Duration::from_secs(5));
         let task = cx.update(|cx| {
             let core = crate::core(cx).clone();
             blocking::run(cx, move || {

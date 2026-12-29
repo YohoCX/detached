@@ -634,7 +634,7 @@ pub fn workflows(s: &AppState, repo: &str, project: &Project) -> Result<Vec<Work
     forge::workflows(s, Path::new(repo), project)
 }
 
-pub fn run_pipeline(s: &AppState, repo: &str, input: &RunPipeline) -> Result<Pipeline> {
+pub fn run_pipeline(s: &AppState, repo: &str, input: &RunPipeline) -> Result<Option<Pipeline>> {
     forge::run_pipeline(s, Path::new(repo), input)
 }
 
