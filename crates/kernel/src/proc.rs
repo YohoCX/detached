@@ -55,7 +55,7 @@ pub struct Proc {
     pub log: VecDeque<String>,
     /// The last line of the log has not ended.
     open: bool,
-    workspace: String,
+    pub workspace: String,
     log_revision: u64,
     mirrored_running: Option<bool>,
     run: Option<Run>,

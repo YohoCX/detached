@@ -21,7 +21,8 @@ pub(crate) use chats::{
     focus as focus_chat, has_chat, show_first,
 };
 pub(crate) use closing::{
-    close_chat, close_chat_later, close_chat_there, close_docs_where, remove_doc, running,
+    close_chat, close_chat_later, close_chat_there, close_docs_where, close_window, confirm_leave,
+    remove_doc, running,
 };
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
@@ -58,10 +59,8 @@ pub(crate) use terminals::{
 
 use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
-};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::base::dock::{
     DockArea, DockEvent, DockPlacement, NodeId, PaneNode, PaneRef, Panel, PanelId, PanelState,

@@ -67,6 +67,12 @@ fn register_hosts(cx: &mut App) {
                 })
             },
             main_window: window::main_window,
+            show: |cx| {
+                let shown = crate::owner::show(crate::owner::current_display(), cx);
+                cx.spawn(async move |_| {
+                    _ = shown.await;
+                })
+            },
         },
     );
     dock::register_close_policy(
@@ -360,7 +366,7 @@ impl Shell {
                 crate::sessions::talk(window, cx);
             }
             Event::Raised => window.activate_window(),
-            Event::Homeless => window.remove_window(),
+            Event::Homeless => dock::close_window(window, cx),
             Event::Changed(_) | Event::Status(_) => {
                 self.invalidate_all();
                 cx.notify();
@@ -385,6 +391,7 @@ impl Shell {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::owner::clear_stay(cx);
         crate::appearance::init(cx);
         appearance::follow(window, cx);
         let workspace = Workspace::global(cx);

@@ -121,8 +121,13 @@ impl HostUpdates {
     fn question(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let local = self.scope.id().is_local();
         let ends = match local {
-            true => "This closes the window and ends running turns and terminals.",
-            false => "Running turns and terminals on it end, and this window waits for it.",
+            true => match crate::dock::running(cx) {
+                live if !live.is_empty() => {
+                    format!("This closes the window and ends {}.", live.join(", "))
+                }
+                _ => "This closes the window.".into(),
+            },
+            false => "Running turns and terminals on it end, and this window waits for it.".into(),
         };
         let (text, yes) = match self.asks.as_ref()? {
             HostAction::Install { version } => {

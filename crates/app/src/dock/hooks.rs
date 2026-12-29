@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use futures::channel::oneshot::{Receiver, channel};
 use gpui_kit::base::dock::NodeId;
-use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, SharedString, Window};
+use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, SharedString, Task, Window};
 use kernel::calls::ScopeId;
 use kit::controls::Menu;
 
@@ -21,6 +21,7 @@ pub(crate) struct ShellHost {
     pub enter_session: fn(&mut Window, &mut App),
     pub active_view: fn(&App) -> Option<HostView>,
     pub main_window: fn(&App) -> Option<AnyWindowHandle>,
+    pub show: fn(&mut App) -> Task<()>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,7 +57,7 @@ pub(crate) type NewTabBuilder = fn(Menu, PaneTarget, &mut App) -> Menu;
 /// The workspace, the mission, the folder and the number of a chat on screen.
 pub(crate) type SeenChat = (ScopeId, String, String, u32);
 pub(crate) type ChatVisibilityFn = fn(&[SeenChat], &mut App);
-pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
+pub(crate) type LiveWorkFn = fn(Option<&ScopeId>, &App) -> Vec<String>;
 pub(crate) type FocusBlockerFn = fn(&App) -> bool;
 /// What is asked before work or changes go. `Ok(true)` is `keep`, the button that loses nothing.
 pub(crate) struct Question {
@@ -192,6 +193,13 @@ pub(super) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     (host.main_window)(cx)
 }
 
+pub(super) fn show_window(cx: &mut App) -> Task<()> {
+    match cx.try_global::<Hooks>().and_then(|h| h.shell) {
+        Some(host) => (host.show)(cx),
+        None => Task::ready(()),
+    }
+}
+
 pub(super) fn quits_on_close(cx: &App) -> bool {
     cx.try_global::<Hooks>()
         .and_then(|h| h.close_policy)
@@ -262,11 +270,11 @@ pub(super) fn chat_visibility(shown: &[SeenChat], cx: &mut App) {
     }
 }
 
-pub(super) fn live_work(cx: &App) -> Vec<String> {
+pub(super) fn live_work(scope: Option<&ScopeId>, cx: &App) -> Vec<String> {
     cx.try_global::<Hooks>().map_or_else(Vec::new, |h| {
         h.live_work
             .iter()
-            .flat_map(|(_, provider)| provider(cx))
+            .flat_map(|(_, provider)| provider(scope, cx))
             .collect()
     })
 }

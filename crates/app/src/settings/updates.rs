@@ -16,7 +16,7 @@ use kit::patterns::{Setting, banner, setting, settings, settings_page};
 
 use super::cli::{Cli, cli};
 use crate::window::confirm;
-use crate::{actions, dock, pages, terminal, util};
+use crate::{actions, dock, pages, util};
 
 pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
     let core = kernel::core(cx).clone();
@@ -54,13 +54,9 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
-fn live(cx: &App) -> Vec<String> {
-    [dock::running(cx), terminal::live(cx)].concat()
-}
-
 /// Installs the update that is ready, asking first when that ends something.
 pub(crate) fn restart_asking(w: &mut Window, cx: &mut App) {
-    let live = live(cx);
+    let live = dock::running(cx);
     if live.is_empty() {
         return restart(w, cx);
     }
@@ -112,7 +108,7 @@ impl Updates {
             button(id, label).on_click(move |_, _, cx| Update::global(cx).update(cx, f))
         };
         let ask = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            let live = live(cx);
+            let live = dock::running(cx);
             match live.is_empty() {
                 true => restart(w, cx),
                 false => this.warning = Some(live),

@@ -282,3 +282,90 @@ fn a_graphical_launch_hands_off_and_a_restarted_host_reclaims_the_socket() {
     let restarted = claim_or_handoff(data, true, &[]).unwrap().unwrap();
     assert_eq!(restarted.path(), socket);
 }
+
+#[gpui_kit::test]
+fn keeping_work_in_the_background_survives_an_ask_window(cx: &mut TestAppContext) {
+    use gpui_kit::{AppContext as _, Context, IntoElement, Render, WindowKind, WindowOptions, div};
+
+    struct AskStub;
+    impl Render for AskStub {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    let (_dir, data) = boot_windowless(cx);
+    let bound = owner::bind(&owner::socket(&data)).unwrap();
+    cx.update(|cx| {
+        watch_window_close(false, cx);
+        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+    });
+    let (windowed, _) = install_fake_windowing(cx, None);
+    send_show(cx, &data, DisplayEnv::default()).unwrap();
+    let handle = cx.update(|cx| {
+        let chat = crate::chat::session("/x/api", 0, cx);
+        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        crate::shell::main_window(cx).unwrap()
+    });
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(!window.simulate_close());
+    window.update(|w, cx| w.click("closing.main", cx));
+    cx.run_until_parked();
+    assert!(windowed.borrow().is_none());
+
+    // An ask popup opens and closes after the user chose to keep running.
+    *windowed.borrow_mut() = Some(GraphicalEnvironment::default());
+    let ask = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                kind: WindowKind::PopUp,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| AskStub),
+        )
+        .unwrap()
+    });
+    cx.update(|cx| ask.update(cx, |_, w, _| w.remove_window()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(windowed.borrow().is_none());
+
+    // Opening a workspace window again clears the background choice.
+    send_show(cx, &data, DisplayEnv::default()).unwrap();
+    assert!(windowed.borrow().is_some());
+    let main = cx.update(|cx| crate::shell::main_window(cx).unwrap());
+    cx.update(|cx| main.update(cx, |_, w, _| w.remove_window()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(windowed.borrow().is_some());
+}
+
+#[gpui_kit::test]
+fn quitting_without_a_window_opens_one_when_work_is_running(cx: &mut TestAppContext) {
+    let (_dir, data) = boot_windowless(cx);
+    let bound = owner::bind(&owner::socket(&data)).unwrap();
+    cx.update(|cx| {
+        watch_window_close(false, cx);
+        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+    });
+    let (windowed, log) = install_fake_windowing(cx, None);
+
+    cx.update(crate::dock::quit);
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert!(log.borrow().is_empty());
+
+    cx.update(|cx| {
+        let chat = crate::chat::session("/x/api", 0, cx);
+        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        crate::dock::quit(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    assert!(windowed.borrow().is_some());
+    let handle = cx.update(|cx| crate::shell::main_window(cx).unwrap());
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    window.update(|w, cx| w.click("closing.cancel", cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
