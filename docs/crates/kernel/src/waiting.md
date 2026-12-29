@@ -31,8 +31,8 @@ Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale
 1. A session adds an ask (`ask_added`) when it keeps the reply; the first accepted answer, Stop,
    turn end, session end or release removes it. `Session::answer` and `answer_questions` use its id.
 2. The workspace rescan feeds `set_checkouts`: main checkouts plus usable members of visible
-   sessions across workspaces. Each path is loaded once and holds a Council rounds `Interest`, even
-   with no window.
+   sessions across workspaces. Each main repository holds one shared Council rounds `Interest`,
+   evicted when removed, even with no window.
 3. A rounds reload (or `fix_changed`) rebuilds that checkout's Fix rows: tracked fixes whose
    re-check passed and that await merge or discard.
 4. For each host subscription, `capture` sends rows by workspace and entry id, plus snapshots of

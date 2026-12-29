@@ -294,17 +294,29 @@ pub(crate) fn mr_link_chip(
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct OwnKey {
+struct OwnRef {
     head: String,
     upstream: Option<String>,
-    seq: u64,
+    ahead: u32,
+    behind: u32,
+}
+
+impl OwnRef {
+    fn of(st: &RepoStatus) -> Option<Self> {
+        Some(Self {
+            head: st.head.clone()?,
+            upstream: st.upstream.clone(),
+            ahead: st.ahead,
+            behind: st.behind,
+        })
+    }
 }
 
 #[derive(Default)]
 struct OwnCommitEntry {
     seq: u64,
-    in_flight: Option<OwnKey>,
-    loaded: Option<OwnKey>,
+    in_flight: Option<(OwnRef, u64)>,
+    loaded: Option<(OwnRef, u64)>,
     subjects: Vec<String>,
 }
 
@@ -326,9 +338,21 @@ impl OwnCommits {
                     &w,
                     |this: &mut Self, _, event: &WorkspaceEvent, cx| match event {
                         WorkspaceEvent::Status(path) => {
-                            let of = this.repos.iter_mut().filter(|((_, repo), _)| repo == path);
-                            of.for_each(|(_, entry)| entry.seq += 1);
-                            cx.notify();
+                            let w = Workspace::get(cx);
+                            let scope_id = w.scope().id();
+                            let changed = this
+                                .repos
+                                .get(&(scope_id.clone(), path.clone()))
+                                .is_some_and(|entry| {
+                                    let st =
+                                        Repo::get_in(cx, scope_id, path).and_then(Repo::status);
+                                    let now = st.and_then(OwnRef::of).map(|r| (r, entry.seq));
+                                    let had = entry.in_flight.as_ref().or(entry.loaded.as_ref());
+                                    now.as_ref() != had
+                                });
+                            if changed {
+                                cx.notify();
+                            }
                         }
                         WorkspaceEvent::Switched
                         | WorkspaceEvent::SessionChanged
@@ -361,21 +385,13 @@ impl OwnCommits {
         if !kernel_jira::has_sources(cx, scope.id()) {
             return Vec::new();
         }
-        let Some(head) = st.head.clone() else {
-            return Vec::new();
-        };
-        let upstream = st.upstream.clone();
         let key = (scope.id().clone(), repo.to_string());
         let entry = self.repos.entry(key.clone()).or_default();
-        let want = OwnKey {
-            head: head.clone(),
-            upstream: upstream.clone(),
-            seq: entry.seq,
+        let Some(ref_key) = OwnRef::of(st) else {
+            return Vec::new();
         };
-        let same = entry
-            .loaded
-            .as_ref()
-            .is_some_and(|k| k.head == head && k.upstream == upstream);
+        let want = (ref_key, entry.seq);
+        let same = entry.loaded.as_ref().is_some_and(|(k, _)| k == &want.0);
         let need_load =
             entry.loaded.as_ref() != Some(&want) && entry.in_flight.as_ref() != Some(&want);
         if need_load {
@@ -383,9 +399,10 @@ impl OwnCommits {
                 entry.subjects.clear();
             }
             entry.in_flight = Some(want.clone());
+            let head = want.0.head.clone();
             let of = calls::OwnCommits::Rev {
                 rev: head.clone(),
-                upstream,
+                upstream: want.0.upstream.clone(),
             };
             let own = scope.own_commits(cx, repo.to_string(), of);
             kernel::spawn_entity(cx, async move |this, cx| {
@@ -415,16 +432,13 @@ impl OwnCommits {
     }
 
     fn is_in_flight(&self, scope: &ScopeId, repo: &str, st: &RepoStatus) -> bool {
-        let Some(head) = st.head.as_deref() else {
-            return false;
-        };
         let Some(entry) = self.entry(scope, repo) else {
             return false;
         };
-        entry
-            .in_flight
-            .as_ref()
-            .is_some_and(|k| k.head == head && k.upstream == st.upstream && k.seq == entry.seq)
+        let Some(ref_key) = OwnRef::of(st) else {
+            return false;
+        };
+        entry.in_flight.as_ref() == Some(&(ref_key, entry.seq))
     }
 
     fn key_for(
@@ -434,10 +448,9 @@ impl OwnCommits {
         st: &RepoStatus,
         known: &HashSet<String>,
     ) -> Option<String> {
-        let head = st.head.as_deref()?;
         let entry = self.entry(scope_id, repo)?;
-        let loaded = entry.loaded.as_ref()?;
-        if loaded.head != head || loaded.upstream != st.upstream || loaded.seq != entry.seq {
+        let want = (OwnRef::of(st)?, entry.seq);
+        if entry.loaded.as_ref() != Some(&want) {
             return None;
         }
         entry

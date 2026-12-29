@@ -103,7 +103,7 @@ pub fn search(
     let src = source_key(source.as_ref());
     let cur = cursor.as_deref().unwrap_or("");
     let key = format!("jira.search\0{src}\0{query}\0{cur}");
-    let on = vec![On::Jira, On::Plugins];
+    let on = vec![On::Jira, On::Plugins, On::JiraIssue(String::new())];
     resource::named_for_view(cx, scope, key, SEARCH_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
@@ -180,7 +180,7 @@ pub fn board_data(
         Some(b) => format!("jira.board\0{src}\0{}", b.id),
         None => format!("jira.board\0{src}\0fallback\0{fallback_query}"),
     };
-    let on = vec![On::Jira, On::Plugins];
+    let on = vec![On::Jira, On::Plugins, On::JiraIssue(String::new())];
     resource::named_for_view(cx, scope, key, BOARD_DATA_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
@@ -527,7 +527,7 @@ pub(crate) fn act(
                 if let Some(to) = &moved {
                     crate::hooks::issue_transitioned(&scope.workspace, &key, to, id.as_deref(), cx);
                 }
-                invalidate::publish(cx, &scope, [On::Jira, On::JiraIssue(key.clone())].into());
+                invalidate::publish(cx, &scope, [On::JiraIssue(key.clone())].into());
                 let recorded = if as_jira_alias {
                     Act::Jira(act)
                 } else {

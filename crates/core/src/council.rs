@@ -299,13 +299,17 @@ pub fn list(root: &Path) -> Result<Rounds> {
 
 pub fn for_repo(core: &AppState, repo: &str) -> Result<Rounds> {
     let repo = Path::new(repo);
-    let root = runner::out(
-        &core.env(),
-        repo,
-        &["rev-parse", "--show-toplevel"],
-        Kind::Read,
-    )?;
-    let root = PathBuf::from(root.trim());
+    let env = core.env();
+    let custom = env
+        .vars
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("GIT_DIR") || k.eq_ignore_ascii_case("GIT_WORK_TREE"));
+    let root = if !custom && repo.join(".git").exists() {
+        repo.to_path_buf()
+    } else {
+        let out = runner::out(&env, repo, &["rev-parse", "--show-toplevel"], Kind::Read)?;
+        PathBuf::from(out.trim())
+    };
     let mut rounds = list(&root.join(".revmux/tasks"))?;
     for run in &mut rounds.runs {
         run.reviewed_range = reviewed_range(core, &root, &run.scope, run.started_at);

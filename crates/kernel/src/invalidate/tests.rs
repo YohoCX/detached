@@ -533,3 +533,512 @@ fn find_reads_each_repos_worktrees_once_without_rev_parse() {
     );
     assert_eq!(rev_parses, 0, "rev-parse calls:\n{}", ran.join("\n"));
 }
+
+#[gpui::test]
+fn switching_workspace_does_not_wait_for_in_flight_status_loads(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+
+    let sb = Sandbox::new();
+    let a = sb.clone_pair("a");
+    let b = sb.clone_pair("b");
+    let c = sb.clone_pair("c");
+    let first = sb.state.save_workspace("First".into(), None).unwrap();
+    let second = sb.state.save_workspace("Second".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(first.clone()), a.display().to_string())
+        .unwrap();
+    sb.state
+        .add_folder(Some(second.clone()), b.display().to_string())
+        .unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| {
+        !rescanning(cx) && Workspace::get(cx).id() == Some(first.as_str())
+    });
+
+    let blocker_key = cx.read(|cx| {
+        let w = Workspace::get(cx);
+        let scope = w.local_id().clone();
+        let path = w.repos()[0].path.clone();
+        (scope.clone(), w.path_key_in(&scope, &path).to_owned())
+    });
+    let (hold_tx, _hold_rx) = oneshot::channel();
+    cx.update(|cx| {
+        cx.default_global::<Loading>()
+            .waiters
+            .insert(blocker_key.clone(), vec![hold_tx]);
+        rescan(cx);
+    });
+    wait_until(cx, |cx| {
+        cx.try_global::<Loading>()
+            .and_then(|l| l.waiters.get(&blocker_key))
+            .is_some_and(|w| w.len() >= 2)
+    });
+
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(second.clone(), cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| Workspace::get(cx).id().map(str::to_owned)),
+        Some(second),
+        "already-listed workspace should switch immediately"
+    );
+
+    let third = cx.read(|cx| {
+        let core = crate::core(cx);
+        let id = core.save_workspace("Third".into(), None).unwrap();
+        core.add_folder(Some(id.clone()), c.display().to_string())
+            .unwrap();
+        id
+    });
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(third.clone(), cx)));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(third.as_str()) && !rescanning(cx)
+    });
+    assert_eq!(
+        cx.read(|cx| Workspace::get(cx).repos()[0].name.clone()),
+        "c"
+    );
+
+    cx.update(|cx| {
+        cx.default_global::<Loading>().waiters.remove(&blocker_key);
+    });
+}
+
+#[gpui::test]
+fn waiting_shares_rounds_across_worktrees_and_evicts_on_removal(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions::{adopt, archive};
+
+    use super::watching::Watched;
+
+    let sb = Sandbox::new();
+    let api = sb.clone_pair("api");
+    let wt_str = sb.path("wt").display().to_string();
+    sb.git(&api, &["worktree", "add", "-qb", "topic", &wt_str]);
+    let ws1 = sb.state.save_workspace("One".into(), None).unwrap();
+    let ws2 = sb.state.save_workspace("Two".into(), None).unwrap();
+    let empty = sb.state.save_workspace("Empty".into(), None).unwrap();
+    for ws in [&ws1, &ws2] {
+        sb.state
+            .add_folder(Some(ws.clone()), api.display().to_string())
+            .unwrap();
+    }
+    let set = adopt(&sb.state, &ws1, "Topic", std::slice::from_ref(&wt_str)).unwrap();
+    let wt_path = set.members[0].path.clone();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !rescanning(cx));
+    let api_path = cx.read(|cx| {
+        Workspace::get(cx).repos_in(&ScopeId::local(ws1.clone()))[0]
+            .path
+            .clone()
+    });
+    wait_until(cx, |cx| {
+        waiting::Waiting::get(cx).rounds(&api_path, cx).is_some()
+            && waiting::Waiting::get(cx).rounds(&wt_path, cx).is_some()
+    });
+
+    let (owner_ws, other_ws, api_key, wt_key) = cx.read(|cx| {
+        let (w, waiting) = (Workspace::get(cx), waiting::Waiting::get(cx));
+        assert!(std::ptr::eq(
+            waiting.rounds(&api_path, cx).unwrap(),
+            waiting.rounds(&wt_path, cx).unwrap(),
+        ));
+        let owner = waiting.places(&api_path)[0].0.clone();
+        let other = if owner == ws1 { &ws2 } else { &ws1 }.clone();
+        let api_key = w.path_key_in(&ScopeId::local(owner.clone()), &api_path);
+        let wt_key = w.path_key_in(&ScopeId::local(ws1.clone()), &wt_path);
+        (owner, other, api_key.to_owned(), wt_key.to_owned())
+    });
+    let (owner_scope, wt_scope) = (ScopeId::local(owner_ws), ScopeId::local(ws1.clone()));
+    let find = |scope: &ScopeId, key: &str, cx: &App| {
+        resource::find_named::<crate::council::Rounds>(cx, scope, &format!("council.false\0{key}"))
+    };
+    assert!(cx.read(|cx| find(&wt_scope, &wt_key, cx).is_none()));
+    let api_rounds = cx
+        .read(|cx| find(&owner_scope, &api_key, cx))
+        .expect("waiting holds rounds for shared repo");
+
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other_ws.clone(), cx)));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(other_ws.as_str())
+            && !rescanning(cx)
+            && !api_rounds.read(cx).loading()
+    });
+    let before = cx.read(|cx| api_rounds.read(cx).loads());
+    cx.update(deactivated);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.update(activated);
+    wait_until(cx, |cx| !rescanning(cx) && !api_rounds.read(cx).loading());
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| api_rounds.read(cx).loads()), before);
+
+    cx.update(|cx| crate::council::refresh(cx, &api_path));
+    wait_until(cx, |cx| !api_rounds.read(cx).loading());
+    cx.run_until_parked();
+    assert!(cx.read(|cx| api_rounds.read(cx).loads()) > before);
+
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(empty.clone(), cx)));
+    wait_until(cx, |cx| {
+        Workspace::get(cx).id() == Some(empty.as_str()) && !rescanning(cx)
+    });
+    cx.read(|cx| {
+        let watched = Watched::new(cx);
+        assert!(watched.targets.contains_key(&api_key) && !watched.targets.contains_key(&wt_key));
+    });
+
+    cx.read(|cx| archive(crate::core(cx), &ws1, &set.id).unwrap());
+    cx.update(rescan);
+    wait_until(cx, |cx| !rescanning(cx));
+    cx.read(|cx| {
+        let w = waiting::Waiting::get(cx);
+        assert!(w.rounds(&wt_path, cx).is_none() && w.rounds(&api_path, cx).is_some());
+    });
+
+    drop(api_rounds);
+    cx.read(|cx| {
+        let core = crate::core(cx);
+        core.remove_workspace(ws1.clone()).unwrap();
+        core.remove_workspace(ws2.clone()).unwrap();
+    });
+    cx.update(rescan);
+    wait_until(cx, |cx| !rescanning(cx));
+    cx.update(|_| {});
+    assert!(cx.read(|cx| find(&owner_scope, &api_key, cx).is_none()));
+}
+
+#[gpui::test]
+fn an_unchanged_status_refresh_does_not_reload_branches_or_docs(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+
+    use crate::resource::Interest;
+
+    let sb = Sandbox::new();
+    let repo_dir = sb.clone_pair("api");
+    std::fs::create_dir_all(repo_dir.join("docs")).unwrap();
+    std::fs::write(
+        repo_dir.join("docs/INDEX.md"),
+        "- docs/a.md — f — read when changing f.\n",
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("docs/a.md"), "# a\n").unwrap();
+    sb.git(&repo_dir, &["add", "docs"]);
+    sb.git(&repo_dir, &["commit", "-qm", "docs"]);
+    let repo = repo_dir.display().to_string();
+    sb.state.add_folder(None, repo.clone()).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| {
+        !rescanning(cx) && Repo::get(cx, &repo).is_some_and(|r| r.status().is_some())
+    });
+
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let branches = cx.update(|cx| Interest::new(crate::repo::branches(cx, &scope, &repo), cx));
+    let docs = cx.update(|cx| Interest::new(crate::docs::get(cx, scope.clone(), &repo), cx));
+    let settled = |cx: &App| {
+        !branches.read(cx).loading()
+            && branches.read(cx).value.is_some()
+            && !docs.read(cx).loading()
+            && docs.read(cx).value.is_some()
+    };
+    wait_until(cx, settled);
+    cx.run_until_parked();
+    wait_until(cx, settled);
+
+    let (b0, d0) = cx.read(|cx| (branches.read(cx).loads(), docs.read(cx).loads()));
+    let task = cx.update(|cx| status(cx, &repo));
+    cx.foreground_executor().block_test(task);
+    cx.run_until_parked();
+    wait_until(cx, settled);
+    assert_eq!(cx.read(|cx| branches.read(cx).loads()), b0);
+    assert_eq!(cx.read(|cx| docs.read(cx).loads()), d0);
+
+    std::fs::write(repo_dir.join("f"), "edited\n").unwrap();
+    let task = cx.update(|cx| status(cx, &repo));
+    cx.foreground_executor().block_test(task);
+    cx.run_until_parked();
+    wait_until(cx, settled);
+    assert_eq!(cx.read(|cx| branches.read(cx).loads()), b0);
+    assert_eq!(cx.read(|cx| docs.read(cx).loads()), d0 + 1);
+
+    cx.update(|cx| refs(cx, scope.id(), &repo));
+    wait_until(cx, settled);
+    assert_eq!(cx.read(|cx| branches.read(cx).loads()), b0 + 1);
+}
+
+fn boot_cloud(
+    cx: &mut TestAppContext,
+    token: &str,
+) -> (
+    tempfile::TempDir,
+    detached_forge_fake::Forge,
+    String,
+    detached_core::tracker::TrackerSource,
+) {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+    use detached_core::tracker::TrackerSource;
+    use detached_forge_fake::Forge;
+
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let cloud = jira::save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::Cloud,
+            base_url: forge.jira_cloud(),
+            email: "dev@example.com".into(),
+            label: "Cloud".into(),
+            token: Some(token.into()),
+        },
+    )
+    .unwrap();
+    let src = TrackerSource::Jira {
+        account_id: cloud.id.clone(),
+    };
+    let Sandbox { dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, crate::settings::loaded);
+    (dir, forge, cloud.id, src)
+}
+
+#[gpui::test]
+fn projects_survive_failure_and_transitions_and_boards_avoid_extra_requests(
+    cx: &mut TestAppContext,
+) {
+    use crate::calls::{JiraRead, JiraView};
+    use crate::resource::Interest;
+
+    let (_dir, forge, id, src) = boot_cloud(cx, "wrong-token");
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let projects = cx.update(|cx| Interest::new(crate::jira::projects(cx, scope.clone()), cx));
+    wait_until(cx, |cx| !projects.read(cx).loading());
+    assert!(cx.read(|cx| projects.read(cx).error.is_some() && projects.read(cx).value.is_none()));
+
+    let set_token = |cx: &mut TestAppContext, token: &str| {
+        cx.read(|cx| crate::core(cx).tokens.set(&id, token).unwrap());
+    };
+    set_token(cx, "jira-cloud-token");
+    cx.update(activated);
+    wait_until(cx, |cx| {
+        !projects.read(cx).loading() && projects.read(cx).value.is_some()
+    });
+    assert_eq!(
+        cx.read(|cx| projects
+            .read(cx)
+            .value
+            .as_ref()
+            .and_then(|m| m.get("DET"))
+            .cloned()),
+        Some(src.clone())
+    );
+
+    set_token(cx, "wrong-token");
+    cx.update(|cx| projects.refresh(cx));
+    wait_until(cx, |cx| !projects.read(cx).loading());
+    assert_eq!(
+        cx.read(|cx| projects
+            .read(cx)
+            .value
+            .as_ref()
+            .and_then(|m| m.get("DET"))
+            .cloned()),
+        Some(src.clone())
+    );
+    assert!(cx.read(|cx| projects.read(cx).error.is_some()));
+    set_token(cx, "jira-cloud-token");
+
+    let before = forge.requests().len();
+    let trs = cx.read(|cx| {
+        scope.jira_read(
+            cx,
+            JiraRead::Transitions {
+                source: Some(src.clone()),
+                key: "DET-101".into(),
+            },
+            |v| match v {
+                JiraView::Transitions(t) => Some(t),
+                _ => None,
+            },
+        )
+    });
+    assert!(!cx.foreground_executor().block_test(trs).unwrap().is_empty());
+    assert!(
+        !forge.requests()[before..]
+            .iter()
+            .any(|r| r.path == "/jira-cloud/rest/api/3/issue/DET-101"),
+        "JiraRead::Transitions must not fetch full issue"
+    );
+
+    let before = forge.requests().len();
+    let q = r#"{ trackerSearch(query: "project = DET") { key transitions { id name } } }"#;
+    let task = cx.update(|cx| crate::host::query(cx, &crate::host::Identity::owner(), q));
+    cx.executor().allow_parking();
+    let res = cx.foreground_executor().block_test(task).unwrap();
+    let hits = res["data"]["trackerSearch"].as_array().unwrap();
+    assert!(!hits[0]["transitions"].as_array().unwrap().is_empty());
+    assert!(
+        !forge.requests()[before..].iter().any(|r| {
+            r.path.starts_with("/jira-cloud/rest/api/3/issue/") && !r.path.ends_with("/transitions")
+        }),
+        "GraphQL transitions must not fetch full issues"
+    );
+
+    let before = forge.requests().len();
+    for _ in 0..2 {
+        let task = cx.read(|cx| {
+            scope.jira_read(
+                cx,
+                JiraRead::Boards {
+                    source: Some(src.clone()),
+                    project: None,
+                },
+                |v| match v {
+                    JiraView::Boards(b) => Some(b),
+                    _ => None,
+                },
+            )
+        });
+        assert_eq!(
+            cx.foreground_executor()
+                .block_test(task)
+                .unwrap()
+                .me
+                .as_deref(),
+            Some("Jane Dev")
+        );
+    }
+    let myself = forge.requests()[before..]
+        .iter()
+        .filter(|r| r.path == "/jira-cloud/rest/api/3/myself")
+        .count();
+    assert!(myself <= 1, "Boards called /myself {myself} times");
+}
+
+#[gpui::test]
+fn a_transition_reloads_only_the_issue_search_and_board(cx: &mut TestAppContext) {
+    use detached_core::jira::{JiraAccountInput, JiraFlavor};
+
+    use crate::calls::JiraEdit;
+    use crate::jira as kj;
+    use crate::resource::Interest;
+
+    let (_dir, forge, id, src) = boot_cloud(cx, "jira-cloud-token");
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let (sources, projects, boards, search, det101, det102) = cx.update(|cx| {
+        let s = Some(src.clone());
+        (
+            Interest::new(kj::sources(cx, scope.clone()), cx),
+            Interest::new(kj::projects(cx, scope.clone()), cx),
+            Interest::new(kj::boards(cx, scope.clone(), s.clone()), cx),
+            Interest::new(
+                kj::search(cx, scope.clone(), s.clone(), String::new(), None),
+                cx,
+            ),
+            Interest::new(
+                kj::issue(cx, scope.clone(), s.clone(), "DET-101".into()),
+                cx,
+            ),
+            Interest::new(kj::issue(cx, scope.clone(), s, "DET-102".into()), cx),
+        )
+    });
+    wait_until(cx, |cx| boards.read(cx).value.is_some());
+    let first = cx.read(|cx| boards.read(cx).value.as_ref().unwrap().boards[0].clone());
+    let board = cx.update(|cx| {
+        let res = kj::board_data(
+            cx,
+            scope.clone(),
+            Some(src.clone()),
+            Some(first),
+            String::new(),
+        );
+        Interest::new(res, cx)
+    });
+    let settled = |cx: &App| {
+        [
+            sources.read(cx).loading(),
+            projects.read(cx).loading(),
+            boards.read(cx).loading(),
+            search.read(cx).loading(),
+            det101.read(cx).loading(),
+            det102.read(cx).loading(),
+            board.read(cx).loading(),
+        ]
+        .into_iter()
+        .all(|l| !l)
+            && board.read(cx).value.is_some()
+            && det101.read(cx).value.is_some()
+            && det102.read(cx).value.is_some()
+    };
+    wait_until(cx, settled);
+
+    let counts = |cx: &App| {
+        [
+            sources.read(cx).loads(),
+            projects.read(cx).loads(),
+            boards.read(cx).loads(),
+            search.read(cx).loads(),
+            det101.read(cx).loads(),
+            det102.read(cx).loads(),
+            board.read(cx).loads(),
+        ]
+    };
+    let [s0, p0, bs0, q0, i101, i102, bd0] = cx.read(counts);
+    let to = cx.read(|cx| {
+        let detail = det101.read(cx).value.as_ref().unwrap();
+        detail
+            .transitions
+            .iter()
+            .find(|t| t.name == "In Review")
+            .unwrap()
+            .id
+            .clone()
+    });
+    let moved = cx.read(|cx| {
+        scope.edit_jira(
+            cx,
+            JiraEdit::Transition {
+                source: Some(src.clone()),
+                key: "DET-101".into(),
+                to,
+            },
+        )
+    });
+    cx.foreground_executor().block_test(moved).unwrap();
+    wait_until(cx, |cx| {
+        settled(cx)
+            && det101
+                .read(cx)
+                .value
+                .as_ref()
+                .is_some_and(|d| d.issue.status == "In Review")
+            && board.read(cx).value.as_ref().is_some_and(|b| {
+                b.issues
+                    .iter()
+                    .any(|i| i.key == "DET-101" && i.status == "In Review")
+            })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(counts),
+        [s0, p0, bs0, q0 + 1, i101 + 1, i102, bd0 + 1]
+    );
+
+    let saved = cx.read(|cx| {
+        let input = JiraAccountInput {
+            id: Some(id),
+            flavor: JiraFlavor::Cloud,
+            base_url: forge.jira_cloud(),
+            email: "dev@example.com".into(),
+            label: "Cloud Renamed".into(),
+            token: None,
+        };
+        scope.save_jira_account(cx, input)
+    });
+    cx.foreground_executor().block_test(saved).unwrap();
+    wait_until(cx, |cx| {
+        settled(cx) && sources.read(cx).loads() > s0 && projects.read(cx).loads() > p0
+    });
+    assert!(cx.read(|cx| boards.read(cx).loads()) > bs0);
+}

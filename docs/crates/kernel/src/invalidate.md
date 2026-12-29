@@ -39,7 +39,8 @@ to the rest.
 5. `pass` lists in one blocking job: ids, settings, the current workspace's
    repos and sessions, other workspaces' repos and sessions as backing, waiting checkouts.
 6. The listing applies only if `Rescan::listed` did not move meanwhile (`listed`, `relist` on a
-   switch bump it); then the watcher follows and the `old_statuses` load.
+   switch bump it); then the watcher follows and the `old_statuses` load in their own task so a
+   later switch or listing does not wait on them.
 7. `Watched::new` builds the wanted set from the local listing, waiting checkouts, local session
    members (with worktree watches), client feeds' scopes and held paths.
 8. `follow` applies one set at a time; after it, newly watched worktrees load status and newly

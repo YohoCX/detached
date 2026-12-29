@@ -36,14 +36,18 @@ pub fn compare_line_counts(
     )
 }
 
-/// `repo`'s branches in `scope`, read again when its refs or its status move.
+/// `repo`'s branches in `scope`, read again when its refs, head or fetch move.
 pub fn branches(cx: &mut App, scope: &Scope, repo: &str) -> Entity<Resource<Branches>> {
     let path = repo.to_owned();
     let policy = Policy {
         fresh_for: None,
         poll: None,
     };
-    let on = vec![On::Refs(repo.into()), On::Status(repo.into())];
+    let on = vec![
+        On::Refs(repo.into()),
+        On::Head(repo.into()),
+        On::Fetched(repo.into()),
+    ];
     let key = format!("branches\0{repo}");
     resource::named_for_view(cx, scope.clone(), key, policy, on, move |scope, cx| {
         scope.branches(cx, path.clone())

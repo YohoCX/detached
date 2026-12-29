@@ -1,18 +1,21 @@
-use detached_core::error::Result;
+mod checkouts;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use detached_core::sessions::{MAIN, Workset};
+use detached_core::error::Result;
+use detached_core::sessions::MAIN;
 use detached_core::types::RepoInfo;
-use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, WeakEntity};
+use gpui::{App, AppContext, Context, Entity, EntityId, Global, WeakEntity};
 use serde::{Deserialize, Serialize};
+
+use checkouts::{Checkout, History, Place};
+pub(crate) use checkouts::{Checkouts, checkouts, repos, set_checkouts, watched_repos};
 
 use crate::calls::ScopeId;
 use crate::chat;
 use crate::council::owner::{round_mission, run_mission};
-use crate::council::{self, Rounds, fixes, live};
+use crate::council::{fixes, live};
 use crate::doc::Doc;
-use crate::invalidate::RepoList;
-use crate::resource::Interest;
 use crate::session::{self, Session};
 use crate::ui_state;
 use crate::workspace::Workspace;
@@ -66,21 +69,11 @@ pub struct FixReview {
     pub file: Option<String>,
 }
 
-type Place = (String, String);
-pub(crate) type Checkouts = Vec<(RepoInfo, Place)>;
-
-struct Checkout {
-    info: RepoInfo,
-    places: Vec<Place>,
-    rounds: Interest<Rounds>,
-    _update: Subscription,
-    entries: Vec<Entry>,
-}
-
 #[derive(Default)]
 pub struct Waiting {
     asks: BTreeMap<String, Entry>,
     repos: BTreeMap<String, Checkout>,
+    histories: BTreeMap<String, History>,
     mirrors: HashMap<ScopeId, BTreeMap<String, Entry>>,
     mirror_sessions: HashMap<ScopeId, Vec<Entity<Session>>>,
 }
@@ -147,11 +140,6 @@ impl Waiting {
         self.repos.get(repo).map_or(&[], |r| r.places.as_slice())
     }
 
-    pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
-        let loaded = self.repos.get(repo)?.rounds.loaded(cx)?;
-        loaded.value.as_ref().filter(|_| loaded.error.is_none())
-    }
-
     pub fn checkouts<'a>(
         &'a self,
         workspace: &'a str,
@@ -163,56 +151,6 @@ impl Waiting {
                 .any(|(ws, sid)| ws == workspace && sid == session)
                 .then_some(&c.info)
         })
-    }
-
-    fn rebuild(&mut self, repo: &str, cx: &mut Context<Self>) {
-        let Some(checkout) = self.repos.get_mut(repo) else {
-            return;
-        };
-        let entry = |kind| Entry {
-            repo: repo.into(),
-            kind,
-            scope: None,
-            worksets: vec![],
-        };
-        let mut entries = vec![];
-        if let Some(rounds) = checkout
-            .rounds
-            .loaded(cx)
-            .filter(|r| r.error.is_none())
-            .and_then(|r| r.value.as_ref())
-        {
-            entries.extend(rounds.ready_fixes(repo, cx).map(
-                |(task, round, finding, title, review)| {
-                    entry(Kind::Fix {
-                        task: task.into(),
-                        round: round.into(),
-                        finding: finding.into(),
-                        title: title.into(),
-                        review,
-                    })
-                },
-            ));
-            entries.extend(
-                rounds
-                    .owner_findings(repo, cx)
-                    .filter(|(task, round, ..)| {
-                        !ui_state::has(SEEN_COUNCILS, &council_seen_key(repo, task, round), cx)
-                    })
-                    .map(|(task, round, count, finding)| {
-                        entry(Kind::Council {
-                            task: task.into(),
-                            round: round.into(),
-                            finding: finding.into(),
-                            count,
-                        })
-                    }),
-            );
-        }
-        if entries != checkout.entries {
-            checkout.entries = entries;
-            cx.notify();
-        }
     }
 }
 
@@ -364,87 +302,6 @@ pub(crate) fn mark_council_seen(repo: &str, task: &str, round: &str, cx: &mut Ap
         ui_state::set(SEEN_COUNCILS, seen, cx);
     }
     Waiting::global(cx).update(cx, |index, cx| index.rebuild(repo, cx));
-}
-
-pub(crate) fn checkouts(workspace: &str, list: &RepoList, sets: &[Workset]) -> Checkouts {
-    let mains = list.repos.iter().filter(|r| r.worktree_of.is_none());
-    let place = |session: &str| (workspace.to_owned(), session.to_owned());
-    let mut all = mains
-        .clone()
-        .map(|r| (r.clone(), place(MAIN)))
-        .collect::<Vec<_>>();
-    for set in sets.iter().filter(|s| s.visible()) {
-        for m in set.members.iter().filter(|m| m.state.usable()) {
-            if let Some(main) = mains
-                .clone()
-                .find(|r| r.path == m.repo || list.aliases.get(&r.path) == Some(&m.repo))
-            {
-                all.push((
-                    RepoInfo {
-                        path: m.path.clone(),
-                        worktree_of: Some(m.repo.clone()),
-                        ..main.clone()
-                    },
-                    place(&set.id),
-                ));
-            }
-        }
-    }
-    all
-}
-
-pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
-    let mut repos = BTreeMap::<_, (_, Vec<_>)>::new();
-    for (info, place) in all {
-        repos
-            .entry(info.path.clone())
-            .or_insert_with(|| (info, vec![]))
-            .1
-            .push(place);
-    }
-    Waiting::global(cx).update(cx, |index, cx| {
-        let before = index.repos.len();
-        index.repos.retain(|repo, _| repos.contains_key(repo));
-        let mut changed = before != index.repos.len();
-        for (repo, (info, mut places)) in repos {
-            places.sort();
-            places.dedup();
-            if let Some(checkout) = index.repos.get_mut(&repo) {
-                changed |= checkout.places != places;
-                (checkout.info, checkout.places) = (info, places);
-                continue;
-            }
-            let scope = crate::calls::Scope::local(places[0].0.clone());
-            let rounds = council::rounds_in(cx, scope, &repo, false);
-            let update = cx.observe(&rounds, {
-                let repo = repo.clone();
-                move |index, _, cx| {
-                    index.rebuild(&repo, cx);
-                    cx.notify();
-                }
-            });
-            let rounds = Interest::new(rounds, cx);
-            index.repos.insert(
-                repo.clone(),
-                Checkout {
-                    info,
-                    places,
-                    rounds,
-                    _update: update,
-                    entries: vec![],
-                },
-            );
-            index.rebuild(&repo, cx);
-            changed = true;
-        }
-        if changed {
-            cx.notify();
-        }
-    });
-}
-
-pub(crate) fn repos(cx: &App) -> impl Iterator<Item = &RepoInfo> {
-    Waiting::get(cx).repos.values().map(|r| &r.info)
 }
 
 pub(crate) fn ask_session(

@@ -111,16 +111,25 @@ impl Workspace {
     }
 
     pub fn switch(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.raise_other(&ScopeId::local(id.clone()), cx).is_some() {
+        let target = ScopeId::local(id.clone());
+        if self.raise_other(&target, cx).is_some() {
             return;
         }
-        let loaded = self.view(cx).loaded_in(&self.local);
-        if id == self.local.workspace && loaded {
-            if self.to.take().is_some() {
+        if self.view(cx).loaded_in(&target) {
+            let switched = self.local != target;
+            let pending = self.to.take().is_some();
+            if switched {
+                crate::nav::migrate(&target, cx);
+                crate::autofetch::cancel(&self.local, cx);
+                self.local = target.clone();
+            }
+            if switched || pending || self.active != target {
                 self.reveal = None;
+            }
+            self.activate(target, cx);
+            if switched || pending {
                 crate::invalidate::relist(cx);
             }
-            self.activate(self.local.clone(), cx);
         } else if self.view(cx).wanted().as_ref() != Some(&id) {
             self.reveal = None;
             crate::autofetch::cancel(&self.local, cx);

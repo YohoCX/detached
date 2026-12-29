@@ -69,6 +69,15 @@ pub enum On {
 }
 
 impl On {
+    /// `Changed` on this machine; `Status` on a host, as older versions do not send `Changed`.
+    pub fn status_changed(scope: &ScopeId, repo: impl Into<String>) -> Self {
+        if scope.is_local() {
+            Self::Changed(repo.into())
+        } else {
+            Self::Status(repo.into())
+        }
+    }
+
     pub(crate) fn watch(&self) -> Option<WatchPath> {
         match self {
             Self::Status(path)
@@ -208,8 +217,9 @@ impl<T: Send + 'static> Resource<T> {
     }
 
     fn stale(&self, cx: &App) -> bool {
-        let fresh = self.policy.fresh_for;
-        fresh.is_some_and(|fresh| self.older(fresh, cx))
+        self.policy
+            .fresh_for
+            .is_some_and(|fresh| self.value.is_none() || self.older(fresh, cx))
     }
 
     fn older(&self, than: Duration, cx: &App) -> bool {
@@ -285,6 +295,8 @@ impl<T: Send + 'static> Resource<T> {
                 Input::Scoped(_, inputs) => {
                     let changed = |on: &On| {
                         inputs.contains(on)
+                            || matches!(on, On::JiraIssue(k) if k.is_empty())
+                                && inputs.iter().any(|i| matches!(i, On::JiraIssue(_)))
                             || on.watch().is_some_and(|path| match path {
                                 WatchPath::Repo(repo) => inputs.contains(&On::RepoWatched(repo)),
                                 WatchPath::File(_) => false,

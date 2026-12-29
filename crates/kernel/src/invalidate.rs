@@ -94,6 +94,8 @@ enum Which {
 struct Rescan {
     running: bool,
     again: bool,
+    next_status: u64,
+    statuses: Vec<(u64, Task<()>)>,
     /// What the next pass loads.
     which: Which,
     /// Bumped by each list a settings change applies, so a listing begun before it is dropped.
@@ -289,37 +291,24 @@ pub(crate) fn limits_changed(cx: &mut App) {
 }
 
 pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
-    let w = Workspace::get(cx);
-    let root = |id: &ScopeId, path: &str| {
-        let path = w.path_key_in(id, path);
-        let main = w
-            .repos_in(id)
-            .iter()
-            .find(|r| w.path_key_in(id, &r.path) == path)
-            .and_then(|r| r.worktree_of.as_deref())
-            .or_else(|| {
-                w.sessions_in(id)
-                    .iter()
-                    .flat_map(|s| &s.members)
-                    .find(|m| w.path_key_in(id, &m.path) == path)
-                    .map(|m| m.repo.as_str())
-            });
-        w.path_key_in(id, main.unwrap_or(path)).to_owned()
-    };
-    let main = root(scope, repo);
-    let mut targets: HashMap<_, BTreeSet<_>> = HashMap::new();
-    for interest in interests(cx).filter(|i| i.scope.is_local()) {
-        for path in &interest.paths {
-            if let WatchPath::Repo(path) = path
-                && (path == repo || root(&interest.scope, path) == main)
-            {
-                targets
-                    .entry(interest.scope.clone())
-                    .or_default()
-                    .insert(On::ProcessDefinitions(path.clone()));
+    let targets = {
+        let w = Workspace::get(cx);
+        let main = w.main_repo_in(scope, repo);
+        let mut targets: HashMap<_, BTreeSet<_>> = HashMap::new();
+        for interest in interests(cx).filter(|i| i.scope.is_local()) {
+            for path in &interest.paths {
+                if let WatchPath::Repo(path) = path
+                    && (path == repo || w.main_repo_in(&interest.scope, path) == main)
+                {
+                    targets
+                        .entry(interest.scope.clone())
+                        .or_default()
+                        .insert(On::ProcessDefinitions(path.clone()));
+                }
             }
         }
-    }
+        targets
+    };
     for (id, inputs) in targets {
         publish(cx, &id, inputs);
     }
@@ -371,22 +360,36 @@ fn pass(cx: &mut App, which: Which) {
             let (found, checkouts) = cx
                 .update(|cx| blocking::run(cx, move || find(&core, asked)))
                 .await;
-            let repos = cx.update(|cx| {
-                if cx.global::<Rescan>().listed == listed {
+            let again = cx.update(|cx| {
+                let repos = if cx.global::<Rescan>().listed == listed {
                     workspace::listed(found, cx);
                     waiting::set_checkouts(cx, checkouts);
                     if cx.has_global::<Watch>() {
                         follow(cx);
                     }
+                    old_statuses(cx, which)
+                } else {
+                    let r = cx.global_mut::<Rescan>();
+                    r.which = r.which.max(which);
+                    Vec::new()
+                };
+                if !repos.is_empty() {
+                    let r = cx.global_mut::<Rescan>();
+                    r.next_status += 1;
+                    let id = r.next_status;
+                    let task = crate::spawn(cx, async move |cx| {
+                        futures::stream::iter(repos)
+                            .map(|(scope, repo)| cx.update(|cx| status_in(cx, &scope, &repo)))
+                            .buffer_unordered(8)
+                            .collect::<Vec<()>>()
+                            .await;
+                        cx.update(|cx| {
+                            let r = cx.global_mut::<Rescan>();
+                            r.statuses.retain(|(k, _)| *k != id);
+                        });
+                    });
+                    cx.global_mut::<Rescan>().statuses.push((id, task));
                 }
-                old_statuses(cx, which)
-            });
-            futures::stream::iter(repos)
-                .map(|(scope, repo)| cx.update(|cx| status_in(cx, &scope, &repo)))
-                .buffer_unordered(8)
-                .collect::<Vec<()>>()
-                .await;
-            let again = cx.update(|cx| {
                 let r = cx.global_mut::<Rescan>();
                 r.running = r.again;
                 r.again
@@ -524,13 +527,16 @@ pub fn listed(cx: &mut App, ws: Option<String>, list: RepoList) {
 
 /// A switch: a listing already on its way is for the workspace left, so it is dropped.
 pub(crate) fn relist(cx: &mut App) {
-    cx.default_global::<Rescan>().listed += 1;
+    let r = cx.default_global::<Rescan>();
+    r.listed += 1;
+    r.statuses.clear();
     rescan(cx);
 }
 
 /// Whether a rescan runs.
 pub fn rescanning(cx: &App) -> bool {
-    cx.try_global::<Rescan>().is_some_and(|r| r.running)
+    cx.try_global::<Rescan>()
+        .is_some_and(|r| r.running || !r.statuses.is_empty())
 }
 
 /// The window came forward: the folders are rescanned with the statuses loaded before the window

@@ -152,7 +152,7 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
     let view = match read {
         JiraRead::Verify(id) => JiraView::Verify(jira::verify_account(core, &id)?),
         JiraRead::Sources => JiraView::Sources(tracker::sources(core, ws)),
-        JiraRead::Projects => JiraView::Projects(tracker::project_sources(core, ws)),
+        JiraRead::Projects => JiraView::Projects(tracker::project_sources_checked(core, ws)?),
         JiraRead::Search {
             source,
             query,
@@ -167,16 +167,15 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
             JiraView::IssueDetail(Box::new(detail))
         }
         JiraRead::Transitions { source, key } => {
-            let (_, detail) = tracker::get_issue(core, ws, source.as_ref(), &key)?;
-            JiraView::Transitions(detail.transitions)
+            JiraView::Transitions(tracker::transitions(core, ws, source.as_ref(), &key)?)
         }
         JiraRead::Boards { source, project } => {
-            let provider = open_or_default(core, ws, source.as_ref())?;
-            let boards = provider.boards(project.as_deref())?;
-            let me = match provider.verify() {
-                Ok(VerifyResult::Ok { user }) if !user.is_empty() => Some(user),
-                _ => None,
+            let src = match source {
+                Some(src) => src,
+                None => tracker::resolve_source(core, ws, None)?.source,
             };
+            let boards = tracker::open(core, ws, &src)?.boards(project.as_deref())?;
+            let me = tracker::verified_user(core, ws, &src);
             JiraView::Boards(JiraBoards { boards, me })
         }
         JiraRead::BoardData {
@@ -213,7 +212,7 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
     };
     let invalidations: Vec<On> = match &edit {
         JiraEdit::SaveAccount(_) | JiraEdit::RemoveAccount(_) => vec![On::Jira],
-        JiraEdit::Transition { key, .. } => vec![On::Jira, On::JiraIssue(key.clone())],
+        JiraEdit::Transition { key, .. } => vec![On::JiraIssue(key.clone())],
         JiraEdit::RememberMrTransition { .. } => vec![],
     };
     let done = blocking::run(cx, move || {

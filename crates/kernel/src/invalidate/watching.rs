@@ -71,10 +71,8 @@ impl Watched {
                 repo(local, info, false);
             }
         }
-        for info in waiting::repos(cx) {
-            for (workspace, _) in waiting::Waiting::get(cx).places(&info.path) {
-                repo(&ScopeId::local(workspace.clone()), info, false);
-            }
+        for (scope, info) in waiting::watched_repos(cx) {
+            repo(scope, info, false);
         }
         for local in locals {
             for info in w.session_repos_in(local) {

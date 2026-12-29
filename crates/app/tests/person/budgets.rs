@@ -109,3 +109,39 @@ fn a_save_with_twelve_missions_stays_within_budget() {
     assert!(merges <= 4, "{merges} merge-tree runs:\n{all}");
     assert!(ran.len() <= 110, "{} of 110:\n{all}", ran.len());
 }
+
+#[test]
+fn editing_an_unrelated_file_does_not_reload_open_file_or_diff_tabs() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "a.txt", "alpha\n", "add a");
+        sb.commit(&api, "b.txt", "beta\n", "add b");
+        std::fs::write(api.join("a.txt"), "alpha edited\n").unwrap();
+        std::fs::write(api.join("b.txt"), "beta edited\n").unwrap();
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("a.txt");
+    me.finds_written("alpha edited");
+    me.key("secondary-d");
+    me.sees("a.txt (diff)");
+    me.comes_to_rest();
+
+    let before = me.gits().len();
+    me.writes("api", "b.txt", "beta edited again\n");
+    let trace = me.sb.path("git.trace");
+    me.comes_to("git ran after b.txt edit", |_| {
+        std::fs::read_to_string(&trace).is_ok_and(|t| t.matches("built-in: ").count() > before)
+    });
+    me.comes_to_rest();
+    let ran = me.gits().split_off(before);
+    let all = ran.join("\n");
+    assert!(
+        ran.iter().any(|c| c.contains("status")) && !ran.iter().any(|c| c.contains("a.txt")),
+        "editing b.txt should run status without reloading a.txt or its diff:\n{all}"
+    );
+    assert!(
+        !ran.iter().any(|c| c.contains("for-each-ref")),
+        "editing b.txt should not reload branches:\n{all}"
+    );
+}
