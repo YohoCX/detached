@@ -38,31 +38,39 @@ pub(crate) fn register_waits(cx: &mut App, count: fn(&ScopeId, &App) -> usize) {
 /// What is on a machine and what waits there, in a few words.
 pub(crate) fn work_on(scope: &ScopeId, answers: bool, cx: &App) -> String {
     let ws = Workspace::get(cx);
-    let mut seen = HashSet::new();
-    let repos = ws
-        .scopes_on(scope)
-        .flat_map(|id| {
-            ws.repos_in(id)
-                .iter()
-                .filter(|r| r.worktree_of.is_none())
-                .map(move |r| ws.path_key_in(id, &r.path))
-        })
-        .filter(|key| seen.insert(*key))
-        .count();
-    let missions = ws.sessions_on(scope).count();
+    let mut scopes: Vec<_> = ws.scopes_on(scope).collect();
+    if !scopes.contains(&scope) {
+        scopes.push(scope);
+    }
+    let mut loaded = false;
+    let mut repos = HashSet::new();
+    let mut missions = 0;
+    for id in &scopes {
+        if !ws.loaded_in(id) {
+            continue;
+        }
+        loaded = true;
+        for repo in ws.repos_in(id) {
+            if repo.worktree_of.is_none() {
+                repos.insert(ws.path_key_in(id, &repo.path));
+            }
+        }
+        missions += ws.sessions_in(id).iter().filter(|s| s.visible()).count();
+    }
     let waits = cx.try_global::<Waits>().map_or(0, |w| (w.0)(scope, cx));
     let parts: Vec<_> = [
         (missions, "mission", "missions"),
         (waits, "waits for you", "wait for you"),
-        (repos, "repository", "repositories"),
+        (repos.len(), "repository", "repositories"),
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
     .map(|(n, one, many)| kit::fmt::count(n, one, many))
     .collect();
-    match (parts.is_empty(), answers) {
-        (true, true) => "Nothing on it yet".into(),
-        (true, false) => "What is on it shows once it answers".into(),
+    match (parts.is_empty(), answers, loaded) {
+        (true, false, _) => "What is on it shows once it answers".into(),
+        (true, true, false) => "Reading what is on it…".into(),
+        (true, true, true) => "Nothing on it yet".into(),
         _ => parts.join(", "),
     }
 }
@@ -122,6 +130,7 @@ impl Machines {
             devices,
             cx.observe(&hosts, |this, _, cx| this.follow(cx)),
             Workspace::observe(cx, Self::follow),
+            Workspace::observe_listings(cx, |_, cx| cx.notify()),
         ];
         let mut page = Self {
             updates: HashMap::new(),
@@ -364,11 +373,19 @@ fn open(host: Option<&HostView>) -> Button {
 
 fn terminal(host: Option<&HostView>) -> Button {
     let button = button("machine.terminal", "Terminal").quiet();
-    there(button, host, |window, cx| {
-        window.defer(cx, |window, cx| {
-            crate::actions::dispatch(window, cx, "panel.terminal");
-        });
-    })
+    let act: Act = match host {
+        None => |window, cx| {
+            window.defer(cx, |window, cx| {
+                crate::actions::dispatch(window, cx, "panel.terminalLocal");
+            });
+        },
+        Some(_) => |window, cx| {
+            window.defer(cx, |window, cx| {
+                crate::actions::dispatch(window, cx, "panel.terminal");
+            });
+        },
+    };
+    there(button, host, act)
 }
 
 fn ports(machine: Machine) -> Button {

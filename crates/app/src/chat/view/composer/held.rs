@@ -73,7 +73,7 @@ impl ChatView {
                 cx.listener(move |this, _, window, cx| {
                     this.pasted.remove(i);
                     this.focus(window, cx);
-                    this.composer_changed(cx);
+                    this.composer_changed(window, cx);
                 }),
             )
             .into_any_element()

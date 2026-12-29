@@ -887,3 +887,143 @@ everywhere!(
         me.sees("Could not move DET-101");
     }
 );
+
+everywhere!(
+    issues_show_load_error_instead_of_setup_when_trackers_fail,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            fs::write(sb.state.config_dir.join("plugins"), "").unwrap();
+        });
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Try again");
+        let look = me.stands_still();
+        assert_eq!(
+            look.times("Connect Jira or add a tracker plugin"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(look.buttons("Connect…"), 0, "{}", look.describe());
+        fs::remove_file(me.sb.state.config_dir.join("plugins")).unwrap();
+        me.press("Try again");
+        me.sees("Connect Jira or add a tracker plugin to see issues");
+        me.sees("Connect…");
+    }
+);
+
+everywhere!(
+    issues_keep_cached_data_on_refresh_errors_and_disable_only_mine_without_user,
+    |place| {
+        let (me, tracker) = &mut tracked(place, |_, tracker, _| tracker.fail("/myself"));
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.press("Board");
+        me.sees("DET-101");
+        me.sees("DET-102");
+        me.cannot_as("Only mine", "500");
+
+        tracker.fail("");
+        me.press("Refresh");
+        me.press("Only mine");
+        me.sees("Clear");
+        me.sees("DET-101");
+        me.press("Clear");
+        me.sees_no("Clear");
+
+        tracker.fail("/board");
+        me.press("Refresh");
+        me.sees("500");
+        assert!(me.stands_still().says("DET-101"));
+        tracker.fail("");
+        me.press("Refresh");
+        me.sees_no("500");
+        me.sees("DET-101");
+
+        me.press("List");
+        me.press("Fix login timeout");
+        me.sees("Raise timeout");
+        tracker.fail("/search");
+        me.press("Refresh");
+        me.sees("500");
+        assert!(me.stands_still().says("Fix login timeout"));
+        tracker.fail("");
+        me.press("Refresh");
+        me.sees_no("500");
+
+        tracker.fail("/issue/DET-101");
+        me.press("Refresh");
+        me.sees("500");
+        assert!(me.stands_still().says("Raise timeout"));
+        tracker.fail("");
+        me.press("Refresh");
+        me.sees_no("500");
+        me.sees("Raise timeout");
+    }
+);
+
+#[test]
+fn board_filter_keys_clear_with_escape_and_return_to_cards_on_backspace() {
+    let (me, _tracker) = &mut issues(Place::Here, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.comes_to("DET-102 is not marked", |look| {
+        look.called("DET-102")
+            .into_iter()
+            .next()
+            .is_some_and(|card| card.selected() == Some(true))
+    });
+    me.key("/");
+    me.types("shortcut");
+    me.sees_no("DET-101");
+    me.key("escape");
+    me.sees("DET-101");
+    me.key("backspace");
+    me.key("right");
+    me.comes_to(
+        "DET-101 is not marked after returning from filter",
+        |look| {
+            look.called("DET-101")
+                .into_iter()
+                .next()
+                .is_some_and(|card| card.selected() == Some(true))
+        },
+    );
+}
+
+#[test]
+fn a_context_menu_on_the_board_blocks_board_shortcuts() {
+    let (me, tracker) = &mut issues(Place::Here, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.comes_to("DET-102 is not marked", |look| {
+        look.called("DET-102")
+            .into_iter()
+            .next()
+            .is_some_and(|card| card.selected() == Some(true))
+    });
+    me.menu_of("DET-102");
+    me.sees("Move to");
+    me.key("shift-right");
+    me.key("shift-left");
+    let look = me.stands_still();
+    assert!(
+        look.says("Move to"),
+        "board shortcut closed the menu{}",
+        look.describe()
+    );
+    assert!(
+        sent(tracker, "/transitions").is_empty(),
+        "board shortcut moved a card behind the open menu"
+    );
+    me.sees("issue search (To Do)");
+    me.key("escape");
+    me.sees_no("Move to");
+    me.key("shift-right");
+    me.comes_to("DET-102 did not move once the menu closed", |_| {
+        !sent(tracker, "/DET-102/transitions").is_empty()
+    });
+}

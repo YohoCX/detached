@@ -86,6 +86,10 @@ fn page_in(
 ) -> AnyView {
     cx.new(|cx| {
         let route = (fixed.clone()).unwrap_or_else(|| Workspace::get(cx).scope().clone());
+        let _workspace = match fixed.is_some() {
+            true => Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
+            false => super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
+        };
         let mut page = Page {
             fixed: fixed.is_some(),
             prefix,
@@ -99,10 +103,13 @@ fn page_in(
             _hosts: None,
             busy: false,
             error: None,
-            _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
+            seen: true,
+            _workspace,
             _settings: cx.observe(&Settings::global(cx), |this: &mut Page, _, cx| {
-                this.load_hosts(cx);
-                cx.notify();
+                if this.seen {
+                    this.load_hosts(cx);
+                    cx.notify();
+                }
             }),
         };
         page.follow(cx);
@@ -128,7 +135,7 @@ struct Destination {
     level: Level,
 }
 
-struct Page {
+pub(super) struct Page {
     /// It stands among the settings of a workspace or a repository.
     fixed: bool,
     prefix: String,
@@ -142,11 +149,25 @@ struct Page {
     _hosts: Option<Task<()>>,
     busy: bool,
     error: Option<String>,
+    seen: bool,
     _workspace: Subscription,
     _settings: Subscription,
 }
 
 impl Page {
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.load_hosts(cx);
+            cx.notify();
+        } else {
+            self._hosts = None;
+        }
+    }
+
     fn id(&self, name: &str) -> SharedString {
         super::prefixed(&self.prefix, name)
     }
@@ -176,6 +197,9 @@ impl Page {
     }
 
     fn load_hosts(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let target = (self.target.clone(), self.level);
         let repo = (self.level == Level::Repository)
             .then(|| self.target.1.clone())
@@ -386,15 +410,19 @@ impl Page {
                 .child(div().w_1_3().child(field(id("name"), name, "Variable")))
                 .child(div().flex_1().child(field(id("value"), value, "Value")))
         });
+        let away = super::away(&self.route);
         let acts = row()
             .w_full()
             .py(space::SM)
-            .child(self.button(
-                self.id("env.add"),
-                "Add a variable",
-                |p, w, cx| p.add(w, cx),
-                cx,
-            ))
+            .child(
+                self.button(
+                    self.id("env.add"),
+                    "Add a variable",
+                    |p, w, cx| p.add(w, cx),
+                    cx,
+                )
+                .grey(away),
+            )
             .child(div().flex_1())
             .child(
                 self.button(
@@ -407,7 +435,8 @@ impl Page {
             )
             .child(
                 self.button(self.id("env.save"), "Save", |p, _, cx| p.save(cx), cx)
-                    .main(),
+                    .main()
+                    .grey(away),
             );
         let title = match &f.profile {
             Some(p) => format!("{p}, {}", self.level_label()),
@@ -477,7 +506,8 @@ impl Page {
     }
 
     fn secret_hosts(&self, name: &str, vars: &[String], cx: &Context<Self>) -> Vec<AnyElement> {
-        let editing = self.busy || self.form.is_some();
+        let locked = super::away(&self.route)
+            .or_else(|| self.form.is_some().then_some("Close the form first"));
         self.hosts
             .iter()
             .enumerate()
@@ -508,7 +538,7 @@ impl Page {
                             cx,
                         )
                         .quiet()
-                        .grey(editing.then_some("Close the form first")),
+                        .grey(locked),
                     );
                 Some(row.into_any_element())
             })
@@ -519,7 +549,8 @@ impl Page {
         let id = |what| self.id(&format!("env.{what}.{name}"));
         let of = name.to_owned();
         let row = setting(id("profile"), name.to_owned());
-        let editing = self.busy || self.form.is_some();
+        let locked = super::away(&self.route)
+            .or_else(|| self.form.is_some().then_some("Close the form first"));
         let edit = of.clone();
         row.says(id("vars"), self.says(name, vars, cx))
             .tip(vars.join("\n"))
@@ -531,7 +562,7 @@ impl Page {
                     cx,
                 )
                 .quiet()
-                .grey(editing.then_some("Close the form first")),
+                .grey(locked),
             )
             .control(
                 self.button(
@@ -550,7 +581,7 @@ impl Page {
                     cx,
                 )
                 .quiet()
-                .grey(editing.then_some("Close the form first")),
+                .grey(locked),
             )
     }
 
@@ -573,7 +604,8 @@ impl Page {
                 .button(self.button("env.discard", "Drop them", |p, _, cx| p.leave_form(cx), cx))
                 .button(
                     self.button("env.saveBeforeSwitch", "Save", |p, _, cx| p.save(cx), cx)
-                        .main(),
+                        .main()
+                        .grey(super::away(&self.route)),
                 ),
         )
     }
@@ -628,6 +660,7 @@ impl Page {
         let saved = Settings::in_scope(cx, &self.target.0).filter(|_| !self.fixed)?;
         let set = toggle("env.agents", "Agents set environments")
             .on(secrets::open_to_agents(saved))
+            .disabled(super::away(&self.route).is_some())
             .on_change(cx.processor(|page, on, _, cx| {
                 super::save(&page.route, SettingsEdit::AgentEnvironments(on), cx);
             }));
@@ -646,7 +679,7 @@ impl Page {
             .any(|p| p.level() == Level::Workspace && !p.names(saved).is_empty());
         (self.fixed && self.form.is_none() && shares).then(|| {
             let off = button(self.id("env.off"), "No environments").quiet();
-            let off = off.disabled(self.busy);
+            let off = off.disabled(self.busy).grey(super::away(&self.route));
             let of = (self.route.clone(), repo);
             row().child(asks_first(off, of, ExceptionEdit::EnvironmentsOff, |_| ()))
         })
@@ -656,6 +689,7 @@ impl Page {
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let profiles = self.profiles(cx);
+        let away = super::away(&self.route);
         let mut new = (self.form.is_none()).then(|| {
             self.button(
                 self.id("env.new"),
@@ -663,6 +697,7 @@ impl Render for Page {
                 |p, w, cx| p.edit(None, w, cx),
                 cx,
             )
+            .grey(away)
         });
         let none = (profiles.is_empty() && self.form.is_none()).then(|| {
             let says = "An environment is a set of variables a mission or a terminal gets";

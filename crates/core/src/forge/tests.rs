@@ -958,12 +958,213 @@ fn gitlab_job_log_uses_range_206_and_falls_back_to_200_on_forge_fake() {
 }
 
 #[test]
+fn job_log_pages_send_bounded_ranges_on_gitlab_and_github() {
+    let gl_job = format!("{GL}/jobs/70");
+    let gl_trace = format!("{GL}/jobs/70/trace");
+    let t = gitlab(vec![
+        get(&gl_job, json!({"id": 70, "status": "success"})),
+        route(&format!("GET {gl_trace}"), 206, Value::Null)
+            .with("Content-Range", "bytes 0-3/8")
+            .raw("abcd"),
+        route(&format!("GET {gl_trace}"), 206, Value::Null)
+            .with("Content-Range", "bytes 4-7/8")
+            .raw("efgh"),
+    ]);
+    let p = t.project("group/app");
+    let first = job_log_page(&t.sb.state, &t.repo, &p, 70, 0, 4).unwrap();
+    assert_eq!(
+        (first.text.as_str(), first.next, first.more, first.complete),
+        ("abcd", 4, true, false)
+    );
+    let second = job_log_page(&t.sb.state, &t.repo, &p, 70, first.next, 4).unwrap();
+    assert_eq!(
+        (
+            second.text.as_str(),
+            second.next,
+            second.more,
+            second.complete
+        ),
+        ("efgh", 8, false, true)
+    );
+    let traces: Vec<_> = t
+        .fake
+        .reqs()
+        .into_iter()
+        .filter(|r| r.path == gl_trace)
+        .collect();
+    assert_eq!(traces.len(), 2);
+    assert_eq!(traces[0].header("range").as_deref(), Some("bytes=0-3"));
+    assert_eq!(traces[1].header("range").as_deref(), Some("bytes=4-7"));
+
+    let gh_job = json!({"id": 70, "status": "completed"});
+    let t = github(vec![
+        get(&format!("{GH}/actions/jobs/70"), gh_job),
+        route(&format!("GET {GH}/actions/jobs/70/logs"), 302, Value::Null)
+            .with("Location", "{base}/blob/70?sig=x"),
+        route("GET /blob/70", 206, Value::Null)
+            .with("Content-Range", "bytes 0-3/8")
+            .raw("abcd"),
+        route("GET /blob/70", 206, Value::Null)
+            .with("Content-Range", "bytes 4-7/8")
+            .raw("efgh"),
+    ]);
+    let p = t.project("owner/app");
+    let first = job_log_page(&t.sb.state, &t.repo, &p, 70, 0, 4).unwrap();
+    assert_eq!(
+        (first.text.as_str(), first.next, first.more, first.complete),
+        ("abcd", 4, true, false)
+    );
+    let second = job_log_page(&t.sb.state, &t.repo, &p, 70, first.next, 4).unwrap();
+    assert_eq!(
+        (
+            second.text.as_str(),
+            second.next,
+            second.more,
+            second.complete
+        ),
+        ("efgh", 8, false, true)
+    );
+    let reqs = t.fake.reqs();
+    let api_logs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.path.ends_with("/actions/jobs/70/logs"))
+        .collect();
+    assert!(api_logs.iter().all(|r| r.header("range").is_none()));
+    let blobs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.path.starts_with("/blob/"))
+        .collect();
+    assert_eq!(blobs.len(), 2);
+    assert_eq!(blobs[0].header("range").as_deref(), Some("bytes=0-3"));
+    assert_eq!(blobs[1].header("range").as_deref(), Some("bytes=4-7"));
+    assert!(blobs.iter().all(|r| r.header("authorization").is_none()));
+
+    let fake = detached_forge_fake::Forge::start().unwrap();
+    let body = "0123456€89ab";
+    let seed: detached_forge_fake::Seed = serde_json::from_value(json!({
+        "user": "tester",
+        "projects": [
+            {
+                "forge": "gitlab",
+                "path": "group/app",
+                "defaultBranch": "main",
+                "pipelines": [{
+                    "id": 10, "ref": "feature", "sha": "aaa", "status": "success",
+                    "jobs": [{"id": 70, "name": "test", "stage": "test", "status": "success", "log": body}]
+                }]
+            },
+            {
+                "forge": "ghe",
+                "path": "owner/app",
+                "defaultBranch": "main",
+                "pipelines": [{
+                    "id": 11, "ref": "feature", "sha": "bbb", "status": "success",
+                    "jobs": [{"id": 71, "name": "test", "stage": "test", "status": "success", "log": body}]
+                }]
+            }
+        ]
+    }))
+    .unwrap();
+    fake.reset(seed);
+
+    let sb = Sandbox::new();
+    for (provider, base_url, label, token) in [
+        (
+            Provider::GitlabSelfHosted,
+            fake.gitlab(),
+            "Fake GL",
+            "gl-tok",
+        ),
+        (Provider::GithubEnterprise, fake.ghe(), "Fake GH", "gh-tok"),
+    ] {
+        crate::accounts::save(
+            &sb.state,
+            AccountInput {
+                id: None,
+                provider,
+                base_url,
+                username: "tester".into(),
+                label: label.into(),
+                token: Some(token.into()),
+            },
+        )
+        .unwrap();
+    }
+    let repo = sb.path("repo");
+    std::fs::create_dir(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "feature"]);
+    sb.commit(&repo, "f", "x\n", "init");
+    sb.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{}/group/app.git", fake.gitlab()),
+        ],
+    );
+    sb.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "gh",
+            &format!("{}/owner/app.git", fake.ghe()),
+        ],
+    );
+    let host = fake.url().trim_start_matches("http://").to_owned();
+    let targets = [
+        (
+            Project {
+                host: host.clone(),
+                path: "group/app".into(),
+            },
+            70,
+        ),
+        (
+            Project {
+                host,
+                path: "owner/app".into(),
+            },
+            71,
+        ),
+    ];
+
+    for ignore_range in [false, true] {
+        fake.set_ignore_range(ignore_range);
+        for (project, id) in &targets {
+            let (mut offset, mut out, mut pages) = (0u64, String::new(), 0usize);
+            loop {
+                let c = job_log_page(&sb.state, &repo, project, *id, offset, 8).unwrap();
+                out.push_str(&c.text);
+                offset = c.next;
+                pages += 1;
+                if !c.more {
+                    assert!(c.complete);
+                    break;
+                }
+            }
+            assert_eq!(out, body);
+            assert_eq!(offset, body.len() as u64);
+            assert_eq!(pages, 2);
+
+            let eof = job_log_page(&sb.state, &repo, project, *id, offset, 8).unwrap();
+            assert_eq!(
+                (eof.text.as_str(), eof.next, eof.more, eof.complete),
+                ("", body.len() as u64, false, true)
+            );
+        }
+    }
+}
+
+#[test]
 fn chunk_reply_marks_truncated_log_and_keeps_tail() {
     let reply = http::LogReply {
         bytes: b"cut-head\nline 1\nline 2\n".to_vec(),
         partial: false,
         truncated: true,
         read: 100,
+        more: false,
     };
     let c = chunk_reply(&reply, 0, true, usize::MAX);
     assert!(c.text.starts_with(LOG_CUT_NOTICE), "{}", c.text);

@@ -200,11 +200,10 @@ pub fn pipelines(
 ) -> Entity<Resource<Vec<Pipeline>>> {
     let all = mr.is_none() && all;
     let key = format!("pipelines\0{repo}\0{mr:?}\0{all}");
-    let on = vec![
-        On::Head(repo.into()),
-        On::MrRemote(repo.into()),
-        On::Pipelines(repo.into()),
-    ];
+    let mut on = vec![On::MrRemote(repo.into()), On::Pipelines(repo.into())];
+    if mr.is_none() && !all {
+        on.push(On::Head(repo.into()));
+    }
     let repo = repo.to_string();
     let load = move |scope: &Scope, cx: &App| {
         scope.forge_read(

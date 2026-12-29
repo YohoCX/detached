@@ -61,6 +61,7 @@ pub(super) struct Field {
     starting: bool,
     trackers: Interest<Vec<TrackerInfo>>,
     issues: Option<Interest<SearchPage>>,
+    seen: bool,
     _watch: [Subscription; 6],
 }
 
@@ -142,7 +143,7 @@ impl Field {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 // One may have been installed in a terminal meanwhile.
-                if window.is_window_active() && this.bare(cx) {
+                if this.seen && window.is_window_active() && this.bare(cx) {
                     this.look(cx);
                 }
             }),
@@ -186,6 +187,7 @@ impl Field {
             starting: false,
             trackers: Interest::observe_view(trackers, false, Self::find_issues, cx),
             issues: None,
+            seen: true,
             _watch: watch,
         };
         field.follow(cx);
@@ -310,15 +312,36 @@ impl Field {
         self.focus(window, cx);
     }
 
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        self.quota.hold(seen, cx);
+        self.trackers.hold(seen, cx);
+        if let Some(issues) = &mut self.issues {
+            issues.hold(seen, cx);
+        }
+        if seen {
+            self.find_issues(cx);
+        }
+    }
+
     fn find_issues(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let all = self.trackers.read(cx).value.as_ref();
         let first = all.and_then(|all| Some(all.first()?.source.clone()));
-        self.issues = first.map(|source| {
+        let found = first.map(|source| {
             let scope = Workspace::get(cx).scope().clone();
             let query = source.default_query().to_owned();
-            let found = kernel::jira::search(cx, scope, Some(source), query, None);
-            Interest::shared_view(found, cx)
+            kernel::jira::search(cx, scope, Some(source), query, None)
         });
+        let cur = self.issues.as_ref().map(|i| i.resource().entity_id());
+        if cur != found.as_ref().map(Entity::entity_id) {
+            self.issues = found.map(|f| Interest::shared_view(f, cx));
+        }
     }
 
     fn toggle(&mut self, repo: &str, cx: &mut Context<Self>) {

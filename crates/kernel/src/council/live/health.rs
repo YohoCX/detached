@@ -117,11 +117,14 @@ impl Council {
                     Ok(Probe::Passed) => {}
                     _ if p.prepared.as_ref().is_some_and(|p| p.trust.trusted) => {
                         p.sandboxed = false;
-                        p.state.notes.push(
-                            "The sandbox failed: verifiers go on without it, under the state check"
-                                .into(),
+                        p.emit(
+                            Event::Note {
+                                text: "The sandbox failed: verifiers go on without it, under the \
+                                    state check"
+                                    .into(),
+                            },
+                            cx,
                         );
-                        cx.notify();
                     }
                     _ => p.end(
                         End::Failed {

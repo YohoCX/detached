@@ -165,6 +165,7 @@ pub(crate) fn mark_refused(scope: &ScopeId, cx: &mut App) {
 pub(super) fn register(cx: &mut App) {
     use super::{Group, mark_page, register_page};
     register_page(cx, "accounts", "Accounts", Group::Connections, page);
+    crate::seen::on::<Page>(Page::set_seen, cx);
     mark_page(cx, "accounts", |cx| {
         let scope = Workspace::get(cx).scope().id();
         let refused = cx.try_global::<Refused>()?.0.get(scope)?;
@@ -175,10 +176,15 @@ pub(super) fn register(cx: &mut App) {
 fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let scope = Workspace::get(cx).scope().clone();
-        Settings::observe_shown(cx, |page: &mut Page, cx| page.reload(cx)).detach();
+        Settings::observe_shown(cx, |page: &mut Page, cx| {
+            if page.seen {
+                page.reload(cx);
+            }
+        })
+        .detach();
         if let Some(remote) = Remote::get(scope.id(), cx) {
             cx.observe(&remote, |page: &mut Page, remote, cx| {
-                if remote.read(cx).state() == &LinkState::Online {
+                if page.seen && remote.read(cx).state() == &LinkState::Online {
                     page.reload(cx);
                 }
             })
@@ -186,7 +192,7 @@ fn page(window: &mut Window, cx: &mut App) -> AnyView {
         }
         let focus = cx.focus_handle();
         cx.observe_window_activation(window, |page: &mut Page, window, cx| {
-            if window.is_window_active() {
+            if page.seen && window.is_window_active() {
                 page.reload(cx);
             }
         })
@@ -200,6 +206,7 @@ fn page(window: &mut Window, cx: &mut App) -> AnyView {
             checks: HashMap::new(),
             form: None,
             draft: None,
+            seen: true,
             _load: Task::ready(()),
         };
         page.reload(cx);
@@ -233,6 +240,7 @@ struct Page {
     form: Option<Form>,
     /// A new account whose sheet was closed before it was connected.
     draft: Option<Form>,
+    seen: bool,
     _load: Task<()>,
 }
 
@@ -252,6 +260,18 @@ fn said_of(check: &VerifyResult) -> (String, Tone) {
 }
 
 impl Page {
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.reload(cx);
+        } else {
+            self._load = Task::ready(());
+        }
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         let read = self.scope.read_settings(cx, None);
         self._load = kernel::spawn_entity(cx, async move |this, cx| {

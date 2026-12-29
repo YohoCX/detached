@@ -131,6 +131,22 @@ fn a_windowless_host_shows_on_ask_activates_when_open_and_returns_headless(
     assert_eq!(&*log.borrow(), &["windowed", "headless", "windowed"]);
 }
 
+fn running_chat(repo: &str, topic: &str, cx: &mut App) {
+    let chat = crate::chat::session(repo, 0, cx);
+    let session = kernel::session::Session::test_session(
+        detached_core::backend::Spec::new(
+            detached_core::adapters::default_provider(),
+            repo,
+            detached_core::backend::Kind::Chat,
+        ),
+        cx,
+    );
+    chat.update(cx, |c, _| {
+        c.topic = Some(topic.into());
+        c.sessions.push(session);
+    });
+}
+
 #[gpui_kit::test]
 fn closing_the_last_window_can_keep_live_chats_in_the_background(cx: &mut TestAppContext) {
     let (_dir, data) = boot_windowless(cx);
@@ -142,8 +158,26 @@ fn closing_the_last_window_can_keep_live_chats_in_the_background(cx: &mut TestAp
     let (windowed, _) = install_fake_windowing(cx, None);
     send_show(cx, &data, DisplayEnv::default()).unwrap();
     let handle = cx.update(|cx| {
-        let chat = crate::chat::session("/x/api", 0, cx);
-        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        let idle = crate::chat::session("/x/idle", 0, cx);
+        let idle_session = kernel::session::Session::test_session(
+            detached_core::backend::Spec::new(
+                detached_core::adapters::default_provider(),
+                "/x/idle",
+                detached_core::backend::Kind::Chat,
+            ),
+            cx,
+        );
+        idle_session.update(cx, |s, _| s.state = kernel::session::State::Idle);
+        idle.update(cx, |c, _| {
+            c.topic = Some("already done".into());
+            c.sessions.push(idle_session);
+        });
+        assert!(crate::chat::live(cx).is_empty());
+
+        running_chat("/x/api", "review login", cx);
+        let live = crate::chat::live(cx);
+        assert_eq!(live.len(), 1);
+        assert!(live[0].contains("review login"), "{live:?}");
         crate::shell::main_window(cx).unwrap()
     });
     let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
@@ -448,8 +482,7 @@ fn keeping_work_in_the_background_survives_an_ask_window(cx: &mut TestAppContext
     let (windowed, _) = install_fake_windowing(cx, None);
     send_show(cx, &data, DisplayEnv::default()).unwrap();
     let handle = cx.update(|cx| {
-        let chat = crate::chat::session("/x/api", 0, cx);
-        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        running_chat("/x/api", "review login", cx);
         crate::shell::main_window(cx).unwrap()
     });
     let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
@@ -501,8 +534,7 @@ fn quitting_without_a_window_opens_one_when_work_is_running(cx: &mut TestAppCont
     assert!(log.borrow().is_empty());
 
     cx.update(|cx| {
-        let chat = crate::chat::session("/x/api", 0, cx);
-        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        running_chat("/x/api", "review login", cx);
         crate::dock::quit(cx);
     });
     cx.run_until_parked();
@@ -576,4 +608,34 @@ fn a_windowless_run_leaves_a_crash_notice_for_the_first_window(cx: &mut TestAppC
             .iter()
             .any(|n| n.title.contains("hit an error"))
     }));
+}
+
+#[gpui_kit::test]
+fn show_handoff_records_a_newer_packaged_version(cx: &mut TestAppContext) {
+    assert_eq!(
+        current_display().version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let (_dir, data) = boot_windowless(cx);
+    let bound = owner::bind(&owner::socket(&data)).unwrap();
+    cx.update(|cx| {
+        kernel::update::Update::global(cx).update(cx, |u, _| {
+            u.install = Some(detached_core::update::Install::Deb);
+            u.feed.version = "0.3.0".into();
+        });
+        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+    });
+    let _ = install_fake_windowing(cx, None);
+    let display = DisplayEnv {
+        version: Some("9.9.9".into()),
+        ..DisplayEnv::default()
+    };
+    send_show(cx, &data, display).unwrap();
+    assert_eq!(
+        cx.read(|cx| kernel::update::Update::global(cx)
+            .read(cx)
+            .installed
+            .clone()),
+        Some("9.9.9".into())
+    );
 }

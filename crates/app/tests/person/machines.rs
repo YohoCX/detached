@@ -969,3 +969,118 @@ fn machines_counts_all_workspaces_and_routes_incompatible_to_updates() {
     me.press("Updates");
     me.sees("Open the log");
 }
+
+#[test]
+fn machines_waits_for_listing_sums_workspaces_and_skips_archived_missions() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        crate::past::past(sb, "api");
+        let extra = sb.path("extra");
+        std::fs::create_dir(&extra).unwrap();
+        let web = extra.join("web");
+        std::fs::rename(common::pushed(sb, "web"), &web).unwrap();
+        let ws = api::save_workspace(&sb.state, "Extra".into(), None).unwrap();
+        api::add_folder(&sb.state, Some(ws.clone()), extra.display().to_string()).unwrap();
+        let tree = sb.path("trees/web");
+        let at = tree.display().to_string();
+        sb.git(&web, &["worktree", "add", "-qb", "topic-web", &at]);
+        detached_core::sessions::adopt(&sb.state, &ws, "web work", &[at]).unwrap();
+    });
+    let host_scope = me
+        .cx
+        .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
+    comes_home(me);
+    me.sees("1 repository");
+    assert_eq!(me.stands_still().times("1 mission"), 0);
+
+    me.key("secondary-o");
+    me.press_line("Extra");
+    me.sees("web work");
+    comes_home(me);
+    me.sees("1 mission, 2 repositories");
+
+    me.cx.update(|_, cx| {
+        let scopes: Vec<_> = kernel::workspace::Workspace::get(cx)
+            .scopes_on(&host_scope)
+            .cloned()
+            .collect();
+        for id in scopes {
+            kernel::remote::Remote::forget(&id, cx);
+        }
+    });
+    me.sees("Reading what is on it…");
+    let look = me.stands_still();
+    assert_eq!(look.times("Nothing on it yet"), 1, "{}", look.describe());
+    me.loses_the_line();
+    me.has_the_line_again();
+    me.sees_no("Reading what is on it…");
+    me.sees("1 mission, 2 repositories");
+}
+
+#[test]
+fn network_settings_holds_access_toggle_while_devices_are_unknown() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        std::fs::write(sb.state.data_dir.join("remote-devices.json"), "{broken").unwrap();
+    });
+    me.opens_settings("Connections", "Network");
+    me.sees("Could not be read");
+    me.cannot("Let other computers in");
+    assert_eq!(me.stands_still().times("Off. A new one needs a code"), 0);
+
+    let me = &mut Person::at(Place::Here, |sb| {
+        let enabled = r#"{"enabled":true,"revision":1,"paired":{},"revoked":[]}"#;
+        std::fs::write(sb.state.data_dir.join("remote-devices.json"), enabled).unwrap();
+    });
+    me.key("secondary-,");
+    me.press("Connections");
+    me.stands_still();
+    let held = me.has_no_free_thread();
+    me.press("Network");
+    me.sees("Reading…");
+    me.cannot("Let other computers in");
+    assert_eq!(me.stands_still().times("Off. A new one needs a code"), 0);
+    drop(held);
+    me.sees("On. None has connected yet");
+    let look = me.stands_still();
+    let switch = look.called("Let other computers in")[0];
+    assert_eq!(switch.checked(), Some(true));
+    assert_ne!(switch.disabled(), Some(true));
+}
+
+#[test]
+fn a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks() {
+    let words = "Look at this\nfake: say Ready";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.hears("Ready");
+    me.calls_are_lost(true);
+    me.types("Check the screenshot");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.sees("Sending…");
+    me.waits(13);
+    me.sees("It may not have arrived");
+    me.loses_the_line();
+    me.cannot("Put back in the box");
+    me.calls_are_lost(false);
+    me.has_the_line_again();
+    me.press("Put back in the box");
+    me.sees_no("It may not have arrived");
+    me.finds_written("Check the screenshot");
+    me.sees("Image 1");
+
+    // When the machine already got it, checking clears the row without duplicating into the box.
+    me.news_is_late();
+    me.goes_to("Look at this");
+    me.answers_are_lost(true);
+    me.press("Send");
+    me.sees("It may not have arrived");
+    me.over_there(|me| {
+        me.goes_to("Look at this");
+        me.sees("Check the screenshot");
+    });
+    me.answers_are_lost(false);
+    me.press("Put back in the box");
+    me.sees_no("It may not have arrived");
+    me.sees_no("Sending…");
+    assert!(!me.stands_still().holds("Check the screenshot"));
+}

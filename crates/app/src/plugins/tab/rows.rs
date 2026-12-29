@@ -22,13 +22,6 @@ impl View {
     pub(super) fn selected(&self, cx: &App) -> Option<&Row> {
         let row = &self.selected.as_ref()?.id;
         let rows = self.rows_res.as_ref()?.read(cx);
-        (rows.error.is_none() && !rows.loading() && rows.value.as_ref()?.contains(row))
-            .then_some(row)
-    }
-
-    pub(super) fn selected_for_display(&self, cx: &App) -> Option<&Row> {
-        let row = &self.selected.as_ref()?.id;
-        let rows = self.rows_res.as_ref()?.read(cx);
         (rows.error.is_none() && rows.value.as_ref()?.contains(row)).then_some(row)
     }
 

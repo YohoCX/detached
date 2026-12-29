@@ -57,6 +57,7 @@ fn manager(
 
 /// Reads package scripts without loading a package manager or evaluating the manifest.
 pub fn candidates(repo: &Path) -> Result<Vec<Candidate>> {
+    std::fs::read_dir(repo)?;
     let mut skip = OverrideBuilder::new(repo);
     let skip = skip
         .add("!node_modules/")
@@ -67,18 +68,22 @@ pub fn candidates(repo: &Path) -> Result<Vec<Candidate>> {
         .hidden(true)
         .overrides(skip)
         .build()
+        .flatten()
     {
-        let item = item.map_err(|e| Error::Other(e.to_string()))?;
         if item.file_name() != "package.json" || !item.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
         let path = item.path();
-        let folder = path.parent().and_then(|dir| dir.strip_prefix(repo).ok());
-        if let Some(folder) = folder {
-            let data = serde_json::from_reader(BufReader::new(File::open(path)?))
-                .map_err(|e| Error::Other(format!("{}: {e}", path.display())))?;
-            packages.insert(folder.to_owned(), data);
-        }
+        let Some(folder) = path.parent().and_then(|dir| dir.strip_prefix(repo).ok()) else {
+            continue;
+        };
+        let Ok(file) = File::open(path) else {
+            continue;
+        };
+        let Ok(data) = serde_json::from_reader(BufReader::new(file)) else {
+            continue;
+        };
+        packages.insert(folder.to_owned(), data);
     }
     let mut found = Vec::new();
     for (folder, package) in &packages {
@@ -239,5 +244,34 @@ mod tests {
         assert!(create_check(&sb.state, &repo, bun).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         assert!(!repo.join("before").exists() && !repo.join("after").exists());
+    }
+
+    #[test]
+    fn broken_package_json_is_skipped_and_valid_scripts_remain() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        fs::create_dir_all(repo.join("fixtures/bad")).unwrap();
+        fs::create_dir_all(repo.join("apps/web")).unwrap();
+        fs::write(repo.join("fixtures/bad/package.json"), "{not json").unwrap();
+        fs::write(
+            repo.join("apps/web/package.json"),
+            r#"{"scripts":{"test":"vitest"}}"#,
+        )
+        .unwrap();
+        fs::write(repo.join("pnpm-lock.yaml"), "").unwrap();
+
+        let found = candidates(&repo).unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .map(|c| (c.folder.as_str(), c.command.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("apps/web", "pnpm run test")]
+        );
+
+        let only_bad = sb.clone_pair("only_bad");
+        fs::write(only_bad.join("package.json"), "{").unwrap();
+        assert!(candidates(&only_bad).unwrap().is_empty());
+        assert!(candidates(&sb.path("missing")).is_err());
     }
 }

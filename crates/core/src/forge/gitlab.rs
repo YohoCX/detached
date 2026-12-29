@@ -685,7 +685,7 @@ impl Forge for GitLab {
         let st = s(&self.api.get(&format!("{}/jobs/{id}", pr(p)))?["status"]);
         let log = self
             .api
-            .log_range(&format!("{}/jobs/{id}/trace", pr(p)), Some(offset))?;
+            .log_range(&format!("{}/jobs/{id}/trace", pr(p)), offset, limit)?;
         Ok(chunk_reply(
             &log,
             offset,

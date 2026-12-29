@@ -469,3 +469,68 @@ fn opening_one_search_closes_the_other() {
         look.describe()
     );
 }
+
+#[test]
+fn a_long_repo_menu_keeps_its_keys_in_palette_and_find() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        for n in 1..=12 {
+            common::repo(sb, &format!("item-{n:02}"));
+        }
+        for (name, line) in [("zebra-one", "needle-one\n"), ("zebra-two", "needle-two\n")] {
+            let at = common::repo(sb, name);
+            sb.commit(&at, "needle.txt", line, "Needle");
+        }
+    });
+    let needle_rows = |l: &Look| {
+        l.things
+            .iter()
+            .filter(|e| e.role() == Some(Role::ListBoxOption) && e.label() == Some("needle.txt"))
+            .count()
+    };
+
+    me.key("secondary-p");
+    me.types("needle");
+    me.comes_to("two needle files", |l| needle_rows(l) == 2);
+    me.press("All repos");
+    me.sees("item-01");
+    me.key("escape");
+    me.sees("Go to file");
+    me.sees_no("item-01");
+    me.press("All repos");
+    me.types("zebra");
+    me.sees_no("item-01");
+    me.key("down");
+    me.key("enter");
+    me.comes_to("repo button switched to zebra-two", |l| {
+        l.buttons("zebra-two") == 1
+    });
+    me.sees("Go to file");
+    me.comes_to("one needle file", |l| needle_rows(l) == 1);
+    me.key("escape");
+    me.sees_no("Go to file");
+
+    me.key("secondary-shift-f");
+    me.types("needle-");
+    me.sees("1 match in 1 file");
+    me.sees("needle-two");
+    me.press("zebra-two");
+    me.sees("item-01");
+    me.key("escape");
+    me.sees("Find in files");
+    me.sees_no("item-01");
+    me.press("zebra-two");
+    me.types("zebra");
+    me.sees_no("item-01");
+    me.key("down");
+    me.key("up");
+    me.key("enter");
+    me.comes_to("repo button switched to zebra-one", |l| {
+        l.buttons("zebra-one") == 1
+    });
+    me.sees("Find in files");
+    me.sees("1 match in 1 file");
+    me.sees("needle-one");
+    me.sees_no("needle-two");
+    me.key("escape");
+    me.sees_no("Find in files");
+}

@@ -338,3 +338,50 @@ fn a_torn_line_costs_only_itself() {
     let events: Vec<_> = read(dir.path()).unwrap().into_iter().map(|e| e.1).collect();
     assert_eq!(events, [Event::Resumed, Event::RunEnded(End::Interrupted)]);
 }
+
+#[test]
+fn dropped_verifiers_keep_their_tokens_and_cost_and_notes_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Record::create(dir.path()).unwrap();
+    let note = "cross-model verification unavailable";
+    let events = [
+        started("f1", "opus", Stage::Find),
+        Event::Usage {
+            participant: "f1".into(),
+            tokens: 100,
+            cost: Some(0.1),
+        },
+        started("verify-f1-1", "sonnet", Stage::Verify),
+        Event::Usage {
+            participant: "verify-f1-1".into(),
+            tokens: 250,
+            cost: Some(0.25),
+        },
+        Event::Note { text: note.into() },
+        Event::Note { text: note.into() },
+        Event::Dropped {
+            reason: "tree changed".into(),
+        },
+        started("verify-f1-1", "sonnet", Stage::Verify),
+        Event::Usage {
+            participant: "verify-f1-1".into(),
+            tokens: 150,
+            cost: Some(0.15),
+        },
+    ];
+    for e in &events {
+        r.append(now(), e).unwrap();
+    }
+    let s = State::replay(&read(dir.path()).unwrap());
+    assert_eq!(s.dropped_tokens, 250);
+    assert!((s.dropped_cost - 0.25).abs() < 1e-9);
+    assert_eq!(s.tokens(), 500);
+    assert_eq!(s.run("t", "r").tokens, 500);
+    assert_eq!(s.notes, [note, "tree changed"]);
+    let records = BTreeMap::from([(("t".into(), "r".into()), s)]);
+    let stats = super::super::stats::stats(&records);
+    assert_eq!(
+        stats[&(super::super::stats::By::Mode, String::new())].tokens,
+        500
+    );
+}

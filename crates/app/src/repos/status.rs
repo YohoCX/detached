@@ -38,13 +38,7 @@ impl<'a> CheckoutStatus<'a> {
 
 /// A merge or a rebase left in the middle.
 pub(crate) fn unfinished(op: &InProgress) -> &'static str {
-    match op {
-        InProgress::Merge => "a merge is not finished",
-        InProgress::Rebase => "a rebase is not finished",
-        InProgress::CherryPick => "a cherry-pick is not finished",
-        InProgress::Revert => "a revert is not finished",
-        InProgress::Bisect => "a bisect is not finished",
-    }
+    op.unfinished()
 }
 
 pub(crate) fn not_committed(files: usize) -> String {

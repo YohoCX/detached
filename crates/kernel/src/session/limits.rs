@@ -135,14 +135,17 @@ impl Session {
             State::Ended(_) => {
                 self.forget_waits();
                 if wake {
-                    self.wake_due = self.wake_due.max(Some(Wake::Retry));
+                    self.wake_due.get_or_insert(Wake::Message);
                 }
                 (self.resume, self.restart_at) = (!wake, Some(cx.background_executor().now()));
                 cx.notify();
             }
             State::Starting => {
                 self.forget_waits();
-                self.resume = true;
+                if wake {
+                    self.wake_due.get_or_insert(Wake::Message);
+                }
+                self.resume = !wake;
                 cx.notify();
             }
             State::Running => {}
@@ -156,9 +159,16 @@ impl Session {
             if let Some(at) = self.out_until.filter(|_| !waits && self.can_wait()) {
                 self.wait_for_reset(at, false, cx);
             }
-        } else if waits {
-            self.resume_at = None;
-            self.return_queue();
+        } else {
+            if waits {
+                self.resume_at = None;
+                self.resume_wakes = false;
+                self.return_queue();
+            }
+            if self.restart_at_ms.take().is_some() {
+                self.restart_at = None;
+                self.resume = false;
+            }
         }
         cx.notify();
     }

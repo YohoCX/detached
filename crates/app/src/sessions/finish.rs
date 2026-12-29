@@ -247,7 +247,7 @@ impl Sheet {
         let mut left = self.stock.left(&self.scope, cx);
         left.extend(left::running(&self.scope, &self.target, &self.unseen, cx));
         if self.remove {
-            left.extend(left::edited(&self.trees, cx));
+            left.extend(left::edited(&self.scope, &self.trees, cx));
         }
         left
     }
@@ -258,7 +258,7 @@ impl Sheet {
         let of = |tree: &Tree| {
             Some(format!(
                 "{}: {}",
-                w.name_of(&tree.repo),
+                w.name_of_in(self.scope.id(), &tree.repo),
                 tree.goes.as_ref()?
             ))
         };
@@ -404,8 +404,9 @@ fn done_words(record: &Record) -> String {
         _ => None,
     });
     match (names.next(), names.count()) {
+        (None, _) => "Finished. Nothing went into History.".into(),
         (Some(name), 0) => format!("Finished: {name}. It is in History."),
-        (_, more) => format!("Finished {} missions. They are in History.", more + 1),
+        (Some(_), more) => format!("Finished {} missions. They are in History.", more + 1),
     }
 }
 

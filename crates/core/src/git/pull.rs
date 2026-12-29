@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::git::locked;
 use crate::git::remotes::{lfs_cred, network};
 use crate::git::runner::{Kind, Opts, out, run};
+use crate::git::status;
 use crate::settings::Settings;
 use crate::settings::repo_defaults;
 use crate::state::{AppState, Cancel};
@@ -86,14 +87,30 @@ fn current(env: &Env, repo: &Path) -> Result<Option<String>> {
     Ok((head.code == 0).then(|| head.text().trim().to_owned()))
 }
 
+/// The branch's upstream remote and whether its remote-tracking branch is gone.
+fn upstream_of(env: &Env, repo: &Path, head: &str) -> Result<(Option<String>, bool)> {
+    let fmt = [
+        "for-each-ref",
+        "--format=%(upstream:remotename)%1f%(upstream:track,nobracket)",
+        head,
+    ];
+    let text = out(env, repo, &fmt, Kind::Read)?;
+    let (remote, track) = text
+        .trim_end_matches(['\r', '\n'])
+        .split_once('\x1f')
+        .unwrap_or(("", ""));
+    Ok((
+        (!remote.is_empty()).then(|| remote.to_owned()),
+        track == "gone",
+    ))
+}
+
 /// The current branch's upstream remote; None when detached or not tracking.
 fn upstream_remote(env: &Env, repo: &Path) -> Result<Option<String>> {
     let Some(head) = current(env, repo)? else {
         return Ok(None);
     };
-    let fmt = ["for-each-ref", "--format=%(upstream:remotename)", &head];
-    let remote = out(env, repo, &fmt, Kind::Read)?.trim().to_string();
-    Ok((!remote.is_empty()).then_some(remote))
+    Ok(upstream_of(env, repo, &head)?.0)
 }
 
 /// Fetches the upstream remote, or every remote when the branch tracks none. Only the common
@@ -158,8 +175,13 @@ pub fn pull(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<PullResult> {
     let env = state.env();
-    let branch = current(&env, repo)?;
-    let Some(remote) = upstream_remote(&env, repo)? else {
+    if let Some(op) = status::in_progress(&env, repo)? {
+        return Err(Error::Other(op.unfinished().into()));
+    }
+    let Some(branch) = current(&env, repo)? else {
+        return Err(Error::Other("not on a branch".into()));
+    };
+    let Some(remote) = upstream_of(&env, repo, &branch)?.0 else {
         return Ok(PullResult::NoUpstream);
     };
     {
@@ -169,28 +191,34 @@ pub fn pull(
         network(state, repo, &args, Some(&remote), cancel, progress)?;
     }
     locked(state, repo, || {
-        if current(&env, repo)? != branch {
+        if let Some(op) = status::in_progress(&env, repo)? {
+            return Err(Error::Other(op.unfinished().into()));
+        }
+        if current(&env, repo)?.as_deref() != Some(branch.as_str()) {
             return Err(Error::Other(
                 "The branch changed while its commits were fetched. Pull again.".into(),
             ));
         }
         let counts = ["rev-list", "--left-right", "--count", "HEAD...@{u}"];
         let counts = run(&env, repo, &counts, Kind::Read, Opts::default())?;
-        let result = if counts.code == 0 {
-            let text = counts.text();
-            let mut n = text
-                .split_whitespace()
-                .map(|s| s.parse::<u32>().unwrap_or(0));
-            match (n.next().unwrap_or(0), n.next().unwrap_or(0)) {
-                (_, 0) => Some(PullResult::UpToDate),
-                (ahead, behind) if ahead > 0 => Some(PullResult::Diverged { ahead, behind }),
-                _ => None,
+        if counts.code != 0 {
+            let (remote, gone) = upstream_of(&env, repo, &branch)?;
+            if gone {
+                return Err(Error::Other("its branch is gone from the server".into()));
             }
-        } else {
-            Some(PullResult::NoUpstream)
-        };
-        if let Some(result) = result {
-            return Ok(result);
+            if remote.is_none() {
+                return Ok(PullResult::NoUpstream);
+            }
+            counts.ok()?;
+        }
+        let text = counts.text();
+        let mut n = text
+            .split_whitespace()
+            .map(|s| s.parse::<u32>().unwrap_or(0));
+        match (n.next().unwrap_or(0), n.next().unwrap_or(0)) {
+            (_, 0) => return Ok(PullResult::UpToDate),
+            (ahead, behind) if ahead > 0 => return Ok(PullResult::Diverged { ahead, behind }),
+            _ => {}
         }
         let head =
             || out(&env, repo, &["rev-parse", "HEAD"], Kind::Read).map(|s| s.trim().to_string());
@@ -416,5 +444,63 @@ mod tests {
             fetching.join().unwrap();
         });
         sb.git(&work, &["rev-parse", "--verify", "-q", "origin/main"]);
+    }
+
+    #[test]
+    fn pull_refuses_gone_upstream_detached_head_and_unfinished_operations() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let other = sb.clone_pair("other");
+
+        sb.git(&work, &["switch", "-qc", "gone"]);
+        sb.git(&work, &["push", "-qu", "origin", "gone"]);
+        sb.git(&other, &["push", "-q", "origin", "--delete", "gone"]);
+        sb.git(&work, &["fetch", "-q", "--prune"]);
+        let err = pull_now(&sb, &work).unwrap_err().to_string();
+        assert!(err.contains("gone from the server"), "{err}");
+
+        sb.git(&work, &["switch", "-q", "--detach"]);
+        let err = pull_now(&sb, &work).unwrap_err().to_string();
+        assert!(err.contains("not on a branch"), "{err}");
+
+        sb.git(&work, &["switch", "-q", "main"]);
+        sb.git(&work, &["switch", "-qc", "side"]);
+        sb.commit(&work, "f", "side\n", "side");
+        sb.git(&work, &["switch", "-q", "main"]);
+        sb.commit(&work, "f", "main\n", "main");
+        assert_ne!(
+            run(
+                &sb.state.env(),
+                &work,
+                &["merge", "side"],
+                Kind::Write,
+                Opts::default(),
+            )
+            .unwrap()
+            .code,
+            0
+        );
+        let err = pull_now(&sb, &work).unwrap_err().to_string();
+        assert!(err.contains("a merge is not finished"), "{err}");
+        sb.git(&work, &["merge", "--abort"]);
+
+        assert_ne!(
+            run(
+                &sb.state.env(),
+                &work,
+                &["rebase", "side"],
+                Kind::Write,
+                Opts::default(),
+            )
+            .unwrap()
+            .code,
+            0
+        );
+        let err = pull_now(&sb, &work).unwrap_err().to_string();
+        assert!(err.contains("a rebase is not finished"), "{err}");
+        sb.git(&work, &["rebase", "--abort"]);
+
+        sb.git(&work, &["switch", "-qc", "local-only"]);
+        assert_eq!(pull_now(&sb, &work).unwrap(), PullResult::NoUpstream);
     }
 }

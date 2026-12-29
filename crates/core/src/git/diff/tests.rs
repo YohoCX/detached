@@ -693,3 +693,20 @@ fn a_rev_against_the_worktree_includes_untracked_and_conflicted_files() {
     ];
     assert_eq!(all, want);
 }
+
+#[test]
+fn folders_read_as_folder_instead_of_missing() {
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    sb.commit(&work, "sub/a.txt", "a\n", "sub");
+    for side in [Side::Worktree, Side::Head] {
+        for path in ["sub", "sub/"] {
+            assert_eq!(
+                content(&sb.state, &work, &side, path).unwrap(),
+                Content::Folder,
+                "{side:?} {path}"
+            );
+        }
+    }
+    assert_eq!(loose(&work.join("sub")).unwrap(), Content::Folder);
+}

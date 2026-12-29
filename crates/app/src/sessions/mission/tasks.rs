@@ -1,6 +1,5 @@
 //! The mission's tasks: what is done now, what comes next, and a line to add one.
 
-use detached_core::error::Result;
 use detached_core::sessions::tasks::{Edit, List, State, Stuck, Task};
 use detached_core::settings::WorkLimit;
 use gpui_kit::{
@@ -8,7 +7,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Pixels, ScrollHandle, Styled, Subscription, WeakEntity, Window,
     div, px,
 };
-use kernel::calls::ScopeId;
+use kernel::calls::{Scope, ScopeId};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::waiting::{Entry, Kind, Waiting};
@@ -86,15 +85,8 @@ fn watch(cx: &mut Context<Mission>) -> Interest<All> {
     Interest::view(tasks::get(cx, scope), cx)
 }
 
-fn edit(edit: Edit, cx: &mut App) {
-    let done = write(edit, cx);
-    super::acts::report(done, cx);
-}
-
-fn write(edit: Edit, cx: &mut App) -> gpui_kit::Task<Result<()>> {
-    let w = Workspace::get(cx);
-    let (scope, session) = (w.scope().clone(), w.session_id().to_owned());
-    tasks::edit(cx, scope, session, edit)
+fn edit(scope: Scope, session: String, edit: Edit, cx: &mut App) {
+    super::acts::report(tasks::edit(cx, scope, session, edit), cx);
 }
 
 impl Tasks {
@@ -227,9 +219,11 @@ impl Tasks {
         }
         writing.saving = true;
         let (what, key) = (writing.what, writing.key.clone());
+        let w = Workspace::get(cx);
+        let (scope, session) = (w.scope().clone(), w.session_id().to_owned());
         let done = match what {
-            Writes::Add => write(Edit::add(words, State::Next), cx),
-            Writes::Tell(id) => write(Edit::tell(id, words), cx),
+            Writes::Add => tasks::edit(cx, scope, session, Edit::add(words, State::Next)),
+            Writes::Tell(id) => tasks::edit(cx, scope, session, Edit::tell(id, words)),
         };
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = done.await;
@@ -381,12 +375,14 @@ impl Tasks {
         let plus = icon_button("mission.tasks.add", Icon::Plus, "Add a task")
             .on_click(cx.listener(|this, _, window, cx| this.tasks.add(window, cx)));
         let paused = list.paused;
+        let w = Workspace::get(cx);
+        let (scope, session) = (w.scope().clone(), w.session_id().to_owned());
         let hold = button(
             "mission.tasks.pause",
             if paused { "Go on" } else { "Pause" },
         )
         .quiet()
-        .on_click(move |_, _, cx| edit(Edit::pause(!paused), cx));
+        .on_click(move |_, _, cx| edit(scope.clone(), session.clone(), Edit::pause(!paused), cx));
         let runs = list
             .tasks
             .iter()
@@ -455,12 +451,19 @@ impl Tasks {
             Some(button) => row.offers(button),
             None => row,
         };
+        let w = Workspace::get(cx);
+        let target = (w.scope().clone(), w.session_id().to_owned());
         let row = match task.state {
-            State::Later | State::Next => row.action(
-                icon_button("start", Icon::Next, "Start now")
-                    .grey(forbidden.then(|| Stuck::Forbidden.to_person()))
-                    .on_click(move |_, _, cx| edit(Edit::start_now(id), cx)),
-            ),
+            State::Later | State::Next => {
+                let (scope, session) = target.clone();
+                row.action(
+                    icon_button("start", Icon::Next, "Start now")
+                        .grey(forbidden.then(|| Stuck::Forbidden.to_person()))
+                        .on_click(move |_, _, cx| {
+                            edit(scope.clone(), session.clone(), Edit::start_now(id), cx);
+                        }),
+                )
+            }
             State::Waiting | State::Stuck => row.action(
                 icon_button("answer", Icon::Chat, "Answer").on_click(cx.listener(
                     move |this, _, window, cx| {
@@ -471,9 +474,19 @@ impl Tasks {
             State::Now | State::Done => row,
         };
         let (state, near) = (task.state, neighbours(list, task));
+        let can_defer = state == State::Stuck || state == State::Now && !has_live_worker(task, cx);
         let mission = cx.weak_entity();
         let for_menu = mission.clone();
-        let row = row.right_click(move |_| acts(id, state, near, &for_menu));
+        let row = row.right_click(move |_| {
+            acts(
+                target.clone(),
+                id,
+                state,
+                (can_defer, forbidden),
+                near,
+                &for_menu,
+            )
+        });
         if !waits(state) {
             return row;
         }
@@ -530,7 +543,9 @@ fn put(
     let mission = mission.upgrade();
     let list = mission.as_ref().and_then(|m| m.read(cx).tasks.list(cx));
     if let Some(moved) = list.and_then(|list| to_place_of(list, id, on(list)?)) {
-        edit(moved, cx);
+        let w = Workspace::get(cx);
+        let (scope, session) = (w.scope().clone(), w.session_id().to_owned());
+        edit(scope, session, moved, cx);
     }
 }
 
@@ -543,16 +558,41 @@ fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     [up, same.get(at + 1)].map(|id| id.copied())
 }
 
-fn acts(id: u32, state: State, near: [Option<u32>; 2], of: &WeakEntity<Mission>) -> Menu {
-    let to = move |id_: &'static str, words: &'static str, to: State| {
-        item(id_, words).on_click(move |_, cx| edit(Edit::set_state(id, to), cx))
+fn acts(
+    target: (Scope, String),
+    id: u32,
+    state: State,
+    (can_defer, forbidden): (bool, bool),
+    near: [Option<u32>; 2],
+    of: &WeakEntity<Mission>,
+) -> Menu {
+    let to = {
+        let (scope, session) = target.clone();
+        move |id_: &'static str, words: &'static str, to: State| {
+            let (scope, session) = (scope.clone(), session.clone());
+            item(id_, words).on_click(move |_, cx| {
+                edit(scope.clone(), session.clone(), Edit::set_state(id, to), cx);
+            })
+        }
     };
     let all = menu();
     let all = match state {
         State::Later => all.item(to("next", "Do it next", State::Next)),
         State::Next => all.item(to("later", "Leave it for later", State::Later)),
+        State::Stuck => {
+            let (scope, session) = target.clone();
+            all.item(
+                item("retry", "Try again")
+                    .off(forbidden.then(|| Stuck::Forbidden.to_person()))
+                    .on_click(move |_, cx| {
+                        edit(scope.clone(), session.clone(), Edit::start_now(id), cx);
+                    }),
+            )
+            .item(to("later", "Leave it for later", State::Later))
+        }
+        State::Now if can_defer => all.item(to("later", "Leave it for later", State::Later)),
         State::Done => all.item(to("again", "Not done yet", State::Later)),
-        State::Now | State::Waiting | State::Stuck => all,
+        State::Now | State::Waiting => all,
     };
     let all = match state {
         State::Done => all,
@@ -569,9 +609,11 @@ fn acts(id: u32, state: State, near: [Option<u32>; 2], of: &WeakEntity<Mission>)
         }
         None => all,
     });
+    let (scope, session) = target;
     let drop = item("drop", "Remove").danger();
-    all.line()
-        .item(drop.on_click(move |_, cx| edit(Edit::drop_task(id), cx)))
+    all.line().item(drop.on_click(move |_, cx| {
+        edit(scope.clone(), session.clone(), Edit::drop_task(id), cx);
+    }))
 }
 
 fn rank(state: State) -> u8 {
@@ -583,6 +625,21 @@ fn rank(state: State) -> u8 {
         State::Later => 4,
         State::Done => 5,
     }
+}
+
+fn has_live_worker(task: &Task, cx: &App) -> bool {
+    let by = task
+        .by
+        .as_deref()
+        .or_else(|| task.run.as_ref()?.worker.as_deref());
+    let Some(by) = by else {
+        return false;
+    };
+    let scope = Workspace::get(cx).scope().id();
+    kernel::inbox::workers(scope, cx).any(|s| {
+        let s = s.read(cx);
+        s.busy() && (s.id.as_deref() == Some(by) || s.entry_id() == by)
+    })
 }
 
 fn waiting_entry(task: &Task, cx: &App) -> Option<Entry> {
@@ -655,8 +712,10 @@ fn workers_forbidden(cx: &App) -> bool {
 /// The button that lets agents work where the task is, and starts it.
 fn allow(task: &Task, cx: &App) -> Option<Button> {
     let id = task.id;
-    let start = move |cx: &mut App| edit(Edit::start_now(id), cx);
-    let mut repos = Workspace::get(cx).session_repos().iter();
+    let w = Workspace::get(cx);
+    let (scope, session) = (w.scope().clone(), w.session_id().to_owned());
+    let start = move |cx: &mut App| edit(scope.clone(), session.clone(), Edit::start_now(id), cx);
+    let mut repos = w.session_repos().iter();
     let repo = task
         .repo
         .clone()

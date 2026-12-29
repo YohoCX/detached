@@ -5,9 +5,10 @@ use std::fs;
 use detached_core::git::worktree::RECIPE;
 use detached_core::store::{Kind, RepoStore};
 use detached_core::{api, sessions};
+use kernel::workspace::Workspace;
 
 use crate::common::{self, mission::topic};
-use crate::hand::{HOME, Person, everywhere, own};
+use crate::hand::{HOME, Person, Place, everywhere, own};
 use crate::work::{WORK, begins_to};
 
 everywhere!(only_worktrees_that_can_go_are_counted, |place| {
@@ -293,3 +294,96 @@ everywhere!(an_orphan_worktree_that_is_merged_is_removed, |place| {
     me.sees_no("merged and clean");
     assert!(!tree.exists());
 });
+
+everywhere!(
+    worktree_removal_sheet_stays_open_for_blocked_and_ticked_trees,
+    |place| {
+        let mut trees = vec![];
+        let me = &mut Person::at(place, |sb| {
+            trees = ["clean", "dirty", "locked", "detached"]
+                .map(|name| crate::past::past(sb, name).1)
+                .into();
+            fs::write(trees[1].join("draft.txt"), "keep").unwrap();
+            let locked_repo = sb.path("repos/locked");
+            let locked_at = trees[2].display().to_string();
+            sb.git(&locked_repo, &["worktree", "lock", &locked_at]);
+            sb.git(&trees[3], &["checkout", "-q", "--detach"]);
+        });
+        me.goes_to("History");
+        me.press_by("Repository", "More");
+        me.press("Remove worktrees of archived…");
+        me.sees("1 untracked file");
+        me.sees("Locked. git worktree unlock frees it.");
+        me.sees("Detached HEAD. Check out a branch before removing it.");
+        me.sees_no("Looking for changes…");
+        me.comes_to("only the clean one is picked", |look| {
+            look.buttons("Remove 1") == 1
+        });
+        me.press("Remove…");
+        me.press("Discard and remove");
+        me.sees("Removed 1 worktree");
+        assert!(!trees[1].exists());
+        assert_eq!(me.stands_still().buttons("Remove 1"), 1);
+        me.press("Remove 1");
+        me.sees_no("Remove 1");
+        let look = me.stands_still();
+        assert!(
+            look.says("Locked. git worktree unlock frees it.")
+                && look.says("Detached HEAD. Check out a branch before removing it."),
+            "{}",
+            look.describe()
+        );
+        assert!(!trees[0].exists() && trees[2].exists() && trees[3].exists());
+        me.press("Cancel");
+    }
+);
+
+#[test]
+fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_it() {
+    let mut of = None;
+    let mut other_id = String::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        let recipe = b"install = \"exit 1\"\n";
+        let files = [(std::path::PathBuf::new(), recipe.to_vec())].into();
+        let store = RepoStore::open(&sb.state, &topic.repos[0]).unwrap();
+        store
+            .write(&sb.state, Kind::Recipes, RECIPE, &files)
+            .unwrap();
+        fs::remove_dir_all(&topic.trees[0]).unwrap();
+        let web = sb.clone_pair("web");
+        other_id = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        api::add_folder(&sb.state, Some(other_id.clone()), web.display().to_string()).unwrap();
+        of = Some(topic);
+    });
+    let default_id = of.unwrap().ws;
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.sees("api: worktree removed");
+    let held = me.work_waits();
+    me.press("Make it again");
+    me.key("secondary-o");
+    me.press_line("Other");
+    common::wait_until(&mut me.cx, |cx| {
+        Workspace::get(cx).id() == Some(other_id.as_str())
+    });
+    drop(held);
+    me.sees("Could not make worktrees for Retry payments");
+    let look = me.stands_still();
+    assert_eq!(
+        look.buttons("Archive the mission"),
+        0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.buttons("Retry install"), 0, "{}", look.describe());
+    me.key("secondary-o");
+    me.press_line("Default");
+    common::wait_until(&mut me.cx, |cx| {
+        Workspace::get(cx).id() == Some(default_id.as_str())
+    });
+    me.goes_to("Retry payments");
+    me.sees("api: install incomplete");
+    me.sees("Repair…");
+    assert_eq!(me.stands_still().buttons("Archive the mission"), 0);
+}

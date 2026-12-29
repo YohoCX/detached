@@ -161,17 +161,36 @@ fn job(id: String, repo: &str, check: &Check, cx: &App) -> ListRow {
         .aside(aside(&check.job.status, check.job.duration))
 }
 
+fn acceptance_run<'a>(cx: &'a App) -> Option<&'a kernel::workset::acceptance::Run> {
+    let w = Workspace::get(cx);
+    kernel::workset::acceptance::peek(cx, w.scope().id(), w.session_id())
+}
+
+fn is_checking(row: &Row, cx: &App) -> bool {
+    acceptance_run(cx).is_some_and(|run| run.is_checking(&row.checkout))
+}
+
+fn is_dirty(row: &Row) -> bool {
+    row.commit.as_ref().is_ok_and(|c| !c.clean)
+}
+
 /// Last failed `Action::Check` error for `row` in the active mission.
 fn check_failure(row: &Row, cx: &App) -> Option<String> {
-    let w = kernel::workspace::Workspace::get(cx);
-    let run = kernel::workset::acceptance::peek(cx, w.scope().id(), w.session_id())?;
-    run.check_failure(row).map(str::to_owned)
+    acceptance_run(cx)?.check_failure(row).map(str::to_owned)
 }
 
 /// The repository's own check on this disk, when it has one for this commit.
 fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<ListRow> {
     if matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged)) {
         return None;
+    }
+    if is_checking(row, cx) {
+        return Some(
+            list_row(SharedString::from(id), "Repository's check")
+                .tone(Tone::Ink)
+                .leading(forge::mark(&PipelineStatus::Running, cx))
+                .aside("running"),
+        );
     }
     let failed_run = matches!(row.gate, Ok(Status::Needed))
         .then(|| check_failure(row, cx))
@@ -212,6 +231,17 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
         .tone(tone)
         .leading(lead)
         .aside(words);
+    let own = match &row.gate_log {
+        Some(log_id) if matches!(row.gate, Ok(Status::Failed(_) | Status::Passed)) => {
+            let doc = Doc::CheckLog {
+                repo: row.checkout.clone(),
+                id: log_id.clone(),
+                name: "Repository's check".into(),
+            };
+            own.on_click(move |_, w, cx| panel::open_doc(doc.clone(), w, cx))
+        }
+        _ => own,
+    };
     let id = SharedString::from(format!("checks.allow.{}", row.repo));
     let allow = settings::let_agents_work(id, &row.repo, |cx| cx.refresh_windows(), cx);
     let allow = allow.filter(|_| !matches!(row.gate, Ok(Status::Passed)));
@@ -220,19 +250,25 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
         (Ok(Status::Needed), Some(why), _) => own.under(why),
         _ if allow.is_some() => own.under("Agents may not work here yet"),
         (Ok(Status::Needed), None, Some(why)) => own.under(why.clone()),
+        (Ok(Status::Needed), None, None) if is_dirty(row) => {
+            own.under("Commit or stash changes before running the check.")
+        }
         _ => own,
     };
     if let Some(allow) = allow {
         return Some(own.offers(allow));
     }
+    let running = acceptance_run(cx).is_some_and(|run| run.running);
     let (facts, checkout) = (facts.clone(), row.checkout.clone());
     Some(match can_run_check(row, cx) {
-        true => own.action(icon_button("run", Icon::Refresh, "Run it").on_click(
-            move |_, _, cx| {
-                let this = |row: &Row| row.checkout == checkout && row.can_check();
-                accept(facts.read(cx), Action::Check, this, cx);
-            },
-        )),
+        true => own.action(
+            icon_button("run", Icon::Refresh, "Run it")
+                .disabled(running)
+                .on_click(move |_, _, cx| {
+                    let this = |row: &Row| row.checkout == checkout && row.can_check();
+                    accept(facts.read(cx), Action::Check, this, cx);
+                }),
+        ),
         false => own,
     })
 }
@@ -338,6 +374,13 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
         if matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged)) {
             continue;
         }
+        if is_checking(row, cx) {
+            if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
+                out.running.push((at, label_repo(el, repo)));
+                out.open.insert(at);
+            }
+            continue;
+        }
         match &row.gate {
             Ok(Status::Needed) if check_failure(row, cx).is_some() => {
                 if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
@@ -346,11 +389,9 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
                     out.open.insert(at);
                 }
             }
-            Ok(Status::Needed)
-                if row.barred.is_none() && settings::agents_may_work(&row.repo, cx) =>
-            {
+            Ok(Status::Needed) if can_run_check(row, cx) => {
                 out.not_run += 1;
-                out.can_run_all |= row.can_check();
+                out.can_run_all = true;
             }
             Ok(Status::Needed) => {
                 if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
@@ -473,8 +514,10 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
         .rows(list);
     if can_run_all {
         let facts = facts.clone();
+        let running = acceptance_run(cx).is_some_and(|run| run.running);
         let run = button("mission.checks.runAll", "Run all")
             .quiet()
+            .disabled(running)
             .on_click(move |_, _, cx| {
                 let may = |row: &Row| can_run_check(row, cx);
                 accept(facts.read(cx), Action::Check, may, cx);
@@ -486,7 +529,7 @@ pub(super) fn group(facts: &Entity<Facts>, cx: &App) -> Option<Section> {
 
 struct ChecksTool {
     facts: Entity<Facts>,
-    _facts: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl ChecksTool {
@@ -495,7 +538,10 @@ impl ChecksTool {
         let facts = Facts::shared(cx);
         facts.update(cx, |f, cx| f.hold_by(id, true, cx));
         Self {
-            _facts: cx.observe(&facts, |_, _, cx| cx.notify()),
+            _subscriptions: [
+                cx.observe(&facts, |_, _, cx| cx.notify()),
+                kernel::workset::acceptance::observe_all(cx, |_, cx| cx.notify()),
+            ],
             facts,
         }
     }
@@ -607,6 +653,7 @@ mod tests {
             base: ComparisonBase::Unavailable(String::new()),
             commit,
             gate,
+            gate_log: None,
             target: Ok("main".into()),
             behind: None,
             merge,

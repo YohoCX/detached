@@ -9,21 +9,28 @@ pub(super) fn chunk(log: &[u8], offset: u64, complete: bool, limit: usize) -> Jo
         .ok()
         .and_then(|o| log.get(o..))
         .unwrap_or_default();
-    chunk_slice(rest, offset, complete, limit)
+    chunk_slice(rest, offset, complete, limit, false)
 }
 
-fn chunk_slice(rest: &[u8], offset: u64, complete: bool, limit: usize) -> JobLogChunk {
+fn chunk_slice(
+    rest: &[u8],
+    offset: u64,
+    complete: bool,
+    limit: usize,
+    tail_more: bool,
+) -> JobLogChunk {
     let mut n = rest.len().min(limit);
-    let more = n < rest.len();
-    if more {
+    let cut = n < rest.len();
+    if cut {
         let from = n.saturating_sub(3);
         if let Some(i) = (from..=n).rev().find(|&i| rest[i] & 0xc0 != 0x80) {
             n = i;
         }
     }
-    if !complete
-        && let Some(last) = rest[..n].utf8_chunks().last()
+    let more = cut || tail_more;
+    if let Some(last) = rest[..n].utf8_chunks().last()
         && std::str::from_utf8(last.invalid()).is_err_and(|e| e.error_len().is_none())
+        && (!complete || (more && !cut && n > last.invalid().len()))
     {
         n -= last.invalid().len();
     }
@@ -50,7 +57,7 @@ pub(super) fn chunk_reply(
                 .and_then(|o| reply.bytes.get(o..))
                 .unwrap_or_default()
         };
-        return chunk_slice(rest, offset, complete, limit);
+        return chunk_slice(rest, offset, complete, limit, reply.partial && reply.more);
     }
     let stream_start = if reply.partial { offset } else { 0 };
     let stream_end = stream_start.saturating_add(reply.read);
@@ -65,7 +72,7 @@ pub(super) fn chunk_reply(
     let tail_start = stream_end.saturating_sub(reply.bytes.len() as u64);
     if !reply.partial && offset >= tail_start {
         let from = (offset - tail_start) as usize;
-        return chunk_slice(&reply.bytes[from..], offset, complete, limit);
+        return chunk_slice(&reply.bytes[from..], offset, complete, limit, false);
     }
     let max_body = limit.saturating_sub(LOG_CUT_NOTICE.len());
     let mut tail = if reply.bytes.len() > max_body {

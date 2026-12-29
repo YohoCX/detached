@@ -1,9 +1,13 @@
 //! What the list of tasks tells a person.
 
-use detached_core::sessions::tasks::State;
+use detached_core::sessions;
+use detached_core::sessions::tasks::{Edit, State};
 
-use crate::common::{self, mission::topic};
-use crate::hand::{Person, everywhere};
+use crate::common::{
+    self,
+    mission::{topic, workspace},
+};
+use crate::hand::{Person, Place, everywhere};
 use crate::work::begins_over;
 
 /// The lead gives a task to a worker, which ends each turn without a report.
@@ -15,6 +19,29 @@ everywhere!(a_stuck_task_says_why_in_words_for_a_person, |place| {
     me.sees("Look around");
     me.sees("stuck");
     me.sees("Its agent stopped without saying whether it is done");
+});
+
+everywhere!(a_stuck_task_can_be_retried_or_left_for_later, |place| {
+    let words = concat!(
+        "Retry failed payments\n",
+        r#"fake: act {"action": "track", "args": {"items": ["#,
+        r#"{"title": "Look around", "brief": "fake: write kept.txt ok\u003b say Looked\nfake-resume: commit kept\u003b report-step Looked"},"#,
+        r#"{"title": "Put aside", "brief": "fake: say Looked"}"#,
+        r#"]}}; say Tracked"#,
+    );
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("Look around");
+    me.sees("Put aside");
+    me.comes_to("not both stuck", |look| look.times("stuck") == 2);
+
+    me.menu_of("Put aside");
+    me.press("Leave it for later");
+    me.sees("later");
+
+    me.menu_of("Look around");
+    me.press("Try again");
+    me.sees("1 of 2");
+    me.sees("kept.txt");
 });
 
 everywhere!(
@@ -132,3 +159,54 @@ everywhere!(words_for_a_task_stay_until_it_has_them, |place| {
     let look = me.stands_still();
     assert!(!look.holds("Euro"), "{}", look.describe());
 });
+
+everywhere!(
+    allowing_agents_from_a_stuck_task_starts_only_that_mission_s_task,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            common::mark_trusted(sb, &web);
+            let beta_tree = sb.path("trees/beta").display().to_string();
+            sb.git(&web, &["worktree", "add", "-qb", "beta", &beta_tree]);
+            let ws = workspace(sb);
+            let beta = sessions::adopt(&sb.state, &ws, "Beta", &[beta_tree]).unwrap();
+            sessions::tasks::edit(
+                &sb.state,
+                &ws,
+                &beta.id,
+                &Edit::add("Hold beta".into(), State::Later),
+            )
+            .unwrap();
+        });
+        let _topic = of;
+        me.press("Retry payments");
+        me.press("Add a task");
+        me.types("Parse alpha");
+        me.key("enter");
+        me.sees("Agents may not work here");
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let hold = move |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                kernel::blocking::save(cx, move || _ = gate.recv()).detach();
+            });
+        };
+        match place {
+            Place::OtherMachine => me.over_there(hold),
+            _ => hold(me),
+        }
+        me.press("Let agents work here");
+        me.goes_to("Beta");
+        me.sees("Hold beta");
+        drop(go);
+        me.goes_to("Retry payments");
+        me.sees("Its agent stopped without saying whether it is done");
+        me.sees_no("Let agents work here");
+        me.goes_to("Beta");
+        me.sees("Hold beta");
+        let look = me.stands_still();
+        assert!(look.times("later") > 0, "{}", look.describe());
+        assert_eq!(look.times("Its agent stopped"), 0, "{}", look.describe());
+    }
+);

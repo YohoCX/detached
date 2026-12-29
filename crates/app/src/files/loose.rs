@@ -6,8 +6,8 @@ use std::sync::Arc;
 use detached_core::drafts::Draft;
 use detached_core::types::Content;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, RenderImage,
-    SharedString, Styled, Subscription, Task, Window, div,
+    AnyView, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    RenderImage, SharedString, Styled, Subscription, Task, Window, div,
 };
 
 use super::api::Links;
@@ -41,7 +41,10 @@ pub(super) struct Loose {
     editable: bool,
     code: Entity<Code>,
     body: Body,
+    load_error: Option<String>,
     preview: Option<Entity<Markdown>>,
+    /// Where opening left the keyboard.
+    keys: Option<Option<FocusHandle>>,
     goto: Option<(Entity<GotoLine>, Subscription)>,
     repo: Option<PathBuf>,
     _load: (Interest<TabContent>, Subscription),
@@ -81,19 +84,25 @@ impl Loose {
                 },
             ),
         ];
-        Loose {
+        let view = Loose {
             code,
             path,
             scope,
             editable,
             body: Body::Loading,
+            load_error: None,
             preview: None,
+            keys: None,
             goto: None,
             repo: None,
             _load: (load, sub),
             _code,
             _actions: Self::register(cx),
-        }
+        };
+        cx.defer_in(window, |this, window, cx| {
+            this.keys = Some(window.focused(cx));
+        });
+        view
     }
 
     fn register(cx: &mut Context<Self>) -> Vec<Registration> {
@@ -191,22 +200,33 @@ impl Loose {
     ) {
         self.repo = repo;
         let first = matches!(self.body, Body::Loading | Body::Placeholder(_));
-        let focus = first && crate::dock::can_focus_doc_view(cx.entity_id(), cx);
         let unsaved = self.code.read(cx).unsaved();
+        // The person may have gone elsewhere while it was read.
+        let left = self.keys.take().is_some_and(|at| at != window.focused(cx));
+        let focus = first && !left && crate::dock::can_focus_doc_view(cx.entity_id(), cx);
+        self.load_error = content::load_error(&content, unsaved || draft.is_some());
         let observed = match content {
             Ok(Loaded::File(Content::Text { text, .. })) => Some(Some(text)),
             Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => Some(None),
-            _ if unsaved => return,
+            _ if unsaved => {
+                cx.notify();
+                return;
+            }
             _ if draft.is_some() => None,
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
             Ok(Loaded::File(c)) => {
                 return self.show_body(Body::Placeholder(content::describe(&c).into()), cx);
             }
-            Err(e) => return self.show_body(Body::Placeholder(e.into()), cx),
+            Err(_) => {
+                return self.show_body(
+                    Body::Placeholder(format!("Could not read {}", self.path).into()),
+                    cx,
+                );
+            }
         };
         let previous = self.preview.as_ref().map(|_| self.code.read(cx).text(cx));
         let observed = observed.as_ref().map(|text| text.as_deref());
-        self.code.update(cx, |c, cx| {
+        let gone = self.code.update(cx, |c, cx| {
             c.set_editable(self.editable, cx);
             c.set_file(
                 self.editable
@@ -217,9 +237,20 @@ impl Loose {
             } else if let Some(text) = observed {
                 c.set(&self.path, text, true, window, cx);
             }
+            if matches!(observed, Some(None)) && !c.unsaved() {
+                c.leave(cx);
+                return true;
+            }
             let repo = self.repo.as_ref().map(|r| r.to_string_lossy().into_owned());
             c.attach_plugin(self.scope.clone(), self.path.clone(), repo, cx);
+            false
         });
+        if gone {
+            return self.show_body(
+                Body::Placeholder(content::describe(&Content::Missing).into()),
+                cx,
+            );
+        }
         self.body = Body::Text;
         let edits = self.is_markdown() && reading::edits_markdown(cx);
         self.code.update(cx, |c, cx| c.open(edits, cx));
@@ -247,7 +278,7 @@ impl Loose {
         if !matches!(self.body, Body::Text) {
             return;
         }
-        self.preview = None;
+        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(), cx);
         let goto = cx.new(|cx| GotoLine::new(window, cx));
         let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
             this.goto = None;
@@ -267,7 +298,7 @@ impl Loose {
 
     /// Shows the source and finds words there.
     fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
+        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(), cx);
         cx.notify();
         kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
     }
@@ -330,34 +361,68 @@ impl Render for Loose {
             if (Workspace::get(cx).repo_in(self.scope.id(), &root)).is_some() {
                 return None;
             }
+            let loose = self.path.clone();
             let path = PathBuf::from(&self.path);
             let scope = self.scope.clone();
             let add = button("loose.add", format!("Add {}", folder_name(&root)))
                 .tip("Adds the repository it is in to the workspace")
-                .on_click(move |_, _, cx| {
-                    let (path, target, repo) = (path.clone(), scope.clone(), root.clone());
+                .on_click(move |_, window, cx| {
+                    let (loose, path, target, repo) =
+                        (loose.clone(), path.clone(), scope.clone(), root.clone());
+                    let win = window.window_handle();
                     crate::repos::workspace_then(
                         &scope,
                         WorkspaceEdit::AddFolder(root.clone()),
                         cx,
                         move |id, cx| {
-                            let id = id.filter(|_| target.id().is_local());
-                            let scope = id.map_or(target, Scope::local);
-                            open_in(cx, vec![path], OpenFrom::AddedRepo(scope, repo));
+                            let Some(id) = id else {
+                                return open_in(
+                                    cx,
+                                    vec![path],
+                                    OpenFrom::AddedRepo(target, repo, Some((loose, win))),
+                                );
+                            };
+                            let old = target.id().clone();
+                            let ready = crate::repos::ready_workspace(&target, id.clone(), cx);
+                            kernel::spawn(cx, async move |cx| match ready.await {
+                                Ok(next) => cx.update(|cx| {
+                                    if Workspace::get(cx).scope().id() == &old {
+                                        crate::repos::select_workspace(&next, id, cx);
+                                    }
+                                    open_in(cx, vec![path], OpenFrom::AddedRepo(next, repo, None));
+                                }),
+                                Err(error) => {
+                                    cx.update(|cx| {
+                                        kernel::activity::say(error.to_string(), true, cx)
+                                    });
+                                }
+                            })
+                            .detach();
                         },
                     )
                     .detach();
                 });
             Some(add)
         });
-        let reading = self.can_edit().then(|| {
+        let editable = self.can_edit();
+        let markdown = self.is_markdown();
+        let reading = (editable || markdown).then(|| {
+            let source = if markdown {
+                self.preview.is_none()
+            } else {
+                self.code.read(cx).editing()
+            };
             let this = cx.weak_entity();
-            head::reading(self.code.read(cx).editing(), move |on, window, cx| {
+            head::reading(source, editable, move |on, window, cx| {
                 this.update(cx, |v, cx| v.edit(on, window, cx)).ok();
             })
         });
         let shown = self.path.replace('\\', "/");
         let resource = self._load.0.resource();
+        let failed = self
+            .load_error
+            .clone()
+            .map(|error| head::failed(error, resource.clone()));
         let plugin_controls = matches!(self.body, Body::Text)
             .then(|| self.code.read(cx).plugin_controls(cx))
             .unwrap_or_default();
@@ -377,6 +442,7 @@ impl Render for Loose {
             )
             .children(bar)
             .children(Code::conflict_bar(&self.code, resource, window, cx))
+            .children(failed)
             .child(
                 div()
                     .relative()

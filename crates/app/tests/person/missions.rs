@@ -667,3 +667,69 @@ everywhere!(
         me.sees("Ready to merge");
     }
 );
+
+#[test]
+fn mission_menus_disable_host_actions_offline_and_background_archive_keeps_page() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        topic(sb, &["api"]);
+        crate::past::mission(sb, "web");
+    });
+    me.goes_to("web work");
+    me.sees("What should we work on in web work?");
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Retry payments is in History");
+    me.sees("What should we work on in web work?");
+    me.sees_no("Nothing needs you");
+
+    me.goes_to("Repositories");
+    me.press("api");
+    me.key("secondary-1");
+    me.sees("All repositories");
+    me.loses_the_line();
+    me.waits(15);
+
+    me.menu_of("web work");
+    for label in [
+        "Rename",
+        "Add a repository…",
+        "Finish…",
+        "Archive",
+        "Delete…",
+    ] {
+        me.cannot_as(label, "Its machine is not connected");
+    }
+    me.key("escape");
+
+    me.press_by("All repositories", "More");
+    for label in [
+        "New chat",
+        "New mission here",
+        "Add repositories…",
+        "Adopt worktrees…",
+    ] {
+        me.cannot_as(label, "Its machine is not connected");
+    }
+    me.key("escape");
+}
+
+#[test]
+fn mission_git_menu_gives_honest_disabled_reasons() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+        let shared = topic.trees[0].join(".detached/processes");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("check.toml"), "command = \"true\"\n").unwrap();
+        of = Some(topic);
+    });
+    let _topic = of;
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.sees("Checks passed, ready to merge");
+    me.press("What to do with the changes");
+    me.cannot_as("Open merge request…", "already open");
+    me.cannot_as("Run the repository's check", "check not accepted yet");
+    me.key("escape");
+}

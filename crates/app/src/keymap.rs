@@ -530,7 +530,7 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
     let marks = parse_contexts(["Marks", "Marks > Input"]);
     let terminal = parse_contexts(["Terminal", "Terminal > Input"]);
     let diff = parse_contexts(["Diff && !Input && !Terminal"]);
-    let jira_board = parse_contexts(["JiraBoard && !Input && !Terminal && !DrawnMenu"]);
+    let jira_board = parse_contexts(["JiraBoard && !Input && !Terminal && !Menu"]);
     let navigation = parse_contexts([NAVIGATION]);
     // GPUI tries the latest binding of a chord first: bind in reverse order.
     let mut keys = vec![];

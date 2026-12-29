@@ -258,6 +258,9 @@ pub enum Event {
     Dropped {
         reason: String,
     },
+    Note {
+        text: String,
+    },
     /// A finder's branch kept at the run's end.
     Kept {
         participant: String,
@@ -444,6 +447,10 @@ pub struct State {
     pub facts: Vec<super::debate::Fact>,
     #[serde(default)]
     pub askers: Vec<String>,
+    #[serde(default, skip_serializing_if = "apply::is_zero")]
+    pub dropped_tokens: u64,
+    #[serde(default, skip_serializing_if = "apply::is_zero_cost")]
+    pub dropped_cost: f64,
 }
 
 impl State {
@@ -488,7 +495,8 @@ impl State {
             Event::Finding { .. }
             | Event::Group { .. }
             | Event::Verdict { .. }
-            | Event::Dropped { .. } => self.apply_findings(at, e),
+            | Event::Dropped { .. }
+            | Event::Note { .. } => self.apply_findings(at, e),
             Event::Outcome { .. }
             | Event::Synthesis { .. }
             | Event::Idea { .. }
@@ -578,10 +586,6 @@ impl State {
         let all = self.participants.iter().filter(|p| p.stage == stage);
         let done = all.clone().filter(|p| p.status == Status::Done).count();
         (done, all.count())
-    }
-
-    pub fn tokens(&self) -> u64 {
-        self.participants.iter().map(|p| p.tokens).sum()
     }
 
     fn failed(&self, stage: Option<Stage>) -> usize {

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::context::{tracker_issue_row, tracker_transition_row, usage_report_row};
-use super::{Ctx, Out, Resolve, int, text, val, word};
+use super::{Ctx, Need, Out, Resolve, int, text, val, word};
 
 impl<'a> Ctx<'a> {
     fn tracker(&self) -> Result<(&'a detached_core::state::AppState, Option<&'a str>), String> {
@@ -12,6 +12,10 @@ impl<'a> Ctx<'a> {
             .ok_or("Tracker is unavailable")?
             .as_deref();
         let core = self.snap.core.as_deref().ok_or("Tracker is unavailable")?;
+        if !self.snap.asks {
+            self.needs.borrow_mut().push(Need::Server);
+            return Err("The tracker is not asked yet.".into());
+        }
         Ok((core, ws))
     }
 }
