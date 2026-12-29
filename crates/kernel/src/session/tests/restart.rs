@@ -1,6 +1,7 @@
 //! What a chat has yet to do when the app closes.
 
 use detached_core::backend::{ChipKind, Prompt};
+use detached_core::chat_index;
 
 use super::renew::{chat_in, current, done, send};
 use super::*;
@@ -389,6 +390,44 @@ fn a_turn_to_be_tried_again_is_tried_after_a_restart(cx: &mut TestAppContext) {
         assert!(s.items.contains(&Item::User(CONTINUE.into())));
         assert_eq!(s.retries, 0);
     });
+}
+
+#[gpui::test]
+fn a_waiting_chat_reopens_after_its_tab_was_reused(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    let at = detached_core::os::now_ms() / 1000 + 600;
+    send(&chat, &format!("limited-until {at}"), cx);
+    let waits = move |chat: &Entity<Chat>, cx: &App| {
+        let run = chat.read(cx).current();
+        run.is_some_and(|s| s.read(cx).resume_at == Some(at * 1000))
+    };
+    wait_until(cx, |cx| waits(&chat, cx));
+    assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+
+    // Another conversation takes its number, and first is on screen after the restart, then not.
+    let mut chat = chat;
+    for (other, shown) in [("one", true), ("two", false)] {
+        let number = chat.read_with(cx, |c, _| c.number);
+        let home = || chat_index::index(&f.core).remove(&id)?.home;
+        wait_until(cx, |_| home().is_some_and(|h| h.tab == Some(number)));
+        chat_index::place(&f.core, other, &f.repo, home().unwrap()).unwrap();
+        restart(&chat, cx);
+        let instead = shown.then(|| restored(&f, cx));
+        let reopened = |cx: &App| {
+            chat::locals(cx)
+                .find(|c| c.read(cx).shows(&id, cx))
+                .cloned()
+        };
+        wait_until(cx, |cx| reopened(cx).is_some_and(|c| waits(&c, cx)));
+        chat = cx.read(reopened).unwrap();
+        cx.read(|cx| assert_eq!(chat.read(cx).queued(cx), ["say later"]));
+        if let Some(instead) = instead {
+            assert!(instead.read_with(cx, |c, cx| c.queued(cx).is_empty()));
+        }
+    }
 }
 
 fn stop(chat: &Entity<Chat>, cx: &mut TestAppContext) {

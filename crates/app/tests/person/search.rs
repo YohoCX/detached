@@ -1,13 +1,15 @@
 //! Finding files, words, branches, pages and commands.
 
+use std::fs;
+
 use detached_core::git::testutil::Sandbox;
 use gpui_kit::Role;
 use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::past;
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// Two repositories with files alike, each with a branch of its own.
 fn two(sb: &Sandbox) {
@@ -212,3 +214,60 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
     me.types("nd");
     me.finds_written("mend");
 });
+
+#[test]
+fn late_rows_keep_the_picked_item_under_enter() {
+    let first = "First\nfake: say First ready; wait gate; ask";
+    let me = &mut begins_over(Place::Here, first, "{}", |sb, _| common::step_by_step(sb));
+    me.hears("First ready");
+    me.key("secondary-n");
+    me.types("Second\nfake: say Second ready");
+    me.key("enter");
+    me.hears("Second ready");
+    me.goes_to("Home");
+    me.key("secondary-k");
+    me.sees("Missions");
+    let lit = |look: &Look| {
+        let mut rows = look.things.iter();
+        rows.any(|e| {
+            e.role() == Some(Role::ListBoxOption)
+                && e.label() == Some("Second")
+                && e.selected() == Some(true)
+        })
+    };
+    for _ in 0..20 {
+        me.key("down");
+        if lit(&me.stands_still_for(50)) {
+            break;
+        }
+    }
+    me.comes_to("the arrows do not come to it", lit);
+    fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees("Permission requested");
+    me.stands_still();
+    me.comes_to("another row is lit", lit);
+    me.key("enter");
+    me.sees("Second ready");
+}
+
+#[test]
+fn stale_results_do_not_open_on_a_new_query() {
+    let me = &mut Person::at(Place::Here, two);
+    me.key("secondary-shift-f");
+    me.types("retry");
+    me.sees("6 matches in 4 files");
+    me.key("secondary-a");
+    me.types("later");
+    me.key("enter");
+    me.sees("2 matches in 2 files");
+    me.key("escape");
+    me.sees_no("Retry.rs");
+
+    me.taps_shift_twice();
+    me.types("retry");
+    me.sees("Retry.rs");
+    me.key("secondary-a");
+    me.types("no-such-file");
+    me.key("enter");
+    me.finds_written("no-such-file");
+}

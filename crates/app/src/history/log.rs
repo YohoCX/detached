@@ -8,7 +8,7 @@ use std::time::Duration;
 use detached_core::types::{LogQuery, LogRefs, LogRow};
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, Pixels, ScrollStrategy, Subscription, Task,
-    UniformListScrollHandle, Window, px,
+    UniformListScrollHandle, Window, point, px,
 };
 
 mod acts;
@@ -65,7 +65,8 @@ pub struct Log {
     lanes: usize,
     /// Whether the rows came with lanes: not under a text or author filter.
     graph: bool,
-    fresh: bool,
+    /// The rows of a reload, until there are as many as on screen.
+    came: Option<Vec<LogRow>>,
     loading: bool,
     truncated: bool,
     error: Option<String>,
@@ -139,7 +140,7 @@ impl Log {
                     && this.filters.repo.as_ref() == Some(repo)
                     && (this.error.is_some() || head(cx, this.scope.id(), repo) != this.head)
                 {
-                    this.load(cx);
+                    this.load(true, cx);
                 }
                 this.sync(window, cx);
             }),
@@ -172,7 +173,7 @@ impl Log {
             rows: vec![],
             lanes: 0,
             graph: true,
-            fresh: true,
+            came: None,
             loading: false,
             truncated: false,
             error: None,
@@ -252,7 +253,7 @@ impl Log {
             self.names = names.to_vec();
             cx.notify();
             if reload {
-                self.load(cx);
+                self.load(true, cx);
             }
         }
         let left = self.filters.repo != repo;
@@ -285,12 +286,12 @@ impl Log {
             }
         }
         self.filters = f;
-        self.load(cx);
+        self.load(false, cx);
     }
 
     /// Starts a query in place of the running one. The rows on screen stay until its first batch,
-    /// so a reload neither flickers nor loses the scroll position.
-    fn load(&mut self, cx: &mut Context<Self>) {
+    /// and when it is the `same` query until as many have come, so that the place in them is kept.
+    fn load(&mut self, same: bool, cx: &mut Context<Self>) {
         self.query = None;
         self.seq += 1;
         let seq = self.seq;
@@ -316,17 +317,24 @@ impl Log {
         };
         self.head = head(cx, self.scope.id(), &repo);
         let this = cx.weak_entity();
-        self.fresh = true;
+        self.came = Some(vec![]);
+        let need = if same { self.rows.len() } else { 0 };
         let (id, done) = self.scope.log(cx, repo, query, move |rows, cx| {
             this.update(cx, |this, cx| {
                 if this.seq != seq {
                     return;
                 }
-                if std::mem::take(&mut this.fresh) {
-                    this.clear_rows(graph);
+                if let Some(mut came) = this.came.take() {
+                    came.extend(rows);
+                    if came.len() < need {
+                        this.came = Some(came);
+                        return;
+                    }
+                    this.renew(came, graph);
+                } else {
+                    this.lanes = rows.iter().map(lanes).fold(this.lanes, usize::max);
+                    this.rows.extend(rows);
                 }
-                this.lanes = rows.iter().map(lanes).fold(this.lanes, usize::max);
-                this.rows.extend(rows);
                 this.reveal_commit();
                 cx.notify();
             })
@@ -338,15 +346,16 @@ impl Log {
                 if this.seq != seq {
                     return;
                 }
-                if this.fresh {
-                    this.clear_rows(graph);
+                if let Some(came) = this.came.take() {
+                    this.renew(came, graph);
+                    this.reveal_commit();
                 }
                 this.loading = false;
                 match done {
                     Ok(truncated) => this.truncated = truncated,
                     Err(error) => this.error = Some(error.to_string()),
                 }
-                this.keep_one_picked();
+                this.keep_picked(same);
                 this.show(cx);
                 cx.notify();
             })
@@ -356,10 +365,15 @@ impl Log {
         self.query = Some((id, task));
     }
 
-    /// The commit in the place of one that is gone, as after an amend.
-    fn keep_one_picked(&mut self) {
-        let there = self.rows.iter().any(|r| self.sel.contains(&r.sha));
-        if self.sel.is_empty() || self.jump.is_some() || there {
+    /// Lets go of the picked commits that are gone. When all are and the query is the `same`, as
+    /// after an amend, the one in their place is picked.
+    fn keep_picked(&mut self, same: bool) {
+        if self.sel.is_empty() || self.jump.is_some() {
+            return;
+        }
+        let there = |sha: &String| self.rows.iter().any(|r| r.sha == *sha);
+        self.sel.retain(there);
+        if !self.sel.is_empty() || !same {
             return;
         }
         if let Some(last) = self.rows.len().checked_sub(1) {
@@ -369,10 +383,22 @@ impl Log {
         }
     }
 
-    fn clear_rows(&mut self, graph: bool) {
-        self.rows.clear();
-        self.lanes = 0;
+    /// Puts `rows` in the place of those on screen, of which the top one stays where it is.
+    fn renew(&mut self, rows: Vec<LogRow>, graph: bool) {
+        let old = std::mem::replace(&mut self.rows, rows);
+        self.lanes = self.rows.iter().map(lanes).max().unwrap_or(0);
         self.graph = graph;
+        let list = self.scroll.0.borrow();
+        let at = list.base_handle.offset();
+        let Some(size) = list.last_item_size.filter(|_| at.y < px(0.)) else {
+            return;
+        };
+        let height = size.contents.height / old.len().max(1) as f32;
+        let top = (-at.y / height) as usize;
+        if let Some(now) = old.get(top).and_then(|row| self.index(&row.sha)) {
+            let y = at.y + height * (top as f32 - now as f32);
+            list.base_handle.set_offset(point(at.x, y));
+        }
     }
 
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -388,7 +414,7 @@ impl Log {
         if let Some(repo) = self.filters.repo.clone() {
             Repo::update_in(cx, self.scope.id(), &repo, |r, cx| r.load_branch_names(cx));
         }
-        self.load(cx);
+        self.load(true, cx);
     }
 
     fn index(&self, sha: &str) -> Option<usize> {

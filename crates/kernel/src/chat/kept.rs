@@ -20,7 +20,7 @@ use crate::session::{Item, PromptState, Retry, Session, State, Submission};
 use crate::workspace::Workspace;
 use crate::{blocking, ui_state};
 
-const QUEUE: &str = "chat.queue";
+pub(super) const QUEUE: &str = "chat.queue";
 /// Where the box of a chat keeps its draft.
 pub const DRAFT: &str = "chat.kept";
 const SAID: &str = "chat.said";
@@ -209,7 +209,8 @@ pub(super) fn init(started: SystemTime, cx: &mut App) {
         if key.starts_with(QUEUE)
             && let Ok(kept) = Kept::deserialize(value)
         {
-            waiting.extend(kept.goes_on.and(kept.conversation));
+            let id = kept.goes_on.and(kept.conversation);
+            waiting.extend(id.map(|id| (key.clone(), id)));
             begun.extend(kept.begun);
         }
     }
@@ -232,8 +233,8 @@ pub(super) fn init(started: SystemTime, cx: &mut App) {
         }
     })
     .detach();
-    for id in waiting {
-        super::reopen::open_waiting(cx, id);
+    for (key, id) in waiting {
+        super::reopen::open_waiting(cx, key, id);
     }
     let dir = copies(cx);
     blocking::run(cx, move || sweep(&dir, started, &named)).detach();
@@ -440,9 +441,29 @@ impl Chat {
         true
     }
 
+    /// Puts by the queue under `from` for its conversation `id`, whose chat has another number now.
+    pub(super) fn shelve(&self, from: &str, id: &str, cx: &mut App) {
+        let kept = ui_state::value(from, cx).filter(|kept| kept["conversation"] == id);
+        let Some(kept) = kept.cloned() else {
+            return;
+        };
+        let shelf = self.shelf(QUEUE, id);
+        forget(&shelf, cx);
+        ui_state::remove(from, cx);
+        ui_state::set(&shelf, kept, cx);
+    }
+
     /// Brings back what waited when the app closed or the conversation went to History; a chat that
     /// was to go on by itself opens.
     pub(super) fn take_back(&mut self, cx: &mut Context<Self>) {
+        if !self.is_mirror() && !self.kept.taken {
+            let own = self.ui_key(QUEUE);
+            let of = ui_state::value(&own, cx).and_then(|kept| kept["conversation"].as_str());
+            let other = of.filter(|id| self.conversation(cx).is_some_and(|mine| mine != *id));
+            if let Some(other) = other.map(str::to_owned) {
+                self.shelve(&own, &other, cx);
+            }
+        }
         let back = self.take_down(QUEUE, cx);
         if self.is_mirror() || (std::mem::replace(&mut self.kept.taken, true) && !back) {
             return;

@@ -51,6 +51,7 @@ pub(crate) use transcript::{doing_now, last_words};
 use super::Chat;
 use super::state::{Attached, Composer, HostDrafts};
 use crate::files::DragFile;
+use crate::util::Chosen;
 use ask::{Choice, Telling};
 use composer::{Suggest, placeholder};
 use transcript::{CachedText, Lru, TEXT_CACHE_CAP, Transcript};
@@ -69,6 +70,8 @@ pub struct ChatView {
     transcript_height: Pixels,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
+    /// The transcript whose rows the list has.
+    placed: Option<Rc<Transcript>>,
     /// Whether the transcript follows the bottom.
     stick: bool,
     /// How many items there were when it was last on screen, and when it changed after that.
@@ -100,7 +103,7 @@ pub struct ChatView {
     picked: HashMap<String, Vec<Choice>>,
     /// The question an ask card of several shows, by ask id.
     pages: HashMap<String, usize>,
-    waiting_ask: Option<String>,
+    waiting_ask: Chosen<String>,
     waiting_picks: AskPicks,
     telling: Option<Telling>,
     changed_files: HashSet<At>,
@@ -168,18 +171,6 @@ impl ChatView {
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
-        let list = ListState::new(0, ListAlignment::Top, px(200.));
-        list.set_follow_mode(FollowMode::Tail);
-        let me = cx.weak_entity();
-        list.set_scroll_handler(move |event, _, cx| {
-            me.update(cx, |this, cx| {
-                if this.stick != event.is_following_tail {
-                    this.stick = event.is_following_tail;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
         let mut view = ChatView {
             session,
             input,
@@ -188,7 +179,8 @@ impl ChatView {
             outgoing,
             panel: Size::default(),
             transcript_height: Pixels::ZERO,
-            list,
+            list: Self::list(cx),
+            placed: None,
             stick: true,
             read: 0,
             changed: None,
@@ -209,7 +201,7 @@ impl ChatView {
             texts: Lru::new(TEXT_CACHE_CAP),
             picked: HashMap::new(),
             pages: HashMap::new(),
-            waiting_ask: None,
+            waiting_ask: Chosen::default(),
             waiting_picks: AskPicks::new(keys, true),
             telling: None,
             changed_files: HashSet::new(),
@@ -256,6 +248,22 @@ impl ChatView {
         view
     }
 
+    fn list(cx: &Context<Self>) -> ListState {
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        list.set_follow_mode(FollowMode::Tail);
+        let me = cx.weak_entity();
+        list.set_scroll_handler(move |event, _, cx| {
+            me.update(cx, |this, cx| {
+                if this.stick != event.is_following_tail {
+                    this.stick = event.is_following_tail;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        list
+    }
+
     fn subscriptions(
         session: &Entity<Chat>,
         agents: &Entity<Agents>,
@@ -276,6 +284,7 @@ impl ChatView {
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
                 this.follow_edited(window, cx);
+                this.keep_telling(window, cx);
                 this.keep(cx);
                 this.take_down(window, cx);
                 if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
@@ -538,12 +547,7 @@ impl Render for ChatView {
         self.waiting_picks.retain_waiting(cx);
         let transcript = self.transcript(cx);
         let row_count = transcript.rows.len();
-        let had = self.list.item_count();
-        match row_count.cmp(&had) {
-            std::cmp::Ordering::Greater => self.list.splice(had..had, row_count - had),
-            std::cmp::Ordering::Less => self.list.splice(row_count..had, 0),
-            std::cmp::Ordering::Equal => {}
-        }
+        self.place_rows(&transcript);
         self.open_at_unread(cx);
         let me = cx.entity();
         let find = window.use_keyed_state("chat.find", cx, |window, cx| Find::new(&me, window, cx));

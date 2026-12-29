@@ -6,9 +6,10 @@ use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
 use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
+use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::common::mission::topic;
+use crate::common::mission::{topic, workspace};
 use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
@@ -142,6 +143,45 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("2 repositories");
 });
 
+#[test]
+fn a_base_picked_for_one_mission_is_not_given_to_another() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let [api, docs, _web] = ["api", "docs", "web"].map(|name| common::pushed(sb, name));
+        let ws = workspace(sb);
+        let tree = |repo: &std::path::Path, branch: &str| {
+            let path = sb.path(branch).display().to_string();
+            sb.git(repo, &["worktree", "add", "-qb", branch, &path]);
+            path
+        };
+        let alpha = [tree(&api, "alpha")];
+        sessions::adopt(&sb.state, &ws, "Alpha", &alpha).unwrap();
+        let beta = [tree(&api, "beta-api"), tree(&docs, "beta-docs")];
+        sessions::adopt(&sb.state, &ws, "Beta", &beta).unwrap();
+    });
+    // Alpha can take docs and web, Beta only web: the first row of one and none of the other.
+    for repo in ["docs", "web"] {
+        me.press("Alpha");
+        me.menu_of("Alpha");
+        me.press("Add a repository…");
+        me.press(repo);
+        me.press("Options");
+        me.press("The main checkout");
+        me.cx.update(|w, cx| {
+            let sessions = Workspace::get(cx).sessions();
+            let beta = sessions.iter().find(|s| s.name == "Beta");
+            let beta = beta.unwrap().id.clone();
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(&beta, cx));
+            detached_app::actions::dispatch(w, cx, "session.addRepo");
+        });
+        common::settle(&me.cx);
+        me.press_line("origin/main");
+        me.press("web");
+        me.press("Options");
+        me.sees("The main checkout");
+        me.sees_no("origin/main");
+        me.press("Cancel");
+    }
+}
 everywhere!(
     a_worktree_that_is_being_made_is_not_told_as_a_fault,
     |place| {

@@ -15,7 +15,7 @@ use kernel::session::{Answer, Item, Session};
 use kernel::waiting::{Entry, Kind as Waits, Waiting};
 use kernel::workset::tasks;
 use kit::basis::small;
-use kit::controls::{Button, FieldEvent, FieldState, button, field, tip};
+use kit::controls::{FieldEvent, FieldState, button, field, tip};
 use kit::patterns::{Ask, ask, choice};
 use kit::tokens::{height, space};
 
@@ -24,7 +24,7 @@ use super::super::format::{ask_diff_in, ask_input, diff_text, tool_title_in};
 use super::kinds::Kind;
 use super::shown;
 use crate::chat::SessionChat;
-use crate::util;
+use crate::util::{self, Chosen};
 
 /// The lines of a change that show; the chat has the rest.
 const LINES: usize = 12;
@@ -209,7 +209,7 @@ pub(crate) fn entry_online(entry: &Entry, cx: &App) -> bool {
         .is_none_or(|scope| crate::chat::route(scope, cx).is_some_and(|route| route.is_connected()))
 }
 
-fn ask_item<'a>(
+pub(super) fn ask_item<'a>(
     session: &'a Session,
     id: &str,
 ) -> Option<(&'a Tool, Option<&'a str>, &'a [Question])> {
@@ -257,17 +257,14 @@ fn answer_entry(entry: &Entry, answer: Answer, cx: &mut App) {
     });
 }
 
-/// The second click of a double one would fall on the ask that comes next: it does nothing.
+/// Gives `answer`, then the keyboard back to where the next one is given.
 fn answers(button: Button, entry: &Entry, answer: Answer, picks: &AskPicks) -> Button {
     let (entry, focus) = (entry.clone(), picks.focus.clone());
-    button.on_click(move |click, window, cx| {
-        if click.click_count() < 2 {
-            answer_entry(&entry, answer, cx);
-            window.focus(&focus, cx);
-        }
+    button.on_click(move |_, window, cx| {
+        answer_entry(&entry, answer, cx);
+        window.focus(&focus, cx);
     })
 }
-
 /// What is asked, in the words of its card.
 pub(super) fn heading(tool: &Tool, danger: Option<&Danger>, questions: &[Question]) -> String {
     match danger.map(|d| &d.title).filter(|t| !t.is_empty()) {
@@ -547,12 +544,12 @@ impl ChatView {
                 asks.push((id.clone(), session, entry.clone()));
             }
         }
-        let shown = self.waiting_ask.as_ref();
-        let at = shown.and_then(|shown| asks.iter().position(|(id, ..)| id == shown));
-        let at = at.unwrap_or(0);
+        let at = self
+            .waiting_ask
+            .find_or_next(asks.iter().map(|(id, ..)| id));
         let (id, session, entry) = asks.get(at)?;
         // One that comes later does not take its place under the pointer.
-        self.waiting_ask = Some(id.clone());
+        self.waiting_ask = Chosen { id: id.clone(), at };
         let who = asker(entry, session, cx);
         let slot = ("chat.waiting", 0);
         let picks = &self.waiting_picks;
@@ -578,7 +575,7 @@ impl ChatView {
         let next = button("chat.waiting.next", "Next")
             .quiet()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.waiting_ask = Some(next.clone());
+                this.waiting_ask.id.clone_from(&next);
                 cx.notify();
             }));
         Some(

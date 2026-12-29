@@ -538,10 +538,12 @@ fn keep(a: &DockArea, id: PanelId, cx: &mut App) {
 }
 
 fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
+    let close = item("pane.close", "Close")
+        .keys(crate::keymap::keys_for("pane.close", cx))
+        .on_click(move |w, cx| close_half(Some(node), w, cx));
     [
         ("Second tool under this one", "pane.splitDown"),
         ("Over the whole window", "pane.maximize"),
-        ("Close", "pane.close"),
     ]
     .into_iter()
     .fold(menu, |menu, (title, id)| {
@@ -551,6 +553,7 @@ fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
         });
         menu.item(act.keys(crate::keymap::keys_for(id, cx)))
     })
+    .item(close)
 }
 
 /// What stands at the right of a half's tabs, under an id of its own.
@@ -620,7 +623,7 @@ const ACTIONS: [(&str, Run); 16] = [
     ("pane.maximize", |w, cx| {
         super::toggle_fill(super::Fill::Window, w, cx)
     }),
-    ("pane.close", close_half),
+    ("pane.close", |w, cx| close_half(None, w, cx)),
     ("tab.close", close),
     ("pane.resizeLeft", |w, cx| super::widen(1., w, cx)),
     ("pane.resizeRight", |w, cx| super::widen(-1., w, cx)),

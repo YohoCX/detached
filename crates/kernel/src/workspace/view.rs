@@ -96,11 +96,14 @@ impl<'a> View<'a> {
             .map_or(&[], |source| &source.sessions)
     }
 
-    pub(crate) fn local_sessions(self) -> impl Iterator<Item = (&'a ScopeId, &'a Workset)> {
+    pub(crate) fn sessions_on(
+        self,
+        scope: &ScopeId,
+    ) -> impl Iterator<Item = (&'a ScopeId, &'a Workset)> {
         self.sources
             .0
             .iter()
-            .filter(|(id, _)| id.is_local())
+            .filter(move |(id, _)| id.machine == scope.machine)
             .flat_map(|(id, source)| source.sessions.iter().map(move |set| (id, set)))
     }
 

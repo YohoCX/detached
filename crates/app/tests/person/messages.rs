@@ -125,6 +125,25 @@ fn a_message_taken_out_comes_to_the_box_when_its_machine_is_away() {
 }
 
 #[test]
+fn identical_queued_messages_keep_their_own_files() {
+    let words = "Retry payments\nfake: say Payments wait; wait gate";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Payments wait");
+    me.says("Check it");
+    me.sees("Send now");
+    me.types("Check it");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.sees("Image 1");
+    me.press_by("Image 1", "Remove");
+    me.sees("Removed: Check it");
+    me.press("Undo");
+    me.sees("Image 1");
+}
+
+#[test]
+
 fn a_change_that_its_machine_does_not_answer_is_not_put_in_the_box() {
     let words = "Retry payments\nfake: say Payments wait; wait gate";
     let me = &mut begins_to(Place::OtherMachine, words, "{}");

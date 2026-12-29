@@ -53,7 +53,7 @@ pub(super) struct Change {
     name: String,
     paired: bool,
     #[serde(default)]
-    repaired: bool,
+    pub(super) repaired: bool,
 }
 
 #[derive(Default)]
@@ -669,9 +669,8 @@ async fn knock_on_host(
                 endpoint,
                 name: name.to_owned(),
                 expires_at: invite.expires_at,
-                host: (asks.both)
-                    .then(|| super::host_info(cx).endpoint_id)
-                    .flatten(),
+                host: super::host_info(cx).endpoint_id.filter(|_| asks.both),
+                invite: Some(detached_core::remote::invite_tag(code)),
             },
             next,
         ))

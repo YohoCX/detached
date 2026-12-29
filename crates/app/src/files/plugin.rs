@@ -442,11 +442,8 @@ impl PluginFile {
         if self.running && self.asked == mark {
             return;
         }
-        let stopped = self.running;
+        self.pane.update(cx, |p, _| p.keep_stopped());
         self.cancel_run(cx);
-        if stopped {
-            self.pane.update(cx, |p, _| p.keep_stopped());
-        }
         self.running = true;
         self.asked = mark.clone();
         self.side.shows_result = true;

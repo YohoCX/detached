@@ -13,11 +13,12 @@ use kit::tokens::{height, space, width};
 use super::alerts;
 use crate::chat::{self, AskPicks};
 use crate::today::{self, Need, What};
+use crate::util::Chosen;
 
 pub(super) struct AskWindow {
     picks: AskPicks,
-    /// The key of the one on screen: one that comes later does not take its place under the pointer.
-    shown: String,
+    /// The one on screen: one that comes later does not take its place under the pointer.
+    shown: Chosen<String>,
     focus: FocusHandle,
     _waiting: Subscription,
 }
@@ -58,7 +59,7 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
             });
             AskWindow {
                 picks: AskPicks::new(focus.clone(), true),
-                shown: key,
+                shown: Chosen { id: key, at: 0 },
                 focus,
                 _waiting: waiting,
             }
@@ -70,8 +71,8 @@ impl AskWindow {
     /// The asks that wait, and the place of the one on screen.
     fn asks(&self, cx: &App) -> (Vec<Need>, usize) {
         let asks: Vec<_> = today::needs(cx).into_iter().filter(is_ask).collect();
-        let at = asks.iter().position(|need| need.key == self.shown);
-        (asks, at.unwrap_or(0))
+        let at = self.shown.find_or_next(asks.iter().map(|need| &need.key));
+        (asks, at)
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -111,7 +112,7 @@ impl AskWindow {
                 let next = button("ask.window.next", "Next")
                     .quiet()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shown.clone_from(&next);
+                        this.shown.id.clone_from(&next);
                         cx.notify();
                     }));
                 row().flex_none().gap(space::XS).child(count).child(next)
@@ -137,7 +138,10 @@ impl Render for AskWindow {
             let What::Entry(entry) = &need.what else {
                 return None;
             };
-            self.shown.clone_from(&need.key);
+            self.shown = Chosen {
+                id: need.key.clone(),
+                at,
+            };
             let next = (asks.len() > 1).then(|| asks[(at + 1) % asks.len()].key.clone());
             let head = self.head(need, (at, asks.len()), next, cx);
             let id = SharedString::from(need.key.clone());

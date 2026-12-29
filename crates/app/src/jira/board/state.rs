@@ -458,10 +458,12 @@ impl JiraView {
                 self.board.focus.focus(window, cx);
             }
             ViewMode::List => {
-                if self.selected_key.is_none()
-                    && let Some(first) = self.issues(cx).first()
-                {
-                    self.watch_detail(first.key.clone(), cx);
+                // The board marks a card without its details, and may mark one the list has not.
+                let rows = self.issues(cx);
+                let here = |key: &String| rows.is_empty() || rows.iter().any(|i| i.key == *key);
+                let marked = self.selected_key.clone().filter(here);
+                if let Some(key) = marked.or_else(|| Some(rows.first()?.key.clone())) {
+                    self.watch_detail(key, cx);
                 }
                 self.focus.focus(window, cx);
             }

@@ -122,8 +122,7 @@ impl ChatView {
         let taken = match self.waiting(cx).first() {
             Some(&at) => self.own_digit(at, event, window, cx),
             None => {
-                let shown = self.waiting_ask.as_ref();
-                let entry = shown.and_then(|id| Waiting::get(cx).ask(id)).cloned();
+                let entry = Waiting::get(cx).ask(&self.waiting_ask.id).cloned();
                 entry.is_some_and(|entry| self.waiting_picks.digit(&entry, event, cx))
             }
         };
@@ -366,6 +365,24 @@ impl ChatView {
             _sent: sent,
         });
         cx.notify();
+    }
+
+    /// Words for an ask that is gone go on in the message box.
+    pub(super) fn keep_telling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let runs = &self.session.read(cx).sessions;
+        let waits = |ask: &str| {
+            runs.iter()
+                .any(|s| card::ask_item(s.read(cx), ask).is_some())
+        };
+        let Some(telling) = self.telling.take_if(|telling| !waits(&telling.ask)) else {
+            return;
+        };
+        let input = telling.input.read(cx);
+        let had_focus = input.focus_handle(cx).is_focused(window);
+        self.put_back(input.value().trim().into(), window, cx);
+        if had_focus {
+            self.focus(window, cx);
+        }
     }
 
     /// Says no, and what to do instead at once.

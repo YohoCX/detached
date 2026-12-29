@@ -10,6 +10,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window,
 };
+use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
@@ -86,11 +87,14 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
             return Some(ask);
         }
         Err(Unusable::Broken(why)) if row.commit.is_ok() => {
+            let repo = row.checkout.clone();
             let broken = list_row(SharedString::from(id), "Repository's check")
                 .leading(forge::mark(&PipelineStatus::Failed, cx))
                 .aside("cannot run")
                 .under(why.clone())
-                .on_click(|_, w, cx| panel::open_tool("processes", w, cx));
+                .on_click(move |_, w, cx| {
+                    panel::open_doc(Doc::Process { repo: repo.clone() }, w, cx);
+                });
             return Some(broken);
         }
         Ok(Status::Unconfigured) | Err(_) => return None,
@@ -382,9 +386,12 @@ impl ChecksTool {
         let all = icon_button(("checks.all", at), Icon::History, all)
             .on_click(move |_, w, cx| forge::show_runs(path.clone(), w, cx));
         let again = runs.iter().any(|run| run.retryable).then(|| {
+            let path = [repo.path.clone()];
             let again = button(("checks.again", at), "Run again").quiet();
             again.on_click(cx.listener(move |this, _, _, cx| {
-                run_again(&this.facts.read(cx).repos[at], cx);
+                for repo in this.facts.read(cx).repos_at(&path) {
+                    run_again(repo, cx);
+                }
             }))
         });
         Some(head.action(row().gap(space::XS).children(again).child(all)))

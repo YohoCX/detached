@@ -15,6 +15,7 @@ use super::{Item, Mode, Palette, Row, at_rev, close};
 use crate::actions::ACTIONS;
 use crate::chat::SessionChat;
 use crate::keymap;
+use crate::util::Chosen;
 
 fn icon(item: &Item) -> Option<Icon> {
     Some(match item {
@@ -196,11 +197,15 @@ impl Palette {
             return line.into_any_element();
         }
         let picked = item.clone();
+        let chosen = Chosen {
+            id: item.key(cx),
+            at: i,
+        };
         line.lit(i == self.sel)
             .on_point(cx.listener(move |this, at: &Point<Pixels>, _, cx| {
                 // Rows that scroll under a resting pointer are not chosen.
                 if this.mouse.replace(*at) != Some(*at) && this.sel != i {
-                    this.sel = i;
+                    this.picked = Some(chosen.clone());
                     cx.notify();
                 }
             }))

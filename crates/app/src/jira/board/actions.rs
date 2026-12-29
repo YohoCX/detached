@@ -1,6 +1,6 @@
 //! Board keyboard navigation and optimistic status transitions.
 
-use detached_core::tracker::Transition;
+use detached_core::tracker::{BoardData, Transition};
 use gpui_kit::{Context, Window, point};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView};
@@ -94,6 +94,21 @@ impl JiraView {
         }
     }
 
+    /// The marked card. When the filters hide it, marks the first of the others and gives none.
+    pub(in super::super) fn visible_selected(
+        &mut self,
+        data: &BoardData,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let marked = self.selected_key.clone();
+        let now = self.sync_board_selection(data, cx)?;
+        if marked.as_ref() == Some(&now) {
+            return marked;
+        }
+        self.select_board_card(now, cx);
+        None
+    }
+
     pub(in super::super) fn board_open_selected(
         &mut self,
         window: &mut Window,
@@ -102,7 +117,7 @@ impl JiraView {
         let Some(data) = self.board_data(cx) else {
             return;
         };
-        if let Some(key) = self.sync_board_selection(&data, cx) {
+        if let Some(key) = self.visible_selected(&data, cx) {
             crate::jira::open_issue(key, self.source.clone(), window, cx);
         }
     }
@@ -116,7 +131,7 @@ impl JiraView {
         let Some(data) = self.board_data(cx) else {
             return;
         };
-        let Some(key) = self.sync_board_selection(&data, cx) else {
+        let Some(key) = self.visible_selected(&data, cx) else {
             return;
         };
         let Some(raw) = data.issues.iter().find(|i| i.key == key) else {

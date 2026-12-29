@@ -15,4 +15,4 @@ crates/kernel/src/jira.rs src 813
 crates/kernel/src/plugins.rs src 1491
 crates/kernel/src/proc.rs src 806
 crates/kernel/src/pty.rs src 1246
-crates/kernel/src/remote/devices.rs src 959
+crates/kernel/src/remote/devices.rs src 958

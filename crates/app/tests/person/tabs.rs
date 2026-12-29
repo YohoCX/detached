@@ -125,6 +125,30 @@ everywhere!(a_tool_stands_where_one_puts_it, |place| {
     me.sees("Show the panel");
 });
 
+#[test]
+fn closing_the_upper_half_keeps_the_lower_one() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    for tool in ["Docs", "Log"] {
+        me.press("Add a tool");
+        me.press(tool);
+    }
+    let at = tab(me, "Log");
+    me.drags(at, point(at.x, px(900.)));
+    me.line("dock");
+    me.sees_over("Close Docs", "Close Log");
+    me.press_by("Close Docs", "This half");
+    me.press_item("Close");
+    me.comes_to("still two halves", |l| l.buttons("Add a tool") == 1);
+    let look = me.stands_still();
+    assert_eq!(
+        (look.buttons("Close Docs"), look.buttons("Close Log")),
+        (0, 1)
+    );
+}
+
 everywhere!(the_page_of_a_repository_shows_its_own_files, |place| {
     let me = &mut Person::at(place, |sb| {
         for (repo, files) in [

@@ -132,13 +132,15 @@ impl Mission {
 
     fn act(&self, next: &Next, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
-        let step = next.clone();
-        let make = move |cx: &mut App| more(&view, &step, cx);
-        let Some((id, name, icon)) = next.act.button() else {
+        let act = next.act;
+        let repos = &self.facts.read(cx).repos;
+        let of: Vec<_> = next.of.iter().map(|&i| repos[i].path.clone()).collect();
+        let these = of.clone();
+        let make = move |cx: &mut App| more(&view, act, &these, cx);
+        let Some((id, name, icon)) = act.button() else {
             let more = icon_button("mission.else", Icon::More, "What else can be done");
             return menu_button(more, make).into_any_element();
         };
-        let step = next.clone();
         let main = match state(cx) {
             MissionState::Working(_) => button(id, name),
             _ => button(id, name).main(),
@@ -146,7 +148,7 @@ impl Mission {
         let main = main
             .icon(icon)
             .disabled(self.runs(cx))
-            .on_click(cx.listener(move |this, _, w, cx| this.go(&step, w, cx)));
+            .on_click(cx.listener(move |this, _, w, cx| this.go(act, &of, w, cx)));
         split_button(main, "What else can be done", make)
             .wide()
             .into_any_element()
@@ -176,15 +178,14 @@ impl Mission {
         acceptance::peek(cx, w.scope().id(), w.session_id()).is_some_and(|run| run.running)
     }
 
-    fn go(&mut self, next: &Next, window: &mut Window, cx: &mut Context<Self>) {
-        let facts = self.facts.read(cx);
-        let of: Vec<_> = next.of.iter().map(|&i| &facts.repos[i]).collect();
-        match next.act {
-            Act::Resolve => {
+    fn go(&mut self, act: Act, of: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let of = self.facts.read(cx).repos_at(of);
+        match act {
+            Act::Resolve if !of.is_empty() => {
                 let ask = resolve_prompt(&of, cx);
                 tell(ask, cx).detach();
             }
-            Act::Fix => fix(of[0], cx),
+            Act::Fix => fix(&of, cx),
             Act::Finish => {
                 let id = set(cx).map(|set| set.id.clone());
                 finish::open(id, window, cx);
@@ -228,10 +229,8 @@ fn act(
 }
 
 /// What else could be done now.
-fn more(view: &Entity<Mission>, next: &Next, cx: &App) -> Menu {
-    let this = view.read(cx);
-    let facts = this.facts.read(cx);
-    let of: Vec<_> = next.of.iter().map(|&i| &facts.repos[i]).collect();
+fn more(view: &Entity<Mission>, next: Act, paths: &[String], cx: &App) -> Menu {
+    let of = view.read(cx).facts.read(cx).repos_at(paths);
     let mrs = of.iter().enumerate();
     let mrs = mrs.filter_map(|(n, r)| Some((n, r, r.mr(cx)?)));
     let menu = mrs.fold(menu(), |menu, (n, r, mr)| {
@@ -244,17 +243,16 @@ fn more(view: &Entity<Mission>, next: &Next, cx: &App) -> Menu {
         };
         menu.item(show.on_click(move |w, cx| forge::show_mr(cx, w, repo.clone(), number)))
     });
-    let menu = match next.act {
-        Act::Fix => of[0].last_runs(cx).iter().any(|r| r.retryable).then(|| {
-            let at = next.of[0];
-            act("again", "Run the checks again", view, move |this, _, cx| {
-                run_again(&this.facts.read(cx).repos[at], cx);
-            })
-        }),
-        _ => None,
-    }
-    .into_iter()
-    .fold(menu, Menu::item);
+    let mut runs = of.iter().flat_map(|r| r.last_runs(cx));
+    let again = (next == Act::Fix && runs.any(|run| run.retryable)).then(|| {
+        let paths = paths.to_vec();
+        act("again", "Run the checks again", view, move |this, _, cx| {
+            for repo in this.facts.read(cx).repos_at(&paths) {
+                run_again(repo, cx);
+            }
+        })
+    });
+    let menu = again.into_iter().fold(menu, Menu::item);
     menu.line()
         .item(act("refresh", "Look again", view, |this, _, cx| {
             this.facts.update(cx, |facts, cx| facts.refresh(cx));

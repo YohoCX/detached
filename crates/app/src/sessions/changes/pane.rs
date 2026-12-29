@@ -17,7 +17,7 @@ use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
 use kit::tokens::{height, space};
 
-use super::notes::{self, Anchor};
+use super::notes::{self, Anchor, Note};
 use crate::actions::Run;
 use crate::files::{Landed, Patch, Pictures, Shown};
 use crate::panel;
@@ -120,12 +120,23 @@ impl Pane {
         })
     }
 
+    fn notes(&self, cx: &App) -> Vec<(Line, Note)> {
+        let patch = self.patch.read(cx);
+        let read = patch.doc.as_ref().zip(patch.of.as_ref());
+        read.map_or_else(Vec::new, |(doc, of)| notes::of(doc, of, cx))
+    }
+
     /// Opens the field under `line`, with what was written there before.
     fn write(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(anchor), Some(review)) = (self.anchor(line, cx), notes::review(cx)) else {
+        let Some(review) = notes::review(cx) else {
             return;
         };
-        let before = notes::on(&anchor, cx).map_or_else(String::new, |note| note.body);
+        let there = self.notes(cx).into_iter().find(|(at, _)| *at == line);
+        let there = there.map(|(_, note)| (note.anchor, note.body));
+        let new = || Some((self.anchor(line, cx)?, String::new()));
+        let Some((anchor, before)) = there.or_else(new) else {
+            return;
+        };
         let words = cx.new(|cx| {
             AreaState::new(window, cx)
                 .auto_grow(2, 8)
@@ -239,7 +250,8 @@ impl Pane {
     fn at(&self, cx: &App) -> Option<u32> {
         let patch = self.patch.read(cx);
         let line = patch.state.read(cx).selected_lines().map(|(from, _)| from);
-        u32::try_from(line.or_else(|| patch.first_change())?.number).ok()
+        let line = line.or_else(|| patch.first_change())?;
+        u32::try_from(patch.new_line(line)).ok()
     }
 
     fn body(&self, doc: &DiffDoc, cx: &Context<Self>) -> AnyElement {
@@ -265,7 +277,7 @@ impl Pane {
         let pane = cx.entity();
         let hovered = self.hovered;
         let mut view = diff(doc.path.clone(), &self.patch.read(cx).state);
-        for (line, note) in notes::of(doc, cx) {
+        for (line, note) in self.notes(cx) {
             if self.draft.as_ref().is_some_and(|d| d.line == line) {
                 continue;
             }

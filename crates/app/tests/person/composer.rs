@@ -340,6 +340,19 @@ everywhere!(
     }
 );
 
+#[test]
+fn a_double_click_on_remove_drops_only_one_attachment() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.pastes_a_picture();
+    me.pastes_a_picture();
+    me.sees("Image 2");
+    me.press_twice("Remove Image 1");
+    me.sees_no("Image 2");
+    me.press("Remove Image 1");
+    me.sees_no("Image 1");
+}
+
 everywhere!(
     an_empty_chat_follows_what_new_missions_start_with,
     |place| {

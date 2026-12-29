@@ -524,6 +524,36 @@ fn half_a_task_goes_along_to_another_machine() {
     me.finds_written("Half a task");
 }
 
+#[test]
+fn next_waiting_goes_on_after_the_shown_ask_is_answered() {
+    let ask = |n: usize| {
+        format!("Mission {n}\nfake: ask Bash {{\"command\": \"echo {n}\"}}; say Done {n}")
+    };
+    let me = &mut begins_over(Place::Here, &ask(1), "{}", |sb, _| common::step_by_step(sb));
+    me.sees("echo 1");
+    for n in [2, 3] {
+        me.key("secondary-n");
+        me.types(&ask(n));
+        me.key("enter");
+        me.sees(&format!("echo {n}"));
+    }
+    me.goes_to("Home");
+    me.sees("3 missions need you");
+    let goes_on = |me: &mut Person, seen: &[usize]| {
+        me.key("secondary-j");
+        me.until("no other ask is shown", |look| {
+            let shown = |n: &usize| look.times(&format!("echo {n}")) > 0;
+            let mut shown = (1..=3).filter(shown);
+            let one = shown.next().filter(|n| !seen.contains(n))?;
+            shown.next().is_none().then_some(one)
+        })
+    };
+    let first = goes_on(me, &[]);
+    let second = goes_on(me, &[first]);
+    me.press("Allow once");
+    me.hears(&format!("Done {second}"));
+    goes_on(me, &[first, second]);
+}
 everywhere!(
     a_mission_with_an_unreadable_repository_is_not_ready,
     |place| {

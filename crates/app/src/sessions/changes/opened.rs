@@ -58,8 +58,11 @@ impl Changes {
             if let Some(at) = all.iter().position(|f| f.doc == *doc) {
                 return at.saturating_add_signed(by);
             }
-            let comes_after =
-                |f: &ChangedFile| f.doc.repo == doc.repo && natural(&f.doc.path, &doc.path).is_gt();
+            let place = |repo: &str| self.repos.iter().position(|r| r.path == repo);
+            let comes_after = |f: &ChangedFile| {
+                let repos = place(&f.doc.repo).cmp(&place(&doc.repo));
+                repos.then_with(|| natural(&f.doc.path, &doc.path)).is_gt()
+            };
             let next = all.iter().position(comes_after).unwrap_or(all.len());
             let last = all.len().saturating_sub(1);
             next.saturating_add_signed(by.min(0)).min(last)

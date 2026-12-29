@@ -1,12 +1,10 @@
 //! The mission's tasks: what is done now, what comes next, and a line to add one.
 
-use std::rc::Rc;
-
 use detached_core::error::Result;
 use detached_core::sessions::tasks::{Edit, List, State, Task};
 use gpui_kit::{
     AnyElement, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
-    Pixels, ScrollHandle, Styled, Subscription, Window, div, px,
+    Pixels, ScrollHandle, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use kernel::calls::ScopeId;
 use kernel::resource::Interest;
@@ -423,8 +421,8 @@ impl Tasks {
             State::Now | State::Done => row,
         };
         let (state, near) = (task.state, neighbours(list, task));
-        let list = Rc::new(list.clone());
-        let for_menu = list.clone();
+        let mission = cx.weak_entity();
+        let for_menu = mission.clone();
         let row = context_menu(("mission.task.menu", id as usize), row, move |_| {
             acts(id, state, near, &for_menu)
         });
@@ -439,11 +437,7 @@ impl Tasks {
             at,
             what,
             row,
-            move |Moved(from), _, cx| {
-                if let Some(moved) = to_place_of(&list, *from, id) {
-                    edit(moved, cx);
-                }
-            },
+            move |Moved(from), _, cx| put(&mission, *from, |_| Some(id), cx),
         )
         .into_any_element()
     }
@@ -484,6 +478,20 @@ fn to_place_of(list: &List, id: u32, on: u32) -> Option<Edit> {
     Some(edit)
 }
 
+/// Puts the task `id` in the place of another in the list as it is now.
+fn put(
+    mission: &WeakEntity<Mission>,
+    id: u32,
+    on: impl FnOnce(&List) -> Option<u32>,
+    cx: &mut App,
+) {
+    let mission = mission.upgrade();
+    let list = mission.as_ref().and_then(|m| m.read(cx).tasks.list(cx));
+    if let Some(moved) = list.and_then(|list| to_place_of(list, id, on(list)?)) {
+        edit(moved, cx);
+    }
+}
+
 /// The tasks of the same state right before this one and after it.
 fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     let same = list.tasks.iter().filter(|t| t.state == task.state);
@@ -493,7 +501,7 @@ fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     [up, same.get(at + 1)].map(|id| id.copied())
 }
 
-fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu {
+fn acts(id: u32, state: State, near: [Option<u32>; 2], of: &WeakEntity<Mission>) -> Menu {
     let to = move |id_: &'static str, words: &'static str, to: State| {
         item(id_, words).on_click(move |_, cx| edit(Edit::set_state(id, to), cx))
     };
@@ -508,15 +516,13 @@ fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu 
         State::Done => all,
         _ => all.item(to("done", "It is done", State::Done)),
     };
-    let ways = [("up", "Move up"), ("down", "Move down")].into_iter();
+    let ways = [("up", "Move up", 0), ("down", "Move down", 1)].into_iter();
     let ways = ways.zip(near).filter(|_| waits(state));
-    let all = ways.fold(all, |all, ((way, words), to)| match to {
-        Some(to) => {
-            let list = list.clone();
+    let all = ways.fold(all, |all, ((way, words, side), to)| match to {
+        Some(_) => {
+            let of = of.clone();
             all.item(item(way, words).on_click(move |_, cx| {
-                if let Some(moved) = to_place_of(&list, id, to) {
-                    edit(moved, cx);
-                }
+                put(&of, id, |list| neighbours(list, list.task(id)?)[side], cx);
             }))
         }
         None => all,

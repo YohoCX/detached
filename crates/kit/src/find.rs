@@ -65,6 +65,8 @@ pub struct Find<S: Searched> {
     /// The text that was searched last, and whether its places are still to come.
     text: Option<S::Text>,
     is_searching: bool,
+    /// Deferred step once the running search finishes: `Some(back)`.
+    jump: Option<bool>,
     /// None while nothing is looked for.
     places: Option<Rc<Vec<S::Place>>>,
     at: usize,
@@ -97,6 +99,7 @@ impl<S: Searched> Find<S> {
             exact: false,
             text: None,
             is_searching: false,
+            jump: None,
             places: None,
             at: 0,
             _search: Task::ready(()),
@@ -108,9 +111,10 @@ impl<S: Searched> Find<S> {
         self.is_open
     }
 
-    /// The places found, unless the bar is closed, and which of them is the present one.
+    /// The places found, unless the bar is closed or searching, and which of them is present.
     pub fn found(&self) -> Option<(&Rc<Vec<S::Place>>, usize)> {
-        let places = self.places.as_ref().filter(|_| self.is_open)?;
+        let open = self.is_open && !self.is_searching;
+        let places = self.places.as_ref().filter(|_| open)?;
         Some((places, self.at))
     }
 
@@ -118,7 +122,7 @@ impl<S: Searched> Find<S> {
     pub fn fresh(&self, cx: &App) -> Option<(&Rc<Vec<S::Place>>, usize)> {
         let text = self.state.read(cx).searched(cx);
         let is_fresh = self.text.as_ref().is_some_and(|t| S::is_same(t, &text));
-        self.found().filter(|_| is_fresh && !self.is_searching)
+        self.found().filter(|_| is_fresh)
     }
 
     pub fn present(&self, cx: &App) -> Option<S::Place> {
@@ -160,6 +164,7 @@ impl<S: Searched> Find<S> {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_open = false;
+        self.jump = None;
         self.state.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -171,6 +176,7 @@ impl<S: Searched> Find<S> {
         cx.notify();
         let pattern = self.pattern(cx);
         self.is_searching = pattern.is_some();
+        self.jump = (goes && self.is_searching).then_some(false);
         let Some(pattern) = pattern else {
             self.places = None;
             self._search = Task::ready(());
@@ -180,11 +186,15 @@ impl<S: Searched> Find<S> {
         self._search = cx.spawn(async move |find, cx| {
             let places = places.await;
             let _ = find.update(cx, |find, cx| {
+                let jump = find.jump.take();
                 let near = find.nearest(&places, false, cx);
                 find.is_searching = false;
+                find.at = match jump == Some(true) && !places.is_empty() {
+                    true => near.checked_sub(1).unwrap_or(places.len() - 1),
+                    false => near,
+                };
                 find.places = Some(places.into());
-                find.at = near;
-                if goes {
+                if find.is_open && jump.is_some() {
                     find.go(cx);
                 }
                 cx.notify();
@@ -201,6 +211,10 @@ impl<S: Searched> Find<S> {
     }
 
     fn step(&mut self, back: bool, cx: &mut Context<Self>) {
+        if self.is_searching {
+            self.jump = Some(back);
+            return;
+        }
         let Some(places) = self.places.clone().filter(|places| !places.is_empty()) else {
             return;
         };
@@ -221,6 +235,9 @@ impl<S: Searched> Find<S> {
     }
 
     fn count(&self) -> Option<String> {
+        if self.is_searching {
+            return Some("Searching…".into());
+        }
         let places = self.places.as_ref()?.len();
         Some(match places {
             0 => "Not found".into(),
@@ -359,7 +376,7 @@ fn bar<S: Searched>(
     cx: &App,
 ) -> impl IntoElement {
     let state = find.read(cx);
-    let none = state.places.as_ref().is_none_or(|places| places.is_empty());
+    let none = state.found().is_none_or(|(places, _)| places.is_empty());
     let count = state.count().map(|count| tiny(count).dim());
     let words = field("find.words", &state.words, "Find").bare();
     let case = icon_button("find.case", Icon::Case, "Match case")

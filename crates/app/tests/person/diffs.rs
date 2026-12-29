@@ -382,6 +382,63 @@ everywhere!(
     }
 );
 
+#[test]
+fn j_and_k_from_a_gone_file_step_into_the_next_repository() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        common::write(&topic.trees[0], [("y.txt", "y\n"), ("z.txt", "z\n")]);
+        common::write(&topic.trees[1], [("first.txt", "1\n"), ("last.txt", "2\n")]);
+        of = Some(topic);
+    });
+    let [api, web] = &of.unwrap().trees[..] else {
+        panic!("two worktrees");
+    };
+    me.sizes(1600., 900.);
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.press("Uncommitted");
+    let commits = |me: &mut Person, tree: &std::path::Path, file: &str| {
+        me.sb.git(tree, &["add", file]);
+        me.sb.git(tree, &["commit", "-qm", "Keep it", "--", file]);
+        me.comes_to("it is still in the list", |look| {
+            let row = |e: &&ElementSnapshot| e.role() == Some(gpui_kit::Role::ListItem);
+            !(look.things.iter().filter(row)).any(|e| e.label() == Some(file))
+        });
+    };
+    me.press("z.txt");
+    me.sees("api / z.txt");
+    commits(me, api, "z.txt");
+    me.key("j");
+    me.sees("web / first.txt");
+    commits(me, web, "first.txt");
+    me.key("k");
+    me.sees("api / y.txt");
+}
+
+#[test]
+fn edit_from_a_removed_line_opens_the_file_at_its_new_place() {
+    let lines = |of: &str, from: usize, to: usize| -> String {
+        (from..=to).map(|n| format!("{of} {n}\n")).collect()
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "shifted.txt", &lines("old", 1, 30), "Begin");
+        let text = lines("added", 1, 15) + &lines("old", 1, 4) + &lines("old", 6, 30);
+        fs::write(api.join("shifted.txt"), text).unwrap();
+    });
+    me.sizes(1600., 900.);
+    opens(me);
+    me.press("shifted.txt");
+    me.press("Select old line 5");
+    me.press("Edit");
+    me.finds_written("old 6");
+    me.stands_still();
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("old 6");
+}
 everywhere!(
     a_diff_says_which_file_it_is_of_while_the_next_is_read,
     |place| {

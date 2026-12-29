@@ -17,7 +17,8 @@ use kit::patterns::walk;
 use super::{Item, Mode, Palette, Row, Search, close, hits};
 use crate::actions::{self, Action};
 use crate::dock::RecentTab;
-use crate::{dock, files, repos, settings};
+use crate::util::Chosen;
+use crate::{dock, files, repos, settings, waiting};
 
 /// The actions about git that keep the repositories up to date.
 const SYNC: [&str; 6] = [
@@ -284,26 +285,42 @@ impl Palette {
         }
     }
 
+    /// The place of the row that is lit in `rows`.
+    pub(super) fn lit(&self, rows: &[Row], cx: &App) -> usize {
+        let picked = self.picked.as_ref();
+        picked
+            .and_then(|picked| picked.find(rows.iter().map(|row| row.item.key(cx))))
+            .or_else(|| rows.iter().position(|row| row.item.selectable()))
+            .unwrap_or(0)
+    }
+
+    pub(super) fn pick(&mut self, at: usize, rows: &[Row], cx: &App) {
+        self.picked = rows.get(at).map(|row| Chosen {
+            id: row.item.key(cx),
+            at,
+        });
+    }
+
     pub(super) fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let mut sel = resolve_sel(&rows, self.sel);
+        let mut sel = self.lit(&rows, cx);
         for _ in 0..by.unsigned_abs() {
             sel = walk(rows.len(), sel, by < 0, |n| rows[n].item.selectable());
         }
-        self.light(sel, cx);
+        self.light(sel, &rows, cx);
     }
 
     /// To the first row under the next name, or under the one before.
     pub(super) fn step_group(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let sel = resolve_sel(&rows, self.sel);
+        let sel = self.lit(&rows, cx);
         let starts =
             |n: usize| rows[n].item.selectable() && (n == 0 || !rows[n - 1].item.selectable());
-        self.light(walk(rows.len(), sel, back, starts), cx);
+        self.light(walk(rows.len(), sel, back, starts), &rows, cx);
     }
 
-    fn light(&mut self, sel: usize, cx: &mut Context<Self>) {
-        self.sel = sel;
+    fn light(&mut self, sel: usize, rows: &[Row], cx: &mut Context<Self>) {
+        self.pick(sel, rows, cx);
         self.scroll.scroll_to_item(sel, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -316,9 +333,10 @@ impl Palette {
         }
     }
 
-    pub(super) fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let Some(row) = rows.into_iter().nth(i).filter(|r| r.item.selectable()) else {
+        let lit = self.lit(&rows, cx);
+        let Some(row) = rows.into_iter().nth(lit).filter(|r| r.item.selectable()) else {
             return;
         };
         self.choose_item(row.item, window, cx);
@@ -403,7 +421,7 @@ impl Palette {
                 crate::shell::enter_session(window, cx);
                 chat.open(cx);
             }
-            Item::Waiting(_, entry) => crate::waiting::open(&entry, cx),
+            Item::Waiting(_, entry) => waiting::open(&entry, cx),
             Item::Mr { repo, number, .. } => {
                 crate::window::enter_session(window, cx);
                 dock::open_doc(Doc::Mr { repo, number }, true, window, cx);
@@ -512,12 +530,12 @@ fn waiting_items(cx: &App) -> Vec<Item> {
         Some(s) => s == scope,
         None => {
             scope.is_local()
-                && crate::waiting::owner(entry, cx).is_some_and(|(ws, _)| ws == scope.workspace)
+                && waiting::owner(entry, cx).is_some_and(|(ws, _)| ws == scope.workspace)
         }
     };
     (Waiting::get(cx).entries().filter(here))
         .map(|entry| {
-            let (label, detail, _) = crate::waiting::label(entry, cx);
+            let (label, detail, _) = waiting::label(entry, cx);
             Item::Waiting(format!("{label} · {detail}"), entry.clone())
         })
         .collect()
@@ -578,18 +596,6 @@ fn other_chats(query: &str, recent: &[RecentTab], cx: &App) -> Vec<Item> {
             })
         })
         .collect()
-}
-
-pub(super) fn resolve_sel(rows: &[Row], sel: usize) -> usize {
-    if rows.get(sel).is_some_and(|r| r.item.selectable()) {
-        return sel;
-    }
-    rows.iter()
-        .enumerate()
-        .skip(sel)
-        .chain(rows.iter().enumerate().take(sel))
-        .find_map(|(i, r)| r.item.selectable().then_some(i))
-        .unwrap_or(0)
 }
 
 fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {

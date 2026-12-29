@@ -4,8 +4,8 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Global, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
-pub(super) use kernel::diff_notes::Anchor;
-use kernel::diff_notes::{Note, Review};
+use kernel::diff_notes::Review;
+pub(super) use kernel::diff_notes::{Anchor, Note};
 use kernel::doc::DiffDoc;
 use kernel::workspace::Workspace;
 use kit::basis::{column, row, small};
@@ -16,6 +16,7 @@ use kit::tokens::{height, space};
 
 use super::super::tell::tell;
 use crate::window::confirm;
+use detached_core::git::patch::FilePatch;
 use detached_core::types::DiffSide;
 
 pub(super) fn review(cx: &App) -> Option<Review> {
@@ -28,13 +29,16 @@ fn all(cx: &App) -> Vec<Note> {
     review(cx).map_or_else(Vec::new, |review| review.notes(cx))
 }
 
-pub(super) fn on(anchor: &Anchor, cx: &App) -> Option<Note> {
-    all(cx).into_iter().find(|note| note.anchor == *anchor)
-}
-
-/// The notes on the lines of `doc`.
-pub(super) fn of(doc: &DiffDoc, cx: &App) -> Vec<(Line, Note)> {
-    let mine = all(cx).into_iter().filter(|note| note.anchor.doc == *doc);
+/// The notes on the lines of `doc` that still read as they did, also those written in another
+/// comparison of the same new side.
+pub(super) fn of(doc: &DiffDoc, patch: &FilePatch, cx: &App) -> Vec<(Line, Note)> {
+    let mine = all(cx).into_iter().filter(|Note { anchor, .. }| {
+        let of = &anchor.doc;
+        let same_new = anchor.side == DiffSide::New
+            && (&of.repo, &of.path, &of.right) == (&doc.repo, &doc.path, &doc.right);
+        (of == doc || same_new)
+            && patch.line(anchor.side.clone(), anchor.line) == Some(&*anchor.source)
+    });
     mine.map(|note| {
         let side = match note.anchor.side {
             DiffSide::Old => Side::Old,
@@ -66,7 +70,8 @@ where
     E: Fn(&mut Window, &mut App) + 'static,
     D: Fn(&mut Window, &mut App) + 'static,
 {
-    let line = note.anchor.line as usize;
+    // A row of two sides may have two notes with one number.
+    let at = note.anchor.line as usize * 2 + usize::from(note.anchor.side == DiffSide::Old);
     row()
         .p(space::SM)
         .items_start()
@@ -79,12 +84,12 @@ where
                 .child(small(note.body.clone()).wraps()),
         )
         .child(
-            button(("note.edit", line), "Edit")
+            button(("note.edit", at), "Edit")
                 .quiet()
                 .on_click(move |_, w, cx| edit(w, cx)),
         )
         .child(
-            button(("note.drop", line), "Remove")
+            button(("note.drop", at), "Remove")
                 .quiet()
                 .on_click(move |_, w, cx| drop_it(w, cx)),
         )

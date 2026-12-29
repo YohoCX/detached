@@ -22,7 +22,8 @@ commits. The merge request page reuses the commit details view.
 ## Flow
 
 1. The Log captures its repository and workspace scope and streams a named log query in batches,
-   keeping the old rows on a reload of the same repo until the first batch arrives.
+   keeping the old rows until the first batch arrives, and on a reload of the same query until as
+   many have come. The top row and the picked commits are kept by their hashes.
 2. A selection loads its file changes through one scoped `commit_details` call, ranging from the
    oldest commit's first parent to the newest. Selecting a file opens its diff in the same workspace.
 3. Commit Quick Look lists changed files with the same diff renderer; Open in tab selects the

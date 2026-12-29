@@ -150,6 +150,11 @@ impl Patch {
         starts(&self.changes).first().copied()
     }
 
+    /// Where `line` stands in the new file.
+    pub(crate) fn new_line(&self, line: Line) -> usize {
+        order(&self.changes, line).0
+    }
+
     /// The change after `at` or before it, round the end.
     pub(crate) fn change_from(&self, at: Option<Line>, forward: bool) -> Option<Line> {
         let at = at.map(|line| order(&self.changes, line));

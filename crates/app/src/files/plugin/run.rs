@@ -56,7 +56,7 @@ impl Run {
             if result.state == RunState::Bad {
                 return Ok(result);
             }
-            let _ = pane.update(cx, |p, cx| p.finish(Ok(result), cx));
+            let _ = pane.update(cx, |p, cx| p.keep(result, cx));
         }
         self.one(line, (line, None), &marks, shown, pane, cx).await
     }

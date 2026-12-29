@@ -186,13 +186,18 @@ impl Sheet {
             return;
         };
         let of = &f.rows[i];
+        let (scope, id, repo) = (f.scope.id().clone(), f.set.id.clone(), of.repo.path.clone());
         let sheet = cx.entity();
         let on_pick = move |base: String, _: &mut Window, cx: &mut App| {
             sheet.update(cx, |s, cx| {
-                if let Some(Dialog::Form(f)) = &mut s.dialog {
-                    f.rows[i].base = base;
+                // Another mission's form may be open by now.
+                if let Some(Dialog::Form(f)) = &mut s.dialog
+                    && (f.scope.id(), &f.set.id) == (&scope, &id)
+                    && let Some(row) = f.rows.iter_mut().find(|r| r.repo.path == repo)
+                {
+                    row.base = base;
+                    s.preview(cx);
                 }
-                s.preview(cx);
             });
         };
         pick_base(&f.scope, &of.repo, &of.base, on_pick, window, cx);

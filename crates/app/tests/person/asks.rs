@@ -436,6 +436,43 @@ fn trusted_anew(place: Place) {
     me.sees_no("Hook Stop");
 }
 
+#[test]
+fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
+    let words = concat!(
+        "Retry payments\nfake: ",
+        r#"ask Bash {"command":"echo first"}; ask Bash {"command":"echo second"}; say Both done"#,
+    );
+    let me = &mut begins(Place::Here, words);
+    me.sees("echo first");
+    me.press("Allow once");
+    me.sees("echo second");
+    me.clicks_second("Allow once");
+    assert!(!me.stands_still().answers("Both done"));
+    me.press("Tell it what to do");
+    me.types("use the cache instead");
+    me.press("Stop");
+    me.sees("Not answered");
+    me.finds_written("use the cache instead");
+    me.press_field("Message");
+    me.key("secondary-a");
+    me.key("backspace");
+
+    let unsent = |me: &mut Person| {
+        let look = me.stands_still();
+        assert_eq!(look.called("Send answer")[0].disabled(), Some(true));
+    };
+    me.says("Again\nfake: question two");
+    me.press("Left");
+    me.sees("And then?");
+    me.clicks_second("Up");
+    unsent(me);
+    me.press("Skip all");
+    me.sees("answered null");
+    // One of many is ticked and unticked as fast as one likes.
+    me.says("Again\nfake: question multi");
+    me.press_twice("Left");
+    unsent(me);
+}
 everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
     let words = "Retry payments\nfake: say Payments wait";
     let me = &mut begins_over(place, words, "{}", common::mark_trusted);

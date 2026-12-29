@@ -50,7 +50,7 @@ pub fn create_mr_for(repo: String, window: &mut Window, cx: &mut App) {
 /// Opens the form for the work of a mission in `repos`, each with a tick.
 pub(crate) fn create_mrs_for(repos: Vec<String>, window: &mut Window, cx: &mut App) {
     with_chip(window, cx, |this, window, cx| {
-        if !this.show_pending(window, cx) {
+        if !repos.is_empty() && !this.show_pending(window, cx) {
             this.open_form(repos, window, cx);
         }
     });

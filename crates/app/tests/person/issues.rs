@@ -497,6 +497,38 @@ fn a_board_rolls_one_way_at_a_time() {
 }
 
 #[test]
+fn hidden_selection_is_not_moved_or_opened_on_the_board() {
+    let (me, tracker) = &mut issues(Place::Here, |_| ());
+    let marked = |me: &mut Person, key: &str| {
+        me.comes_to("the card is not marked", |look| {
+            let card = look.called(key).into_iter().next();
+            card.is_some_and(|card| card.selected() == Some(true))
+        });
+    };
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("right");
+    marked(me, "DET-101");
+    me.press("Type");
+    me.press("Story");
+    me.sees_no("DET-101");
+    me.key("shift-right");
+    marked(me, "DET-102");
+    me.stands_still();
+    assert!(sent(tracker, "/transitions").is_empty());
+
+    me.press("Story");
+    me.press("Bug");
+    me.sees_no("DET-102");
+    me.key("enter");
+    marked(me, "DET-101");
+    assert_eq!(me.stands_still().times("Raise timeout"), 0);
+    me.key("enter");
+    me.sees("Raise timeout");
+}
+
+#[test]
+
 fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
     let words = r#"Close it
 fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;
@@ -592,3 +624,31 @@ everywhere!(words_typed_for_one_tracker_do_not_search_another, |place| {
     me.press(next);
     me.sees("Fix login timeout");
 });
+
+#[test]
+fn switching_from_board_to_list_loads_the_marked_issue() {
+    let (me, _tracker) = &mut issues(Place::Here, |_| ());
+    me.sees("Raise timeout");
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.press("List");
+    me.sees("Allow jumping straight into the JQL bar.");
+    assert_eq!(me.stands_still().times("Raise timeout"), 0);
+
+    // The list has not the card that the board marks.
+    me.goes_into("Search by words, key or JQL");
+    me.types("shortcut");
+    me.key("enter");
+    me.sees_no("Fix login timeout");
+    me.press("Board");
+    me.press("DET Scrum");
+    me.press("OPS Kanban");
+    me.sees("OPS-7");
+    me.key("right");
+    me.press("List");
+    me.sees("Allow jumping straight into the JQL bar.");
+    let look = me.stands_still();
+    let row = look.called("Add keyboard shortcut for issue search")[0];
+    assert_eq!(row.selected(), Some(true));
+}

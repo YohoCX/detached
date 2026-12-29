@@ -1433,6 +1433,12 @@ impl Person {
     #[track_caller]
     pub fn press_twice(&mut self, name: &str) {
         self.press(name);
+        self.clicks_second(name);
+    }
+
+    /// The second click of a double one falls on what is called `name` by now.
+    #[track_caller]
+    pub fn clicks_second(&mut self, name: &str) {
         let position = self.place_of(name);
         let (button, modifiers) = (MouseButton::Left, Modifiers::none());
         self.cx.simulate_event(MouseDownEvent {

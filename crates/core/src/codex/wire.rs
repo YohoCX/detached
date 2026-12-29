@@ -227,23 +227,21 @@ pub(super) fn ask(method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask
         "item/tool/requestUserInput" => ("other", "Codex asks".into()),
         _ => return None,
     };
-    let questions = array(&p["questions"])
-        .iter()
-        .filter_map(|q| {
-            Some(Question {
-                question: q["question"].as_str()?.into(),
-                header: q["header"].as_str()?.into(),
-                multi: false,
-                options: array(&q["options"])
-                    .iter()
-                    .filter_map(|o| {
-                        Some(Choice {
-                            label: o["label"].as_str()?.into(),
-                            description: text(&o["description"]).into(),
-                        })
+    let questions = questions(p)
+        .into_iter()
+        .map(|(q, question)| Question {
+            question,
+            header: text(&q["header"]).into(),
+            multi: false,
+            options: array(&q["options"])
+                .iter()
+                .filter_map(|o| {
+                    Some(Choice {
+                        label: o["label"].as_str()?.into(),
+                        description: text(&o["description"]).into(),
                     })
-                    .collect(),
-            })
+                })
+                .collect(),
         })
         .collect();
     let mut input = p.clone();
@@ -281,15 +279,28 @@ fn decision(p: &Value, picked: &str) -> bool {
         .is_none_or(|decisions| decisions.iter().any(|v| v == picked))
 }
 
+/// The questions by what they are answered to: one asked twice gets a number.
+fn questions(p: &Value) -> Vec<(&Value, String)> {
+    let mut all: Vec<(&Value, String)> = vec![];
+    for q in array(&p["questions"]) {
+        let (Some(words), Some(_)) = (q["question"].as_str(), q["header"].as_str()) else {
+            continue;
+        };
+        let numbered = (2..).map(|n| format!("{words} ({n})"));
+        let mut names = std::iter::once(words.to_owned()).chain(numbered);
+        let name = names.find(|name| all.iter().all(|(_, other)| other != name));
+        all.push((q, name.unwrap_or_default()));
+    }
+    all
+}
+
 pub(super) fn answer(method: &str, p: &Value, answer: Answer) -> Value {
     match method {
         "item/tool/requestUserInput" => {
             let mut answers = serde_json::Map::new();
             if let Answer::Answers(picked) = answer {
-                for q in array(&p["questions"]) {
-                    if let Some((id, answer)) =
-                        q["id"].as_str().zip(picked.get(text(&q["question"])))
-                    {
+                for (q, key) in questions(p) {
+                    if let Some((id, answer)) = q["id"].as_str().zip(picked.get(&key)) {
                         answers.insert(id.into(), json!({"answers": [answer]}));
                     }
                 }

@@ -622,6 +622,43 @@ fn a_plugin_in_work_says_what_it_does() {
     me.sees("fake_mcp ready");
 }
 
+#[test]
+fn the_keys_walk_past_rows_that_are_alike() {
+    let row = |name: &str| {
+        let notes = format!("# About {name}");
+        json!({"name": name, "owner": "ann", "notes": notes, "link": "https://example.com"})
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "ops", OPS);
+        rows(sb, json!([row("same"), row("same"), row("last")]));
+    });
+    let picked = |me: &mut Person, says: &str| {
+        me.sees(says);
+        let look = me.stands_still();
+        let picked = look.things.iter().filter(|e| {
+            e.label().is_some_and(|l| l.starts_with("Alert")) && e.selected() == Some(true)
+        });
+        assert_eq!(picked.count(), 1);
+    };
+    me.press("More");
+    me.press("Alerts");
+    me.sees("Alert last · Owner ann");
+    for says in ["About same", "About same", "About last"] {
+        me.key("down");
+        picked(me, says);
+    }
+    me.key("up");
+    picked(me, "About same");
+    me.key("down");
+    rows(&me.sb, json!([row("last"), row("same")]));
+    me.press("Refresh");
+    me.comes_to("the table is the old one", |look| {
+        look.called("Alert same · Owner ann").len() == 1
+    });
+    picked(me, "About last");
+}
+
 everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
     let (mut of, mut account, mut log) = (None, String::new(), PathBuf::new());
     let me = &mut Person::at(place, |sb| {

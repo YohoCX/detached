@@ -79,7 +79,8 @@ pub struct Find {
     count: usize,
     /// Holds its height from one search to the next, unless nothing was found.
     tall: bool,
-    sel: Option<usize>,
+    /// A file and one of its hits: both stay in place while more come.
+    sel: Option<(usize, usize)>,
     scroll: UniformListScrollHandle,
     /// A move to the same place (content scrolled under a resting pointer) does not select.
     mouse: Option<Point<Pixels>>,
@@ -190,7 +191,7 @@ impl Find {
 
     /// Drops the last search and its rows, then runs `asked` unless its text or repos are empty.
     fn start(&mut self, cx: &mut Context<Self>) {
-        (self.run, self.running) = (None, false);
+        (self.wait, self.run, self.running) = (None, None, false);
         self.seq += 1;
         let seq = self.seq;
         (self.truncated, self.error) = (false, None);
@@ -265,25 +266,30 @@ impl Find {
                 iter::once(Row::File(f)).chain((0..file.hits.len()).map(move |h| Row::Hit(f, h)))
             })
             .collect();
-        self.sel.get_or_insert(1);
+        self.sel.get_or_insert((0, 0));
         cx.notify();
     }
 
     /// To the next match up or down, past headers; it stops at the ends.
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        let hit = |i: &usize| matches!(self.rows.get(*i), Some(Row::Hit(..)));
-        let next = match down {
-            true => (self.sel.map_or(0, |s| s + 1)..self.rows.len()).find(hit),
-            false => (0..self.sel.unwrap_or(0)).rev().find(hit),
+        let is = |row: &Row| matches!(row, Row::Hit(f, h) if self.sel == Some((*f, *h)));
+        let at = self.rows.iter().position(is);
+        let hit = |i: usize| match self.rows[i] {
+            Row::Hit(f, h) => Some((i, (f, h))),
+            Row::File(_) => None,
         };
-        if let Some(i) = next {
-            self.sel = Some(i);
+        let next = match down {
+            true => (at.map_or(0, |at| at + 1)..self.rows.len()).find_map(hit),
+            false => (0..at.unwrap_or(0)).rev().find_map(hit),
+        };
+        if let Some((i, next)) = next {
+            self.sel = Some(next);
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
 
-    fn choose(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn choose(&mut self, (f, h): (usize, usize), cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().id();
         if !self
             .asked
@@ -292,15 +298,15 @@ impl Find {
         {
             return;
         }
-        let Some(&Row::Hit(f, h)) = self.rows.get(i) else {
+        let file = self.files.get(f);
+        let Some((file, hit)) = file.and_then(|file| Some((file, file.hits.get(h)?))) else {
             return;
         };
-        let file = &self.files[f];
         let loc = Location {
             repo: file.repo.clone(),
             rev: self.rev.clone(),
             path: file.path.clone(),
-            line: Some(file.hits[h].line as u32),
+            line: Some(hit.line as u32),
             doc: None,
         };
         show(false, cx);
@@ -328,15 +334,21 @@ impl Find {
         let hit = &self.files[f].hits[h];
         let runs = highlight(&hit.text, &hit.ranges).into_iter();
         let runs = runs.map(|(run, is_hit)| (run.to_owned().into(), is_hit));
-        found_line(("find.match", i), hit.line, runs, self.sel == Some(i), cx)
-            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                if this.mouse.replace(e.position) != Some(e.position) && this.sel != Some(i) {
-                    this.sel = Some(i);
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)))
-            .into_any_element()
+        found_line(
+            ("find.match", i),
+            hit.line,
+            runs,
+            self.sel == Some((f, h)),
+            cx,
+        )
+        .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+            if this.mouse.replace(e.position) != Some(e.position) && this.sel != Some((f, h)) {
+                this.sel = Some((f, h));
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| this.choose((f, h), cx)))
+        .into_any_element()
     }
 
     fn status(&self) -> String {
@@ -465,8 +477,10 @@ impl Render for Find {
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &Enter, _, cx| {
-                if let Some(i) = this.sel {
-                    this.choose(i, cx);
+                if this.wait.is_some() {
+                    this.start(cx);
+                } else if let Some(sel) = this.sel {
+                    this.choose(sel, cx);
                 }
                 cx.stop_propagation();
             }))
