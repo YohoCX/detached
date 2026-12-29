@@ -17,12 +17,12 @@ use kit::patterns::{said, setting, settings};
 use super::{Change, Page};
 
 pub(super) fn git_name(url: &str, subdir: Option<&str>) -> String {
-    let last = |s: &str| {
+    fn last(s: &str) -> Option<&str> {
         s.trim_end_matches('/')
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
-    };
+    }
     subdir
         .and_then(last)
         .or_else(|| {
