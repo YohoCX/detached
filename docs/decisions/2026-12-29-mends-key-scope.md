@@ -32,33 +32,32 @@ Held by `actions::while_drawn` and `actions::here`. Watched by
 and `keys::hidden_file_tabs_ignore_tab_and_editor_shortcuts`.
 To look at: `vcs.lineHistory` has no quiet fallback in `Viewer` and shows an unavailable notice off-screen.
 
-## Late focus and late sheets check Since and Settings
+## Late focus, sheets and page turns check Since and Settings
 
-Slow chat/mission opens, deferred tab mounts, terminal commands, file/diff/plugin-TUI loads, and delayed
-Jira/Pipeline/MR calls stole focus or popped sheets over Settings, another page, or active typing.
+Slow chat/mission opens, deferred mounts, file/diff/plugin loads, delayed Jira/Pipeline/MR/plugin calls, and late
+resumes, Fix diffs, First-start adds, or connecting hosts stole focus, popped sheets, or turned pages unexpectedly.
 
 `window::Since` (`window/since.rs`) records window, place `(scope, session, page)`, open peek, hold generation
 (`kit::basis::last_hold`), and input count (keys in `shell::label_key` skipping lone modifiers; mouse downs in
 `shell/view.rs` skipping `click_count > 1`). `Since::here` requires same place, `!covered_in`, no newer hold, and same
-peek; `Since::quiet` also requires no input; `Since::quiet_entered` requires the exact starting place or entering the
-newly created mission itself. `focus_blocked` asks Settings via `window/float.rs::is_covered`; `DocTab::mount` rechecks
-in its defer; `terminals::focus` and `file_tabs::focus_file` check `focus_blocked`; `chats::add` keeps `chats.shown`;
-`dock::can_focus_doc_view` checks the active page. Late chats, terminals, and `sessions/api.rs` add tabs quietly;
-`FileView`, `Loose`, `DiffView`, and `plugins::tab::View` gate focus on `quiet`; `MrChip`, `Pipelines::open_run_for`,
-and `JiraView::move_card_to_column` gate on `here`. Rejected: putting `held` in `focus_blocked` (menus release holds a
-frame late); comparing `FocusHandle`s (closing menus shift focus).
+peek; `Since::quiet` also requires no input; `Since::quiet_entered` allows entering the new mission itself.
+`focus_blocked` asks Settings via `window/float.rs::is_covered`; `DocTab::mount` rechecks in its defer;
+`terminals::focus`, `file_tabs::focus_file`, and `dock::can_focus_doc_view` check `focus_blocked`/page; `chats::add`
+keeps `chats.shown`. Late chats, terminals, and `sessions/api.rs` add tabs quietly; `FileView`, `Loose`, `DiffView`,
+and `plugins::tab::View` gate focus on `quiet`; `MrChip`, `Pipelines::open_run_for`, and `JiraView::move_card_to_column`
+gate on `here`. Plugin previews (`plugins/tab.rs`, `plugins/mod.rs`) check `here`, visibility, folder, and read-only
+before confirming, else cancel with `"<action> was not run"`. Mission resumes (`sessions/away.rs`, `archive/bulk.rs`,
+`provision.rs`) skip the empty sheet for non-recreate, check `Since` + `Archive::nav`, and notify with `Open`;
+`Name::save` (`places/sheets.rs`) checks `sink_it` + place/covered. `waiting::open` drops late Fix diffs via `Since` +
+`OpenSeq`. `places::open_target` re-calls itself on `Online` (routing to another window) or notifies if `Since` left.
+`today/first.rs::add_for` cancels `Adding` on Add close, Repositories hide, or scope/page change. Rejected: `held` in
+`focus_blocked`; comparing `FocusHandle`s or `Archive::open`; `Since` in `Name::save` (breaks Settings).
 
-Held by `window::Since`, `window/float.rs::is_covered`, `DocTab::mount`, `dock::can_focus_doc_view`,
-and `chat/open/task.rs`. Watched by `window::since::tests`,
-`chats::a_late_new_chat_leaves_what_one_types_and_settings_alone`,
-`missions::switching_mission_or_workspace_while_a_local_mission_starts_stays_there`,
-`files::a_slow_file_load_does_not_steal_focus_from_home_settings_or_chat`,
-`pipelines::a_late_run_form_does_not_pop_after_leaving_pipelines`, and
-`issues::a_late_board_transition_menu_does_not_pop_after_leaving_issues`.
+Held by `window::Since`, `window/float.rs::is_covered`, `DocTab::mount`, `dock::can_focus_doc_view`, `chat/open/task`,
+`sessions/away.rs`, `waiting/api.rs`, `repos/places.rs`, `today/first.rs`. Watched by `window::since::tests` and person
+tests in `chats`, `missions`, `files`, `pipelines`, `issues`, `plugins`, `past`, `tour`, `council`, and `windows`.
 To look at: `Finish` (`sessions/finish.rs`) was left untouched because
-`finish::two_missions_finished_at_once_are_both_finished` expects two queued Finish sheets to pop after switching
-missions; owner choice needed. Late page turns (`archive/bulk.rs`, `waiting/api.rs`, `today/first.rs`,
-`repos/places.rs`) still need `Since`.
+`finish::two_missions_finished_at_once_are_both_finished` expects queued Finish sheets after switching missions.
 
 ## Settings pages check visibility and clean up on close
 
@@ -124,15 +123,13 @@ Watched by `search::a_long_repo_menu_keeps_its_keys_in_palette_and_find`,
 
 ## Small ones
 
-- `keymap::Page::finish` restores `return_focus` only when the recorder still contains focus
-  (`keymap/page.rs`; `keys::a_slow_shortcut_save_does_not_steal_focus_from_another_page`).
-- `FixCard::request` focuses only on user presses, not async `Step::Accept` -> `Step::Preview`
-  (`council/fix.rs`; `council::accepting_fix_settings_does_not_steal_focus_from_chat`).
-- `Form::create` finishes persistence, Jira transition, and notices via `kernel::spawn` (outliving window close), and
-  `MrChip::open_form_for` checks loaded MRs for the target repo (`forge/request.rs`, `forge/chip.rs`;
-  `requests::non_current_repo_opens_existing_mr_and_closing_window_still_finishes_creation`).
+- `keymap::Page::finish` restores `return_focus` only when the recorder still holds focus (`keymap/page.rs`).
+- `FixCard::request` focuses only on user presses, not async `Step::Accept` -> `Step::Preview` (`council/fix.rs`).
+- `Form::create` finishes via `kernel::spawn`; `MrChip::open_form_for` checks target repo MRs (`forge/`).
 - Changes Escape closes only the active tab (`close_picked`), focuses `self.list`, and passes through when none open.
 - `TourOverlay::render` renders its veil while waiting for an anchor; `skip_missing` trims backward history.
 - Hidden failed MR creation notifies without re-floating and keeps draft text; several created MRs each notify.
 - Empty chat composer Escape closes an open chat find bar before stopping the agent (`chat/view.rs`, `composer.rs`).
 - Palette and Find in Files clear each other; `dock::panes` skips hidden halves; Board filter uses `filter_keys`.
+- `CommitDetails` and `Log::key` ignore modified navigation keys, keeping Shift+Up/Down in Log (`history/`, `log.rs`).
+- `CustomizeMenu` container handles `Up`/`Down` as no-ops so Alt+Up/Down do not switch missions (`customize.rs`).

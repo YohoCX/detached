@@ -813,17 +813,19 @@ fn merged_and_closed_mrs_are_fetched_once_open_ones_every_time() {
 #[test]
 fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_project() {
     let fork = "/gitlab/api/v4/projects/me%2Fapp";
-    let routes = vec![get(
-        &format!("{fork}/pipelines"),
-        json!([{"id": 5, "iid": 1, "project_id": 8, "sha": "bbb", "ref": "feature", "status": "failed",
-                "source": "push", "created_at": T0, "updated_at": "2026-10-01T10:02:00Z", "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
-    )];
+    let routes = vec![
+        get(
+            &format!("{fork}/pipelines"),
+            json!([{"id": 5, "iid": 1, "project_id": 8, "sha": "bbb", "ref": "feature", "status": "failed",
+                    "source": "push", "created_at": T0, "updated_at": "2026-10-01T10:02:00Z", "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
+        ),
+        get(&format!("{GL}/pipelines"), json!([])),
+    ];
     let t = forked(false, routes);
-    let sha = t.sb.git(&t.repo, &["rev-parse", "HEAD"]);
-    let ps = list_pipelines(&t.sb.state, &t.repo, false).unwrap();
+    let ps = list_pipelines(&t.sb.state, &t.repo, false, None).unwrap();
     assert_eq!(
         t.fake.reqs()[0].path,
-        format!("{fork}/pipelines?per_page=20&ref=feature&sha={sha}")
+        format!("{fork}/pipelines?per_page=20&ref=feature")
     );
     let p = &ps[0];
     assert_eq!(p.project, t.project("me/app"));
@@ -835,10 +837,28 @@ fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_p
         p.finished.zip(p.started).map(|(end, from)| end - from),
         Some(120)
     );
-    list_pipelines(&t.sb.state, &t.repo, true).unwrap();
+    list_pipelines(&t.sb.state, &t.repo, true, None).unwrap();
     assert_eq!(
         t.fake.reqs()[1].path,
         format!("{fork}/pipelines?per_page=20")
+    );
+    list_pipelines(&t.sb.state, &t.repo, false, Some("main")).unwrap();
+    assert_eq!(
+        t.fake.reqs()[2].path,
+        format!("{GL}/pipelines?per_page=20&ref=main")
+    );
+    t.sb.git(&t.repo, &["switch", "-qc", "local-only"]);
+    let before = t.fake.reqs().len();
+    assert!(
+        list_pipelines(&t.sb.state, &t.repo, false, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(t.fake.reqs().len(), before);
+    list_pipelines(&t.sb.state, &t.repo, true, None).unwrap();
+    assert_eq!(
+        t.fake.reqs()[before].path,
+        format!("{GL}/pipelines?per_page=20")
     );
     let (s, r) = (&t.sb.state, &t.repo);
     pipeline_action(s, r, &p.project, p.id, PipelineAction::Retry).unwrap();
@@ -1486,7 +1506,8 @@ fn github_threads_from_graphql_comments_and_reviews() {
     let comment = |id: u64, at: &str| json!([{"id": id, "node_id": format!("IC_{id}"), "body": "Nice", "user": {"login": "carol"}, "created_at": at}]);
     let comments = format!("GET {GH}/issues/1/comments?per_page=100");
     let next = format!("<{{base}}{}&page=2>; rel=\"next\"", &comments[4..]);
-    let t1 = thread("PRRT_1", json!(3), "RIGHT", false, 101, 2);
+    let mut t1 = thread("PRRT_1", json!(3), "RIGHT", false, 101, 2);
+    t1["comments"]["pageInfo"] = json!({"hasNextPage": true});
     let t2 = thread("PRRT_2", Value::Null, "LEFT", true, 201, 4);
     let mut whole = thread("PRRT_3", Value::Null, "RIGHT", false, 301, 5);
     whole["originalLine"] = Value::Null;
@@ -1546,6 +1567,8 @@ fn github_threads_from_graphql_comments_and_reviews() {
     assert_eq!(a.position, Some(at(DiffSide::New, 3, false)));
     assert_eq!(b.position, Some(at(DiffSide::Old, 5, true)));
     assert!(b.resolved);
+    assert!(a.more && !b.more && !c.more && !r.more);
+    assert!(to_value(b).unwrap().get("more").is_none());
 }
 
 #[test]

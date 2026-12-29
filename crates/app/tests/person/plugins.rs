@@ -1171,6 +1171,78 @@ everywhere!(a_failed_external_doc_loads_when_tried_again, |place| {
     me.sees_no("Try again");
 });
 
+#[test]
+fn a_slow_plugin_action_preview_does_not_confirm_after_leaving() {
+    const GUARDED: &str = r#"detached = 2
+id = "guarded"
+name = "Guarded"
+
+[[tabs]]
+id = "databases"
+title = "Databases"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Database"], ["owner", "Owner"]]
+
+[[tabs.actions]]
+id = "drop"
+title = "Drop"
+confirm = "Drop {name}?"
+run = ["pg-dev", "drop", "--", "{name}"]
+
+[[actions]]
+id = "restart"
+title = "Restart the job"
+confirm = "Restart on {branch}?"
+run = ["pg-dev", "args", "{branch}", "restarted"]
+output = "clipboard"
+"#;
+    let me = &mut Person::at(Place::Here, |sb| {
+        _ = topic(sb, &["api", "web"]);
+        has(sb, "guarded", GUARDED);
+        rows(
+            sb,
+            json!([{"name": "first", "owner": "ann"}, {"name": "second", "owner": "bob"}]),
+        );
+    });
+    me.press("Retry payments");
+    me.orders("Guarded · Databases");
+    me.sees("Database second · Owner bob");
+
+    // Leaving the page while a tab action preview loads cancels instead of confirming there.
+    me.press("Database second · Owner bob");
+    let held = me.work_waits();
+    me.press("Drop");
+    me.goes_to("Repositories");
+    drop(held);
+    me.sees("Drop was not run");
+    assert_eq!(me.stands_still().times("Drop second?"), 0);
+    me.waits(11);
+    me.sees_no("Drop was not run");
+
+    // Changing the tab's repository while its preview loads also cancels.
+    me.goes_to("Retry payments");
+    me.sees("Database second · Owner bob");
+    me.press("Database second · Owner bob");
+    let held = me.work_waits();
+    me.press("Drop");
+    me.press_by("Refresh", "api");
+    me.press("web");
+    drop(held);
+    me.sees("Drop was not run");
+    assert_eq!(me.stands_still().times("Drop second?"), 0);
+
+    // Leaving while a global action preview loads cancels instead of popping over the new page.
+    me.key("secondary-shift-p");
+    me.types("Restart the job");
+    me.sees("Restart the job");
+    let held = me.work_waits();
+    me.key("enter");
+    me.goes_to("History");
+    drop(held);
+    me.sees("Restart the job was not run");
+    assert_eq!(me.stands_still().times("Restart on retry?"), 0);
+}
+
 everywhere!(
     a_broken_catalog_plugin_can_be_installed_again_and_keeps_its_secrets,
     |place| {

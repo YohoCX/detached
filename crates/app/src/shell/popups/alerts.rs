@@ -124,7 +124,7 @@ pub(super) fn open_need(key: String, cx: &mut App) {
     let scope = find(cx).and_then(|need| need.scope().cloned());
     let open = move |cx: &mut App| {
         if let Some(need) = find(cx) {
-            need.open(cx);
+            need.open(None, cx);
         }
     };
     leave_for(scope, open, cx);

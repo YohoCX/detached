@@ -75,8 +75,9 @@ docs/decisions/2026-11-16-claude-direct-connection.md and 2026-11-12-claude-own-
   the given one.
 - The list reads 64 KiB of a long transcript's head and tail only; a session without a title is
   not listed, as in the CLI.
-- History follows `parentUuid` from the last message back to a compaction boundary, skipping
-  sidechains; a parallel call's results hang off the chain and are kept (`history.rs:298`).
+- History follows `parentUuid` from the last message back to a compaction boundary on resume,
+  and continues through `logicalParentUuid` with a compaction note when read-only; sidechains
+  are skipped and parallel calls' results are kept (`history.rs:321`).
 - Delete accepts only `[A-Za-z0-9-]` ids, never a path.
 - The sandbox probe runs one Bash turn against the responder with a fake API key; it passes when
   the command ran and its write was denied. A pass is cached in `sandbox-probe` under a key of

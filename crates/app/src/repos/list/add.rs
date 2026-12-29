@@ -22,8 +22,24 @@ use kit::patterns::{list_row, setting, sheet};
 use kit::tokens::space;
 
 use super::Repositories;
+use crate::pages;
 use crate::repos::{ready_workspace, repository, select_workspace};
 use crate::util::{MANY, folder_name, fuzzy};
+
+pub(crate) fn open_add(window: &mut Window, cx: &mut App) {
+    open_add_or(None, window, cx);
+}
+
+pub(crate) fn open_add_or(on_cancel: Option<fn(&mut App)>, window: &mut Window, cx: &mut App) {
+    pages::open(pages::REPOSITORIES, window, cx);
+    let view = pages::view(window, cx).and_then(|v| v.downcast::<Repositories>().ok());
+    if let Some(view) = view {
+        view.update(cx, |this, cx| {
+            this.on_cancel = on_cancel;
+            this.open_add(window, cx);
+        });
+    }
+}
 
 const FIND: &str = "Find a repository";
 pub(super) const NOT_FOUND: &str = "No repository has this in its name.";

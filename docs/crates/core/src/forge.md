@@ -21,7 +21,7 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
 - `list_mrs`, `current_mr`, `get_mr`, `mr_threads`, `get_issue`, `mr_action`, `new_mr`,
   `create_mr`; crate `mr_action_on` and `create_mr_from` refuse a changed project or form.
 - `head_ref(mr)`: `refs/pull/<n>/head` or `refs/merge-requests/<n>/head`; `mr_remote(repo)`.
-- `list_pipelines(repo, all)`, `mr_pipelines`, `pipeline_jobs`, `pipeline_action`, `job_action`,
+- `list_pipelines(repo, all, branch)`, `mr_pipelines`, `pipeline_jobs`, `pipeline_action`, `job_action`,
   `job_log`, `job_log_page`, `workflows`, `run_pipeline`.
 - Crate `sessions_for_mr` (sessions whose member branch is the MR's source) and `push_source`.
 - `Cache` (`AppState.forge`): merged MRs, rate limits per API base, GitHub ETags, the
@@ -54,7 +54,8 @@ only; an MR's commits come local through `git::remotes::fetch_mr` ([git.md](git.
 11. MR lists are one GraphQL request (50, newest update first); GitLab falls back to REST, two
     requests per MR, eight at a time. GitHub uses GraphQL `search` for Mine, Review and Assigned.
 12. `get_mr` serves merged MRs from `Cache`; `mr_action_on` drops the entry after the action.
-13. Branch pipelines come from the source project at the tracking SHA; jobs, actions and logs go
+13. Branch pipelines come from the source project by branch name (empty when the current branch has
+    no upstream); a chosen branch asks the forge for that branch directly. Jobs, actions and logs go
     to the project the pipeline names (`forge_for`: a remote naming it, else one on its host).
 14. `chunk` cuts a log at `limit` and never inside a UTF-8 character; an unfinished log keeps a
     split trailing character for the next call (`mod.rs:560`).

@@ -535,7 +535,7 @@ impl Render for CommitDetails {
                 .pl(space::SM)
                 .pb(space::SM)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                    if this.key(&e.keystroke.key, w, cx) {
+                    if !e.keystroke.modifiers.modified() && this.key(&e.keystroke.key, w, cx) {
                         cx.stop_propagation();
                     }
                 }))
