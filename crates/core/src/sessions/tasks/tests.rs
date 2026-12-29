@@ -658,3 +658,28 @@ fn a_plan_the_list_never_had_is_written_into_it() {
     ];
     assert_eq!(rows, want);
 }
+
+#[test]
+fn an_owner_task_longer_than_80_characters_goes_into_brief() {
+    let sb = Sandbox::new();
+    let (ws, set) = new_mission(&sb.state, None).unwrap();
+    let core = &sb.state;
+
+    let long = "Migrate the authentication middleware to validate refresh tokens across all workspaces and keep sessions alive";
+    assert!(long.chars().count() > 80);
+    let list = edit(core, &ws, &set.id, &Edit::add(long.into(), State::Next)).unwrap();
+    assert!(list.tasks[0].title.chars().count() <= 80);
+    assert!(!list.tasks[0].title.is_empty());
+    assert_eq!(list.tasks[0].brief, long);
+
+    let wide = format!("  {}  ", "é".repeat(90));
+    let list = edit(core, &ws, &set.id, &Edit::add(wide.clone(), State::Next)).unwrap();
+    assert!(list.tasks[1].title.chars().count() <= 80);
+    assert!(!list.tasks[1].title.is_empty());
+    assert_eq!(list.tasks[1].brief, wide.trim());
+
+    let short = Edit::add("Short task".into(), State::Next);
+    let list = edit(core, &ws, &set.id, &short).unwrap();
+    assert_eq!(list.tasks[2].title, "Short task");
+    assert!(list.tasks[2].brief.is_empty());
+}

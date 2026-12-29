@@ -294,3 +294,44 @@ everywhere!(an_agent_sets_a_value_and_restarts_what_uses_it, |place| {
     me.hears("Tried");
     me.sees("The owner closed environments to agents");
 });
+
+everywhere!(stopping_a_process_shows_stopped_and_not_failed, |place| {
+    let command = if cfg!(windows) {
+        "echo up && ping -n 60 127.0.0.1 >NUL"
+    } else {
+        "trap 'exit 143' TERM; echo up; sleep 60 & wait"
+    };
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let web = Definition {
+            name: "web".into(),
+            command: command.into(),
+            ready: Some("^up$".into()),
+            ..Default::default()
+        };
+        processes::save(&sb.state, &api, &web).unwrap();
+        #[cfg(unix)]
+        {
+            let crash = Definition {
+                name: "crash".into(),
+                command: "kill -KILL $$".into(),
+                ..Default::default()
+            };
+            processes::save(&sb.state, &api, &crash).unwrap();
+        }
+    });
+    opens(me);
+    me.press_by("web", "Start");
+    me.sees("Running · ready");
+    me.press_by("web", "Stop");
+    me.sees_no("Running");
+    let look = me.stands_still();
+    assert_eq!(look.times("Failed"), 0, "{}", look.describe());
+    assert_eq!(look.times("Stopped by a signal"), 0, "{}", look.describe());
+    assert_eq!(look.times("Crashed"), 0, "{}", look.describe());
+    #[cfg(unix)]
+    {
+        me.press_by("crash", "Start");
+        me.sees("Crashed");
+    }
+});

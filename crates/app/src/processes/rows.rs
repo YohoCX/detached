@@ -24,7 +24,7 @@ use crate::{repos, settings};
 fn why(p: &Proc) -> Option<String> {
     match &p.state {
         State::Failed(e) => Some(format!("Failed: {e}")),
-        State::Exited(None) => Some("Stopped by a signal".into()),
+        State::Exited(None) => Some("Ended by a signal".into()),
         _ => None,
     }
 }

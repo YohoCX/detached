@@ -378,13 +378,7 @@ impl ConnectSheet {
             }
             LinkState::Incompatible { client, host } => {
                 self._remote_sub = None;
-                self.fail_knock(
-                    &format!(
-                        "This computer has version {}, the other one {}. Update the older one.",
-                        client.build, host.build
-                    ),
-                    cx,
-                );
+                self.fail_knock(&client.mismatch(&host), cx);
             }
             LinkState::Down => {
                 self._remote_sub = None;

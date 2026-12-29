@@ -467,3 +467,74 @@ fn the_keyboard_walks_the_requests() {
     me.key("enter");
     me.sees("Adds the feature.");
 }
+
+everywhere!(a_stopped_sync_is_not_a_failure, |place| {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let me = &mut Person::at(place, |sb| {
+        common::behind(sb, "api");
+        common::behind(sb, "web");
+        let web = sb.path("repos/web");
+        let url = format!("http://{}/web.git", silent.local_addr().unwrap());
+        sb.git(&web, &["remote", "set-url", "origin", &url]);
+        sb.git(&web, &["config", "remote.origin.proxy", ""]);
+    });
+    let batch_stopped = |me: &mut Person, verb: &str| {
+        let line = format!("{verb} 1 of 2 repositories, 1 stopped");
+        let look = me.stands_still();
+        assert!(look.times(&line) > 0, "{}", look.describe());
+        assert_eq!(look.times("cancelled"), 0, "{}", look.describe());
+        assert_eq!(look.buttons("Copy"), 0, "{}", look.describe());
+        assert!(
+            look.called("Needs a hand 1").is_empty(),
+            "{}",
+            look.describe()
+        );
+        me.waits(11);
+        me.sees_no("1 stopped");
+    };
+    me.goes_to("Repositories");
+
+    me.press("Fetch");
+    me.sees("Fetching 1 of 2");
+    me.press_by("Fetch web", "Stop");
+    me.sees("Fetched 1 of 2 repositories");
+    me.sees_no("Fetching");
+    batch_stopped(me, "Fetched");
+
+    me.press("Pull 2");
+    me.sees("Pulling 1 of 2");
+    me.press_by("Pull web", "Stop");
+    me.sees("Pulled 1 of 2 repositories");
+    me.sees_no("Pulling");
+    batch_stopped(me, "Pulled");
+
+    for (item, op) in [("Fetch", "Fetch web"), ("Pull", "Pull web")] {
+        me.menu_of("web");
+        me.press_item(item);
+        me.press_by(op, "Stop");
+        me.sees_no(op);
+        let look = me.stands_still();
+        assert_eq!(look.times("failed"), 0, "{}", look.describe());
+        assert_eq!(look.times("cancelled"), 0, "{}", look.describe());
+        assert!(
+            look.called("Needs a hand 1").is_empty(),
+            "{}",
+            look.describe()
+        );
+    }
+
+    me.menu_of("web");
+    me.press("Branches");
+    me.press("Forget branches gone from the server");
+    me.press_by("Prune web", "Stop");
+    me.sees_no("Prune web");
+    let look = me.stands_still();
+    assert_eq!(look.times("Prune failed"), 0, "{}", look.describe());
+    assert_eq!(look.times("cancelled"), 0, "{}", look.describe());
+
+    me.press_by("Add", "More");
+    me.press("Forget branches gone from the servers");
+    me.press_by("Prune web", "Stop");
+    me.sees("Pruned 1 of 2 repositories");
+    batch_stopped(me, "Pruned");
+});

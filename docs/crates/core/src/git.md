@@ -33,7 +33,7 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `runner::run(env, repo, args, Kind, Opts)` / `out`: the one spawn point. `Kind::{Read, Network,
   Write}`; `Opts`: `cred`, `cancel`, `progress`, `silence`, `lines`, `index`, `input`.
 - `Output::ok()` turns a non-zero exit into `Error::Git { code, stderr }`; `error_summary(stderr)`
-  is the one line the app shows, paths and URLs dropped.
+  is the one line the app shows, paths and URLs shortened.
 - `git::arg` refuses an empty or `-`-leading name; `locked(state, repo, f)` runs `f` under the
   checkout's lock; `ALLOW_PROTOCOL` is the key agent and process spawns set empty.
 - `status::status` → `RepoStatus` (porcelain v2, last commit, in-progress op from git-dir files);

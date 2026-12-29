@@ -15,7 +15,7 @@ use super::{
 };
 use crate::pty;
 use crate::remote::devices;
-use crate::remote::{self, Connection, Ticket, within};
+use crate::remote::{self, Connection, Ticket, Version, within};
 
 /// The endpoint comes from the authenticated transport.
 pub fn serve(cx: &App, pipe: Pipe, endpoint: String) -> Task<Result<()>> {
@@ -83,7 +83,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
             let reply = if version.compatible() {
                 cx.update(|cx| devices::execute(cx, peer, command)).await
             } else {
-                Err(invalid())
+                Err(Error::Other(version.mismatch(&Version::current())))
             };
             let reply = reply.map_err(|error| error.to_string());
             return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
@@ -144,7 +144,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     let bound = connection.is_some();
     let refusal = match check() {
         Err(access) => Some(Error::from(access).to_string()),
-        Ok(()) if !version.compatible() => Some("host protocol version differs".into()),
+        Ok(()) if !version.compatible() => Some(version.mismatch(&Version::current())),
         Ok(()) => refused(&call, &scope, local, bound, cx),
     };
     if let Some(message) = refusal {

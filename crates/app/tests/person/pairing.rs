@@ -309,6 +309,13 @@ fn a_refused_connection_keeps_its_reason_instead_of_saying_it_did_not_answer() {
     }
 }
 
+fn frame(v: &impl serde::Serialize) -> Vec<u8> {
+    let body = serde_json::to_vec(v).unwrap();
+    let mut out = (body.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&body);
+    out
+}
+
 #[test]
 fn a_host_that_drops_after_approving_does_not_retry_the_spent_code() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -319,12 +326,6 @@ fn a_host_that_drops_after_approving_does_not_retry_the_spent_code() {
     use detached_core::remote::Knock;
     use kernel::calls::Pipe;
 
-    fn frame(v: &impl serde::Serialize) -> Vec<u8> {
-        let body = serde_json::to_vec(v).unwrap();
-        let mut out = (body.len() as u32).to_be_bytes().to_vec();
-        out.extend_from_slice(&body);
-        out
-    }
     let me = &mut Person::at(crate::hand::Place::Here, |_| ());
     let n = Arc::new(AtomicUsize::new(0));
     let pipes = Arc::new(Mutex::new(Vec::new()));
@@ -359,4 +360,60 @@ fn a_host_that_drops_after_approving_does_not_retry_the_spent_code() {
     me.press("Done");
     me.sees_no("Opening Home");
     me.sees("Home");
+}
+
+#[test]
+fn a_machine_of_another_version_tells_both_versions_without_try_again() {
+    use futures::channel::mpsc;
+    use futures::{SinkExt, StreamExt};
+    use kernel::calls::{Pipe, serve};
+    use kernel::remote::Version;
+    use serde_json::{Value, json};
+
+    let me = &mut Person::at(crate::hand::Place::Here, |_| ());
+    let (tx, mut rx) = mpsc::unbounded::<Pipe>();
+    me.cx.update(|_, cx| {
+        kernel::spawn(cx, async move |cx| {
+            while let Some(mut mid) = rx.next().await {
+                let Some(first) = mid.rx.next().await else {
+                    continue;
+                };
+                let mut req: Value = serde_json::from_slice(&first[4..]).unwrap();
+                req["knock"]["version"]["protocol"] = json!(Version::current().protocol - 1);
+                req["knock"]["version"]["build"] = json!("0.10.0");
+                let (mut fwd, server) = Pipe::pair();
+                cx.update(|cx| serve(cx, server, "peer".into())).detach();
+                if fwd.tx.send(frame(&req)).await.is_err() {
+                    continue;
+                }
+                while let Some(reply) = fwd.rx.next().await {
+                    if mid.tx.send(reply).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+        detached_app::remote::pair::set_pipe_opener(
+            move |_| {
+                let (client, server) = Pipe::pair();
+                tx.unbounded_send(server).unwrap();
+                Ok(client)
+            },
+            cx,
+        );
+    });
+    let raw = invite();
+    gives(me, &raw);
+    me.sees("Not connected");
+    let look = me.stands_still();
+    assert!(look.times("The versions differ") > 0, "{}", look.describe());
+    assert!(look.times("0.10.0") > 0, "{}", look.describe());
+    assert!(
+        look.times(&Version::current().build) > 0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.buttons("Try again"), 0, "{}", look.describe());
+    assert_eq!(look.buttons("Another code"), 1, "{}", look.describe());
 }

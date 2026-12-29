@@ -60,6 +60,14 @@ impl Version {
     pub fn compatible(&self) -> bool {
         self.protocol == Self::current().protocol
     }
+
+    /// Words for `self` when its protocol does not match `other`.
+    pub fn mismatch(&self, other: &Self) -> String {
+        format!(
+            "This computer has version {}, the other one {}. Update the older one.",
+            self.build, other.build
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,7 +271,8 @@ pub(crate) async fn serve_knock(
         Some(endpoint) if asks.version.compatible() => {
             cx.update(|cx| devices::knock(cx, endpoint, asks)).await
         }
-        _ => Err(protocol()),
+        Some(_) => Err(Error::Other(asks.version.mismatch(&Version::current()))),
+        None => Err(protocol()),
     };
     let (knock, mut resolution) = match result {
         Ok(pairing) => pairing,

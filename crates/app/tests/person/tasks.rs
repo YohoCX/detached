@@ -44,3 +44,29 @@ fake: act {"action": "track", "args": {"items": [{"title": "Mend the page", "bri
     me.sees("On its own");
     me.sees_no("Step by step");
 });
+
+everywhere!(a_waiting_next_task_names_the_task_it_waits_for, |place| {
+    let words = concat!(
+        "Ship it\n",
+        r#"fake: act {"action": "track", "args": {"items": ["#,
+        r#"{"title": "Parse the input", "paths": ["src/parse/**"], "brief": "fake: wait never"},"#,
+        r#"{"title": "Write the docs", "paths": ["docs"], "brief": "fake: wait never"},"#,
+        r#"{"title": "Scan tokens", "paths": ["src/parse/lex.rs"], "brief": "fake: say Done"},"#,
+        r#"{"title": "Test both", "paths": ["tests"], "after": [-1, -2], "brief": "fake: say Done"}"#,
+        r#"]}}; say Tracked"#,
+    );
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("both change src/parse/lex.rs");
+    let look = me.stands_still();
+    assert!(
+        look.times("After Parse the input: both change src/parse/lex.rs") > 0,
+        "{}",
+        look.describe()
+    );
+    assert!(
+        look.times("After Parse the input, Write the docs") > 0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.times("After 1"), 0, "{}", look.describe());
+});

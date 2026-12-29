@@ -1,8 +1,6 @@
 //! Fetch, pull and prune, with per-repository outcomes.
 
-use std::fmt::Display;
-
-use detached_core::error::Result as CoreResult;
+use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::error_summary;
 use detached_core::types::PullResult;
 use futures::{FutureExt, StreamExt, stream};
@@ -59,32 +57,33 @@ fn describe(r: Option<&PullResult>) -> String {
     }
 }
 
-/// Only a diverged pull or an error fails; No upstream is fine.
-fn outcome<E: Display>(r: Result<Option<PullResult>, E>) -> Outcome {
+/// Only a diverged pull or an error fails; No upstream is fine, Cancelled is None.
+fn outcome(r: CoreResult<Option<PullResult>>) -> Option<Outcome> {
     match r {
-        Ok(r) => Outcome {
+        Ok(r) => Some(Outcome {
             ok: !matches!(r, Some(PullResult::Diverged { .. })),
             text: describe(r.as_ref()),
-        },
-        Err(e) => Outcome {
+        }),
+        Err(Error::Cancelled) => None,
+        Err(e) => Some(Outcome {
             ok: false,
             text: e.to_string(),
-        },
+        }),
     }
 }
 
-/// Fetches or pulls every repo, four at a time; `on_done` gets each outcome as its repo finishes.
-async fn sync_all<E: Display, F: Future<Output = Result<Option<PullResult>, E>>>(
+/// Syncs every repo, four at a time; `on_done` gets each outcome as its repo finishes.
+async fn sync_all<F: Future<Output = CoreResult<Option<PullResult>>>>(
     repos: Vec<String>,
     run: impl Fn(String) -> F,
-    on_done: impl Fn(&str, &Outcome),
-) -> Vec<(String, Outcome)> {
+    on_done: impl Fn(&str, Option<&Outcome>),
+) -> Vec<(String, Option<Outcome>)> {
     let on_done = &on_done;
     pool(repos, 4, |repo| {
         let done = run(repo.clone());
         async move {
             let o = outcome(done.await);
-            on_done(&repo, &o);
+            on_done(&repo, o.as_ref());
             (repo, o)
         }
     })
@@ -132,11 +131,58 @@ pub(super) fn sync_one_in(scope: Scope, kind: Kind, repo: String, cx: &mut App) 
     sync(scope, kind, repo, cx);
 }
 
+fn report_batch(verb: &str, out: &[(String, Option<Outcome>)], scope: &ScopeId, cx: &mut App) {
+    let total = out.len();
+    let stopped = out.iter().filter(|(_, o)| o.is_none()).count();
+    let failed: Vec<_> = out
+        .iter()
+        .filter_map(|(repo, o)| {
+            let o = o.as_ref()?;
+            (!o.ok).then_some((repo.as_str(), o.text.as_str()))
+        })
+        .collect();
+    let ok = total - stopped - failed.len();
+    let said = match stopped {
+        0 => format!("{verb} {ok} of {total} repositories"),
+        n => format!("{verb} {ok} of {total} repositories, {n} stopped"),
+    };
+    if failed.is_empty() {
+        kernel::activity::say(said, false, cx);
+        return;
+    }
+    let w = Workspace::get(cx);
+    let mut summaries = Vec::new();
+    let mut details = Vec::new();
+    for (repo, text) in failed {
+        let name = w.name_of_in(scope, repo);
+        let summary = error_summary(text);
+        summaries.push(format!("{name}: {summary}"));
+        if summary != text {
+            details.push(format!("{name}: {text}"));
+        }
+    }
+    let notice = Notice {
+        level: Level::Error,
+        title: said,
+        body: Some(summaries.join("\n")),
+        ..Notice::default()
+    };
+    Activity::global(cx).update(cx, |a, cx| {
+        a.notify_with_details(
+            notice,
+            (!details.is_empty()).then(|| details.join("\n")),
+            cx,
+        );
+    });
+}
+
 fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
     let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
     let done = run(&scope, kind, repo.clone(), cx);
     kernel::spawn(cx, async move |cx| {
-        let o = outcome(done.await);
+        let Some(o) = outcome(done.await) else {
+            return;
+        };
         cx.update(|cx| {
             show_outcome(scope.id(), &repo, &o, cx);
             if o.ok {
@@ -181,9 +227,11 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
     });
     kernel::spawn(cx, async move |cx| {
         let cx = &*cx;
-        let on_done = |repo: &str, o: &Outcome| {
+        let on_done = |repo: &str, o: Option<&Outcome>| {
             cx.update(|cx| {
-                show_outcome(scope.id(), repo, o, cx);
+                if let Some(o) = o {
+                    show_outcome(scope.id(), repo, o, cx);
+                }
                 state.update(cx, |s, cx| {
                     if let Some(b) = s.sync.get_mut(scope.id()) {
                         b.done += 1;
@@ -203,41 +251,11 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
             if scope.id().is_local() {
                 kernel::autofetch::set_manual_batch(local_running, cx);
             }
-            let failed: Vec<_> = results.iter().filter(|(_, o)| !o.ok).collect();
             let verb = match kind {
                 Kind::Fetch => "Fetched",
                 Kind::Pull => "Pulled",
             };
-            let n = results.len();
-            let said = format!("{verb} {} of {n} repositories", n - failed.len());
-            if failed.is_empty() {
-                kernel::activity::say(said, false, cx);
-                return;
-            }
-            let w = Workspace::get(cx);
-            let mut summaries = Vec::new();
-            let mut details = Vec::new();
-            for (repo, o) in failed {
-                let name = w.name_of_in(scope.id(), repo);
-                let summary = error_summary(&o.text);
-                summaries.push(format!("{name}: {summary}"));
-                if summary != o.text {
-                    details.push(format!("{name}: {}", o.text));
-                }
-            }
-            let notice = Notice {
-                level: Level::Error,
-                title: said,
-                body: Some(summaries.join("\n")),
-                ..Notice::default()
-            };
-            Activity::global(cx).update(cx, |a, cx| {
-                a.notify_with_details(
-                    notice,
-                    (!details.is_empty()).then(|| details.join("\n")),
-                    cx,
-                );
-            });
+            report_batch(verb, &results, scope.id(), cx);
         });
     })
     .detach();
@@ -256,6 +274,7 @@ pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
             Ok(_) => {
                 kernel::activity::say(format!("{name}: pruned stale remote branches"), false, cx)
             }
+            Err(Error::Cancelled) => {}
             Err(e) => failure("Prune", &name, e.to_string(), cx),
         });
     })
@@ -276,48 +295,9 @@ pub(super) fn prune_repos_in(scope: Scope, repos: Vec<String>, cx: &mut App) {
     }
     kernel::spawn(cx, async move |cx| {
         let cx = &*cx;
-        let results = pool(repos, 4, |repo| {
-            let done = cx.update(|cx| scope.sync(cx, repo.clone(), SyncOp::Prune));
-            async move { (repo, done.await) }
-        })
-        .await;
-        cx.update(|cx| {
-            let failed: Vec<_> = results
-                .iter()
-                .filter_map(|(r, res)| Some((r, res.as_ref().err()?)))
-                .collect();
-            let n = results.len();
-            let said = format!("Pruned {} of {n} repositories", n - failed.len());
-            if failed.is_empty() {
-                kernel::activity::say(said, false, cx);
-                return;
-            }
-            let w = Workspace::get(cx);
-            let mut summaries = Vec::new();
-            let mut details = Vec::new();
-            for (repo, err) in failed {
-                let name = w.name_of_in(scope.id(), repo);
-                let text = err.to_string();
-                let summary = error_summary(&text);
-                summaries.push(format!("{name}: {summary}"));
-                if summary != text {
-                    details.push(format!("{name}: {text}"));
-                }
-            }
-            let notice = Notice {
-                level: Level::Error,
-                title: said,
-                body: Some(summaries.join("\n")),
-                ..Notice::default()
-            };
-            Activity::global(cx).update(cx, |a, cx| {
-                a.notify_with_details(
-                    notice,
-                    (!details.is_empty()).then(|| details.join("\n")),
-                    cx,
-                );
-            });
-        });
+        let run_repo = |repo: String| cx.update(|cx| scope.sync(cx, repo, SyncOp::Prune));
+        let results = sync_all(repos, run_repo, |_, _| {}).await;
+        cx.update(|cx| report_batch("Pruned", &results, scope.id(), cx));
     })
     .detach();
 }
@@ -462,37 +442,35 @@ mod tests {
 
     #[test]
     fn sync_all_reports_every_repo_and_one_failure_does_not_stop_the_rest() {
-        let ff = PullResult::FastForwarded {
-            from: "1111111aaaa".into(),
-            to: "2222222bbbb".into(),
+        let result_of = |repo: &str| match repo {
+            "a" | "f" => Ok(Some(PullResult::UpToDate)),
+            "b" => Ok(Some(PullResult::FastForwarded {
+                from: "1111111aaaa".into(),
+                to: "2222222bbbb".into(),
+            })),
+            "c" => Err(Error::Other("fatal: could not read from remote".into())),
+            "d" => Ok(Some(PullResult::Diverged {
+                ahead: 1,
+                behind: 2,
+            })),
+            "e" => Ok(Some(PullResult::NoUpstream)),
+            _ => Err(Error::Cancelled),
         };
-        let results = [
-            ("a", Ok(PullResult::UpToDate)),
-            ("b", Ok(ff)),
-            ("c", Err("fatal: could not read from remote")),
-            (
-                "d",
-                Ok(PullResult::Diverged {
-                    ahead: 1,
-                    behind: 2,
-                }),
-            ),
-            ("e", Ok(PullResult::NoUpstream)),
-            ("f", Ok(PullResult::UpToDate)),
-        ];
         let (active, peak, done) = (Cell::new(0), Cell::new(0), RefCell::new(vec![]));
-        let repos = results.iter().map(|(r, _)| r.to_string()).collect();
+        let repos = ["a", "b", "c", "d", "e", "f", "g"]
+            .map(String::from)
+            .to_vec();
         let out = block_on(sync_all(
             repos,
             |repo| {
                 let (active, peak) = (&active, &peak);
-                let r = results.iter().find(|(r, _)| *r == repo).unwrap().1.clone();
+                let r = result_of(&repo);
                 async move {
                     active.set(active.get() + 1);
                     peak.set(peak.get().max(active.get()));
                     tick().await;
                     active.set(active.get() - 1);
-                    r.map(Some)
+                    r
                 }
             },
             |repo, _| done.borrow_mut().push(repo.to_string()),
@@ -500,7 +478,7 @@ mod tests {
         assert!(peak.get() <= 4);
         let o = |repo: &str, ok, text: &str| {
             let text = text.into();
-            (repo.to_string(), Outcome { ok, text })
+            (repo.to_string(), Some(Outcome { ok, text }))
         };
         assert_eq!(
             out,
@@ -511,19 +489,20 @@ mod tests {
                 o("d", false, "Diverged (↑1 ↓2), not updated"),
                 o("e", true, "No upstream"),
                 o("f", true, "Up to date"),
+                ("g".to_string(), None),
             ]
         );
-        assert_eq!(done.borrow().len(), 6);
+        assert_eq!(done.borrow().len(), 7);
     }
 
     #[test]
     fn a_fetch_is_reported_as_fetched() {
-        let fetch = |_| async { Ok::<_, &str>(None) };
+        let fetch = |_| async { Ok(None) };
         let out = block_on(sync_all(vec!["a".into()], fetch, |_, _| {}));
-        let fetched = Outcome {
+        let fetched = Some(Outcome {
             ok: true,
             text: "Fetched".into(),
-        };
+        });
         assert_eq!(out, [("a".to_string(), fetched)]);
     }
 }

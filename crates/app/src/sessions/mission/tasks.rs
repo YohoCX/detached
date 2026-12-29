@@ -514,7 +514,7 @@ fn line(task: &Task, list: &List, wait: Option<&Entry>, cx: &App) -> ListRow {
         .then(|| waits_for(task, list))
         .flatten();
     match asked
-        .or_else(|| task.why.clone().map(String::from))
+        .or_else(|| task.why.as_deref().map(|why| show_why(why, list)))
         .or(after)
     {
         Some(why) if task.state != State::Done => row.under(why),
@@ -532,6 +532,19 @@ fn allow(task: &Task, cx: &App) -> Option<Button> {
         .clone()
         .or_else(|| repos.next().map(|r| r.path.clone()))?;
     settings::let_agents_work(("mission.task.allow", id as usize), &repo, start, cx)
+}
+
+/// Turns numeric task ids written by `claim` ("After 1, 2" or "After 1: …") into titles.
+fn show_why(why: &str, list: &List) -> String {
+    let Some(rest) = why.strip_prefix("After ") else {
+        return why.to_owned();
+    };
+    let (ids, tail) = rest.find(':').map_or((rest, ""), |i| rest.split_at(i));
+    let title = |id: &str| Some(task_title(&list.task(id.parse().ok()?)?.title));
+    match ids.split(", ").map(title).collect::<Option<Vec<_>>>() {
+        Some(titles) => format!("After {}{tail}", titles.join(", ")),
+        None => why.to_owned(),
+    }
 }
 
 fn waits_for(task: &Task, list: &List) -> Option<String> {

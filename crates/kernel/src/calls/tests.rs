@@ -759,6 +759,50 @@ fn an_edit_this_version_does_not_know_is_refused_in_words(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn incompatible_version_calls_name_both_builds(cx: &mut TestAppContext) {
+    let _app = crate::boot(cx);
+    let old = Version {
+        protocol: Version::current().protocol - 1,
+        build: "0.10.0".into(),
+        ..Version::current()
+    };
+    let want = old.mismatch(&Version::current());
+
+    let (mut client, host) = Pipe::pair();
+    let _served = cx.update(|cx| serve_local(cx, host));
+    let devices: std::result::Result<crate::remote::devices::Reply, String> =
+        cx.foreground_executor().block_test(async {
+            client
+                .send(&Request::Devices {
+                    version: old.clone(),
+                    command: crate::remote::devices::Command::List,
+                })
+                .await
+                .unwrap();
+            client.recv().await.unwrap()
+        });
+    assert_eq!(devices.err().as_deref(), Some(want.as_str()));
+
+    let (mut client, host) = Pipe::pair();
+    let _served = cx.update(|cx| serve_local(cx, host));
+    let start: Response = cx.foreground_executor().block_test(async {
+        client
+            .send(&Request::Start {
+                id: 9,
+                workspace: "workspace".into(),
+                version: old,
+                ticket: None,
+                call: Box::new(Call::CancelOp { op: 1 }),
+                cancelled: false,
+            })
+            .await
+            .unwrap();
+        client.recv().await.unwrap()
+    });
+    assert!(matches!(start.reply, Reply::Refused(why) if why == want));
+}
+
+#[gpui::test]
 fn findings_of_a_repository_outside_the_workspace_are_not_touched_from_afar(
     cx: &mut TestAppContext,
 ) {
