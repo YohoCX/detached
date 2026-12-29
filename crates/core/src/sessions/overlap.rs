@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::env::Env;
@@ -192,8 +192,20 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     }
 }
 
+/// Whether the path or a folder it is in is among them: a file may stand in the place of a folder.
+fn under(path: &str, paths: &Paths) -> bool {
+    let mut up = Path::new(path).ancestors().filter_map(Path::to_str);
+    up.any(|p| paths.contains_key(p))
+}
+
+/// The paths of both missions that are in each other's way.
+fn met<'a>(a: &'a Entry, b: &'a Entry) -> impl Iterator<Item = &'a String> {
+    let ours = a.paths.keys().filter(|path| under(path, &b.paths));
+    ours.chain(b.paths.keys().filter(|path| under(path, &a.paths)))
+}
+
 fn meet(a: &Entry, b: &Entry) -> bool {
-    a.paths.keys().any(|path| b.paths.contains_key(path))
+    met(a, b).next().is_some()
 }
 
 fn check_pair(
@@ -215,8 +227,15 @@ fn check_pair(
             }
             if !res.conflicts.is_empty() {
                 // One of the two may only stand on a newer main.
-                let both = |p: &String| a.paths.contains_key(p) && b.paths.contains_key(p);
-                res.conflicts.retain(|c| {
+                let met: Vec<_> = met(a, b).map(Path::new).collect();
+                let both = |p: &String| met.iter().any(|met| met.starts_with(p));
+                res.conflicts.retain_mut(|c| {
+                    // Git moves a file out of the way of a folder to `name~commit`.
+                    for rev in [ra, rb] {
+                        if let Some(name) = c.path.strip_suffix(&format!("~{rev}")) {
+                            c.path = name.into();
+                        }
+                    }
                     let before = a.paths.get(&c.path).or(b.paths.get(&c.path));
                     both(&c.path) || before.is_some_and(both)
                 });
@@ -227,10 +246,8 @@ fn check_pair(
             }
         }
     }
-    let shared = a.paths.keys().filter(|path| b.paths.contains_key(*path));
-    let mut shared: Vec<String> = shared.cloned().collect();
-    shared.sort();
-    PairCheck::Fallback(shared)
+    let shared: BTreeSet<_> = met(a, b).cloned().collect();
+    PairCheck::Fallback(shared.into_iter().collect())
 }
 
 /// Orders branches to land conflict-free ones first and push high-conflict hubs to the end.
@@ -566,6 +583,30 @@ mod tests {
 
         archive(&sb.state, &other_ws, &right.id).unwrap();
         assert!(overlaps(&sb.state, &left.id, &repos).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_in_the_place_of_the_others_folder_overlaps() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let repos = [repo.display().to_string()];
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        (sb.state.add_folder(Some(ws.clone()), repos[0].clone())).unwrap();
+        let make = |branch: &str, file: &str| {
+            let path = sb.path(branch);
+            let dest = path.to_str().unwrap();
+            sb.git(&repo, &["worktree", "add", "-qb", branch, dest]);
+            fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+            sb.commit(&path, file, branch, "work");
+            adopt(&sb.state, &ws, branch, &[dest.to_owned()]).unwrap()
+        };
+        let file = make("file", "notes");
+        let folder = make("folder", "notes/today.txt");
+        for session in [&file, &folder] {
+            let rows = overlaps(&sb.state, &session.id, &repos).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].paths, ["notes"]);
+        }
     }
 
     #[test]
