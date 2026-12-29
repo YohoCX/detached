@@ -30,6 +30,9 @@ pub struct Entry {
     /// The owner's or the agent's title, over the one its first message gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The title is the owner's, so the agent keeps it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named: bool,
     /// The tokens in its context after its last answer, and how many there can be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<(u64, u64)>,
@@ -215,16 +218,36 @@ fn archive_where(core: &AppState, pred: impl Fn(&Entry) -> bool) -> Result<()> {
     .map(drop)
 }
 
-/// Titles chat `id` with the first line of `title`.
+/// Titles chat `id` with the first line of its owner's `title`.
 pub fn retitle(core: &AppState, id: &str, title: &str) -> Result<String> {
+    put_title(core, id, title, true)
+}
+
+/// The same for the agent's `title`, refused once the owner gave one.
+pub fn retitle_by_agent(core: &AppState, id: &str, title: &str) -> Result<String> {
+    put_title(core, id, title, false)
+}
+
+fn put_title(core: &AppState, id: &str, title: &str, named: bool) -> Result<String> {
     let Some(line) = title.lines().map(str::trim).find(|l| !l.is_empty()) else {
         return Err(Error::Other("Give the conversation a title".into()));
     };
     let title: String = line.chars().take(200).collect();
-    edit(core, |all| {
-        all.entry(id.into()).or_default().title = Some(title.clone())
+    let mut free = true;
+    edit_when(core, |all| {
+        let entry = all.entry(id.into()).or_default();
+        free = named || !entry.named;
+        if free {
+            (entry.title, entry.named) = (Some(title.clone()), named);
+        }
+        free
     })?;
-    Ok(title)
+    match free {
+        true => Ok(title),
+        false => Err(Error::Other(
+            "The owner named this chat; keep its name.".into(),
+        )),
+    }
 }
 
 pub fn set_context(
@@ -453,6 +476,18 @@ mod tests {
         let all = super::index(&sb.state);
         assert_eq!(all["a"].title.as_deref(), Some("Release notes"));
         assert_eq!(all["a"].owner.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn an_agent_titles_a_chat_until_its_owner_does() {
+        let sb = Sandbox::new();
+        let agent = |title| super::retitle_by_agent(&sb.state, "a", title);
+        agent("Notes").unwrap();
+        assert_eq!(agent("Release notes").unwrap(), "Release notes");
+        super::retitle(&sb.state, "a", "Mine").unwrap();
+        assert!(agent("Again").unwrap_err().to_string().contains("owner"));
+        let title = super::index(&sb.state)["a"].title.clone();
+        assert_eq!(title.as_deref(), Some("Mine"));
     }
 
     #[test]
