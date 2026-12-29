@@ -846,6 +846,8 @@ everywhere!(
         let next = me.closes();
         match place {
             Place::OtherMachine => me.over_there(|host| {
+                host.goes_to("Machines");
+                host.sees_no("Ready to ship");
                 for name in ["api work", "web work"] {
                     host.menu_of(name);
                     host.press("Archive");
@@ -1085,6 +1087,6 @@ fn going_on_in_a_new_mission_twice_tells_instead_of_dropping() {
     assert_eq!(look.times("How do we ship it?"), 0, "{}", look.describe());
     me.key("secondary-o");
     me.press_line("Other");
-    me.is_taken_to("Other");
+    me.comes_to("the other workspace", |l| l.buttons("Other") > 0);
     me.sees("How do we ship it?");
 }

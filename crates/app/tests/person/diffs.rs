@@ -715,9 +715,15 @@ everywhere!(
         me.press_field("Find a file");
         me.types("a_0");
         me.sees("a_01.txt");
-        me.sees_no("z_last.txt");
+        me.comes_to("z_last.txt stayed in the list", |l| {
+            let listed = |e: &ElementSnapshot| {
+                e.role() == Some(gpui_kit::Role::ListItem) && e.label() == Some("z_last.txt")
+            };
+            !l.things.iter().any(listed)
+        });
         me.key("enter");
         me.sees("api / a_01.txt");
+        me.sees_no("z_last.txt");
         me.press_field("Find a file");
         me.key("escape");
         me.sees("z_last.txt");
