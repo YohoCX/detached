@@ -21,7 +21,8 @@ use crate::dock::{self, add_chat, panel_alone};
 use crate::pages;
 pub(super) use control::active_stoppable;
 pub(crate) use control::{
-    answer, ask_command, command, confirm_stop, connected, route, stop, try_command,
+    answer, answer_once, ask_command, command, confirm_stop, connected, is_answered, route, stop,
+    try_command,
 };
 pub(super) use ended::bring_back;
 

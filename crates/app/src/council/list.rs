@@ -15,6 +15,7 @@ pub(super) struct List {
     pub(super) repo: Option<String>,
     rounds: Option<Interest<Rounds>>,
     _workspace: Subscription,
+    _runs: Subscription,
 }
 
 impl List {
@@ -28,6 +29,7 @@ impl List {
                 v.follow(cx);
                 cx.notify();
             }),
+            _runs: kernel::council::live::observe_runs(cx),
         };
         list.follow(cx);
         list

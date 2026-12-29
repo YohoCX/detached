@@ -119,10 +119,11 @@ impl NewBranch {
                 }
                 Ok(_) => kernel::activity::say(format!("Created branch {name}"), false, cx),
             }
-            own::<Typed>(cx).0.clear();
-            if window::afloat(window, cx) == Some(NEW) {
-                window::sink(window, cx);
+            let typed = &mut own::<Typed>(cx).0;
+            if typed.trim() == name {
+                typed.clear();
             }
+            window::sink_it(this.entity_id(), window, cx);
         };
         run_edit(&self.state, edit, done, window, cx);
     }

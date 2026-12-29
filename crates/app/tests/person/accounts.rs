@@ -55,6 +55,48 @@ everywhere!(an_account_is_added_once_its_token_works, |place| {
     me.sees_no("New account");
 });
 
+/// Fills the form of a new account; it is not sent yet.
+fn fills(me: &mut Person, forge: &Forge, token: &str) {
+    me.press("Add account");
+    me.press("Service");
+    me.press("GitLab self-hosted");
+    me.goes_into("Address");
+    me.types(&forge.gitlab());
+    me.goes_into("Token");
+    me.types(token);
+}
+
+everywhere!(what_was_typed_outlives_a_closed_form_that_failed, |place| {
+    let (me, forge) = &mut accounts(place, None);
+    all_signed_in(me, 2);
+    fills(me, forge, "nope");
+    me.press_and_at_once("Connect", &["escape"]);
+    me.sees("The service did not take this token");
+    me.press("Dismiss");
+    me.press("Add account");
+    me.finds_written(&forge.gitlab());
+    me.sees("The service did not take this token");
+});
+
+everywhere!(
+    an_account_connected_late_leaves_another_form_alone,
+    |place| {
+        let (me, forge) = &mut accounts(place, None);
+        all_signed_in(me, 2);
+        fills(me, forge, "gitlab-token");
+        forge.delay(700);
+        me.press_and_at_once("Connect", &["escape"]);
+        me.press_by("Fake GitHub", "Edit");
+        me.goes_into("Name");
+        me.types(" at work");
+        forge.delay(0);
+        me.stands_still();
+        me.finds_written("Fake GitHub at work");
+        me.press("Save");
+        all_signed_in(me, 3);
+    }
+);
+
 everywhere!(a_token_that_died_is_told_until_there_is_another, |place| {
     let (me, _forge) = &mut accounts(place, Some("dead"));
     me.sees("The token no longer works");

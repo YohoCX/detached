@@ -471,6 +471,34 @@ fn a_plugin_of_git_is_updated_after_a_yes() {
 }
 
 #[test]
+fn a_plugin_that_comes_once_settings_are_closed_is_told_of() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let from = sb.path("demo");
+        fs::create_dir(&from).unwrap();
+        sb.git(&from, &["init", "-q", "-b", "main"]);
+        sb.commit(&from, "plugin.toml", &demo("0.1.0", "[]"), "First");
+    });
+    let from = me.sb.path("demo");
+    for (rev, says) in [("nowhere", "nowhere"), ("main", "Demo waits for your yes")] {
+        me.opens_settings("Plugins", "Plugins");
+        me.press("Open the Catalog");
+        me.press("From Git");
+        me.press_field("Address");
+        me.types(from.to_str().unwrap());
+        me.press_field("Tag, branch or commit");
+        me.types(rev);
+        me.press_and_at_once("Continue", &["escape", "escape"]);
+        me.sees(says);
+        if rev == "nowhere" {
+            me.press("Dismiss");
+        }
+    }
+    me.press("Look");
+    me.sees("Waits for you");
+}
+
+#[test]
 fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     let catalog = Fixture::new();
     let entry = |version| {
@@ -491,13 +519,17 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     me.press("Refresh");
     me.press("Install");
     me.press("Allow");
+    me.sees_no("Not now");
     me.press("Catalog");
     catalog.publish(2, &[entry("0.2.0")]);
     me.press("Refresh");
     me.sees("0.2.0. Shows rows");
     me.press("This one");
     me.press("Install");
+    let busy = me.has_no_free_thread();
     me.press("Allow");
+    me.cannot("Not now");
+    drop(busy);
     me.sees("In Work alone");
     me.press("Update");
     me.press("Allow");
