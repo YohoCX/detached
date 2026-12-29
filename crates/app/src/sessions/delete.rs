@@ -49,7 +49,8 @@ fn delete(scope: Scope, id: String, window: &mut Window, cx: &mut App) -> Task<R
         let left = cx.update(|_, cx| scope.preview_delete(cx, vec![id.clone()]));
         let gone = left.map_err(|_| Error::Cancelled)?.await.is_err();
         // What was typed while the mission went.
-        let late = cx.update(|_, cx| drafts::keep(&unsaved(&scope, &[id.clone()], cx), cx));
+        let late =
+            cx.update(|_, cx| drafts::keep(&unsaved(&scope, std::slice::from_ref(&id), cx), cx));
         files.extend(late.map_err(|_| Error::Cancelled)?.await?);
         let _ = cx.update(|window, cx| {
             close_shells(&scope, &trees, window, cx);
