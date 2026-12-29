@@ -205,6 +205,11 @@ fn conflicted_binary_and_too_large() {
         text(content(&sb.state, &work, &Side::Head, "f").unwrap()),
         "main\n"
     );
+    std::fs::write(work.join("f"), b"<<<<<<< a\x80\n").unwrap();
+    assert!(matches!(
+        content(&sb.state, &work, &Side::Worktree, "f").unwrap(),
+        Content::Conflicted { .. }
+    ));
     sb.git(&work, &["merge", "--abort"]);
 
     std::fs::write(work.join("bin"), b"abc\0def").unwrap();
@@ -335,7 +340,7 @@ fn repo_reads_keep_symlinks_at_the_checkout_boundary_and_skip_special_files() {
         read("linked.svg"),
         Content::Text {
             text: outside.join("secret.svg").display().to_string(),
-            fixed: Some(SYMLINK.into()),
+            fixed: Some("It is a link, so it can only be read.".into()),
         }
     );
     assert_eq!(

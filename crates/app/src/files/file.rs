@@ -29,7 +29,7 @@ use kit::tokens::space;
 
 enum Body {
     Loading,
-    /// With conflicts, whether one side deleted it; with `fixed`, why it is read-only.
+    /// With conflicts, whether one side deleted it. `fixed` says why it cannot be edited.
     Text {
         conflicted: Option<bool>,
         fixed: Option<SharedString>,
@@ -237,7 +237,7 @@ impl FileView {
     }
 
     pub(super) fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
-        if !self.can_edit(cx) {
+        if !self.editable(cx) {
             return None;
         }
         let draft = self.code.read(cx).draft(cx)?;
@@ -245,14 +245,14 @@ impl FileView {
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        if !self.can_edit(cx) {
+        if !self.editable(cx) {
             return Task::ready(());
         }
         self.code.update(cx, |c, cx| c.discard(cx))
     }
 
     pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
-        if !self.can_edit(cx) {
+        if !self.editable(cx) {
             return Task::ready(true);
         }
         let Some((load, _)) = &self._load else {
@@ -329,21 +329,22 @@ impl FileView {
         let editable = self.editable(cx);
         let unsaved = self.code.read(cx).unsaved();
         self.load_error = content.as_ref().err().cloned();
-        let (observed, conflicted, fixed) = match content {
-            Ok(Loaded::File(Content::Text { text, fixed })) => {
-                (Some(Some(text)), None, fixed.map(SharedString::from))
+        let mut fixed = None;
+        let (observed, conflicted) = match content {
+            Ok(Loaded::File(Content::Text { text, fixed: why })) => {
+                // What was typed before stays, to be saved elsewhere.
+                fixed = why.filter(|_| editable && !unsaved && draft.is_none());
+                (Some(Some(text)), None)
             }
             Ok(Loaded::File(Content::Conflicted { text, deleted })) => {
-                (Some(Some(text)), Some(deleted), None)
+                (Some(Some(text)), Some(deleted))
             }
-            Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => {
-                (Some(None), None, None)
-            }
+            Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => (Some(None), None),
             _ if unsaved => {
                 cx.notify();
                 return;
             }
-            _ if draft.is_some() => (None, None, None),
+            _ if draft.is_some() => (None, None),
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
             Ok(Loaded::File(Content::Missing)) => {
                 return self.placeholder(format!("File not found: {}", self.loc.path), cx);
@@ -372,13 +373,14 @@ impl FileView {
             } else if reveal {
                 c.reveal(line, 1, shown, window, cx);
             }
-            if self.loc.rev.is_none() && fixed.is_none() {
+            if self.loc.rev.is_none() {
                 let full = crate::util::checkout_path(&self.loc.repo, &self.loc.path);
                 c.attach_plugin(self.scope.clone(), full, Some(self.loc.repo.clone()), cx);
             } else {
                 c.detach_plugin(cx);
             }
         });
+        let fixed = fixed.map(Into::into);
         self.body = Body::Text { conflicted, fixed };
         if !self.is_markdown() || reveal {
             self.preview = None;
@@ -405,7 +407,7 @@ impl FileView {
             self.body,
             Body::Text {
                 conflicted: None,
-                fixed: None,
+                ..
             }
         ) && is_markdown(&self.loc.path)
     }
@@ -542,12 +544,7 @@ impl Render for FileView {
             .then(|| self.code.read(cx).plugin_bar(cx))
             .flatten();
         let (conflicted, fixed) = match &self.body {
-            Body::Text { conflicted, fixed } => (
-                *conflicted,
-                fixed
-                    .clone()
-                    .map(|why| banner("file.fixed", why).tone(Tone::Dim)),
-            ),
+            Body::Text { conflicted, fixed } => (*conflicted, fixed.clone()),
             _ => (None, None),
         };
         column()
@@ -556,7 +553,7 @@ impl Render for FileView {
             .gap(space::SM)
             .child(self.head(window, cx))
             .children(bar)
-            .children(fixed)
+            .children(fixed.map(|why| banner("file.fixed", why).tone(Tone::Dim)))
             .children(conflicted.map(head::conflicts))
             .children(changed)
             .children(failed)

@@ -240,6 +240,7 @@ pub enum Side {
 pub enum Content {
     Text {
         text: String,
+        /// Why it cannot be edited.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fixed: Option<String>,
     },

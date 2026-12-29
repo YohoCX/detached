@@ -56,7 +56,7 @@ pub fn file_patch(
 ) -> Result<FilePatch> {
     fn text(c: &Content) -> Option<&str> {
         match c {
-            Content::Text { text, fixed: None } | Content::Conflicted { text, .. } => Some(text),
+            Content::Text { text, .. } | Content::Conflicted { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -85,6 +85,14 @@ pub fn file_patch(
         sides => sides,
     };
     Ok(match (a, b) {
+        // Bytes that are no letters all read the same, so equal texts tell nothing.
+        (Some(a), Some(b))
+            if a == b
+                && b.contains(char::REPLACEMENT_CHARACTER)
+                && matches!(d.right, Content::Text { fixed: Some(_), .. }) =>
+        {
+            FilePatch::Sides(d)
+        }
         (Some(a), Some(b)) if a == b => FilePatch::Unchanged(b.into()),
         _ => FilePatch::Patch(unified(from, path, a, b)),
     })
@@ -416,16 +424,15 @@ mod tests {
         std::fs::write(work.join("cp.txt"), b"a\x80\n").unwrap();
         sb.git(&work, &["add", "cp.txt"]);
         sb.git(&work, &["commit", "-qm", "cp"]);
-        std::fs::write(work.join("cp.txt"), b"a\x81\n").unwrap();
-        let p = file_patch(
-            &sb.state,
-            &work,
-            "cp.txt",
-            None,
-            &Side::Head,
-            &Side::Worktree,
-        )
-        .unwrap();
-        assert!(!matches!(p, FilePatch::Unchanged(_)), "{p:?}");
+        let after = |bytes: &[u8]| {
+            std::fs::write(work.join("cp.txt"), bytes).unwrap();
+            let (head, now) = (Side::Head, Side::Worktree);
+            file_patch(&sb.state, &work, "cp.txt", None, &head, &now).unwrap()
+        };
+        assert!(matches!(after(b"a\x81\n"), FilePatch::Sides(_)));
+        let FilePatch::Patch(lines) = after(b"a\x80\nb\n") else {
+            panic!("a changed line is still shown");
+        };
+        assert!(lines.contains("+b"), "{lines}");
     }
 }
