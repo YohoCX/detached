@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::super::mr::is_gitlab;
 use super::MrPage;
+use crate::util::clear_if;
+
+/// The summary among the drafts of the request.
+pub(super) const SUMMARY: &str = "review";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct PendingReview {
@@ -96,22 +100,23 @@ impl MrPage {
             comments: pending.comments.clone(),
         };
         pending.attempted = true;
-        pending.summary = body;
+        pending.summary = body.clone();
         let saved = pending.clone();
         let key = self.review_key.clone();
         ui_state::set(&key, &saved, cx);
-        let done = self.act(action, cx);
+        let (done, drafts) = (self.act(action, cx), self.drafts.clone());
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             if done.await {
                 cx.update(|_, cx| {
                     if ui_state::get::<PendingReview>(&key, cx).as_ref() == Some(&saved) {
                         ui_state::set(&key, None::<PendingReview>, cx);
                     }
+                    drafts.sent(SUMMARY, &body, cx);
                 })
                 .ok();
                 this.update_in(cx, |this, window, cx| {
                     this.pending_review = ui_state::get(&this.review_key, cx);
-                    this.review.update(cx, |s, cx| s.set_value("", window, cx));
+                    clear_if(&this.review, &body, window, cx);
                     cx.notify();
                 })
                 .ok();
@@ -122,11 +127,14 @@ impl MrPage {
 
     pub(super) fn request_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let body = self.review.read(cx).value().trim().to_string();
+        let sent = body.clone();
         let done = self.act(MrAction::RequestChanges { body }, cx);
+        let drafts = self.drafts.clone();
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             if done.await {
+                _ = cx.update(|_, cx| drafts.sent(SUMMARY, &sent, cx));
                 this.update_in(cx, |this, window, cx| {
-                    this.review.update(cx, |s, cx| s.set_value("", window, cx))
+                    clear_if(&this.review, &sent, window, cx);
                 })
                 .ok();
             }

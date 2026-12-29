@@ -7,6 +7,8 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use detached_core::types::RepoInfo;
+use gpui_kit::base::input::{InputBaseState, InputModeKind};
+use gpui_kit::{App, Entity, Window};
 
 pub use detached_core::git::files::folder_name;
 pub use detached_core::os::now;
@@ -25,6 +27,20 @@ pub const LOCAL_NAME: &str = if cfg!(target_os = "macos") {
 } else {
     "This computer"
 };
+
+/// Empties a field once what stood in it was `sent`, unless other words stand there by now.
+pub(crate) fn clear_if<M: InputModeKind>(
+    field: &Entity<InputBaseState<M>>,
+    sent: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    field.update(cx, |field, cx| {
+        if field.value().trim() == sent.trim() {
+            field.set_value("", window, cx);
+        }
+    });
+}
 
 /// The first line, cut to fit a tab.
 pub fn first_line(text: &str) -> String {

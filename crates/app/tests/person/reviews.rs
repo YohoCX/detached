@@ -108,6 +108,48 @@ everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     assert_eq!(last, &json!({ "body": "All in all, good" }));
 });
 
+everywhere!(words_on_a_request_wait_until_they_are_sent, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("github · #1");
+    me.goes_into("The comment");
+    me.types("All in all");
+    me.goes_into("Review summary");
+    me.types("Not yet");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.types("Why this");
+    me.finds_written("Why this");
+    me.press("new.ts");
+    me.sees_no("Why this");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.finds_written("Why this");
+    me.restarts();
+    me.goes_to("Merge requests");
+    me.press("github · #1");
+    me.finds_written("All in all");
+    me.finds_written("Not yet");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.finds_written("Why this");
+    me.press("Comment");
+    me.press("Reply");
+    me.press("Overview");
+    me.goes_into("The comment");
+    me.press("Comment");
+    me.comes_to("the comment stands", |look| look.answers("All in all"));
+    me.restarts();
+    me.goes_to("Merge requests");
+    me.press("github · #1");
+    me.finds_written("Not yet");
+    let look = me.stands_still();
+    assert!(!look.holds("All in all"), "{}", look.describe());
+    drop(forge);
+});
+
 everywhere!(words_on_a_whole_file_name_the_file_alone, |place| {
     let (me, _forge, seed) = &mut servers(place, |_| ());
     for (project, repo) in seed.projects.iter().zip(["gitlab", "github"]) {
