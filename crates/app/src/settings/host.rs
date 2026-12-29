@@ -10,7 +10,7 @@ use kernel::calls::ScopeId;
 use kernel::own::set_own;
 use kernel::workspace::Workspace;
 use kit::basis::give_back;
-use kit::patterns::Sought;
+use kit::patterns::seek;
 
 use super::screen::Screen;
 use super::{
@@ -157,7 +157,7 @@ impl Host {
 
     fn save_open(&mut self, cx: &mut Context<Self>) -> Option<FocusHandle> {
         let (screen, _) = self.screen.take()?;
-        cx.set_global(Sought::default());
+        seek("", self.window, cx);
         let (context, pages, agents, return_focus) = {
             let screen = screen.read(cx);
             let pages = screen

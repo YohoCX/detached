@@ -1,10 +1,12 @@
 //! Settings: what one is and a line about it at the left, what changes it at the right.
 
+use std::collections::HashMap;
+
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, Global, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder,
+    Window, WindowId, div, prelude::FluentBuilder,
 };
 
 type Observed = ObservedElement<Stateful<Div>>;
@@ -17,15 +19,22 @@ use crate::{Tone, colors, fuzzy};
 /// The letters of room its words have at least; a control that leaves less goes under them.
 const WORDS: usize = 20;
 
-/// What a search over settings looks for; a setting and a group whose name has it are marked.
 #[derive(Default)]
-pub struct Sought(pub SharedString);
+struct Sought(HashMap<WindowId, SharedString>);
 
 impl Global for Sought {}
 
-fn marked(name: &str, text: Text, cx: &App) -> Div {
-    let sought = cx.try_global::<Sought>().filter(|s| !s.0.is_empty());
-    let hit = sought.is_some_and(|s| fuzzy::find(&s.0, name).is_some());
+/// Sets what the search over settings of `window` looks for; a setting and a group whose name has
+/// it are marked there.
+pub fn seek(words: impl Into<SharedString>, window: WindowId, cx: &mut App) {
+    cx.default_global::<Sought>().0.insert(window, words.into());
+}
+
+fn marked(name: &str, text: Text, window: &Window, cx: &App) -> Div {
+    let window = window.window_handle().window_id();
+    let sought = cx.try_global::<Sought>().and_then(|s| s.0.get(&window));
+    let sought = sought.filter(|words| !words.is_empty());
+    let hit = sought.is_some_and(|words| fuzzy::find(words, name).is_some());
     div()
         .flex()
         .child(div().min_w_0().child(text).when(hit, |d| {
@@ -108,7 +117,7 @@ impl Setting {
 }
 
 impl RenderOnce for Setting {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let name = small(self.name.clone()).whole();
         let name = match self.file {
             true => name.elides_middle(),
@@ -118,7 +127,7 @@ impl RenderOnce for Setting {
             .flex_grow(1.)
             .flex_basis(width::letters(WORDS))
             .gap(space::XS / 2.)
-            .child(marked(&self.name, name, cx))
+            .child(marked(&self.name, name, window, cx))
             .children(self.about.map(|(id, line)| {
                 let line = said(id, line, self.tone);
                 line.when_some(self.tip, |line, words| line.tooltip(tip(words)))
@@ -260,12 +269,12 @@ impl ParentElement for Settings {
 }
 
 impl RenderOnce for Settings {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let head = self.title.map(|title| {
             let words = column()
                 .flex_1()
                 .gap(space::XS / 2.)
-                .child(marked(&title, heading(title.clone()), cx))
+                .child(marked(&title, heading(title.clone()), window, cx))
                 .children(self.about.map(|a| small(a).dim().wraps()));
             row().pb(space::XS).child(words).children(self.action)
         });
@@ -313,7 +322,10 @@ mod tests {
         });
         cx.update(|w, cx| {
             let plain = w.painted_quads().len();
-            cx.set_global(Sought("FETCH".into()));
+            seek("FETCH", WindowId::from(u64::MAX), cx);
+            w.render_frame(cx);
+            assert_eq!(w.painted_quads().len(), plain, "another window seeks");
+            seek("FETCH", w.window_handle().window_id(), cx);
             w.render_frame(cx);
             assert!(w.painted_quads().len() > plain);
         });
