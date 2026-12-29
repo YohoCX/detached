@@ -1153,3 +1153,41 @@ fn fix_it_and_tell_notify_when_left_behind_or_switching() {
     me.sees("Nothing was sent while switching workspaces");
     drop(busy);
 }
+
+everywhere!(
+    back_in_a_mission_skips_another_missions_merge_request_and_job_log,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            of = Some(asked(sb, &[("lint", Status::Failed)]));
+            let (_, tree) = crate::past::mission(sb, "web");
+            sb.commit(&tree, "other.txt", "Second file\n", "Other");
+        });
+        let _topic = of.unwrap();
+
+        me.goes_to("web work");
+        me.shows_the_panel();
+        me.press_tab("Files");
+        me.press("notes.txt");
+        me.finds_written("As it was");
+
+        me.goes_to("Retry payments");
+        me.sees("lint failed");
+        me.press("!142");
+        me.sees("Approve");
+        me.press("Add a tool");
+        me.press("Pipelines");
+        me.press("Open the log of lint");
+        me.sees("$ lint");
+
+        me.goes_to("web work");
+        me.press_tab("Files");
+        me.press("other.txt");
+        me.finds_written("Second file");
+        me.key(crate::files::BACK);
+        me.finds_written("As it was");
+        let look = me.stands_still();
+        assert_eq!(look.times("Approve"), 0);
+        assert_eq!(look.times("$ lint"), 0);
+    }
+);

@@ -270,7 +270,7 @@ impl Workspace {
         Self::try_get(cx).expect("the kernel is up")
     }
 
-    pub(crate) fn try_get(cx: &App) -> Option<View<'_>> {
+    pub fn try_get(cx: &App) -> Option<View<'_>> {
         Some(here(cx)?.1.read(cx).view(cx))
     }
 
