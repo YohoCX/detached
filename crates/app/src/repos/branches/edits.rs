@@ -13,11 +13,11 @@ use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
 use kernel::workset::acceptance;
 
+use super::sheets;
 use super::state::{Branch, BranchState};
-use super::{LIST, list, sheets};
 use crate::repos::CheckoutTarget;
 use crate::repos::api::checkout_in;
-use crate::window;
+use crate::{pages, window};
 
 pub(super) fn checkout_branch(state: &Entity<BranchState>, b: &Branch, cx: &mut App) {
     let (scope, repo) = {
@@ -168,17 +168,6 @@ pub(super) fn run_edit(
     .detach();
 }
 
-/// Shows the list the sheet that asked came from, in its place.
-fn back(state: &Entity<BranchState>, window: &mut Window, cx: &mut App) {
-    if !state.read(cx).listed {
-        return;
-    }
-    if window::afloat(window, cx).is_some_and(|name| name != LIST && name.starts_with("branches."))
-    {
-        list::open(state.clone(), window, cx);
-    }
-}
-
 pub(super) fn delete_local(
     state: Entity<BranchState>,
     name: String,
@@ -187,6 +176,7 @@ pub(super) fn delete_local(
     cx: &mut App,
 ) {
     let st = state.clone();
+    let from = (window::sheet_in(window, cx), pages::current(window, cx));
     run_edit(
         &state,
         BranchEdit::Delete {
@@ -195,13 +185,17 @@ pub(super) fn delete_local(
         },
         move |r, window, cx| match r {
             Ok(BranchResult::Deleted(DeleteResult::NotMerged { commits })) => {
-                sheets::not_merged(st, name, commits, window, cx);
+                let now = window::sheet_in(window, cx);
+                if (now.is_none() || now == from.0) && pages::current(window, cx) == from.1 {
+                    return sheets::not_merged(st, name, commits, window, cx);
+                }
+                let why = format!("{name} was not deleted: it is not fully merged");
+                kernel::activity::say(why, true, cx);
             }
             Ok(BranchResult::Deleted(DeleteResult::Deleted)) => {
                 kernel::activity::say(format!("Deleted branch {name}"), false, cx);
-                back(&st, window, cx);
             }
-            Ok(_) => back(&st, window, cx),
+            Ok(_) => {}
             Err(e) => notify_error(format!("{name} was not deleted"), e.to_string(), cx),
         },
         window,
@@ -226,13 +220,13 @@ pub(super) fn set_upstream(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let st = state.clone();
     run_edit(
         state,
         BranchEdit::SetUpstream { branch, upstream },
-        move |done, window, cx| match done {
-            Ok(_) => back(&st, window, cx),
-            Err(e) => notify_error("The tracking branch did not change", e.to_string(), cx),
+        move |done, _, cx| {
+            if let Err(e) = done {
+                notify_error("The tracking branch did not change", e.to_string(), cx);
+            }
         },
         window,
         cx,

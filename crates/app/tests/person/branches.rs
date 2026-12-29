@@ -146,3 +146,16 @@ everywhere!(what_is_in_the_way_of_a_checkout_is_put_aside, |place| {
     me.has_copied("Stash kept: detached: main -> spike");
     assert!(git(me, &["stash", "list"]).contains("detached: main -> spike"));
 });
+
+everywhere!(a_branch_that_stays_says_so_where_one_is_now, |place| {
+    let me = &mut Person::at(place, seed);
+    opens(me);
+    me.press_tab("Branches");
+    me.menu_of("spike");
+    let held = me.work_waits();
+    me.press("Delete");
+    me.goes_to("Home");
+    drop(held);
+    me.sees("spike was not deleted: it is not fully merged");
+    me.sees_no("Delete anyway");
+});

@@ -234,8 +234,9 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
 
 const LATE: Duration = Duration::from_secs(12);
 
-/// Where the person is, whom a chat that comes late must not take away.
-type At = (ScopeId, String, Option<pages::Page>);
+/// Where the person is, whom a chat that comes late must not take away; the last says whether
+/// something stands over the page.
+type At = (ScopeId, String, Option<pages::Page>, bool);
 
 fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
     if shows && !panel_alone(cx) {
@@ -247,8 +248,10 @@ fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
 
 fn place(cx: &App) -> At {
     let w = Workspace::get(cx);
-    let page = crate::window::main_window(cx).map(|w| pages::current_in(w.window_id(), cx));
-    (w.scope().id().clone(), w.session_id().into(), page)
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
+    let page = window.map(|w| pages::current_in(w, cx));
+    let over = window.is_some_and(|w| pages::is_floating_in(w, cx));
+    (w.scope().id().clone(), w.session_id().into(), page, over)
 }
 
 pub(super) fn opening(
@@ -302,7 +305,8 @@ pub(super) fn opening(
                     let now = place(cx);
                     let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
                     let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
-                    come(&chat, now.2.as_ref().is_none_or(shows), &from, &now, cx);
+                    let shows = now.2.as_ref().is_none_or(shows) && (from.3 || !now.3);
+                    come(&chat, shows, &from, &now, cx);
                 }
             });
             return true;

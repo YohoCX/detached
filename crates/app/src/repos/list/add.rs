@@ -52,6 +52,7 @@ pub(super) struct Add {
     read_only: bool,
     fault: Option<String>,
     looking: Option<Task<()>>,
+    walking: Option<Task<()>>,
     busy: bool,
     _subs: Vec<Subscription>,
 }
@@ -89,6 +90,7 @@ impl Add {
             read_only: false,
             fault: None,
             looking: None,
+            walking: None,
             busy: false,
             _subs: vec![
                 cx.subscribe(&folder, on_folder),
@@ -176,7 +178,8 @@ impl Add {
 
     fn walk_to(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
         let done = self.scope.folders(cx, folder);
-        cx.spawn(async move |this, cx| {
+        // A folder gone into since does not show what was in the last one.
+        self.walking = Some(cx.spawn(async move |this, cx| {
             let folders = done.await;
             _ = this.update(cx, |this, cx| {
                 match folders {
@@ -190,8 +193,7 @@ impl Add {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn go(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
