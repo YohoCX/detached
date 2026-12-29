@@ -1,7 +1,7 @@
 //! New missions: the agent they start with, each agent's own model and effort, how they work.
 
 use detached_core::adapters::Provider;
-use detached_core::backend::effort_label;
+use detached_core::backend::{Mode, effort_label};
 use detached_core::chat_settings::{Preset, PresetEdit, SecondOpinion, Works};
 use detached_core::settings::WorkLimit;
 use gpui_kit::{AnyView, App, Context, IntoElement, ParentElement, Render, SharedString, Window};
@@ -26,6 +26,16 @@ pub(super) const WORKS: [(Works, &str, &str); 2] = [
         "asks before each change and command",
     ),
 ];
+
+pub(super) fn about(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Auto => WORKS[0].2,
+        Mode::Ask => WORKS[1].2,
+        Mode::Full => "runs everything without asking",
+        Mode::Edits => "asks before commands",
+        Mode::Plan => "shows a plan, changes nothing until you agree",
+    }
+}
 
 const OPINIONS: [(SecondOpinion, &str, &str); 3] = [
     (
@@ -173,7 +183,14 @@ impl Render for Page {
             .picked(works_at)
             .disabled(locked)
             .on_pick(move |n, _, cx| save(&on, PresetEdit::Works(WORKS[n].0), cx));
-        let about = kit::fmt::capitalize(WORKS[works_at].2);
+        // A finer mode kept from earlier is neither of the two: it is called by its name.
+        let mode = (preset.providers.get(shown[at].id))
+            .and_then(|c| Mode::parse(c.mode.as_deref()?))
+            .unwrap_or(works.mode());
+        let about = match mode == works.mode() {
+            true => kit::fmt::capitalize(about(mode)),
+            false => format!("{}: {}", mode.name(), about(mode)),
+        };
         page.child(
             settings()
                 .child(

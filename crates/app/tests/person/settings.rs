@@ -1,6 +1,7 @@
 //! What one sets, and where it holds.
 
 use detached_core::asks::{self, Allowed, Row};
+use detached_core::chat_settings::Preset;
 use detached_core::types::{AccountInput, Provider};
 use detached_core::{api, secrets};
 
@@ -557,6 +558,21 @@ everywhere!(
         me.sees("As in every repository");
     }
 );
+
+everywhere!(new_missions_say_the_exact_way_that_is_kept, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let full = |p: &mut Preset| p.choices("claude").mode = Some("full".into());
+        Preset::save(&sb.state, full).unwrap();
+    });
+    me.opens_settings("Agents", "New missions");
+    me.has_set("Works", "On its own");
+    me.sees("Never asks: runs everything without asking");
+    me.press("Step by step");
+    me.sees("Asks before each change and command");
+    me.press("On its own");
+    me.sees("Asks only before what is dangerous");
+});
 
 everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     let me = &mut Person::at(place, |sb| {
