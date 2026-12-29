@@ -1,6 +1,6 @@
 //! What differs between Unix and Windows: process groups, local and UTC time, opening a path.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::error::Result;

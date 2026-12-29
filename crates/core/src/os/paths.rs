@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(any(windows, test))]
-fn strip_verbatim_drive(path: &Path) -> &Path {
+pub(super) fn strip_verbatim_drive(path: &Path) -> &Path {
     if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
         && let [drive, b':', ..] = s.as_bytes()
         && drive.is_ascii_alphabetic()
