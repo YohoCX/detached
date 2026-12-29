@@ -100,7 +100,10 @@ impl Archive {
         let was = self.nav;
         let stay = move |cx: &App| this.upgrade().is_some_and(|a| a.read(cx).nav == was);
         if let Some(set) = workset(entry, cx) {
-            return away::resume_with(scope, set, since, stay, window, cx);
+            // `stay` reads this view, which is still being changed here.
+            return window.defer(cx, move |window, cx| {
+                away::resume_with(scope, set, since, stay, window, cx);
+            });
         }
         let handle = window.window_handle();
         if scope.id().is_local() {
