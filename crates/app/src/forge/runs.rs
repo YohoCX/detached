@@ -137,8 +137,9 @@ impl Runs {
         lines.sort_by_key(|(run, _)| forge::urgency(run));
         let tone = match &lines.first()?.0.status {
             PipelineStatus::Failed => Tone::Bad,
-            status if forge::active(status) => Tone::Runs,
-            _ => return None,
+            PipelineStatus::Running | PipelineStatus::Pending => Tone::Runs,
+            PipelineStatus::Cancelled | PipelineStatus::Manual => Tone::Waits,
+            PipelineStatus::Success | PipelineStatus::Skipped => return None,
         };
         let lines: Vec<_> = lines.into_iter().map(|(_, line)| line).collect();
         Some((tone, lines.join("\n").into()))

@@ -2325,6 +2325,72 @@ fn no_request_is_made_without_the_commits_that_are_only_here() {
 }
 
 #[test]
+fn gitlab_locked_and_closed_mrs_stay_fresh_and_wip_drafts_mark_ready() {
+    let with = |iid, state: &str, title: &str, draft: bool, wip: bool| {
+        let mut mr = gl_mr(iid, 7);
+        mr["state"] = json!(state);
+        mr["title"] = json!(title);
+        mr["draft"] = json!(draft);
+        mr["work_in_progress"] = json!(wip);
+        mr
+    };
+    let mut routes = vec![
+        get(
+            &format!("{GL}/merge_requests/1"),
+            with(1, "locked", "Add feature", false, false),
+        ),
+        get(
+            &format!("{GL}/merge_requests/1"),
+            with(1, "merged", "Add feature", false, false),
+        ),
+        get(
+            &format!("{GL}/merge_requests/2"),
+            with(2, "closed", "Add feature", false, false),
+        ),
+        get(
+            &format!("{GL}/merge_requests/2"),
+            with(2, "opened", "Add feature", false, false),
+        ),
+        get(
+            &format!("{GL}/merge_requests/3"),
+            with(3, "opened", "WIP: Add feature", false, true),
+        ),
+        get(
+            &format!("{GL}/merge_requests/4"),
+            with(4, "opened", "[WIP] Add feature", false, true),
+        ),
+    ];
+    for iid in 1..=4 {
+        routes.extend(gl_mr_routes(iid).into_iter().skip(1));
+    }
+    let t = gitlab(routes);
+    let state = |n| get_mr(&t.sb.state, &t.repo, n).unwrap().state;
+    assert_eq!(state(1), MrState::Open);
+    assert_eq!(state(1), MrState::Merged);
+    assert_eq!(state(2), MrState::Closed);
+    assert_eq!(state(2), MrState::Open);
+
+    let ready = MrAction::SetDraft { draft: false };
+    mr_action(&t.sb.state, &t.repo, 3, &ready).unwrap();
+    mr_action(&t.sb.state, &t.repo, 4, &ready).unwrap();
+    assert_eq!(
+        t.fake.writes(),
+        [
+            (
+                "PUT".into(),
+                format!("{GL}/merge_requests/3"),
+                json!({"title": "Add feature"})
+            ),
+            (
+                "PUT".into(),
+                format!("{GL}/merge_requests/4"),
+                json!({"title": "Add feature"})
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_refused_side_question_leaves_a_request_readable() {
     let t = gitlab(vec![
         get(&format!("{GL}/merge_requests/1"), gl_mr(1, 8)),

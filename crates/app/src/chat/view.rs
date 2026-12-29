@@ -309,6 +309,20 @@ impl ChatView {
                 this.send_unsent(window, cx);
                 cx.notify();
             }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active()
+                    && this
+                        .agents
+                        .read(cx)
+                        .logged_out(this.session.read(cx).agent())
+                    && let Some(scope) = super::route(this.session.read(cx).scope(), cx)
+                {
+                    crate::util::notice_failure(
+                        scope.edit_agents(cx, kernel::agents::Edit::Scan),
+                        cx,
+                    );
+                }
+            }),
             cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
                 this.refresh_slash(cx);
                 cx.notify();

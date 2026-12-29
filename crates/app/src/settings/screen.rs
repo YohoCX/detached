@@ -188,6 +188,11 @@ impl Screen {
             cx.notify();
         }
         if id != self.page && self.pages.iter().any(|p| p.0.id == id) {
+            if id == "agents"
+                && let Some((_, view)) = self.pages.iter().find(|(p, _)| p.id == "agents")
+            {
+                agents::reset_scan(view, cx);
+            }
             self.offsets.insert(self.page, self.scroll.offset());
             self.page = id;
             self.scroll
@@ -231,9 +236,10 @@ impl Screen {
             if *log_in {
                 self.agent_pages.remove(&key);
             }
-            self.agent_pages.entry(key.clone()).or_insert_with(|| {
+            let view = self.agent_pages.entry(key.clone()).or_insert_with(|| {
                 agents::agent_page(scope.clone(), Some(*provider), *log_in, window, cx)
             });
+            agents::reset_scan(view, cx);
             self.agent_target = Some(key);
         }
         if request.2.is_some() {
