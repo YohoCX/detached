@@ -169,15 +169,23 @@ pub(crate) fn add(doc: Doc, cx: &mut App) {
 pub(crate) fn opened(of: u64, now: Doc, cx: &mut App) {
     let is = |t: &Entity<DocTab>| matches!(t.read(cx).doc, Doc::Terminal { id, .. } if id == of);
     if let Some(tab) = super::all_tabs(cx).into_iter().find(is) {
-        tab.update(cx, |tab, _| {
+        let named = tab.update(cx, |tab, cx| {
             let named = match &mut tab.doc {
-                Doc::Terminal { title, .. } => title.take(),
+                Doc::Terminal { title, .. } => title.take().filter(|t| !t.is_empty()),
                 _ => None,
             };
             tab.doc = now;
-            tab.doc.set_terminal_title(&named.unwrap_or_default());
+            if let Some(name) = &named {
+                tab.doc.set_terminal_title(name);
+            }
+            cx.notify();
+            named
         });
-        super::save_current(cx);
+        super::save_tab(&tab, cx);
+        if named.is_some() {
+            let kind = tab.read(cx).kind();
+            kind.renamed(&tab, None, cx);
+        }
     }
 }
 

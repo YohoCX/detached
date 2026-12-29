@@ -159,14 +159,15 @@ fn standing(core: &AppState) -> Result<Vec<Line>> {
     Ok(lines.collect())
 }
 
-/// The names of all missions, deleted ones included, by id.
-pub(crate) fn names(core: &AppState) -> Result<HashMap<String, String>> {
-    let deleted = deleted(core)?.into_iter().map(|line| (line.id, line.name));
+/// The names and workspaces of all missions, deleted ones included, by id.
+pub(crate) fn missions(core: &AppState) -> Result<HashMap<String, (String, String)>> {
+    let deleted = deleted(core)?
+        .into_iter()
+        .map(|line| (line.id, (line.name, line.workspace)));
     let standing = collect_manifests(core, &mut vec![])?.into_iter();
     let standing = standing.filter(|(_, set)| !set.draft);
-    Ok(deleted
-        .chain(standing.map(|(_, set)| (set.id, set.name)))
-        .collect())
+    let live = standing.map(|(ws, set)| (set.id, (set.name, folder(&ws.to_string_lossy()))));
+    Ok(deleted.chain(live).collect())
 }
 
 /// Every mission of every workspace with what it spent, the latest first.

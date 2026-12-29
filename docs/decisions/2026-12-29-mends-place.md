@@ -3,87 +3,71 @@
 2026-12-29
 
 ## Acts keep their scope, mission, and board across awaits and notices
-
-Switching workspace, mission, tracker, or board during a request, save, or before clicking a notice acted on the newly
-visible place, popped sheets over another place, or dropped actions silently; unloaded workspaces lacked recreate.
-Decided: capture `scope`, `session`, and `board_id` before awaits or notices, pass them explicitly (`tasks::edit`,
-`away::archive_now`, `provision::recover`, `drop_members_now`, `Archive::ask_clear`), and verify after awaits. Route
-notice opens via `Workspace::show_in_scope` (with `chat::route`) or `ToastAction::Place`, delete `ToastAction::Session`,
-report errors on stale notice actions (`away::bring_back`, `ended::bring_back`, `ports::start`, `places::open_target`,
-deleted local workspaces in `notices::run_action`), use `name_of_in` in MR notices, notify instead of `window::float`
-on hidden MR failures, load unloaded local worksets in `Archive::bring_back`, unify resume in `finish_resume`, run
-board moves via `kernel::spawn`, and attach remote external docs to `chat::open::opening_chat`.
-Why: GPUI keeps the window across spawns and defers, so only scope, mission, and board change underneath an act.
-Rejected: a shared `Spot` wrapper across features; silently dropping late failures or yanking navigation back.
-Held by: `notices::run_action`, `drafts::say_kept`, `forge::request::{landed, created, failed_to_create}`,
-`away::bring_back`, `ended::bring_back`, `remote::ports::start`, `plugins::attach_ext_doc_hit`,
-`chat::attach_external_doc`, `jira::board::actions::run_board_transition`, `files::tree::private::NewPrivate`,
+Switching workspace, mission, tracker, or board during a request, save, or notice acted on the new place, popped
+sheets elsewhere, or dropped actions; unloaded workspaces lacked recreate. Decided: capture `scope`, `session`, and
+`board_id` before awaits/notices, pass explicitly (`tasks::edit`, `away::archive_now`, `provision::recover`,
+`drop_members_now`, `Archive::ask_clear`), and verify after. Route notices via `show_in_scope` (`chat::route`) or
+`ToastAction::Place`, drop `ToastAction::Session`, report stale errors (`bring_back`, `ports::start`, `open_target`,
+deleted workspaces), use `name_of_in` in MR notices, notify on hidden MR failures, load unloaded worksets in
+`Archive::bring_back`, unify resume in `finish_resume`, spawn board moves, attach remote docs to `opening_chat`.
+Why: GPUI keeps the window across spawns/defers, so only scope, mission, and board change. Rejected: a `Spot` wrapper.
+Held by: `notices::run_action`, `drafts::say_kept`, `forge::request::{landed, created, failed_to_create}`, `bring_back`,
+`remote::ports::start`, `attach_ext_doc_hit`, `attach_external_doc`, `run_board_transition`, `NewPrivate`,
 `provision::{recover, finish_resume}`, `archive::bulk::bring_back`, `mission::tasks::edit`.
 Watched by: `a_notice_opens_in_the_workspace_where_its_work_began`,
+`an_attached_doc_stays_in_its_mission_and_keeps_focus`, `stale_notice_actions_say_why_instead_of_doing_nothing`,
 `a_hidden_request_failure_notifies_without_reopening_and_names_its_workspace_repo`,
-`stale_notice_actions_say_why_instead_of_doing_nothing`, `an_attached_doc_stays_in_its_mission_and_keeps_focus`,
 `a_board_move_handles_closing_the_view_and_switching_boards`,
 `allowing_agents_from_a_stuck_task_starts_only_that_mission_s_task`,
 `failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_it`,
 `bringing_back_another_workspace_s_mission_tells_and_opens_it`,
 `bringing_back_an_unloaded_workspace_mission_recreates_and_tells`.
-To look at: `opening_chat` returns `None` if a remote chat takes over 12s to mirror; an unloaded remote mission hitting
-`Refusal::Recreate` shows generic recreate copy until its member listing arrives.
+To look at: `opening_chat` returns `None` if a remote chat takes >12s; unloaded remote `Refusal::Recreate` shows
+generic recreate copy until its listing arrives.
 
 ## A remote window keeps its slot's local workspace
-
-Opening or restarting a remote window lost its local workspace, breaking live local terminals and opening wrong dirs.
-Decided: set `window.local` in `windows::add` from that slot's `workspace.current` when untaken (else Settings),
-promote pending `to` in `open_scope`, relist in `prepare` when empty/unloaded, prefer untaken in `sync::pick`, keep
-`closing_unseen` lenient for empty legacy workspaces. Why: reuses `workspace.current`, avoiding migration.
-Rejected: storing local workspace ids inside `HostedPty`/`Doc::Terminal`; making `Workspace::has` claim `local`.
-Held by: `workspace::windows::{add, prepare}`, `Workspace::open_scope`, `workspace::sync::pick`, `closing_unseen`.
-Watched by: `a_local_terminal_in_a_remote_window_keeps_its_workspace`,
+Opening/restarting a remote window lost its local workspace, breaking local terminals. Decided: set `window.local` in
+`windows::add` from that slot's `workspace.current` when untaken (else Settings), promote `to` in `open_scope`, relist
+in `prepare` when empty/unloaded, prefer untaken in `sync::pick`, keep `closing_unseen` lenient for empty legacy
+workspaces. Rejected: workspace ids in `HostedPty`/`Doc::Terminal`. Held by: `windows::{add, prepare}`, `open_scope`,
+`sync::pick`, `closing_unseen`. Watched by: `a_local_terminal_in_a_remote_window_keeps_its_workspace`,
 `a_window_opening_on_another_machine_keeps_its_own_local_workspace`.
-To look at: before Settings finishes loading, `add` trusts `workspace.current` until the first rescan validates it.
+To look at: before Settings loads, `add` trusts `workspace.current` until the first rescan validates it.
 
 ## A waiting plugin run tracks its mark and environment
-
 After filling missing values for a file-plugin request, a delayed read kept only a line number and active environment.
 Decided: store `Option<MarkId>` in `Fill` and `Option<(MarkId, Option<String>)>` in `PluginFile::then`, clearing `then`
-in `text_changed` and `pick_env`; resolve via `MarkId::line` in `show_read` and `Fill::still_lacks`.
-Rejected: adding a new running-card waiting/cancel UI while waiting for a busy plugin read.
-Held by: `PluginFile::{show_read, text_changed, pick_env}`, `Fill::still_lacks`.
+in `text_changed` and `pick_env`; resolve via `MarkId::line` in `show_read` and `Fill::still_lacks`. Held by:
+`PluginFile::{show_read, text_changed, pick_env}`, `Fill::still_lacks`.
 Watched by: `a_waiting_run_does_not_fire_after_env_or_text_changes_or_line_shift`.
 To look at: if a future plugin lets `Keep` edit the open plugin file itself, `text_changed` will clear `then`.
 
 ## Terminal CLI requests follow their tab's workspace and mission
-
-`q` and `env run` in a second window targeted the frontmost window, `sessions` leaked other workspaces' sessions, and
-`msg` missed conductors in scratch dirs or unquoted multi-word messages.
-Decided: route `Ask::Q` via `Ptys::tab_context` and `host::query_in` (filtering `session_snaps` by scope), open
-`Ask::Env` in the tab's window, match non-`MAIN` workset senders via `Ptys::tab_place`, and join `text @ ..`.
-Rejected: changing `owner::attach`'s closure signature; matching `MAIN` shells by workset (would cross repositories).
+`q` and `env run` in a second window targeted the frontmost window, `sessions` leaked other workspaces, and `msg`
+missed conductors in scratch dirs or unquoted multi-word messages. Decided: route `Ask::Q` via `Ptys::tab_context` and
+`host::query_in` (filtering `session_snaps` by scope), open `Ask::Env` in the tab's window, match non-`MAIN` workset
+senders via `Ptys::tab_place`, and join `text @ ..`. Rejected: matching `MAIN` shells by workset.
 Held by: `owner::{query_tab, ask}`, `host::{query_in, session_snaps}`, `Ptys::tab_place`, `inbox::shell_senders`.
-Watched by: `cli_q_and_env_target_the_calling_terminals_workspace`,
-`query_in_does_not_leak_sessions_from_another_workspace`, `msg_accepts_unquoted_multi_word_messages`,
+Watched by: `cli_q_and_env_target_the_calling_terminals_workspace`, `msg_accepts_unquoted_multi_word_messages`,
+`query_in_does_not_leak_sessions_from_another_workspace`,
 `shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab`.
 To look at: local terminals in remote windows use `main_window`; headless `env run` says "No window to ask in.".
 
 ## A newly created remote workspace connects before follow-up edits
-
 On a fresh remote machine, adding a folder with exclusions, cloning, or adding from a loose file kept the empty scope.
 Decided: `repos::ready_workspace` opens a `Remote`, awaits `LinkState::Online`, updates `Hosts`, and returns its live
 `Scope` before follow-up edits or `select_workspace`; host `subscribe` waits for `core.revision()`, and
-`calls::repos::edit_workspace` lists under the created id.
-Rejected: `Scope::for_workspace` alone (drops the connection gate; host rejects writes outside a subscription).
+`calls::repos::edit_workspace` lists under the created id. Rejected: `Scope::for_workspace` alone (drops the gate).
 Held by: `repos::ready_workspace`, `repos::list::add`, `files::loose`, `remote::host::subscribe`.
 Watched by: `first_repositories_on_a_fresh_machine_keep_their_workspace`.
 To look at: if a follow-up `ExcludeRepo` fails after `AddFolder`, the workspace exists while Add stays open with error.
 
 ## Late chats and gone-folder tabs stay in their own window and mission
-
 Closed-window chats hijacked another window; gone chats popped into switched missions; repeated "Go on in a new
-mission" clicks dropped; and `PastChat` tabs mounted with the active workspace.
-Decided: store `Option<WindowId>` in `chat::open::At`, verify window/scope/mission before showing or adding, notify
-`"A mission is being made"` on `CreatingMission`, route `open_gone_in_archive` via `show_scoped`, guard deferred/async
-callers on `(scope, session)` and `pages_in_front`, and pass `ScopeId` via `DocKind::view_in` to `PastChats`.
-Rejected: changing `DocKind::view` across all kinds (`view_in` default leaves unrelated kinds untouched).
+mission" clicks dropped; and `PastChat` tabs mounted with the active workspace. Decided: store `Option<WindowId>` in
+`chat::open::At`, verify window/scope/mission before showing or adding, notify `"A mission is being made"` on
+`CreatingMission`, route `open_gone_in_archive` via `show_scoped`, guard deferred/async callers on `(scope, session)`
+and `pages_in_front`, and pass `ScopeId` via `DocKind::view_in` to `PastChats`.
 Held by: `chat::open::{go_on, come, come_local, open_task, open_gone_in_archive}`, `DocKind::view_in`, `PastChats`.
 Watched by: `closing_a_window_while_a_chat_opens_does_not_hijack_another_window`,
 `going_on_in_a_new_mission_twice_tells_instead_of_dropping`,
@@ -91,48 +75,66 @@ Watched by: `closing_a_window_while_a_chat_opens_does_not_hijack_another_window`
 To look at: a `PastChat` tab whose workspace is no longer reachable falls back to the active workspace scope on mount.
 
 ## Out-of-chat prompts target their repository and report drops
-
 Commit/Push on Home targeted another repo's chat; `tell` and `Fix it` dropped prompts when switching or leaving.
 Decided: `sessions::tell::tell_repo` picks a `MAIN` chat with `all_repos` or matching repo path (else `chat::ask` /
-`open_there`); `tell` and `acts::fix` post a notice whenever nothing was sent.
-Rejected: always starting a fresh chat on Commit/Push (would ignore an open `All repositories` or same-repo chat).
-Held by: `sessions::tell::{tell, tell_repo}`, `mission::checkouts::go`, `mission::acts::fix`.
-Watched by: `commit_from_home_targets_that_repository_not_another_repo_s_chat`,
+`open_there`); `tell` and `acts::fix` post a notice whenever nothing was sent. Held by: `tell::{tell, tell_repo}`,
+`checkouts::go`, `acts::fix`. Watched by: `commit_from_home_targets_that_repository_not_another_repo_s_chat`,
 `fix_it_and_tell_notify_when_left_behind_or_switching`.
 To look at: `tell_repo` checks mounted chats in memory and starts a fresh repo chat if a saved tab is not mounted yet.
 
 ## Settings close on navigation acts, not automatic page switches
-
 Picking a page, mission, file, or workspace from Search, Find, Places, or a notice navigated behind open Settings.
 Decided: close Settings in person-initiated navigation (`enter_session`, `show_overview`, `Palette::choose_item`,
-`Find::choose`, `places::apply_landing`, `ports::open_for`, `come_forward`, `notices::run_action` via `LeaveSettings`,
-`away::bring_back`, `ended::bring_back`); keep Settings open for Settings items and workspace creation while covered.
-Why: closing keeps Settings drafts, while automatic page switches on disconnect (`pages::open`) must not shut Settings.
+`Find::choose`, `places::apply_landing`, `ports::open_for`, `come_forward`, `notices::run_action`, `bring_back`);
+keep Settings open for Settings items and workspace creation while covered so disconnects do not shut Settings.
 Held by: `shell::controls::{enter_session, show_overview}`, `Palette::choose_item`, `Find::choose`, `apply_landing`.
 Watched by: `search_find_and_places_close_settings_when_navigating`.
 To look at: non-navigation action palette commands keep Settings open unless their own handler closes it.
 
 ## Mission steps stay in page history and narrow menus hide on re-selection
-
 Moving between missions wrote no Back step, and clicking an open page or usage limit in a narrow window kept the menu.
 Decided: resolve `pages::MISSION` to `Page::of(MISSION, session_id)` when `Workspace` exists, skip archived/gone
 missions in `pages::step`, drop mission steps on `pages::reset`, switch session before opening `MISSION` (and open
 `REPOSITORY` before switching to `MAIN`), and call `hide_narrow_menu` on page, mission, and usage limit clicks.
-Rejected: keeping a parallel mission stack in `Shell` (would split Back/Forward ordering across missions and pages).
 Held by: `pages::{resolve, step, reset}`, `shell::controls::hide_narrow_menu`, `sessions::select`, `repos::open`.
 Watched by: `back_and_forward_return_between_missions_and_skip_archived`,
 `choosing_the_already_open_page_hides_the_narrow_menu`.
 To look at: any direct `pages::open(MISSION)` before switching sessions still records a step for the previous mission.
 
-## Small ones
+## Usage chats carry their workspace when starting a new mission
+"Go on in a new mission" from Usage created the mission in the active workspace instead of the chat's. Decided: record
+optional `workspace` on `TurnItem`/`SessionRow`, expose `Scope::for_workspace`, resolve it in `archive::chat_scope`
+(folder fallback for older hosts), connect unloaded remote workspaces via `repos::ready_workspace` in `Past::go_on`.
+Rejected: remote `Scope::for_workspace` alone (drops the gate). Held by: `usage::report_at`, `archive::chat_scope`,
+`Past::go_on`. Watched by: `going_on_from_a_usage_chat_starts_the_mission_in_the_chats_workspace`.
+To look at: chats from deleted workspaces or unmatched paths fall back to the machine's active workspace scope.
 
-- Notice mouse-down prevents default (`a_click_on_the_words_of_a_notice_leaves_the_keyboard_alone`).
-- `Palette::attach_doc` restores focus (`an_attached_doc_stays_in_its_mission_and_keeps_focus`).
-- `nav::travel` walks repo files (`back_and_forward_walk_files_on_a_repository_page`).
-- Local machine actions keep local scope (`machines_actions_for_this_computer_act_locally_from_a_remote_window`).
-- Usage mission opens use `Archive::find` (`a_mission_of_another_workspace_opens_from_usage_with_its_chats_and_note`).
-- Chat/waiting names use own `ScopeId` (`local_chat_names_survive_when_active_window_is_on_another_machine`).
-- `dock`/`panes` open paths call `place::uncover` (`opening_in_a_hidden_panel_brings_it_into_sight`).
-- `files::changes::Selected` keys `DiffDoc` by mission (`show_diff_from_changes_keeps_active_comparison_and_mission`).
-- `nav::visible` checks doc repo membership (`back_in_a_mission_skips_another_missions_merge_request_and_job_log`).
-- `plugins::tab` stores `cwd` in `Doc::Plugin` (`a_plugin_tab_remembers_its_picked_repository_across_restarts`).
+## Terminal tab renames follow their tab's scope and confirm with the host
+Renaming a terminal tab offline, during a workspace switch, or before open silently dropped host updates. Decided: pass
+`Entity<DocTab>` and prior title into `DocKind::renamed`, save via `dock::save_tab`, resolve scope via `DocTab::scope`
+/`host_target`, notify and revert on `Refused`/`Unknown` (skipping older hosts without shell lists), and send pre-open
+titles in `dock::terminals::opened`. Rejected: blocking local rename on host reply. Held by: `dock::save_tab`,
+`rename::commit`, `dock::terminals::opened`, `TerminalDocs::renamed`, `shared::rename`.
+Watched by: `terminal_tab_rename_handles_pre_open_offline_and_workspace_switch_blur`.
+To look at: a one-way network drop reverts the title locally even if the host applied it until the next shell sync.
+
+## Small ones
+- Notice mousedown prevents default (`a_click_on_the_words_of_a_notice_leaves_the_keyboard_alone`); `Palette::attach_doc`
+  restores focus (`an_attached_doc_stays_in_its_mission_and_keeps_focus`).
+- `nav::travel` walks repo files (`back_and_forward_walk_files_on_a_repository_page`); `nav::visible` checks repo
+  membership (`back_in_a_mission_skips_another_missions_merge_request_and_job_log`).
+- Local machine actions keep local scope (`machines_actions_for_this_computer_act_locally_from_a_remote_window`);
+  Usage mission opens use `Archive::find` (`a_mission_of_another_workspace_opens_from_usage_with_its_chats_and_note`);
+  chat/waiting names use own `ScopeId` (`local_chat_names_survive_when_active_window_is_on_another_machine`).
+- `dock`/`panes` call `place::uncover` (`opening_in_a_hidden_panel_brings_it_into_sight`); `Selected` keys `DiffDoc`
+  by mission (`show_diff_from_changes_keeps_active_comparison_and_mission`).
+- `plugins::tab` keeps `cwd` in `Doc::Plugin` (`a_plugin_tab_remembers_its_picked_repository_across_restarts`); remote
+  adopt defers `Files` via `flush_reveal`/`show_tree_in`
+  (`adopting_worktrees_on_a_slow_machine_opens_files_in_the_new_mission`).
+- Repo Changes `notes::foot` stays per repo and `compare_with` clears `compare`
+  (`notes_and_compare_on_a_repository_page_stay_on_that_repository`); task `Answers` uses per-window `Own<Answers>`
+  (`answering_from_home_clears_on_navigation_and_targets_its_window`).
+- `Archive` is `Focusable` for `HISTORY`, Back restores focus/Usage, and `More` is `.unsorted()`
+  (`history_focuses_search_keeps_more_unsortable_and_returns_to_usage_on_back`, `unsorted_column_has_no_sort_button`);
+  commit `draft::one_turn` saves under `job.repo`/`job.id` and calls `usage::recorded`
+  (`a_drafted_commit_message_is_counted_under_its_repo_and_mission`).

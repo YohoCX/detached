@@ -23,7 +23,7 @@ use crate::dock::{self, DocTab, move_file, select_file};
 use crate::sizes;
 use crate::{actions, pages, repos};
 
-const TREE_HIDDEN: &str = "files.tree.hidden";
+pub(super) const TREE_HIDDEN: &str = "files.tree.hidden";
 const TREE_WIDTH: &str = "size.files.tree";
 
 /// Whose files are shown.

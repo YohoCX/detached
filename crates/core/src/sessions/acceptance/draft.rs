@@ -201,7 +201,14 @@ pub fn generate(
          Return only the plain-text message with a short imperative subject and an optional body. \
          Do not use tools.\n\n{diff}"
     );
-    let text = one_turn(core, backend, &spec, prompt, job.cancel)?;
+    let text = one_turn(
+        core,
+        backend,
+        &spec,
+        prompt,
+        job.cancel,
+        Some((Path::new(job.repo), job.id)),
+    )?;
     let stale = !capture_current(false).is_ok_and(|(current, _)| current == staged);
     worktree::cancelled(job.cancel)?;
     Ok(Message {
@@ -211,12 +218,20 @@ pub fn generate(
     })
 }
 
+fn turn_store(core: &AppState, repo: Option<&Path>) -> Result<RunStore> {
+    match repo {
+        Some(repo) => RunStore::open(core, repo),
+        None => RunStore::open_global(core),
+    }
+}
+
 fn one_turn(
     core: &AppState,
     backend: &dyn Backend,
     spec: &Spec,
     prompt: String,
     cancel: &Cancel,
+    owner: Option<(&Path, &str)>,
 ) -> Result<String> {
     worktree::cancelled(cancel)?;
     let (tx, rx) = mpsc::channel();
@@ -230,8 +245,7 @@ fn one_turn(
     let began = Instant::now();
     let deadline = began + Duration::from_secs(90);
     let mut prompt = Some(prompt.into());
-    let mut text = String::new();
-    let mut session_id = String::new();
+    let (mut text, mut session_id) = (String::new(), String::new());
     let mut metrics = Metrics {
         model: spec.model.clone(),
         ..Metrics::default()
@@ -255,9 +269,9 @@ fn one_turn(
             cost_per_turn: true,
             scope: None,
             effort,
-            mission: None,
+            mission: owner.map(|(_, id)| id.into()),
         };
-        if let Ok(store) = RunStore::open_global(core) {
+        if let Ok(store) = turn_store(core, owner.map(|(r, _)| r)) {
             let _ = store.save_turn(&record);
         }
     };
@@ -581,11 +595,11 @@ mod tests {
         );
         let cancel = Cancel::default();
         assert_eq!(
-            one_turn(&sb.state, &backend, &spec, "p1".into(), &cancel).unwrap(),
+            one_turn(&sb.state, &backend, &spec, "p1".into(), &cancel, None).unwrap(),
             "feat: first"
         );
         assert_eq!(
-            one_turn(&sb.state, &backend, &spec, "p2".into(), &cancel).unwrap(),
+            one_turn(&sb.state, &backend, &spec, "p2".into(), &cancel, None).unwrap(),
             "feat: second"
         );
 

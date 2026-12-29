@@ -902,3 +902,54 @@ everywhere!(
         assert_eq!(me.stands_still().times("retry.rs (diff)"), 0);
     }
 );
+
+everywhere!(
+    notes_and_compare_on_a_repository_page_stay_on_that_repository,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = seed(sb);
+            let web = common::pushed(sb, "web");
+            common::write(&api, [("api_note.txt", "api line\n")]);
+            common::write(&web, [("web_note.txt", "web line\n")]);
+        });
+        me.sizes(1600., 900.);
+        me.goes_to("Repositories");
+        me.press("web");
+        me.press_tab("Changes");
+        me.press("web_note.txt");
+        me.moves_over("web line", "Write a note");
+        me.press("Write a note");
+        me.types("Check web");
+        me.key("escape");
+        me.sees("Send 1 note");
+
+        opens(me);
+        me.sees_no("Send 1 note");
+        me.press("api_note.txt");
+        me.moves_over("api line", "Write a note");
+        me.press("Write a note");
+        me.types("Check api");
+        me.key("escape");
+        me.sees("Send 1 note");
+        me.press("part_2.txt");
+        me.sees("api / part_2.txt");
+        me.press("The notes");
+        me.sees("api_note.txt:1 Check api");
+        me.sees_no("web_note.txt");
+        me.press("api_note.txt:1 Check api");
+        me.sees("api / api_note.txt");
+        me.sees("Branches");
+
+        me.press("Compare with another branch or commit");
+        me.sees("The main branch");
+        me.sees_no("Where the work began");
+        me.press_line("The main branch");
+        me.sees("Against main");
+        me.goes_to("Repositories");
+        me.press("web");
+        me.goes_to("Repositories");
+        me.press("api");
+        me.sees("part_2.txt");
+        me.sees_no("first.txt");
+    }
+);

@@ -233,7 +233,7 @@ impl Scope {
         self
     }
 
-    pub(crate) fn for_workspace(&self, workspace: String) -> Self {
+    pub fn for_workspace(&self, workspace: String) -> Self {
         let mut scope = self.clone();
         scope.id.workspace = workspace;
         scope.gate = None;
