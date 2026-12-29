@@ -191,6 +191,10 @@ pub fn snapshot(s: &AppState, repo: &str) -> Result<String> {
     snapshot::snapshot(s, Path::new(repo))
 }
 
+pub fn snapshot_after(s: &AppState, repo: &str, previous: &str) -> Result<String> {
+    snapshot::snapshot_after(s, Path::new(repo), Some(previous))
+}
+
 pub fn snapshot_if_present(s: &AppState, repo: &str) -> Result<Option<String>> {
     snapshot::snapshot_if_present(s, Path::new(repo))
 }
