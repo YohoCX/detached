@@ -16,6 +16,7 @@ use gpui_kit::{
     ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use kernel::remote::Remote;
+use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
 use crate::common;
@@ -427,7 +428,16 @@ impl Person {
                 let was = self.cx.read(id);
                 self.key("secondary-o");
                 self.press("Work");
-                common::wait_until(&mut self.cx, |cx| cx.read(id) != was);
+                common::wait_until(&mut self.cx, |cx| {
+                    cx.read(|cx| {
+                        let w = Workspace::get(cx);
+                        w.scope().id() != &was
+                            && w.loaded()
+                            && w.repos()
+                                .iter()
+                                .all(|r| Repo::get(cx, &r.path).is_some_and(|r| r.status.is_some()))
+                    })
+                });
             }
             Place::OtherMachine => {
                 let host = self.host.as_ref().unwrap();

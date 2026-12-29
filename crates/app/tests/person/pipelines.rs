@@ -795,6 +795,7 @@ fn a_log_over_the_page_scrolls_with_the_keyboard() {
     me.goes_to("Retry payments");
     me.orders("Pipelines");
     me.sees("Current branch");
+    me.sees("Back off twice as long");
     me.key("enter");
     me.sees("lint");
     me.key("down");
