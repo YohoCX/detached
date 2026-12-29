@@ -52,7 +52,7 @@ tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: ag
   lacks the five sections, exceeds 150 lines or covers a missing path.
 
 ## Tests
-- `crates/core/src/docs.rs`: reading, routing, text search, staleness, denied paths, literal
+- `crates/core/src/docs/tests.rs`: reading, routing, text search, staleness, denied paths, literal
   pathspecs, `may_need`, and this repo's layout.
 - `crates/kernel/src/host/tests.rs`: `docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing`,
   `docs_search_plans_and_decisions_in_a_repo_without_an_index`.
