@@ -1,4 +1,5 @@
-//! Where the secrets of a repository may go: scheme, host and port, by the secret's name. No values.
+//! Where the secrets of a repository may go: scheme, host and port, by the name of the secret and its
+//! environment. No values.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -12,7 +13,7 @@ use crate::hash::sha256_hex;
 use crate::state::AppState;
 use crate::store::atomic;
 
-const FILE: &str = "plugin-secret-hosts.json";
+pub(crate) const FILE: &str = "plugin-secret-hosts.json";
 
 /// Scheme, host and port, without the port when it is the scheme's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +56,7 @@ struct AllowFile {
     repos: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
 }
 
+/// `secret` is named with its environment, as `whose` does; a yes from before that opens nothing.
 pub(super) fn is_allowed(
     state: &AppState,
     repo: &str,

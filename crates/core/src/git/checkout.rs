@@ -447,26 +447,23 @@ mod tests {
         use std::time::{Duration, Instant};
         let sb = Sandbox::new();
         let work = setup(&sb, "a\n", "b\n");
-        let ticks = sb.path("ticks");
+        let (go_on, done) = (sb.path("go-on"), sb.path("done"));
+        // The job ends by itself after a minute, so a checkout that waits for it finds it done.
         let body = format!(
-            "( for i in $(seq 20); do echo \"tick $i\" >&2 && echo $i >> '{}'; sleep 0.25; done ) &",
-            crate::testutil::sh_path(&ticks)
+            "( for i in $(seq 600); do [ -e '{}' ] && break; sleep 0.1; done; \
+             echo late >&2 && echo > '{}' ) &",
+            crate::testutil::sh_path(&go_on),
+            crate::testutil::sh_path(&done)
         );
         sb.hook(&work, "post-checkout", &body);
-        // The job runs 5 s, well past `runner::DRAIN` (1 s) and the 3 s limit below.
-        let start = Instant::now();
         assert_eq!(go(&sb, &work, "other"), Switched { warning: None });
-        let took = start.elapsed();
-        assert!(
-            took < crate::testutil::scaled(Duration::from_secs(3)),
-            "{took:?}"
-        );
+        assert!(!done.exists());
         assert!(sb.state.locks.get(&work).try_lock().is_ok());
-        let count = || std::fs::read_to_string(&ticks).map_or(0, |t| t.lines().count());
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while count() < 20 && Instant::now() < deadline {
+        std::fs::write(&go_on, "").unwrap();
+        let deadline = Instant::now() + crate::testutil::scaled(Duration::from_secs(30));
+        while !done.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert_eq!(count(), 20);
+        assert!(done.exists());
     }
 }

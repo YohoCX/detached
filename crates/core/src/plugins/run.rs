@@ -448,7 +448,7 @@ pub(super) fn execute_timed(
         }
         argv = format_argv(&spec.program, &spec.args);
         redact = r;
-        Proc::spawn(&spec)
+        Proc::spawn_redacted(&spec, redact.clone())
     });
     let redactions = |existing: &[String]| {
         if existing.is_empty() {
@@ -510,11 +510,11 @@ pub fn execute_hook(
     timeout: Duration,
     cancel: &Cancel,
 ) -> Result<Output> {
-    let process = with_spec_resolved(state, p, Cmd::Hook(hook), cwd, cancel, |spec, _| {
+    let process = with_spec_resolved(state, p, Cmd::Hook(hook), cwd, cancel, |spec, redact| {
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
-        Proc::spawn(&spec)
+        Proc::spawn_redacted(&spec, redact)
     })?;
     collect(process, Some(stdin), timeout, cancel)
 }

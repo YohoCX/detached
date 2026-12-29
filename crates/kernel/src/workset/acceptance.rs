@@ -48,7 +48,15 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
         .iter()
         .flat_map(|m| [&m.repo, &m.path])
         .flat_map(|p| {
-            [On::Status, On::Head, On::Refs, On::Fetched, On::MrRemote].map(|on| on(p.clone()))
+            [
+                On::Status,
+                On::Head,
+                On::Refs,
+                On::Fetched,
+                On::MrRemote,
+                On::ProcessDefinitions,
+            ]
+            .map(|on| on(p.clone()))
         })
         .collect();
     let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));

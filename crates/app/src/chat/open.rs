@@ -18,7 +18,7 @@ use kernel::workspace::Workspace;
 use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
 use crate::dock::{self, add_chat, panel_alone};
-use crate::pages::{self, Work};
+use crate::pages;
 pub(super) use control::active_stoppable;
 pub(crate) use control::{
     answer, ask_command, command, confirm_stop, connected, route, stop, try_command,
@@ -469,15 +469,7 @@ fn read_only_target(path: &str, cx: &App) -> bool {
 
 /// Home, with the repository in view picked for the new mission.
 pub(crate) fn new_mission_here(window: &mut Window, cx: &mut App) {
-    let main = dock::active_repo(cx).map(|path| {
-        let repo = Workspace::get(cx).repos().iter().find(|r| r.path == path);
-        repo.and_then(|r| r.worktree_of.clone()).unwrap_or(path)
-    });
-    let work = Work {
-        repos: main.into_iter().collect(),
-        ..Work::default()
-    };
-    pages::new_work(work, window, cx);
+    pages::new_work_over(dock::active_repo(cx), window, cx);
 }
 
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.
@@ -513,6 +505,10 @@ fn reveal(chat: &Entity<Chat>, cx: &mut App) {
 
 /// Opens a fresh chat on `repo` with `draft` prefilled in the composer.
 pub fn compose(repo: String, draft: String, cx: &mut App) {
+    if read_only_target(&repo, cx) {
+        kernel::activity::say("Cannot start a chat in a read-only repository", false, cx);
+        return;
+    }
     let w = Workspace::get(cx);
     if !w.scope().id().is_local() {
         let (scope, workset) = (w.scope().clone(), w.session_id().into());

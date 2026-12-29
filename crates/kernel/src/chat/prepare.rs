@@ -136,6 +136,7 @@ impl Chat {
             return;
         }
         self.preparing = None;
+        self.check_trust(cx);
         let held = self.start.as_mut().map(|s| std::mem::take(&mut s.held));
         self.submit_or_queue(held.unwrap_or_default(), cx);
     }

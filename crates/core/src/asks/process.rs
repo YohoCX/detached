@@ -14,6 +14,9 @@ use crate::os::{ProcessSnapshot, ProcessTree};
 /// agent that started the program.
 pub(super) const MARK: &str = "DETACHED_MADE_BY";
 
+/// `kill -- -1` stops all that it may, and the process 1 keeps all others running.
+pub(super) const EVERYTHING: u32 = 1;
+
 /// Programs that only read, so a substitution of them may run before the owner's answer.
 const READERS: &[&str] = &[
     "lsof", "pgrep", "ps", "cat", "head", "tail", "grep", "sort", "uniq", "tr", "cut", "awk",
@@ -90,24 +93,58 @@ pub(super) fn stopped(env: &Env, cmd: &Cmd) -> Vec<u32> {
     let pids = |text: &str| -> Vec<u32> {
         text.split_whitespace()
             .filter_map(|w| w.parse().ok())
+            // `kill 0` is for the script's own group.
+            .filter(|pid| *pid != 0)
             .collect()
     };
     match cmd.words[0].as_str() {
         // Git's shell on Windows counts its programs by numbers of its own.
         "kill" if cfg!(windows) || cmd.has(&["-0", "-l", "-L"]) => vec![],
-        "taskkill" => args().flat_map(pids).collect(),
+        "taskkill" => {
+            let is_name = |w: &str| w.trim_start_matches('/').eq_ignore_ascii_case("im");
+            let named = args().zip(args().skip(1)).filter(|(flag, _)| is_name(flag));
+            let running = named.filter_map(|(_, name)| {
+                let name = format!("IMAGENAME eq {name}");
+                probe(
+                    env,
+                    &cmd.dir,
+                    "tasklist",
+                    &["/FI", &name, "/FO", "CSV", "/NH"],
+                )
+            });
+            // `"node.exe","1234","Console",…`
+            let of = |list: String| -> Vec<u32> {
+                let pid = |l: &str| l.split("\",\"").nth(1)?.parse().ok();
+                list.lines().filter_map(pid).collect()
+            };
+            args().flat_map(pids).chain(running.flat_map(of)).collect()
+        }
         "kill" => {
-            let mut args = args().peekable();
-            let mut found = vec![];
+            let mut args = args();
+            let (mut found, mut signaled) = (vec![], false);
             while let Some(arg) = args.next() {
-                if arg == "-s" || arg == "-n" {
-                    args.next();
-                } else if let Some(script) =
-                    arg.strip_prefix("$(").and_then(|a| a.strip_suffix(')'))
-                {
-                    found.extend(pids(&reads(env, cmd, script).unwrap_or_default()));
-                } else {
-                    found.extend(pids(arg));
+                let minus = arg.strip_prefix('-');
+                if minus.is_some() && !signaled {
+                    signaled = true;
+                    if arg == "-s" || arg == "-n" {
+                        args.next();
+                    }
+                    continue;
+                }
+                signaled = true;
+                let named = minus.unwrap_or(arg);
+                let script = named.strip_prefix("$(").and_then(|a| a.strip_suffix(')'));
+                let named = match script {
+                    Some(script) => pids(&reads(env, cmd, script).unwrap_or_default()),
+                    None => pids(named),
+                };
+                for pid in named {
+                    found.push(pid);
+                    if minus.is_some() && pid != EVERYTHING {
+                        let members = ["-g", &pid.to_string()];
+                        let members = probe(env, &cmd.dir, "pgrep", &members);
+                        found.extend(pids(&members.unwrap_or_default()));
+                    }
                 }
             }
             found

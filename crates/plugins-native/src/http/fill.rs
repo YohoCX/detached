@@ -162,25 +162,27 @@ impl<'a> Scope<'a> {
         let headers: Vec<_> = request
             .headers
             .iter()
-            .map(|(at, name, value)| (fill(*at, name), fill(*at, value)))
-            .collect();
-        let has_type = |kind: &str| {
-            headers.iter().any(|(name, value)| {
-                name.eq_ignore_ascii_case("content-type")
-                    && value.to_ascii_lowercase().starts_with(kind)
+            .map(|(at, name, value)| {
+                let name = fill(*at, name);
+                let value = match name.eq_ignore_ascii_case("authorization") {
+                    true => fill(*at, &basic(value)),
+                    false => fill(*at, value),
+                };
+                (name, value)
             })
-        };
-        let form = has_type("application/x-www-form-urlencoded");
+            .collect();
+        let form = is_form(&headers);
         let newline = match form {
             true => "",
-            false if has_type("multipart/") => "\r\n",
+            false if has_type(&headers, "multipart/") => "\r\n",
             false => "\n",
         };
         let body = match &request.body {
             Body::Text(lines) => {
+                let mut in_value = false;
                 let lines = lines.iter().map(|(at, line)| match form {
-                    true => fill(*at, &form_line(line)),
-                    false => fill(*at, line),
+                    true => self.form(*at, &form_line(line), &mut in_value, &mut problems),
+                    false => self.text(*at, line, &mut problems),
                 });
                 Some(lines.collect::<Vec<_>>().join(newline))
             }
@@ -194,13 +196,30 @@ impl<'a> Scope<'a> {
     }
 
     pub fn text(&self, line: usize, text: &str, problems: &mut Vec<Problem>) -> String {
-        self.expand(line, text, &mut Vec::new(), problems)
+        self.expand(line, text, false, &mut Vec::new(), problems)
+    }
+
+    /// A form's text with the values in it encoded; a name that stands for whole pairs is filled as
+    /// it is. `in_value` goes from line to line.
+    pub fn form(
+        &self,
+        line: usize,
+        text: &str,
+        in_value: &mut bool,
+        problems: &mut Vec<Problem>,
+    ) -> String {
+        let pairs = text.split('&').enumerate().map(|(n, pair)| {
+            *in_value = pair.contains('=') || n == 0 && *in_value;
+            self.expand(line, pair, *in_value, &mut Vec::new(), problems)
+        });
+        pairs.collect::<Vec<_>>().join("&")
     }
 
     fn expand<'t>(
         &'t self,
         line: usize,
         text: &'t str,
+        encode: bool,
         within: &mut Vec<&'t str>,
         problems: &mut Vec<Problem>,
     ) -> String {
@@ -219,6 +238,7 @@ impl<'a> Scope<'a> {
                 }
             });
             match value {
+                Ok(value) if encode => out.push_str(&form_encoded(&value)),
                 Ok(value) => out.push_str(&value),
                 Err(text) => problems.push(Problem {
                     line,
@@ -258,7 +278,7 @@ impl<'a> Scope<'a> {
             return Err(format!("Variable `{name}` refers to itself"));
         }
         within.push(name);
-        let value = self.expand(line, text, within, problems);
+        let value = self.expand(line, text, false, within, problems);
         within.pop();
         Ok(value)
     }
@@ -267,6 +287,58 @@ impl<'a> Scope<'a> {
 /// Whether a value that a script made has a secret's name in it, or the brace one could begin with.
 pub fn has_secret(text: &str) -> bool {
     text.contains("{{") || text.contains('⟦') || text.ends_with('{')
+}
+
+fn has_type(headers: &[(String, String)], kind: &str) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type") && value.to_ascii_lowercase().starts_with(kind)
+    })
+}
+
+pub fn is_form(headers: &[(String, String)]) -> bool {
+    has_type(headers, "application/x-www-form-urlencoded")
+}
+
+/// Percent-encoded, but for the names of secrets: Detached encodes their values.
+fn form_encoded(value: &str) -> String {
+    let encoded = |text: &str| -> String {
+        let byte = |b: u8| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).into()
+            }
+            _ => format!("%{b:02X}"),
+        };
+        text.bytes().map(byte).collect()
+    };
+    let mut out = String::new();
+    let mut at = 0;
+    for (span, _) in placeholders(value) {
+        out += &encoded(&value[at..span.start]);
+        out += &value[span.clone()];
+        at = span.end;
+    }
+    out + &encoded(&value[at..])
+}
+
+/// `Basic name password` with a colon between the two, while it is still seen where one ends.
+fn basic(value: &str) -> String {
+    let text = value.trim();
+    let Some((scheme, rest)) = text.split_once(char::is_whitespace) else {
+        return value.to_owned();
+    };
+    let rest = rest.trim_start();
+    let names = placeholders(rest);
+    let mut outside = rest
+        .char_indices()
+        .filter(|(at, _)| names.iter().all(|(span, _)| !span.contains(at)));
+    let has_colon = outside.clone().any(|(_, c)| c == ':');
+    let gap = outside.find(|(_, c)| c.is_whitespace());
+    match gap {
+        Some((at, _)) if !has_colon && scheme.eq_ignore_ascii_case("basic") => {
+            format!("Basic {}:{}", &rest[..at], rest[at..].trim_start())
+        }
+        _ => value.to_owned(),
+    }
 }
 
 /// `a = 1 & b = 2 &` without the spaces that only set it out.
