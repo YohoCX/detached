@@ -648,6 +648,7 @@ everywhere!(
         me.types("cap");
         me.key("enter");
         me.sees("Back to the working tree");
+        me.sees_no("later.txt");
         me.press("note.md");
         me.sees("Ready");
         me.sees_no("[x]");
