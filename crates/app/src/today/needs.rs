@@ -114,20 +114,31 @@ impl Need {
 }
 
 #[derive(Default)]
-struct Last(String);
+struct Last {
+    key: String,
+    at: usize,
+}
 
 impl Global for Last {}
 
 /// Goes to the next thing that waits, wherever it is, and around.
 pub(crate) fn next(window: &mut Window, cx: &mut App) {
     let needs = needs(cx);
-    let last = &cx.default_global::<Last>().0;
-    let after = needs.iter().position(|need| need.key == *last);
-    let at = after.map_or(0, |at| (at + 1) % needs.len());
-    let Some(need) = needs.get(at) else {
+    if needs.is_empty() {
+        cx.set_global(Last::default());
         return pages::open(pages::TODAY, window, cx);
+    }
+    let last = cx.default_global::<Last>();
+    let at = match needs.iter().position(|need| need.key == last.key) {
+        Some(at) => (at + 1) % needs.len(),
+        None if last.at < needs.len() => last.at,
+        None => 0,
     };
-    cx.set_global(Last(need.key.clone()));
+    let need = &needs[at];
+    cx.set_global(Last {
+        key: need.key.clone(),
+        at,
+    });
     need.open(cx);
 }
 

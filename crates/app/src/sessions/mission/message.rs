@@ -32,7 +32,7 @@ impl Mission {
         let w = Workspace::get(cx);
         let run = acceptance::peek(cx, w.scope().id(), w.session_id());
         let mut bodies: Vec<AnyElement> = Vec::new();
-        for repo in &self.facts.read(cx).repos {
+        for (i, repo) in self.facts.read(cx).repos.iter().enumerate() {
             let Some(draft) = run.and_then(|run| run.drafts.get(&repo.path)) else {
                 continue;
             };
@@ -54,7 +54,7 @@ impl Mission {
                 Draft::Ready(message) => {
                     let words = message.text.clone();
                     let copy =
-                        button("message.copy", "Copy").on_click(move |_, _, cx: &mut App| {
+                        button(("message.copy", i), "Copy").on_click(move |_, _, cx: &mut App| {
                             cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
                         });
                     let old = message

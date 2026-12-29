@@ -9,7 +9,7 @@ use detached_core::sessions::{self, tasks::Edit, tasks::State};
 use detached_core::store::{self, RepoStore, Scope};
 use detached_forge_fake::{Kind, Status};
 use gpui_kit::MouseButton;
-use gpui_kit::test::TestEventExt;
+use gpui_kit::test::{ElementSnapshot, TestEventExt};
 use kernel::workspace::Workspace;
 use serde_json::json;
 
@@ -601,3 +601,83 @@ everywhere!(
         me.sees("Unavailable");
     }
 );
+
+#[test]
+fn split_notes_and_commit_messages_use_their_own_buttons() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        for (tree, body) in [
+            (&topic.trees[0], "fn from_api() {}\n"),
+            (&topic.trees[1], "fn from_web() {}\n"),
+        ] {
+            fs::write(tree.join("more.rs"), body).unwrap();
+            sb.git(tree, &["add", "more.rs"]);
+        }
+    });
+    me.sizes(1900., 1000.);
+    me.press("Retry payments");
+    me.press_tab("Changes");
+    me.press_by("api", "src/retry.rs");
+    me.comes_to("not in split mode", |look| {
+        let same = |e: &&ElementSnapshot| e.label() == Some("pub fn delay(attempt: u32) -> u64 {");
+        look.things.iter().filter(same).count() == 2
+    });
+
+    me.points_at("Select old line 2");
+    let old_x = me.until("no Write a note on old line 2", |look| {
+        Some(look.called("Write a note").first()?.bounds().center().x)
+    });
+    me.press("Write a note");
+    me.types("Old note");
+    me.press("Add the note");
+    me.sees("Old note");
+
+    me.points_at("Select new line 2");
+    me.comes_to("no Write a note on new line 2", |look| {
+        let one = look.called("Write a note");
+        one.first().is_some_and(|e| e.bounds().center().x > old_x)
+    });
+    me.press("Write a note");
+    me.types("New note");
+    me.press("Add the note");
+    me.sees("Send 2 notes");
+
+    let right_button = |me: &mut Person, name: &str| {
+        let look = me.stands_still();
+        let y = look.called("Remove")[0].bounds().center().y;
+        let mut row: Vec<_> = look
+            .called(name)
+            .into_iter()
+            .filter(|e| (e.bounds().center().y - y).abs() < e.bounds().size.height)
+            .collect();
+        assert_eq!(row.len(), 2, "{}", look.describe());
+        row.sort_by_key(|e| e.bounds().origin.x);
+        me.clicks(row[1].bounds().center(), false);
+    };
+    right_button(me, "Edit");
+    me.finds_written("New note");
+    me.types(" updated");
+    me.press("Add the note");
+    me.sees("New note updated");
+    me.sees("Old note");
+
+    right_button(me, "Remove");
+    me.sees_no("New note updated");
+    me.sees("Old note");
+
+    me.press_tab("Mission");
+    me.press("What to do with the changes");
+    me.press("Write a commit message");
+    me.sees("fn from_api() {}");
+    me.sees("fn from_web() {}");
+    let look = me.stands_still();
+    let mut copies = look.called("Copy");
+    assert_eq!(copies.len(), 2, "{}", look.describe());
+    copies.sort_by_key(|e| e.bounds().origin.y);
+    let copies = [copies[0].bounds().center(), copies[1].bounds().center()];
+    me.clicks(copies[1], false);
+    me.has_copied("fn from_web() {}");
+    me.clicks(copies[0], false);
+    me.has_copied("fn from_api() {}");
+    me.comes_to_rest();
+}

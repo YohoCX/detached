@@ -218,7 +218,8 @@ impl Pane {
     fn at(&self, cx: &App) -> Option<u32> {
         let patch = self.patch.read(cx);
         let line = patch.state.read(cx).selected_lines().map(|(from, _)| from);
-        u32::try_from(line.or_else(|| patch.first_change())?.number).ok()
+        let line = line.or_else(|| patch.first_change())?;
+        u32::try_from(patch.new_line(line)).ok()
     }
 
     fn body(&self, doc: &DiffDoc, cx: &Context<Self>) -> AnyElement {

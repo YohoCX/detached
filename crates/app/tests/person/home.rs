@@ -488,3 +488,67 @@ everywhere!(
         me.cannot_as("Start", "no commits to start from");
     }
 );
+
+#[test]
+fn next_waiting_goes_on_after_the_shown_ask_is_answered() {
+    let ask = |name: &str, cmd: &str, done: &str| {
+        format!("{name}\nfake: ask Bash {{\"command\": \"{cmd}\"}}; say {done}")
+    };
+    let items = [
+        ("One", "echo alpha", "Alpha done"),
+        ("Two", "echo beta", "Beta done"),
+        ("Three", "echo gamma", "Gamma done"),
+    ];
+    let me = &mut begins_over(
+        Place::Here,
+        &ask(items[0].0, items[0].1, items[0].2),
+        "{}",
+        |sb, _| common::step_by_step(sb),
+    );
+    me.sees(items[0].1);
+    for &(name, cmd, done) in &items[1..] {
+        me.key("secondary-n");
+        me.types(&ask(name, cmd, done));
+        me.key("enter");
+        me.sees(cmd);
+    }
+    me.goes_to("Home");
+    me.sees("3 missions need you");
+
+    let shown = |me: &mut Person, not: Option<&str>| {
+        me.until("no waiting ask shown", |look| {
+            if look.times("need you") > 0 || look.times("needs you") > 0 {
+                return None;
+            }
+            let mut hit = items
+                .iter()
+                .filter(|&&(_, cmd, _)| not != Some(cmd) && look.times(cmd) > 0);
+            let one = hit.next()?;
+            hit.next().is_none().then_some(*one)
+        })
+    };
+    me.key("secondary-j");
+    let first = shown(me, None);
+    me.key("secondary-j");
+    let second = shown(me, Some(first.1));
+    let third = items
+        .into_iter()
+        .find(|item| item.1 != first.1 && item.1 != second.1)
+        .unwrap();
+    me.press("Allow once");
+    me.hears(second.2);
+    me.key("secondary-j");
+    let next = shown(me, Some(second.1));
+    assert_eq!(
+        next.1, third.1,
+        "next waiting key went back to the skipped first ask instead of the third"
+    );
+    me.key("secondary-j");
+    assert_eq!(shown(me, Some(third.1)).1, first.1);
+    me.key("secondary-j");
+    me.sees(third.1);
+    me.press("Allow once");
+    me.hears(third.2);
+    me.key("secondary-j");
+    me.sees(first.1);
+}

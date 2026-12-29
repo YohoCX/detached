@@ -67,6 +67,10 @@ where
     D: Fn(&mut Window, &mut App) + 'static,
 {
     let line = note.anchor.line as usize;
+    let (edit_id, drop_id) = match note.anchor.side {
+        DiffSide::Old => ("note.edit.old", "note.drop.old"),
+        DiffSide::New => ("note.edit.new", "note.drop.new"),
+    };
     row()
         .p(space::SM)
         .items_start()
@@ -79,12 +83,12 @@ where
                 .child(small(note.body.clone()).wraps()),
         )
         .child(
-            button(("note.edit", line), "Edit")
+            button((edit_id, line), "Edit")
                 .quiet()
                 .on_click(move |_, w, cx| edit(w, cx)),
         )
         .child(
-            button(("note.drop", line), "Remove")
+            button((drop_id, line), "Remove")
                 .quiet()
                 .on_click(move |_, w, cx| drop_it(w, cx)),
         )

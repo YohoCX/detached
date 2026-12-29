@@ -314,3 +314,87 @@ everywhere!(
         me.sees("api / new.txt, was old.txt");
     }
 );
+
+#[test]
+fn j_and_k_from_a_gone_file_step_into_the_next_repository() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        common::write(
+            &topic.trees[0],
+            [("a.txt", "a\n"), ("y.txt", "y\n"), ("z.txt", "z\n")],
+        );
+        common::write(&topic.trees[1], [("first.txt", "1\n"), ("last.txt", "2\n")]);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.sizes(1600., 900.);
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.press("Uncommitted");
+    me.sees("last.txt");
+    let commits = |me: &mut Person, tree: &std::path::Path, file: &str| {
+        me.sb.git(tree, &["add", file]);
+        me.sb.git(tree, &["commit", "-qm", "Keep it", "--", file]);
+        let row = |e: &ElementSnapshot| {
+            e.role() == Some(gpui_kit::Role::ListItem) && e.label() == Some(file)
+        };
+        me.comes_to("it is still in the list", |look| {
+            !look.things.iter().any(row)
+        });
+    };
+    me.press("z.txt");
+    me.sees("api / z.txt");
+    commits(me, &topic.trees[0], "z.txt");
+    me.key("j");
+    me.sees("web / first.txt");
+
+    commits(me, &topic.trees[1], "first.txt");
+    me.key("k");
+    me.sees("api / y.txt");
+
+    commits(me, &topic.trees[0], "y.txt");
+    me.key("k");
+    me.sees("api / a.txt");
+
+    commits(me, &topic.trees[0], "a.txt");
+    me.key("j");
+    me.sees("web / last.txt");
+}
+
+#[test]
+fn edit_from_a_removed_line_opens_the_file_at_its_new_place() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        let old: String = (1..=30).map(|n| format!("old {n}\n")).collect();
+        sb.commit(&api, "shifted.txt", &old, "Begin");
+        let added: String = (1..=15).map(|n| format!("added {n}\n")).collect();
+        let kept: String = (1..=30)
+            .filter(|&n| n != 5)
+            .map(|n| format!("old {n}\n"))
+            .collect();
+        fs::write(api.join("shifted.txt"), format!("{added}{kept}")).unwrap();
+    });
+    let edit_at = |me: &mut Person, select: &str, want: &str| {
+        me.press(select);
+        me.press("Edit");
+        me.finds_written(want);
+        me.stands_still();
+        me.key("shift-end");
+        me.key("secondary-c");
+        let copied = me
+            .cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        assert_eq!(copied, want, "Edit after {select:?} opened wrong line");
+    };
+    me.sizes(1600., 900.);
+    opens(me);
+    me.press("shifted.txt");
+    me.sees("old 6");
+    edit_at(me, "Select old line 5", "old 6");
+    me.press_tab("Changes");
+    edit_at(me, "Select old line 2", "old 2");
+}

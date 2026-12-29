@@ -220,6 +220,12 @@ impl Changes {
                     FieldEvent::PressEnter { .. } => this.step(0, cx),
                     _ => cx.notify(),
                 }),
+                // Keep focus in the list when a repository empties and its section unmounts.
+                cx.on_focus_lost(window, |this, window, cx| {
+                    if window.focus_lost_restore_target(cx).as_ref() == Some(&this.list) {
+                        window.focus(&this.list, cx);
+                    }
+                }),
             ],
             find,
             anew: false,
