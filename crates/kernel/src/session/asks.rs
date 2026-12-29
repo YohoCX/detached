@@ -17,12 +17,12 @@ impl Session {
     /// Answers the permission request `id`; `Always` also allows its key from now on,
     /// without the agent hearing more than an allow.
     pub fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
-        self.answer_because(id, answer, None, cx)
+        self.answer_with(id, answer, None, false, None, cx)
     }
 
     /// Refuses the ask `id` of a worker, whom nobody writes to, and says `why`.
     pub(crate) fn refuse(&mut self, id: &str, why: &str, cx: &mut Context<Self>) -> Result<()> {
-        self.answer_because(id, Answer::Rejected, Some(why.into()), cx)?;
+        self.answer_with(id, Answer::Rejected, Some(why.into()), false, None, cx)?;
         if self.backend.caps_for(self.spec.provider).hears_why {
             self.note(format!("Refused by you: {why}"));
         } else {
@@ -31,12 +31,37 @@ impl Session {
         Ok(())
     }
 
-    /// As `answer`; a refusal tells the agent `why`.
-    pub(super) fn answer_because(
+    /// A lead's answer to its worker's permission ask; never grants `Always`.
+    pub(super) fn answer_by_lead(
+        &mut self,
+        id: &str,
+        allow: bool,
+        reason: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let reason = (!allow)
+            .then_some(reason)
+            .flatten()
+            .map(|why| why.trim().to_owned())
+            .filter(|why| !why.is_empty());
+        let (answer, why) = match (allow, reason.as_deref()) {
+            (true, _) => (Answer::Once, None),
+            (false, None) => (Answer::Rejected, Some("Refused by the main chat.".into())),
+            (false, Some(why)) => (
+                Answer::Rejected,
+                Some(format!("Refused by the main chat: {why}.")),
+            ),
+        };
+        self.answer_with(id, answer, why, true, reason, cx)
+    }
+
+    fn answer_with(
         &mut self,
         id: &str,
         answer: Answer,
         why: Option<String>,
+        by_lead: bool,
+        reason: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         if matches!(answer, Answer::Waiting | Answer::Auto) {
@@ -49,6 +74,8 @@ impl Session {
             answer: a,
             questions,
             danger,
+            by_lead: lead,
+            reason: kept_reason,
             ..
         }) = ask_mut(&mut self.items, id)
         else {
@@ -67,6 +94,8 @@ impl Session {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         *a = answer;
+        *lead = by_lead;
+        *kept_reason = reason;
         if answer == Answer::Always {
             match allowed.flatten() {
                 Some(allowed) => guard::allow(allowed, cx),
@@ -81,6 +110,10 @@ impl Session {
         waiting::asks_removed(cx, [id]);
         cx.notify();
         Ok(())
+    }
+
+    pub(crate) fn waits_on(&self, id: &str) -> bool {
+        self.replies.contains_key(id)
     }
 
     /// The host rule key that `Answer::Always` allows for the waiting ask `id`.
@@ -154,6 +187,9 @@ impl Session {
             always: ask.always,
             questions: ask.questions,
             danger: ask.danger.map(Box::new),
+            by_lead: false,
+            reason: None,
+            answers: BTreeMap::new(),
         });
     }
 
@@ -216,7 +252,10 @@ impl Session {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         }
         let Some(Item::Ask {
-            answer, questions, ..
+            answer,
+            questions,
+            answers: kept,
+            ..
         }) = ask_mut(&mut self.items, id)
         else {
             return Err(Error::Other("The ask is no longer waiting.".into()));
@@ -243,6 +282,7 @@ impl Session {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         *answer = Answer::Once;
+        *kept = answers.clone();
         reply.send(backend::Answer::Answers(answers));
         waiting::asks_removed(cx, [id]);
         cx.notify();

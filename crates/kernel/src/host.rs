@@ -762,7 +762,7 @@ fn proc_snap(cx: &App, repo: &str, e: &Entry) -> Option<ProcSnap> {
         agents: def.agents,
         state,
         exit,
-        ready: run.is_some_and(|p| p.ready),
+        ready: def.ready.as_ref().map(|_| run.is_some_and(|p| p.ready)),
         log: (def.allows(Agents::Read).map_err(|e| e.to_string()))
             .map(|()| run.map_or(vec![], |p| p.log.iter().cloned().collect())),
     })

@@ -181,79 +181,101 @@ impl SessionChat {
     }
 
     pub fn open(&self, cx: &mut App) {
-        let Tab { owner, repo, n, .. } = &self.tab;
         let local = Workspace::get(cx).scope().id().is_local();
-        if local && !Path::new(repo).is_dir() {
-            let close_saved = |cx: &mut App| {
-                if !self.past_only
-                    && self.tab.chat.is_none()
-                    && let Some((ws, session)) = owner
-                {
-                    dock::close_chat_later(
-                        ws.clone(),
-                        session.clone(),
-                        Doc::Chat {
-                            repo: repo.clone(),
-                            n: *n,
-                        },
-                        cx,
-                    );
-                }
-            };
-            if let Some((p, id, title)) = &self.past {
-                close_saved(cx);
-                kernel::session::archive(id.clone(), true, cx).detach();
-                open_gone_in_archive(repo.clone(), p, id.clone(), title.clone(), cx);
-                return;
+        if local && !Path::new(&self.tab.repo).is_dir() && self.open_gone(cx) {
+            return;
+        }
+        self.open_live(cx);
+    }
+
+    fn open_gone(&self, cx: &mut App) -> bool {
+        let Tab { owner, repo, n, .. } = &self.tab;
+        let target = match owner {
+            Some((ws, session)) => (ScopeId::local(ws.clone()), session.clone()),
+            None => {
+                let w = Workspace::get(cx);
+                (w.scope().id().clone(), w.session_id().to_owned())
             }
-            if let Some(chat) = &self.tab.chat
-                && let Some(id) = chat.read(cx).conversation(cx).map(String::from)
+        };
+        let close_saved = |cx: &mut App| {
+            if !self.past_only
+                && self.tab.chat.is_none()
+                && let Some((ws, session)) = owner
             {
-                let (p, title) = (
-                    chat.read(cx).provider,
-                    chat.read(cx).topic(cx).map(String::from),
-                );
-                model::close(chat, cx);
-                kernel::session::archive(id.clone(), true, cx).detach();
-                open_gone_in_archive(repo.clone(), p, id, title, cx);
-                return;
+                let doc = Doc::Chat {
+                    repo: repo.clone(),
+                    n: *n,
+                };
+                dock::close_chat_later(ws.clone(), session.clone(), doc, cx);
             }
-            if let Some((ws, session)) = owner {
-                if let Some(r) = model::archived_at_cached(ws, session, repo, *n, cx) {
-                    close_saved(cx);
+        };
+        if let Some((p, id, title)) = &self.past {
+            close_saved(cx);
+            kernel::session::archive(id.clone(), true, cx).detach();
+            open_gone_in_archive(target, repo.clone(), p, id.clone(), title.clone(), cx);
+            return true;
+        }
+        if let Some(chat) = &self.tab.chat
+            && let Some(id) = chat.read(cx).conversation(cx).map(String::from)
+        {
+            let c = chat.read(cx);
+            let owner = (
+                c.scope().clone(),
+                c.owner().map_or(MAIN, |(_, id)| id).to_owned(),
+            );
+            let (p, title) = (c.provider, c.topic(cx).map(String::from));
+            model::close(chat, cx);
+            kernel::session::archive(id.clone(), true, cx).detach();
+            open_gone_in_archive(owner, repo.clone(), p, id, title, cx);
+            return true;
+        }
+        let Some((ws, session)) = owner else {
+            return false;
+        };
+        if let Some(r) = model::archived_at_cached(ws, session, repo, *n, cx) {
+            close_saved(cx);
+            if !r.archived {
+                kernel::session::archive(r.id.clone(), true, cx).detach();
+            }
+            open_gone_in_archive(target, r.repo, r.provider, r.id, Some(r.title), cx);
+            return true;
+        }
+        let lookup = model::archived_at(ws.clone(), session.clone(), repo.clone(), *n, cx);
+        let this = self.clone();
+        let (past_only, has_chat) = (self.past_only, self.tab.chat.is_some());
+        let (ws, session, repo, n) = (ws.clone(), session.clone(), repo.clone(), *n);
+        let w = Workspace::get(cx);
+        let from = (
+            w.scope().id().clone(),
+            w.session_id().to_owned(),
+            pages_in_front(cx),
+        );
+        kernel::spawn(cx, async move |cx| {
+            let found = lookup.await;
+            cx.update(|cx| {
+                let w = Workspace::get(cx);
+                let same = *w.scope().id() == from.0
+                    && w.session_id() == from.1
+                    && pages_in_front(cx) == from.2;
+                if let Some(r) = found {
+                    if !past_only && !has_chat {
+                        let doc = Doc::Chat { repo, n };
+                        dock::close_chat_later(ws.clone(), session.clone(), doc, cx);
+                    }
                     if !r.archived {
                         kernel::session::archive(r.id.clone(), true, cx).detach();
                     }
-                    open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
-                    return;
+                    if same {
+                        let owner = (ScopeId::local(ws), session);
+                        open_gone_in_archive(owner, r.repo, r.provider, r.id, Some(r.title), cx);
+                    }
+                } else if same {
+                    this.open_live(cx);
                 }
-                let lookup = model::archived_at(ws.clone(), session.clone(), repo.clone(), *n, cx);
-                let this = self.clone();
-                let past_only = self.past_only;
-                let has_chat = self.tab.chat.is_some();
-                let (ws, session, repo, n) = (ws.clone(), session.clone(), repo.clone(), *n);
-                let shown = pages_in_front(cx);
-                kernel::spawn(cx, async move |cx| {
-                    let found = lookup.await;
-                    cx.update(|cx| {
-                        if let Some(r) = found {
-                            if !past_only && !has_chat {
-                                dock::close_chat_later(ws, session, Doc::Chat { repo, n }, cx);
-                            }
-                            if !r.archived {
-                                kernel::session::archive(r.id.clone(), true, cx).detach();
-                            }
-                            open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
-                        } else if pages_in_front(cx) == shown {
-                            this.open_live(cx);
-                        }
-                    });
-                })
-                .detach();
-                return;
-            }
-        }
-        self.open_live(cx);
+            });
+        })
+        .detach();
+        true
     }
 
     fn open_live(&self, cx: &mut App) {
@@ -494,7 +516,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
             tabs.push(Tab {
                 owner: owner.clone(),
                 chat: model::find(scope, session, &repo, n, cx),
-                place: place_in(&repo, set, cx),
+                place: place_in(scope, &repo, set, cx),
                 repo,
                 n,
             });
@@ -547,7 +569,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                         owner: owner.clone(),
                         repo: cwd.into(),
                         n: home.tab.unwrap_or_default(),
-                        place: place_in(cwd, set, cx),
+                        place: place_in(scope, cwd, set, cx),
                         chat: None,
                     },
                     past_only: true,
@@ -592,7 +614,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                     owner: owner.clone(),
                     repo: cwd.clone(),
                     n: 0,
-                    place: place_in(cwd, set, cx),
+                    place: place_in(scope, cwd, set, cx),
                     chat: None,
                 },
                 worker: None,
@@ -622,7 +644,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                     owner: owner.clone(),
                     repo: run.spec.repo.clone(),
                     n: 0,
-                    place: place_in(&run.spec.repo, set, cx),
+                    place: place_in(scope, &run.spec.repo, set, cx),
                     chat: None,
                 },
                 worker: Some(worker),

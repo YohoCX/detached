@@ -247,7 +247,7 @@ everywhere!(
 
         if place == Place::Here {
             let outside = me.sb.path("outside.txt");
-            me.is_handed(&[outside.clone()]);
+            me.is_handed(std::slice::from_ref(&outside));
             me.press("Edit");
             me.types("My ");
             me.finds_written("My loose");

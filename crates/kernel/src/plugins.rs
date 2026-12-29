@@ -662,25 +662,25 @@ fn run_staged_op<S>(
 fn retain_hosted(core: &AppState, ptys: &Ptys, runs: &mut Vec<HostedRun>) {
     let mut listings = HashMap::new();
     runs.retain(|run| {
-        let HostedRun {
-            workspace,
-            install,
-            id,
-        } = run;
+        let (workspace, install, id) = (&run.workspace, &run.install, run.id);
         if ptys.cwd(id.as_u64()).is_none() {
             return false;
         }
+        let same = |p: &Plugin| install.scope == p.scope && install.id == p.manifest.id;
         let keep = listings
             .entry(workspace.clone())
             .or_insert_with(|| plugins::list(core, workspace_id(workspace)))
             .as_ref()
             .ok()
             .is_none_or(|all| {
-                all.iter()
-                    .any(|p| !p.shadowed && p.state == State::On && install.matches(p))
+                all.iter().any(|p| {
+                    !p.shadowed
+                        && ((p.state == State::On && install.matches(p))
+                            || (p.state == State::Consent && same(p)))
+                })
             });
         if !keep {
-            let _ = ptys.close(workspace, *id);
+            let _ = ptys.close(workspace, id);
         }
         keep
     });

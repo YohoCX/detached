@@ -12,7 +12,7 @@ use kit::patterns::{ListRow, Section, list_row, section};
 use kit::tokens::ICON_SMALL;
 
 use super::super::changes;
-use super::super::tell::tell;
+use super::super::tell::tell_repo;
 use crate::repos::status::{RemoteStand, remote_stand, stands};
 use crate::{repos, sessions};
 
@@ -62,8 +62,10 @@ fn go(step: Step, repo: &str, name: &str, status: &RepoStatus, window: &mut Wind
         }
         Step::Push => format!("Push `{branch}` of {name}."),
     };
-    sessions::enter(MAIN, window, cx);
-    tell(ask, cx).detach();
+    if !Workspace::get(cx).switching() {
+        sessions::enter(MAIN, window, cx);
+    }
+    tell_repo(repo.to_owned(), ask, cx).detach();
 }
 
 /// The row of a repository with its next step; a click on it is `open`.

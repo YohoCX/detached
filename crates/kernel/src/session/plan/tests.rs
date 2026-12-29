@@ -1482,3 +1482,53 @@ fn closing_a_starting_task_does_not_pause_the_list(cx: &mut TestAppContext) {
     m.until(2, TaskState::Done, cx);
     assert!(m.has("b.txt"));
 }
+
+#[gpui::test]
+fn stopping_the_lead_pauses_a_list_whose_tasks_wait_in_next(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let now = detached_core::os::now_ms();
+    let account = m.chat.read_with(cx, |s, _| s.account.clone());
+    let record = |used, resets, read_at| {
+        detached_core::limits::record(
+            &m.f.core,
+            CLAUDE.id,
+            account.as_ref(),
+            &[detached_core::backend::Limit {
+                name: "5h".into(),
+                used,
+                resets,
+                read_at,
+                of: vec![],
+                disabled: false,
+            }],
+        )
+        .unwrap();
+    };
+    record(100., Some(now + 3_600_000), now);
+    m.track(
+        json!({"items": [item("Held", "a.txt", "write a.txt a; commit a; report-step Done")]}),
+        cx,
+    );
+    wait_until(cx, |cx| {
+        matches!(m.task(1).why, Some(Why::Limit(_)))
+            && plans(cx).passes.is_empty()
+            && plans(cx).held.contains(&m.owner)
+    });
+    assert!(!cx.read(any) && !m.list().paused);
+
+    cx.update(|cx| inbox::stop(cx, &m.chat));
+    wait_until(cx, |_| m.list().paused);
+
+    record(10., None, now + 1);
+    cx.executor().advance_clock(LOOK + Duration::from_secs(1));
+    cx.run_until_parked();
+    wait_until(cx, |cx| plans(cx).passes.is_empty());
+    assert!(m.list().paused);
+    assert_eq!(m.task(1).state, TaskState::Next);
+    assert_eq!(m.task(1).why, None);
+    assert!(!cx.read(any) && !m.has("a.txt"));
+
+    m.edit(Edit::pause(false), cx);
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("a.txt"));
+}

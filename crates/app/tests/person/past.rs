@@ -975,3 +975,116 @@ everywhere!(
         );
     }
 );
+
+#[test]
+fn bringing_back_an_unloaded_workspace_mission_recreates_and_tells() {
+    let mut other_ws = String::new();
+    let mut web_repo = PathBuf::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        web_repo = sb.clone_pair("web");
+        other_ws = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        api::add_folder(
+            &sb.state,
+            Some(other_ws.clone()),
+            web_repo.display().to_string(),
+        )
+        .unwrap();
+    });
+    let origin_scope = me.cx.read(|cx| Workspace::get(cx).scope().id().clone());
+    let other_scope = kernel::calls::ScopeId::local(other_ws.clone());
+    assert_ne!(origin_scope, other_scope);
+
+    // Seed archived missions on disk after boot so Workspace::sources has not loaded them yet.
+    let kept_tree = me.sb.path("trees/kept");
+    let kept_at = kept_tree.display().to_string();
+    me.sb.git(
+        &web_repo,
+        &["worktree", "add", "-qb", "topic-kept", &kept_at],
+    );
+    let kept = sessions::adopt(&me.sb.state, &other_ws, "kept work", &[kept_at]).unwrap();
+    sessions::archive(&me.sb.state, &other_ws, &kept.id).unwrap();
+
+    let gone_tree = me.sb.path("trees/gone");
+    let gone_at = gone_tree.display().to_string();
+    me.sb.git(
+        &web_repo,
+        &["worktree", "add", "-qb", "topic-gone", &gone_at],
+    );
+    let gone = sessions::adopt(&me.sb.state, &other_ws, "gone work", &[gone_at]).unwrap();
+    sessions::archive(&me.sb.state, &other_ws, &gone.id).unwrap();
+    fs::remove_dir_all(&gone_tree).unwrap();
+    assert!(
+        me.cx
+            .read(|cx| Workspace::get(cx).sessions_in(&other_scope).is_empty())
+    );
+
+    me.goes_to("History");
+    me.press("kept work");
+    me.press("Bring back");
+    me.sees("kept work is back");
+    assert_eq!(
+        me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+        origin_scope
+    );
+
+    me.press("Back");
+    me.press("gone work");
+    me.press("Bring back");
+    me.sees("web: its worktree is made again from topic-gone.");
+    me.press_by("Cancel", "Bring back");
+    me.sees("gone work is back");
+    assert_eq!(
+        me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+        origin_scope
+    );
+    me.press_by("gone work is back", "Open");
+    me.sees("web · topic-gone");
+    assert_eq!(
+        me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+        other_scope
+    );
+}
+
+#[test]
+fn going_on_in_a_new_mission_twice_tells_instead_of_dropping() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        common::pushed(sb, "api");
+        let web = sb.clone_pair("web");
+        let other = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        api::add_folder(&sb.state, Some(other.clone()), web.display().to_string()).unwrap();
+        let tree = sb.path("trees/web");
+        let at = tree.display().to_string();
+        sb.git(&web, &["worktree", "add", "-qb", "topic-web", &at]);
+        let set = sessions::adopt(&sb.state, &other, "web work", &[at]).unwrap();
+        sessions::archive(&sb.state, &other, &set.id).unwrap();
+        said(sb, 1, &tree, "How do we ship it?");
+    });
+    me.goes_to("History");
+    me.press("web work");
+    me.sees("Go on in a new mission");
+    let busy = me.has_no_free_thread();
+    me.press("Go on in a new mission");
+    me.press("Go on in a new mission");
+    me.sees("A mission is being made");
+    // Leaving History while the other workspace's mission starts must not attach it here.
+    me.goes_to("Repositories");
+    drop(busy);
+    common::wait_until(&mut me.cx, |cx| cx.read(kernel::blocking::idle));
+    me.goes_to("Home");
+    let edge = me.line("menu.edge").at.left();
+    let look = me.stands_still();
+    let stray = look
+        .called("New chat")
+        .into_iter()
+        .filter(|e| e.bounds().right() <= edge)
+        .count();
+    assert_eq!(stray, 0, "{}", look.describe());
+    assert_eq!(look.times("How do we ship it?"), 0, "{}", look.describe());
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.is_taken_to("Other");
+    me.sees("How do we ship it?");
+}

@@ -9,7 +9,7 @@ use gpui::{App, Context, Entity, EntityId};
 use serde_json::Value;
 
 use super::recovery::wake_target;
-use super::{Answer, Session, State, plan};
+use super::{Session, State, plan};
 use crate::inbox::{self, Messages};
 use crate::waiting::{Kind, Waiting};
 
@@ -154,16 +154,9 @@ pub(super) fn answer(
             })
         })
         .ok_or("No worker of this chat waits for that answer any more.")?;
-    let (answer, note) = match (act.allow, act.reason) {
-        (true, _) => (Answer::Once, "Allowed by the main chat".to_string()),
-        (false, None) => (Answer::Rejected, "Refused by the main chat".into()),
-        (false, Some(why)) => (Answer::Rejected, format!("Refused by the main chat: {why}")),
-    };
     worker
         .update(cx, |s, cx| {
-            let why = (!act.allow).then(|| format!("{note}."));
-            s.answer_because(&act.ask, answer, why, cx)?;
-            s.note(note);
+            s.answer_by_lead(&act.ask, act.allow, act.reason, cx)?;
             Ok(Value::from("answered"))
         })
         .map_err(|e: detached_core::error::Error| e.to_string())

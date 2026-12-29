@@ -422,15 +422,27 @@ fn shell_generation(cx: &App, id: &str) -> Option<String> {
 
 #[cfg(unix)]
 fn shell_senders(cx: &App, tab: u64) -> Result<Vec<String>> {
-    let Some((workspace, cwd)) = crate::pty::Ptys::get(cx).tab_context(tab) else {
+    let Some(place) = crate::pty::Ptys::get(cx).tab_place(tab) else {
         return Err(Error::Other(detached_core::owner::REFUSED.into()));
     };
+    let cwd = detached_core::os::real(&place.cwd);
+    let mission = place
+        .session
+        .as_deref()
+        .filter(|id| *id != detached_core::sessions::MAIN);
     let mut ids: Vec<_> = session::all(cx)
         .filter_map(|s| {
             let s = s.read(cx);
+            let same_repo = detached_core::os::real(std::path::Path::new(&s.spec.repo)) == cwd;
+            let same_mission = mission.is_some_and(|id| {
+                s.who
+                    .workset
+                    .as_ref()
+                    .is_some_and(|(ws, set)| ws == &place.workspace && set == id)
+            });
             if s.workspace().is_local()
-                && s.workspace().workspace == workspace
-                && std::path::Path::new(&s.spec.repo) == cwd
+                && s.workspace().workspace == place.workspace
+                && (same_repo || same_mission)
                 && s.who.can.contains(&"send")
                 && s.runtime_generation().is_some()
                 && !matches!(s.state, State::Ended(_))

@@ -1,7 +1,6 @@
 crates/app/src/chat/open/history.rs chats_of 204
 crates/app/src/council/flow.rs layout 169
 crates/app/src/council/timeline.rs layout 137
-crates/app/src/main.rs main 180
 crates/app/src/remote.rs install_inner 141
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/terminal/view.rs render 135
@@ -10,7 +9,6 @@ crates/core/src/codex.rs start 160
 crates/core/src/council.rs import 139
 crates/core/src/council/graphs.rs read_graphs 137
 crates/core/src/council/run.rs prepare 157
-crates/core/src/forge/github.rs act 151
 crates/core/src/forge/gitlab.rs act 135
 crates/core/src/git/runner.rs once 156
 crates/core/src/plugins/mcp.rs ensure_server 141

@@ -426,3 +426,46 @@ fn an_update_in_an_unwritable_folder_offers_releases_instead_of_download() {
     me.sees("Version 9.9.9 is out");
     me.sees_no("Update to 9.9.9");
 }
+
+#[test]
+fn the_restart_warning_updates_as_live_work_ends() {
+    let me = &mut begins_to(
+        Place::Here,
+        "Wait task\nfake: wait gate; say Finished",
+        "{}",
+    );
+    me.sees("Thinking");
+    let _served = installed(me);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    me.press("Restart now");
+    me.sees("Restarting ends Wait task · Wait task.");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees_no("Restarting ends");
+    me.press("Restart now");
+    me.sees("Download");
+}
+
+#[test]
+fn quitting_while_installing_asks_and_an_undone_update_is_told_at_start() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        detached_core::update::mark_undone(&sb.state.data_dir);
+    });
+    me.sees("The last update did not finish, so the previous version started instead.");
+    assert!(!detached_core::update::take_undone(&me.sb.state.data_dir));
+    let _served = installed(me);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    let held = me.work_waits();
+    me.press("Restart now");
+    me.sees("Installing 9.9.9…");
+    me.cx.update(|_, cx| detached_app::dock::quit(cx));
+    me.sees("Quit Detached and stop live work?");
+    me.sees("the update to 9.9.9, being installed");
+    me.press("Cancel");
+    me.sees_no("Quit Detached and stop live work?");
+    drop(held);
+    me.sees("Download");
+}

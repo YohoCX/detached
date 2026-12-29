@@ -100,12 +100,12 @@ fn main() -> ExitCode {
             );
         }
         #[cfg(unix)]
-        ["msg", from, to, "--", text] => {
-            return control_exit(shell_message(from, to, text, None));
+        ["msg", from, to, "--", text @ ..] if !text.is_empty() => {
+            return control_exit(shell_message(from, to, &text.join(" "), None));
         }
         #[cfg(unix)]
-        ["msg", from, to, "--generation", generation, "--", text] => {
-            return control_exit(shell_message(from, to, text, Some(generation)));
+        ["msg", from, to, "--generation", generation, "--", text @ ..] if !text.is_empty() => {
+            return control_exit(shell_message(from, to, &text.join(" "), Some(generation)));
         }
         ["env", "run", profile, "--", cmd, rest @ ..] => run(profile, cmd, rest),
         ["plugin", rest @ ..] => return plugin_cmd(rest),

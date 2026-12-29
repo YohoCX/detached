@@ -184,8 +184,8 @@ fn submit_as(cx: &App, job: Job, ask: bool) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn idle(cx: &App) -> bool {
+#[cfg(any(test, feature = "testutil"))]
+pub fn idle(cx: &App) -> bool {
     let idle = |pool: &Pool| {
         let state = pool.inner.0.lock().unwrap_or_else(|e| e.into_inner());
         state.queue.is_empty() && state.asks.is_empty() && state.idle == state.live
