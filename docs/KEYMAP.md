@@ -8,6 +8,7 @@
 - **Mod+Shift+Space is the leader.** A letter for every page and tool follows it, and which-key lists them.
 - **Arrows:** Alt+↑/↓ switch missions; the parts of the page and tabs move with the platform's own keys.
 - **In a terminal on Linux and Windows, add Shift** (as you do for copy and paste).
+- **Settings and the welcome tour stop app shortcuts** (Quit still works); tab and pane shortcuts act only where tabs are on screen and nothing covers the page.
 
 Record chords in Settings › Keys. To edit by action id, open `keymap.json` in the config directory
 (`~/Library/Application Support/com.w-devs.detached`, `~/.config/com.w-devs.detached` or
