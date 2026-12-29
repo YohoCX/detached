@@ -260,6 +260,71 @@ fn is_work(it: &Item) -> bool {
     }
 }
 
+fn group_rows(feed: &[(At, &Item)], cut: Option<usize>, earlier: Option<usize>) -> Vec<Row> {
+    // The end of the turn whose last words are at `i`: only what it changed stands between.
+    let end_of = |i: usize| {
+        let ((session, _), Item::Text(_)) = feed[i] else {
+            return None;
+        };
+        let after = feed[i + 1..].iter();
+        let between = |(at, it): &&(At, &Item)| {
+            at.0 == session && matches!(it, Item::Changes { .. } | Item::Docs { .. })
+        };
+        let j = i + 1 + after.take_while(between).count();
+        let (at, end) = feed.get(j)?;
+        (at.0 == session && Ended::of(end).is_some() && !goes_on(&feed[j..])).then_some(j)
+    };
+    let mut ended = None;
+    let open = cut.is_some() && earlier == cut;
+    let mut divider = cut.is_some();
+    let mut out = vec![];
+    let mut push = |i: usize, row: Row| {
+        if Some(i) == cut && std::mem::take(&mut divider) {
+            out.push(Row::Divider(i));
+        }
+        out.push(row);
+    };
+    let mut i = cut.filter(|_| !open).unwrap_or(0);
+    while i < feed.len() {
+        if matches!(feed[i].1, Item::Changes { .. } | Item::Docs { .. }) {
+            let (from, session) = (i, feed[i].0.0);
+            push(from, Row::Changes(from));
+            while let Some((_, item)) = feed.get(i).filter(|(at, _)| at.0 == session) {
+                match item {
+                    Item::Changes { .. } => {}
+                    Item::Docs { .. } => push(i, Row::Docs(i)),
+                    _ => break,
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ended == Some(i) || goes_on(&feed[i..]) {
+            i += 1;
+            continue;
+        }
+        if let Some(end) = end_of(i) {
+            ended = Some(end);
+            push(i, Row::Answer(i, end));
+            i += 1;
+            continue;
+        }
+        let run = feed[i..]
+            .iter()
+            .enumerate()
+            .take_while(|&(off, (_, it))| (off == 0 || Some(i + off) != cut) && is_work(it))
+            .count();
+        if run > 0 {
+            push(i, Row::Work(i, run));
+            i += run;
+        } else {
+            push(i, Row::Item(i));
+            i += 1;
+        }
+    }
+    out
+}
+
 impl ChatView {
     fn markdown(&mut self, at: At, cx: &mut Context<Self>) {
         let mut update = None;
@@ -375,68 +440,8 @@ impl ChatView {
                 .is_some_and(|s| matches!(s.read(cx).items.get(*i), Some(Item::Thought(_))))
         });
         let feed: Vec<_> = chat.feed(cx).collect();
-        // The end of the turn whose last words are at `i`: only what it changed stands between.
-        let end_of = |i: usize| {
-            let ((session, _), Item::Text(_)) = feed[i] else {
-                return None;
-            };
-            let after = feed[i + 1..].iter();
-            let between = |(at, it): &&(At, &Item)| {
-                at.0 == session && matches!(it, Item::Changes { .. } | Item::Docs { .. })
-            };
-            let j = i + 1 + after.take_while(between).count();
-            let (at, end) = feed.get(j)?;
-            (at.0 == session && Ended::of(end).is_some() && !goes_on(&feed[j..])).then_some(j)
-        };
-        let mut ended = None;
         let cut = chat.cleared(&feed, cx);
-        let open = cut.is_some() && self.earlier == cut;
-        let mut divider = cut.is_some();
-        let mut out = vec![];
-        let mut push = |i: usize, row: Row| {
-            if Some(i) == cut && std::mem::take(&mut divider) {
-                out.push(Row::Divider(i));
-            }
-            out.push(row);
-        };
-        let mut i = cut.filter(|_| !open).unwrap_or(0);
-        while i < feed.len() {
-            if matches!(feed[i].1, Item::Changes { .. } | Item::Docs { .. }) {
-                let (from, session) = (i, feed[i].0.0);
-                push(from, Row::Changes(from));
-                while let Some((_, item)) = feed.get(i).filter(|(at, _)| at.0 == session) {
-                    match item {
-                        Item::Changes { .. } => {}
-                        Item::Docs { .. } => push(i, Row::Docs(i)),
-                        _ => break,
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-            if ended == Some(i) || goes_on(&feed[i..]) {
-                i += 1;
-                continue;
-            }
-            if let Some(end) = end_of(i) {
-                ended = Some(end);
-                push(i, Row::Answer(i, end));
-                i += 1;
-                continue;
-            }
-            let run = feed[i..]
-                .iter()
-                .enumerate()
-                .take_while(|&(off, (_, it))| (off == 0 || Some(i + off) != cut) && is_work(it))
-                .count();
-            if run > 0 {
-                push(i, Row::Work(i, run));
-                i += run;
-            } else {
-                push(i, Row::Item(i));
-                i += 1;
-            }
-        }
+        let mut out = group_rows(&feed, cut, self.earlier);
         if chat.is_mirror() {
             self.outgoing
                 .retain(|entry| !entry.read(cx).in_transcript(chat, cx));
