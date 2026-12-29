@@ -532,6 +532,16 @@ fn missing_is_true_when_the_required_adapter_is_not_installed(cx: &mut TestAppCo
         };
         assert!(!a.missing(&CODEX, &native));
     });
+    for state in [
+        State::Downloading {
+            received: 0,
+            total: None,
+        },
+        State::Verifying,
+    ] {
+        agents.update(cx, |a, _| a.row_mut(CODEX.id).unwrap().state = state);
+        cx.read(|cx| assert!(agents.read(cx).missing(&CODEX, &config)));
+    }
     let kept = Installed {
         current: "0.1.0".parse().ok(),
         ..Installed::default()
@@ -544,6 +554,13 @@ fn missing_is_true_when_the_required_adapter_is_not_installed(cx: &mut TestAppCo
             .is_some_and(|r| r.installed.current.is_some())
     });
     assert_eq!(version(CODEX.id, cx).as_deref(), Some("0.1.0"));
+    cx.read(|cx| assert!(!agents.read(cx).missing(&CODEX, &config)));
+    agents.update(cx, |a, _| {
+        a.row_mut(CODEX.id).unwrap().state = State::Downloading {
+            received: 0,
+            total: None,
+        };
+    });
     cx.read(|cx| assert!(!agents.read(cx).missing(&CODEX, &config)));
 }
 
