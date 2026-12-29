@@ -651,10 +651,9 @@ everywhere!(
         me.press("note.md");
         me.sees("Ready");
         me.sees_no("[x]");
-        let look = me.stands_still();
-        assert!(picked(&look, "Read"));
-        assert!(look.called("Edit").is_empty());
-        assert!(!look.called("Source").is_empty());
+        me.comes_to("the older file is not there to read alone", |l| {
+            picked(l, "Read") && l.called("Edit").is_empty() && !l.called("Source").is_empty()
+        });
 
         me.key("secondary-f");
         me.types("Ready");

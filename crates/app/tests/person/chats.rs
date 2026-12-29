@@ -394,10 +394,10 @@ fn what_is_written_to_a_chat_whose_folder_is_gone_waits_for_the_folder() {
     me.key("enter");
     me.hears("Zebra answer");
     let (here, away) = (me.sb.path("repos"), me.sb.path("away"));
-    std::fs::rename(&here, &away).unwrap();
+    me.until("the folder is held", |_| std::fs::rename(&here, &away).ok());
     me.says("Not sent yet");
     me.sees("What you wrote is kept with the chat");
-    std::fs::rename(&away, &here).unwrap();
+    me.until("the folder is held", |_| std::fs::rename(&away, &here).ok());
     me.key("secondary-w");
     me.press("History");
     me.press_by("Search or run a command", "More");
