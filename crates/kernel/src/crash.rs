@@ -23,7 +23,9 @@ pub fn check(cx: &mut App) -> Task<()> {
             .to_string_lossy()
             .into_owned();
         cx.update(|cx| {
-            if ui_state::get::<String>(SEEN, cx).is_some_and(|seen| seen >= name) {
+            if crate::workspace::windows(cx).is_empty()
+                || ui_state::get::<String>(SEEN, cx).is_some_and(|seen| seen >= name)
+            {
                 return;
             }
             ui_state::set(SEEN, &name, cx);

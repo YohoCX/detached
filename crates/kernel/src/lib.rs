@@ -195,7 +195,6 @@ fn init_core(core: Arc<AppState>, detect: Option<EnvDetector>, cx: &mut App) {
     for problem in detached_core::settings::set_aside_broken(crate::core(cx)) {
         activity::Activity::config_problem(&problem, cx);
     }
-    crash::check(cx).detach();
     settings::init(cx);
     update::init(cx);
     agents::init(cx);

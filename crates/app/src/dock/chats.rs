@@ -2,6 +2,7 @@
 
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Entity, Focusable, Window};
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::own::{every, own, owned};
 use kernel::workspace::Workspace;
@@ -38,6 +39,20 @@ pub(crate) fn chat(cx: &App) -> Option<Entity<DocTab>> {
 /// A mission always has a chat; one of another machine comes a moment after its page.
 pub(crate) fn chat_comes(cx: &App) -> bool {
     Workspace::get(cx).session_id() != MAIN && chat(cx).is_none()
+}
+
+/// Whether `doc` is the sole chat tab of a mission (not `MAIN`).
+pub(super) fn only_chat(doc: &Doc, scope: &ScopeId, session: Option<&str>, cx: &App) -> bool {
+    let Some(session) = session.filter(|s| *s != MAIN) else {
+        return false;
+    };
+    if !matches!(doc, Doc::Chat { .. }) {
+        return false;
+    }
+    let key = scope.ui_key("session", &[session, "layout"]);
+    owned::<Layouts>(cx)
+        .and_then(|l| l.chats.get(&key))
+        .is_some_and(|c| c.tabs.len() <= 1)
 }
 
 /// Whether another chat than the session's first is on screen.

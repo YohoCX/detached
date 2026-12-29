@@ -89,7 +89,12 @@ pub struct Find {
 }
 
 fn show(open: bool, cx: &mut App) {
-    own::<Search>(cx).find = open;
+    let s = own::<Search>(cx);
+    s.find = open;
+    if open {
+        s.mode = None;
+        s.checkout = None;
+    }
 }
 
 impl Find {

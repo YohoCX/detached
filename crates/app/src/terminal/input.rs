@@ -123,15 +123,17 @@ pub(super) fn intercept(cx: &mut App) {
                 if handle_font_action(Some(id), &session, window, cx) {
                     return;
                 }
-                keymap::DoubleShift::reset(cx);
-                cx.stop_propagation();
-                let window = window.window_handle();
-                cx.defer(move |cx| {
-                    window
-                        .update(cx, |_, window, cx| actions::dispatch(window, cx, id))
-                        .ok();
-                });
-                return;
+                if actions::works(window, cx, id) {
+                    keymap::DoubleShift::reset(cx);
+                    cx.stop_propagation();
+                    let window = window.window_handle();
+                    cx.defer(move |cx| {
+                        window
+                            .update(cx, |_, window, cx| actions::press(window, cx, id))
+                            .ok();
+                    });
+                    return;
+                }
             }
             keymap::TerminalKey::Shell => {}
         }

@@ -74,9 +74,18 @@ fn choices(cx: &Context<ConnectSheet>) -> impl IntoElement + use<> {
 impl ConnectSheet {
     fn paste(&self, way: Way, cx: &Context<Self>) -> (AnyElement, Vec<Button>) {
         let command = (way == Way::Server).then(|| {
-            row()
-                .child(code(PAIR))
-                .child(copy("remote.connect.command", "Copy the command", PAIR))
+            column()
+                .gap(space::XS)
+                .child(row().child(code(PAIR)).child(copy(
+                    "remote.connect.command",
+                    "Copy the command",
+                    PAIR,
+                )))
+                .child(
+                    small("For macOS and Linux. On Windows, open Detached there and use Machines.")
+                        .dim()
+                        .wraps(),
+                )
         });
         let [no_code, no_name] = self.faults.clone();
         let body = column()

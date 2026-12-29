@@ -445,3 +445,169 @@ fn the_sheet_of_keys_finds_them_by_their_names() {
     looks_for(me, FIND);
     me.cannot_as(FIND, "Not here");
 }
+
+#[test]
+fn shortcuts_do_not_act_behind_settings_sheets_or_the_tour() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        sb.commit(&tree, "other.txt", "Other\n", "Other");
+        past::mission(sb, "web");
+    });
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    for (file, words) in [("notes.txt", "As it was"), ("other.txt", "Other")] {
+        me.press(file);
+        me.finds_written(words);
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    }
+    let prefixes = ["tab.", "tabs.", "pane.", "session.", "panel.", "nav."];
+    let exact = [
+        "chat.stop",
+        "hints.open",
+        "find.here",
+        "menu.customize",
+        "editor.gotoLine",
+        "file.save",
+        "file.edit",
+        "markdown.preview",
+        "vcs.lineHistory",
+        "diff.next",
+        "diff.prev",
+    ];
+    let blocked: Vec<_> = me.cx.read(|cx| {
+        detached_app::actions::all(cx)
+            .into_iter()
+            .map(|(a, _)| a.id)
+            .filter(|id| prefixes.iter().any(|p| id.starts_with(p)) || exact.contains(id))
+            .collect()
+    });
+    let run = |me: &mut Person, id: &'static str| {
+        me.cx.update(|w, cx| {
+            let at = w.focused(cx).expect("window has focus");
+            at.dispatch_action(&detached_app::actions::Run(id), w, cx);
+        });
+        common::settle(&me.cx);
+    };
+    let intact = |me: &mut Person, where_: &str| {
+        let look = me.stands_still();
+        let got = (
+            look.buttons("Close notes.txt"),
+            look.buttons("Close other.txt"),
+            look.buttons("Hide terminal"),
+        );
+        assert_eq!(got, (1, 1, 0), "{where_}: changed{}", look.describe());
+        let a = look.called("Close notes.txt")[0].bounds().left();
+        let b = look.called("Close other.txt")[0].bounds().left();
+        assert!(a < b, "{where_}: tab order changed{}", look.describe());
+    };
+
+    me.key("secondary-,");
+    me.sees("Appearance");
+    for key in [
+        "secondary-w",
+        "secondary-t",
+        "secondary-shift-w",
+        "secondary-l",
+        "alt-down",
+        BACK,
+    ] {
+        me.key(key);
+    }
+    blocked.iter().for_each(|id| run(me, id));
+    me.key("escape");
+    assert!(!me.stands_still().says("Appearance"), "Settings stayed");
+    intact(me, "Settings");
+
+    me.key("secondary-/");
+    me.sees("Keyboard shortcuts");
+    ["secondary-w", "secondary-shift-w"]
+        .into_iter()
+        .for_each(|k| me.key(k));
+    me.key("escape");
+    me.sees_no("Keyboard shortcuts");
+    intact(me, "modal sheet");
+
+    me.cx
+        .update(|w, cx| detached_app::tour::start_welcome(w, cx));
+    me.sees("1 of 5");
+    blocked.iter().for_each(|id| run(me, id));
+    me.key("escape");
+    me.sees_no("1 of 5");
+    intact(me, "tour");
+
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    ["secondary-w", "secondary-shift-w"]
+        .into_iter()
+        .for_each(|k| me.key(k));
+    me.goes_to("api work");
+    intact(me, "Home");
+}
+
+#[test]
+fn hidden_file_tabs_ignore_tab_and_editor_shortcuts() {
+    let mut tree = std::path::PathBuf::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        tree = past::mission(sb, "api").1;
+        let api = sb.path("repos/api");
+        sb.commit(&api, "one.txt", "One\n", "One");
+        sb.commit(&api, "two.txt", "Two\n", "Two");
+    });
+    me.sizes(1600., 1000.);
+    let note = tree.join("notes.txt");
+    let two = me.sb.path("repos/api/two.txt");
+
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.press("Edit");
+    me.types("My ");
+    me.sees("notes.txt, not saved");
+    me.press("Hide the panel");
+    me.key("secondary-s");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "As it was");
+    me.key("secondary-l");
+    me.types("still in chat");
+    me.finds_written("still in chat");
+
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("one.txt");
+    me.finds_written("One");
+    me.menu_of("Close one.txt");
+    me.press("Keep open");
+    me.press("two.txt");
+    me.finds_written("Two");
+    me.press("Edit");
+    me.types("My ");
+    me.sees("two.txt, not saved");
+    me.press_tab("Log");
+    me.sees("Two");
+    for id in ["tab.close", "tabs.next", "tab.moveLeft", "file.save"] {
+        if let Some(stroke) = me.cx.read(|cx| detached_app::keymap::keystroke_for(id, cx)) {
+            me.key(&stroke);
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&two).unwrap(), "Two\n");
+    assert_eq!(me.stands_still().buttons("Save"), 0);
+    me.goes_into("Text or hash");
+    me.key("secondary-l");
+    me.types("One");
+    me.finds_written("One");
+    me.press_tab("Files");
+    let look = me.stands_still();
+    assert_eq!(
+        (look.buttons("Close one.txt"), look.buttons("Close two.txt")),
+        (1, 1),
+        "hidden repository file tabs closed{}",
+        look.describe()
+    );
+    let one_x = look.called("Close one.txt")[0].bounds().left();
+    let two_x = look.called("Close two.txt")[0].bounds().left();
+    assert!(one_x < two_x, "hidden tabs moved{}", look.describe());
+}

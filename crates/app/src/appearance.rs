@@ -11,9 +11,10 @@ use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, T
 use detached_core::state::AppState;
 use detached_core::themes::{self, Stamp};
 use gpui_kit::{App, Context, Global, Subscription, Task, TouchPhase, Window, WindowAppearance};
+use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking;
 use kernel::invalidate;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::settings::Settings;
 use kernel::ui_state::{self, UiState};
 use kit::theme::file::{self, File};
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::actions::{self, Registration};
 
 const NAME: &str = "theme.name";
-const FILE: &str = "theme.file";
+const PATH: &str = "theme.path";
 const MODE: &str = "theme.mode";
 const PINCH_TEXT: &str = "pinch.text";
 /// A cancelled pinch comes without an end on macOS.
@@ -60,6 +61,7 @@ struct Seen {
     own: Stamp,
     /// A plugin's hash and its file.
     plugins: Vec<(String, PathBuf)>,
+    plugins_reading: bool,
 }
 
 struct Active {
@@ -68,6 +70,7 @@ struct Active {
     name: String,
     file: File,
     error: Option<String>,
+    notice: Option<u64>,
     system_dark: bool,
     seen: Option<Seen>,
     files_rev: u64,
@@ -120,7 +123,8 @@ pub fn init(cx: &mut App) {
     }
     let name = chosen(cx);
     let dir = kernel::core(cx).config_dir.join("themes");
-    let (file, path) = start_file(&dir, &name, ui_state::get(FILE, cx));
+    let saved = ui_state::get::<String>(PATH, cx).map(PathBuf::from);
+    let (file, path) = start_file(&dir, &name, saved);
     let plugins = kernel::plugins::list(cx, kernel::calls::Scope::local(String::new()));
     let plugins = Interest::new(plugins, cx);
     cx.observe(plugins.resource(), |_, cx| reload(cx)).detach();
@@ -132,6 +136,7 @@ pub fn init(cx: &mut App) {
         name,
         file,
         error: None,
+        notice: None,
         system_dark: is_night(cx.window_appearance()),
         seen: None,
         files_rev: 0,
@@ -218,6 +223,9 @@ pub fn names(cx: &App) -> (Vec<String>, String) {
 }
 
 pub fn choose(name: &str, cx: &mut App) {
+    if cx.has_global::<Active>() && cx.global::<Active>().name != name {
+        cx.global_mut::<Active>().path = None;
+    }
     ui_state::set(NAME, name, cx);
     reload(cx);
 }
@@ -256,16 +264,27 @@ fn reload(cx: &mut App) {
     let Some(active) = cx.try_global::<Active>() else {
         return;
     };
-    let list = active.plugins.read(cx).value.as_deref().unwrap_or_default();
-    let plugins: Vec<_> = plugin_themes(list)
-        .map(|(hash, path)| (hash.to_owned(), path))
-        .collect();
+    let (plugins, plugins_reading) = match active.plugins.known(cx) {
+        Known::Reading => (vec![], true),
+        Known::Failed(_) => (vec![], false),
+        Known::Is(list, _) => (
+            plugin_themes(list)
+                .map(|(hash, path)| (hash.to_owned(), path))
+                .collect(),
+            false,
+        ),
+    };
     let name = chosen(cx);
     let last = (active.name == name).then(|| active.path.clone()).flatten();
     let (dir, was) = (active.dir.clone(), active.seen.clone());
     let read = blocking::run(cx, move || {
         let own = themes::stamp(&dir);
-        let seen = Seen { name, own, plugins };
+        let seen = Seen {
+            name,
+            own,
+            plugins,
+            plugins_reading,
+        };
         if was.as_ref() == Some(&seen) {
             return None;
         }
@@ -285,6 +304,7 @@ fn reload(cx: &mut App) {
 
 /// Shows what was `found`, or keeps the last good theme and says why.
 fn take(seen: Seen, names: Vec<String>, found: Result<files::Found, String>, cx: &mut App) {
+    let reading = seen.plugins_reading;
     let active = cx.global_mut::<Active>();
     if active
         .seen
@@ -300,19 +320,42 @@ fn take(seen: Seen, names: Vec<String>, found: Result<files::Found, String>, cx:
     (active.names, active.seen) = (names, Some(seen));
     match found {
         Ok(found) => {
-            let saved = found.path.clone();
+            let old = active.notice.take();
+            let saved = found
+                .path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
             (active.name, active.file, active.path) = (name, found.file, found.path);
             active.error = None;
-            match saved {
-                Some(path) => ui_state::set(FILE, path, cx),
-                None => ui_state::remove(FILE, cx),
-            }
             show(cx);
+            if let Some(id) = old {
+                Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
+            }
+            if ui_state::get::<String>(PATH, cx) != saved {
+                match saved {
+                    Some(path) => ui_state::set(PATH, path, cx),
+                    None => ui_state::remove(PATH, cx),
+                }
+            }
         }
+        Err(_) if reading => {}
         Err(e) => {
+            let old = active.notice.take();
             let text = format!("Theme {name} not loaded, keeping the last one: {e}");
             active.error = Some(text.clone());
-            kernel::activity::say(text, true, cx);
+            let id = kernel::activity::notify(
+                Notice {
+                    window: kernel::workspace::window(cx),
+                    level: Level::Error,
+                    title: text,
+                    ..Notice::default()
+                },
+                cx,
+            );
+            cx.global_mut::<Active>().notice = Some(id);
+            if let Some(id) = old {
+                Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
+            }
         }
     }
     cx.refresh_windows();
@@ -431,4 +474,100 @@ pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
     };
     all.push(actions::register(cx, "text.reset", reset));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::plugins::{self, Scope};
+    use gpui_kit::{AppContext, TestAppContext, rgb};
+    use kernel::resource::{Policy, Resource};
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn plugin_theme_waits_for_plugins_and_dismisses_notice_when_loaded(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let dir = sb.path("colors");
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest =
+            "detached = 2\nid = \"colors\"\nname = \"Colors\"\nthemes = [\"ocean.json\"]\n";
+        let theme = r##"{"name": "Ocean", "light": {"primary": "#123456"}, "dark": {"primary": "#123456"}}"##;
+        std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+        std::fs::write(dir.join("ocean.json"), theme).unwrap();
+        let p = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+
+        let core = Arc::new(sb.state);
+        let _dir = sb.dir;
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(gate_rx));
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            kit::init(cx);
+            ui_state::init(&core.config_dir, cx);
+            ui_state::set(NAME, "Ocean", cx);
+            kernel::init(core.clone(), cx);
+            let plugins_core = core.clone();
+            let res = cx.new(|_| {
+                Resource::new(
+                    Policy {
+                        fresh_for: None,
+                        poll: None,
+                    },
+                    move |_| {
+                        let gate = gate.clone();
+                        let core = plugins_core.clone();
+                        move || {
+                            _ = gate.lock().unwrap().recv();
+                            plugins::list(&core, None)
+                        }
+                    },
+                )
+            });
+            let plugins = Interest::new(res, cx);
+            cx.observe(plugins.resource(), |_, cx| reload(cx)).detach();
+            cx.set_global(Active {
+                dir: core.config_dir.join("themes"),
+                names: file::names().map(String::from).collect(),
+                name: "Ocean".into(),
+                file: File::default(),
+                error: None,
+                notice: None,
+                system_dark: false,
+                seen: None,
+                files_rev: 0,
+                path: None,
+                plugins,
+                _reading: None,
+            });
+            reload(cx);
+        });
+
+        kernel::wait_until(cx, ready);
+        cx.read(|cx| {
+            assert_eq!(error(cx), None);
+            assert!(Activity::global(cx).read(cx).notices.is_empty());
+        });
+
+        drop(gate_tx);
+        kernel::wait_until(cx, |cx| kit::colors(cx).pri == rgb(0x123456).into());
+        cx.read(|cx| {
+            assert_eq!(names(cx).1, "Ocean");
+            assert_eq!(error(cx), None);
+            assert!(Activity::global(cx).read(cx).notices.is_empty());
+        });
+
+        cx.update(|cx| choose("Missing", cx));
+        kernel::wait_until(cx, |cx| error(cx).is_some());
+        cx.read(|cx| assert_eq!(Activity::global(cx).read(cx).notices.len(), 1));
+
+        cx.update(|cx| choose("Ocean", cx));
+        kernel::wait_until(cx, |cx| error(cx).is_none());
+        cx.read(|cx| assert!(Activity::global(cx).read(cx).notices.is_empty()));
+    }
 }

@@ -156,7 +156,11 @@ impl Workspace {
             return;
         }
         self.sources.update(cx, |s, _| _ = s.ensure(scope));
-        self.to = None;
+        if let Some(to) = self.to.take()
+            && self.local.workspace.is_empty()
+        {
+            self.local = ScopeId::local(to);
+        }
         self.reveal = None;
         self.activate(id, cx);
     }

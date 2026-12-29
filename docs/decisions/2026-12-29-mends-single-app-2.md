@@ -83,7 +83,7 @@ Themes in a workspace-scoped plugin never showed in Appearance, and user or plug
 
 - Theme-only catalog entries (`Entry::themes_only`, `Manifest::themes_only`) are offered for every workspace only;
   workspace-scoped plugins with themes note on Installed that themes show when installed for every workspace.
-  `appearance::take` saves `theme.file` in `ui.json`, read via `themes::read_file` in `appearance::init` before open.
+  `appearance::take` saves `theme.path` in `ui.json`, read via `themes::read_file` in `appearance::init` before open.
 - Why / Rejected: Appearance is shared across all windows, so loading one workspace's themes would recolor other
   windows; scanning all plugins synchronously on startup was rejected in favor of reading the one saved theme file.
 - Rule / Tests: `Manifest::themes_only`, `Page::offer`, `Page::entry`, `appearance::start_file`;
@@ -91,7 +91,7 @@ Themes in a workspace-scoped plugin never showed in Appearance, and user or plug
   `person::looks::an_own_or_plugin_theme_holds_from_the_first_look_after_a_restart`.
 
 To look at: catalog publishing must set `themes_only: true` for future theme-only entries; if a plugin is disabled
-offline, its cached `theme.file` paints once on startup before `reload` reports it missing.
+offline, its cached `theme.path` paints once on startup before `reload` reports it missing.
 
 ## Every added folder without its own group gets a head
 

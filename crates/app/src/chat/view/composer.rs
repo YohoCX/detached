@@ -279,7 +279,8 @@ impl ChatView {
         if self.suggest.take().is_some() {
             cx.stop_propagation();
             cx.notify();
-        } else if self.queue_edit.is_none()
+        } else if !self.finding
+            && self.queue_edit.is_none()
             && !window.has_active_prompt()
             && self.composer_empty(cx)
             && self.can_stop_now(cx)

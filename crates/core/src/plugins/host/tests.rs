@@ -1195,6 +1195,100 @@ fn plain_http_request_sends_despite_broken_env_file_for_person_only() {
 }
 
 #[test]
+fn removing_a_secret_drops_its_allowed_addresses() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let other = sb.clone_pair("web");
+    let ws = sb.state.save_workspace("Work".into(), None).unwrap();
+    for dir in [&repo, &other] {
+        sb.state
+            .add_folder(Some(ws.clone()), dir.display().to_string())
+            .unwrap();
+    }
+    save(
+        &sb,
+        "dev",
+        &[("TOKEN", "secret-token-1"), ("OTHER", "secret-other-2")],
+    );
+    let repo_place = secrets::Place::Repository(ws.clone(), repo.display().to_string());
+    secrets::save_in(
+        &sb.state,
+        &repo_place,
+        "own",
+        &[("REPO_KEY".into(), "repo-secret-3".into())],
+        true,
+    )
+    .unwrap();
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let as_agent = |dir: &Path, env: &str, secret: &str, allow: Option<bool>| {
+        let mut asked = Vec::new();
+        let mut ask = |name: &str, to: &str| {
+            asked.push(format!("{name} {to}"));
+            Ok(allow.expect("owner was asked unexpectedly"))
+        };
+        let req = json!({
+            "environment": env,
+            "method": "GET",
+            "url": server.url,
+            "headers": [["X-Auth", format!("{{{{{secret}}}}}")]],
+            "redirects": true,
+        });
+        let mut host = Host::agent(&sb.state, &plugin, dir, Some(&ws), &cancel, &mut ask);
+        let res = host.handle("host/send", req);
+        drop(host);
+        (res.map_err(|e| e.to_string()), asked)
+    };
+
+    for (dir, env, secret) in [
+        (&repo, "dev", "TOKEN"),
+        (&repo, "dev", "OTHER"),
+        (&repo, "own", "REPO_KEY"),
+        (&other, "dev", "TOKEN"),
+    ] {
+        assert_eq!(as_agent(dir, env, secret, Some(true)).1.len(), 1);
+        assert!(as_agent(dir, env, secret, None).0.is_ok());
+    }
+
+    // Removing one variable drops only that variable's allowed addresses.
+    secrets::save_over(
+        &sb.state,
+        &secrets::Place::Everywhere,
+        "dev",
+        &[("OTHER".into(), String::new())],
+        &["TOKEN".into(), "OTHER".into()],
+    )
+    .unwrap();
+    assert!(as_agent(&repo, "dev", "OTHER", None).0.is_ok());
+    save(
+        &sb,
+        "dev",
+        &[("TOKEN", "secret-token-new"), ("OTHER", "secret-other-2")],
+    );
+    assert_eq!(as_agent(&repo, "dev", "TOKEN", Some(false)).1.len(), 1);
+    assert_eq!(as_agent(&other, "dev", "TOKEN", Some(false)).1.len(), 1);
+
+    // Removing a repository environment drops its allowed addresses without touching other profiles.
+    secrets::remove(&sb.state, &repo_place, "own").unwrap();
+    secrets::save_in(
+        &sb.state,
+        &repo_place,
+        "own",
+        &[("REPO_KEY".into(), "repo-secret-new".into())],
+        true,
+    )
+    .unwrap();
+    assert_eq!(as_agent(&repo, "own", "REPO_KEY", Some(false)).1.len(), 1);
+    assert!(as_agent(&repo, "dev", "OTHER", None).0.is_ok());
+
+    // Removing the whole profile drops the remaining secrets' allowed addresses.
+    secrets::remove(&sb.state, &secrets::Place::Everywhere, "dev").unwrap();
+    save(&sb, "dev", &[("OTHER", "secret-other-new")]);
+    assert_eq!(as_agent(&repo, "dev", "OTHER", Some(false)).1.len(), 1);
+}
+
+#[test]
 fn a_value_kept_as_a_secret_leaves_the_files_that_are_committed() {
     let sb = Sandbox::new();
     let repo = sb.clone_pair("api");

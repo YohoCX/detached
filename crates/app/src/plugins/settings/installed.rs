@@ -7,6 +7,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder,
 };
+use kernel::resource::Known;
 use kernel::settings::Settings;
 use kit::Tone;
 use kit::basis::{Icon, column, row};
@@ -284,13 +285,18 @@ impl Page {
         let mut parts = vec![];
         let host_path = self.host_path(cx).map(IntoElement::into_any_element);
         parts.extend(host_path);
-        let none = (all.is_empty() && own.is_empty()).then(|| match list.loading() {
-            true => empty("Loading"),
-            false => empty("No plugins yet").button(
-                button("plugins.none.catalog", "Open the Catalog")
-                    .on_click(|_, _, cx| crate::settings::open(cx, "catalog")),
-            ),
-        });
+        let none = (all.is_empty() && own.is_empty())
+            .then(|| match list.known() {
+                Known::Reading => Some(empty("Loading")),
+                Known::Failed(_) => None,
+                Known::Is(..) => Some(
+                    empty("No plugins yet").button(
+                        button("plugins.none.catalog", "Open the Catalog")
+                            .on_click(|_, _, cx| crate::settings::open(cx, "catalog")),
+                    ),
+                ),
+            })
+            .flatten();
         let every = div()
             .children(none)
             .child(section("plugins.section.global", settings().children(all)));

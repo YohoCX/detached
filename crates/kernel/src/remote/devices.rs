@@ -61,12 +61,12 @@ struct Delivered(HashMap<String, (String, BTreeMap<u64, String>)>);
 
 impl Global for Delivered {}
 
-struct InviteRouting(fn(u64, SystemTime, &App) -> Option<InviteRoutes>);
+struct InviteRouting(fn(u64, Duration, &App) -> Task<Option<InviteRoutes>>);
 
 impl Global for InviteRouting {}
 
 pub fn serve_invite_routes(
-    routes: fn(u64, SystemTime, &App) -> Option<InviteRoutes>,
+    routes: fn(u64, Duration, &App) -> Task<Option<InviteRoutes>>,
     cx: &mut App,
 ) {
     cx.set_global(InviteRouting(routes));
@@ -363,13 +363,17 @@ pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> T
     cx.spawn(async move |_| receive.await.map_err(|_| crate::calls::closed())?)
 }
 
-fn invite(peer: Option<String>, next: &Stored, cx: &AsyncApp) -> Result<Invite> {
+async fn invite(peer: Option<String>, next: &Stored, cx: &AsyncApp) -> Result<Invite> {
+    let routes = match peer.is_some() {
+        true => match cx.update(|cx| cx.try_global::<InviteRouting>().map(|r| r.0)) {
+            Some(f) => cx.update(|cx| f(next.revision, LIFETIME, cx)).await,
+            None => None,
+        },
+        false => None,
+    };
     let code = random_code()?;
     let deadline = cx.background_executor().now() + LIFETIME;
     let expires_at = SystemTime::now() + LIFETIME;
-    let routes = peer.as_ref().and_then(|_| {
-        cx.update(|cx| (cx.try_global::<InviteRouting>()?.0)(next.revision, expires_at, cx))
-    });
     cx.update(|cx| {
         let issued = IssuedInvite {
             issuer: peer,
@@ -389,6 +393,7 @@ fn invite(peer: Option<String>, next: &Stored, cx: &AsyncApp) -> Result<Invite> 
     Ok(Invite {
         code,
         expires_at,
+        ttl: Some(LIFETIME.as_secs()),
         routes,
     })
 }
@@ -412,7 +417,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
         }
         Command::SetEnabled(enabled) => next.enabled = enabled,
         Command::Invite if !next.enabled => return Err(Access::Off.into()),
-        Command::Invite => return invite(peer, &next, cx).map(Reply::Invite),
+        Command::Invite => return invite(peer, &next, cx).await.map(Reply::Invite),
         Command::Approve { ref knock } | Command::Deny { ref knock } => {
             let now = cx.background_executor().now();
             let (code, device) = cx
@@ -669,6 +674,7 @@ async fn knock_on_host(
                 endpoint,
                 name: name.to_owned(),
                 expires_at: invite.expires_at,
+                ttl: Some(invite.deadline.saturating_duration_since(now).as_secs()),
                 host: super::host_info(cx).endpoint_id.filter(|_| asks.both),
                 invite: Some(detached_core::remote::invite_tag(code)),
             },
@@ -800,11 +806,10 @@ mod tests {
         let second = invite();
         let status = |code: &str| cx.read(|cx| invite_status(cx, code));
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
+        let blank = asks(second.clone(), " ".into());
         assert!(
             foreground
-                .block_test(cx.update(|cx| {
-                    knock(cx, "laptop-key".into(), asks(second.clone(), " ".into()))
-                }))
+                .block_test(cx.update(|cx| knock(cx, "laptop-key".into(), blank)))
                 .is_err()
         );
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
@@ -812,14 +817,9 @@ mod tests {
             status(&second).unwrap(),
             InviteStatus::Refused("Invalid device name".into())
         );
+        let req = asks(second.clone(), "Laptop".into());
         let (device, resolution) = foreground
-            .block_test(cx.update(|cx| {
-                knock(
-                    cx,
-                    "laptop-key".into(),
-                    asks(second.clone(), "Laptop".into()),
-                )
-            }))
+            .block_test(cx.update(|cx| knock(cx, "laptop-key".into(), req)))
             .unwrap();
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
         assert_eq!(

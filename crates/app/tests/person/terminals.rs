@@ -223,6 +223,44 @@ fn a_terminal_with_a_command_asks_before_it_ends_it() {
     me.comes_to("the command still runs", |_| !runs());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_terminal_of_another_version_still_opens_when_older_output_is_gone() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let ready = me.sb.path("terminal-ready");
+    let script = format!(
+        "dd if=/dev/zero bs=16384 count=530 2>/dev/null; \
+         printf 'KEPT-TAIL\\n'; touch {:?}; exec /bin/sh",
+        ready
+    );
+    me.over_there(|me| {
+        me.cx.update(|_, cx| {
+            let ptys = kernel::pty::Ptys::get(cx);
+            ptys.set_snapshot_version("old-v1".into());
+            let w = kernel::workspace::Workspace::get(cx);
+            let mut place = kernel::pty::Place::new(
+                w.local_id().workspace.clone(),
+                w.repos()[0].path.clone().into(),
+            )
+            .of_session(Some(detached_core::sessions::MAIN.into()));
+            place.name = Some("long-lived".into());
+            let mut cmd = detached_core::proc::pty::CommandBuilder::new("/bin/sh");
+            cmd.args(["-c", &script]);
+            ptys.open_shell(place, Some(cmd), None).unwrap();
+        });
+    });
+    me.until("the shell rolled past its history", |_| {
+        ready.exists().then_some(())
+    });
+    me.press("Terminal");
+    me.press_tab("long-lived");
+    me.sees("KEPT-TAIL");
+    me.sees("Older output is not shown");
+    me.types(&says_42("alive"));
+    me.key("enter");
+    me.sees("alive-42");
+}
+
 #[test]
 fn what_is_typed_while_connecting_to_a_controlled_terminal_is_not_dropped_silently() {
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));

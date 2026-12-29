@@ -28,6 +28,7 @@ fn attach_req(
         snapshot_version: snapshot_version.map(str::to_owned),
         controls: true,
         size: req_size,
+        from_kept: false,
     }
 }
 
@@ -418,6 +419,14 @@ fn subscribe_validates_before_resizing_and_does_not_evict_replay_offset(cx: &mut
         .unwrap();
     assert!(snapshot.is_none());
     assert!(feed.deferred_resize);
+
+    // Asking from kept history recovers from a snapshot version mismatch at the first kept change.
+    let mut recover = attach_req(id, 0, Some("wrong-v"), None);
+    recover.from_kept = true;
+    let (_, recovered, snapshot) = ptys.subscribe(&recover).unwrap();
+    assert!(snapshot.is_none());
+    assert_eq!(recovered.offset, first);
+    drop(recovered);
     assert!(matches!(
         feed.recv().now_or_never().unwrap().unwrap(),
         Event::Changed { offset, .. } if offset == first

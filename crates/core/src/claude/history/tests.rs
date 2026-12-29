@@ -249,7 +249,7 @@ fn delete_removes_the_transcript_and_its_folder_and_never_follows_a_path() {
     assert!(!file.exists() && !file.with_extension("").exists());
     assert!(past(dir.path(), cwd).is_empty());
     assert_eq!(read(dir.path(), SUBAGENT, false), None);
-    assert!(delete(dir.path(), SUBAGENT).is_err());
+    delete(dir.path(), SUBAGENT).unwrap();
 }
 
 #[test]

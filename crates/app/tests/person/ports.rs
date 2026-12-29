@@ -163,3 +163,46 @@ fn the_port_of_a_process_is_opened_from_its_row() {
     let url = opened(me);
     assert_eq!(echo_round_trip(port_of(&url), "from row"), "from row");
 }
+
+#[test]
+fn forwarded_ports_stay_visible_and_stoppable_while_a_machine_is_away() {
+    let (me, _links) = &mut at_a_machine(|sb| {
+        let api = common::pushed(sb, "api");
+        for name in ["web", "docs"] {
+            processes::save(&sb.state, &api, &listens(name)).unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Processes");
+    for name in ["web", "docs"] {
+        me.press_by(name, "Start");
+        me.sees(&format!("{name} is listening on :"));
+    }
+    me.key("secondary-shift-space");
+    me.key("p");
+    me.sees(", web");
+    me.sees(", docs");
+    me.press_field("Filter the ports");
+    me.types("web");
+    me.sees_no(", docs");
+    me.key("enter");
+    me.key("enter");
+    me.sees("Forwarded");
+    me.press_field("Filter the ports");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.key("enter");
+    me.sees(", docs");
+    me.loses_the_line();
+    me.waits(15);
+    me.sees("Ports show once Home is connected.");
+    let look = me.stands_still();
+    assert!(look.says("localhost:"), "{}", look.describe());
+    assert_eq!(look.buttons("Stop"), 1, "{}", look.describe());
+    assert!(!look.says(", docs"), "{}", look.describe());
+    me.key("x");
+    me.sees_no("localhost:");
+    me.sees_no("⇄ 1");
+    me.sees("Ports show once Home is connected.");
+}

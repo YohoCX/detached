@@ -491,6 +491,13 @@ pub(crate) fn shown_in(window: WindowId, cx: &App) -> Option<EntityId> {
     Some(open.views.get(&open.now)?.entity_id())
 }
 
+/// The built view of the page open in `window`, without creating one.
+pub(crate) fn shown_view(window: &Window, cx: &App) -> Option<AnyView> {
+    let id = window.window_handle().window_id();
+    let open = cx.try_global::<Pages>()?.windows.get(&id)?;
+    open.views.get(&open.now).cloned()
+}
+
 /// The view of the open page; none for the mission, which the window draws.
 pub fn view(window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let page = current(window, cx);

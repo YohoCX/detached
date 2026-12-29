@@ -6,6 +6,7 @@ use detached_core::council::track::Track;
 use detached_core::council::{Counts, Run, ThreadMark};
 use gpui_kit::relative;
 use kernel::calls::{CouncilAction, CouncilRef, Scope};
+use kernel::resource::Known;
 use kit::basis::{heading, scroll, small, tiny};
 use kit::controls::dot;
 use kit::patterns::{ListRow, banner, empty, list_row};
@@ -425,29 +426,39 @@ impl TaskView {
 impl Render for TaskView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let resource = self.rounds.read(cx);
-        let error = resource.error.clone();
-        let error = error.map(|e| banner("council.task.error", e).tone(Tone::Bad));
-        let known = resource.value.as_ref();
-        let known = known.and_then(|rounds| Some((rounds, rounds.tasks.get(&self.task)?)));
-        let content = match known {
-            Some((rounds, task)) => {
-                let all = task.counts.iter().map(|c| c.critical + c.major + c.minor);
-                let most = all.max().unwrap_or(1).max(1);
-                let shown = task.rounds.iter().enumerate().rev();
-                let shown = shown.filter_map(|(i, name)| {
-                    let of = |r: &&Run| r.task == self.task && &r.round == name;
-                    let run = rounds.runs.iter().find(of)?;
-                    Some(self.round(rounds, task, i, run, most, cx))
-                });
-                let shown: Vec<_> = shown.collect();
-                column()
-                    .gap(space::XS)
-                    .child(self.head(task, rounds, cx))
-                    .children(shown)
-                    .into_any_element()
-            }
-            None if resource.loading() => empty("Loading the rounds…").into_any_element(),
-            None => empty("This task has no rounds.").into_any_element(),
+        let error = resource.known().error().map(|e| {
+            banner("council.task.error", e.to_owned())
+                .tone(Tone::Bad)
+                .button(
+                    button("council.task.retry", "Try again")
+                        .quiet()
+                        .on_click(cx.listener(|view, _, _, cx| view.rounds.refresh(cx))),
+                )
+        });
+        let content = match resource.known() {
+            Known::Is(rounds, _) => match rounds.tasks.get(&self.task) {
+                Some(task) => {
+                    let all = task.counts.iter().map(|c| c.critical + c.major + c.minor);
+                    let most = all.max().unwrap_or(1).max(1);
+                    let shown = task.rounds.iter().enumerate().rev();
+                    let shown = shown.filter_map(|(i, name)| {
+                        let of = |r: &&Run| r.task == self.task && &r.round == name;
+                        let run = rounds.runs.iter().find(of)?;
+                        Some(self.round(rounds, task, i, run, most, cx))
+                    });
+                    let shown: Vec<_> = shown.collect();
+                    Some(
+                        column()
+                            .gap(space::XS)
+                            .child(self.head(task, rounds, cx))
+                            .children(shown)
+                            .into_any_element(),
+                    )
+                }
+                None => Some(empty("This task has no rounds.").into_any_element()),
+            },
+            Known::Reading => Some(empty("Loading the rounds…").into_any_element()),
+            Known::Failed(_) => None,
         };
         let content = column()
             .id("council.task")
@@ -456,7 +467,7 @@ impl Render for TaskView {
             .w_full()
             .px(space::XS)
             .children(error)
-            .child(content);
+            .children(content);
         div()
             .size_full()
             .min_w_0()
