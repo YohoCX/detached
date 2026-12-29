@@ -346,7 +346,6 @@ fn files_are_copied_beside_a_worktree_on_another_disk() {
 
 #[test]
 fn worktree_add_and_remove_serialize_on_the_common_git_dir_across_checkouts() {
-    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
     let (sb, repo) = sandbox();
@@ -354,9 +353,8 @@ fn worktree_add_and_remove_serialize_on_the_common_git_dir_across_checkouts() {
     let common = crate::git::common_lock(&sb.state.locks, &sb.state.env(), &repo).unwrap();
 
     let held = common.lock().unwrap();
-    let done = Arc::new(AtomicBool::new(false));
+    let done = AtomicBool::new(false);
     let second = std::thread::scope(|s| {
-        let done_t = done.clone();
         let adding = s.spawn(|| {
             let path = create(
                 &sb.state,
@@ -369,7 +367,7 @@ fn worktree_add_and_remove_serialize_on_the_common_git_dir_across_checkouts() {
                 &|_| {},
             )
             .unwrap();
-            done_t.store(true, Ordering::SeqCst);
+            done.store(true, Ordering::SeqCst);
             path
         });
         crate::testutil::eventually("add reached checkout lock", || {
@@ -385,7 +383,6 @@ fn worktree_add_and_remove_serialize_on_the_common_git_dir_across_checkouts() {
     let held = common.lock().unwrap();
     done.store(false, Ordering::SeqCst);
     std::thread::scope(|s| {
-        let done_t = done.clone();
         let removing = s.spawn(|| {
             remove(
                 &sb.state,
@@ -397,7 +394,7 @@ fn worktree_add_and_remove_serialize_on_the_common_git_dir_across_checkouts() {
                 &|_| {},
             )
             .unwrap();
-            done_t.store(true, Ordering::SeqCst);
+            done.store(true, Ordering::SeqCst);
         });
         crate::testutil::eventually("remove reached checkout lock", || {
             sb.state.locks.get(&wt).try_lock().is_err() || done.load(Ordering::SeqCst)
