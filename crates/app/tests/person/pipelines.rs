@@ -396,6 +396,25 @@ fn a_log_one_reads_stays_where_it_is() {
     me.sees("line 201");
 }
 
+everywhere!(
+    a_run_that_starts_late_leaves_another_repository_alone,
+    |place| {
+        let (me, forge) = &mut servers(place);
+        picks(me, "github", "gitlab");
+        forge.breaks(true);
+        forge.holds(Some("/play"));
+        me.press("Start deploy");
+        picks(me, "gitlab", "github");
+        me.press("Run…");
+        me.press("Add input");
+        me.goes_into("Key");
+        me.types("level");
+        forge.holds(None);
+        me.sees("Could not update job");
+        me.finds_written("level");
+    }
+);
+
 everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
     let (mut me, _forge, _) = reviews::servers(place, runs);
     let gitlab = me.sb.path("repos/gitlab");

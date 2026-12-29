@@ -8,6 +8,7 @@ use detached_core::store::{Kind, RepoStore, Scope};
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere};
+use crate::past;
 
 const SERVES: &str = if cfg!(windows) {
     "echo listening on 3000 && ping -n 60 127.0.0.1 >NUL"
@@ -397,4 +398,33 @@ everywhere!(a_form_waits_with_its_repository, |place| {
     me.press_item("api");
     me.press("New process");
     me.finds_written("sleep 600");
+});
+
+everywhere!(a_float_over_a_mission_stays_until_one_closes_it, |place| {
+    let me = &mut Person::at(place, |sb| _ = past::mission(sb, "api"));
+    me.press("api work");
+    me.key("secondary-6");
+    me.sees("New process");
+    me.stands_still_for(1500);
+    me.sees("New process");
+    me.press("New process");
+    me.types("web");
+    me.stands_still();
+    me.finds_written("web");
+});
+
+everywhere!(what_is_written_while_a_process_is_saved_stays, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    opens(me);
+    me.press("New process");
+    me.types("web");
+    me.goes_into("Command");
+    me.types("echo one");
+    let held = me.work_waits();
+    me.press("Save");
+    me.goes_into("Command");
+    me.types(" and two");
+    drop(held);
+    me.stands_still();
+    me.finds_written("echo one and two");
 });

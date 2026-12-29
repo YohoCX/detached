@@ -1138,3 +1138,22 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     let cancelled = resolve(cx, hang_task);
     assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
 }
+
+#[test]
+fn a_workspace_with_its_own_plugin_does_not_hear_what_the_global_one_asks() {
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Test".into(), None).unwrap();
+    let from = sb.path("source");
+    fs::create_dir(&from).unwrap();
+    let toml = "detached = 1\nid = \"sample\"\nname = \"Sample\"\n";
+    fs::write(from.join("plugin.toml"), toml).unwrap();
+    let all = plugins::install(&sb.state, &from, &plugins::Scope::Global).unwrap();
+    let _asks = sb.state.plugin_files.enter(&all, Some("Send it?".into()));
+    let asks = || match super::files::waiting(&sb.state, &ws, "sample") {
+        Reply::PluginFileWaiting(question) => question,
+        _ => unreachable!(),
+    };
+    assert_eq!(asks().as_deref(), Some("Send it?"));
+    plugins::install(&sb.state, &from, &plugins::Scope::Workspace(ws.clone())).unwrap();
+    assert_eq!(asks(), None);
+}

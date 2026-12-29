@@ -44,6 +44,21 @@ impl Form {
             .child(title(words))
     }
 
+    /// What it says now.
+    pub(super) fn definition(&self, cx: &App) -> Definition {
+        let text = |i: &Entity<FieldState>| i.read(cx).value().trim().to_string();
+        let some = |s: String| Some(s).filter(|s| !s.is_empty());
+        let old = self.editing.as_ref();
+        Definition {
+            name: old.map_or_else(|| text(&self.name), |d| d.name.clone()),
+            command: text(&self.command),
+            folder: text(&self.folder),
+            profile: some(self.profile.clone()),
+            ready: some(text(&self.ready)),
+            agents: old.map(|d| d.agents).unwrap_or_default(),
+        }
+    }
+
     fn valid(&self, cx: &App) -> bool {
         let given = |field: &Entity<FieldState>| !field.read(cx).value().trim().is_empty();
         given(&self.command) && (self.editing.is_some() || given(&self.name))
@@ -134,18 +149,8 @@ impl Processes {
         let Some(f) = self.form.as_ref().filter(|f| f.valid(cx)) else {
             return;
         };
-        let text = |i: &Entity<FieldState>| i.read(cx).value().trim().to_string();
-        let some = |s: String| Some(s).filter(|s| !s.is_empty());
-        let old = f.editing.as_ref();
-        let def = Definition {
-            name: old.map_or_else(|| text(&f.name), |d| d.name.clone()),
-            command: text(&f.command),
-            folder: text(&f.folder),
-            profile: some(f.profile.clone()),
-            ready: some(text(&f.ready)),
-            agents: old.map(|d| d.agents).unwrap_or_default(),
-        };
-        if let Some(was) = old.cloned() {
+        let def = f.definition(cx);
+        if let Some(was) = f.editing.clone() {
             self.save(def, was, cx);
         } else {
             let name = def.name.clone();

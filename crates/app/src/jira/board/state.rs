@@ -92,6 +92,10 @@ impl BoardState {
         self.user_picked = false;
         self.data = None;
         self.optimistic.clear();
+        self.moving.clear();
+        self.only_mine = false;
+        self.assignee_filter = None;
+        self.type_filter = None;
     }
 }
 

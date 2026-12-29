@@ -438,34 +438,44 @@ impl Field {
         };
         self.starting = true;
         cx.notify();
-        let (draft, picks) = (key("draft", &self.scope), key("picks", &self.scope));
+        let [draft, picks, branch] = ["draft", "picks", "branch"].map(|k| key(k, &self.scope));
+        let own = ui_state::value(&branch, cx).cloned();
+        let named = self.plan.own.clone();
         let scope = Workspace::get(cx).scope().clone();
         let begun = chat::begin(scope, start, cx);
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        let sent = text.clone();
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        kernel::spawn(cx, async move |cx| {
             let begun = begun.await;
-            // The page may be closed by now.
-            cx.update(|_, cx| {
+            // The page and its window may be gone by now.
+            cx.update(|cx| {
                 if begun && ui_state::get(&draft, cx).is_some_and(|d: String| d.trim() == text) {
                     ui_state::remove(&draft, cx);
                     ui_state::remove(&picks, cx);
                 }
-            })
-            .ok();
-            this.update_in(cx, |this, window, cx| {
+                if begun && ui_state::value(&branch, cx) == own.as_ref() {
+                    ui_state::remove(&branch, cx);
+                }
+            });
+            let done = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.starting = false;
-                // An issue may have come under it for the next one.
+                // What came meanwhile, a branch or an issue under the words, is of the next one.
+                if begun && this.plan.own == named {
+                    this.forget_branch(cx);
+                }
                 let now = this.text.read(cx).value().trim().to_owned();
-                if let Some(rest) = now.strip_prefix(&text).filter(|_| begun) {
+                if let Some(rest) = now.strip_prefix(&sent).filter(|_| begun) {
                     if rest.is_empty() {
-                        this.forget_branch(cx);
                         this.picked.clear();
                         this.follow(cx);
                     }
                     this.put(rest.trim().to_owned(), window, cx);
                 }
                 cx.notify();
-            })
-            .ok();
+            };
+            _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| done(this, window, cx))
+            });
         })
         .detach();
     }

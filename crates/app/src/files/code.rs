@@ -11,8 +11,8 @@ use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, point, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 use kit::input::{Position, RopeExt};
 
@@ -50,6 +50,8 @@ pub(super) struct Code {
     center: Option<u32>,
     restored: Option<ViewPosition>,
     file: Option<(Scope, FileSource)>,
+    /// Which file the text is of.
+    path: SharedString,
     /// Whether it can be edited at all.
     editable: bool,
     /// Whether it is in Edit and not in Read, once it was opened.
@@ -95,6 +97,7 @@ impl Code {
             center: None,
             restored: None,
             file: None,
+            path: SharedString::default(),
             editable: false,
             edit: None,
             dirty: false,
@@ -159,7 +162,8 @@ impl Code {
         PluginFile::bar(&self.plugin, cx)
     }
 
-    fn sync_wrap(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.path = path.to_owned().into();
         let wraps = content::wraps_path(path);
         self.editor
             .update(cx, |editor, cx| editor.set_soft_wrap(wraps, window, cx));
@@ -306,7 +310,7 @@ impl Code {
             .map(|disk| disk.map(String::from));
         self.disk = draft.base;
         self.dirty = true;
-        self.sync_wrap(path, window, cx);
+        self.set_path(path, window, cx);
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
@@ -349,7 +353,7 @@ impl Code {
         self.disk = text.map(String::from);
         self.external = None;
         self.compare = None;
-        self.sync_wrap(path, window, cx);
+        self.set_path(path, window, cx);
         let text = text.unwrap_or_default();
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
@@ -595,6 +599,7 @@ impl Code {
         let (run, press) = (self.plugin.clone(), self.plugin.clone());
         let history = self.history;
         let mut editor = code("Text of the file", &self.editor)
+            .file(self.path.clone())
             .editable(self.editing())
             .notes(p.notes())
             .menu(move |menu, cx| {

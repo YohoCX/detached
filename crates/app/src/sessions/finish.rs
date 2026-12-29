@@ -35,43 +35,39 @@ const PATIENCE: Duration = Duration::from_secs(3);
 
 pub(super) const FIELDS: [&str; 4] = ["Goal", "Result", "Checks", "What remains"];
 
-/// Holds the sheet over the window.
-struct Finish(Option<Entity<Sheet>>);
+/// The missions being finished; the first that has something to say is over the window.
+struct Finish(Vec<Entity<Sheet>>);
 
 pub(super) fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
-    let view = cx.new(|_| Finish(None));
+    let view = cx.new(|_| Finish(vec![]));
     set_own(view.downgrade(), cx);
     view.into()
 }
 
 /// Finishes the mission, or every mission of the workspace; asks only when something is left.
 pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
-    if is_busy(cx) {
-        return;
-    }
     let target = session.map_or(Target::Workspace, Target::Session);
-    let sheet = cx.new(|cx| Sheet::new(target, window, cx));
-    set(Some(sheet), cx);
-}
-
-fn close(cx: &mut App) {
-    set(None, cx);
-}
-
-fn is_busy(cx: &App) -> bool {
-    let shown = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
-    let sheet = shown.and_then(|shown| shown.read(cx).0.clone());
-    sheet.is_some_and(|sheet| sheet.read(cx).busy)
-}
-
-fn set(sheet: Option<Entity<Sheet>>, cx: &mut App) {
-    let shown = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
-    if let Some(shown) = shown {
-        shown.update(cx, |shown, cx| {
-            shown.0 = sheet;
-            cx.notify();
-        });
+    let Some(all) = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade) else {
+        return;
+    };
+    let here = Workspace::get(cx).scope().id().clone();
+    let meets = |sheet: &Sheet| {
+        let both = [&sheet.target, &target];
+        *sheet.scope.id() == here && (both[0] == both[1] || both.contains(&&Target::Workspace))
+    };
+    let (mut others, now) = (all.read(cx).0.iter(), &*cx);
+    if others.any(|s| s.read(now).busy && meets(s.read(now))) {
+        return activity::say("It is being finished already", false, cx);
     }
+    let sheet = cx.new(|cx| Sheet::new(target.clone(), window, cx));
+    all.update(cx, |all, cx| {
+        all.0.retain(|other| {
+            let other = other.read(cx);
+            other.busy || !other.shown && !meets(other)
+        });
+        all.0.push(sheet);
+        cx.notify();
+    });
 }
 
 struct Sheet {
@@ -137,7 +133,9 @@ impl Sheet {
             _patience: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 let _ = this.update(cx, |sheet, cx| {
-                    sheet.shown |= !sheet.busy;
+                    if !sheet.busy {
+                        sheet.show(cx);
+                    }
                     cx.notify();
                 });
             }),
@@ -215,7 +213,7 @@ impl Sheet {
                     }
                     Err(error) => {
                         sheet.error = Some(error.to_string());
-                        sheet.shown = true;
+                        sheet.show(cx);
                     }
                 }
                 sheet.decide(window, cx);
@@ -271,7 +269,7 @@ impl Sheet {
         }
         let asks = self.target != Target::Workspace && self.scope.is_connected();
         if !asks || self.pending().is_some() || !self.left(cx).is_empty() {
-            self.shown = true;
+            self.show(cx);
         } else if self.stock.ready(&self.scope, cx) {
             self.run(window, cx);
         }
@@ -290,7 +288,8 @@ impl Sheet {
         }
         let mut works = plan::blockers(self.scope.id(), &self.target, cx).into_iter();
         if let Some(why) = works.next() {
-            (self.error, self.shown) = (Some(format!("Still at work: {why}")), true);
+            self.error = Some(format!("Still at work: {why}"));
+            self.show(cx);
             return cx.notify();
         }
         let begin = Edit::Begin {
@@ -320,12 +319,12 @@ impl Sheet {
                         for file in kept {
                             drafts::say_kept(file, cx);
                         }
-                        close(cx);
+                        sheet.close(cx);
                     }
                     Err(e) => {
                         sheet.kept = kept;
                         sheet.error = Some(e.to_string());
-                        sheet.shown = true;
+                        sheet.show(cx);
                     }
                 }
                 cx.notify();
@@ -345,7 +344,34 @@ impl Sheet {
             })
             .detach();
         }
-        close(cx);
+        self.close(cx);
+    }
+
+    /// Comes over the window, behind those that are there already.
+    fn show(&mut self, cx: &mut Context<Self>) {
+        let all = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
+        if let Some(all) = all.filter(|_| !self.shown) {
+            let own = cx.entity_id();
+            all.update(cx, |all, cx| {
+                if let Some(at) = all.0.iter().position(|sheet| sheet.entity_id() == own) {
+                    let sheet = all.0.remove(at);
+                    all.0.push(sheet);
+                }
+                cx.notify();
+            });
+        }
+        self.shown = true;
+    }
+
+    fn close(&self, cx: &mut Context<Self>) {
+        let own = cx.entity_id();
+        let all = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
+        if let Some(all) = all {
+            all.update(cx, |all, cx| {
+                all.0.retain(|sheet| sheet.entity_id() != own);
+                cx.notify();
+            });
+        }
     }
 
     fn summary(&self, cx: &App) -> Summary {

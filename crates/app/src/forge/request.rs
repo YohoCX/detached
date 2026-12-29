@@ -546,6 +546,7 @@ impl Form {
         if self.jira_move.as_ref().is_some_and(|to| to.key == key) {
             return;
         }
+        self.jira_move = None;
         let Some(detail) = chip.detail.filter(|d| !d.transitions.is_empty()) else {
             return;
         };

@@ -787,13 +787,13 @@ fn a_plugin_that_waits_does_not_hold_up_what_reads_its_files() {
 
     let files = &sb.state.plugin_files;
     let sends = files.enter(&plugin, None);
-    assert_eq!(files.question(None, "dummy"), None);
+    assert_eq!(files.question(&plugin), None);
     let asks = files.enter(
         &plugin,
         Some("Send TOKEN to https://api.example.com".into()),
     );
     drop(sends);
-    let question = files.question(Some("ws"), "dummy");
+    let question = files.question(&plugin);
     assert_eq!(
         question.as_deref(),
         Some("Send TOKEN to https://api.example.com")
@@ -803,7 +803,7 @@ fn a_plugin_that_waits_does_not_hold_up_what_reads_its_files() {
     let unknown = read(&repo.join("b.demo"), "run ping\n").unwrap();
     assert!(unknown.late && unknown.marks.is_empty());
     drop(asks);
-    assert_eq!(files.question(None, "dummy"), None);
+    assert_eq!(files.question(&plugin), None);
     let after = read(&path, "run changed\n").unwrap();
     assert!(!after.late && after.marks[0].title == "changed");
 }

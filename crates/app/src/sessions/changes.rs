@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
-use kernel::own::{Own, set_own, take_own};
+use kernel::own::{Own, set_own};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::ui_state;
@@ -148,6 +148,8 @@ struct Changes {
     from: From,
     /// Whose files these are.
     of: String,
+    /// The mission in whose panel it stands: every open one has such a view.
+    at: String,
     repos: Vec<RepoChanges>,
     /// The one repository shown.
     only: Option<String>,
@@ -171,6 +173,11 @@ struct Changes {
 
 fn follow(this: &mut Changes, cx: &mut Context<Changes>) {
     this.follow(cx);
+}
+
+fn mission_key(cx: &App) -> String {
+    let w = Workspace::get(cx);
+    w.scope().id().ui_key("changes", &[w.session_id()])
 }
 
 fn place(file: &ChangedFile) -> String {
@@ -203,6 +210,7 @@ impl Changes {
         Self {
             from: From::Base,
             of: String::new(),
+            at: mission_key(cx),
             repos: Vec::new(),
             only: None,
             fixed: false,
@@ -229,8 +237,7 @@ impl Changes {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        let of = w.scope().id().ui_key("changes", &[w.session_id()]);
+        let of = mission_key(cx);
         if self.of != of {
             self.of = of;
             self.anew = true;
@@ -270,39 +277,6 @@ impl Changes {
         }
         self.count_seen(cx);
         cx.notify();
-    }
-
-    /// Takes what another view asked for.
-    fn take(&mut self, cx: &mut Context<Self>) {
-        let Some(want) = take_own::<Want>(cx) else {
-            return;
-        };
-        self.anew = true;
-        let doc = match want {
-            Want::All => {
-                self.only = None;
-                return self.compare(From::Base, cx);
-            }
-            Want::File(doc) => doc,
-            Want::Repo(repo) => {
-                let status = Repo::get(cx, &repo).and_then(Repo::status);
-                let from = match status.is_some_and(|s| s.changes.is_empty()) {
-                    true => From::Base,
-                    false => From::Commit,
-                };
-                return self.show_only(repo, from, cx);
-            }
-            Want::Work(repo) => return self.show_only(repo, From::Base, cx),
-        };
-        let from = match (&doc.left, &doc.right) {
-            (files::Side::Head, _) => From::Commit,
-            (_, files::Side::Worktree) => From::Base,
-            _ => From::Turn,
-        };
-        self.from = from;
-        self.only = None;
-        self.follow(cx);
-        self.pick(Some(doc), cx);
     }
 
     fn compare(&mut self, from: From, cx: &mut Context<Self>) {

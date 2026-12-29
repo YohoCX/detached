@@ -249,7 +249,7 @@ pub(crate) fn loaded_rounds_in<'a>(cx: &'a App, scope: &ScopeId, repo: &str) -> 
     value.value.as_ref().filter(|_| value.error.is_none())
 }
 
-pub(crate) fn rounds_in(
+pub fn rounds_in(
     cx: &mut App,
     scope: Scope,
     repo: &str,

@@ -189,7 +189,7 @@ everywhere!(
         me.press("import, no value");
         me.sees("Save to dev");
         me.types("seventh");
-        let busy = me.has_no_free_thread();
+        let busy = me.work_waits();
         me.press("Only this time");
         me.cannot("Only this time");
         drop(busy);

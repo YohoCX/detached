@@ -1,4 +1,4 @@
-//! How full the context is.
+//! What fills the context, as the CLI counts it.
 
 use std::sync::Arc;
 
@@ -8,14 +8,21 @@ use super::{Client, text};
 use crate::backend::{ContextPart, Piece, Update};
 
 impl Client {
-    /// Asks for it and tells it; `then` runs also when the agent does not know.
+    /// Asks for it and tells it, unless another turn began since; `then` runs also without an
+    /// answer.
     pub(super) fn ask_context(
-        &self,
+        self: &Arc<Self>,
         cost: Option<f64>,
         then: impl FnOnce(&Arc<Self>) + Send + 'static,
     ) {
+        let ends = self.state.lock().unwrap().ends;
         self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
+            let later = {
+                let st = c.state.lock().unwrap();
+                st.busy || st.ends != ends
+            };
             match r {
+                Ok(_) if later => {}
                 Ok(u) => {
                     let parts = u["categories"].as_array().into_iter().flatten();
                     let parts = parts

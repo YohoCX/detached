@@ -252,6 +252,11 @@ fn place(cx: &App) -> At {
     (w.scope().id().clone(), w.session_id().into(), page)
 }
 
+/// Whether something stands over the page.
+fn is_over(cx: &App) -> bool {
+    crate::window::main_window(cx).is_some_and(|w| pages::is_floating_in(w.window_id(), cx))
+}
+
 pub(super) fn opening(
     scope: Scope,
     open: OpenChat,
@@ -269,7 +274,7 @@ pub(super) fn opening(
         OpenChat::GoOn(_) | OpenChat::Start(_) => "The mission",
         _ => "The chat",
     };
-    let from = place(cx);
+    let (from, was_over) = (place(cx), is_over(cx));
     let done = scope.open_chat(cx, open);
     let open = async move |cx: &mut gpui_kit::AsyncApp| {
         let done = done.await;
@@ -303,7 +308,8 @@ pub(super) fn opening(
                     let now = place(cx);
                     let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
                     let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
-                    come(&chat, now.2.as_ref().is_none_or(shows), &from, &now, cx);
+                    let shows = now.2.as_ref().is_none_or(shows) && (was_over || !is_over(cx));
+                    come(&chat, shows, &from, &now, cx);
                 }
             });
             return true;
@@ -318,7 +324,8 @@ pub(super) fn opening(
                 super::session::seed_draft(&chat, draft, cx);
             }
             let now = place(cx);
-            come(&chat, now == from, &from, &now, cx);
+            let shows = now == from && (was_over || !is_over(cx));
+            come(&chat, shows, &from, &now, cx);
         };
         match select(coming, late).await {
             Either::Left((chat, _)) => cx.update(|cx| shows(chat, cx)),

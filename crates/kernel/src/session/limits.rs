@@ -174,6 +174,7 @@ impl Session {
 
     /// With a model that no full limit counts, what the limit held goes on.
     pub(crate) fn model_picked(&mut self, model: &str, cx: &mut Context<Self>) {
+        self._model_check = None;
         let Some(at) = self.limited_until() else {
             return;
         };
@@ -183,7 +184,7 @@ impl Session {
             |windows, model, now| (!limits::used_up(windows, model, now)).then_some(()),
             cx,
         );
-        self.task(cx, async move |this, cx| {
+        self._model_check = Some(crate::spawn_entity(cx, async move |this, cx| {
             if free.await.is_none() {
                 return;
             }
@@ -198,7 +199,7 @@ impl Session {
                 cx.notify();
             })
             .ok();
-        });
+        }));
     }
 }
 

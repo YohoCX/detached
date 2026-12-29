@@ -180,11 +180,15 @@ impl Pane {
             doc.path.replace('/', " / "),
             was.map_or(String::new(), |was| format!(", was {was}"))
         );
+        let patch = self.patch.read(cx);
+        let next = patch.doc.as_ref().filter(|next| *next != doc);
+        // The buttons are for the file picked last, also while the one before is still shown.
+        let picked = next.unwrap_or(doc);
         let at = Location {
-            repo: doc.repo.clone(),
+            repo: picked.repo.clone(),
             rev: None,
-            path: doc.path.clone(),
-            line: self.at(cx),
+            path: picked.path.clone(),
+            line: self.at(cx).filter(|_| next.is_none()),
             doc: None,
         };
         let edit = self.pictures.is_none().then(|| {
@@ -195,8 +199,12 @@ impl Pane {
                     panel::open_doc(Doc::File(at.clone()), window, cx);
                 })
         });
-        let whole = doc.clone();
-        let same = self.patch.read(cx).same_text();
+        let whole = picked.clone();
+        let reads = next.map(|next| {
+            let name = next.path.rsplit('/').next().unwrap_or_default();
+            small(format!("Reading {name}…")).faint()
+        });
+        let same = patch.same_text();
         row()
             .flex_none()
             .h(height::code_head())
@@ -212,6 +220,7 @@ impl Pane {
                     .tooltip(tip(place.clone()))
                     .child(small(place).dim().elides_middle()),
             )
+            .children(reads)
             .children(same.then(|| small("Only its mode or line endings changed").faint()))
             .children(edit)
             .child(
@@ -331,9 +340,11 @@ fn counted(patch: &str) -> String {
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = column().id("changes.diff").size_full().gap_0();
-        let Some(doc) = self.patch.read(cx).doc.clone() else {
+        let patch = self.patch.read(cx);
+        let Some(next) = &patch.doc else {
             return pane.test_support();
         };
+        let doc = patch.shown_of.as_ref().unwrap_or(next).clone();
         let lines = match &self.patch.read(cx).of {
             Some(FilePatch::Patch(text)) => counted(text),
             _ => String::new(),

@@ -90,6 +90,8 @@ pub struct Pipelines {
     /// be a secret.
     left: HashMap<(ScopeId, String), run::RunForm>,
     first_shown: bool,
+    /// Counts the acts and the repositories left, so an answer knows whether it still belongs here.
+    act_seq: u64,
     /// Reads what a run needs, for the form.
     asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -135,6 +137,7 @@ impl Pipelines {
             run: None,
             left: HashMap::new(),
             first_shown: false,
+            act_seq: 0,
             asking: None,
             _subscriptions: subscriptions,
         };
@@ -230,6 +233,7 @@ impl Pipelines {
             self.jobs.clear();
             self.note = None;
             self.busy = false;
+            self.act_seq += 1;
         } else if all_changed {
             self.expanded.clear();
             self.jobs.clear();
@@ -432,7 +436,8 @@ impl Pipelines {
         }
         (self.busy, self.note) = (true, None);
         cx.notify();
-        let scope = self.scope.id().clone();
+        self.act_seq += 1;
+        let (scope, seq) = (self.scope.id().clone(), self.act_seq);
         let start = matches!(edit, ForgeEdit::Run(_));
         let failure = match &edit {
             ForgeEdit::Run(_) => "Could not start pipeline",
@@ -446,9 +451,9 @@ impl Pipelines {
                 _ = this.update(cx, |this, cx| {
                     if start {
                         // The form may have been left meanwhile.
-                        this.left.remove(&(scope.clone(), repo.clone()));
+                        this.left.remove(&(scope, repo.clone()));
                     }
-                    if this.scope.id() != &scope {
+                    if this.act_seq != seq {
                         return;
                     }
                     this.busy = false;
@@ -465,7 +470,7 @@ impl Pipelines {
                 return;
             };
             crate::tell(&this, cx, format!("{failure}: {e}"), |this, _, cx| {
-                let here = this.scope.id() == &scope;
+                let here = this.act_seq == seq;
                 if here {
                     (this.busy, this.note) = (false, Some(e.to_string()));
                     cx.notify();

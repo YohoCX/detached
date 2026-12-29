@@ -38,6 +38,8 @@ pub(crate) struct Patch {
     pub(crate) whole: bool,
     /// The line to open at in place of the first change.
     at: Option<Line>,
+    /// The file whose text is shown, until that of `doc` is read.
+    pub(crate) shown_of: Option<DiffDoc>,
     _read: Task<()>,
 }
 
@@ -104,6 +106,7 @@ impl Patch {
             changes: Rc::default(),
             whole: false,
             at: None,
+            shown_of: None,
             _read: Task::ready(()),
         }
     }
@@ -176,6 +179,7 @@ impl Patch {
         let Some(patch) = loaded.value.clone() else {
             if let Some(error) = &loaded.error {
                 self.shown = Shown::Words(error.clone().into());
+                self.shown_of = self.doc.clone();
             }
             return;
         };
@@ -205,6 +209,7 @@ impl Patch {
         self.whole = matches!(&patch, FilePatch::Patch(text)
             if gone(text) || head(text).any(|line| line == "--- /dev/null"));
         self.of = Some(patch);
+        self.shown_of = self.doc.clone();
         self.changes = Rc::new(changes);
         self.shown = match file {
             Ok(file) => {

@@ -1,13 +1,52 @@
 //! The files whose changes are open, in the order of their tabs.
 
 use gpui_kit::Context;
+use kernel::own::take_own;
+use kernel::repo::Repo;
 use kernel::ui_state;
 use kit::fmt::natural;
 
-use super::{Changes, place};
+use super::{Changes, From, Want, mission_key, place};
+use crate::files;
 use crate::sessions::changed::ChangedFile;
 
 impl Changes {
+    /// Takes what another view asked for.
+    pub(super) fn take(&mut self, cx: &mut Context<Self>) {
+        if self.at != mission_key(cx) {
+            return;
+        }
+        let Some(want) = take_own::<Want>(cx) else {
+            return;
+        };
+        self.anew = true;
+        let doc = match want {
+            Want::All => {
+                self.only = None;
+                return self.compare(From::Base, cx);
+            }
+            Want::File(doc) => doc,
+            Want::Repo(repo) => {
+                let status = Repo::get(cx, &repo).and_then(Repo::status);
+                let from = match status.is_some_and(|s| s.changes.is_empty()) {
+                    true => From::Base,
+                    false => From::Commit,
+                };
+                return self.show_only(repo, from, cx);
+            }
+            Want::Work(repo) => return self.show_only(repo, From::Base, cx),
+        };
+        let from = match (&doc.left, &doc.right) {
+            (files::Side::Head, _) => From::Commit,
+            (_, files::Side::Worktree) => From::Base,
+            _ => From::Turn,
+        };
+        self.from = from;
+        self.only = None;
+        self.follow(cx);
+        self.pick(Some(doc), cx);
+    }
+
     /// Goes `by` files up or down the list, also from one that has gone from it.
     pub(super) fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let all: Vec<_> = self

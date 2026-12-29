@@ -218,3 +218,14 @@ fn the_time_of_an_older_host_shows_without_a_try(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn a_free_model_picked_for_a_moment_takes_no_limit_away(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, until) = limited(&f, Mode::Ask, cx);
+    full(&f, &chat, "Week Opus", &["opus"], cx);
+    chat.update(cx, |c, cx| c.set(Setting::Model("sonnet".into()), cx))
+        .unwrap();
+    pick(&chat, "opus", cx);
+    assert_eq!(cx.read(|cx| out_until(&chat, cx)), Some(until));
+}

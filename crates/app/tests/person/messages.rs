@@ -558,3 +558,22 @@ fn a_message_after_one_that_did_not_arrive_stays_in_the_box() {
     me.finds_written("Then this");
     me.sees_no("You: Then this");
 }
+
+everywhere!(
+    a_message_removed_twice_can_come_back_as_long_again,
+    |place| {
+        let words = "Retry payments\nfake: say Payments wait; wait gate";
+        let me = &mut begins_to(place, words, "{}");
+        me.sees("Payments wait");
+        me.says("Refunds too");
+        me.press("Remove");
+        me.sees("Undo");
+        me.waits(6);
+        me.press("Undo");
+        me.press("Remove");
+        me.sees("Undo");
+        me.waits(6);
+        me.press("Undo");
+        me.sees("Refunds too");
+    }
+);

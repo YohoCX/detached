@@ -161,26 +161,7 @@ impl Form {
                 cx.notify();
             }
         });
-        let waiting_status = branch.is_empty()
-            && Repo::get_in(cx, scope.id(), &repo).is_some_and(|r| r.status().is_none());
-        let _repo = waiting_status
-            .then(|| Workspace::get(cx).repo_in(scope.id(), &repo).cloned())
-            .flatten()
-            .map(|entity| {
-                cx.observe(&entity, |f: &mut Form, repo, cx| {
-                    let Some(current) = repo.read(cx).status().map(|s| s.branch.clone()) else {
-                        return;
-                    };
-                    f._repo = None;
-                    if !f.branch.is_empty() {
-                        return;
-                    }
-                    f.branch = current.unwrap_or_default();
-                    if f.kind != 1 && f.typing.is_none() {
-                        f.check(cx);
-                    }
-                })
-            });
+        let _repo = Self::branch_comes(&scope, &repo, cx);
         let quota = kernel::session::limits::get(cx, scope.clone());
         let settings = Settings::entity_in(cx, scope.id()).unwrap_or(Settings::global(cx));
         let mut f = Form {
@@ -188,7 +169,7 @@ impl Form {
             base,
             item,
             budget,
-            rounds: Interest::view(kernel::council::rounds(cx, &repo), cx),
+            rounds: Self::rounds_of(&scope, &repo, cx),
             main: Self::main_of(&scope, &repo, cx),
             repo,
             scope,
@@ -395,13 +376,40 @@ impl Form {
         self.rounds.read(cx).value.as_ref()?.estimate(self.mode)
     }
 
+    fn rounds_of(scope: &Scope, repo: &str, cx: &mut Context<Self>) -> Interest<Rounds> {
+        let rounds = kernel::council::rounds_in(cx, scope.clone(), repo, false);
+        Interest::view(rounds, cx)
+    }
+
+    /// Takes the branch of `repo` once its status is read, when it is not yet.
+    fn branch_comes(scope: &Scope, repo: &str, cx: &mut Context<Self>) -> Option<Subscription> {
+        let entity = Workspace::get(cx).repo_in(scope.id(), repo)?.clone();
+        if entity.read(cx).status().is_some() {
+            return None;
+        }
+        Some(cx.observe(&entity, |f: &mut Form, repo, cx| {
+            let Some(current) = repo.read(cx).status().map(|s| s.branch.clone()) else {
+                return;
+            };
+            f._repo = None;
+            if !f.branch.is_empty() {
+                return;
+            }
+            f.branch = current.unwrap_or_default();
+            if f.kind != 1 && f.typing.is_none() {
+                f.check(cx);
+            }
+        }))
+    }
+
     fn switch_repo(&mut self, repo: String, cx: &mut Context<Self>) {
         if self.busy || self.repo == repo {
             return;
         }
-        self._repo = None;
+        self._repo = Self::branch_comes(&self.scope, &repo, cx);
         self.repo = repo;
-        self.rounds = Interest::view(kernel::council::rounds(cx, &self.repo), cx);
+        self.base.clear();
+        self.rounds = Self::rounds_of(&self.scope, &self.repo, cx);
         self.main = Self::main_of(&self.scope, &self.repo, cx);
         self.branch = repo_branch(cx, self.scope.id(), &self.repo);
         self.check(cx);

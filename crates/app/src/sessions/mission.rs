@@ -174,7 +174,6 @@ impl Mission {
             .map(|id| workset::overlaps(cx, &id));
         if self.overlaps.as_ref().map(Interest::resource) != overlaps.as_ref() {
             self.overlaps = overlaps.map(|o| Interest::shared_view(o, cx));
-            self.message = false;
         }
         self.tasks.follow(cx);
         self.councils.follow(cx);

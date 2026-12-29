@@ -339,9 +339,9 @@ impl Processes {
         let task = self.scope.edit_process(cx, repo.clone(), edit);
         let job = self.job;
         self.error = None;
-        let form = self.form.as_mut().filter(|_| is_form).map(|f| {
+        let sent = self.form.as_mut().filter(|_| is_form).map(|f| {
             (f.conflict, f.saving) = (None, true);
-            f.name.entity_id()
+            (f.name.entity_id(), f.definition(cx))
         });
         kernel::spawn_entity(cx, async move |this, cx| {
             let done = task.await;
@@ -361,19 +361,31 @@ impl Processes {
                     return;
                 }
                 this.busy.remove(&name);
-                let same_form = this.form.as_ref().map(|f| f.name.entity_id()) == form;
-                if let Some(f) = this.form.as_mut().filter(|_| same_form) {
+                let is_own = |f: &form::Form| {
+                    (sent.as_ref()).is_some_and(|(id, _)| f.name.entity_id() == *id)
+                };
+                let forms = [&mut this.form, &mut this.draft].into_iter().flatten();
+                for f in forms.filter(|f| is_own(f)) {
                     f.saving = false;
                 }
                 match done {
-                    Ok(()) if same_form => {
-                        if let Some(name) = select {
-                            this.selected = Some(name);
+                    Ok(()) => {
+                        if let Some((_, sent)) = &sent {
+                            // What was written in it since it was sent stays, to be saved next.
+                            for at in [&mut this.form, &mut this.draft] {
+                                if let Some(f) = at.as_mut().filter(|f| is_own(f)) {
+                                    match f.definition(cx) == *sent {
+                                        true => *at = None,
+                                        false => f.editing = Some(sent.clone()),
+                                    }
+                                }
+                            }
+                            if this.form.is_none() && select.is_some() {
+                                this.selected = select;
+                            }
                         }
-                        this.form = None;
                     }
-                    Ok(()) => {}
-                    Err(Error::ProcessExists(name)) if same_form && this.form.is_some() => {
+                    Err(Error::ProcessExists(name)) if this.form.as_ref().is_some_and(is_own) => {
                         if let Some(f) = &mut this.form
                             && f.name.read(cx).value().trim() == name
                         {
