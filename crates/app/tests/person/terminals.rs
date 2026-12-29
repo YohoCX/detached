@@ -316,8 +316,6 @@ fn reopening_the_window_keeps_remote_terminals_controllable_and_forgets_exited_o
 
     let reopened = app.update(|cx| detached_app::shell::open(cx).unwrap());
     me.cx = gpui_kit::VisualTestContext::from_window(reopened, &app);
-    me.goes_to("Machines");
-    me.press_by("Home", "Open");
     me.press("Terminal");
     me.sees("before-42");
     me.sees_no("Take terminal control");

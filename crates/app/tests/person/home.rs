@@ -884,14 +884,19 @@ everywhere!(
         me.goes_to("Home");
         me.press("Commit");
         me.sees("You: Commit the work that is not committed yet in web.");
+        // the menu shows each chat's last answer too
+        me.press("Hide the menu");
         assert_eq!(me.stands_still().times("Api answer"), 0);
+        me.press("Show the menu");
         me.goes_to("Api question");
+        me.press("Hide the menu");
         me.hears("Api answer");
         assert_eq!(
             me.stands_still()
                 .times("Commit the work that is not committed yet in web."),
             0
         );
+        me.press("Show the menu");
 
         me.goes_to("Home");
         me.press("New chat");
@@ -901,6 +906,7 @@ everywhere!(
         me.hears("All repos ready");
         me.goes_to("Home");
         me.press("Commit");
+        me.press("Hide the menu");
         me.sees("All repos ready");
         me.sees("You: Commit the work that is not committed yet in web.");
     }

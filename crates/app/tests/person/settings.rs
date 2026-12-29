@@ -944,6 +944,7 @@ fn a_context_menu_in_settings_blocks_page_navigation() {
     );
     me.key("escape");
     me.sees_no("Select all");
+    me.key("backspace");
     me.key("j");
     me.sees("While Detached is in the background");
 }
