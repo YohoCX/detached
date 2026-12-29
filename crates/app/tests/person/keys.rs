@@ -249,3 +249,20 @@ fn what_lay_over_the_page_gives_the_keyboard_back() {
     me.finds_written("one two three four");
 }
 
+#[test]
+fn a_file_that_is_only_read_takes_the_keyboard() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        sb.commit(&tree, "plan.md", "# The plan\n", "Plan");
+    });
+    me.goes_to("api work");
+    for (file, words) in [("plan.md", "The plan"), ("notes.txt", "As it was")] {
+        me.key("secondary-p");
+        me.types(file);
+        me.press_line(file);
+        me.sees(&format!("Close {file}"));
+        me.key("secondary-a");
+        me.key("secondary-c");
+        me.has_copied(words);
+    }
+}

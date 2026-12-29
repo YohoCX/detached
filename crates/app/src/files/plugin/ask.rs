@@ -31,14 +31,14 @@ pub(super) struct Side {
 }
 
 /// The place of a control pressed at `at`, for what opens under it.
-fn under(at: Point<Pixels>) -> Bounds<Pixels> {
+pub(super) fn under(at: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::centered_at(at, size(px(0.), height::control()))
 }
 
 impl PluginFile {
     pub(super) fn asked(&mut self, event: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            FormEvent::Send(line, at) => self.run_line(*line, *at, window, cx),
+            FormEvent::Send(line, at) => self.run_line(*line, under(*at), window, cx),
             FormEvent::Stop => self.cancel_run(cx),
             FormEvent::Show(line) => {
                 let mark = MarkId::at(&self.marks(), *line);
@@ -60,7 +60,7 @@ impl PluginFile {
     pub(super) fn run_line(
         &mut self,
         line: u32,
-        at: Point<Pixels>,
+        by: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -70,7 +70,7 @@ impl PluginFile {
         };
         match lacks.is_empty() {
             true => self.run_known(line, cx),
-            false => self.ask(&lacks, under(at), Some(line), window, cx),
+            false => self.ask(&lacks, by, Some(line), window, cx),
         }
     }
 

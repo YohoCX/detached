@@ -14,6 +14,7 @@ use kit::input::{Position, RopeExt};
 use super::content::{self, Loaded, TabContent};
 use super::form::Form;
 use super::plugin::PluginFile;
+use super::result::PaneEvent;
 use crate::dock::ViewPosition;
 use crate::keymap;
 use kernel::blocking;
@@ -61,7 +62,7 @@ pub(super) struct Code {
     /// Whether the history of its lines can be shown.
     history: bool,
     plugin: Entity<PluginFile>,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 impl Code {
@@ -79,6 +80,10 @@ impl Code {
             }
         });
         let plugin_sub = cx.observe(&plugin, |_, _, cx| cx.notify());
+        // What was pressed there is gone.
+        let pane = cx.subscribe_in(&plugin, window, |this, _, _: &PaneEvent, window, cx| {
+            this.focus(window, cx);
+        });
         let edit_line = cx.subscribe(&plugin, |_, _, e: &EditLine, cx| cx.emit(*e));
         Code {
             editor,
@@ -97,7 +102,7 @@ impl Code {
             reload_requested: false,
             history: false,
             plugin,
-            _subs: [change, plugin_sub, edit_line],
+            _subs: [change, plugin_sub, pane, edit_line],
         }
     }
 
@@ -514,17 +519,15 @@ impl Code {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> gpui_kit::FocusHandle {
-        match &self.compare {
-            Some(diff) => diff.read(cx).focus_handle(cx),
-            None => self.editor.read(cx).focus_handle(cx),
+        match (&self.compare, self.form(cx)) {
+            (Some(diff), _) => diff.read(cx).focus_handle(cx),
+            (None, Some(form)) => form.focus_handle(cx),
+            (None, None) => self.editor.read(cx).focus_handle(cx),
         }
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        match &self.compare {
-            Some(diff) => window.focus(&diff.focus_handle(cx), cx),
-            None => self.editor.update(cx, |e, cx| e.focus(window, cx)),
-        }
+        window.focus(&self.input_focus(cx), cx);
     }
 
     /// Only while there is something to save.

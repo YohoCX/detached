@@ -276,7 +276,7 @@ impl Fill {
         let picks = self.environment.is_none() && !self.environments.is_empty();
         let pick = picks.then(|| {
             let fill = cx.weak_entity();
-            environments("plugin.fill.env", &self.environments, move |name, cx| {
+            environments("plugin.fill.env", &self.environments, move |name, _, cx| {
                 fill.update(cx, |_, cx| cx.emit(FillEvent::Pick(name))).ok();
             })
         });

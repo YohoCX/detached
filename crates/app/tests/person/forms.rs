@@ -261,9 +261,12 @@ fn a_form_is_walked_with_the_keys_and_filled_from_its_text() {
     me.sizes(1400., 1400.);
     opens(me);
     me.press_words("One");
+    me.points_at("Home");
     for key in ["down", "down", "up", "secondary-enter"] {
         me.key(key);
     }
+    // It stands at its card, not at the mouse.
+    assert!(me.place_of("Only this time").x > px(400.));
     me.types("orders");
     me.key("enter");
     me.sees("second, secret");

@@ -8,7 +8,6 @@ use gpui_kit::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, relative,
 };
-use kit::TestSupportExt;
 use kit::Tone;
 use kit::basis::{Icon, code, column, divider, heading, raised, ring_inside, row, small};
 use kit::code::{card as code_card, lines};
@@ -17,6 +16,7 @@ use kit::fmt::{count, took};
 use kit::highlight::Language;
 use kit::patterns::list_row;
 use kit::tokens::{height, space, width};
+use kit::{ElementExt, TestSupportExt};
 
 use super::variables::{card_at, find, holds, tip as variable_tip};
 use super::{Form, FormEvent, Last, Running};
@@ -50,6 +50,10 @@ impl Form {
         let top = row()
             .items_start()
             .gap(space::MD)
+            .when(self.at == ix, |top| {
+                let spot = self.spot.clone();
+                top.on_prepaint(move |bounds, _, _| spot.set(bounds))
+            })
             .child(words)
             .child(self.send(card, lit, cx));
         let mut chips = 0;
@@ -115,8 +119,12 @@ impl Form {
             ));
             return send.into_any_element();
         };
-        let stop = icon_button("plugin.stop", Icon::Stop, "Cancel")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Stop)));
+        let stop = icon_button("plugin.stop", Icon::Stop, "Cancel").on_click(cx.listener(
+            |form, _, window, cx| {
+                form.focus.focus(window, cx);
+                cx.emit(FormEvent::Stop);
+            },
+        ));
         row()
             .flex_none()
             .gap(space::XS)

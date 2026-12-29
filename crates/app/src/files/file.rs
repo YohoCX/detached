@@ -263,7 +263,9 @@ impl FileView {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
-        (self.can_edit(cx) && self.preview.is_none()).then(|| self.code.read(cx).input_focus(cx))
+        let code =
+            || matches!(self.body, Body::Text { .. }).then(|| self.code.read(cx).input_focus(cx));
+        (self.preview.as_ref().map(|p| p.read(cx).focus_handle(cx))).or_else(code)
     }
 
     pub(super) fn position(&self, cx: &App) -> Option<crate::dock::ViewPosition> {
