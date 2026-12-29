@@ -61,6 +61,7 @@ pub struct FinishOutcome {
     pub set: Workset,
     pub removed: Vec<String>,
     pub already_gone: Vec<String>,
+    pub failed: Vec<(String, String)>,
 }
 
 struct FinishPlan {
@@ -150,11 +151,17 @@ pub fn finish_session(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<FinishOutcome> {
+    worktree::cancelled(cancel)?;
     let set = load(&path(core, ws, id)?)?;
     let plan = check_finish(core, ws, &set, force)?;
+    let mut set = archive(core, ws, id)?;
     let mut removed = vec![];
+    let mut failed = vec![];
     for (member, _) in plan.remove {
-        worktree::cancelled(cancel)?;
+        if let Err(e) = worktree::cancelled(cancel) {
+            failed.push((member.path, e.to_string()));
+            continue;
+        }
         let job = Job {
             ws,
             id,
@@ -162,23 +169,29 @@ pub fn finish_session(
             cancel,
             progress,
         };
-        let after = remove_checked(core, job, force, false, Some(&member))?;
-        if let Some(err) = after
-            .members
-            .iter()
-            .find(|m| m.repo == member.repo)
-            .and_then(|m| m.error.clone())
-        {
-            return Err(Error::Other(err));
+        match remove_checked(core, job, force, false, Some(&member)) {
+            Ok(after) => {
+                let err = after
+                    .members
+                    .iter()
+                    .find(|m| m.repo == member.repo)
+                    .and_then(|m| m.error.clone());
+                set = after;
+                if let Some(err) = err {
+                    failed.push((member.path, err));
+                } else {
+                    removed.push(member.path);
+                }
+            }
+            Err(e) => failed.push((member.path, e.to_string())),
         }
-        removed.push(member.path);
     }
-    let set = archive(core, ws, id)?;
     logger::info("mission", format!("{} is finished", told(&set)));
     Ok(FinishOutcome {
         set,
         removed,
         already_gone: plan.already_gone,
+        failed,
     })
 }
 

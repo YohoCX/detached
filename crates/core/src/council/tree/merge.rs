@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use super::remove;
+use super::{Left, finish, remove};
+use crate::council::record::Event;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Kind, Opts, out};
@@ -114,6 +115,30 @@ fn checkout_of(env: &Env, repo: &Path, branch: &str) -> Result<Option<PathBuf>> 
         .into_iter()
         .find(|t| t.branch.as_deref() == Some(branch));
     Ok(tree.map(|t| t.path))
+}
+
+/// Finishes one finder's tree, returning `Event::Kept` when anything stayed or could not be read.
+pub fn finish_finder(
+    core: &AppState,
+    repo: &Path,
+    cwd: &Path,
+    participant: String,
+    branch: String,
+    sha: &str,
+) -> Option<Event> {
+    match finish(core, repo, cwd, &branch, sha) {
+        Ok(Left::Nothing) => None,
+        Ok(left) => Some(Event::Kept {
+            participant,
+            branch,
+            dirty: left == Left::Dirty,
+        }),
+        Err(e) => Some(Event::Kept {
+            participant,
+            branch: format!("{branch} ({e})"),
+            dirty: true,
+        }),
+    }
 }
 
 /// Deletes a kept finder branch and its worktree, if it kept one.

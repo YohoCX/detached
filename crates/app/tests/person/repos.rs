@@ -156,6 +156,35 @@ everywhere!(
     }
 );
 
+everywhere!(a_failed_sync_clears_once_mended, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::behind(sb, "web");
+        sb.commit(&sb.path("repos/web"), "mine.txt", "mine\n", "Mine");
+        let lost = common::repo(sb, "lost");
+        let nowhere = sb.path("nowhere.git").display().to_string();
+        sb.git(&lost, &["remote", "add", "origin", &nowhere]);
+    });
+    me.goes_to("Repositories");
+    me.press("Fetch");
+    me.sees("the remote is unreachable");
+    me.sees("Needs a hand 1");
+    me.menu_of("web");
+    me.press_by("Branches", "Pull");
+    me.sees("Diverged (↑1 ↓1), not updated");
+    me.sees("Needs a hand 2");
+    let web = me.sb.path("repos/web");
+    me.sb.git(&web, &["reset", "--hard", "origin/main"]);
+    me.sees("Needs a hand 1");
+    let lost = me.sb.path("repos/lost");
+    let origin = me.sb.path("web.git").display().to_string();
+    me.sb.git(&lost, &["remote", "set-url", "origin", &origin]);
+    me.menu_of("lost");
+    me.press_by("Branches", "Fetch");
+    me.sees_no("Needs a hand 1");
+    me.press("Needs a hand");
+    me.sees("Nothing needs a hand.");
+});
+
 everywhere!(a_fetch_that_hangs_is_seen_and_stopped, |place| {
     // Takes connections and never answers.
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

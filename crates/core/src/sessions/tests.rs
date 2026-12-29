@@ -1657,6 +1657,53 @@ fn finish_session_removes_clean_worktree_refuses_dirty_until_forced_and_archives
 }
 
 #[test]
+fn finish_session_archives_first_and_reports_worktrees_that_could_not_be_removed() {
+    use crate::store::{Files, Kind, RepoStore};
+
+    let sb = Sandbox::new();
+    let api = sb.clone_pair("api");
+    let web = sb.clone_pair("web");
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    for repo in [&api, &web] {
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+    }
+    let wt_api = sb.path("wt-api").display().to_string();
+    let wt_web = sb.path("wt-web").display().to_string();
+    sb.git(&api, &["worktree", "add", "-qb", "feat", &wt_api]);
+    sb.git(&web, &["worktree", "add", "-qb", "feat", &wt_web]);
+    let files: Files = [(PathBuf::new(), b"teardown = \"exit 1\"\n".to_vec())].into();
+    RepoStore::open(&sb.state, &web)
+        .unwrap()
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
+    let set = adopt(&sb.state, &ws, "Multi", &[wt_api.clone(), wt_web.clone()]).unwrap();
+    let cancel = crate::state::Cancel::default();
+
+    let outcome = finish_session(&sb.state, &ws, &set.id, false, &cancel, &|_| {}).unwrap();
+    assert!(outcome.set.archived.is_some());
+    assert!(get(&sb.state, &ws, &set.id).unwrap().archived.is_some());
+    assert_eq!(outcome.removed, vec![wt_api.clone()]);
+    assert!(!Path::new(&wt_api).exists());
+    assert_eq!(outcome.failed.len(), 1);
+    assert_eq!(outcome.failed[0].0, wt_web);
+    assert!(
+        outcome.failed[0].1.contains("Teardown"),
+        "{:?}",
+        outcome.failed
+    );
+    assert!(Path::new(&wt_web).exists());
+    let failed = outcome
+        .set
+        .members
+        .iter()
+        .find(|m| m.path == wt_web)
+        .unwrap();
+    assert!(failed.error.is_some());
+}
+
+#[test]
 fn archiving_a_session_whose_worktree_is_already_gone_releases_the_claim() {
     let (sb, ws, _, path) = setup();
     let set = adopt(&sb.state, &ws, "Gone", std::slice::from_ref(&path)).unwrap();

@@ -2485,3 +2485,65 @@ fn ended_runs_past_the_cap_leave_councils_and_stay_queryable_from_disk(cx: &mut 
     };
     assert_eq!(query(other, &q, cx)["data"]["councils"], json!([]));
 }
+
+#[gpui::test]
+fn closing_an_interrupted_run_records_an_unreadable_finder_tree_as_kept(cx: &mut TestAppContext) {
+    use detached_core::council::record::{Event, Record, SCHEMA, Started, Subject};
+    use detached_core::council::{run, tree};
+
+    let f = boot(cx);
+    trust(&f);
+    f.list(cx);
+    let sha = git(&f, &["rev-parse", "feat"]).trim().to_owned();
+    let base_sha = git(&f, &["rev-parse", "main"]).trim().to_owned();
+    let dir = run::dir(&f.core, Path::new(&f.repo), "feat", "r1").unwrap();
+    let rec = Record::create(&dir).unwrap();
+    let started = Started {
+        subject: Subject {
+            repo: f.repo.clone(),
+            branch: "feat".into(),
+            remote: false,
+            base: "main".into(),
+            base_sha,
+            head_sha: sha,
+            of: Default::default(),
+        },
+        mode: "review".into(),
+        trusted: true,
+        seats: vec![],
+        prompts: Default::default(),
+        cli: None,
+        schema: SCHEMA,
+        limits: vec![],
+        priors: vec![],
+        untrusted: false,
+        budget: None,
+        codex: false,
+        ask: None,
+        depth: Default::default(),
+        lenses: vec![],
+        session: None,
+        who: Default::default(),
+    };
+    rec.append(record::now(), &Event::RunStarted(Box::new(started)))
+        .unwrap();
+    let finder = tree::trusted_root(&f.core, "r1").join("finders").join("f1");
+    std::fs::create_dir_all(&finder).unwrap();
+    std::fs::write(finder.join(".git"), "broken").unwrap();
+
+    let scope = cx.read(|cx| crate::workspace::Workspace::get(cx).local_id().clone());
+    let closed = cx.update(|cx| live::close_in(scope, &f.repo, "feat", "r1", cx));
+    cx.foreground_executor().block_test(closed).unwrap();
+
+    let state = State::replay(&record::read(&dir).unwrap());
+    assert_eq!(state.ended, Some(End::Interrupted));
+    assert_eq!(state.kept.len(), 1);
+    assert_eq!(state.kept[0].0, "f1");
+    assert!(
+        state.kept[0].1.starts_with("detached-run/r1/f1 ("),
+        "{:?}",
+        state.kept
+    );
+    assert!(state.kept[0].2);
+    assert!(finder.is_dir());
+}

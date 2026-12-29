@@ -472,12 +472,16 @@ pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
     if p.dev {
         return Err(other("Dev plugin is no longer linked"));
     }
+    let dir = home(state, p)?;
+    fs::symlink_metadata(&dir)?;
+    if valid(&p.manifest.id) {
+        crate::secrets::remove_plugin(state, &p.scope, &p.manifest.id)?;
+    }
     // Windows moves no folder that a program runs in.
     state.plugin_rpc.stop(&p.scope, &p.manifest.id);
     state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     {
         let settings = crate::settings::lock(state)?;
-        let dir = home(state, p)?;
         let lock = state.locks.get(&dir);
         let _guard = lock.lock().unwrap();
         let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
@@ -492,7 +496,6 @@ pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
     state.plugin_mcp.stop(&p.scope, &p.manifest.id);
     mcp::clear_cache(state, &p.scope, &p.manifest.id);
     log::clear(state, &p.scope, &p.manifest.id);
-    _ = crate::secrets::remove_plugin(state, &p.scope, &p.manifest.id);
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use detached_core::sessions::Workset;
 use detached_core::settings;
 use detached_core::types::{RepoInfo, RepoStatus};
 use gpui_kit::App;
-use kernel::repo::{Outcome, Repo};
+use kernel::repo::{Repo, SyncError};
 use kernel::workset::tasks::Tasks;
 use kernel::workspace::Workspace;
 use kit::{Tone, fuzzy};
@@ -298,8 +298,7 @@ pub(super) fn repo_state(
     };
     describe_status(
         status,
-        repo.and_then(|r| r.outcome.as_ref()),
-        repo.and_then(|r| r.auto_fetch_error.as_deref()),
+        repo.and_then(|r| r.last_sync.as_ref()),
         worktree,
         name,
         merged_clean,
@@ -309,17 +308,16 @@ pub(super) fn repo_state(
 
 pub(super) fn describe_status(
     status: Option<Result<&RepoStatus, &str>>,
-    outcome: Option<&Outcome>,
-    auto_fetch_error: Option<&str>,
+    last_sync: Option<&SyncError>,
     worktree: bool,
     name: &str,
     merged_clean: bool,
     offline: bool,
 ) -> CheckoutState {
     let status_err = status.and_then(Result::err);
-    let outcome_err = outcome.filter(|o| !o.ok).map(|o| o.text.as_str());
-    let error = status_err.or(outcome_err).or(auto_fetch_error);
-    let fetch_error = status_err.is_none() && outcome_err.is_none() && auto_fetch_error.is_some();
+    let sync_err = last_sync.map(SyncError::text);
+    let error = status_err.or(sync_err);
+    let fetch_error = status_err.is_none() && last_sync.is_some_and(SyncError::is_auto_fetch);
 
     let Some(s) = status.and_then(Result::ok) else {
         let (state, needs_hand) = unloaded_badge(error, fetch_error, offline);

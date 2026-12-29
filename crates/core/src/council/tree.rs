@@ -13,7 +13,7 @@ use crate::state::AppState;
 
 mod merge;
 pub(super) use merge::merge_at;
-pub use merge::{discard, merge};
+pub use merge::{discard, finish_finder, merge};
 
 pub const PREFIX: &str = "detached-run";
 

@@ -28,7 +28,7 @@ Settings. The repository row shows auto-fetch errors.
 3. A round fetches up to four repos at a time, one per Git common directory (linked worktrees
    share it), with `git fetch --all --no-write-fetch-head --no-recurse-submodules`. Each repo
    rechecks the skip conditions.
-4. A fetch that ran sets or clears `Repo::auto_fetch_error`. If it moved a remote branch or a tag,
+4. A fetch that ran sets or clears `Repo::last_sync`. If it moved a remote branch or a tag,
    `invalidate::fetched` refreshes status and sends `On::Fetched` for every checkout of that family, locally and to mirror clients.
 
 ## Gotchas

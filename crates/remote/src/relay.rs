@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +21,31 @@ pub use detached_server::Snapshot as Roster;
 pub struct OwnedRelay {
     pub url: RelayUrl,
     pub id: EndpointId,
+}
+
+/// The last answer of an own relay to a device-list sync.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelaySync {
+    Ok,
+    /// 403: the relay does not recognise this computer as its host any more.
+    UnknownHost,
+    /// 409: the relay has a newer revision of the list.
+    Conflict,
+    /// Any other HTTP status or transport failure.
+    Failed(String),
+}
+
+impl RelaySync {
+    pub fn error(&self) -> Option<String> {
+        match self {
+            Self::Ok => None,
+            Self::UnknownHost => {
+                Some("It does not know this computer any more, add it again".into())
+            }
+            Self::Conflict => Some("It has a newer list of devices".into()),
+            Self::Failed(error) => Some(format!("Could not update its list of devices: {error}")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,14 +168,28 @@ const SYNC_OK: Duration = Duration::from_secs(30);
 const SYNC_RETRY: Duration = Duration::from_secs(3);
 const SYNC_RETRY_MAX: Duration = Duration::from_secs(60);
 
-fn next_sync_delay(ok: bool, backoff: &mut Duration) -> Duration {
-    if ok {
-        *backoff = SYNC_RETRY;
-        SYNC_OK
-    } else {
-        let delay = *backoff;
-        *backoff = (*backoff * 2).min(SYNC_RETRY_MAX);
-        delay
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncWait {
+    Ok,
+    Retry,
+    Refused,
+}
+
+fn next_sync_delay(wait: SyncWait, backoff: &mut Duration) -> Duration {
+    match wait {
+        SyncWait::Ok => {
+            *backoff = SYNC_RETRY;
+            SYNC_OK
+        }
+        SyncWait::Retry => {
+            let delay = *backoff;
+            *backoff = (*backoff * 2).min(SYNC_RETRY_MAX);
+            delay
+        }
+        SyncWait::Refused => {
+            *backoff = SYNC_RETRY_MAX;
+            SYNC_RETRY_MAX
+        }
     }
 }
 
@@ -157,25 +197,41 @@ pub(crate) async fn sync(
     endpoint: Endpoint,
     http: reqwest::Client,
     mut updates: watch::Receiver<Option<Sync>>,
+    status: watch::Sender<BTreeMap<RelayUrl, RelaySync>>,
 ) {
     let mut home = endpoint.home_relay_status();
     let mut backoff = SYNC_RETRY;
     loop {
         let current = updates.borrow_and_update().clone();
-        let mut failed = false;
+        let mut wait = SyncWait::Ok;
+        let mut results = BTreeMap::new();
         if let Some(current) = current.filter(|current| !current.relays.is_empty()) {
             let pushes = current.relays.iter().map(|relay| async {
-                let signed = Signed::sign(
-                    endpoint.secret_key(),
-                    relay.id,
-                    ALLOWLIST_DOMAIN,
-                    AllowlistRequest::Sync(current.roster.clone()),
-                )?;
-                post(&http, relay, ALLOWLIST_PATH, &signed).await
+                let outcome =
+                    push_allowlist(&http, endpoint.secret_key(), relay, &current.roster).await;
+                (relay.url.clone(), outcome)
             });
-            failed = join_all(pushes).await.iter().any(Result::is_err);
+            for (url, outcome) in join_all(pushes).await {
+                match &outcome {
+                    RelaySync::Ok => {}
+                    RelaySync::Failed(_) => wait = SyncWait::Retry,
+                    RelaySync::UnknownHost | RelaySync::Conflict => {
+                        if wait == SyncWait::Ok {
+                            wait = SyncWait::Refused;
+                        }
+                    }
+                }
+                results.insert(url, outcome);
+            }
         }
-        let delay = next_sync_delay(!failed, &mut backoff);
+        status.send_if_modified(|saved| {
+            if *saved == results {
+                return false;
+            }
+            *saved = results;
+            true
+        });
+        let delay = next_sync_delay(wait, &mut backoff);
         let reset = tokio::select! {
             change = updates.changed() => {
                 if change.is_err() {
@@ -195,6 +251,37 @@ pub(crate) async fn sync(
         if reset {
             backoff = SYNC_RETRY;
         }
+    }
+}
+
+async fn push_allowlist(
+    http: &reqwest::Client,
+    key: &SecretKey,
+    relay: &OwnedRelay,
+    roster: &Roster,
+) -> RelaySync {
+    let signed = match Signed::sign(
+        key,
+        relay.id,
+        ALLOWLIST_DOMAIN,
+        AllowlistRequest::Sync(roster.clone()),
+    ) {
+        Ok(signed) => signed,
+        Err(e) => return RelaySync::Failed(e.to_string()),
+    };
+    let url = match route(&relay.url, ALLOWLIST_PATH) {
+        Ok(url) => url,
+        Err(e) => return RelaySync::Failed(e.to_string()),
+    };
+    let response = match http.post(url).json(&signed).send().await {
+        Ok(response) => response,
+        Err(e) => return RelaySync::Failed(e.to_string()),
+    };
+    match response.status() {
+        reqwest::StatusCode::NO_CONTENT => RelaySync::Ok,
+        reqwest::StatusCode::FORBIDDEN => RelaySync::UnknownHost,
+        reqwest::StatusCode::CONFLICT => RelaySync::Conflict,
+        status => RelaySync::Failed(format!("Unexpected relay response ({status})")),
     }
 }
 
@@ -242,10 +329,14 @@ mod tests {
     fn sync_backoff_doubles_to_cap_and_resets_on_success() {
         let mut backoff = SYNC_RETRY;
         let delays: Vec<_> = (0..6)
-            .map(|_| next_sync_delay(false, &mut backoff))
+            .map(|_| next_sync_delay(SyncWait::Retry, &mut backoff))
             .collect();
         assert_eq!(delays, [3, 6, 12, 24, 48, 60].map(Duration::from_secs));
-        assert_eq!(next_sync_delay(true, &mut backoff), SYNC_OK);
-        assert_eq!(next_sync_delay(false, &mut backoff), SYNC_RETRY);
+        assert_eq!(next_sync_delay(SyncWait::Ok, &mut backoff), SYNC_OK);
+        assert_eq!(next_sync_delay(SyncWait::Retry, &mut backoff), SYNC_RETRY);
+        assert_eq!(
+            next_sync_delay(SyncWait::Refused, &mut backoff),
+            SYNC_RETRY_MAX
+        );
     }
 }

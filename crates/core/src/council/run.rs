@@ -857,18 +857,15 @@ pub fn teardown(core: &AppState, p: &Prepared, run: &str) -> Vec<Event> {
     let mut kept = vec![];
     for f in &p.finders {
         let Some(branch) = &f.branch else { continue };
-        match tree::finish(core, repo, &f.cwd, branch, &p.subject.head_sha) {
-            Ok(tree::Left::Nothing) => {}
-            Ok(left) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: branch.clone(),
-                dirty: left == tree::Left::Dirty,
-            }),
-            Err(e) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: format!("{branch} ({e})"),
-                dirty: true,
-            }),
+        if let Some(event) = tree::finish_finder(
+            core,
+            repo,
+            &f.cwd,
+            f.name.clone(),
+            branch.clone(),
+            &p.subject.head_sha,
+        ) {
+            kept.push(event);
         }
     }
     if p.trust.trusted {

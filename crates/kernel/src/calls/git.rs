@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
 use crate::activity::Activity;
 use crate::invalidate;
+use crate::repo::Repo;
 use crate::workset;
 use crate::workspace::Workspace;
 
@@ -47,10 +48,26 @@ pub struct WorktreeRecipe {
 
 impl Scope {
     pub fn sync(&self, cx: &App, repo: String, op: SyncOp) -> Task<Result<Option<PullResult>>> {
-        self.edit(cx, Call::Sync { repo, op }, |reply| match reply {
+        let scope = self.id.clone();
+        let path = repo.clone();
+        let task = self.edit(cx, Call::Sync { repo, op }, |reply| match reply {
             Reply::Synced(result) => Ok(result),
             _ => Err(invalid()),
-        })
+        });
+        if scope.is_local() {
+            return task;
+        }
+        crate::spawn_or(
+            cx,
+            || Err(crate::app_closed()),
+            async move |cx| {
+                let result = task.await;
+                cx.update(|cx| {
+                    Repo::update_in(cx, &scope, &path, |r, cx| r.record_sync(&result, cx));
+                });
+                result
+            },
+        )
     }
 
     pub fn worktree_recipe(&self, cx: &App, repo: String) -> Task<Result<Option<WorktreeRecipe>>> {
@@ -100,6 +117,7 @@ pub(super) fn sync(repo: String, op: SyncOp, scope: &ScopeId, cx: &mut App) -> T
         async move |cx| {
             let result = done.await;
             cx.update(|cx| {
+                Repo::update_in(cx, &scope, &repo, |r, cx| r.record_sync(&result, cx));
                 invalidate::refs(cx, &scope, &repo);
                 invalidate::fetched(cx, &scope, &repo);
             });
@@ -197,7 +215,6 @@ mod tests {
 
     use super::*;
     use crate::remote::{LinkState, Remote};
-    use crate::repo::Repo;
     use crate::wait_until;
 
     #[gpui::test]

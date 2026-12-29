@@ -12,7 +12,6 @@ use gpui_kit::{
 use super::State;
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{Scope, ScopeId, SyncOp};
-use kernel::repo::{Outcome, Repo};
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, row};
 use kit::controls::{Button, button, icon_button};
@@ -55,6 +54,12 @@ fn describe(r: Option<&PullResult>) -> String {
         }
         Some(PullResult::NoUpstream) => "No upstream".into(),
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Outcome {
+    ok: bool,
+    text: String,
 }
 
 /// Only a diverged pull or an error fails; No upstream is fine, Cancelled is None.
@@ -101,14 +106,6 @@ fn run(
         Kind::Pull => SyncOp::Pull,
     };
     scope.sync(cx, repo, op)
-}
-
-fn show_outcome(scope: &ScopeId, repo: &str, o: &Outcome, cx: &mut App) {
-    let mut outcome = o.clone();
-    if !outcome.ok {
-        outcome.text = error_summary(&outcome.text);
-    }
-    Repo::update_in(cx, scope, repo, |r, cx| r.set_outcome(outcome, cx));
 }
 
 fn failure(operation: &str, name: &str, error: String, cx: &mut App) {
@@ -178,13 +175,12 @@ fn report_batch(verb: &str, out: &[(String, Option<Outcome>)], scope: &ScopeId, 
 
 fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
     let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
-    let done = run(&scope, kind, repo.clone(), cx);
+    let done = run(&scope, kind, repo, cx);
     kernel::spawn(cx, async move |cx| {
         let Some(o) = outcome(done.await) else {
             return;
         };
         cx.update(|cx| {
-            show_outcome(scope.id(), &repo, &o, cx);
             if o.ok {
                 kernel::activity::say(format!("{name}: {}", o.text), false, cx);
             } else {
@@ -227,11 +223,8 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
     });
     kernel::spawn(cx, async move |cx| {
         let cx = &*cx;
-        let on_done = |repo: &str, o: Option<&Outcome>| {
+        let on_done = |_: &str, _: Option<&Outcome>| {
             cx.update(|cx| {
-                if let Some(o) = o {
-                    show_outcome(scope.id(), repo, o, cx);
-                }
                 state.update(cx, |s, cx| {
                     if let Some(b) = s.sync.get_mut(scope.id()) {
                         b.done += 1;

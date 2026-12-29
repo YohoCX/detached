@@ -3,6 +3,8 @@
 mod check;
 mod relay;
 
+use std::collections::BTreeMap;
+
 use detached_core::error::{Error, Result};
 use detached_remote::Relays;
 use gpui_kit::{
@@ -35,6 +37,9 @@ struct Network {
     asks_off: bool,
     adding: Option<Entity<Adding>>,
     check: Option<Entity<Check>>,
+    relay_errors: BTreeMap<String, String>,
+    info_online: bool,
+    info_task: Option<Task<()>>,
     busy: bool,
     fault: Option<String>,
     task: Option<Task<()>>,
@@ -71,6 +76,9 @@ impl Network {
             asks_off: false,
             adding: None,
             check: None,
+            relay_errors: BTreeMap::new(),
+            info_online: false,
+            info_task: None,
             busy: false,
             fault: None,
             task: None,
@@ -102,20 +110,62 @@ impl Network {
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.scope = Workspace::get(cx).scope().clone();
         (self.asks_off, self.adding, self.check, self.fault) = (false, None, None, None);
+        self.relay_errors.clear();
+        self.info_task = None;
+        self.info_online = false;
         self._scope_subs.clear();
         match self.host(cx) {
             Some(host) => {
+                self.info_online = host.state == LinkState::Online;
                 self._scope_subs
-                    .push(cx.observe(&host.remote, |_, _, cx| cx.notify()));
+                    .push(cx.observe(&host.remote, |this, remote, cx| {
+                        let online = remote.read(cx).state() == &LinkState::Online;
+                        if online && !this.info_online {
+                            this.load_info(cx);
+                        }
+                        this.info_online = online;
+                        cx.notify();
+                    }));
                 if let Some(settings) = Settings::entity_in(cx, self.scope.id()) {
-                    self._scope_subs
-                        .push(cx.observe(&settings, |_, _, cx| cx.notify()));
+                    self._scope_subs.push(cx.observe(&settings, |this, _, cx| {
+                        this.load_info(cx);
+                        cx.notify();
+                    }));
+                }
+                if self.info_online {
+                    self.load_info(cx);
                 }
             }
             // Reads who is let in for `devices::snapshot`.
             None => self.run(devices::local(cx, Command::List), |_, _| {}, cx),
         }
         cx.notify();
+    }
+
+    fn load_info(&mut self, cx: &mut Context<Self>) {
+        if self.scope.id().is_local() || !self.scope.is_connected() {
+            return;
+        }
+        let scope = self.scope.clone();
+        let info = scope.remote_info(cx);
+        self.info_task = Some(cx.spawn(async move |this, cx| {
+            if let Ok(info) = info.await {
+                _ = this.update(cx, |this, cx| {
+                    if this.scope.id() == scope.id() {
+                        this.relay_errors = info.network.relay_errors;
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+    }
+
+    fn relay_errors(&self, cx: &App) -> BTreeMap<String, String> {
+        if self.scope.id().is_local() {
+            kernel::remote::host_info(cx).network.relay_errors
+        } else {
+            self.relay_errors.clone()
+        }
     }
 
     fn host(&self, cx: &App) -> Option<HostView> {
@@ -254,29 +304,37 @@ impl Network {
 
     fn relays_section(&self, writes: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let relays = self.relays(cx);
+        let errors = self.relay_errors(cx);
         let rows = relays.owned.iter().enumerate().map(|(n, relay)| {
             let name = relay_display_name(relay.url.as_str());
+            let words = remote::fingerprint_for(&relay.id.to_string()).join(" · ");
             let (url, title) = (relay.url.clone(), format!("Remove {name}?"));
-            setting(("network.relay", n), name)
-                .about(remote::fingerprint_for(&relay.id.to_string()).join(" · "))
-                .control(
-                    button("remove", "Remove")
-                        .quiet()
-                        .disabled(!writes)
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            let (this, url) = (cx.weak_entity(), url.clone());
-                            let go = move |_: &mut Window, cx: &mut App| {
-                                _ = this.update(cx, |this, cx| {
-                                    let mut relays = this.relays(cx);
-                                    relays.owned.retain(|r| r.url != url);
-                                    this.save_relays(&relays, cx);
-                                });
-                            };
-                            let says = "To add it again you need a new code from its server.";
-                            confirm("network.sure", title.clone(), says, ("Remove", go))
-                                .show(window, cx);
-                        })),
-                )
+            let row = setting(("network.relay", n), name);
+            let row = match errors.get(relay.url.as_str()) {
+                Some(error) => row
+                    .says(("network.relay.state", n), error.clone())
+                    .tone(Tone::Bad)
+                    .tip(words),
+                None => row.about(words),
+            };
+            row.control(
+                button("remove", "Remove")
+                    .quiet()
+                    .disabled(!writes)
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let (this, url) = (cx.weak_entity(), url.clone());
+                        let go = move |_: &mut Window, cx: &mut App| {
+                            _ = this.update(cx, |this, cx| {
+                                let mut relays = this.relays(cx);
+                                relays.owned.retain(|r| r.url != url);
+                                this.save_relays(&relays, cx);
+                            });
+                        };
+                        let says = "To add it again you need a new code from its server.";
+                        confirm("network.sure", title.clone(), says, ("Remove", go))
+                            .show(window, cx);
+                    })),
+            )
         });
         let add = button("network.relay.add", "Add your own")
             .disabled(!writes || self.adding.is_some())
@@ -316,6 +374,7 @@ impl Network {
 
     fn check_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let run = button("network.check", "Check now").on_click(cx.listener(|this, _, _, cx| {
+            this.load_info(cx);
             this.check = Some(check::check(this.scope.clone(), cx));
             cx.notify();
         }));

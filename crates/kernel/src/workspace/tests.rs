@@ -14,7 +14,7 @@ use super::*;
 use crate::activity::Activity;
 use crate::calls::Scope;
 use crate::doc::Doc;
-use crate::repo::{Outcome, Repo};
+use crate::repo::{Repo, SyncError};
 use crate::settings::Settings;
 use crate::{ui_state, wait_until, wait_watched};
 
@@ -725,36 +725,57 @@ fn a_branch_made_outside_shows_in_the_branch_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_success_fades_and_a_failure_stays(cx: &mut TestAppContext) {
+fn a_sync_failure_stays_until_success_or_status_clears_it(cx: &mut TestAppContext) {
+    use detached_core::error::Error;
+    use detached_core::types::{PullResult, RepoStatus};
+
     let (_dir, a, _) = boot(cx);
-    let set = |cx: &mut TestAppContext, ok| {
-        let a = a.clone();
-        cx.update(|cx| {
-            let text = format!("{ok}");
-            Repo::update(cx, &a, |r, cx| r.set_outcome(Outcome { ok, text }, cx));
-        })
-    };
-    let outcome = |cx: &mut TestAppContext| {
-        cx.read(|cx| Repo::get(cx, &a).unwrap().outcome.as_ref().map(|o| o.ok))
-    };
-    set(cx, true);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(3));
-    set(cx, true);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(3));
-    assert_eq!(
-        outcome(cx),
-        Some(true),
-        "the first's fade leaves the second"
-    );
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(3));
-    assert_eq!(outcome(cx), None);
-    set(cx, false);
+    let status = cx.read(|cx| Repo::get(cx, &a).unwrap().status().unwrap().clone());
+    let err = |cx: &App| Repo::get(cx, &a).unwrap().last_sync.clone();
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, cx| {
+            r.record_sync(&Err(Error::Other("offline".into())), cx);
+        });
+    });
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(60));
-    assert_eq!(outcome(cx), Some(false));
+    assert_eq!(cx.read(err), Some(SyncError::Failed("offline".into())));
+
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, cx| r.record_auto_fetch(None, cx));
+    });
+    assert_eq!(cx.read(err), None);
+
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, cx| {
+            let diverged = Ok(Some(PullResult::Diverged {
+                ahead: 1,
+                behind: 1,
+            }));
+            r.record_sync(&diverged, cx);
+        });
+    });
+    assert!(matches!(cx.read(err), Some(SyncError::Diverged(_))));
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, _| {
+            r.set_status(Some(Ok(RepoStatus {
+                ahead: 1,
+                behind: 1,
+                ..status.clone()
+            })));
+        });
+    });
+    assert!(matches!(cx.read(err), Some(SyncError::Diverged(_))));
+    cx.update(|cx| {
+        Repo::update(cx, &a, |r, _| {
+            r.set_status(Some(Ok(RepoStatus {
+                ahead: 0,
+                behind: 1,
+                ..status.clone()
+            })));
+        });
+    });
+    assert_eq!(cx.read(err), None);
 }
 
 #[gpui::test]

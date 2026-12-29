@@ -11,7 +11,7 @@ use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Level, Notice};
 use crate::blocking;
 use crate::calls::ScopeId;
 use crate::chat;
@@ -143,15 +143,54 @@ pub(crate) fn finish_session(
                 me.update(cx, |s, cx| s.end_after_turn(cx));
                 workset::publish(&scope, Some(&outcome.set), cx);
                 close_chats(&scope, &id, &me, cx);
+                let title = format!(
+                    "Finished {}, but could not remove all worktrees",
+                    outcome.set.name
+                );
+                warn_failed(title, &outcome.failed, cx);
             });
-            Ok(json!({
-                "session": outcome.set.id,
-                "archived": true,
-                "removed": outcome.removed,
-                "alreadyGone": outcome.already_gone,
-            }))
+            Ok(finish_reply(outcome))
         },
     )
+}
+
+fn warn_failed(title: String, failed: &[(String, String)], cx: &mut App) {
+    if failed.is_empty() {
+        return;
+    }
+    let body = failed
+        .iter()
+        .map(|(path, error)| format!("{path}: {error}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::activity::notify(
+        Notice {
+            level: Level::Warn,
+            title,
+            body: Some(body),
+            ..Notice::default()
+        },
+        cx,
+    );
+}
+
+fn finish_reply(outcome: FinishOutcome) -> Value {
+    let mut reply = json!({
+        "session": outcome.set.id,
+        "archived": true,
+        "removed": outcome.removed,
+        "alreadyGone": outcome.already_gone,
+    });
+    if !outcome.failed.is_empty() {
+        reply["failed"] = json!(
+            outcome
+                .failed
+                .iter()
+                .map(|(path, error)| json!({"path": path, "error": error}))
+                .collect::<Vec<_>>()
+        );
+    }
+    reply
 }
 
 /// Closes the chats of the mission `id`; that of `me` once its turn is over.

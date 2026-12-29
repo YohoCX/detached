@@ -230,3 +230,37 @@ everywhere!(a_mission_whose_worktree_is_gone_is_finished, |place| {
     me.sees("Nothing needs you");
     me.sees_no("Retry payments");
 });
+
+#[test]
+fn agent_finish_archives_and_warns_when_a_worktree_cannot_be_removed() {
+    use std::path::PathBuf;
+
+    use detached_core::git::worktree;
+    use detached_core::store::{Files, Kind, RepoStore};
+
+    use crate::hand::Place;
+
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        let files: Files = [(PathBuf::new(), b"teardown = \"exit 1\"\n".to_vec())].into();
+        RepoStore::open(&sb.state, &topic.repos[1])
+            .unwrap()
+            .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+            .unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    me.types(
+        "Finish the session\nfake: act {\"action\": \"finish\", \"args\": {\"result\": \"Payments wait longer\"}}",
+    );
+    me.key("enter");
+    me.sees("Finished Retry payments, but could not remove all worktrees");
+    assert!(!topic.trees[0].exists());
+    assert!(topic.trees[1].exists());
+    me.press("History");
+    me.press("Retry payments");
+    me.sees("Payments wait longer");
+}

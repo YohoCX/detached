@@ -24,36 +24,36 @@ pub(in crate::calls) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> T
         OpenChat::Tab { workset, repo, n } => return tab(scope, workset, repo, n, cx),
         _ => {}
     }
-    let mut past = None;
-    if let OpenChat::New {
-        workset,
-        repo: None,
-        prompt: None,
-    } = &open
-        && workset != MAIN
-    {
-        match own(workset, &scope, cx) {
-            Some(Own::Open(chat)) => {
-                return Task::ready(Ok(opened(&chat, &scope, workset.clone(), cx)));
-            }
-            Some(Own::Past(resume)) => past = Some(resume),
-            None => {}
-        }
-    }
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let ws = scope.workspace.clone();
-            let find = move || match past.map(|past| find(&core, &ws, past)) {
-                Some(Ok(Some(place))) => Ok(Some(place)),
-                _ => find(&core, &ws, open),
-            };
-            let place = cx.update(|cx| crate::blocking::run(cx, find)).await?;
             // The index says which place a conversation just out of History had.
             let (ready, indexed) = oneshot::channel();
             cx.update(|cx| chat::when_indexed(cx, move |_| _ = ready.send(())));
             _ = indexed.await;
+            let mut past = None;
+            if let OpenChat::New {
+                workset,
+                repo: None,
+                prompt: None,
+            } = &open
+                && workset != MAIN
+            {
+                match cx.update(|cx| own(workset, &scope, cx)) {
+                    Some(Own::Open(chat)) => {
+                        return Ok(cx.update(|cx| opened(&chat, &scope, workset.clone(), cx)));
+                    }
+                    Some(Own::Past(resume)) => past = Some(resume),
+                    None => {}
+                }
+            }
+            let ws = scope.workspace.clone();
+            let find = move || match past {
+                Some(past) => find(&core, &ws, past),
+                None => find(&core, &ws, open),
+            };
+            let place = cx.update(|cx| crate::blocking::run(cx, find)).await?;
             cx.update(|cx| match place {
                 Some(place) => show(place, &scope, cx),
                 None => {
@@ -80,10 +80,9 @@ fn own(workset: &str, scope: &ScopeId, cx: &App) -> Option<Own> {
     if let Some(chat) = chat::all(scope, cx).find(|c| is_own(&c.read(cx).repo)) {
         return Some(Own::Open(chat.clone()));
     }
-    let config = chat::provider_config(cx);
     let (id, provider, folder, _) = chat::placed(ws, workset, cx)
         .into_iter()
-        .find(|(_, provider, folder, _)| is_own(folder) && config.shows(provider))?;
+        .find(|(_, _, folder, _)| is_own(folder))?;
     Some(Own::Past(OpenChat::Resume {
         workset: workset.into(),
         repo: folder.into(),

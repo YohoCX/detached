@@ -162,12 +162,7 @@ fn finish(scope: &ScopeId, repo: &str, result: Result<Option<pull::AutoFetch>>, 
         Err(e) => (false, Err(e)),
     };
     let error = result.err().map(|e| format!("Auto-fetch: {e}"));
-    Repo::update_in(cx, scope, repo, |r, cx| {
-        if r.auto_fetch_error != error {
-            r.auto_fetch_error = error;
-            cx.notify();
-        }
-    });
+    Repo::update_in(cx, scope, repo, |r, cx| r.record_auto_fetch(error, cx));
     if !moved {
         return;
     }
@@ -359,9 +354,8 @@ mod tests {
         wait_until(cx, |cx| {
             !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
         });
-        let failed = |cx: &App, path: &str| {
-            Repo::get(cx, path).is_some_and(|r| r.auto_fetch_error.is_some())
-        };
+        let failed =
+            |cx: &App, path: &str| Repo::get(cx, path).is_some_and(|r| r.last_sync.is_some());
         advance(cx, 300);
         wait_until(cx, |cx| failed(cx, &on));
         assert!(!cx.read(|cx| failed(cx, &off)));
@@ -385,7 +379,7 @@ mod tests {
         wait_until(cx, |cx| {
             !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
         });
-        let failed = |cx: &App| Repo::get(cx, &path).is_some_and(|r| r.auto_fetch_error.is_some());
+        let failed = |cx: &App| Repo::get(cx, &path).is_some_and(|r| r.last_sync.is_some());
         advance(cx, 600);
         assert!(!cx.read(failed));
         let save = cx.update(|cx| blocking::run(cx, move || set_seconds(&state, 2)));
@@ -445,7 +439,7 @@ mod tests {
             !crate::invalidate::rescanning(cx)
                 && Workspace::get(cx).local_id().workspace == other_id
         });
-        assert!(orig_repo.read_with(cx, |r, _| r.auto_fetch_error.is_none()));
+        assert!(orig_repo.read_with(cx, |r, _| r.last_sync.is_none()));
 
         advance(cx, 300);
         wait_until(cx, |_| conn2.load(Ordering::SeqCst));
@@ -454,8 +448,108 @@ mod tests {
         wait_until(cx, |cx| cx.global::<AutoFetch>().seconds == 0);
         assert!(cx.read(|cx| cx.global::<AutoFetch>().batches.is_empty()));
         wait_until(cx, |_| closed2.load(Ordering::SeqCst));
-        assert!(cx.read(|cx| {
-            Repo::get(cx, &other_path).is_some_and(|r| r.auto_fetch_error.is_none())
-        }));
+        assert!(
+            cx.read(|cx| { Repo::get(cx, &other_path).is_some_and(|r| r.last_sync.is_none()) })
+        );
+    }
+
+    #[gpui::test]
+    fn manual_sync_and_auto_fetch_share_last_sync_and_status_clears_divergence(
+        cx: &mut TestAppContext,
+    ) {
+        use detached_core::types::PullResult;
+
+        use crate::repo::SyncError;
+
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let editor = sb.clone_pair("editor");
+        let path = work.display().to_string();
+        sb.state.add_folder(None, path.clone()).unwrap();
+        set_seconds(&sb.state, 2).unwrap();
+        let missing = sb.path("missing.git");
+        sb.git(
+            &work,
+            &["remote", "set-url", "origin", missing.to_str().unwrap()],
+        );
+        let Sandbox { dir, state } = sb;
+        let state = Arc::new(state);
+        cx.update(|cx| crate::init(state.clone(), cx));
+        wait_until(cx, |cx| {
+            !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
+        });
+        let git = |repo: &std::path::Path, args: &[&str]| {
+            detached_core::git::runner::out(
+                &state.env(),
+                repo,
+                args,
+                detached_core::git::runner::Kind::Write,
+            )
+            .unwrap()
+        };
+        let origin = dir.path().join("origin.git");
+        let sync_err = |cx: &App| Repo::get(cx, &path).and_then(|r| r.last_sync.clone());
+
+        // Auto-fetch fails, then a manual fetch clears it.
+        advance(cx, 2);
+        wait_until(cx, |cx| {
+            matches!(sync_err(cx), Some(SyncError::AutoFetch(_)))
+        });
+        git(
+            &work,
+            &["remote", "set-url", "origin", origin.to_str().unwrap()],
+        );
+        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let fetch = cx.read(|cx| scope.sync(cx, path.clone(), SyncOp::Fetch));
+        cx.foreground_executor().block_test(fetch).unwrap();
+        assert_eq!(cx.read(sync_err), None);
+
+        // Manual fetch fails, then auto-fetch clears it silently.
+        git(
+            &work,
+            &["remote", "set-url", "origin", missing.to_str().unwrap()],
+        );
+        let fetch = cx.read(|cx| scope.sync(cx, path.clone(), SyncOp::Fetch));
+        assert!(cx.foreground_executor().block_test(fetch).is_err());
+        assert!(matches!(cx.read(sync_err), Some(SyncError::Failed(_))));
+        git(
+            &work,
+            &["remote", "set-url", "origin", origin.to_str().unwrap()],
+        );
+        advance(cx, 2);
+        wait_until(cx, |cx| sync_err(cx).is_none());
+        cx.read(|cx| assert!(Activity::global(cx).read(cx).notices.is_empty()));
+
+        // Stop auto-fetch, then diverge and verify status refresh clears Diverged once fixed.
+        let stop = {
+            let state = state.clone();
+            cx.update(|cx| blocking::run(cx, move || set_seconds(&state, 0)))
+        };
+        cx.foreground_executor().block_test(stop).unwrap();
+        wait_until(cx, |cx| cx.global::<AutoFetch>().seconds == 0);
+        std::fs::write(work.join("local.txt"), "local\n").unwrap();
+        git(&work, &["add", "local.txt"]);
+        git(&work, &["commit", "-qm", "local"]);
+        std::fs::write(editor.join("remote.txt"), "remote\n").unwrap();
+        git(&editor, &["add", "remote.txt"]);
+        git(&editor, &["commit", "-qm", "remote"]);
+        git(&editor, &["push", "-q"]);
+        let pull = cx.read(|cx| scope.sync(cx, path.clone(), SyncOp::Pull));
+        assert!(matches!(
+            cx.foreground_executor().block_test(pull).unwrap(),
+            Some(PullResult::Diverged {
+                ahead: 1,
+                behind: 1
+            })
+        ));
+        assert!(matches!(cx.read(sync_err), Some(SyncError::Diverged(_))));
+        let refresh = cx.update(|cx| crate::invalidate::status(cx, &path));
+        cx.foreground_executor().block_test(refresh);
+        assert!(matches!(cx.read(sync_err), Some(SyncError::Diverged(_))));
+
+        git(&work, &["reset", "--hard", "origin/main"]);
+        let refresh = cx.update(|cx| crate::invalidate::status(cx, &path));
+        cx.foreground_executor().block_test(refresh);
+        assert_eq!(cx.read(sync_err), None);
     }
 }

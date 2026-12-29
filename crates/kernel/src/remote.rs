@@ -78,6 +78,8 @@ pub struct NetEndpoint {
     pub mapping_varies_v6: Option<bool>,
     pub preferred_relay: Option<String>,
     pub relay_latencies: BTreeMap<String, Option<u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub relay_errors: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +133,7 @@ pub fn serve_relay_enroll(
     cx.set_global(EnrollProvider(Rc::new(handler)));
 }
 
-pub(crate) fn host_info(cx: &App) -> HostInfo {
+pub fn host_info(cx: &App) -> HostInfo {
     let log = logger::path(&crate::core(cx).data_dir);
     let info = match cx.try_global::<InfoProvider>() {
         Some(provider) => (provider.0)(cx),
