@@ -539,6 +539,11 @@ pub struct MergeRequest {
     pub has_conflicts: bool,
     pub blocking: Option<Hold>,
     pub merge_methods: Vec<MergeMethod>,
+    /// Whether the request itself asks to be squashed, and to delete its branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squash: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_source_branch: bool,
     pub can_delete_source_branch: bool,
     /// Set to merge when the pipeline succeeds.
     pub auto_merge: bool,
@@ -548,6 +553,20 @@ pub struct MergeRequest {
     pub project_url: String,
     /// Unix seconds.
     pub updated: i64,
+}
+
+impl MergeRequest {
+    /// How it is merged until somebody picks: as it asks itself where the project allows that.
+    pub fn method(&self) -> MergeMethod {
+        let asked = self.squash.map(|squash| match squash {
+            true => MergeMethod::Squash,
+            false => MergeMethod::Merge,
+        });
+        asked
+            .filter(|asked| self.merge_methods.contains(asked))
+            .or_else(|| self.merge_methods.first().cloned())
+            .unwrap_or(MergeMethod::Merge)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

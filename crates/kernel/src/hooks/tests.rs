@@ -277,6 +277,8 @@ fn fake_mr(number: u64, branch: &str, state: MrState) -> MergeRequest {
         has_conflicts: false,
         blocking: None,
         merge_methods: vec![],
+        squash: None,
+        delete_source_branch: false,
         can_delete_source_branch: true,
         auto_merge: false,
         pipeline: None,

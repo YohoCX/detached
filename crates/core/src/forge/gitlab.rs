@@ -173,6 +173,8 @@ impl GitLab {
                 Some("default_on") => vec![Squash, Merge],
                 _ => vec![Merge, Squash],
             },
+            squash: v["squash"].as_bool(),
+            delete_source_branch: v["force_remove_source_branch"] == true,
             can_delete_source_branch,
             auto_merge: v["merge_when_pipeline_succeeds"] == true,
             pipeline: v["head_pipeline"]["status"].as_str().map(status),
@@ -233,6 +235,8 @@ impl GitLab {
                     has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
+                    squash: None,
+                    delete_source_branch: false,
                     can_delete_source_branch: false,
                     auto_merge: false,
                     pipeline: v["headPipeline"]["status"]
