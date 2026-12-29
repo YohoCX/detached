@@ -301,6 +301,8 @@ pub struct Shell {
     blocked: bool,
     /// Whether labels are over the controls.
     hinting: bool,
+    /// Whether its mission is on screen, and whether its chat is.
+    sight: (bool, bool),
     synced: Option<()>,
     _place: Entity<place::Keeper>,
     _subscriptions: Vec<Subscription>,
@@ -371,9 +373,9 @@ impl Shell {
             if self.labels.clear() {
                 window.refresh();
             }
+            popups::alerts::left(cx);
             return invalidate::deactivated(cx);
         }
-            popups::alerts::left(cx);
         if workspace::came_forward(window.window_handle().window_id(), cx) {
             cx.refresh_windows();
         }
@@ -388,9 +390,9 @@ impl Shell {
         let workspace = Workspace::global(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        popups::alerts::came(cx);
         dock::new_window(window, cx);
         let scope = workspace.read(cx).view(cx).scope().clone();
-        popups::alerts::came(cx);
         let plugins_interest = Interest::observe_view(
             kernel::plugins::list(cx, scope.clone()),
             true,
@@ -496,6 +498,7 @@ impl Shell {
             focus,
             blocked: false,
             hinting: false,
+            sight: Default::default(),
             synced: None,
             _place: cx.new(|cx| place::Keeper::new(window, cx)),
             _subscriptions: subscriptions,

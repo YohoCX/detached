@@ -128,8 +128,8 @@ pub(crate) fn forget_workspace_in(id: &ScopeId, window: &mut Window, cx: &mut Ap
 struct Layouts {
     current: String,
     visible: bool,
-    /// Whether the window is on a mission's page.
-    on_mission: bool,
+    /// Whether its mission is on screen, and whether the chat of it is.
+    sight: (bool, bool),
     areas: HashMap<String, (ScopeId, Entity<DockArea>)>,
     chats: HashMap<String, Held>,
     files: HashMap<String, Held>,
@@ -539,9 +539,10 @@ pub(crate) fn set_visible(visible: bool, cx: &mut App) {
     sync_chat_visibility(cx);
 }
 
-pub(crate) fn set_on_mission(on: bool, cx: &mut App) {
+/// Whether the mission of the window at hand is on screen, and whether its chat is.
+pub(crate) fn set_in_sight(sight: (bool, bool), cx: &mut App) {
     let layouts = own::<Layouts>(cx);
-    if std::mem::replace(&mut layouts.on_mission, on) != on {
+    if std::mem::replace(&mut layouts.sight, sight) != sight {
         sync_chat_visibility(cx);
     }
 }
@@ -557,10 +558,11 @@ fn sync_visible(cx: &mut App) -> Option<SeenChat> {
     let mut shown = None;
     let mut visible_tabs = HashSet::new();
     let layouts = owned::<Layouts>(cx)?;
-    let on_screen = layouts.visible && layouts.on_mission;
+    let on_screen = layouts.visible && layouts.sight.0;
+    let chat_seen = layouts.sight.1;
     let all = layouts.tabs(cx);
     if let Some(area) = current_area(cx).filter(|_| on_screen) {
-        if let Some(tab) = chat(cx) {
+        if let Some(tab) = chat(cx).filter(|_| chat_seen) {
             visible_tabs.insert(tab.entity_id());
             if let Doc::Chat { repo, n } = &tab.read(cx).doc {
                 let w = Workspace::get(cx);
