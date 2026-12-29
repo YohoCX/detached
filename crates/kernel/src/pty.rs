@@ -36,6 +36,7 @@ pub use shell::{ShellScripts, hostname};
 pub use shells::{Place, Shell, Shells, Work, install, shells, told};
 pub(crate) use shells::{capture, close_where, project};
 
+pub const HISTORY_UNAVAILABLE: &str = "Terminal replay history is unavailable at this offset";
 const BROKER_ID: u64 = 1 << 63;
 /// The app waits for its shells in a row as it quits, and has little time.
 const QUIT_GRACE: Duration = Duration::from_millis(75);
@@ -272,9 +273,7 @@ impl Journal {
     fn index(&self, offset: u64) -> Result<usize> {
         let first = self.next - self.changes.len() as u64;
         if !(first..=self.next).contains(&offset) {
-            return Err(Error::Other(
-                "Terminal replay history is unavailable at this offset".into(),
-            ));
+            return Err(Error::Other(HISTORY_UNAVAILABLE.into()));
         }
         Ok((offset - first) as usize)
     }
@@ -937,23 +936,22 @@ impl Ptys {
         };
         let (tx, wake) = mpsc::channel(0);
         let mut log = journal.lock().unwrap();
-        let needs_snapshot = match log.index(attach.offset) {
-            Ok(_) => false,
+        let first = log.next - log.changes.len() as u64;
+        let has_snap = log.emulator.as_ref().is_some_and(|e| e.snapshot.is_some());
+        let (needs_snapshot, start) = match log.index(attach.offset) {
+            Ok(_) => (false, attach.offset),
             Err(error) => {
-                let has_snapshot = log
-                    .emulator
-                    .as_ref()
-                    .is_some_and(|emulator| emulator.snapshot.is_some());
-                if compatible && attach.offset < log.next && has_snapshot {
-                    true
+                if compatible && attach.offset < log.next && has_snap {
+                    (true, attach.offset)
+                } else if attach.from_kept && attach.offset < first {
+                    // attach at the oldest kept change when the snapshot version differs.
+                    (false, first)
                 } else {
                     return Err(error);
                 }
             }
         };
-        let first = log.next - log.changes.len() as u64;
-        let would_evict =
-            !needs_snapshot && log.changes.len() >= HISTORY_EVENTS && attach.offset == first;
+        let would_evict = !needs_snapshot && log.changes.len() >= HISTORY_EVENTS && start == first;
         let mut deferred_resize = false;
         if log.readers.is_empty()
             && !log.closed
@@ -994,17 +992,17 @@ impl Ptys {
             wake: tx,
             size: attach_size,
         });
+        let offset = match &snapshot {
+            Some(_) => log.next,
+            None => start,
+        };
         Ok((
             input.clone(),
             Feed {
                 journal: journal.clone(),
                 input,
                 wake,
-                offset: if snapshot.is_some() {
-                    log.next
-                } else {
-                    attach.offset
-                },
+                offset,
                 replay_end: log.next,
                 viewer,
                 leadership: None,
@@ -1101,6 +1099,7 @@ pub(crate) struct Attach {
     pub snapshot_version: Option<String>,
     pub controls: bool,
     pub size: Option<Size>,
+    pub from_kept: bool,
 }
 
 pub(crate) async fn serve(mut pipe: Pipe, attach: Attach, cx: &AsyncApp) -> Result<()> {
@@ -1111,6 +1110,7 @@ pub(crate) async fn serve(mut pipe: Pipe, attach: Attach, cx: &AsyncApp) -> Resu
             snapshot_version: attach.snapshot_version,
             controls: attach.controls,
             size: attach.size,
+            from_kept: attach.from_kept,
         };
         let workspace = attach.workspace;
         let id = attach.id;

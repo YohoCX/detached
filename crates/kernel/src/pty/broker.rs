@@ -40,12 +40,10 @@ fn socket_path_len(root: &Path) -> usize {
         .len()
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
 fn runtime_fits(runtime: &Path) -> bool {
     socket_path_len(&runtime.join("dt-pty-0000000000000000")) <= MAX_SOCKET_PATH
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
 fn user_runtime_dir_for(tmpdir: Option<&Path>, uid: u32) -> PathBuf {
     let name = format!("dt-{uid}");
     if let Some(dir) = tmpdir.filter(|p| p.is_absolute()) {
@@ -57,20 +55,26 @@ fn user_runtime_dir_for(tmpdir: Option<&Path>, uid: u32) -> PathBuf {
     PathBuf::from("/tmp").join(name)
 }
 
+fn runtime_dir_for(xdg: Option<&Path>, tmpdir: Option<&Path>, uid: u32) -> io::Result<PathBuf> {
+    if let Some(dir) = xdg.filter(|p| p.is_absolute() && p.is_dir() && runtime_fits(p))
+        && detached_core::os::ensure_private_dir(dir).is_ok()
+    {
+        return Ok(dir.to_path_buf());
+    }
+    let tmpdir = tmpdir.filter(|p| p.is_absolute() && p.is_dir());
+    let dir = user_runtime_dir_for(tmpdir, uid);
+    detached_core::os::ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
 pub(super) fn runtime_dir() -> io::Result<Option<PathBuf>> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let tmpdir = std::env::var_os("TMPDIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute() && p.is_dir());
-        let dir = user_runtime_dir_for(tmpdir.as_deref(), detached_core::os::euid());
-        detached_core::os::ensure_private_dir(&dir)?;
-        Ok(Some(dir))
-    }
+    let xdg = cfg!(target_os = "linux")
+        .then(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
+        .flatten();
+    let tmpdir = (!cfg!(target_os = "linux"))
+        .then(|| std::env::var_os("TMPDIR").map(PathBuf::from))
+        .flatten();
+    runtime_dir_for(xdg.as_deref(), tmpdir.as_deref(), detached_core::os::euid()).map(Some)
 }
 
 #[derive(Clone)]
@@ -109,6 +113,8 @@ pub(super) enum Request {
         controls: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<super::Size>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_kept: bool,
     },
     Input(Vec<u8>),
     Palette(Vec<u8>),
@@ -496,6 +502,7 @@ async fn serve_connections(
                 snapshot_version,
                 controls,
                 size,
+                from_kept,
             } => {
                 let (local, remote) = Pipe::pair();
                 run.leases.fetch_add(1, Ordering::Release);
@@ -511,6 +518,7 @@ async fn serve_connections(
                     snapshot_version,
                     controls,
                     size,
+                    from_kept,
                 };
                 cx.update(|cx| {
                     crate::spawn(cx, async move |cx| {

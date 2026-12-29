@@ -98,9 +98,16 @@ fn add(slot: usize, open: Option<Scope>, cx: &mut App) -> Entity<Workspace> {
         }
         Some(open) => {
             window.active = open.id().clone();
-            if !cx.global::<Windows>().list.is_empty() {
-                window.local = Workspace::home(cx);
-            }
+            window.local = last()
+                .map(|saved| saved.id().clone())
+                .filter(|id| !id.workspace.is_empty())
+                .unwrap_or_else(|| {
+                    if cx.global::<Windows>().list.is_empty() {
+                        ScopeId::local(String::new())
+                    } else {
+                        Workspace::home(cx)
+                    }
+                });
             window.remember(cx);
             sources.update(cx, |s, _| _ = s.ensure(open));
         }

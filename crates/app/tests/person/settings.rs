@@ -600,3 +600,110 @@ everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     me.press("Settings…");
     me.has_set("Merge requests, git.example", "Choose an account");
 });
+
+everywhere!(
+    a_secret_s_allowed_addresses_are_told_shown_and_can_be_removed,
+    |place| {
+        use std::env::consts::EXE_SUFFIX;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::path::Path;
+        use std::thread;
+
+        use detached_core::plugins;
+        use serde_json::json;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming().take(8) {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+
+        let me = &mut begins_over(place, "Check api\nfake: say Ready", "{}", |sb, _| {
+            let bin_dir = sb.path("bin");
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            let http_bin = detached_core::testutil::bin("detached-plugins-native", "detached-http");
+            let dst = bin_dir.join(format!("detached-http{EXE_SUFFIX}"));
+            std::fs::copy(&http_bin, dst).unwrap();
+            {
+                let mut env = sb.state.env.write().unwrap();
+                let paths = std::env::split_paths(&env.path).collect::<Vec<_>>();
+                let all = std::iter::once(bin_dir).chain(paths);
+                env.path = std::env::join_paths(all).unwrap().into_string().unwrap();
+            }
+            let manifest =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/http/plugin.toml");
+            let src = sb.path("http-plugin");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::copy(manifest, src.join("plugin.toml")).unwrap();
+            let p = plugins::install(&sb.state, &src, &plugins::Scope::Global).unwrap();
+            plugins::accept(&sb.state, &p).unwrap();
+            plugins::set_on(&sb.state, &p, true).unwrap();
+            let active = plugins::active(&sb.state, None, "http").unwrap();
+            plugins::mcp::list_tools(&sb.state, &active, &Default::default()).unwrap();
+            secrets::save(
+                &sb.state,
+                "dev",
+                &[("API_TOKEN".into(), "e2e-super-secret-token-42".into())],
+            )
+            .unwrap();
+        });
+        me.hears("Ready");
+
+        let tree = me.tree("feature/mission");
+        let send = |tag: &str| {
+            let call = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "http__send",
+                    "arguments": {
+                        "text": format!("GET {url}/ping\nAuthorization: Bearer {{{{API_TOKEN}}}}\n"),
+                        "path": tree,
+                        "environment": "dev",
+                    }
+                }
+            });
+            format!("fake: mcp {call}; say {tag}")
+        };
+
+        me.says(&send("First done"));
+        me.sees(&format!("Send API_TOKEN of dev to {url}"));
+        me.sees("Any agent in this repository may do so from now on");
+        me.press("Allow once");
+        me.sees("First done");
+
+        // Now allowed for this repository without asking again.
+        me.says(&send("Second done"));
+        me.sees("Second done");
+
+        // Settings > Environments lists the allowed address and lets the user remove it.
+        me.opens_settings("Connections", "Environments");
+        let row = format!("API_TOKEN · {url}");
+        me.sees(&row);
+        me.press_by(&row, "Remove");
+        me.sees_no(&url);
+        me.key("escape");
+
+        // Removing the address makes the next agent request ask again.
+        me.press_field("Message");
+        me.says(&send("Third done"));
+        me.sees("Any agent in this repository may do so from now on");
+        me.press("Not now");
+        me.sees("Third done");
+    }
+);

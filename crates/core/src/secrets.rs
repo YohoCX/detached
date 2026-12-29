@@ -141,9 +141,16 @@ fn edit(
         all
     };
     let (mut stored, mut wanted) = (all.clone(), all.clone());
+    let mut removed = Vec::new();
     let saved = settings.update(|s| {
         let old = place.values(s, &all).remove(profile);
         let values = change(old.clone())?;
+        removed = old
+            .iter()
+            .flat_map(|m| m.keys())
+            .filter(|name| !values.contains_key(*name))
+            .cloned()
+            .collect();
         wanted = with(&values);
         place.name(s, profile, values.keys().cloned().collect())?;
         // What goes stays until Settings are saved, so no name is ever without its value.
@@ -158,6 +165,9 @@ fn edit(
     let last = if saved.is_ok() { wanted } else { all.clone() };
     if stored != last {
         write(state, &last)?;
+    }
+    if saved.is_ok() && !removed.is_empty() {
+        places::drop_allowed(state, place, profile, &removed);
     }
     saved.map(drop)
 }

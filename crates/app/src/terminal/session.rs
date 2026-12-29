@@ -334,6 +334,10 @@ impl Session {
         self.host_target.as_ref().map(|(scope, pty)| (scope, pty))
     }
 
+    pub(super) fn older_omitted(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.older_omitted)
+    }
+
     pub fn running(&self) -> bool {
         if self.command {
             return true;

@@ -306,6 +306,17 @@ impl Scope {
         })
     }
 
+    pub fn secret_hosts(
+        &self,
+        cx: &App,
+        repo: Option<String>,
+    ) -> Task<Result<Vec<detached_core::plugins::host::SecretHost>>> {
+        self.query(cx, Call::SecretHosts { repo }, |reply| match reply {
+            Reply::SecretHosts(hosts) => Ok(hosts),
+            _ => Err(invalid()),
+        })
+    }
+
     pub fn edit_env(&self, cx: &App, edit: EnvEdit) -> Task<Result<()>> {
         self.edit(cx, Call::EditEnv(edit), written)
     }

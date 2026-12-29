@@ -581,6 +581,10 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
         Call::EnvOverrides { checkout } => {
             crate::secrets::overrides(core, workspace, &checkout).map(Reply::EnvOverrides)
         }
+        Call::SecretHosts { repo } => {
+            detached_core::plugins::host::secret_hosts(core, repo.as_deref().map(Path::new))
+                .map(Reply::SecretHosts)
+        }
         Call::ProcessDefinitions { repo } => {
             detached_core::processes::list(core, (workspace.as_str(), &repo))
                 .map(Reply::ProcessDefinitions)

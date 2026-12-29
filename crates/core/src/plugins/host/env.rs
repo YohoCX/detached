@@ -76,7 +76,7 @@ pub(super) fn repo_root(path: &Path) -> Option<PathBuf> {
 }
 
 /// The git folder that all worktrees of `path`'s repository share; without one, the folder of `path`.
-pub(super) fn repo_key(state: &AppState, path: &Path) -> PathBuf {
+pub(crate) fn repo_key(state: &AppState, path: &Path) -> PathBuf {
     let common = repo_root(path).and_then(|root| {
         let common = git_common_dir(&state.env(), &root).ok()?;
         crate::os::canonical(&common).ok()

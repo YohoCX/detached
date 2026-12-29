@@ -30,6 +30,8 @@ pub(super) struct Hosted {
     pub(super) requested: Option<pty::Size>,
     pub(super) sized: Option<oneshot::Sender<()>>,
     pub(super) error: Option<String>,
+    pub(super) older_omitted: bool,
+    pub(super) force_resize: bool,
 }
 
 impl Session {
@@ -200,7 +202,8 @@ fn apply_batch(
                 term.restore(&bytes, size)?;
                 next = cursor;
             }
-            pty::Event::Ready { host, .. } => {
+            pty::Event::Ready { next: cursor, host } => {
+                next = cursor;
                 if let Some(host) = host {
                     term.set_hostname(host);
                     ready_host = true;
@@ -267,12 +270,27 @@ fn apply_state(
                 }
             });
         hosted.requested = if accepted { attach_size } else { None };
+        let force = leader && hosted.wanted.is_some() && std::mem::take(&mut hosted.force_resize);
         if let Some(wanted) = hosted.wanted
-            && hosted.requested != Some(wanted)
+            && (force || hosted.requested != Some(wanted))
             && let Some(input) = &mut hosted.input
-            && input.try_send(Control::Resize(wanted)).is_ok()
         {
-            hosted.requested = Some(wanted);
+            if force
+                && wanted.cols > 1
+                && state.grid
+                    == (Grid {
+                        cols: wanted.cols.into(),
+                        rows: wanted.rows.into(),
+                    })
+            {
+                let _ = input.try_send(Control::Resize(pty::Size {
+                    cols: wanted.cols - 1,
+                    ..wanted
+                }));
+            }
+            if input.try_send(Control::Resize(wanted)).is_ok() {
+                hosted.requested = Some(wanted);
+            }
         }
         if let Some(held) = hosted.held.take().filter(|_| leader) {
             s.write(held, cx);
@@ -320,15 +338,31 @@ async fn follow_host(
     let deadline = cx.background_executor().timer(INITIAL_SIZE_WAIT);
     let _ = futures::future::select(sized, deadline).await;
     let mut offset = 0;
+    let mut from_kept = false;
     loop {
         let Ok(Some(attach_size)) = this.read_with(cx, |s, _| {
             (!s.ended).then(|| s.hosted.as_ref().and_then(|h| h.wanted))
         }) else {
             return;
         };
-        let attach = cx.update(|cx| scope.attach_pty_sized(cx, &pty, offset, attach_size));
+        let attach = cx.update(|cx| {
+            if from_kept {
+                scope.attach_pty_from_kept(cx, &pty, offset, attach_size)
+            } else {
+                scope.attach_pty_sized(cx, &pty, offset, attach_size)
+            }
+        });
         match attach.await {
             Ok(mut link) => {
+                if from_kept {
+                    let _ = this.update(cx, |s, cx| {
+                        if let Some(hosted) = &mut s.hosted {
+                            hosted.older_omitted = true;
+                            hosted.force_resize = true;
+                        }
+                        cx.notify();
+                    });
+                }
                 let mut replaying = true;
                 let mut saw_host = false;
                 while let Ok(first) = link.recv().await {
@@ -362,10 +396,17 @@ async fn follow_host(
                     if shown.is_err() || exited {
                         return;
                     }
+                    if ready {
+                        from_kept = false;
+                    }
                     replaying &= !ready;
                 }
             }
             Err(AttachError::Unavailable(error)) => {
+                if !from_kept && error == pty::HISTORY_UNAVAILABLE {
+                    from_kept = true;
+                    continue;
+                }
                 let _ = this.update(cx, |s, cx| {
                     s.fail_hosted(error, cx);
                 });

@@ -49,6 +49,7 @@ fn broker_wire_format_stays_compatible_with_older_brokers() {
         snapshot_version: Some("1.0.2".into()),
         controls: true,
         size: Some(size),
+        from_kept: false,
     })
     .unwrap();
     let seen_by_old: OlderRequest = serde_json::from_slice(&newer_attach).unwrap();
@@ -76,7 +77,8 @@ fn broker_wire_format_stays_compatible_with_older_brokers() {
                         offset: 0,
                         snapshot_version: None,
                         controls: true,
-                        size: None
+                        size: None,
+                        from_kept: false,
                     }
                 )
             }) as fn(&Request) -> bool,
@@ -231,6 +233,41 @@ fn broker_socket_path_fits_within_unix_limit() {
     .err()
     .expect("overlong runtime directory must fail");
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn runtime_dir_validates_xdg_and_falls_back_to_private_dir() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let uid = detached_core::os::euid();
+    let base = tempfile::Builder::new()
+        .prefix("dt-xdg-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let good = base.path().join("ok");
+    detached_core::os::ensure_private_dir(&good).unwrap();
+    assert_eq!(runtime_dir_for(Some(&good), None, uid).unwrap(), good);
+
+    let wide = base.path().join("wide");
+    fs::create_dir(&wide).unwrap();
+    fs::set_permissions(&wide, fs::Permissions::from_mode(0o755)).unwrap();
+    let long = base.path().join("x".repeat(70));
+    detached_core::os::ensure_private_dir(&long).unwrap();
+    let missing = base.path().join("missing");
+
+    let fallback = PathBuf::from(format!("/tmp/dt-{uid}"));
+    for bad in [
+        None,
+        Some(Path::new("")),
+        Some(Path::new("relative/run")),
+        Some(missing.as_path()),
+        Some(wide.as_path()),
+        Some(long.as_path()),
+    ] {
+        let dir = runtime_dir_for(bad, None, uid).unwrap();
+        assert_eq!(dir, fallback, "{bad:?}");
+        assert_eq!(dir.symlink_metadata().unwrap().mode() & 0o077, 0);
+    }
 }
 
 #[test]

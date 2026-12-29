@@ -49,6 +49,8 @@ pub enum EnvEdit {
         #[serde(default)]
         was: Option<Vec<String>>,
     },
+    /// Forgets one address a secret was allowed to go to.
+    RemoveSecretHost(detached_core::plugins::host::SecretHost),
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -101,6 +103,9 @@ impl EnvEdit {
 
 pub(crate) fn edit(core: &AppState, workspace: &str, edit: EnvEdit) -> Result<()> {
     let (place, profile, vars, new, was) = match edit {
+        EnvEdit::RemoveSecretHost(host) => {
+            return detached_core::plugins::host::remove_secret_host(core, &host);
+        }
         EnvEdit::RemoveProfile(profile) => {
             return secrets::remove(core, &Place::Everywhere, &profile);
         }

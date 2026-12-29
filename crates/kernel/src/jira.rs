@@ -209,12 +209,12 @@ pub fn avatar(
     })
 }
 
-struct Prepared {
-    info: TrackerInfo,
-    op: PreparedOp,
+pub(crate) struct Prepared {
+    pub(crate) info: TrackerInfo,
+    pub(crate) op: PreparedOp,
 }
 
-enum PreparedOp {
+pub(crate) enum PreparedOp {
     Transition {
         key: String,
         summary: String,
@@ -242,23 +242,32 @@ enum PreparedOp {
     },
 }
 
-fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Prepared, String> {
+pub(crate) fn prepare_act(
+    core: &AppState,
+    ws: Option<&str>,
+    act: &TrackerAct,
+) -> Result<Prepared, String> {
     if tracker::sources(core, ws).is_empty() {
         return Err(
             "No Jira account or tracker plugin configured. Connect one in Settings › Accounts or add a plugin in Settings › Catalog."
                 .into(),
         );
     }
+    let err = |e: detached_core::error::Error| e.to_string();
+    let issue = |key: &str, sel: &Option<String>| -> Result<_, String> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err("Issue key cannot be empty.".into());
+        }
+        let sel = sel.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let src = sel.map(|s| tracker::resolve_source(core, ws, Some(s)));
+        let src = src.transpose().map_err(err)?.map(|i| i.source);
+        tracker::get_issue(core, ws, src.as_ref(), key).map_err(err)
+    };
     match act {
-        TrackerAct::Transition { key, to } => {
-            let key = key.trim();
-            if key.is_empty() {
-                return Err("Issue key cannot be empty.".into());
-            }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
-            let tr =
-                tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
+        TrackerAct::Transition { key, to, tracker } => {
+            let (info, detail) = issue(key, tracker)?;
+            let tr = tracker::resolve_transition(&detail.transitions, to).map_err(err)?;
             let target = info.source.target_of(tr);
             Ok(Prepared {
                 info,
@@ -271,16 +280,11 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 },
             })
         }
-        TrackerAct::Comment { key, body } => {
-            let key = key.trim();
-            if key.is_empty() {
-                return Err("Issue key cannot be empty.".into());
-            }
+        TrackerAct::Comment { key, body, tracker } => {
             if body.trim().is_empty() {
                 return Err("Comment body cannot be empty.".into());
             }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+            let (info, detail) = issue(key, tracker)?;
             Ok(Prepared {
                 info,
                 op: PreparedOp::Comment {
@@ -291,13 +295,12 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 },
             })
         }
-        TrackerAct::Assign { key, assignee } => {
-            let key = key.trim();
-            if key.is_empty() {
-                return Err("Issue key cannot be empty.".into());
-            }
-            let (info, detail) =
-                tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
+        TrackerAct::Assign {
+            key,
+            assignee,
+            tracker,
+        } => {
+            let (info, detail) = issue(key, tracker)?;
             Ok(Prepared {
                 info,
                 op: PreparedOp::Assign {
@@ -313,14 +316,15 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
             issue_type,
             summary,
             description,
+            tracker,
         } => {
             let (project, issue_type, summary) =
                 (project.trim(), issue_type.trim(), summary.trim());
             if project.is_empty() || issue_type.is_empty() || summary.is_empty() {
                 return Err("Project, type, and summary are required.".into());
             }
-            let info =
-                tracker::source_for_project(core, ws, None, project).map_err(|e| e.to_string())?;
+            let info = tracker::source_for_project(core, ws, tracker.as_deref(), project)
+                .map_err(|e| e.to_string())?;
             Ok(Prepared {
                 info,
                 op: PreparedOp::Create {
@@ -762,16 +766,12 @@ mod tests {
     #[test]
     fn jira_act_without_account_returns_clear_error_and_card_includes_fields() {
         let sb = Sandbox::new();
-        let err = prepare_act(
-            &sb.state,
-            None,
-            &TrackerAct::Transition {
-                key: "DET-101".into(),
-                to: "Done".into(),
-            },
-        )
-        .err()
-        .unwrap();
+        let act = TrackerAct::Transition {
+            key: "DET-101".into(),
+            to: "Done".into(),
+            tracker: None,
+        };
+        let err = prepare_act(&sb.state, None, &act).err().unwrap();
         assert!(err.contains("No Jira account"), "{err}");
 
         let jira_info = TrackerInfo {

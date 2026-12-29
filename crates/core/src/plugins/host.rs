@@ -15,7 +15,10 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 pub(crate) use allow::FILE as SECRET_HOSTS;
+pub(crate) use allow::drop_secrets;
+pub use allow::{SecretHost, list as secret_hosts, remove as remove_secret_host};
 pub use env::names as environments;
+pub(crate) use env::repo_key;
 pub use keep::keep as keep_variable;
 #[cfg(test)]
 pub(super) use send::Params as SendParams;
