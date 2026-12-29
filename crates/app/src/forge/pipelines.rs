@@ -90,6 +90,8 @@ pub struct Pipelines {
     left: Option<run::RunForm>,
     first_shown: bool,
     run_seq: u64,
+    /// Counts the acts and the repositories left, so an answer knows whether it still belongs here.
+    act_seq: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -134,6 +136,7 @@ impl Pipelines {
             left: None,
             first_shown: false,
             run_seq: 0,
+            act_seq: 0,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -228,6 +231,7 @@ impl Pipelines {
             self.jobs.clear();
             self.note = None;
             self.busy = false;
+            self.act_seq += 1;
         } else if all_changed {
             self.expanded.clear();
             self.jobs.clear();
@@ -427,7 +431,8 @@ impl Pipelines {
         }
         (self.busy, self.note) = (true, None);
         cx.notify();
-        let scope = self.scope.id().clone();
+        self.act_seq += 1;
+        let (scope, seq) = (self.scope.id().clone(), self.act_seq);
         let start = matches!(edit, ForgeEdit::Run(_));
         let failure = match &edit {
             ForgeEdit::Run(_) => "Could not start pipeline",
@@ -439,14 +444,16 @@ impl Pipelines {
         kernel::spawn_entity(cx, async move |this, cx| {
             let Err(e) = done.await else {
                 _ = this.update(cx, |this, cx| {
-                    if this.scope.id() != &scope {
+                    if start && this.scope.id() == &scope {
+                        // The form may have been closed meanwhile.
+                        this.left.take_if(|left| left.repo == repo);
+                    }
+                    if this.act_seq != seq {
                         return;
                     }
                     this.busy = false;
                     if start {
                         this.run = None;
-                        // The form may have been closed meanwhile.
-                        this.left.take_if(|left| left.repo == repo);
                     }
                     if let Some(pid) = refresh_pipeline
                         && let Some((_, _, jobs)) = this.jobs.get(&(repo, pid))
@@ -458,7 +465,7 @@ impl Pipelines {
                 return;
             };
             crate::tell(&this, cx, format!("{failure}: {e}"), |this, _, cx| {
-                let here = this.scope.id() == &scope;
+                let here = this.act_seq == seq;
                 if here {
                     (this.busy, this.note) = (false, Some(e.to_string()));
                     cx.notify();

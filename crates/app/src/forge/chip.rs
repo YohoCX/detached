@@ -124,7 +124,7 @@ impl MrChip {
         let key = repo.as_deref().and_then(|r| branch_key(r, cx));
         let scope_changed = scope.id() != self.scope.id();
         if scope_changed || (&repo, &key) != (&self.repo, &self.key) {
-            if scope_changed {
+            if scope_changed || self.repo != repo {
                 self.opening = None;
             }
             self.scope = scope.clone();

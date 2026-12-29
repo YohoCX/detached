@@ -344,3 +344,22 @@ fn a_log_one_reads_stays_where_it_is() {
     me.rolls(at, point(px(0.), px(-900.)));
     me.sees("line 201");
 }
+
+everywhere!(
+    a_run_that_starts_late_leaves_another_repository_alone,
+    |place| {
+        let (me, forge) = &mut servers(place);
+        picks(me, "github", "gitlab");
+        forge.breaks(true);
+        forge.holds(Some("/play"));
+        me.press("Start deploy");
+        picks(me, "gitlab", "github");
+        me.press("Run…");
+        me.press("Add input");
+        me.goes_into("Key");
+        me.types("level");
+        forge.holds(None);
+        me.sees("Could not update job");
+        me.finds_written("level");
+    }
+);

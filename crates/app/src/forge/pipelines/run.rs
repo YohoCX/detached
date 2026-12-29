@@ -22,6 +22,7 @@ pub(super) struct RunForm {
     pub(super) repo: String,
     project: Project,
     github: bool,
+    /// The one picked by hand.
     branch: Option<String>,
     workflows: Vec<Workflow>,
     workflow: Option<usize>,
@@ -148,10 +149,8 @@ impl Pipelines {
                         this.note = Some(this.setup_note_text(&repo, cx));
                     }
                     Ok(Some(form)) => {
-                        let branch =
-                            Repo::get_in(cx, this.scope.id(), &repo).and_then(Repo::branch);
                         this.note = None;
-                        this.mount_run_form(repo, form, branch, window, cx);
+                        this.mount_run_form(repo, form, window, cx);
                     }
                     Err(e) => this.note = Some(e.to_string()),
                 }
@@ -187,28 +186,33 @@ impl Pipelines {
         &mut self,
         repo: String,
         form: PipelineRunOptions,
-        branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(left) = self.left.take_if(|left| left.repo == repo) {
-            self.run = Some(left);
-            return;
-        }
+        let left = self.left.take_if(|left| left.repo == repo);
+        let chosen = left.as_ref().and_then(|left| {
+            let workflow = left.workflows.get(left.workflow?)?;
+            Some(workflow.id.clone())
+        });
         let saved_keys: Vec<String> =
             ui_state::get(&var_keys_key(&form.project), cx).unwrap_or_default();
-        let vars = saved_keys
-            .into_iter()
-            .filter(|k| !k.trim().is_empty())
-            .map(|k| Self::make_var(Some(k), window, cx))
-            .collect();
+        let (branch, vars) = match left {
+            Some(left) => (left.branch, left.vars),
+            None => {
+                let keys = saved_keys.into_iter().filter(|k| !k.trim().is_empty());
+                let vars = keys.map(|k| Self::make_var(Some(k), window, cx));
+                (None, vars.collect())
+            }
+        };
         // One that was started by hand before; another may not take it.
         let by_hand = || {
             let runs = self.lists.get(&repo)?.0.read(cx).value.as_ref()?;
             let run = runs.iter().find(|run| run.source == "workflow_dispatch")?;
             Some(run.workflow_id?.to_string())
         };
-        let last = ui_state::get(&workflow_key(&form.project), cx).or_else(by_hand);
+        let last = chosen
+            .or_else(|| ui_state::get(&workflow_key(&form.project), cx))
+            .or_else(by_hand);
         let workflow = match &form.workflows[..] {
             [_] => Some(0),
             all => all.iter().position(|w| Some(&w.id) == last.as_ref()),
