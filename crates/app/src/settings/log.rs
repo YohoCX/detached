@@ -121,7 +121,7 @@ impl Render for LogSheet {
         let entries: Vec<Logged> = activity.log.iter().rev().take(LIMIT).cloned().collect();
         let close = self.close.clone();
         let modal = sheet("settings.log.sheet", "Log", move |w, cx| close(w, cx)).wide();
-        let modal = if entries.is_empty() {
+        if entries.is_empty() {
             modal.child(empty(if loaded {
                 "Nothing has gone wrong."
             } else {
@@ -139,7 +139,6 @@ impl Render for LogSheet {
             modal
                 .child(column().w_full().gap_0().children(rows))
                 .act(clear)
-        };
-        modal
+        }
     }
 }
