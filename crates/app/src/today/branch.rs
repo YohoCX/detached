@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use detached_core::said::Refusal;
 use detached_core::sessions::{Beginning, Planned};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
@@ -149,12 +150,23 @@ impl Field {
         (*of == self.beginning(String::new(), cx)).then_some(plan)
     }
 
-    /// Why it cannot start with what was chosen.
-    pub(super) fn wrong(&self, cx: &App) -> Option<&str> {
-        let plan = self.known(cx)?;
-        let from = plan.from.iter().filter_map(|from| from.as_ref().err());
-        let why = plan.branch.as_ref().err().into_iter().chain(from).next();
-        why.map(String::as_str)
+    /// Why it cannot start with what was chosen, and the repository whose worktree recipe waits for trust.
+    pub(super) fn wrong(&self, cx: &App) -> Option<(&str, Option<&str>)> {
+        let (of, plan) = self.plan.known.as_ref()?;
+        if *of != self.beginning(String::new(), cx) {
+            return None;
+        }
+        if let Err(why) = &plan.branch {
+            return Some((why.as_str(), None));
+        }
+        of.repos.iter().zip(&plan.from).find_map(|(repo, from)| {
+            let Err(why) = from else {
+                return None;
+            };
+            let trust = matches!(Refusal::from(why.as_str()), Refusal::NotAccepted(_))
+                .then_some(repo.as_str());
+            Some((why.as_str(), trust))
+        })
     }
 
     /// `New branch from main`.

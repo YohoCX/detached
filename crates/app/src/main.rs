@@ -414,11 +414,19 @@ mod mac {
         actions::observe_plugins(cx, refresh.clone()).detach();
         kernel::workspace::observe_all(cx, refresh).detach();
         // Menus show the chords bound when they are built.
+        let on_keys = initial_state.clone();
+        detached_app::keymap::observe(cx, move |cx| {
+            *on_keys.borrow_mut() = Some(menu_state(cx));
+            menus(cx);
+        })
+        .detach();
         kernel::spawn(cx, async move |cx| {
             keys.await;
             cx.update(|cx| {
-                *initial_state.borrow_mut() = Some(menu_state(cx));
-                menus(cx);
+                if initial_state.borrow().is_none() {
+                    *initial_state.borrow_mut() = Some(menu_state(cx));
+                    menus(cx);
+                }
             });
         })
         .detach();

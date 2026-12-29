@@ -10,7 +10,7 @@ use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
 use detached_core::state::AppState;
 use detached_core::themes::{self, Stamp};
-use gpui_kit::{App, Global, Task, TouchPhase, Window, WindowAppearance};
+use gpui_kit::{App, Context, Global, Subscription, Task, TouchPhase, Window, WindowAppearance};
 use kernel::blocking;
 use kernel::invalidate;
 use kernel::resource::Interest;
@@ -69,6 +69,7 @@ struct Active {
     error: Option<String>,
     system_dark: bool,
     seen: Option<Seen>,
+    files_rev: u64,
     /// The file the theme in use is from.
     path: Option<PathBuf>,
     plugins: Interest<Vec<Plugin>>,
@@ -117,6 +118,7 @@ pub fn init(cx: &mut App) {
         error: None,
         system_dark: is_night(cx.window_appearance()),
         seen: None,
+        files_rev: 0,
         path: None,
         plugins,
         _reading: None,
@@ -214,6 +216,21 @@ pub fn ready(cx: &App) -> bool {
     (cx.try_global::<Active>()).is_some_and(|a| a.seen.is_some())
 }
 
+/// Calls `f` when the user's or plugins' theme files are read anew.
+pub(crate) fn observe_files<V: 'static>(
+    cx: &mut Context<V>,
+    f: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> Subscription {
+    let rev = |cx: &App| cx.try_global::<Active>().map_or(0, |a| a.files_rev);
+    let seen = std::cell::Cell::new(rev(cx));
+    cx.observe_global::<Active>(move |v, cx| {
+        let now = rev(cx);
+        if seen.replace(now) != now {
+            f(v, cx);
+        }
+    })
+}
+
 /// Puts a theme to edit into the user's folder when it has none.
 pub fn seed(dir: &Path) -> std::io::Result<()> {
     themes::seed(dir, &file::starter())
@@ -252,6 +269,13 @@ fn reload(cx: &mut App) {
 /// Shows what was `found`, or keeps the last good theme and says why.
 fn take(seen: Seen, names: Vec<String>, found: Result<files::Found, String>, cx: &mut App) {
     let active = cx.global_mut::<Active>();
+    if active
+        .seen
+        .as_ref()
+        .is_none_or(|was| was.own != seen.own || was.plugins != seen.plugins)
+    {
+        active.files_rev += 1;
+    }
     let name = match names.contains(&seen.name) {
         true => seen.name.clone(),
         false => file::current(&seen.name).into(),

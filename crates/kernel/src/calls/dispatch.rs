@@ -73,8 +73,8 @@ pub(super) fn dispatch_write(
             crate::agents::open_terminal(cwd, id, install, scope, cx)
         }
         Call::EditFinish(edit) => {
-            let core = crate::core(cx).clone();
-            let workspace = scope.workspace.clone();
+            let (core, workspace) = (crate::core(cx).clone(), scope.workspace.clone());
+            let notify = !matches!(edit, detached_core::sessions::finish::Edit::Begin { .. });
             let done = blocking::run(cx, move || {
                 detached_core::sessions::finish::edit(&core, &workspace, edit)
             });
@@ -84,8 +84,8 @@ pub(super) fn dispatch_write(
                 || Err(crate::app_closed()),
                 async move |cx| {
                     let record = done.await?;
-                    if record.completed.is_some() {
-                        cx.update(|cx| crate::hooks::finish_completed(&ws, &record, cx));
+                    if notify || record.completed.is_some() {
+                        cx.update(|cx| finish_saved(&ws, &record, cx));
                     }
                     Ok(Reply::FinishRecord(record))
                 },
@@ -102,23 +102,7 @@ pub(super) fn dispatch_write(
             let done = proc::edit(cx, scope, repo, edit);
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
         }
-        Call::EditSharing(edit) => {
-            let repo = edit.repo().map(str::to_owned);
-            let core = crate::core(cx).clone();
-            let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
-            let scope = scope.clone();
-            crate::spawn_or(
-                cx,
-                || Err(crate::app_closed()),
-                async move |cx| {
-                    let result = done.await;
-                    if let Some(repo) = repo {
-                        cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo).detach());
-                    }
-                    result.map(|()| Reply::Written)
-                },
-            )
-        }
+        Call::EditSharing(edit) => edit_sharing(edit, scope, cx),
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
@@ -182,6 +166,43 @@ pub(super) fn dispatch_write(
         }
         _ => unreachable!("a write call was checked before dispatch"),
     }
+}
+
+fn finish_saved(ws: &str, record: &detached_core::sessions::finish::Record, cx: &mut App) {
+    if record.completed.is_some() {
+        crate::hooks::finish_completed(ws, record, cx);
+    }
+    crate::session::history_changed(cx);
+}
+
+fn edit_sharing(
+    edit: crate::sharing::SharingEdit,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let repo = edit.repo().map(str::to_owned);
+    let revoke = matches!(edit, crate::sharing::SharingEdit::Revoke(_));
+    let core = crate::core(cx).clone();
+    let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
+    let scope = scope.clone();
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                if let Some(repo) = repo {
+                    crate::invalidate::status_in(cx, &scope, &repo).detach();
+                    if result.is_ok() {
+                        crate::invalidate::process_definitions_changed(cx, &scope, &repo);
+                    }
+                } else if revoke && result.is_ok() {
+                    crate::invalidate::checks_changed(cx);
+                }
+            });
+            result.map(|()| Reply::Written)
+        },
+    )
 }
 
 fn stop_finish_agent(scope: &ScopeId, workset: &str, entry: &str, cx: &mut App) {
@@ -384,12 +405,11 @@ fn dispatch_repo_read(
     call: Call,
     tx: mpsc::Sender<Reply>,
     stop: AbortRegistration,
-) -> Result<Reply> {
-    match call {
+) -> std::result::Result<Result<Reply>, Box<Call>> {
+    Ok(match call {
         Call::Status { repo } => {
-            detached_core::git::if_present(Path::new(&repo), || api::repo_status(core, &repo))?
-                .map(Reply::Status)
-                .ok_or(Error::Cancelled)
+            detached_core::git::if_present(Path::new(&repo), || api::repo_status(core, &repo))
+                .and_then(|s| s.map(Reply::Status).ok_or(Error::Cancelled))
         }
         Call::WorkingLineCounts { repo, base } => match base {
             Some(base) => api::compare_line_counts(core, &repo, &base),
@@ -454,25 +474,24 @@ fn dispatch_repo_read(
         Call::Folders { path } => api::browse_folders(core, path).map(Reply::Folders),
         Call::FindRepos { folder } => api::find_repos(&folder).map(Reply::FoundRepos),
         Call::Branches { repo } => {
-            detached_core::git::if_present(Path::new(&repo), || api::list_branches(core, &repo))?
-                .map(Reply::Branches)
-                .ok_or(Error::Cancelled)
+            detached_core::git::if_present(Path::new(&repo), || api::list_branches(core, &repo))
+                .and_then(|b| b.map(Reply::Branches).ok_or(Error::Cancelled))
         }
         Call::WorktreeRecipe { repo } => git::worktree_recipe(core, &repo),
         Call::OwnCommits { repo, of } => repos::own_commits(core, id, &repo, of),
-        _ => unreachable!("repo read call was matched before dispatch"),
-    }
+        call => return Err(Box::new(call)),
+    })
 }
 
 fn dispatch_plugin_read(
     ctx: &ReadCtx,
     catalog_source: Option<crate::plugins::CatalogSource>,
     call: Call,
-) -> Result<Reply> {
+) -> std::result::Result<Result<Reply>, Box<Call>> {
     let core = &ctx.core;
     let workspace = &ctx.workspace;
     let cancel = &ctx.cancel;
-    match call {
+    Ok(match call {
         Call::Plugins => crate::plugins::read(core, workspace),
         Call::PluginCatalog { fetch } => {
             crate::plugins::read_catalog(core, &catalog_source.unwrap_or_default(), fetch)
@@ -567,21 +586,18 @@ fn dispatch_plugin_read(
         Call::PluginPrivateFiles { repo } => {
             crate::plugins::files::private_files(core, workspace, Path::new(&repo))
         }
-        _ => unreachable!("plugin read call was matched before dispatch"),
-    }
+        call => return Err(Box::new(call)),
+    })
 }
 
-fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Result<Reply> {
+fn dispatch_workspace_read(ctx: &ReadCtx, sessions: Vec<Workset>, call: Call) -> Result<Reply> {
     let core = &ctx.core;
     let workspace = &ctx.workspace;
     match call {
         Call::Forge { repo, read } => forge::read(core, &repo, read),
         Call::JiraRead(read) => jira::read(core, workspace, read),
         Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
-            core,
-            &captured.sessions,
-            number,
-            ctx.id,
+            core, &sessions, number, ctx.id,
         ))),
         Call::ReadSettings { repo } => Ok(settings::read(core, repo.as_deref())),
         Call::Skills { repo } => {
@@ -632,7 +648,7 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
         Call::PreviewAcceptance(id) => review::preview(core, workspace, &id),
         Call::ReadLimits => detached_core::limits::Snapshot::load(core).map(Reply::Limits),
         Call::WorksetQuery(query) => worksets::query(core, workspace, query),
-        Call::ChatQuery(query) => chat::query(core, workspace, query),
+        Call::ChatQuery(query) => chat::query(core, workspace, query, &ctx.cancel),
         Call::CouncilHistory { repo, read_only } => crate::council::history(core, &repo, read_only)
             .map(|rounds| Reply::CouncilHistory(Box::new(rounds))),
         _ => unreachable!("a query call was checked before dispatch"),
@@ -646,50 +662,13 @@ fn run_read(
     tx: mpsc::Sender<Reply>,
     stop: AbortRegistration,
 ) -> Result<Reply> {
-    match call {
-        call @ (Call::Status { .. }
-        | Call::WorkingLineCounts { .. }
-        | Call::Log { .. }
-        | Call::CommitDetails { .. }
-        | Call::CommitSubjects { .. }
-        | Call::BranchesContaining { .. }
-        | Call::CommitUrl { .. }
-        | Call::Find { .. }
-        | Call::QuickOpen { .. }
-        | Call::FileTree { .. }
-        | Call::ReadFile { .. }
-        | Call::PreviewDocs(_)
-        | Call::InlineImage { .. }
-        | Call::FilePatch(_)
-        | Call::CompareFiles { .. }
-        | Call::ResolveFiles { .. }
-        | Call::AvailableFiles(_)
-        | Call::Folders { .. }
-        | Call::FindRepos { .. }
-        | Call::Branches { .. }
-        | Call::OwnCommits { .. }
-        | Call::WorktreeRecipe { .. }) => dispatch_repo_read(&ctx.core, ctx.id, call, tx, stop),
-        call @ (Call::Plugins
-        | Call::PluginCatalog { .. }
-        | Call::PluginRows(_)
-        | Call::PluginActionPreview { .. }
-        | Call::PluginSecrets { .. }
-        | Call::PluginLog { .. }
-        | Call::TestPluginMcp(_)
-        | Call::PluginGlobalActionPreview(_)
-        | Call::CheckPluginUpdate(_)
-        | Call::PluginExtDocsSearch { .. }
-        | Call::PluginExtDocGet { .. }
-        | Call::PluginFilesTakers { .. }
-        | Call::PluginFileRead { .. }
-        | Call::PluginFileRun { .. }
-        | Call::PluginFileComplete { .. }
-        | Call::PluginFileEnvironments { .. }
-        | Call::PluginFileWaiting { .. }
-        | Call::PluginPrivateFiles { .. }) => {
-            dispatch_plugin_read(ctx, captured.catalog_source, call)
-        }
-        call => dispatch_workspace_read(ctx, captured, call),
+    let call = match dispatch_repo_read(&ctx.core, ctx.id, call, tx, stop) {
+        Ok(reply) => return reply,
+        Err(call) => *call,
+    };
+    match dispatch_plugin_read(ctx, captured.catalog_source, call) {
+        Ok(reply) => reply,
+        Err(call) => dispatch_workspace_read(ctx, captured.sessions, *call),
     }
 }
 

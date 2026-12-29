@@ -7,7 +7,7 @@ use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
 use crate::calls::Scope;
-use crate::resource::{self, Policy, Resource};
+use crate::resource::{self, On, Policy, Resource};
 
 /// A `new` environment replaces none of its name; of one that `was` there, a variable added since stays.
 #[derive(Clone, Serialize, Deserialize)]
@@ -187,7 +187,7 @@ pub fn overrides_in(cx: &mut App, scope: Scope, checkout: &str) -> Entity<Resour
             fresh_for: Some(Duration::from_secs(30)),
             poll: None,
         },
-        vec![],
+        vec![On::Environments],
         move |scope, cx| scope.env_overrides(cx, checkout.clone()),
     )
 }
@@ -332,5 +332,100 @@ mod tests {
         assert!(read(cx, tree_path).unwrap()[0].is_empty());
         write(cx, EnvEdit::RemoveProfile("dev".into())).unwrap();
         assert!(secrets::profiles(&core).is_empty());
+    }
+
+    #[gpui::test]
+    fn overrides_reload_after_env_writes_locally_and_on_a_host(cx: &mut TestAppContext) {
+        use detached_core::settings::repo_defaults::ExceptionEdit;
+
+        use crate::calls::SettingsEdit;
+        use crate::resource::Interest;
+
+        let _client = crate::boot(cx);
+        let mut host = cx.new_app();
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let tree = sb.path("linked");
+        let repo_path = repo.display().to_string();
+        let tree_path = tree.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "side", &tree_path]);
+        let (workspace, _) =
+            detached_core::api::add_folder_in(&sb.state, None, repo_path.clone()).unwrap();
+        let Sandbox { dir: _host, state } = sb;
+        host.update(|cx| crate::init(Arc::new(state), cx));
+        crate::wait_until(&mut host, |cx| {
+            crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+        });
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("home".into(), workspace.clone(), server, cx))
+        });
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let local_scope = Scope::local(workspace.clone());
+        let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
+        crate::wait_until(cx, |cx| Settings::in_scope(cx, remote_scope.id()).is_some());
+        let local =
+            host.update(|cx| Interest::new(overrides_in(cx, local_scope.clone(), &tree_path), cx));
+        let mirrored =
+            cx.update(|cx| Interest::new(overrides_in(cx, remote_scope.clone(), &tree_path), cx));
+        let names = |i: &Interest<[Profiles; 2]>, cx: &App| {
+            let r = i.read(cx);
+            r.value
+                .as_ref()
+                .filter(|_| !r.loading())
+                .map(|layers| layers[0].clone())
+        };
+        let expect = |host: &mut TestAppContext, cx: &mut TestAppContext, want: Profiles| {
+            crate::wait_on(
+                host,
+                Duration::from_secs(10),
+                |cx| names(&local, cx),
+                |got| got.as_ref() == Some(&want),
+            );
+            crate::wait_on(
+                cx,
+                Duration::from_secs(10),
+                |cx| names(&mirrored, cx),
+                |got| got.as_ref() == Some(&want),
+            );
+        };
+        expect(&mut host, cx, Profiles::new());
+
+        let host_exec = host.foreground_executor().clone();
+        let client_exec = cx.foreground_executor().clone();
+        let repo_env = EnvEdit::save(
+            Place::Repository(workspace.clone(), repo_path.clone()),
+            "dev".into(),
+            vec![("PORT".into(), "9100".into())],
+            None,
+        );
+        host_exec
+            .block_test(host.update(|cx| local_scope.edit_env(cx, repo_env)))
+            .unwrap();
+        expect(&mut host, cx, [("dev".into(), vec!["PORT".into()])].into());
+
+        let ws_env = EnvEdit::save(
+            Place::Workspace(workspace.clone()),
+            "dev".into(),
+            vec![("API".into(), "ws".into())],
+            None,
+        );
+        client_exec
+            .block_test(cx.update(|cx| remote_scope.edit_env(cx, ws_env)))
+            .unwrap();
+        expect(
+            &mut host,
+            cx,
+            [("dev".into(), vec!["API".into(), "PORT".into()])].into(),
+        );
+
+        let off = SettingsEdit::RepoException {
+            workspace,
+            repo: repo_path,
+            edit: ExceptionEdit::EnvironmentsOff,
+        };
+        host_exec
+            .block_test(host.update(|cx| local_scope.edit_settings(cx, off)))
+            .unwrap();
+        expect(&mut host, cx, Profiles::new());
     }
 }

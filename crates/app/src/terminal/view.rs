@@ -25,6 +25,7 @@ use crate::{remote, util};
 pub const CONTEXT: &str = "Terminal";
 /// The characters of a folder's path that the bar shows.
 const PATH_MOST: usize = 40;
+const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
 
 /// The path of a terminal's folder; a click copies it.
 fn folder(path: String, cx: &App) -> Button {
@@ -91,11 +92,10 @@ impl Render for Session {
             line,
             c.t1,
         );
-        let row_count = rows.len();
         let hover_plate = self
             .hovered_link
             .as_ref()
-            .map(|link| links::render_hover_plate(link, row_count, cx));
+            .map(|link| links::render_hover_plate(link, rows.len(), cx));
         let path = (!self.docked).then(|| {
             let path = folder(self.cwd.display().to_string(), cx);
             // The path's letters stand over the text of the screen.
@@ -137,13 +137,14 @@ impl Render for Session {
             .font_family(mono)
             .text_size(font_size)
             .line_height(line)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .map(|d| {
+                BUTTONS.into_iter().fold(d, |d, b| {
+                    d.on_mouse_down(b, cx.listener(Self::mouse_down))
+                        .on_mouse_up(b, cx.listener(Self::mouse_up))
+                        .on_mouse_up_out(b, cx.listener(Self::mouse_up))
+                })
+            })
             .on_hover(cx.listener(Self::hover_changed))
             .on_key_up(cx.listener(Self::key_up))
             .on_scroll(cx.listener(Self::wheel))
@@ -238,12 +239,8 @@ impl Session {
             ghostty::Colors::get(cx).apply(&mut term);
             let focused = self.focus.is_focused(window);
             let (rows, fills, cursor) = rows(&mut term, focused, &matches, colors(cx));
-            let row_texts: Vec<String> = rows
-                .iter()
-                .map(|pieces| pieces.iter().map(|p| p.text.as_str()).collect())
-                .collect();
             let cols = u16::try_from(term.grid().cols).unwrap_or(u16::MAX);
-            self.links = links::collect(&row_texts, term.viewport_link_meta(), cols);
+            self.links = links::collect(&rows, term.viewport_link_meta(), cols);
             let accessible = a11y_active.then(|| {
                 let force = cx.is_test() && !window.is_a11y_active();
                 let (snap, defer) = self.a11y.snapshot(&term, Instant::now(), force);
@@ -406,28 +403,35 @@ impl Session {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_click = None;
+        self.focus_click_at = None;
+        self.pressed_link = None;
+        self.reported = None;
         if e.button == MouseButton::Right && !self.reports(&e.modifiers) {
             window.focus(&self.focus, cx);
             return self.show_menu(e.position, window, cx);
         }
-        if !self.focus.is_focused(window) {
-            window.focus(&self.focus, cx);
-            self.focus_click = Some(e.button);
-            return;
-        }
-        self.focus_click = None;
-        self.pressed_link = None;
         if e.button == MouseButton::Left
             && is_mod_click(&e.modifiers, cx)
             && let Some(link) = self.link_at(e.position)
         {
+            window.focus(&self.focus, cx);
             self.pressed_link = Some(link);
+            return;
+        }
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+            self.focus_click = Some(e.button);
+            if e.button == MouseButton::Left && !self.reports(&e.modifiers) {
+                self.focus_click_at = Some(e.position);
+            }
             return;
         }
         let Some(at) = self.cell_at(e.position) else {
             return;
         };
         if self.reports(&e.modifiers) {
+            self.reported = Some(e.button);
             return self.report(number_of(e.button), at, true, &e.modifiers, cx);
         }
         if e.button != MouseButton::Left {
@@ -447,17 +451,26 @@ impl Session {
             }
             return;
         }
-        if self.focus_click == e.pressed_button || self.pressed_link.is_some() {
+        if self.pressed_link.is_some() {
             return;
+        }
+        if self.focus_click == e.pressed_button {
+            let Some(start) = self.focus_click_at.filter(|&at| at != e.position) else {
+                return;
+            };
+            self.focus_click = None;
+            self.focus_click_at = None;
+            self.select(Gesture::Press, start);
+            self.pressed = true;
         }
         let (Some(pressed), Some(at)) = (e.pressed_button, self.cell_at(e.position)) else {
             return;
         };
-        if self.reports(&e.modifiers) {
-            if self.mode().mouse_drag {
+        if self.reported == Some(pressed) {
+            if self.mode().mouse_drag && self.reports(&Modifiers::none()) {
                 self.report(32 + number_of(pressed), at, true, &e.modifiers, cx);
             }
-        } else if self.pressed {
+        } else if self.pressed && pressed == MouseButton::Left {
             self.select(Gesture::Drag, e.position);
             cx.notify();
         }
@@ -466,21 +479,27 @@ impl Session {
     fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.focus_click == Some(e.button) {
             self.focus_click = None;
+            self.focus_click_at = None;
             return;
         }
-        if let Some(link) = self.pressed_link.take() {
-            if e.button == MouseButton::Left && self.link_at(e.position).as_ref() == Some(&link) {
+        if e.button == MouseButton::Left
+            && let Some(link) = self.pressed_link.take()
+        {
+            if self.link_at(e.position).as_ref() == Some(&link) {
                 links::open(&link, self.away(), cx);
             }
             return;
         }
-        if std::mem::take(&mut self.pressed) {
+        if e.button == MouseButton::Left && std::mem::take(&mut self.pressed) {
             self.select(Gesture::Release, e.position);
         }
-        if let Some(at) = self.cell_at(e.position)
-            && self.reports(&e.modifiers)
-        {
-            self.report(number_of(e.button), at, false, &e.modifiers, cx);
+        if self.reported == Some(e.button) {
+            self.reported = None;
+            if let Some(at) = self.cell_at(e.position)
+                && self.reports(&Modifiers::none())
+            {
+                self.report(number_of(e.button), at, false, &e.modifiers, cx);
+            }
         }
     }
 

@@ -137,7 +137,7 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         next.read(cx).state(),
         LinkState::Down | LinkState::Reconnecting
     ) {
-        next.read(cx).retry();
+        remote::retry_host(&host.id, cx);
     }
     kernel::activity::say(format!("Connecting to {}…", host.name), false, cx);
     let handle = window.map(|w| w.window_handle());

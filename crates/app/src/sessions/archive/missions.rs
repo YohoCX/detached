@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::ScopeId;
+use kernel::calls::{Machine, ScopeId};
 use kernel::resource::Known;
 use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, row, small, tiny};
@@ -87,7 +87,7 @@ enum Column {
 pub(super) struct Filter {
     state: Option<State>,
     repo: Option<String>,
-    machine: Option<SharedString>,
+    machine: Option<Machine>,
     by: Column,
     sort: Sort,
 }
@@ -110,7 +110,7 @@ impl Filter {
         let texts: Vec<_> = texts.map(String::as_str).collect();
         self.state.is_none_or(|s| s == entry.state())
             && (self.repo.as_ref()).is_none_or(|r| entry.line.repos.contains(r))
-            && (self.machine.as_ref()).is_none_or(|m| *m == entry.machine)
+            && (self.machine.as_ref()).is_none_or(|m| *m == entry.scope.machine)
             && fuzzy::among(words, &texts)
     }
 
@@ -217,6 +217,29 @@ fn cells(
 }
 
 impl Archive {
+    /// Clears repository or machine filters whose choice is no longer available.
+    pub(super) fn prune_filter(&mut self, cx: &mut Context<Self>) {
+        if self.shelves.len() <= 1
+            || self.filter.machine.as_ref().is_some_and(|machine| {
+                !self
+                    .shelves
+                    .iter()
+                    .any(|s| s.machine.scope.id().machine == *machine)
+            })
+        {
+            self.filter.machine = None;
+        }
+        if let Some(repo) = &self.filter.repo {
+            let loaded = self.shelves.iter().all(|s| {
+                let record = s.record.read(cx);
+                record.value.is_some() || !record.loading()
+            });
+            if loaded && !repos(&self.entries(cx)).contains(repo) {
+                self.filter.repo = None;
+            }
+        }
+    }
+
     /// Every mission of every machine that answered now or before.
     pub(super) fn entries(&self, cx: &App) -> Vec<Entry> {
         let shelf = |shelf: &super::Shelf| {
@@ -356,20 +379,24 @@ impl Archive {
             f.repo = n.checked_sub(1).and_then(|n| repos(all).into_iter().nth(n));
         }));
         let machine = (self.shelves.len() > 1).then(|| {
-            let names: Vec<_> = self
+            let ids: Vec<_> = self
                 .shelves
                 .iter()
-                .map(|s| s.machine.name.clone())
+                .map(|s| s.machine.scope.id().machine.clone())
                 .collect();
-            let at = self.filter.machine.as_ref();
-            let at = at.and_then(|m| names.iter().position(|name| name == m));
+            let names = self.shelves.iter().map(|s| s.machine.name.clone());
+            let at = self
+                .filter
+                .machine
+                .as_ref()
+                .and_then(|m| ids.iter().position(|id| id == m));
             let this = cx.weak_entity();
-            let options = std::iter::once("All machines".into()).chain(names.clone());
+            let options = std::iter::once("All machines".into()).chain(names);
             select("history.machine", "Machine", options)
                 .picked(at.map_or(0, |n| n + 1))
                 .on_pick(move |n, _, cx| {
                     _ = this.update(cx, |this, cx| {
-                        this.filter.machine = n.checked_sub(1).and_then(|n| names.get(n).cloned());
+                        this.filter.machine = n.checked_sub(1).and_then(|n| ids.get(n).cloned());
                         cx.notify();
                     });
                 })

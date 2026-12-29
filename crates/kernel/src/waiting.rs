@@ -70,6 +70,8 @@ pub type Place = (String, String);
 pub(crate) type Checkouts = Vec<(RepoInfo, Place)>;
 
 struct Checkout {
+    scope: ScopeId,
+    path_key: String,
     info: RepoInfo,
     places: Vec<Place>,
     rounds: Interest<Rounds>,
@@ -130,25 +132,42 @@ impl Waiting {
         })
     }
 
+    fn checkout(&self, repo: &str) -> Option<&Checkout> {
+        self.repos
+            .get(repo)
+            .or_else(|| self.repos.values().find(|c| c.path_key == repo))
+    }
+
     pub fn has_council(&self, scope: &ScopeId, repo: &str, task: &str, round: &str) -> bool {
-        let here = scope.is_local().then(|| self.repos.get(repo)).flatten();
-        let there = self.mirrors.get(scope).into_iter().flat_map(|m| m.values());
-        let mut entries = here.into_iter().flat_map(|c| &c.entries).chain(there);
-        entries.any(|entry| {
-            entry.repo == repo
-                && matches!(
-                    &entry.kind,
-                    Kind::Council { task: t, round: r, .. } if t == task && r == round
-                )
-        })
+        let same = |e: &Entry| matches!(&e.kind, Kind::Council { task: t, round: r, .. } if t == task && r == round);
+        if scope.is_local() {
+            return self
+                .checkout(repo)
+                .is_some_and(|c| c.entries.iter().any(same));
+        }
+        let key = self.checkout(repo).map(|c| c.path_key.as_str());
+        self.mirrors
+            .get(scope)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .any(|e| (e.repo == repo || key == Some(e.repo.as_str())) && same(e))
     }
 
     pub fn places(&self, repo: &str) -> &[(String, String)] {
-        self.repos.get(repo).map_or(&[], |r| r.places.as_slice())
+        self.checkout(repo).map_or(&[], |r| r.places.as_slice())
+    }
+
+    pub(crate) fn workspaces_of(&self, scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {
+        let key = Workspace::get(cx).path_key_in(scope, repo);
+        self.repos
+            .iter()
+            .filter(|(path, c)| path.as_str() == repo || c.path_key == key)
+            .flat_map(|(_, c)| c.places.iter().map(|(ws, _)| ws.clone()))
+            .collect()
     }
 
     pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
-        let loaded = self.repos.get(repo)?.rounds.loaded(cx)?;
+        let loaded = self.checkout(repo)?.rounds.loaded(cx)?;
         loaded.value.as_ref().filter(|_| loaded.error.is_none())
     }
 
@@ -169,6 +188,7 @@ impl Waiting {
         let Some(checkout) = self.repos.get_mut(repo) else {
             return;
         };
+        let scope = checkout.scope.clone();
         let entry = |kind| Entry {
             repo: repo.into(),
             kind,
@@ -182,32 +202,25 @@ impl Waiting {
             .filter(|r| r.error.is_none())
             .and_then(|r| r.value.as_ref())
         {
-            entries.extend(rounds.ready_fixes(repo, cx).map(
-                |(task, round, finding, title, review)| {
-                    entry(Kind::Fix {
+            for (task, round, finding, title, review) in rounds.ready_fixes(&scope, repo, cx) {
+                entries.push(entry(Kind::Fix {
+                    task: task.into(),
+                    round: round.into(),
+                    finding: finding.into(),
+                    title: title.into(),
+                    review,
+                }));
+            }
+            for (task, round, count, finding) in rounds.owner_findings(&scope, repo, cx) {
+                if !ui_state::has(SEEN_COUNCILS, &council_seen_key(repo, task, round), cx) {
+                    entries.push(entry(Kind::Council {
                         task: task.into(),
                         round: round.into(),
                         finding: finding.into(),
-                        title: title.into(),
-                        review,
-                    })
-                },
-            ));
-            entries.extend(
-                rounds
-                    .owner_findings(repo, cx)
-                    .filter(|(task, round, ..)| {
-                        !ui_state::has(SEEN_COUNCILS, &council_seen_key(repo, task, round), cx)
-                    })
-                    .map(|(task, round, count, finding)| {
-                        entry(Kind::Council {
-                            task: task.into(),
-                            round: round.into(),
-                            finding: finding.into(),
-                            count,
-                        })
-                    }),
-            );
+                        count,
+                    }));
+                }
+            }
         }
         if entries != checkout.entries {
             checkout.entries = entries;
@@ -271,15 +284,24 @@ pub fn missions(entry: &Entry, cx: &App) -> Vec<Place> {
             }
         }
         Kind::Council { task, round, .. } | Kind::Fix { task, round, .. } => {
-            let place = |(ws, id): &Place| {
+            let w = Workspace::get(cx);
+            let mut owned = vec![];
+            let mut all = vec![];
+            for (ws, id) in places {
                 let scope = ScopeId::local(ws.clone());
-                let began = round_mission(&scope, &entry.repo, task, round, cx);
-                (ws.clone(), began.map_or_else(|| id.clone(), |(id, _)| id))
-            };
-            let mut all: Vec<_> = places.iter().map(place).collect();
-            all.sort();
-            all.dedup();
-            all
+                let began = round_mission(&scope, &entry.repo, task, round, cx).map(|(id, _)| id);
+                if let Some(mid) = &began
+                    && mid != MAIN
+                    && w.sessions_in(&scope).iter().any(|s| s.id == *mid)
+                {
+                    owned.push((ws.clone(), mid.clone()));
+                }
+                all.push((ws.clone(), began.unwrap_or_else(|| id.clone())));
+            }
+            let mut out = if owned.is_empty() { all } else { owned };
+            out.sort();
+            out.dedup();
+            out
         }
     }
 }
@@ -442,12 +464,19 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
         for (repo, (info, mut places)) in repos {
             places.sort();
             places.dedup();
-            if let Some(checkout) = index.repos.get_mut(&repo) {
-                changed |= checkout.places != places;
-                (checkout.info, checkout.places) = (info, places);
+            if let Some(checkout) = index.repos.get_mut(&repo)
+                && places.iter().any(|(ws, _)| ws == &checkout.scope.workspace)
+            {
+                let path_key = Workspace::get(cx)
+                    .path_key_in(&checkout.scope, &repo)
+                    .to_owned();
+                changed |= checkout.places != places || checkout.path_key != path_key;
+                (checkout.info, checkout.places, checkout.path_key) = (info, places, path_key);
                 continue;
             }
             let scope = crate::calls::Scope::local(places[0].0.clone());
+            let scope_id = scope.id().clone();
+            let path_key = Workspace::get(cx).path_key_in(&scope_id, &repo).to_owned();
             let rounds = council::rounds_in(cx, scope, &repo, false);
             let update = cx.observe(&rounds, {
                 let repo = repo.clone();
@@ -460,6 +489,8 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
             index.repos.insert(
                 repo.clone(),
                 Checkout {
+                    scope: scope_id,
+                    path_key,
                     info,
                     places,
                     rounds,
@@ -747,34 +778,4 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Resu
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn an_older_hosts_stale_doc_row_still_decodes() {
-        let row = r#"{"Doc":{"path":"docs/a.md","title":"a","details":{"covers":[],"newer":1,"latest":"x"}}}"#;
-        assert!(matches!(
-            serde_json::from_str(row),
-            Ok(super::RowKind::Doc(_))
-        ));
-    }
-
-    #[test]
-    fn fix_review_decodes_with_and_without_optional_range_fields() {
-        let legacy: super::FixReview =
-            serde_json::from_str(r#"{"branch":"fix/a","head":"abc","mergeable":true}"#).unwrap();
-        assert_eq!(legacy.oldest, None);
-        assert_eq!(legacy.file, None);
-
-        let full = super::FixReview {
-            branch: "fix/a".into(),
-            head: "def".into(),
-            mergeable: false,
-            oldest: Some("abc".into()),
-            file: Some("src/lib.rs".into()),
-        };
-        let encoded = serde_json::to_string(&full).unwrap();
-        assert_eq!(
-            serde_json::from_str::<super::FixReview>(&encoded).unwrap(),
-            full
-        );
-    }
-}
+mod tests;

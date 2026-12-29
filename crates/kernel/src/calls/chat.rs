@@ -8,7 +8,7 @@ use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::backend::{History, Kind, Part, Past, Prompt, Setting, Spec, Update, random};
 use detached_core::error::{Error, Result};
 use detached_core::sessions::{self, Beginning, MAIN};
-use detached_core::state::AppState;
+use detached_core::state::{AppState, Cancel};
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,11 @@ pub enum ChatQuery {
         provider: String,
         repo: String,
         id: String,
+    },
+    Search {
+        query: String,
+        #[serde(default)]
+        folders: Vec<String>,
     },
     Attachments {
         paths: Vec<PathBuf>,
@@ -420,6 +425,22 @@ impl Scope {
         )
     }
 
+    pub fn search_chats(
+        &self,
+        cx: &App,
+        query: String,
+        folders: Vec<String>,
+    ) -> Task<Result<Vec<String>>> {
+        self.query(
+            cx,
+            Call::ChatQuery(ChatQuery::Search { query, folders }),
+            |r| match r {
+                Reply::ChatSearch(ids) => Ok(ids),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn chat_attachments(
         &self,
         cx: &App,
@@ -448,7 +469,12 @@ fn error(message: &str) -> Error {
     Error::Other(message.into())
 }
 
-pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Result<Reply> {
+pub(super) fn query(
+    core: &AppState,
+    workspace: &str,
+    query: ChatQuery,
+    cancel: &Cancel,
+) -> Result<Reply> {
     match query {
         ChatQuery::Past { provider: p, repo } => {
             let spec = Spec::new(provider(&p)?, &repo, Kind::Chat);
@@ -530,6 +556,9 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             id,
         } => session::read_whole_transcript(core, provider(&p)?, &repo, &id)
             .map(Reply::ChatTranscript),
+        ChatQuery::Search { query, folders } => {
+            session::search_words(core, workspace, &query, &folders, cancel).map(Reply::ChatSearch)
+        }
         ChatQuery::Attachments { paths, repos } => Ok(Reply::ChatAttachments(
             paths
                 .iter()
