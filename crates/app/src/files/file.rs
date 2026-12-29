@@ -517,10 +517,10 @@ impl FileView {
     }
 
     /// Shows the source and finds words there.
-    fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn find_in_source(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         reading::leave_preview(&self.code, self.can_edit(cx), &mut self.preview, cx);
+        self.code.update(cx, |c, cx| c.open_find(cx));
         cx.notify();
-        kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
