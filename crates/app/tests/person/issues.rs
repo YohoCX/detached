@@ -136,6 +136,43 @@ everywhere!(
     }
 );
 
+everywhere!(
+    what_is_written_in_a_second_chat_outlives_a_finish,
+    |place| {
+        let (me, _tracker) = &mut tracked(place, |sb, _, _| {
+            let at = sb.path("topic").display().to_string();
+            let gitlab = sb.path("repos/gitlab");
+            sb.git(&gitlab, &["worktree", "add", "-qb", "topic", &at, "main"]);
+            let ws = common::mission::workspace(sb);
+            detached_core::sessions::adopt(&sb.state, &ws, "Retry payments", &[at]).unwrap();
+        });
+        me.press("Retry payments");
+        me.sees("What should we work on");
+        me.says("fake: say It waits longer");
+        me.hears("It waits longer");
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.press("Fix login timeout");
+        me.press("Ask agent");
+        me.finds_written("Fix login timeout");
+        me.press_field("Message");
+        me.types("Half a task. ");
+        me.finds_written("Half a task. ");
+        me.menu_of("Retry payments");
+        me.press("Finish…");
+        me.sees("Nothing needs you");
+        me.sees_no("Half a task. ");
+        me.goes_to("History");
+        me.press("Retry payments");
+        me.press("Bring back");
+        me.press_by("Cancel", "Bring back");
+        me.finds_written("Half a task. ");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.finds_written("Half a task. ");
+    }
+);
+
 everywhere!(a_card_is_moved_on_its_board, |place| {
     let (me, tracker) = &mut issues(place, |_| ());
     me.press("Board");

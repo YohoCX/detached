@@ -129,11 +129,13 @@ pub(in crate::sessions) fn say_kept(file: PathBuf, cx: &mut App) {
 pub(in crate::sessions) fn close_tabs(
     scope: &ScopeId,
     session: &str,
+    goes: impl Fn(&Doc) -> bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     for tab in tabs_in(scope, cx) {
-        if tab.read(cx).session.as_deref() == Some(session) {
+        let at = tab.read(cx);
+        if at.session.as_deref() == Some(session) && goes(&at.doc) {
             remove_doc(tab, window, cx);
         }
     }
