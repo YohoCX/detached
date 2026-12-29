@@ -179,14 +179,14 @@ mod tests {
         };
         let login = [
             "CLAUDE_CONFIG_DIR",
-            "SSL_CERT_DIR",
+            "NODE_EXTRA_CA_CERTS",
             "all_proxy",
             "ANTHROPIC_API_KEY",
         ];
         let got = agent(&login, &[]);
         assert_eq!(got(&CLAUDE, "CLAUDE_CONFIG_DIR").unwrap(), "login");
         for provider in [&CLAUDE, &CODEX] {
-            assert_eq!(got(provider, "SSL_CERT_DIR").unwrap(), "login");
+            assert_eq!(got(provider, "NODE_EXTRA_CA_CERTS").unwrap(), "login");
             assert_eq!(got(provider, "all_proxy").unwrap(), "login");
         }
         assert_eq!(got(&CLAUDE, "ANTHROPIC_API_KEY"), None);
