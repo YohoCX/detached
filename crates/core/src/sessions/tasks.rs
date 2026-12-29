@@ -100,6 +100,8 @@ pub struct Task {
     pub at_once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 impl Task {
@@ -242,7 +244,7 @@ impl List {
     /// The list as its lead reads it, without what only the runner needs.
     pub fn for_lead(mut self) -> Self {
         for task in &mut self.tasks {
-            (task.run, task.at_once) = (None, false);
+            (task.run, task.at_once, task.receipt) = (None, false, None);
         }
         (self.lead, self.told_idle) = (None, false);
         self.news.clear();

@@ -1,6 +1,5 @@
 //! Local release checks, downloads and relaunch, plus host service updates in Activity.
 
-use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -30,18 +29,16 @@ pub struct Feed {
     pub dir: PathBuf,
 }
 
-impl Default for Feed {
-    fn default() -> Feed {
+impl Feed {
+    pub fn new(dir: PathBuf) -> Feed {
         Feed {
             base: update::LATEST.into(),
             key: update::PUBLIC_KEY.into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            dir: env::temp_dir(),
+            dir,
         }
     }
-}
 
-impl Feed {
     fn check(&self, deb: bool) -> Result<Option<Release>> {
         let check = if deb {
             update::check_deb
@@ -161,9 +158,10 @@ struct GlobalUpdate(Entity<Update>);
 impl Global for GlobalUpdate {}
 
 pub(crate) fn init(cx: &mut App) {
+    let feed = Feed::new(crate::core(cx).data_dir.join("updates"));
     let update = cx.new(|_| Update {
         install: Install::current(),
-        feed: Feed::default(),
+        feed,
         state: State::Idle,
         release: None,
         cancel: None,
@@ -757,5 +755,41 @@ mod tests {
             u.check(cx);
         });
         assert_eq!(state(cx), State::Idle);
+    }
+
+    #[gpui::test]
+    fn two_instances_keep_their_downloaded_packages_apart(cx: &mut TestAppContext) {
+        let (key, sign) = keys();
+        let package = b"the new app";
+        let server = Server::start(&sign, "9.9.9", package, &sign(package));
+        let mut other = cx.new_app();
+        let _dir = crate::boot(cx);
+        let mut second = detached_core::git::testutil::Sandbox::new();
+        second.state.cache_dir = cx.read(|cx| crate::core(cx).cache_dir.clone());
+        let _other = second.dir;
+        other.update(|cx| crate::init(Arc::new(second.state), cx));
+        wait_until(&mut other, |cx| {
+            crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+        });
+        for app in [&mut *cx, &mut other] {
+            update(app, |u, _| {
+                u.install = Some(Install::Windows);
+                (u.feed.base, u.feed.key) = (server.base.clone(), key.clone());
+                u.feed.version = "0.3.0".into();
+            });
+            update(app, |u, cx| u.check(cx));
+            wait_for(app, |s| *s == State::Offered);
+            update(app, |u, cx| u.download(cx));
+            wait_for(app, |s| *s == State::Ready);
+        }
+        for app in [&*cx, &other] {
+            let (dir, path) = app.read(|cx| {
+                let u = Update::global(cx).read(cx);
+                let path = u.package.as_ref().expect("ready package").to_path_buf();
+                (crate::core(cx).data_dir.join("updates"), path)
+            });
+            assert_eq!(fs::read(&path).unwrap(), package);
+            assert_eq!(path.parent(), Some(dir.as_path()));
+        }
     }
 }

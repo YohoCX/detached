@@ -103,6 +103,7 @@ pub fn download(
     cancel: &Cancel,
     progress: &dyn Fn(Progress),
 ) -> Result<TempPath> {
+    fs::create_dir_all(dir)?;
     // A quit skips the TempPath's drop, so a quit's package is still here.
     for e in fs::read_dir(dir)?.flatten() {
         if e.file_name().to_string_lossy().starts_with(PACKAGE) {
