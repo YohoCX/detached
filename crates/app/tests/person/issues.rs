@@ -1175,3 +1175,147 @@ fn a_late_board_transition_menu_does_not_pop_after_leaving_issues() {
         look.describe()
     );
 }
+
+#[test]
+fn arrow_steps_in_the_issue_list_load_only_where_selection_rests() {
+    let (me, tracker) = &mut issues(Place::Here, |seed| {
+        for n in 1..=4 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Row {n}"));
+            more.updated = format!("2026-12-14T14:0{n}:00.000+0000");
+            more.description_adf = json!({
+                "version": 1,
+                "type": "doc",
+                "content": [{
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": format!("Body of row {n}") }]
+                }]
+            });
+            seed.issues.push(more);
+        }
+    });
+    me.sees("Raise timeout");
+    me.stands_still();
+    let issue_reads = |tracker: &Forge| {
+        tracker
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.contains("/issue/"))
+            .map(|r| r.path)
+            .collect::<Vec<_>>()
+    };
+    let before = issue_reads(tracker).len();
+
+    for _ in 0..4 {
+        me.key("down");
+        let _ = crate::hand::Look::of(&mut me.cx);
+    }
+    let look = crate::hand::Look::of(&mut me.cx);
+    assert!(
+        look.called("Row 3")
+            .into_iter()
+            .next()
+            .is_some_and(|row| row.selected() == Some(true)),
+        "selection should mark the target row immediately{}",
+        look.describe()
+    );
+    assert_eq!(
+        issue_reads(tracker).len(),
+        before,
+        "stepping rapidly with arrows must not load intermediate issues"
+    );
+
+    me.waits(1);
+    me.sees("Body of row 3");
+    let loaded = &issue_reads(tracker)[before..];
+    assert!(
+        loaded.iter().any(|p| p.contains("/issue/DET-203")),
+        "resting issue did not load: {loaded:?}"
+    );
+    for skipped in ["DET-102", "DET-201", "DET-202"] {
+        assert!(
+            !loaded.iter().any(|p| p.contains(skipped)),
+            "skipped issue {skipped} was fetched: {loaded:?}"
+        );
+    }
+}
+
+#[test]
+fn plugin_issues_without_web_url_hide_browser_actions_and_board_clear_and_scroll_work() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        on_branch(sb, "api", "ENG-1-pty");
+        let p = plugin_with(sb, "linear", "Linear", &Scope::Global, "--no-web-url");
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.press("New chat");
+    me.press("ENG-1 In Progress");
+    me.sees("Open");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.sees("Fix PTY leak");
+    me.sees("Steps to reproduce:");
+    me.menu_of("Fix PTY leak");
+    me.sees("Copy key");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+
+    me.press("Board");
+    me.sees("ENG-1");
+    me.menu_of("ENG-1");
+    me.sees("Copy key");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    // Clicking Clear restores focus to the board for keyboard navigation.
+    me.press("Only mine");
+    me.sees_no("ENG-2");
+    me.press("Clear");
+    me.sees("ENG-2");
+    me.key("left");
+    me.comes_to("board did not regain focus after Clear", |look| {
+        look.called("ENG-2")
+            .into_iter()
+            .next()
+            .is_some_and(|e| e.selected() == Some(true))
+    });
+
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+
+    // Opening detail view and pressing `o` also stays silent without web_url.
+    me.key("enter");
+    me.sees("Filter cards by text.");
+    me.sees_no("Open in browser");
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+}
+
+#[test]
+fn a_wide_board_can_scroll_back_to_earlier_columns() {
+    let (me, _tracker) = &mut issues(Place::Here, |seed| {
+        for n in 1..=5 {
+            let mut more = seed.boards[0].columns[0].clone();
+            (more.name, more.status_ids) = (format!("Extra {n}"), vec![format!("9{n}")]);
+            seed.boards[0].columns.push(more);
+        }
+    });
+    me.press("Board");
+    me.sees_no("Earlier columns");
+    me.press("More columns");
+    me.sees("Earlier columns");
+    while me.stands_still().buttons("Earlier columns") > 0 {
+        me.press("Earlier columns");
+    }
+    me.sees_no("Earlier columns");
+    me.sees("DET-102");
+}

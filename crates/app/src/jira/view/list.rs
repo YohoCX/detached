@@ -56,17 +56,19 @@ pub(in super::super) fn issue_menu(
                 .icon(Icon::Branch)
                 .on_click(move |w, cx| create_branch_for_issue(i_branch.clone(), w, cx)),
         )
-        .line()
-        .item(
+        .line();
+    if !url.is_empty() {
+        m = m.item(
             item(next_id(), "Open in browser")
                 .icon(Icon::External)
                 .on_click(move |_, cx| open_in_browser(url.clone(), cx)),
-        )
-        .item(
-            item(next_id(), "Copy key")
-                .icon(Icon::Copy)
-                .on_click(move |_, cx| copy_issue_key(key.clone(), cx)),
         );
+    }
+    m = m.item(
+        item(next_id(), "Copy key")
+            .icon(Icon::Copy)
+            .on_click(move |_, cx| copy_issue_key(key.clone(), cx)),
+    );
     if let Some(view) = view
         && !col_targets.is_empty()
     {
@@ -208,7 +210,8 @@ impl JiraView {
                                                 this.page_offset = offset;
                                                 this.cursor = cur;
                                             }
-                                            (this.selected_key, this.detail) = (None, None);
+                                            (this.selected_key, this.detail, this.detail_wait) =
+                                                (None, None, None);
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),
@@ -221,7 +224,8 @@ impl JiraView {
                                                 .push((this.page_offset, this.cursor.clone()));
                                             this.page_offset += page_len.max(1);
                                             this.cursor = next_cursor.clone();
-                                            (this.selected_key, this.detail) = (None, None);
+                                            (this.selected_key, this.detail, this.detail_wait) =
+                                                (None, None, None);
                                             this.watch_search(cx);
                                             cx.notify();
                                         }),

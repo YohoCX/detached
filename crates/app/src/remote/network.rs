@@ -94,12 +94,13 @@ impl Network {
             #[cfg(target_os = "linux")]
             let login = kernel::blocking::run(cx, crate::owner::service::starts_at_login);
             #[cfg(target_os = "macos")]
-            let login = kernel::blocking::run(cx, detached_core::launchd::starts_at_login);
+            let login =
+                kernel::blocking::run(cx, || detached_core::launchd::starts_at_login().map(Some));
             kernel::spawn_entity(cx, async move |this, cx| {
                 let login = login.await;
                 _ = this.update(cx, |this, cx| {
                     match login {
-                        Ok(on) => this.start_at_login = Some(on),
+                        Ok(on) => this.start_at_login = on,
                         Err(e) if this.scope.id().is_local() => this.fault = Some(e.to_string()),
                         Err(_) => {}
                     }

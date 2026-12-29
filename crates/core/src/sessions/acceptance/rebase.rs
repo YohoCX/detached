@@ -20,11 +20,15 @@ pub(super) fn prepare(
         .path()
         .to_str()
         .ok_or_else(|| Error::Other("Invalid temporary worktree path.".into()))?;
-    worktree::hookless(
+    if let Err(error) = worktree::hookless_cancel(
         env,
         repo,
         &["worktree", "add", "--detach", "-q", "--", path, source],
-    )?;
+        cancel,
+    ) {
+        worktree::cancelled(cancel)?;
+        return Err(error);
+    }
     let result = (|| {
         worktree::cancelled(cancel)?;
         if let Err(error) = worktree::hookless_with(
@@ -150,6 +154,39 @@ mod tests {
         assert!(
             !finished.exists(),
             "git rebase ran to completion despite cancel"
+        );
+
+        let add_started = sb.path("add-started");
+        let add_finished = sb.path("add-finished");
+        let slow_add = fake_git(
+            &sb,
+            "slow-add-git",
+            &format!(
+                "case \" $* \" in\n\
+                 *\" worktree add \"*)\n\
+                   trap 'exit 143' TERM\n\
+                   : > '{0}.tmp' && mv '{0}.tmp' '{0}'\n\
+                   sleep 5 &\n\
+                   wait $!\n\
+                   : > '{1}'\n\
+                   ;;\n\
+                 esac",
+                add_started.display(),
+                add_finished.display()
+            ),
+        );
+        let cancel = Cancel::default();
+        let (c, s) = (cancel.clone(), add_started.clone());
+        let stopper = thread::spawn(move || {
+            crate::testutil::eventually("worktree add started", || s.exists());
+            c.store(true, Ordering::SeqCst);
+        });
+        let cancelled = prepare(&slow_add, &repo, &topic_sha, &main_sha, &cancel);
+        stopper.join().unwrap();
+        assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+        assert!(
+            !add_finished.exists(),
+            "git worktree add ran to completion despite cancel"
         );
 
         let broken_cleanup = fake_git(

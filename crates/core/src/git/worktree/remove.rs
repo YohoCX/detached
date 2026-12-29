@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{Progress, cancelled, generation, hookless, saved_recipe, shell};
+use super::{Progress, cancelled, generation, hookless_cancel, saved_recipe, shell};
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::locked;
+use crate::git::locked_common;
 use crate::git::runner::{Kind, out};
 use crate::state::{AppState, Cancel};
 use crate::{os, plugins, secrets};
@@ -121,7 +121,7 @@ pub(crate) fn remove_with_provider(
     args.extend(force.then_some("--force"));
     args.push(&to);
     // From the shared git dir: Windows cannot delete a folder that is git's cwd.
-    locked(state, repo, || {
+    locked_common(state, repo, || {
         let current = crate::git::git_dir(&env, path)?;
         if os::canonical(&current)? != preview.git_dir
             || expected.is_some_and(|(git, id)| generation(git).as_deref() != Some(id))
@@ -140,7 +140,7 @@ pub(crate) fn remove_with_provider(
                 path.display()
             )));
         }
-        match hookless(&env, &preview.common, &args) {
+        match hookless_cancel(&env, &preview.common, &args, cancel) {
             Err(error) if matches!(preview.git_dir.try_exists(), Ok(false)) => {
                 Err(Error::PartialWorktreeRemoval(format!(
                     "Git removed the worktree registration for {}; files may remain. Its branch was kept. {error}",

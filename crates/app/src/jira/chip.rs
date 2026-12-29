@@ -194,10 +194,13 @@ fn issue_menu(key: &str, about: &str, state: &JiraChipState, scope: &Scope) -> M
         return all;
     };
     let url = detail.issue.web_url.clone();
-    let mut all = all.item(
-        item("issue.browser", "Open in browser")
-            .on_click(move |_, cx| open_in_browser(url.clone(), cx)),
-    );
+    let mut all = all;
+    if !url.is_empty() {
+        all = all.item(
+            item("issue.browser", "Open in browser")
+                .on_click(move |_, cx| open_in_browser(url.clone(), cx)),
+        );
+    }
     if !detail.transitions.is_empty() {
         all = all.line().group("Move to");
     }

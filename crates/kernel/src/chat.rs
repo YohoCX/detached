@@ -52,7 +52,7 @@ pub use registry::{
 };
 pub(crate) use registry::{close_under_task, end, next_number, observe_host, wake_host};
 pub(crate) use renew::renew_all;
-pub use renew::{Next, outdated};
+pub use renew::{Next, outdated, renewing};
 pub(crate) use reopen::open_conductor;
 use settings::{COMMANDS, defaults, prune_commands};
 pub use settings::{

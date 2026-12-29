@@ -92,10 +92,22 @@ pub(crate) fn load(
     });
     let agents: Vec<_> = agents.collect();
     let clients = clients(cx);
+    let live: HashSet<(String, String)> = all(cx)
+        .filter_map(|s| {
+            let s = s.read(cx);
+            s.open.as_ref()?;
+            s.who.workset.clone()
+        })
+        .collect();
     let resources = Resources::global(cx);
     let mut missions = resources.read(cx).missions.borrow_mut();
-    let sampler = missions.entry(mission).or_default().clone();
+    missions.retain(|key, _| (*key == mission && !agents.is_empty()) || live.contains(key));
+    let sampler = (!agents.is_empty()).then(|| missions.entry(mission).or_default().clone());
+    drop(missions);
     move || {
+        let Some(sampler) = sampler else {
+            return Load::default();
+        };
         let roots = agents.iter().filter_map(|(_, root)| *root).collect();
         let (each, all) = sampler.lock().unwrap().sample(roots);
         let known = |root| Some(usage(&clients, root, *each.get(&root)?));
@@ -166,4 +178,27 @@ pub(crate) fn watch(cx: &mut App) {
             }
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn load_drops_samplers_of_missions_without_open_agents(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        cx.update(|cx| {
+            let resources = Resources::global(cx);
+            {
+                let mut missions = resources.read(cx).missions.borrow_mut();
+                missions.insert(("ws".into(), "gone".into()), Arc::default());
+                missions.insert(("ws".into(), "idle".into()), Arc::default());
+            }
+            let read = load(cx, ("ws".into(), "other".into()), &[]);
+            assert_eq!(read(), Load::default());
+            assert!(resources.read(cx).missions.borrow().is_empty());
+        });
+    }
 }

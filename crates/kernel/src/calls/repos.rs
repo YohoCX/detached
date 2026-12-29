@@ -225,7 +225,9 @@ pub(super) fn edit_workspace(
             let (id, list) = done.await?;
             cx.update(|cx| {
                 if let Some(ws) = removed_ws {
+                    let scope = ScopeId::local(ws.clone());
                     crate::chat::close_workspace(&ws, cx);
+                    crate::resource::input(cx, crate::resource::Input::Revoked(&scope));
                     crate::session::history_changed(cx);
                 }
                 if let Some(list) = list {
@@ -247,20 +249,22 @@ fn change_workspace(core: &AppState, id: String, edit: WorkspaceEdit) -> Result<
             let existing = (!id.is_empty()).then_some(id);
             let first = existing.is_none();
             let (id, repos) = api::add_folder_in(core, existing, path)?;
-            return Ok((first.then_some(id), Some(RepoList::new(repos))));
+            let list = RepoList::for_workspace(core, &id, repos);
+            return Ok((first.then_some(id), Some(list)));
         }
         WorkspaceEdit::AddKnowledgeFolder(path) => {
             let existing = (!id.is_empty()).then_some(id);
             let first = existing.is_none();
             let (id, repos) = api::add_folder_with_mode(core, existing, path, true)?;
-            return Ok((first.then_some(id), Some(RepoList::new(repos))));
+            let list = RepoList::for_workspace(core, &id, repos);
+            return Ok((first.then_some(id), Some(list)));
         }
-        WorkspaceEdit::RemoveFolder(path) => api::remove_folder(core, id, path)?,
-        WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(core, id, path)?,
-        WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(core, id, path)?,
-        WorkspaceEdit::Relocate { from, to } => api::relocate_repo(core, id, from, to)?,
+        WorkspaceEdit::RemoveFolder(path) => api::remove_folder(core, id.clone(), path)?,
+        WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(core, id.clone(), path)?,
+        WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(core, id.clone(), path)?,
+        WorkspaceEdit::Relocate { from, to } => api::relocate_repo(core, id.clone(), from, to)?,
         WorkspaceEdit::SetReadOnly { path, read_only } => {
-            api::set_repo_read_only(core, id, path, read_only)?
+            api::set_repo_read_only(core, id.clone(), path, read_only)?
         }
         WorkspaceEdit::Save { name, from } => {
             return api::save_workspace(core, name, from).map(|id| (Some(id), None));
@@ -270,7 +274,7 @@ fn change_workspace(core: &AppState, id: String, edit: WorkspaceEdit) -> Result<
         }
         WorkspaceEdit::Clone { .. } | WorkspaceEdit::Refresh => unreachable!(),
     };
-    Ok((None, Some(RepoList::new(repos))))
+    Ok((None, Some(RepoList::for_workspace(core, &id, repos))))
 }
 
 fn clone_repo(url: String, parent: String, scope: &ScopeId, cx: &mut App) -> Task<Result<Changed>> {
@@ -284,7 +288,8 @@ fn clone_repo(url: String, parent: String, scope: &ScopeId, cx: &mut App) -> Tas
             CLONE,
             move |core, id, progress| {
                 let (id, repos) = api::clone_repo(core, existing, &url, &parent, id, progress)?;
-                Ok((first.then_some(id), Some(RepoList::new(repos))))
+                let list = RepoList::for_workspace(core, &id, repos);
+                Ok((first.then_some(id), Some(list)))
             },
             cx,
         )
@@ -457,5 +462,34 @@ mod tests {
         assert!(api::list_repos(&core, &first).is_empty());
         host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(first.as_str())));
         cx.read(|cx| assert!(api::get_settings(crate::core(cx)).workspaces.is_empty()));
+    }
+
+    #[gpui::test]
+    fn removing_a_local_workspace_revokes_its_retained_resources(cx: &mut TestAppContext) {
+        use crate::resource::{self, Policy};
+
+        let _dir = crate::boot(cx);
+        let ws = cx.read(|cx| api::save_workspace(crate::core(cx), "Temp".into(), None).unwrap());
+        let scope = Scope::local(ws.clone());
+        let id = scope.id().clone();
+        let res = cx.update(|cx| {
+            resource::named(
+                cx,
+                scope.clone(),
+                "retained.test".into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![],
+                |_, _| Task::ready(Ok(1usize)),
+            )
+        });
+        drop(res);
+        assert!(cx.read(|cx| resource::find_named::<usize>(cx, &id, "retained.test").is_some()));
+
+        let removed = cx.read(|cx| scope.edit_workspace(cx, WorkspaceEdit::Remove(ws.clone())));
+        cx.foreground_executor().block_test(removed).unwrap();
+        assert!(cx.read(|cx| resource::find_named::<usize>(cx, &id, "retained.test").is_none()));
     }
 }

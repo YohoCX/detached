@@ -468,6 +468,7 @@ impl JiraView {
         ui_state::set(VIEW_STATE_KEY, val, cx);
         match mode {
             ViewMode::Board => {
+                self.detail_wait = None;
                 self.ensure_board_loaded(cx);
                 if let Some(key) = self.selected_key.clone() {
                     self.reveal_board_card(&key, cx);

@@ -95,7 +95,7 @@ impl IssueView {
             scope,
             source,
             key,
-            detail: Interest::view(res, cx),
+            detail: Interest::shared_view(res, cx),
             description_md: None,
             comment_mds: Vec::new(),
             avatars: CapMap::default(),
@@ -124,7 +124,7 @@ impl IssueView {
 
     pub(in super::super) fn web_url(&self, cx: &App) -> Option<String> {
         let detail = self.detail.read(cx).value.as_ref()?;
-        Some(detail.issue.web_url.clone())
+        Some(detail.issue.web_url.clone()).filter(|u| !u.is_empty())
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {

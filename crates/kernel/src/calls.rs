@@ -247,7 +247,7 @@ impl Scope {
         }
     }
 
-    fn connection(&self) -> Result<Option<Connection>> {
+    pub(super) fn connection(&self) -> Result<Option<Connection>> {
         self.gate
             .as_ref()
             .map(|gate| {
@@ -589,7 +589,7 @@ impl Scope {
             return (op, task);
         }
         let scope = self.clone();
-        let connection = self.connection();
+        let connection = self.call_connection(&call, None, false, cx);
         let id = request_id();
         let (query, mut cancel) = QueryId::remote(id);
         let task = crate::spawn_or(
@@ -678,13 +678,11 @@ impl Scope {
                 },
             );
         }
-        let connection = match self.connection() {
-            Ok(Some(connection)) if boot.is_none_or(|boot| connection.ticket.boot == boot) => {
-                connection
-            }
-            _ => return Task::ready(WriteOutcome::Refused(self.away())),
+        let connection = match self.call_connection(&call, boot, true, cx) {
+            Ok(connection) => connection,
+            Err(error) => return Task::ready(WriteOutcome::Refused(error)),
         };
-        if let Err(error) = known(&call, Some(&connection)) {
+        if let Err(error) = known(&call, connection.as_ref()) {
             return Task::ready(WriteOutcome::Refused(error));
         }
         let scope = self.clone();
@@ -693,7 +691,7 @@ impl Scope {
             || WriteOutcome::Unknown,
             async move |cx| {
                 let open = within(cx, OPEN_TIMEOUT, scope.open());
-                let mut pipe = match until_disconnect(Some(&connection), open)
+                let mut pipe = match until_disconnect(connection.as_ref(), open)
                     .await
                     .unwrap_or_else(|_| Err(scope.away()))
                 {
@@ -701,7 +699,7 @@ impl Scope {
                     Err(error) => return WriteOutcome::Refused(error),
                 };
                 let id = request_id();
-                let request = scope.request(id, call, false, Some(&connection));
+                let request = scope.request(id, call, false, connection.as_ref());
                 let frame = match encode(&request) {
                     Ok(frame) => frame,
                     Err(error) => return WriteOutcome::Refused(error),
@@ -718,7 +716,7 @@ impl Scope {
                         reply => Ok(reply),
                     }
                 };
-                match until_disconnect(Some(&connection), run).await {
+                match until_disconnect(connection.as_ref(), run).await {
                     Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::said(message)),
                     Ok(Ok(Reply::ProcessExists(name))) => {
                         WriteOutcome::Refused(Error::ProcessExists(name))

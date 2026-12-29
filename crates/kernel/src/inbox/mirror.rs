@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use detached_core::error::Result;
-use detached_core::inbox::{Dispatch, Inbox, Saved};
+use detached_core::inbox::{ActiveCouncil, Dispatch, Inbox, Saved};
 use gpui::{App, Context, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,7 @@ impl View {
         let rest = self.watches != before.watches
             || self.workers != before.workers
             || new.dispatches != old.dispatches
+            || new.councils != old.councils
             || new.groups != old.groups
             || new.wake != old.wake;
         let mut words = BTreeMap::new();
@@ -51,6 +52,7 @@ impl View {
             rest: rest.then(|| View {
                 saved: Saved {
                     dispatches: new.dispatches.clone(),
+                    councils: new.councils.clone(),
                     groups: new.groups.clone(),
                     wake: new.wake.clone(),
                     ..Saved::default()
@@ -162,4 +164,30 @@ pub(super) fn dispatches(
         (id.clone(), told)
     })
     .collect()
+}
+
+/// Active councils awaiting a mirrored chat, keeping only the asker ids read there.
+pub(super) fn councils(
+    saved: &Saved,
+    shown: impl Fn(&String) -> bool,
+) -> HashMap<String, ActiveCouncil> {
+    saved
+        .councils
+        .iter()
+        .filter_map(|(id, c)| {
+            let askers: Vec<_> = c.askers.iter().filter(|a| shown(a)).cloned().collect();
+            (!askers.is_empty()).then(|| {
+                (
+                    id.clone(),
+                    ActiveCouncil {
+                        workspace: String::new(),
+                        repo: String::new(),
+                        task: String::new(),
+                        title: String::new(),
+                        askers,
+                    },
+                )
+            })
+        })
+        .collect()
 }

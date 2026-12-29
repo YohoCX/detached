@@ -13,8 +13,8 @@ use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, EntityId,
     FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
@@ -25,6 +25,7 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, list_keys, on_escape, row, scroll, small, title};
+use kit::code::LogList;
 use kit::controls::{Button, button};
 use kit::patterns::{banner, empty};
 use kit::tokens::{height, space, width};
@@ -173,7 +174,7 @@ struct Processes {
     at: Option<String>,
     selected: Option<String>,
     log: Option<(String, Interest<Vec<String>>)>,
-    log_scroll: UniformListScrollHandle,
+    log_list: LogList,
     log_target: Option<(ScopeId, String, String)>,
     form: Option<form::Form>,
     /// Whether the form was there when the page was last drawn.
@@ -209,7 +210,7 @@ impl Processes {
             at: None,
             selected: None,
             log: None,
-            log_scroll: UniformListScrollHandle::new(),
+            log_list: LogList::new(),
             log_target: None,
             form: None,
             had_form: false,

@@ -454,7 +454,7 @@ impl Code {
         window.focus(&self.input_focus(cx), cx);
     }
 
-    /// Only while there is something to save.
+    /// Only while there is something to save or a save is running.
     pub(super) fn save_button(
         code: &Entity<Self>,
         resource: &Entity<Resource<TabContent>>,
@@ -462,8 +462,11 @@ impl Code {
         cx: &App,
     ) -> Option<Button> {
         let state = code.read(cx);
-        if !state.editable || !state.dirty || state.saving || state.reload_requested {
+        if !state.editable || state.reload_requested || (!state.dirty && !state.saving) {
             return None;
+        }
+        if state.saving {
+            return Some(button("file.save", "Saving…").main().busy(true));
         }
         let resource = resource.clone();
         let save = window.listener_for(code, move |c, _, _, cx| {

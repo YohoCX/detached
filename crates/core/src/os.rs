@@ -5,6 +5,7 @@ use std::process::Command;
 
 use crate::error::Result;
 
+mod alert;
 mod dirs;
 mod front;
 mod hardlink;
@@ -19,6 +20,7 @@ mod sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_session;
 mod version;
+pub use alert::{alert, should_alert};
 #[cfg(unix)]
 pub use dirs::ensure_private_dir;
 pub use dirs::{cache_dir, config_dir, data_dir, data_local_dir, home_dir};

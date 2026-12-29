@@ -620,3 +620,23 @@ fn a_line_of_a_megabyte_is_drawn_cut_and_found_and_copied_whole(cx: &mut TestApp
     let found = stand.act(|window, _| texts(window).iter().any(|t| t.text() == "1 of 1"));
     assert!(found, "a match past the cut is not found");
 }
+
+#[gpui_kit::test]
+fn default_side_and_has_line_follow_deleted_and_multi_hunk_diffs(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(file(PATCH), Mode::Split, cx);
+    stand.read(|state, _| {
+        assert_eq!(state.default_side(), Side::New);
+        assert!(state.has_line(new(5)));
+        assert!(state.has_line(new(11)));
+        assert!(!state.has_line(new(8)));
+        assert!(!state.has_line(new(99)));
+    });
+    let deleted = file("--- a/gone.txt\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-one\n-two\n-three\n");
+    stand.change(|state, cx| state.set_file(deleted, cx));
+    stand.read(|state, _| {
+        assert_eq!(state.default_side(), Side::Old);
+        assert!(state.has_line(old(2)));
+        assert!(!state.has_line(old(4)));
+        assert!(!state.has_line(new(1)));
+    });
+}

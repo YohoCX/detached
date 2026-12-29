@@ -678,3 +678,29 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
         assert_eq!(ids(a.available(&only_claude)), [CLAUDE.id]);
     });
 }
+
+#[gpui::test]
+fn a_failed_catalog_check_retries_in_ten_minutes_across_sleep(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let f = Fixture::new();
+    let adapter = CODEX.adapter().unwrap();
+    f.publish(1, &[f.entry(adapter, "0.1.0")]);
+    let agents = cx.read(Agents::global);
+    agents.update(cx, |a, _| {
+        a.url = "://bad".into();
+        a.key = f.key.clone();
+    });
+    cx.update(start);
+    wait_until(cx, |cx| {
+        let a = agents.read(cx);
+        !a.checking && a.error.is_some()
+    });
+    cx.run_until_parked();
+    agents.update(cx, |a, _| a.url = f.url());
+    cx.update(|cx| clock::sleep(cx, clock::RETRY_FIRST));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    wait_until(cx, |cx| {
+        let a = agents.read(cx);
+        !a.checking && a.error.is_none() && a.catalog.is_some()
+    });
+}

@@ -18,7 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px, relative,
 };
 use kernel::calls::FileStamp;
-use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::doc::DiffDoc;
 use kernel::invalidate;
 use kernel::own::{Own, set_own};
 use kernel::repo::Repo;
@@ -26,21 +26,18 @@ use kernel::resource::Interest;
 use kernel::workspace::{self, Workspace};
 use kit::Tone;
 use kit::basis::{Icon, column, filter_keys, row, scroll};
-use kit::controls::{
-    FieldEvent, FieldState, Menu, button, icon_button, item, menu, search, segmented, select,
-};
+use kit::controls::{FieldEvent, FieldState, button, icon_button, search, segmented, select};
 use kit::frame::split;
 use kit::patterns::{ListRow, Section, banner, empty, section, tab, tabs};
 use kit::tokens::{ICON_SMALL, files as file_size, space};
 
 use super::changed::{Changed, ChangedFile};
 use super::mission;
-use crate::keymap::act_item;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
 use crate::sizes;
-use crate::util::{MANY, fuzzy};
+use crate::util::{MANY, Status, fuzzy, status_of};
 use crate::{chat, files};
 use pane::Pane;
 
@@ -369,7 +366,10 @@ impl Changes {
         }
         let already = mark && doc.is_some() && self.pane.read(cx).shown(cx) == doc.as_ref();
         self.auto_see = if mark && !already { doc.clone() } else { None };
-        self.pane.update(cx, |pane, cx| pane.show(doc, cx));
+        let deleted = file
+            .as_ref()
+            .is_some_and(|f| status_of(&f.change) == Status::Deleted);
+        self.pane.update(cx, |pane, cx| pane.show(doc, deleted, cx));
         if already && let Some(file) = &file {
             self.see(file, true, cx);
         }
@@ -468,7 +468,12 @@ impl Changes {
     ) -> ListRow {
         let is_seen = self.is_seen(file, seen, cx);
         let picked = self.picked.as_ref() == Some(&file.doc);
-        let (one, doc, of) = (file.clone(), file.doc.clone(), file.doc.clone());
+        let (one, doc, of, change) = (
+            file.clone(),
+            file.doc.clone(),
+            file.doc.clone(),
+            file.change.clone(),
+        );
         let text = self.pane.read(cx).text(cx).filter(|_| picked);
         let mark = match is_seen {
             true => ("Mark as not seen", Icon::EyeOff),
@@ -489,7 +494,7 @@ impl Changes {
         row.leading(check)
             .picked(picked)
             .action(mark)
-            .menu(move |cx| acts(&of, text.clone(), cx))
+            .menu(move |cx| files::changed_menu(&of, &change, text.clone(), cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.pick(Some(doc.clone()), true, cx);
                 this.focus_list(window, cx);
@@ -648,29 +653,6 @@ impl Changes {
         .closed(!has_diff || narrow)
         .into_any_element()
     }
-}
-
-/// What can be done with a changed file.
-/// `text` has the keyboard of its diff when that is in sight.
-fn acts(doc: &DiffDoc, text: Option<FocusHandle>, cx: &App) -> Menu {
-    let at = Location {
-        repo: doc.repo.clone(),
-        rev: None,
-        path: doc.path.clone(),
-        line: None,
-        doc: None,
-    };
-    let edit = item("edit", "Edit")
-        .on_click(move |window, cx| panel::open_doc(Doc::File(at.clone()), window, cx));
-    let find = text.map(|text| {
-        act_item("find.here", "Find in the diff", cx)
-            .on_click(move |window, cx| kit::find::open_at(text.clone(), window, cx))
-    });
-    let all = find.into_iter().fold(menu().item(edit), Menu::item);
-    let all = all.item(files::history_item(&doc.repo, &doc.path)).line();
-    let full = crate::util::checkout_path(&doc.repo, &doc.path);
-    let reveal = doc.right == files::Side::Worktree;
-    files::path_items(all, Some(&doc.path), &full, reveal, cx)
 }
 
 impl Render for Changes {

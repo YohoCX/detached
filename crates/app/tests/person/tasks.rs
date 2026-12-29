@@ -25,7 +25,7 @@ everywhere!(a_stuck_task_can_be_retried_or_left_for_later, |place| {
     let words = concat!(
         "Retry failed payments\n",
         r#"fake: act {"action": "track", "args": {"items": ["#,
-        r#"{"title": "Look around", "brief": "fake: write kept.txt ok\u003b say Looked\nfake-resume: commit kept\u003b report-step Looked"},"#,
+        r#"{"title": "Look around", "brief": "fake: write kept.txt ok\u003b say Looked\nfake-resume: first r1 fail not yet\u003b first r2 fail not yet\u003b first r3 fail not yet\u003b first r4 fail not yet\u003b commit kept\u003b report-step Looked"},"#,
         r#"{"title": "Put aside", "brief": "fake: say Looked"}"#,
         r#"]}}; say Tracked"#,
     );

@@ -158,8 +158,7 @@ fn act(n: &Notice) -> Option<Button> {
             after(&|cx| crate::files::reveal_path(file.clone(), cx), cx);
         }))
     } else if n.level == Level::Error {
-        let text = [Some(n.title.clone()), n.body.clone()];
-        let text = text.into_iter().flatten().collect::<Vec<_>>().join("\n");
+        let text = n.text(None);
         Some(button("copy", "Copy").on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         }))

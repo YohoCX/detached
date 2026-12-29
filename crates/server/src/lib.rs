@@ -19,7 +19,11 @@ pub const CLOCK_SKEW_SECONDS: u64 = 60;
 const CODE_PREFIX: &str = "dtch-srv-1:";
 
 pub fn enrollment_code(domain: &str, code: &[u8; 32]) -> String {
-    format!("{CODE_PREFIX}{domain}:{}", hex_encode(code))
+    format!(
+        "{CODE_PREFIX}{}:{}",
+        domain.to_ascii_lowercase(),
+        hex_encode(code)
+    )
 }
 
 pub fn parse_enrollment_code(code: &str) -> Option<(&str, [u8; 32])> {

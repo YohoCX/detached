@@ -715,9 +715,15 @@ everywhere!(
         me.press_field("Find a file");
         me.types("a_0");
         me.sees("a_01.txt");
-        me.sees_no("z_last.txt");
+        me.comes_to("z_last.txt stayed in the list", |l| {
+            let listed = |e: &ElementSnapshot| {
+                e.role() == Some(gpui_kit::Role::ListItem) && e.label() == Some("z_last.txt")
+            };
+            !l.things.iter().any(listed)
+        });
         me.key("enter");
         me.sees("api / a_01.txt");
+        me.sees_no("z_last.txt");
         me.press_field("Find a file");
         me.key("escape");
         me.sees("z_last.txt");
@@ -783,3 +789,54 @@ fn escape_closes_only_the_active_tab_and_clicks_keep_arrows_in_changes() {
     me.key("down");
     me.sees("api / ");
 }
+
+everywhere!(
+    goto_line_works_on_deleted_file_diffs_and_says_when_missing,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            sb.commit(&api, "removed.txt", &numbers(&[]), "Add");
+            fs::remove_file(api.join("removed.txt")).unwrap();
+        });
+        me.sizes(1600., 900.);
+        opens(me);
+        me.press("removed.txt");
+        me.press("Open in a tab of its own");
+        me.sees("1 of 1");
+        me.sees("number 1");
+        me.sees_no("number 150");
+        me.key("secondary-l");
+        me.sees("Line and column");
+        me.types("150");
+        me.key("enter");
+        me.sees("number 150");
+        me.key("secondary-l");
+        me.sees("Line and column");
+        me.types("999");
+        me.key("enter");
+        me.sees("Line 999 is not in this diff");
+    }
+);
+
+everywhere!(
+    deleted_files_grey_edit_and_omit_reveal_in_changes,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        me.sizes(1600., 900.);
+        opens(me);
+
+        me.menu_of("gone.txt");
+        me.cannot_as("Edit", "The file is deleted");
+        me.sees_no(detached_app::files::REVEAL_LABEL);
+        me.key("escape");
+
+        me.press("gone.txt");
+        me.sees("gone.txt, 0 added, 1 removed");
+        me.cannot_as("Edit", "The file is deleted");
+
+        me.press("long.txt");
+        me.sees("long.txt, 2 added, 2 removed");
+        me.press("Edit");
+        me.finds_written("number 5 changed");
+    }
+);

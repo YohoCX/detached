@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
@@ -11,7 +12,7 @@ use futures::{FutureExt, StreamExt};
 use gpui::{App, AsyncApp, Task};
 
 use super::worker::{Turn, runs_on};
-use super::{Control, Key, LOOK, Owner, change, freed, plans_mut, wake, work};
+use super::{Control, Key, LOOK, Owner, change, changed, freed, plans, plans_mut, wake, work};
 use crate::calls::ScopeId;
 use crate::{blocking, clock, inbox, invalidate, keep_awake};
 
@@ -524,4 +525,78 @@ impl Run {
             }
         });
     }
+}
+
+/// What to tell the lead of the tasks that began to wait for a usage limit.
+pub(super) fn limit_waits(before: &List, list: &List) -> Option<String> {
+    fn why(t: &Entry) -> Option<&Why> {
+        let waits = t.state == State::Next && matches!(t.why, Some(Why::Limit(_)));
+        t.why.as_ref().filter(|_| waits)
+    }
+    let new = |t: &&Entry| before.task(t.id).and_then(why).is_none();
+    let lines: Vec<_> = (list.tasks.iter().filter(new))
+        .filter_map(|t| Some(format!("Task {}, {}: {}.", t.id, t.title, why(t)?)))
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "{}\n\nWait, or give another agent or model with `track`.",
+            lines.join("\n")
+        )
+    })
+}
+
+/// Removes worktrees of closed tasks outside the claims lock.
+pub(super) async fn clean_over(cx: &mut AsyncApp, owner: &Owner, list: List) -> Result<()> {
+    let cleaned = cx.update(|cx| {
+        let core = crate::core(cx).clone();
+        let open: HashSet<String> = (plans(cx).runs.values())
+            .filter_map(|c| c.tree.clone())
+            .collect();
+        let (ws, id) = owner.clone();
+        let over = list.over.clone();
+        let titles: Vec<_> = list.tasks.iter().map(|t| (t.id, t.title.clone())).collect();
+        blocking::run(cx, move || {
+            let (mut gone, mut stays) = (vec![], vec![]);
+            for run in over.iter().filter(|run| !open.contains(&run.tree)) {
+                let Ok(kept) = tree::remove(&core, run) else {
+                    continue;
+                };
+                let task_id = run.branch.rsplit('/').next().and_then(|n| n.parse().ok());
+                let title = task_id
+                    .and_then(|n| {
+                        titles
+                            .iter()
+                            .find(|(id, _)| *id == n)
+                            .map(|(_, t)| t.as_str())
+                    })
+                    .unwrap_or("A task");
+                stays.extend(kept.iter().map(|branch| tree::stays(title, branch)));
+                gone.push(run.clone());
+            }
+            if !gone.is_empty() {
+                tasks::change(&core, &ws, &id, |list| {
+                    list.over.retain(|run| !gone.contains(run));
+                    Ok(())
+                })?;
+            }
+            Ok::<_, Error>((!gone.is_empty(), stays))
+        })
+    });
+    let (removed, stays) = cleaned.await?;
+    if removed || !stays.is_empty() {
+        cx.update(|cx| {
+            if removed {
+                changed(cx, owner);
+            }
+            for text in &stays {
+                crate::activity::say(text.clone(), false, cx);
+            }
+            if !stays.is_empty()
+                && let Some(lead) = &list.lead
+            {
+                wake(cx, owner, &lead.id, stays.join("\n"));
+            }
+        });
+    }
+    Ok(())
 }
