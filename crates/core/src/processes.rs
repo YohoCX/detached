@@ -226,7 +226,8 @@ pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> 
     put(state, repo.into(), None, def)
 }
 
-/// Writes `def`, made from `was`, unless somebody changed the definition since.
+/// Writes `def`, made from `was`, unless somebody changed the definition since; when only `agents`
+/// is new, it is set on what stands now.
 pub fn change<'a>(
     state: &AppState,
     repo: impl Into<At<'a>>,
@@ -238,14 +239,21 @@ pub fn change<'a>(
 
 fn put(state: &AppState, repo: At, was: Option<&Definition>, def: &Definition) -> Result<()> {
     crate::knowledge::require_writable(state, repo.path)?;
-    let files = definition_file(def)?;
     let store = RepoStore::open(state, repo.path)?;
     let name = format!("{}{EXT}", def.name);
     let lock = state.locks.get(&store.local);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut def = def.clone();
     if let Some(was) = was {
+        let agents = def.agents;
+        let with = |of: &Definition| Definition {
+            agents,
+            ..of.clone()
+        };
+        let only_agents = agents != was.agents && def == with(was);
         match entry(state, repo, &def.name)?.map(|e| e.def) {
             Some(Err(Unusable::NotAccepted)) => {}
+            Some(Ok(now)) if only_agents => def = with(&now),
             Some(Ok(now)) if now == *was => {}
             _ => {
                 return Err(Error::Other(format!(
@@ -255,6 +263,7 @@ fn put(state: &AppState, repo: At, was: Option<&Definition>, def: &Definition) -
             }
         }
     }
+    let files = definition_file(&def)?;
     match find(state, &store, &def.name)? {
         Some(item) if !item.trusted => Err(Error::Other(format!(
             "Accept {} on the Sharing page before changing it.",
@@ -264,7 +273,7 @@ fn put(state: &AppState, repo: At, was: Option<&Definition>, def: &Definition) -
             store::atomic(&item.path, &files[Path::new("")])?;
             store::remember(state, &item.path, &store::hash(&files, &Default::default()))
         }
-        None if repo_defaults::own_check(state, repo, &store, def)? => Ok(()),
+        None if repo_defaults::own_check(state, repo, &store, &def)? => Ok(()),
         None => store.write_locked(state, Kind::Processes, &name, &files),
     }
 }

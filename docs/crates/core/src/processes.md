@@ -23,7 +23,8 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
 - `Entry { name, item, def }`: a listed definition; `def` is `Unusable` when it does not load:
   not accepted yet, or broken and why, in one line.
 - `list(state, repo)`, `get(state, repo, name)`, `save(state, repo, def)`, `remove(state, repo, name)`;
-  `change(state, repo, was, def)` is a `save` refused when the definition is no longer `was`.
+  `change(state, repo, was, def)` is a `save` refused when the definition is no longer `was`; new
+  `agents` alone are set on what stands now.
 - `check(def)`: name of letters, digits, `.`, `_`, `-` not starting with `.`; a command; a folder
   inside the repo; a valid `ready`.
 - `start(state, repo, def, out)` runs it; `start_local` is a task's run: no Git transports, a
