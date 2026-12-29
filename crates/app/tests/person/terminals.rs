@@ -403,6 +403,7 @@ fn closing_a_remote_terminal_offline_says_so_and_keeps_the_tab() {
     me.over_there(|me| {
         common::wait_until(&mut me.cx, |cx| cx.read(kernel::blocking::idle));
     });
+    common::settle(&me.cx);
 
     me.loses_the_line();
     me.waits(15);
