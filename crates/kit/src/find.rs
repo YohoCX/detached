@@ -325,9 +325,13 @@ pub fn when_drawn(window: &mut Window, then: impl FnOnce(&mut Window, &mut App) 
 /// Opens the bar over the text that takes the keyboard by `at`, also over one not drawn yet.
 pub fn open_at(at: FocusHandle, window: &mut Window, cx: &mut App) {
     at.focus(window, cx);
-    when_drawn(window, move |window, cx| {
-        at.dispatch_action(&Search, window, cx)
-    });
+    if window.is_action_available_in(&Search, &at) {
+        at.dispatch_action(&Search, window, cx);
+    } else {
+        when_drawn(window, move |window, cx| {
+            at.dispatch_action(&Search, window, cx)
+        });
+    }
 }
 
 /// Behind a place found.
@@ -442,11 +446,14 @@ pub fn over_corner(bar: impl IntoElement, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, OnceCell};
 
+    use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::controls::{button, item, menu, menu_button};
+    use crate::stage::{click_held, press, stage};
 
     struct Doc {
         focus: FocusHandle,
@@ -519,5 +526,65 @@ mod tests {
         cx.read(|cx| doc.read(cx).builds.take());
         finds(&mut cx, None, 2, 0);
         finds(&mut cx, Some("one two one one"), 3, 1);
+    }
+
+    #[gpui_kit::test]
+    fn open_at_opens_drawn_text_at_once_and_waits_for_hidden_one(cx: &mut TestAppContext) {
+        let doc = cx.new(|cx| Doc {
+            focus: cx.focus_handle(),
+            text: "alpha".into(),
+            builds: Cell::new(0),
+        });
+        let shown = Rc::new(Cell::new(true));
+        let find_cell: Rc<OnceCell<Entity<Find<Doc>>>> = Rc::default();
+        let (doc_draw, shown_draw, find_draw) = (doc.clone(), shown.clone(), find_cell.clone());
+        let mut cx = stage(cx, move |window, cx| {
+            let find = find_draw.get_or_init(|| cx.new(|cx| Find::new(&doc_draw, window, cx)));
+            let at = doc_draw.focus_handle(cx);
+            let more = menu_button(button("more", "More"), move |_| {
+                let at = at.clone();
+                let open = move |w: &mut Window, cx: &mut App| open_at(at.clone(), w, cx);
+                menu().item(item("find", "Find").on_click(open))
+            });
+            let text = shown_draw.get().then(|| {
+                let body = div().size_full().track_focus(&doc_draw.focus_handle(cx));
+                findable(find, body, None, None, window, cx)
+            });
+            column()
+                .size_full()
+                .child(div().flex().child(more))
+                .child(div().flex_1().min_h_0().children(text))
+        });
+        let find = find_cell.get().unwrap().clone();
+
+        click_held(&mut cx, "more");
+        cx.update(|w, cx| w.click("find", cx));
+        cx.run_until_parked();
+        press(&mut cx, &["n", "p"]);
+        assert!(cx.read(|cx| find.read(cx).is_open()));
+        assert_eq!(cx.read(|cx| find.read(cx).words.read(cx).value()), "np");
+        press(&mut cx, &["escape"]);
+        assert!(!cx.read(|cx| find.read(cx).is_open()));
+        assert!(cx.update(|w, cx| doc.focus_handle(cx).is_focused(w)));
+
+        shown.set(false);
+        cx.update(|w, cx| {
+            w.refresh();
+            w.render_frame(cx);
+        });
+        shown.set(true);
+        cx.update(|w, cx| {
+            w.refresh();
+            open_at(doc.focus_handle(cx), w, cx);
+        });
+        assert!(!cx.read(|cx| find.read(cx).is_open()));
+        cx.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+            w.simulate_next_frame(cx);
+            w.render_frame(cx);
+        });
+        assert!(cx.read(|cx| find.read(cx).is_open()));
+        assert!(cx.update(|w, cx| find.read(cx).words.focus_handle(cx).is_focused(w)));
     }
 }
