@@ -205,7 +205,7 @@ everywhere!(finish_tells_what_it_could_not_read, |place| {
     let index = me.sb.git(&topic.trees[0], &at);
     let whole = fs::read(&index).unwrap();
     fs::write(&index, "no index").unwrap();
-    me.sees("Unavailable");
+    me.sees("Status unavailable");
     me.menu_of("Retry payments");
     me.press("Finish…");
     me.sees("its files could not be read");
@@ -220,7 +220,7 @@ everywhere!(finish_tells_what_it_could_not_read, |place| {
     me.sees("Still looking at what is left…");
     assert_eq!(me.stands_still().times("Nothing is left"), 0);
     drop(busy);
-    me.sees("142");
+    me.sees("its merge request could not be read");
     me.press("Cancel");
 });
 

@@ -395,11 +395,13 @@ fn a_run_says_that_it_reads_and_why_it_cannot_start() {
 
 everywhere!(jobs_stay_when_their_server_goes_down, |place| {
     let (me, forge) = &mut servers(place);
-    picks(me, "github", "gitlab");
-    me.press("feature work");
-    me.sees("deploy");
+    picks(me, "github", "All repos");
+    me.press("Current branch");
+    me.press("All branches");
+    me.press("gitlab · main");
+    me.sees("lint");
     forge.fail("/jobs");
     me.press("Refresh");
     me.sees("500");
-    me.sees("deploy");
+    me.sees("lint");
 });
