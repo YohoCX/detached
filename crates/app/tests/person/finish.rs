@@ -218,7 +218,7 @@ everywhere!(finish_tells_what_it_could_not_read, |place| {
     me.press("Finish…");
     me.waits(4);
     me.sees("Still looking at what is left…");
-    assert_eq!(me.look().times("Nothing is left"), 0);
+    assert_eq!(me.stands_still().times("Nothing is left"), 0);
     drop(busy);
     me.sees("142");
     me.press("Cancel");

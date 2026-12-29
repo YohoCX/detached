@@ -392,3 +392,14 @@ fn a_run_says_that_it_reads_and_why_it_cannot_start() {
     drop(hold);
     me.sees("Cancelled");
 }
+
+everywhere!(jobs_stay_when_their_server_goes_down, |place| {
+    let (me, forge) = &mut servers(place);
+    picks(me, "github", "gitlab");
+    me.press("feature work");
+    me.sees("deploy");
+    forge.fail("/jobs");
+    me.press("Refresh");
+    me.sees("500");
+    me.sees("deploy");
+});

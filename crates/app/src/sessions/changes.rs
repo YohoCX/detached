@@ -563,7 +563,7 @@ impl Changes {
 
     /// One menu instead of three words where the list stands `beside` a diff.
     fn head(&self, beside: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let main = |r: &'_ RepoChanges| r.main.loaded(cx)?.value.clone().flatten();
+        let main = |r: &'_ RepoChanges| r.main.read(cx).value.clone().flatten();
         let shown: Vec<_> = self.shown().collect();
         let against = shown.iter().filter_map(|r| {
             let name = r.since_base.against(&r.path, cx);
@@ -575,7 +575,7 @@ impl Changes {
         });
         let against: BTreeSet<_> = against.collect();
         let against = match against.len() {
-            0 | 1 => against.first().map_or("main", String::as_str),
+            0 | 1 => against.first().map_or("the base", String::as_str),
             _ => "their bases",
         };
         let names = [

@@ -481,7 +481,8 @@ impl RepoFacts {
                 },
                 conflict: mr.has_conflicts || matches!(held, Some(Hold::Conflicts(_))),
                 review: mr.approvals_required.is_some_and(|n| approved < n)
-                    || matches!(held, Some(Hold::Unapproved(_) | Hold::Protected(_))),
+                    || matches!(held, Some(Hold::Unapproved(_)))
+                    || approved == 0 && matches!(held, Some(Hold::Protected(_))),
                 blocked: held.map(|why| forge::held(why).into()),
             };
         }

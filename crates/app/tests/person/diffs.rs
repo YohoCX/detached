@@ -347,7 +347,7 @@ everywhere!(
             sb.git(&api, &["branch", "-m", "trunk"]);
         });
         opens(me);
-        me.press("Against main");
+        me.press("Against the base");
         me.sees("api: no default branch found");
         me.press("Compare with another branch or commit");
         me.press_line("trunk");
