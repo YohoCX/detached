@@ -16,13 +16,12 @@ pub fn archive(window: &mut Window, cx: &mut App) {
     };
     let scope = Workspace::get(cx).scope().clone();
     match at_work(&scope, &set, cx) {
-        None => archive_now(set, window, cx),
+        None => archive_now(scope, set, window, cx),
         Some(why) => provision::ask_to_stop(scope, set, why, window, cx),
     }
 }
 
-pub(crate) fn archive_now(set: Workset, window: &mut Window, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().clone();
+pub(crate) fn archive_now(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
     let task = scope.edit_session(cx, EditSession::Archive(set.id.clone()));
     crate::spawn_window(window, cx, async move |cx| {
         let done = task.await;
