@@ -43,6 +43,17 @@ everywhere!(an_act_is_allowed_once_or_for_good_or_not_at_all, |place| {
     done(me, "rm -rf build", "Four done");
 });
 
+everywhere!(
+    an_act_allowed_twice_on_a_slow_line_is_answered_once,
+    |place| {
+        let me = &mut begins(place, FIRST);
+        me.press_again_at_once("Allow once");
+        me.hears("One done");
+        me.stands_still();
+        me.sees_no("no longer waiting");
+    }
+);
+
 everywhere!(questions_are_answered_one_after_another, |place| {
     let me = &mut begins(place, "Retry payments\nfake: question two");
     me.press("Right");

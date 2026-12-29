@@ -15,7 +15,7 @@ use kit::controls::button;
 use kit::patterns::{banner, empty};
 use kit::tokens::{space, width};
 
-use super::{failed, framed};
+use super::framed;
 use crate::repos::{self, RepoScope};
 use kernel::calls::{ForgeEdit, PipelineHosts, Scope};
 use kernel::forge;
@@ -437,33 +437,34 @@ impl Pipelines {
         };
         let done = self.scope.edit_forge(cx, repo.clone(), edit);
         kernel::spawn_entity(cx, async move |this, cx| {
-            let r = done.await;
-            let error = r.as_ref().err().map(|e| e.to_string());
-            let shown = this.update(cx, |this, cx| {
-                if this.scope.id() != &scope {
-                    return;
-                }
-                this.busy = false;
-                match error {
-                    None => {
-                        if start {
-                            this.run = None;
-                            // The form may have been closed meanwhile.
-                            this.left.take_if(|left| left.repo == repo);
-                        }
-                        if let Some(pid) = refresh_pipeline
-                            && let Some((_, _, jobs)) = this.jobs.get(&(repo.clone(), pid))
-                        {
-                            jobs.refresh(cx);
-                        }
+            let Err(e) = done.await else {
+                _ = this.update(cx, |this, cx| {
+                    if this.scope.id() != &scope {
+                        return;
                     }
-                    error => this.note = error,
+                    this.busy = false;
+                    if start {
+                        this.run = None;
+                        // The form may have been closed meanwhile.
+                        this.left.take_if(|left| left.repo == repo);
+                    }
+                    if let Some(pid) = refresh_pipeline
+                        && let Some((_, _, jobs)) = this.jobs.get(&(repo, pid))
+                    {
+                        jobs.refresh(cx);
+                    }
+                    cx.notify();
+                });
+                return;
+            };
+            crate::tell(&this, cx, format!("{failure}: {e}"), |this, _, cx| {
+                let here = this.scope.id() == &scope;
+                if here {
+                    (this.busy, this.note) = (false, Some(e.to_string()));
+                    cx.notify();
                 }
-                cx.notify();
+                here
             });
-            if let (Err(_), Err(e)) = (shown, r) {
-                cx.update(|cx| failed(failure, &e, cx));
-            }
         })
         .detach();
     }

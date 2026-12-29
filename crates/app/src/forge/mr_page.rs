@@ -35,10 +35,10 @@ use kit::markdown::Markdown;
 use kit::patterns::{ListRow, banner, empty};
 use kit::tokens::{space, width};
 
+use super::Pipelines;
 use super::merge::MergeWidget;
 use super::mr::{bare_title, links, number};
 use super::thread::{DraftKey, Thread};
-use super::{Pipelines, failed};
 use crate::files::{DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
 use crate::sizes;
@@ -352,6 +352,10 @@ impl MrPage {
         }
     }
 
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub(super) fn act(&mut self, a: MrAction, cx: &mut Context<Self>) -> Task<bool> {
         if self.read_only || self.busy {
             return Task::ready(false);
@@ -372,16 +376,19 @@ impl MrPage {
             || false,
             async move |this, cx| {
                 let r = done.await;
-                let ok = r.is_ok();
-                let failure = r.as_ref().err().map(|e| e.to_string());
-                let shown = this.update(cx, |this, cx| {
-                    (this.busy, this.failure) = (false, failure);
+                _ = this.update(cx, |this, cx| {
+                    (this.busy, this.failure) = (false, None);
                     cx.notify();
                 });
-                if let (Err(_), Err(e)) = (shown, r) {
-                    cx.update(|cx| failed("Could not update merge request", &e, cx));
+                if let Err(e) = &r {
+                    let why = format!("Could not update merge request: {e}");
+                    crate::tell(&this, cx, why, |this, _, cx| {
+                        this.failure = Some(e.to_string());
+                        cx.notify();
+                        crate::window::in_sight(cx.entity_id(), cx)
+                    });
                 }
-                ok
+                r.is_ok()
             },
         )
     }

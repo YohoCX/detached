@@ -119,7 +119,7 @@ impl Page {
             };
             self.button(of("move"), label, edit, cx)
                 .quiet()
-                .disabled(self.busy || !entry.trusted)
+                .disabled(self.waits(cx) || !entry.trusted)
         });
         let look = (!entry.trusted).then(|| {
             let item = entry.clone();
@@ -217,7 +217,7 @@ impl Page {
     }
 
     pub(super) fn defaults(&self, value: &Sharing, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let off = self.busy || self.read_only(cx);
+        let off = self.waits(cx) || self.read_only(cx);
         let rows = Kind::ALL.map(|kind| {
             let id = SharedString::from(format!("sharing.default.{}", kind.dir()));
             let switch = toggle(id, format!("Share new {}", kind.title().to_lowercase()))

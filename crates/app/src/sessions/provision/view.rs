@@ -27,7 +27,7 @@ impl Render for Sheet {
         if self.looks_away {
             return div().into_any_element();
         }
-        let Some(dialog) = self.dialog.as_ref().filter(|_| self.in_scope(cx)) else {
+        let Some(dialog) = self.dialog.as_ref() else {
             return div().into_any_element();
         };
         let title = match dialog {

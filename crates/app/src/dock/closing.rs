@@ -2,7 +2,7 @@
 
 use gpui_kit::base::dock::{Panel, PanelState, PanelView};
 use gpui_kit::{AnyView, AnyWindowHandle, App, Entity, Task, Window};
-use kernel::calls::ScopeId;
+use kernel::calls::{Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::own::{every, owned};
 use kernel::ui_state;
@@ -169,12 +169,17 @@ pub(crate) fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App)
     }
 }
 
-pub fn close_docs(gone: impl Fn(&Doc) -> bool, window: &mut Window, cx: &mut App) {
+pub fn close_docs(
+    machine: &Machine,
+    gone: impl Fn(&Doc) -> bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let tabs: Vec<_> = all_tabs(cx)
         .into_iter()
         .filter(|t| {
             let tab = t.read(cx);
-            tab.machine.is_local() && !tab.archived() && gone(&tab.doc)
+            tab.machine == *machine && !tab.archived() && gone(&tab.doc)
         })
         .collect();
     for tab in tabs {
@@ -207,7 +212,7 @@ pub(crate) fn close_chat(
     cx: &mut App,
 ) {
     let Some((workspace, session)) = owner else {
-        return close_docs(|d| d == doc, window, cx);
+        return close_docs(&Machine::Local, |d| d == doc, window, cx);
     };
     let key = session_key(workspace, session);
     let open = every::<Layouts>(cx).find_map(|(_, l)| l.chats.get(&key));

@@ -176,7 +176,7 @@ fn plan_unlocked(state: &AppState, env: &Env, repo: &Path, to: &str, end: &str) 
         now.keys().find(same)
     };
     let paths: BTreeSet<&String> = t.keys().chain(now.keys()).collect();
-    let changes = paths
+    let mut changes: Vec<Change> = paths
         .into_iter()
         .filter_map(|p| {
             let (was, is) = (t.get(p), now.get(p));
@@ -190,7 +190,11 @@ fn plan_unlocked(state: &AppState, env: &Env, repo: &Path, to: &str, end: &str) 
                 .any(|(mode, _)| mode == GITLINK)
             {
                 Some(Skip::Submodule)
-            } else if was.is_some() && is.is_none() && repo.join(p).symlink_metadata().is_ok() {
+            } else if was.is_some()
+                && is.is_none()
+                && repo.join(p).symlink_metadata().is_ok()
+                && !holds_only(repo, p, &now)
+            {
                 match renamed(p) {
                     Some(k) => (now.get(k) != e.get(k)).then_some(Skip::Edited),
                     None => Some(Skip::Ignored),
@@ -208,11 +212,37 @@ fn plan_unlocked(state: &AppState, env: &Env, repo: &Path, to: &str, end: &str) 
             })
         })
         .collect();
+    // A file does not come back over one that stays, whose folder or name it takes.
+    let inside = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+    let stay: Vec<_> = (changes.iter().filter(|c| c.skip.is_some()))
+        .map(|c| c.path.clone())
+        .collect();
+    for c in changes.iter_mut().filter(|c| c.skip.is_none() && !c.remove) {
+        if stay
+            .iter()
+            .any(|s| inside(s, &c.path) || inside(&c.path, s))
+        {
+            c.skip = Some(Skip::Edited);
+        }
+    }
     Ok(Restore {
         to: to.into(),
         end: end.into(),
         undo,
         changes,
+    })
+}
+
+/// Whether `folder` is one, with nothing in it but `files`.
+fn holds_only<T>(repo: &Path, folder: &str, files: &BTreeMap<String, T>) -> bool {
+    fs::read_dir(repo.join(folder)).is_ok_and(|mut all| {
+        all.all(|e| {
+            e.is_ok_and(|e| {
+                let path = format!("{folder}/{}", e.file_name().to_string_lossy());
+                let is_folder = e.file_type().is_ok_and(|t| t.is_dir());
+                files.contains_key(&path) || is_folder && holds_only(repo, &path, files)
+            })
+        })
     })
 }
 
@@ -230,7 +260,7 @@ fn apply_unlocked(state: &AppState, env: &Env, repo: &Path, r: &Restore) -> Resu
     let todo = || r.changes.iter().filter(|c| c.skip.is_none());
     let index = TempIndex::new(env, repo, false)?;
     index.run(env, repo, &["read-tree", arg(&r.to)?])?;
-    // Before the writes, as both may be one file whose name changed its case.
+    // Before the writes: a folder may stand where a file was, or one file has changed its case.
     for c in todo().filter(|c| c.remove) {
         match fs::remove_file(repo.join(&c.path)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -441,6 +471,40 @@ mod tests {
         apply(&sb.state, &r, &plan).unwrap().unwrap();
         assert_eq!(read(&r, "a.txt").as_deref(), Some("a\n"));
         assert_eq!(read(&r, "made.txt").as_deref(), Some("user\n"));
+    }
+
+    #[test]
+    fn a_file_comes_back_where_a_folder_stands_and_goes_again() {
+        let sb = Sandbox::new();
+        let r = repo(&sb);
+        let (start, end) = turn(&sb, &r, || {
+            fs::remove_file(r.join("a.txt")).unwrap();
+            fs::create_dir(r.join("a.txt")).unwrap();
+            fs::write(r.join("a.txt/b.txt"), "b\n").unwrap();
+        });
+        let back = plan(&sb.state, &r, &start, &end).unwrap();
+        assert_eq!(apply(&sb.state, &r, &back).unwrap(), Some(start.clone()));
+        assert_eq!(read(&r, "a.txt").as_deref(), Some("a\n"));
+        let again = plan(&sb.state, &r, &end, &start).unwrap();
+        assert_eq!(apply(&sb.state, &r, &again).unwrap(), Some(end));
+        assert_eq!(read(&r, "a.txt/b.txt").as_deref(), Some("b\n"));
+    }
+
+    #[test]
+    fn a_file_does_not_come_back_over_what_would_be_lost() {
+        for lost in ["a.txt/x.log", "a.txt/mine.txt"] {
+            let sb = Sandbox::new();
+            let r = repo(&sb);
+            let (start, end) = turn(&sb, &r, || {
+                fs::remove_file(r.join("a.txt")).unwrap();
+                fs::create_dir(r.join("a.txt")).unwrap();
+                fs::write(r.join("a.txt/b.txt"), "b\n").unwrap();
+            });
+            fs::write(r.join(lost), "keep\n").unwrap();
+            let back = plan(&sb.state, &r, &start, &end).unwrap();
+            apply(&sb.state, &r, &back).unwrap().unwrap();
+            assert_eq!(read(&r, lost).as_deref(), Some("keep\n"));
+        }
     }
 
     #[test]

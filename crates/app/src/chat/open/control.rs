@@ -1,9 +1,11 @@
-use detached_core::error::Error;
-use gpui_kit::{App, Entity, Task, Window};
+use std::collections::HashMap;
+
+use detached_core::error::{Error, Result};
+use gpui_kit::{App, Entity, EntityId, Global, Subscription, Task, Window};
 use kernel::calls::{AskAnswer, ChatAction, Scope, ScopeId, WriteOutcome};
 use kernel::chat::Chat;
 use kernel::doc::Doc;
-use kernel::session::Session;
+use kernel::session::{Answer, Item, Session};
 use kernel::workspace::Workspace;
 
 use crate::chat::tabs::find;
@@ -72,16 +74,69 @@ pub(crate) fn ask_command(
     )
 }
 
+/// The asks that were answered, by their chat, until they are closed there.
+#[derive(Default)]
+struct Answered(HashMap<(EntityId, String), Option<Subscription>>);
+
+impl Global for Answered {}
+
+pub(crate) fn is_answered(run: EntityId, id: &str, cx: &App) -> bool {
+    cx.try_global::<Answered>()
+        .is_some_and(|all| all.0.contains_key(&(run, id.to_owned())))
+}
+
+fn asks(run: &Session, id: &str) -> bool {
+    let waits = |item: &Item| matches!(item, Item::Ask { id: ask, answer: Answer::Waiting, .. } if ask == id);
+    run.items.iter().any(waits)
+}
+
 pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &mut App) {
     let s = run.read(cx);
     let Some(scope) = route(s.workspace(), cx) else {
         return kernel::activity::say("Host workspace is unavailable", true, cx);
     };
-    let done = scope.answer_ask(cx, s.entry_id().into(), id, answer);
+    let entry = s.entry_id().to_owned();
+    let ask = id.clone();
+    answer_once(run, id, cx, move |cx| {
+        scope.answer_ask(cx, entry, ask, answer)
+    });
+}
+
+/// Gives an answer: another one does nothing unless this one fails.
+pub(crate) fn answer_once<T: 'static>(
+    run: &Entity<Session>,
+    id: String,
+    cx: &mut App,
+    give: impl FnOnce(&mut App) -> Task<Result<T>>,
+) {
+    let key = (run.entity_id(), id);
+    let answered = &mut cx.default_global::<Answered>().0;
+    if answered.contains_key(&key) {
+        return;
+    }
+    answered.insert(key.clone(), None);
+    cx.refresh_windows();
+    let done = give(cx);
+    let run = run.clone();
     kernel::spawn(cx, async move |cx| {
-        if let Err(e) = done.await {
-            cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-        }
+        let done = done.await;
+        cx.update(|cx| {
+            if done.is_ok() && asks(run.read(cx), &key.1) {
+                let own = key.clone();
+                let closed = cx.observe(&run, move |run, cx| {
+                    if !asks(run.read(cx), &own.1) {
+                        cx.default_global::<Answered>().0.remove(&own);
+                    }
+                });
+                cx.default_global::<Answered>().0.insert(key, Some(closed));
+                return;
+            }
+            cx.default_global::<Answered>().0.remove(&key);
+            cx.refresh_windows();
+            if let Err(e) = done {
+                kernel::activity::say(e.to_string(), true, cx);
+            }
+        });
     })
     .detach();
 }
