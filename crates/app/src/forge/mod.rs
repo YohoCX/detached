@@ -26,7 +26,7 @@ use kit::basis::{column, row, small};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, DocKind, register_show_mr};
+use crate::dock::{self, DocKind, active_repo, register_show_mr};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::util::now;
@@ -97,9 +97,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(cx, "panel.pipelines", |w, cx| {
             pages::over(pages::Page::new(pages::PIPELINES), w, cx)
         }),
-        actions::register(cx, "pipeline.run", |w, cx| {
-            dock::with_active_repo("Run Pipeline", run_pipeline, w, cx)
-        }),
+        actions::register_when(
+            cx,
+            "pipeline.run",
+            |cx| active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty(),
+            |w, cx| dock::with_active_repo("Run Pipeline", run_pipeline, w, cx),
+        ),
     ]
 }
 

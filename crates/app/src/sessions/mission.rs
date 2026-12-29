@@ -216,7 +216,8 @@ impl Mission {
         let next = facts.next(cx)?;
         let shows = match next.act {
             act if act.urgent() => true,
-            Act::Open | Act::Push => false,
+            Act::Open => false,
+            Act::Push if next.of.iter().all(|&i| facts.repos[i].mr(cx).is_none()) => false,
             Act::Ready if !facts.looked(cx) => false,
             _ => !agents_work(set(cx), &self.mission_id, cx),
         };

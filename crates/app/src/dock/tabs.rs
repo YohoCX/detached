@@ -2,6 +2,7 @@ use gpui_kit::{AnyView, App, Entity, Window};
 
 use super::{DocTab, PanelId, PanelView};
 use crate::actions::{self, Registration};
+use crate::pages;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -168,4 +169,31 @@ pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
         .collect();
     tabs.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     tabs.into_iter().map(|(_, tab)| tab).collect()
+}
+
+/// The strip that the keys for the next tab go along, and which of its tabs is in sight.
+pub(crate) fn tabs_at_hand(window: &mut Window, cx: &mut App) -> (Vec<(PanelId, String)>, usize) {
+    let on_mission = pages::is_open(pages::MISSION, window, cx);
+    if pages::is_floating(window, cx) {
+        return Default::default();
+    }
+    let shells = (on_mission && super::terminals::focused(cx)).then(|| super::terminals::tabs(cx));
+    let strip = shells
+        .map(|(tabs, at, _)| (tabs, at))
+        .filter(|s| s.0.len() > 1);
+    let strip = strip.or_else(|| super::file_tabs::at_hand(window, cx).filter(|s| s.0.len() > 1));
+    match strip {
+        Some((tabs, at)) => {
+            let named = |t: &Entity<DocTab>| (t.panel_id(cx), t.read(cx).title(cx).to_string());
+            (tabs.iter().map(named).collect(), at)
+        }
+        None if on_mission => focused_tabs(cx),
+        None => Default::default(),
+    }
+}
+
+pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
+    super::current_area(cx).map_or_else(Default::default, |area| {
+        super::panes::focused_tabs(area.read(cx), cx)
+    })
 }

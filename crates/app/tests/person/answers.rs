@@ -322,6 +322,20 @@ everywhere!(docs_a_turn_made_old_are_told_and_renewed, |place| {
 });
 
 #[test]
+fn find_unfolds_an_answered_question() {
+    let me = &mut begins_over(Place::Here, WORDS, "{}", |sb, _| common::step_by_step(sb));
+    me.sees("Payments wait");
+    me.says("Ask\nfake: question two");
+    me.press("Skip all");
+    me.sees("answered null");
+    me.sees_no("And then?");
+    me.key("secondary-f");
+    me.types("And then?");
+    me.sees("1 of 1");
+    me.sees("And then?");
+}
+
+#[test]
 fn showing_and_hiding_earlier_messages_keeps_the_divider_in_place() {
     let long = |of: &str| {
         let lines = (1..=40).map(|n| format!("{of} paragraph {n}.\n\n"));

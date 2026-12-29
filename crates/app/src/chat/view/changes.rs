@@ -113,10 +113,15 @@ impl ChatView {
             .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
         });
         let prompt = kernel::docs::prompt(repo, needs);
-        let busy = self.session.read(cx).busy(cx);
+        let why = self.send_blocked(cx).or_else(|| {
+            self.session
+                .read(cx)
+                .busy(cx)
+                .then_some("The agent works now")
+        });
         let me = self.me.clone();
         let update = button(("chat.docs.ask", i), "Update them")
-            .grey(busy.then_some("The agent works now"))
+            .grey(why)
             .on_click(move |_, _, cx| {
                 me.update(cx, |this, cx| this.give(prompt.clone(), vec![], cx))
                     .ok();

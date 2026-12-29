@@ -405,6 +405,7 @@ fn dispatch_repo_read(
             files::inline_image(core, &root, rev.as_deref(), &path)
         }
         Call::FilePatch(doc) => files::patch(core, doc),
+        Call::FileStamps { repo, paths } => files::stamps(&repo, &paths),
         Call::ResolveFiles { paths, places } => {
             let home = core.home_dir();
             Ok(Reply::OpenedFiles(

@@ -116,11 +116,11 @@ pub(super) fn intercept(cx: &mut App) {
         }
         match keymap::terminal_key(k, cx) {
             keymap::TerminalKey::Pass => {
-                let _ = handle_font_action(keymap::action_of(k, cx), &session, cx);
+                let _ = handle_font_action(keymap::action_of(k, cx), &session, window, cx);
                 return;
             }
             keymap::TerminalKey::Dispatch(id) => {
-                if handle_font_action(Some(id), &session, cx) {
+                if handle_font_action(Some(id), &session, window, cx) {
                     return;
                 }
                 if actions::works(window, cx, id) {
@@ -171,7 +171,12 @@ pub(super) fn intercept(cx: &mut App) {
     .detach();
 }
 
-fn handle_font_action(id: Option<&str>, session: &Entity<Session>, cx: &mut App) -> bool {
+fn handle_font_action(
+    id: Option<&str>,
+    session: &Entity<Session>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let Some(id) = id else {
         return false;
     };
@@ -191,7 +196,9 @@ fn handle_font_action(id: Option<&str>, session: &Entity<Session>, cx: &mut App)
         "text.reset" => {
             keymap::DoubleShift::reset(cx);
             cx.stop_propagation();
-            session.update(cx, Session::reset_font);
+            if !kit::frame::whole(window) {
+                session.update(cx, Session::reset_font);
+            }
             true
         }
         _ => false,

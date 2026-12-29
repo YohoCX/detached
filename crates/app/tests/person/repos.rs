@@ -649,3 +649,96 @@ everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
     let made = me.sb.path("repos/web/from-menu.txt");
     me.comes_to("the shell did not run in web", |_| made.exists());
 });
+
+everywhere!(
+    fetch_runs_once_per_repo_family_in_a_worktree_only_workspace,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let bare = sb.path("api.git");
+            let main = sb.path("outside/api");
+            std::fs::create_dir_all(&main).unwrap();
+            sb.git(&main, &["init", "-q", "-b", "main"]);
+            sb.commit(&main, "README.md", "one\n", "Begin");
+            let bare_s = bare.display().to_string();
+            sb.git(
+                sb.dir.path(),
+                &[
+                    "clone",
+                    "-q",
+                    "--bare",
+                    &main.display().to_string(),
+                    &bare_s,
+                ],
+            );
+            sb.git(&main, &["remote", "add", "origin", &bare_s]);
+            sb.git(&main, &["fetch", "-q"]);
+            for name in ["wt-a", "wt-b"] {
+                let at = sb.path(&format!("repos/{name}"));
+                sb.git(
+                    &main,
+                    &["worktree", "add", "-qb", name, &at.display().to_string()],
+                );
+                sb.git(&at, &["branch", "-q", "--set-upstream-to", "origin/main"]);
+            }
+            let other = sb.path("outside/other");
+            sb.git(
+                sb.dir.path(),
+                &["clone", "-q", &bare_s, &other.display().to_string()],
+            );
+            sb.commit(&other, "late.txt", "late\n", "Late");
+            sb.git(&other, &["push", "-q"]);
+        });
+        me.goes_to("Repositories");
+        me.sees("wt-a");
+        me.sees("wt-b");
+        me.press("Fetch");
+        me.sees("Fetched 1 of 1 repositories");
+        me.sees("1 to pull");
+    }
+);
+
+everywhere!(
+    an_added_folder_with_subfolders_is_marked_read_only_and_removed,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            for rel in [
+                "bundle/g1/alpha",
+                "bundle/g1/beta",
+                "bundle/g2/gamma",
+                "bundle/g2/delta",
+                "single/lone",
+            ] {
+                let at = sb.path(rel);
+                std::fs::create_dir_all(&at).unwrap();
+                sb.git(&at, &["init", "-q", "-b", "main"]);
+                sb.commit(&at, "README.md", "hi\n", "init");
+            }
+            let ws = common::mission::workspace(sb);
+            for dir in ["bundle", "single"] {
+                let at = sb.path(dir).display().to_string();
+                api::add_folder(&sb.state, Some(ws.clone()), at).unwrap();
+            }
+        });
+        me.goes_to("Repositories");
+        me.sees("alpha");
+        me.sees("lone");
+        me.sees_no("There is no repository in this folder now");
+        me.press_by("bundle", "More");
+        me.press("Read only");
+        me.press("alpha");
+        me.sees("Pick a file");
+        me.sees_no("New mission here");
+        me.goes_to("Repositories");
+        me.press_by("bundle", "More");
+        me.press("Remove the folder from the list");
+        me.sees("bundle is off the list");
+        me.sees_no("alpha");
+        me.sees_no("gamma");
+        me.press_by("single", "More");
+        me.press("Remove the folder from the list");
+        me.sees("single is off the list");
+        me.sees_no("lone");
+        me.sees("api");
+    }
+);

@@ -28,7 +28,7 @@ pub(crate) fn keep(key: &'static str) -> impl Fn(Option<f32>, &mut Window, &mut 
 pub(crate) fn menu(window: &Window, cx: &App) -> Pixels {
     let whole = kit::frame::inner_width(window);
     let wide = share(MENU, cx).map_or(usual::rail(), |part| whole * part);
-    wide.max(part::least())
+    wide.min(whole - part::least()).max(part::least())
 }
 
 pub(crate) fn keep_menu() -> impl Fn(Option<f32>, &mut Window, &mut App) + 'static {

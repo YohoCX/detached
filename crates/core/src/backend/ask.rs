@@ -2,9 +2,65 @@
 
 use std::collections::BTreeMap;
 
-use super::{Question, Tool};
+use serde::{Deserialize, Serialize};
+
+use super::Tool;
 use crate::asks::Danger;
 use crate::said::Rule;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerKind {
+    #[default]
+    Text,
+    Bool,
+    Int,
+    Num,
+}
+
+impl AnswerKind {
+    fn is_text(&self) -> bool {
+        *self == Self::Text
+    }
+
+    /// Why `raw` does not match this kind, or `None` when it does.
+    pub fn invalid(self, raw: &str) -> Option<&'static str> {
+        let raw = raw.trim();
+        match self {
+            Self::Text => None,
+            Self::Bool => match raw.to_ascii_lowercase().as_str() {
+                "yes" | "true" | "1" | "no" | "false" | "0" => None,
+                _ => Some("Enter yes or no"),
+            },
+            Self::Int => raw
+                .parse::<i64>()
+                .is_err()
+                .then_some("Enter a whole number"),
+            Self::Num => raw
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .is_none()
+                .then_some("Enter a number"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub multi: bool,
+    pub options: Vec<Choice>,
+    #[serde(default, skip_serializing_if = "AnswerKind::is_text")]
+    pub kind: AnswerKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {

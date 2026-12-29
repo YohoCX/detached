@@ -18,12 +18,12 @@ use crate::window::confirm;
 
 impl Archive {
     pub(super) fn ask_delete(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
-        let Some(missions) = missions(entries, cx) else {
+        let Some((missions, skipped)) = partition(entries, cx) else {
             return;
         };
         let this = cx.weak_entity();
         let after = move |cx: &mut App| _ = this.update(cx, |this, cx| this.reload(cx));
-        delete::ask(missions, after, cx);
+        delete::ask(missions, skipped, after, cx);
     }
 
     pub(super) fn ask_erase(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -82,8 +82,8 @@ impl Archive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(missions) = missions(entries, cx) {
-            settings::remove_worktrees_of(missions, window, cx);
+        if let Some((missions, skipped)) = partition(entries, cx) {
+            settings::remove_worktrees_of(missions, skipped, window, cx);
         }
     }
 
@@ -116,10 +116,37 @@ impl Archive {
     }
 }
 
-/// The missions with their workspaces, or a notice why one cannot be changed now.
-fn missions(entries: Vec<Entry>, cx: &mut App) -> Option<Vec<Mission>> {
-    let mission = |entry: Entry| Some((at_hand(&entry, cx)?, entry.line.id, entry.line.name));
-    entries.into_iter().map(mission).collect()
+/// Why a mission cannot be changed now, or its workspace.
+fn reach_or_why(entry: &Entry, cx: &App) -> Result<Scope, String> {
+    let Some(scope) = reach(&entry.scope, cx) else {
+        let (name, machine) = (&entry.line.name, &entry.machine);
+        return Err(format!("{name}: open its workspace on {machine} first"));
+    };
+    if !scope.is_connected() {
+        return Err(format!(
+            "{}: {} is not connected",
+            entry.line.name, entry.machine
+        ));
+    }
+    Ok(scope)
+}
+
+/// Reachable missions and why the rest stay where they are; none when nothing is at hand.
+fn partition(entries: Vec<Entry>, cx: &mut App) -> Option<(Vec<Mission>, Vec<String>)> {
+    let (mut ok, mut skipped) = (vec![], vec![]);
+    for entry in entries {
+        match reach_or_why(&entry, cx) {
+            Ok(scope) => ok.push((scope, entry.line.id, entry.line.name)),
+            Err(why) => skipped.push(why),
+        }
+    }
+    if ok.is_empty() {
+        if let Some(why) = skipped.into_iter().next() {
+            kernel::activity::say(format!("{why}."), true, cx);
+        }
+        return None;
+    }
+    Some((ok, skipped))
 }
 
 /// The workspace of a mission, or a notice why nothing in it can be changed now.

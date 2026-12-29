@@ -45,10 +45,12 @@ pub(super) struct ChangedFile {
     pub lines: Option<(usize, usize)>,
 }
 
-/// The branch someone chose, that of the mission, else the default one.
-fn base(repo: &str, cx: &App) -> Option<Base> {
-    let chosen = Repo::get(cx, repo).and_then(|r| r.compare.clone());
-    if let Some(branch) = chosen.filter(|b| !b.is_empty()) {
+/// The branch someone chose (when `chosen`), that of the mission, else the default one.
+fn base(repo: &str, chosen: bool, cx: &App) -> Option<Base> {
+    let picked = chosen
+        .then(|| Repo::get(cx, repo).and_then(|r| r.compare.clone()))
+        .flatten();
+    if let Some(branch) = picked.filter(|b| !b.is_empty()) {
         return Some(Base {
             reference: Some(branch.clone()),
             sha: branch,
@@ -77,15 +79,16 @@ fn base(repo: &str, cx: &App) -> Option<Base> {
 
 impl Changed {
     /// Loads what `repo` changed since its base, or since its last commit when `since` is false.
-    /// `then` runs in the view when something of it landed.
+    /// `chosen` lets a comparison picked in Changes override the mission's base.
     pub fn follow<V: 'static>(
         &mut self,
         repo: &str,
         since: bool,
+        chosen: bool,
         then: fn(&mut V, &mut Context<V>),
         cx: &mut Context<V>,
     ) {
-        let base = since.then(|| base(repo, cx)).flatten();
+        let base = since.then(|| base(repo, chosen, cx)).flatten();
         if self.base != base || (self.since.is_none() && base.is_some()) {
             self.since = base.as_ref().map(|b| {
                 let target = b.reference.as_deref().filter(|_| b.mission);
@@ -120,7 +123,7 @@ impl Changed {
 
     /// The branch or the commit the work is compared with.
     pub fn against(&self, repo: &str, cx: &App) -> Option<String> {
-        if let Some(reference) = base(repo, cx).and_then(|b| b.reference) {
+        if let Some(reference) = base(repo, true, cx).and_then(|b| b.reference) {
             return Some(reference);
         }
         let (base, _) = self.since.as_ref()?.loaded(cx)?.value.as_ref()?;

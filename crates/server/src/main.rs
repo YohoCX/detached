@@ -128,7 +128,14 @@ async fn main() -> Result<()> {
     loop {
         tokio::select! {
             connection = listener.accept() => {
-                let (stream, peer) = connection?;
+                let (stream, peer) = match connection {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        eprintln!("Accept connection: {error}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 let (app, acceptor, tls) = (app.clone(), acceptor.clone(), tls.clone());
                 tokio::spawn(timeout(HANDSHAKE, async move {
                     if let Ok(Some(handshake)) = acceptor.accept(stream).await

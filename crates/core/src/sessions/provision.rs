@@ -1,6 +1,8 @@
 use super::*;
+use crate::council::run;
 use crate::logger;
 use crate::state::Cancel;
+use crate::types::RepoInfo;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 

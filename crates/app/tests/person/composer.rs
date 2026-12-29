@@ -400,6 +400,106 @@ fn a_text_too_big_for_another_machine_is_told_from_a_file_that_is_no_text() {
 }
 
 #[test]
+fn offline_and_paused_send_controls_explain_why() {
+    let all_grey = |me: &mut Person, name: &str| {
+        me.comes_to(&format!("{name:?} is not grey with a reason"), |l| {
+            let found = l.called(name);
+            !found.is_empty()
+                && found.iter().all(|e| {
+                    e.disabled() == Some(true) && e.description().is_some_and(|d| !d.is_empty())
+                })
+        });
+    };
+
+    let me = &mut begins_over(
+        Place::OtherMachine,
+        "Update\nfake: in api; write src/w.rs pub fn w2() {}; say Updated",
+        "{}",
+        |sb, api| {
+            common::step_by_step(sb);
+            common::write(
+                api,
+                [
+                    (
+                        "docs/INDEX.md",
+                        "- docs/src.md — src — read when src changes.\n",
+                    ),
+                    (
+                        "docs/src.md",
+                        "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nWatches.\n",
+                    ),
+                    ("src/w.rs", "pub fn w() {}\n"),
+                ],
+            );
+            sb.git(api, &["add", "."]);
+            sb.git(api, &["commit", "-qm", "docs"]);
+            sb.git(api, &["push", "-q"]);
+        },
+    );
+    me.hears("Updated");
+    me.sees("Update them");
+    me.says("Run\nfake: ask Bash {\"command\":\"rm -rf build\"}");
+    me.press("Tell it what to do");
+    all_grey(me, "Send");
+    me.press("Back");
+    me.press("Not now");
+    me.sees("You said no to");
+
+    me.goes_into("Message");
+    me.types("Still here");
+    me.loses_the_line();
+    all_grey(me, "Send");
+    all_grey(me, "Update them");
+    me.key("enter");
+    me.finds_written("Still here");
+    me.sees("Home cannot be reached now: the message stays in the box");
+
+    me.has_the_line_again();
+    me.sees_no("Waits for its machine");
+    me.calls_are_lost(true);
+    me.press("Update them");
+    all_grey(me, "Update them");
+    all_grey(me, "Send");
+    me.calls_are_lost(false);
+
+    let prep = &mut begins_over(
+        Place::OtherMachine,
+        "Look\nfake: say Looked",
+        "{}",
+        |sb, _| {
+            std::fs::write(sb.path("repos/api/.git/worktrees"), "").unwrap();
+        },
+    );
+    prep.sees("Could not prepare api: ");
+    prep.loses_the_line();
+    all_grey(prep, "Try again");
+}
+
+#[test]
+fn a_long_paste_replaces_the_selection_in_the_box() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    let long = format!(
+        "{}fake: say Got it",
+        (0..30).map(|n| format!("line {n}\n")).collect::<String>()
+    );
+    me.types("old words");
+    me.key("secondary-a");
+    me.pastes_text(&long);
+    me.sees("Pasted, 31 lines");
+    me.comes_to("the selected text stayed", |l| !l.holds("old words"));
+    me.key("secondary-z");
+    me.finds_written("old words");
+    me.press("Remove Pasted, 31 lines");
+    me.key("secondary-a");
+    me.pastes_text(&long);
+    me.sees("Pasted, 31 lines");
+    me.key("enter");
+    me.hears("Got it");
+    me.sees_no("old words");
+}
+
+#[test]
 fn escape_closes_the_find_bar_before_stopping_the_agent() {
     let me = &mut begins_to(Place::Here, "Look\nfake: say Looking; hang", "{}");
     me.hears("Looking");

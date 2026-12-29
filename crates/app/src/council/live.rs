@@ -56,20 +56,29 @@ pub(super) fn current_route<'a>(scope: &'a Scope, cx: &'a App) -> &'a Scope {
 }
 
 fn act(run: &Entity<Council>, action: CouncilAction, cx: &mut App) {
-    let run = run.read(cx);
-    if let Some(scope) = Workspace::get(cx).scope_in(run.scope()) {
-        let t = scope.council_action(cx, run.id(), action);
-        report(t, cx);
+    let task = {
+        let run = run.read(cx);
+        Workspace::get(cx)
+            .scope_in(run.scope())
+            .map(|scope| scope.council_action(cx, run.id(), action))
+    };
+    match task {
+        Some(task) => report(task, cx),
+        None => kernel::activity::say("The machine is not connected", true, cx),
     }
+}
+
+fn offline(p: &Council, cx: &App) -> Option<&'static str> {
+    let up = Workspace::get(cx)
+        .scope_in(p.scope())
+        .is_some_and(|s| s.is_connected());
+    (!up).then_some("The machine is not connected")
 }
 
 /// Lets a paused Council go on.
 pub(crate) fn go_on(id: impl Into<ElementId>, run: &Entity<Council>, cx: &App) -> Button {
-    let scope = Workspace::get(cx).scope_in(run.read(cx).scope());
-    let button = button(id, "Go on");
-    if !scope.is_some_and(|s| s.is_connected()) {
-        return button.disabled(true).tip("The machine is not connected");
-    }
+    let off = offline(run.read(cx), cx);
+    let button = button(id, "Go on").grey(off);
     let run = run.clone();
     button.on_click(move |_, _, cx| act(&run, CouncilAction::Resume, cx))
 }
@@ -139,9 +148,11 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
         let council = council.clone();
         b.on_click(move |_, _, cx| act(&council, action.clone(), cx))
     };
-    let cancel = (p.phase == Phase::Running).then(|| {
+    let cancel = matches!(p.phase, Phase::Preparing | Phase::Running).then(|| {
         does(
-            button("council.cancel", "Cancel").quiet(),
+            button("council.cancel", "Cancel")
+                .quiet()
+                .grey(offline(p, cx)),
             CouncilAction::Stop,
         )
     });
@@ -278,14 +289,15 @@ fn participant(council: &Entity<Council>, i: usize, l: &Live, cx: &App) -> ListR
         .tip(tip)
         .leading(dot(tone, state))
         .facts(facts);
-    let past = over(p) || p.live.last().is_some_and(|new| new.stage != l.stage);
-    if l.status != Status::Degraded || past {
+    if !p.can_retry(l) {
         return line;
     }
+    let off = offline(p, cx);
     let (council, name) = (council.clone(), l.name.clone());
     line.trailing(
         button(("council.retry", i), "Retry")
             .quiet()
+            .grey(off)
             .on_click(move |_, _, cx| {
                 act(&council, CouncilAction::Retry(name.clone()), cx);
             }),

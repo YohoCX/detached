@@ -25,7 +25,8 @@ mission's repositories, sent to its agent as one prompt.
 
 ## Gotchas
 
-- Notes persist in `ui.json` under `review.notes.<workspace>.<session>`, seen marks under `changes`.
+- Notes persist in `ui.json` under `review.notes.<workspace>.<session>`, seen marks under
+  `changes.seen` per comparison mode.
 - A note shows under its line only while the line still reads as the saved source; otherwise only
   the foot lists it. A HEAD-to-worktree note also shows in the base comparison when its line matches.
 

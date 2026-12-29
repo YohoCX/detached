@@ -1,7 +1,20 @@
 use serde_json::{Value, json};
 
 use super::context::{tracker_issue_row, tracker_transition_row, usage_report_row};
-use super::{Out, Resolve, int, text, val, word};
+use super::{Ctx, Out, Resolve, int, text, val, word};
+
+impl<'a> Ctx<'a> {
+    fn tracker(&self) -> Result<(&'a detached_core::state::AppState, Option<&'a str>), String> {
+        let ws = self
+            .snap
+            .plugins_ws
+            .as_ref()
+            .ok_or("Tracker is unavailable")?
+            .as_deref();
+        let core = self.snap.core.as_deref().ok_or("Tracker is unavailable")?;
+        Ok((core, ws))
+    }
+}
 
 /// Row-backed GraphQL resolvers split out of `exec::RESOLVERS`.
 pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
@@ -62,8 +75,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         Ok(Out::Value(n.row()["title"].clone()))
     }),
     ("Query", "trackerIssue", |c, _, a| {
-        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let key = text(a, "key").unwrap_or_default();
         let source = match text(a, "tracker").filter(|t| !t.trim().is_empty()) {
             Some(sel) => Some(
@@ -82,8 +94,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         )))
     }),
     ("Query", "trackerSearch", |c, _, a| {
-        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let query = text(a, "query").unwrap_or_default();
         let sel = text(a, "tracker");
         let limit = int(a, "limit").map_or(20, |l| l.clamp(1, 50) as u32);
@@ -102,8 +113,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         ))
     }),
     ("Query", "trackerProjects", |c, _, _| {
-        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let projects = detached_core::tracker::all_projects(core, ws).map_err(|e| e.to_string())?;
         Ok(Out::Rows(
             projects
@@ -121,8 +131,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         ))
     }),
     ("Query", "jiraIssue", |c, _, a| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let key = text(a, "key").unwrap_or_default();
         let source = match text(a, "tracker").map(str::trim).filter(|s| !s.is_empty()) {
             Some(sel) => Some(
@@ -141,8 +150,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         )))
     }),
     ("Query", "jiraSearch", |c, _, a| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let jql = text(a, "jql").unwrap_or_default();
         let selector = text(a, "tracker");
         let limit = int(a, "limit").map_or(20, |l| l.clamp(1, 50) as u32);
@@ -165,8 +173,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         ))
     }),
     ("Query", "jiraProjects", |c, _, _| {
-        let core = c.snap.core.as_deref().ok_or("Jira is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let projects = detached_core::tracker::all_projects(core, ws).map_err(|e| e.to_string())?;
         Ok(Out::Rows(
             projects
@@ -331,8 +338,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         if let Some(cached) = n.row().get("_transitions").and_then(Value::as_array) {
             return Ok(Out::Rows(cached.clone()));
         }
-        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let key = n.row()["key"].as_str().unwrap_or_default();
         let source = n.row().get("_source").and_then(|v| {
             serde_json::from_value::<detached_core::tracker::TrackerSource>(v.clone()).ok()
@@ -382,8 +388,7 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         {
             return Ok(Out::Value(Value::Array(types.clone())));
         }
-        let core = c.snap.core.as_deref().ok_or("Tracker is unavailable")?;
-        let ws = c.snap.workspace.as_deref();
+        let (core, ws) = c.tracker()?;
         let key = n.row()["key"].as_str().unwrap_or_default();
         let source = n.row().get("_source").and_then(|v| {
             serde_json::from_value::<detached_core::tracker::TrackerSource>(v.clone()).ok()
@@ -397,6 +402,9 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         val(types)
     }),
     ("Query", "usage", |c, _, a| {
+        if c.snap.plugins_ws.is_none() {
+            return Err("Usage is unavailable".into());
+        }
         let core = c.snap.core.as_deref().ok_or("Usage is unavailable")?;
         let period_word = word(a, "period").unwrap_or("ALL");
         let group_word = word(a, "groupBy").unwrap_or("PROVIDER");

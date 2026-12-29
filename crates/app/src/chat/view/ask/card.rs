@@ -14,7 +14,8 @@ use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item, Session};
 use kernel::waiting::{Entry, Kind as Waits, Waiting};
 use kernel::workset::tasks;
-use kit::basis::small;
+use kit::Tone;
+use kit::basis::{column, small};
 use kit::controls::{Button, FieldEvent, FieldState, button, field, tip};
 use kit::patterns::{Ask, ask, choice};
 use kit::tokens::{height, space};
@@ -37,6 +38,15 @@ struct Picked {
 }
 
 impl Picked {
+    fn invalid(&self, question: &Question, cx: &App) -> Option<&'static str> {
+        let (field, _) = self.own.as_ref()?;
+        let value = field.read(cx).value();
+        let trimmed = value.trim();
+        (!trimmed.is_empty())
+            .then(|| question.kind.invalid(trimmed))
+            .flatten()
+    }
+
     fn words(&self, question: &Question, cx: &App) -> Option<String> {
         let own = self.own.as_ref();
         let own = own.map(|(field, _)| field.read(cx).value().trim().to_owned());
@@ -45,7 +55,8 @@ impl Picked {
             .map(|o| o.label.clone())
             .chain(own.filter(|own| !own.is_empty()))
             .collect();
-        (!words.is_empty()).then(|| words.join(", "))
+        let value = (!words.is_empty()).then(|| words.join(", "))?;
+        question.kind.invalid(&value).is_none().then_some(value)
     }
 }
 
@@ -397,6 +408,10 @@ fn question_card<V: 'static>(
         return card.why("Its machine cannot be reached");
     }
     let ready = picks.answers(ask_id, questions, cx).is_some();
+    let fault = questions
+        .iter()
+        .enumerate()
+        .find_map(|(q, qu)| picks.asks.get(ask_id)?.get(q)?.invalid(qu, cx));
     let given = match &entry.kind {
         Waits::Ask { session, .. } => crate::chat::is_answered(session.entity_id(), ask_id, cx),
         _ => false,
@@ -408,7 +423,7 @@ fn question_card<V: 'static>(
     )
     .main()
     .busy(given)
-    .grey((!ready).then_some("Answer every question first"))
+    .grey(fault.or_else(|| (!ready).then_some("Answer every question first")))
     .on_click(cx.listener(move |this, _, window, cx| {
         let picks = get(this);
         if picks.send(&answered, cx) {
@@ -476,11 +491,14 @@ fn choices<V: 'static>(
     if let Some((text, _)) = own {
         let words = SharedString::from(format!("{prefix}.words.{i}.{q}"));
         let text = field(words, text, "Your answer");
+        let fault = picked.and_then(|p| p.invalid(question, cx));
         rows.push(
-            div()
+            column()
+                .gap(space::XS)
                 .px(space::SM)
                 .pt(space::XS)
                 .child(text)
+                .children(fault.map(|why| small(why).tone(Tone::Bad).wraps()))
                 .into_any_element(),
         );
     }

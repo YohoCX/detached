@@ -271,11 +271,11 @@ fn apply_row(
     expected: &Selection,
     action: &Action,
 ) -> Result<Outcome> {
-    enum Next {
+    enum Next<'a> {
         Done(Outcome),
         Check,
         Publish(Commit, CreateMr),
-        Push(String),
+        Push(&'a Path, String),
     }
     let err = |s: &str| Error::Other(s.into());
     let member = {
@@ -327,8 +327,9 @@ fn apply_row(
             }
             Action::Push if row.merge == Ok(Merge::AlreadyMerged) => current
                 .target
-                .map(Next::Push)
+                .map(|target| Next::Push(repo, target))
                 .ok_or_else(|| err("No target branch.")),
+            Action::Push => Ok(Next::Push(checkout, current.commit.branch)),
             _ => Err(Error::Other(
                 row.gate.err().map(String::from).unwrap_or_else(|| {
                     "The gate or checkout readiness changed. Review this repository again.".into()
@@ -346,7 +347,7 @@ fn apply_row(
             })
         }
         Next::Publish(commit, mr) => publish::publish(core, &member.path, &commit, &mr, &job),
-        Next::Push(target) => publish::push(core, repo, &target, &job),
+        Next::Push(at, branch) => publish::push(core, at, &branch, &job),
     }
 }
 

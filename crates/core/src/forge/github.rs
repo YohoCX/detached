@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::http::Api;
+use super::http::{Api, optional};
 use super::log::{chunk, chunk_reply};
 use super::*;
 use crate::logger;
@@ -17,13 +17,11 @@ reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}\
 nodes{id isResolved isOutdated path line originalLine diffSide \
 comments(first:100){nodes{databaseId body createdAt author{login}}}}}}}}";
 
-const PULLS: &str = "query($owner:String!,$name:String!,$states:[PullRequestState!]){\
-repository(owner:$owner,name:$name){pullRequests(states:$states,first:50,\
-orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title state isDraft headRefName baseRefName \
+const PR_FIELDS: &str = "number title state isDraft headRefName baseRefName \
 updatedAt url author{login} headRepository{nameWithOwner} assignees(first:100){nodes{login}} \
 reviewRequests(first:100){nodes{requestedReviewer{...on User{login}}}} \
 latestOpinionatedReviews(first:100){nodes{state author{login}}} \
-commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}";
+commits(last:1){nodes{commit{statusCheckRollup{state}}}}";
 
 fn repo(p: &Project) -> String {
     format!("/repos/{}", p.path)
@@ -99,13 +97,14 @@ impl GitHub {
         use MergeMethod::*;
         let v = self.0.get(&format!("{}/pulls/{n}", repo(p)))?;
         let head_sha = s(&v["head"]["sha"]);
-        let runs = self.runs(p, &format!("head_sha={head_sha}&per_page=100"))?;
+        let runs = optional(self.runs(p, &format!("head_sha={head_sha}&per_page=100")))?
+            .unwrap_or_default();
         // Each reviewer's latest approving or blocking review.
         let mut last: Vec<(String, String)> = vec![];
-        for r in self.reviews(p, n)? {
+        for r in optional(self.reviews(p, n))?.unwrap_or_default() {
             let (user, st) = (s(&r["user"]["login"]), s(&r["state"]));
             if matches!(st.as_str(), "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
-                last.retain(|(u, _)| *u != user);
+                last.retain(|(u, _)| !u.eq_ignore_ascii_case(&user));
                 last.push((user, st));
             }
         }
@@ -118,15 +117,21 @@ impl GitHub {
             .map(|r| s(&r["login"]))
             .collect();
         for (u, _) in &last {
-            if !reviewers.contains(u) {
+            if !reviewers.iter().any(|r| r.eq_ignore_ascii_case(u)) {
                 reviewers.push(u.clone());
             }
         }
-        let src_name = s(&v["head"]["repo"]["full_name"]);
+        let mut src_name = s(&v["head"]["repo"]["full_name"]);
         let src = match src_name.as_str() {
             "" => Value::Null,
             n if n.eq_ignore_ascii_case(&p.path) => base.clone(),
-            n => self.0.get(&format!("/repos/{n}"))?,
+            n => match optional(self.0.get(&format!("/repos/{n}")))? {
+                Some(v) => v,
+                None => {
+                    src_name.clear();
+                    Value::Null
+                }
+            },
         };
         let state = match (
             v["state"].as_str(),
@@ -167,7 +172,9 @@ impl GitHub {
             head_sha,
             labels: arr(&v["labels"]).map(|l| s(&l["name"])).collect(),
             reviewers,
-            approved: approved_by.contains(&self.0.account.username),
+            approved: approved_by
+                .iter()
+                .any(|u| u.eq_ignore_ascii_case(&self.0.account.username)),
             approved_by,
             approvals_required: None,
             has_conflicts: v["mergeable_state"].as_str() == Some("dirty"),
@@ -213,24 +220,42 @@ impl GitHub {
 }
 
 impl Forge for GitHub {
-    /// One GraphQL request, with only what the list shows; filtered here, as REST would be.
+    /// One GraphQL request per filter, using search for user-scoped open lists.
     fn mrs(&self, p: &Project, filter: MrFilter) -> Result<Vec<MergeRequest>> {
-        let (owner, name) = p.path.split_once('/').unwrap_or_default();
-        let states = match filter {
-            MrFilter::All => json!(["OPEN", "CLOSED", "MERGED"]),
-            _ => json!(["OPEN"]),
-        };
-        let vars = json!({"owner": owner, "name": name, "states": states});
-        let d = self.0.graphql(PULLS, vars)?;
         let me = self.0.account.username.as_str();
-        Ok(arr(&d["repository"]["pullRequests"]["nodes"])
-            .filter(|v| match filter {
-                MrFilter::Mine => v["author"]["login"] == me,
-                MrFilter::ReviewRequested => arr(&v["reviewRequests"]["nodes"])
-                    .any(|r| r["requestedReviewer"]["login"] == me),
-                MrFilter::Assigned => arr(&v["assignees"]["nodes"]).any(|u| u["login"] == me),
-                _ => true,
-            })
+        let qualifier = match filter {
+            MrFilter::Mine => Some("author"),
+            MrFilter::ReviewRequested => Some("user-review-requested"),
+            MrFilter::Assigned => Some("assignee"),
+            _ => None,
+        };
+        let d = if let Some(qualifier) = qualifier {
+            let q = format!("repo:{} is:pr is:open {qualifier}:{me}", p.path);
+            let query = format!(
+                "query($q:String!){{search(query:$q,type:ISSUE,first:{LIST})\
+                 {{nodes{{...on PullRequest{{{PR_FIELDS}}}}}}}}}"
+            );
+            self.0.graphql(&query, json!({"q": q}))?
+        } else {
+            let (owner, name) = p.path.split_once('/').unwrap_or_default();
+            let states = match filter {
+                MrFilter::All => json!(["OPEN", "CLOSED", "MERGED"]),
+                _ => json!(["OPEN"]),
+            };
+            let query = format!(
+                "query($owner:String!,$name:String!,$states:[PullRequestState!]){{\
+                 repository(owner:$owner,name:$name){{pullRequests(states:$states,first:{LIST},\
+                 orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{PR_FIELDS}}}}}}}}}"
+            );
+            let vars = json!({"owner": owner, "name": name, "states": states});
+            self.0.graphql(&query, vars)?
+        };
+        let nodes = match qualifier {
+            Some(_) => &d["search"]["nodes"],
+            None => &d["repository"]["pullRequests"]["nodes"],
+        };
+        Ok(arr(nodes)
+            .filter(|v| v["number"].is_u64())
             .map(|v| {
                 let approved_by: Vec<String> = arr(&v["latestOpinionatedReviews"]["nodes"])
                     .filter(|r| r["state"] == "APPROVED")
@@ -262,7 +287,7 @@ impl Forge for GitHub {
                     head_sha: String::new(),
                     labels: vec![],
                     reviewers: vec![],
-                    approved: approved_by.iter().any(|u| u == me),
+                    approved: approved_by.iter().any(|u| u.eq_ignore_ascii_case(me)),
                     approved_by,
                     approvals_required: None,
                     has_conflicts: false,

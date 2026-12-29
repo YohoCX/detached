@@ -1,6 +1,7 @@
 //! What the keyboard does, and how its keys are changed.
 
 use detached_core::sessions::tasks::State;
+use gpui_kit::Role;
 
 use crate::common;
 use crate::common::mission::topic;
@@ -106,6 +107,36 @@ fn a_key_is_taken_from_another_command_and_given_back() {
     me.key("escape");
     me.key("secondary-p");
     me.sees("No recent files");
+}
+
+#[test]
+fn reserved_leader_and_multi_command_clashes_are_told_whole() {
+    let me = &mut with_keys(r#"{"session.archive": "Ctrl+G A", "panel.docs": "Ctrl+G B"}"#);
+    me.opens_settings("General", "Keys");
+    let alert = |me: &mut Person| {
+        me.until("no keymap error", |l| {
+            l.things
+                .iter()
+                .find(|e| e.role() == Some(Role::Alert) && e.visible())
+                .and_then(|e| e.label().map(str::to_owned))
+        })
+    };
+    // The leader key alone cannot be bound or taken from its sequences.
+    me.press("Go to file");
+    me.key("secondary-shift-space");
+    me.press("Save");
+    assert!(!alert(me).is_empty());
+    assert_eq!(me.stands_still().buttons("Use them here"), 0);
+    me.press("Cancel");
+    // A chord that clashes with several commands names every one of them.
+    me.press("Go to file");
+    me.key("ctrl-g");
+    me.press("Save");
+    let message = alert(me);
+    assert!(
+        message.contains("History") && message.contains("Docs"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -279,6 +310,61 @@ fn a_shortcut_for_council_survives_startup_migration() {
         "Council shortcut should open Council{}",
         look.describe()
     );
+}
+
+#[test]
+fn disabled_shortcuts_do_not_run() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let docs = common::pushed(sb, "docs");
+        sb.commit(&docs, "README.md", "# Guide\n", "guide");
+        sb.git(&docs, &["push", "-q"]);
+        std::fs::write(
+            sb.state.config_dir.join("keymap.json"),
+            r#"{"session.rename": "Ctrl+F12"}"#,
+        )
+        .unwrap();
+    });
+    me.sees("Nothing needs you");
+    me.key("ctrl-f12");
+    me.sees("Rename the mission: Unavailable in this view");
+    me.sees("Nothing needs you");
+    me.key("secondary-s");
+    me.stands_still();
+    me.sees_no("Save:");
+    me.sees_no("Save is not available");
+    me.goes_to("Repositories");
+    me.menu_of("docs");
+    me.press("Read only");
+    me.press("docs");
+    me.press_tab("Files");
+    me.press("README.md");
+    me.sees("Guide");
+    me.key("secondary-shift-e");
+    me.sees("Edit file: Unavailable in this view");
+    me.sees_no("# Guide");
+}
+
+#[test]
+fn terminal_actions_stay_available_in_shortcuts_and_which_key() {
+    let me = &mut with_keys(
+        r#"{"terminal.find": "Ctrl+G F", "terminal": {"app": ["terminal.find", "keymap.sheet"]}}"#,
+    );
+    me.press("Terminal");
+    me.sees("Close api");
+
+    me.key("ctrl-g");
+    me.sees("Find in terminal");
+    me.key("escape");
+
+    me.key("secondary-/");
+    me.types("Find in terminal");
+    me.comes_to("Find in terminal should be available", |l| {
+        let found = l.called("Find in terminal");
+        !found.is_empty() && found.iter().all(|e| e.disabled() != Some(true))
+    });
+    me.sees_no("Not here");
+    me.key("enter");
+    me.press_field("Find in terminal");
 }
 
 #[test]

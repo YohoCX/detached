@@ -35,8 +35,8 @@ use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
 use crate::util::{Chosen, fuzzy};
+use items::mr_number;
 pub(super) use items::{GROUPS, action_group, action_icon};
-use items::{file_query, mr_number};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
@@ -45,6 +45,7 @@ use kernel::resource::Interest;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
+use live::file_query;
 
 #[derive(Clone)]
 enum Item {
@@ -66,6 +67,7 @@ enum Item {
         name: &'static str,
         icon: kit::basis::Icon,
         action: Option<&'static str>,
+        disabled: Option<&'static str>,
     },
     Page {
         id: gpui_kit::SharedString,
@@ -552,6 +554,7 @@ impl Palette {
             Workspace::get(cx)
                 .session_repos()
                 .iter()
+                .filter(|r| !r.read_only)
                 .map(|r| r.path.clone())
                 .collect()
         } else {
