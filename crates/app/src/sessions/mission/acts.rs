@@ -128,6 +128,45 @@ pub(in crate::sessions) fn can_run_check(row: &Row, cx: &App) -> bool {
     row.can_check() && row.barred.is_none() && settings::agents_may_work(&row.repo, cx)
 }
 
+type FailedCheck = (String, String, bool, LogSource);
+
+fn job_check(
+    path: &str,
+    repo: &str,
+    project: &Project,
+    job: &detached_core::types::Job,
+) -> FailedCheck {
+    let source = match job.downstream {
+        true => LogSource::None,
+        false => LogSource::Job {
+            repo: path.to_owned(),
+            project: project.clone(),
+            id: job.id,
+        },
+    };
+    (job.name.clone(), repo.to_owned(), true, source)
+}
+
+async fn load_failed_jobs(
+    scope: &Scope,
+    pending: Vec<(String, String, Project, u64)>,
+    cx: &mut AsyncApp,
+) -> std::result::Result<Vec<FailedCheck>, (String, detached_core::error::Error)> {
+    let mut out = Vec::new();
+    for (path, repo, project, pipeline) in pending {
+        let stages = cx
+            .update(|cx| scope.pipeline_jobs(cx, path.clone(), project.clone(), pipeline))
+            .await
+            .map_err(|error| (repo.clone(), error))?;
+        let jobs = stages
+            .iter()
+            .flat_map(|s| &s.jobs)
+            .filter(|j| j.status == PipelineStatus::Failed && !j.allow_failure);
+        out.extend(jobs.map(|j| job_check(&path, &repo, &project, j)));
+    }
+    Ok(out)
+}
+
 /// Gives the agent every check that failed in `repos`, with the end of its log.
 pub(super) fn fix(
     mission: WeakEntity<Mission>,
@@ -139,22 +178,15 @@ pub(super) fn fix(
     let scope = w.scope().clone();
     let of = (scope.id().clone(), w.session_id().to_owned());
     let mut failed = Vec::new();
+    let mut pending = Vec::new();
     for repo in repos {
         let before = failed.len();
-        let checks = repo.checks(cx).into_iter();
-        let checks =
-            checks.filter(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
-        failed.extend(checks.map(|c| {
-            let source = match c.job.downstream {
-                true => LogSource::None,
-                false => LogSource::Job {
-                    repo: repo.path.clone(),
-                    project: c.run.project.clone(),
-                    id: c.job.id,
-                },
-            };
-            (c.job.name.clone(), repo.name.clone(), true, source)
-        }));
+        let checks = repo
+            .checks(cx)
+            .into_iter()
+            .filter(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
+        failed.extend(checks.map(|c| job_check(&repo.path, &repo.name, &c.run.project, c.job)));
+        let had_forge = failed.len() > before;
         if let Some(row) = facts.row(&repo.path, cx)
             && let Ok(GateStatus::Failed(summary)) = &row.gate
         {
@@ -172,19 +204,43 @@ pub(super) fn fix(
                 source,
             ));
         }
-        if failed.len() == before {
-            failed.push((
-                "pipeline".to_owned(),
-                repo.name.clone(),
-                true,
-                LogSource::None,
-            ));
+        if !had_forge {
+            for run in repo.last_runs(cx) {
+                if run.status == PipelineStatus::Failed
+                    || !repo.jobs_loaded(cx) && kernel::forge::active(&run.status)
+                {
+                    pending.push((
+                        repo.path.clone(),
+                        repo.name.clone(),
+                        run.project.clone(),
+                        run.id,
+                    ));
+                }
+            }
         }
     }
-    if failed.is_empty() {
+    if failed.is_empty() && pending.is_empty() {
         return false;
     }
     kernel::spawn(cx, async move |cx| {
+        match load_failed_jobs(&scope, pending, cx).await {
+            Ok(loaded) => failed.extend(loaded),
+            Err((repo, error)) => {
+                cx.update(|cx| {
+                    let _ = mission.update(cx, |m, cx| m.clear_fixing(&of, cx));
+                    let why = format!("Could not read the checks of {repo}: {error}");
+                    activity::say(why, true, cx);
+                });
+                return;
+            }
+        }
+        if failed.is_empty() {
+            cx.update(|cx| {
+                let _ = mission.update(cx, |m, cx| m.clear_fixing(&of, cx));
+                activity::say("No failed checks were found", false, cx);
+            });
+            return;
+        }
         let most = LOG_TAIL / failed.len();
         let mut asks = Vec::new();
         for (job, repo, push, source) in failed {

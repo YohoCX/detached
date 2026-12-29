@@ -189,10 +189,10 @@ impl Host {
             )
         };
         if let Some(view) = pages.get("agents") {
-            super::agents::reset_scan(view, cx);
+            super::agents::leave(view, cx);
         }
         for view in agents.values() {
-            super::agents::reset_scan(view, cx);
+            super::agents::leave(view, cx);
         }
         for view in pages.values() {
             crate::seen::tell(view, false, cx);

@@ -2293,3 +2293,76 @@ fn disconnecting_clears_online_devices_while_keeping_paired_list(cx: &mut TestAp
         assert_eq!(d.last_seen.get("peer-1"), Some(&100));
     });
 }
+
+#[gpui::test]
+fn peer_last_seen_persists_on_disconnect_without_bumping_revision(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let _host_dir = crate::boot(&mut host);
+    let _client_dir = crate::boot(cx);
+    let owner = device_pipe(&host, "owner");
+    manage(&host, Command::SetEnabled(true)).unwrap();
+    let pairing = join(cx, &owner, invite(&host)).unwrap();
+    manage(
+        &host,
+        Command::Approve {
+            knock: pairing.knock.id.clone(),
+        },
+    )
+    .unwrap();
+    cx.foreground_executor()
+        .block_test(pairing.wait(std::future::ready(true)))
+        .unwrap();
+
+    let core = host.read(|cx| crate::core(cx).clone());
+    let path = core.data_dir.join("remote-devices.json");
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let revision = raw["revision"].as_u64().unwrap();
+    raw["last_seen"]["owner"] = serde_json::json!(1_000);
+    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    drop(host);
+
+    let mut host = cx.new_app();
+    host.update(|cx| crate::init(core.clone(), cx));
+    crate::wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let devices::Reply::List(before) = manage(&host, Command::List).unwrap() else {
+        panic!("expected device roster");
+    };
+    assert_eq!(before.last_seen.get("owner"), Some(&1_000));
+    assert_eq!(before.revision, revision);
+
+    // Connecting updates in-memory presence without rewriting the file on disk.
+    host.update(|cx| devices::peer_connected(cx, "owner"));
+    crate::wait_until(&mut host, crate::blocking::idle);
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(on_disk["last_seen"]["owner"], 1_000);
+    assert_eq!(on_disk["revision"], revision);
+
+    // Disconnecting persists the updated timestamp without changing the roster revision.
+    host.update(|cx| devices::peer_disconnected(cx, "owner"));
+    crate::wait_until(&mut host, |_| {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap())
+            .ok()
+            .and_then(|v| v["last_seen"]["owner"].as_i64())
+            .is_some_and(|ts| ts > 1_000)
+    });
+    drop(host);
+
+    let mut restarted = cx.new_app();
+    restarted.update(|cx| crate::init(core, cx));
+    crate::wait_until(&mut restarted, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let devices::Reply::List(after) = manage(&restarted, Command::List).unwrap() else {
+        panic!("expected device roster");
+    };
+    assert!(
+        after.last_seen.get("owner").copied().unwrap_or(0) > 1_000,
+        "{:?}",
+        after.last_seen
+    );
+    assert_eq!(after.revision, revision);
+}

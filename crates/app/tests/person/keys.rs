@@ -797,3 +797,27 @@ fn navigation_labels_open_from_fields_terminals_and_shortcuts() {
     });
     me.key("escape");
 }
+
+#[test]
+fn a_slow_shortcut_save_does_not_steal_focus_from_another_page() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("General", "Keys");
+    me.press("Go to file");
+    me.key("ctrl-f12");
+    let held = me.saves_nothing();
+    me.press("Save");
+    me.goes_into("Search settings");
+    me.types("app");
+    drop(held);
+    let cx = me.cx.clone();
+    me.comes_to("shortcut did not save", |_| {
+        cx.read(|cx| {
+            detached_app::keymap::chord_for("file.goto", cx)
+                .to_ascii_lowercase()
+                .contains("f12")
+        })
+    });
+    me.stands_still();
+    me.types("ear");
+    me.finds_written("appear");
+}

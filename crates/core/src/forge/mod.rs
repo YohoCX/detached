@@ -3,6 +3,7 @@ mod gitlab;
 pub(crate) mod http;
 mod log;
 mod project;
+mod runs;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,7 @@ pub use gitlab::strip_draft;
 pub use http::is_backoff;
 use project::Remote;
 pub(crate) use project::pushes_to;
+pub use runs::last_runs;
 
 /// GitHub's job log redirect target: https, or a local fake in tests and e2e.
 pub fn blob_allowed(url: &str) -> bool {

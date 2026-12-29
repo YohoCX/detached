@@ -5,7 +5,7 @@ use detached_core::council::track::{Fate, Thread, Track};
 use detached_core::council::{Counts, Run};
 use detached_core::said::Warning;
 use gpui_kit::{ElementId, SharedString};
-use kernel::council::Rounds;
+use kernel::council::{Rounds, live};
 use kit::Tone;
 use kit::basis::tiny;
 use kit::patterns::{ListRow, list_row};
@@ -103,16 +103,23 @@ pub(crate) fn told(run: &Run, record: Option<&State>, ending: Option<Ending>) ->
         .join(", ")
 }
 
+/// Whether a live round is paused.
+pub(super) fn paused(live: &live::Council) -> bool {
+    live.phase == live::Phase::Running && live.state.paused.is_some()
+}
+
 /// How a round stands, in a word and a tone.
 pub(crate) fn stands(
     run: &Run,
     record: Option<&State>,
     track: Option<&Track>,
     ending: Option<Ending>,
+    paused: bool,
 ) -> (&'static str, Tone) {
     let seeks = record.is_none_or(State::seeks_findings);
     let open = open_major(run, track);
     match ending {
+        None if paused => ("Paused", Tone::Waits),
         None => ("Running", Tone::Runs),
         Some(Ending::Done | Ending::Incomplete) if troubled(run) => {
             ("An agent failed or gave a warning", Tone::Waits)

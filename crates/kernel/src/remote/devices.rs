@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::activity::{Activity, Notice, ToastAction};
 use crate::blocking;
 
+mod seen;
+
 const LIFETIME: Duration = Duration::from_secs(300);
 const FILE: &str = "remote-devices.json";
 const RECENT_CHANGES: usize = 128;
@@ -178,6 +180,7 @@ pub(crate) fn peer_disconnected(cx: &mut App, endpoint: &str) {
         }
     }
     state.live_seen.insert(endpoint.to_owned(), unix_now());
+    seen::persist(cx, endpoint);
 }
 
 pub(crate) fn access(cx: &App, endpoint: &str) -> std::result::Result<(), Access> {
@@ -513,10 +516,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
 
 async fn save(cx: &AsyncApp, next: &mut Stored) -> Result<std::io::Result<()>> {
     next.revision += 1;
-    let path = cx.update(|cx| crate::core(cx).data_dir.join(FILE));
-    let stored = next.clone();
-    cx.update(|cx| blocking::run(cx, move || stored.save(&path)))
-        .await
+    seen::write(cx, next).await
 }
 
 fn publish(cx: &mut App, change: Change, actor: Option<String>) {

@@ -315,6 +315,7 @@ impl Find {
             doc: None,
         };
         show(false, cx);
+        crate::settings::close(cx);
         files::open(cx, loc);
     }
 

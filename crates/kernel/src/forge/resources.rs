@@ -7,7 +7,7 @@ use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
 use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope, ScopeId};
-use crate::resource::{self, On, Policy, Resource};
+use crate::resource::{self, On, Policy, Resource, When};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Listed {
@@ -53,24 +53,7 @@ pub fn active(s: &PipelineStatus) -> bool {
     matches!(s, PipelineStatus::Pending | PipelineStatus::Running)
 }
 
-/// The runs a branch stands by: the newest of each workflow at the newest commit.
-pub fn last_runs(runs: &[Pipeline]) -> Vec<&Pipeline> {
-    let newest = runs.iter().max_by_key(|p| (p.created, p.id));
-    let mut last: Vec<&Pipeline> = Vec::new();
-    for run in runs
-        .iter()
-        .filter(|p| Some(&p.sha) == newest.map(|n| &n.sha))
-    {
-        let same =
-            |p: &&mut &Pipeline| p.workflow_id == run.workflow_id && p.project == run.project;
-        match last.iter_mut().find(same) {
-            Some(old) if (run.created, run.id) > (old.created, old.id) => *old = run,
-            Some(_) => {}
-            None => last.push(run),
-        }
-    }
-    last
-}
+pub use detached_core::forge::last_runs;
 
 /// Orders runs by what a person has to know first: one that failed, then one that still runs.
 pub fn urgency(run: &Pipeline) -> impl Ord + use<> {
@@ -265,25 +248,43 @@ pub fn default_branch(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource
     })
 }
 
+fn jobs_key(repo: &str, project: &Project, pipeline: u64) -> String {
+    format!(
+        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
+        project.host, project.path
+    )
+}
+
+pub fn loaded_jobs(
+    cx: &App,
+    scope: &ScopeId,
+    repo: &str,
+    project: &Project,
+    pipeline: u64,
+) -> Option<Entity<Resource<Vec<Stage>>>> {
+    resource::find_named(cx, scope, &jobs_key(repo, project, pipeline))
+}
+
 pub fn jobs(
     cx: &mut App,
     scope: Scope,
     repo: &str,
     project: &Project,
     pipeline: u64,
+    active: bool,
 ) -> Entity<Resource<Vec<Stage>>> {
-    let key = format!(
-        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
-        project.host, project.path
-    );
+    let key = jobs_key(repo, project, pipeline);
     let (repo, project) = (repo.to_string(), project.clone());
+    let poll = active.then_some((Duration::from_secs(5), (|_| true) as When<Vec<Stage>>));
     let policy = Policy {
         fresh_for: None,
-        poll: None,
+        poll,
     };
-    resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
+    let res = resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
         scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
-    })
+    });
+    res.update(cx, |r, cx| r.set_poll(poll, cx));
+    res
 }
 
 #[cfg(test)]

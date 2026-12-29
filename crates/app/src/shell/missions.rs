@@ -107,8 +107,8 @@ impl Of {
             Self::Mission(set) => sessions::resume(&set.id, window, cx),
             Self::Main => sessions::select(MAIN, window, cx),
             Self::Chat(chat) => {
-                super::enter_session(window, cx);
                 chat.open(cx);
+                super::enter_session(window, cx);
             }
         }
     }

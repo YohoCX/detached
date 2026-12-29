@@ -568,6 +568,64 @@ everywhere!(
 );
 
 #[test]
+fn a_hidden_request_failure_notifies_without_reopening_and_names_its_workspace_repo() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        let extra = sb.path("extra/api");
+        std::fs::create_dir_all(&extra).unwrap();
+        sb.git(&extra, &["init", "-q"]);
+        sb.commit(&extra, "README.md", "extra\n", "Extra");
+        let extra_dir = sb.path("extra").display().to_string();
+        detached_core::api::add_folder(&sb.state, None, extra_dir).unwrap();
+        let third = detached_core::api::save_workspace(&sb.state, "Third".into(), None).unwrap();
+        let plain = sb.path("third/plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        sb.git(&plain, &["init", "-q"]);
+        sb.commit(&plain, "README.md", "plain\n", "Plain");
+        let third_dir = sb.path("third").display().to_string();
+        detached_core::api::add_folder(&sb.state, Some(third), third_dir).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.press("Retry payments");
+    me.sees("2 repositories, 2 files");
+    asks(me);
+    me.types("Payments wait longer");
+    topic.forge.holds(Some("/merge_requests"));
+    topic.forge.fail("/merge_requests");
+    me.press("Create");
+    me.press("Hide");
+    me.sees_no("New merge requests");
+    topic.forge.holds(None);
+    me.sees("Could not create merge request in repos/api");
+    me.sees("Could not create merge request in web");
+    assert_eq!(me.stands_still().times("New merge requests"), 0);
+    me.press_by("Could not create merge request in repos/api", "Dismiss");
+    me.press_by("Could not create merge request in web", "Dismiss");
+
+    topic.forge.fail("");
+    asks(me);
+    me.finds_written("Payments wait longer");
+    topic.forge.holds(Some("/merge_requests"));
+    me.press("Create");
+    me.press("Hide");
+    me.sees_no("New merge requests");
+    me.key("secondary-o");
+    me.press_line("Third");
+    crate::common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| kernel::workspace::Workspace::get(cx).name(cx) == Some("Third"))
+    });
+    me.sees("Nothing needs you");
+    topic.forge.holds(None);
+    me.sees("Merge request !1 created in repos/api");
+    me.press_by("Merge request !1 created in repos/api", "Open !1");
+    me.sees("Payments wait longer");
+    me.sees("Approve");
+    me.sees("Retry payments");
+}
+
+#[test]
 fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() {
     let (me, _topic) = &mut changes(Place::Here);
     asks(me);
@@ -601,4 +659,56 @@ fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() 
     topic.forge.fail("");
     asks(me);
     me.finds_written("Keep these words");
+}
+
+#[test]
+fn non_current_repo_opens_existing_mr_and_closing_window_still_finishes_creation() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = topic(sb, &["api", "web"]);
+        topic.open_mr(sb, 1, 88, &[]);
+        let other = detached_core::api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let docs = sb.clone_pair("docs");
+        detached_core::api::add_folder(&sb.state, Some(other), docs.display().to_string()).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.sees("!88");
+    me.goes_to("Retry payments");
+    me.sees("2 repositories, 2 files");
+    me.orders("Create merge request…");
+    me.press_line("web");
+    me.sees("Approve");
+
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    me.goes_to_the_window_of("Default");
+    me.press_tab("Mission");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    me.types("Ship after close");
+    let draft_key = me.cx.read(|cx| {
+        kernel::workspace::Workspace::get(cx)
+            .scope()
+            .id()
+            .ui_key("mission.request", &[&topic.set.id])
+    });
+    assert!(
+        me.cx
+            .read(|cx| kernel::ui_state::value(&draft_key, cx).is_some())
+    );
+    topic.forge.holds(Some("/merge_requests"));
+    me.press("Create");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Other");
+    topic.forge.holds(None);
+    me.sees("Merge request !1 created");
+    assert!(
+        me.cx
+            .read(|cx| kernel::ui_state::value(&draft_key, cx).is_none()),
+        "draft stayed after closed-window MR creation"
+    );
 }

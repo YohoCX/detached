@@ -2216,7 +2216,7 @@ fn remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path() {
         ..acc("h", "https://github.com")
     };
     let project = |url: &str, a: &Account| {
-        let url = resolve_url(&env, url).unwrap();
+        let url = resolve_url(None, &env, url).unwrap();
         let r = project::Remote {
             name: "origin".into(),
             url,
@@ -2252,10 +2252,10 @@ fn remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path() {
         at("github.com", "owner/app")
     );
     assert_eq!(
-        resolve_url(&env, "work:group/app.git").unwrap().host,
+        resolve_url(None, &env, "work:group/app.git").unwrap().host,
         "git.example.com"
     );
-    assert!(resolve_url(&env, "/local/path").is_none());
+    assert!(resolve_url(None, &env, "/local/path").is_none());
     let none = project::Remote {
         name: "o".into(),
         url: parse_remote("https://x.example/a/b").unwrap(),
@@ -2280,7 +2280,7 @@ fn a_stalled_ssh_config_lookup_falls_back_to_the_remote_host() {
         ..Default::default()
     };
     let started = Instant::now();
-    let resolved = super::project::resolve_url(&env, "git@alias:org/repo.git").unwrap();
+    let resolved = super::project::resolve_url(None, &env, "git@alias:org/repo.git").unwrap();
     assert_eq!(resolved.host, "alias");
     assert!(started.elapsed() < crate::testutil::scaled(Duration::from_secs(10)));
 }
@@ -2843,4 +2843,72 @@ fn github_filtered_lists_use_search_and_match_logins_without_case() {
             .to_owned();
         assert!(q.contains("pullRequests("), "{q}");
     }
+}
+
+#[test]
+fn github_pr_rolls_up_only_the_newest_run_of_each_workflow() {
+    let wf_run = |id: u64, wf: u64, conclusion: &str, created: &str| {
+        json!({"id": id, "workflow_id": wf, "name": format!("W{wf}"), "head_branch": "feature",
+            "head_sha": "bbb", "event": "pull_request", "status": "completed",
+            "conclusion": conclusion, "created_at": created, "run_started_at": created,
+            "updated_at": created, "html_url": format!("{{base}}/ghe/owner/app/actions/runs/{id}")})
+    };
+    let pr = |runs: Value| {
+        let t = github(vec![
+            get(&format!("{GH}/pulls/1"), gh_pr(1, "owner/app")),
+            get(&format!("{GH}/pulls/1/reviews"), json!([])),
+            get(
+                &format!("{GH}/actions/runs"),
+                json!({"workflow_runs": runs}),
+            ),
+            get(GH, gh_repo("owner/app", true)),
+        ]);
+        get_mr(&t.sb.state, &t.repo, 1).unwrap().pipeline
+    };
+    let t1 = "2026-10-01T10:05:00.000Z";
+    assert_eq!(
+        pr(json!([
+            wf_run(10, 1, "failure", T0),
+            wf_run(11, 1, "success", t1),
+            wf_run(20, 2, "cancelled", T0),
+            wf_run(21, 2, "success", t1),
+        ])),
+        Some(PipelineStatus::Success)
+    );
+    assert_eq!(
+        pr(json!([
+            wf_run(10, 1, "failure", T0),
+            wf_run(11, 1, "success", t1),
+            wf_run(20, 2, "failure", T0),
+        ])),
+        Some(PipelineStatus::Failed)
+    );
+
+    let p = Project {
+        host: "github.example".into(),
+        path: "owner/app".into(),
+    };
+    let run = |id, wf, sha: &str, created, status| Pipeline {
+        id,
+        workflow_id: Some(wf),
+        project: p.clone(),
+        status,
+        ref_: "feature".into(),
+        sha: sha.into(),
+        source: "pull_request".into(),
+        created,
+        started: None,
+        finished: None,
+        web_url: String::new(),
+        cancellable: false,
+        retryable: true,
+    };
+    let all = vec![
+        run(1, 1, "old", 10, PipelineStatus::Failed),
+        run(2, 1, "new", 20, PipelineStatus::Failed),
+        run(3, 1, "new", 30, PipelineStatus::Success),
+        run(4, 2, "new", 25, PipelineStatus::Success),
+    ];
+    let kept: Vec<u64> = last_runs(&all).into_iter().map(|r| r.id).collect();
+    assert_eq!(kept, [3, 4]);
 }

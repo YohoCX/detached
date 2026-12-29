@@ -202,6 +202,9 @@ fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
         };
         cx.update(|cx| {
             if o.ok {
+                if kind == Kind::Fetch {
+                    State::note_fetched(scope.id(), cx);
+                }
                 kernel::activity::say(format!("{name}: {}", o.text), false, cx);
             } else {
                 let operation = match kind {
@@ -270,6 +273,13 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
         cx.update(|cx| {
             let local_running = state.update(cx, |s, cx| {
                 s.sync.remove(scope.id());
+                if kind == Kind::Fetch
+                    && results
+                        .iter()
+                        .any(|(_, o)| o.as_ref().is_some_and(|o| o.ok))
+                {
+                    *s.fetched.entry(scope.id().clone()).or_default() += 1;
+                }
                 cx.notify();
                 s.sync.keys().any(ScopeId::is_local)
             });

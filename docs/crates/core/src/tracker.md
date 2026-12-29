@@ -2,6 +2,7 @@
 checked: 2026-12-17
 covers:
   - crates/core/src/tracker.rs
+  - crates/core/src/tracker
   - crates/core/src/plugins/rpc.rs
   - crates/kernel/src/jira.rs
   - crates/kernel/src/calls/jira.rs
@@ -49,7 +50,7 @@ branch/commit/MR chips, MR-open transition offer, and `detached_read`/`detached_
   `fallback_columns()` (`To Do` / `In Progress` / `Done`).
 
 ## Tests
-- `crates/core/src/tracker.rs`: `jira_tracker_implements_full_contract_against_forge_fake`,
+- `crates/core/src/tracker/tests.rs`: `jira_tracker_implements_full_contract_against_forge_fake`,
   `plugin_tracker_implements_full_contract_against_fake_tracker`,
   `prefix_precedence_prefers_workspace_plugin_over_global_plugin_over_jira`.
 - `crates/core/src/plugins/rpc.rs`: `concurrent_first_calls_share_one_daemon`,

@@ -10,8 +10,9 @@ use crate::git::runner::{Kind, Opts, out, run};
 use crate::state::Cancel;
 use crate::types::Branches;
 
+use crate::git::compare::DEFAULT_BRANCHES as DEFAULT_NAMES;
+
 const OWN_COMMIT_LIMIT: &str = "50";
-const DEFAULT_NAMES: [&str; 3] = ["dev", "main", "master"];
 
 type BranchRefs = Vec<(String, String)>;
 

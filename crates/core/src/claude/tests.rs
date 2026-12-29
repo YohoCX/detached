@@ -1821,3 +1821,37 @@ fn cancel_releases_a_held_steer_result_and_errors_do_not_hold() {
     assert_eq!(outcome.recv_timeout(limit), Ok(b::SteerOutcome::Unknown));
     live.kill();
 }
+
+#[test]
+fn a_cancelled_control_request_emits_ask_gone_and_sends_no_response() {
+    let run = boot();
+    let config = run.sb.dir.path().join("claude-config");
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"cancel-ask gate; wait done; say after".into())
+        .unwrap();
+    let (ask, reply) = loop {
+        match s.1.recv_timeout(WAIT).unwrap() {
+            Event::Ask(ask, reply) => break (ask, reply),
+            Event::Ended(..) | Event::Closed | Event::Exited(_) => panic!("ended before ask"),
+            _ => {}
+        }
+    };
+    std::fs::write(config.join("gate"), "").unwrap();
+    let gone = loop {
+        match s.1.recv_timeout(WAIT).unwrap() {
+            Event::AskGone(id) => break id,
+            Event::Ended(..) | Event::Closed | Event::Exited(_) => panic!("ended before ask_gone"),
+            _ => {}
+        }
+    };
+    assert_eq!(gone, ask.tool.id);
+    drop(reply);
+    std::fs::write(config.join("done"), "").unwrap();
+    let (said, _) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(said, "after");
+    let log = std::fs::read_to_string(config.join("fake.log")).unwrap_or_default();
+    assert!(
+        !log.contains("control_response:fake-cancel-"),
+        "sent response for cancelled ask: {log}"
+    );
+}

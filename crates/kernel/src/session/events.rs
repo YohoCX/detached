@@ -189,6 +189,7 @@ impl Session {
             }
             Event::Update(u) => self.update(u, cx),
             Event::Ask(ask, reply) => self.asked(*ask, reply, cx),
+            Event::AskGone(id) => self.ask_gone(&id, cx),
             Event::Ended(r, config) => self.turn_ended(r, config, cx),
             Event::Closed => self.close(End::Closed, cx),
             Event::Exited(x) => {

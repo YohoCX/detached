@@ -879,3 +879,26 @@ everywhere!(
         }
     }
 );
+
+everywhere!(
+    show_diff_from_changes_keeps_active_comparison_and_mission,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            _ = topic(sb, &["api"]);
+            past::mission(sb, "web");
+        });
+        me.press("Retry payments");
+        me.press_tab("Changes");
+        me.press("src/retry.rs");
+        me.sees("Close retry.rs");
+        me.press_tab("Mission");
+        me.key("secondary-d");
+        me.sees("retry.rs (diff)");
+        me.sees("1 of 1");
+        assert_eq!(me.stands_still().times("No changes"), 0);
+
+        me.goes_to("web work");
+        me.key("secondary-d");
+        assert_eq!(me.stands_still().times("retry.rs (diff)"), 0);
+    }
+);

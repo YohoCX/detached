@@ -32,7 +32,8 @@ or an image means comes from the app.
 2. Code that parses within 2 ms has its colors in the first frame, longer code gets them from the
    background. A diagram is drawn there too, in the theme's colors, and again when they change.
 3. `data:` images decode in the background, `https:` ones go to `Web::image` (four threads, 5 MB and
-   10 s each), any other to `load_image`, whose result is held as long as the text.
+   10 s each), any other to `load_image`, whose handle is dropped when the image leaves the text;
+   failed web loads clear on the next `set_text` so they retry.
 4. `#heading` scrolls, web links go to `Web::open`, the rest to `on_link`.
 
 ## Gotchas

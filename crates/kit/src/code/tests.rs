@@ -583,9 +583,13 @@ fn a_mark_on_a_problem_line_shows_its_problem_in_its_tip(cx: &mut TestAppContext
         assert_eq!(window.find("code.mark.2").description(), None);
         assert!(window.try_find("code.problem.1").is_none());
     });
+    // Let window activation finish before hovering, or it resets the pointer to (0, 0).
+    stand.cx.run_until_parked();
+    stand.draw();
     stand
         .cx
         .update(|window, cx| window.hover("code.mark.1", cx));
+    stand.cx.run_until_parked();
     let delay = std::time::Duration::from_secs(1);
     stand.cx.executor().advance_clock(delay);
     stand.cx.run_until_parked();

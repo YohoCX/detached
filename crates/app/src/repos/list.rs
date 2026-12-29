@@ -52,6 +52,8 @@ struct MergedKey {
     main_head: Option<String>,
     main_branch: Option<String>,
     main_upstream: Option<String>,
+    main_counts: Option<(u32, u32)>,
+    fetched: u64,
     wt_branch: String,
 }
 
@@ -132,7 +134,10 @@ impl Repositories {
                     cx.notify();
                 }),
                 cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-                cx.observe(&state, |_, _, cx| cx.notify()),
+                cx.observe(&state, |this: &mut Self, _, cx| {
+                    this.sync_worktrees(cx);
+                    cx.notify();
+                }),
                 cx.subscribe(&find, |_, _, _: &FieldEvent, cx| cx.notify()),
             ],
             scope,
@@ -263,6 +268,8 @@ impl Repositories {
                 main_head: main_st.and_then(|s| s.head.clone()),
                 main_branch: main_st.and_then(|s| s.branch.clone()),
                 main_upstream: main_st.and_then(|s| s.upstream.clone()),
+                main_counts: main_st.map(|s| (s.ahead, s.behind)),
+                fetched: State::fetched(&scope_id, cx),
                 wt_branch,
             };
             let fresh = self.merged.get(&wt.path).is_some_and(|(k, _)| k == &key);

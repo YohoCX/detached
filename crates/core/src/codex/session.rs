@@ -154,7 +154,7 @@ pub(super) struct Live {
     pending: HashMap<u64, (Instant, Request)>,
     waiting: VecDeque<Input>,
     turn: Option<Run>,
-    asks: HashMap<String, (Value, String, Value)>,
+    asks: HashMap<String, (Value, String, Value, String)>,
     tools: HashMap<String, Tool>,
     streamed: HashSet<String>,
     usage: Option<(u64, u64, u64)>,
@@ -646,7 +646,9 @@ impl Live {
     fn notification(&mut self, method: &str, p: &Value) -> Result<()> {
         match method {
             "serverRequest/resolved" => {
-                self.asks.remove(&p["requestId"].to_string());
+                if let Some((_, _, _, id)) = self.asks.remove(&p["requestId"].to_string()) {
+                    (self.events)(Event::AskGone(id));
+                }
             }
             "account/rateLimits/updated" => self.update(Update::Limits {
                 windows: wire::limits(p),
@@ -692,11 +694,10 @@ impl Live {
                 });
             }
             "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
-                let id = text(&p["itemId"]);
-                if let Some(tool) = self.tools.get_mut(id) {
+                if let Some(tool) = self.tools.get_mut(text(&p["itemId"])) {
                     tool.append_output(text(&p["delta"]));
-                    let update = Update::Tool(Box::new(tool.clone()));
-                    self.update(update);
+                    let tool = tool.clone();
+                    self.update(Update::Tool(Box::new(tool)));
                 }
             }
             "thread/tokenUsage/updated" => self.usage(&p["tokenUsage"]),
@@ -748,8 +749,7 @@ impl Live {
         if let Some(turn) = self.turn.as_mut() {
             apply_usage(&mut self.usage, &mut turn.tokens, &mut turn.cache_read, v);
         } else {
-            let mut unused = None;
-            let mut unused_cache = None;
+            let (mut unused, mut unused_cache) = (None, None);
             apply_usage(&mut self.usage, &mut unused, &mut unused_cache, v);
         }
         let last = &v["last"];
@@ -768,7 +768,7 @@ impl Live {
 
     fn ask(&mut self, id: &Value, method: &str, params: &Value) -> Result<()> {
         let tool = self.tools.get(text(&params["itemId"]));
-        let Some(ask) = wire::ask(method, params, tool) else {
+        let Some(ask) = wire::ask(id, method, params, tool) else {
             return self.rpc.unknown(id);
         };
         let own = params["threadId"] == self.id;
@@ -779,7 +779,12 @@ impl Live {
             return self.rpc.write(json!({"id": id, "result": result}));
         }
         if let Entry::Vacant(slot) = self.asks.entry(id.to_string()) {
-            slot.insert((id.clone(), method.into(), params.clone()));
+            slot.insert((
+                id.clone(),
+                method.into(),
+                params.clone(),
+                ask.tool.id.clone(),
+            ));
             let (send, id) = (self.rpc.send.clone(), id.clone());
             let reply = Reply::new(move |answer| _ = send.send(Input::Answer(id, answer)));
             (self.events)(Event::Ask(Box::new(ask), reply));
@@ -788,7 +793,7 @@ impl Live {
     }
 
     fn answer(&mut self, key: &str, answer: Answer) -> Result<()> {
-        if let Some((id, method, params)) = self.asks.remove(key) {
+        if let Some((id, method, params, _)) = self.asks.remove(key) {
             self.rpc
                 .write(json!({"id": id, "result": wire::answer(&method, &params, answer)}))?;
         }
