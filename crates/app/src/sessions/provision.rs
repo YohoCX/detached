@@ -279,7 +279,16 @@ pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window,
     crate::spawn_window(window, cx, async move |cx| {
         let ran = task.await;
         _ = cx.update(|window, cx| match ran {
-            Ok(ran) if ran.error.is_some() => recover(ran.set, window, cx),
+            Ok(WorksetRun {
+                set,
+                error: Some(e),
+                ..
+            }) => {
+                if Workspace::get(cx).scope().id() != scope.id() {
+                    kernel::activity::say(e, true, cx);
+                }
+                recover_in(scope, set, window, cx);
+            }
             Ok(_) => {}
             Err(e) => kernel::activity::say(e.to_string(), true, cx),
         });
@@ -288,7 +297,10 @@ pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window,
 }
 
 pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().clone();
+    recover_in(Workspace::get(cx).scope().clone(), set, window, cx);
+}
+
+fn recover_in(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
     if let Some(sheet) = sheet(scope.id(), window, cx) {
         sheet.update(cx, |s, cx| {
             if !s.busy {
@@ -649,8 +661,10 @@ impl Sheet {
     }
 
     fn fail(&mut self, error: impl ToString, cx: &mut Context<Self>) {
-        self.busy = false;
-        self.op = None;
+        (self.busy, self.op) = (false, None);
+        if !self.in_scope(cx) {
+            kernel::activity::say(error.to_string(), true, cx);
+        }
         self.error = Some(error.to_string());
         cx.notify();
     }

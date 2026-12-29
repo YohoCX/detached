@@ -372,7 +372,7 @@ impl Removal {
         }
         // One that goes only with its changes still waits for an answer.
         if all && !self.trees.iter().any(Tree::forced) {
-            window::sink(window, cx);
+            window::sink_it(cx.entity_id(), window, cx);
         }
         cx.notify();
     }
@@ -391,7 +391,9 @@ impl Removal {
         let done = out.scope.edit_session(cx, EditSession::Drop { id, repo });
         (self.busy, self.error) = (true, None);
         crate::spawn_entity_in(window, cx, async move |this, cx| match done.await {
-            Ok(_) => _ = this.update_in(cx, |_, window, cx| window::sink(window, cx)),
+            Ok(_) => {
+                _ = this.update_in(cx, |_, w, cx| window::sink_it(cx.entity_id(), w, cx));
+            }
             Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
                 (this.busy, this.error) = (false, Some(why.to_owned()));
                 cx.notify();

@@ -195,7 +195,7 @@ impl Field {
         kernel::spawn_entity(cx, async move |this, cx| {
             if let Err(e) = found.await {
                 _ = this.update(cx, |this, cx| {
-                    this.asked = false;
+                    this.let_go(cx);
                     kernel::activity::say(e.to_string(), true, cx);
                 });
             }
