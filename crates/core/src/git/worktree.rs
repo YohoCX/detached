@@ -27,7 +27,7 @@ mod place;
 mod preview;
 mod remove;
 pub(crate) use gone::{forget, gone_holder, put_aside};
-pub(crate) use hookless::{hookless, hookless_checkout};
+pub(crate) use hookless::{hookless, hookless_checkout, hookless_with};
 pub use place::{place, root};
 use preview::NEW;
 pub(crate) use preview::preview_at;
