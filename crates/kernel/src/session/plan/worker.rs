@@ -33,6 +33,8 @@ pub(super) enum Turn {
     Hopeless(Stuck),
     /// The owner stopped it.
     Halted,
+    /// The task left `Now` (completed, moved, or removed).
+    Gone,
 }
 
 /// The agent a task runs on: its own, the lead's, or the one new chats start with.
@@ -192,7 +194,7 @@ impl Run {
             (task.by, task.why, run.reported) = (Some(by), None, None);
         });
         if !saved.await? {
-            return Ok(Turn::Halted);
+            return Ok(Turn::Gone);
         }
         cx.update(|cx| {
             let s = worker.session.read(cx);
