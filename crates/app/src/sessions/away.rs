@@ -72,8 +72,12 @@ pub(super) fn at_work(scope: &Scope, set: &Workset, cx: &App) -> Option<String> 
 /// Takes the mission back out of History as it was.
 pub(crate) fn bring_back(id: &ScopeId, mission: &str, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
-    let set = w.sessions_in(id).iter().find(|s| s.id == mission).cloned();
-    if let Some((scope, set)) = w.scope_in(id).cloned().zip(set) {
-        provision::resume(scope, set, window, cx);
-    }
+    let Some(scope) = w.scope_in(id).filter(|scope| scope.is_connected()).cloned() else {
+        return kernel::activity::say("The mission's machine cannot be reached", true, cx);
+    };
+    let Some(set) = w.sessions_in(id).iter().find(|s| s.id == mission).cloned() else {
+        return kernel::activity::say("The mission is no longer in History", true, cx);
+    };
+    crate::settings::close(cx);
+    provision::resume(scope, set, window, cx);
 }

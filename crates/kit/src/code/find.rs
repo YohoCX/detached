@@ -123,6 +123,10 @@ impl Finder {
         }
     }
 
+    pub(super) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.update(cx, |find, cx| find.open(window, cx));
+    }
+
     fn replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(place) = self.find.read(cx).present(cx) {
             let with = self.with.read(cx).value();

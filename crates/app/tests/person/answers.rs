@@ -256,6 +256,9 @@ everywhere!(an_answer_cut_off_says_why_and_goes_on, |place| {
     me.sees("1 agent");
     std::fs::write(me.sb.path("claude/gate"), "").unwrap();
     me.sees_no("1 agent");
+    if place == Place::OtherMachine {
+        me.starts_anew_there();
+    }
     me.restarts();
     me.goes_to("Retry payments");
     me.sees("The answer was cut off at the limit of its length");

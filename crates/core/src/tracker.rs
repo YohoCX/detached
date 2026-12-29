@@ -94,6 +94,8 @@ pub struct IssueDetail {
     #[serde(default)]
     pub transitions: Vec<Transition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TrackerSource>,
 }
 
@@ -233,7 +235,11 @@ pub trait TrackerProvider: Sync {
     fn search(&self, query: &str, cursor: Option<&str>, limit: u32) -> Result<SearchPage>;
     fn issue(&self, key: &str) -> Result<IssueDetail>;
     fn transitions(&self, key: &str) -> Result<Vec<Transition>> {
-        Ok(self.issue(key)?.transitions)
+        let detail = self.issue(key)?;
+        match detail.transitions_error {
+            Some(err) => Err(Error::Other(err)),
+            None => Ok(detail.transitions),
+        }
     }
     fn boards(&self, project: Option<&str>) -> Result<Vec<Board>>;
     fn board(&self, board: Option<&Board>, fallback_query: &str) -> Result<BoardData>;
@@ -316,9 +322,15 @@ impl TrackerProvider for JiraTracker<'_> {
 
     fn issue(&self, key: &str) -> Result<IssueDetail> {
         let account = Some(&*self.account_id);
+        let issue = jira::get_issue(self.state, account, key)?;
+        let (transitions, transitions_error) = match jira::transitions(self.state, account, key) {
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
         Ok(IssueDetail {
-            issue: jira::get_issue(self.state, account, key)?,
-            transitions: jira::transitions(self.state, account, key).unwrap_or_default(),
+            issue,
+            transitions,
+            transitions_error,
             source: None,
         })
     }
@@ -1010,8 +1022,6 @@ run = ["./{bin_name}", "--prefix", "{prefix}", "--tag", "{tag}"]
         )
         .unwrap();
         let ws_id = sb.state.save_workspace("Work".into(), None).unwrap();
-
-        // Only Jira: DET maps to Jira.
         let map = project_sources(&sb.state, Some(&ws_id));
         assert_eq!(
             map.get("DET"),
@@ -1020,7 +1030,6 @@ run = ["./{bin_name}", "--prefix", "{prefix}", "--tag", "{tag}"]
             })
         );
 
-        // Add global plugin also owning DET: global plugin wins over Jira.
         install_fake_plugin(
             &sb,
             &plugins::Scope::Global,
@@ -1037,7 +1046,6 @@ run = ["./{bin_name}", "--prefix", "{prefix}", "--tag", "{tag}"]
                 id: "global-t".into()
             })
         );
-        // OPS still resolves to Jira.
         assert_eq!(
             map.get("OPS"),
             Some(&TrackerSource::Jira {
@@ -1045,7 +1053,6 @@ run = ["./{bin_name}", "--prefix", "{prefix}", "--tag", "{tag}"]
             })
         );
 
-        // Add workspace plugin also owning DET: workspace plugin wins over global plugin and Jira.
         install_fake_plugin(
             &sb,
             &plugins::Scope::Workspace(ws_id.clone()),

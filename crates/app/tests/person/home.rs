@@ -884,14 +884,19 @@ everywhere!(
         me.goes_to("Home");
         me.press("Commit");
         me.sees("You: Commit the work that is not committed yet in web.");
+        // the menu shows each chat's last answer too
+        me.press("Hide the menu");
         assert_eq!(me.stands_still().times("Api answer"), 0);
+        me.press("Show the menu");
         me.goes_to("Api question");
+        me.press("Hide the menu");
         me.hears("Api answer");
         assert_eq!(
             me.stands_still()
                 .times("Commit the work that is not committed yet in web."),
             0
         );
+        me.press("Show the menu");
 
         me.goes_to("Home");
         me.press("New chat");
@@ -901,6 +906,7 @@ everywhere!(
         me.hears("All repos ready");
         me.goes_to("Home");
         me.press("Commit");
+        me.press("Hide the menu");
         me.sees("All repos ready");
         me.sees("You: Commit the work that is not committed yet in web.");
     }
@@ -1078,3 +1084,44 @@ everywhere!(
         assert_eq!(look.times("up to date"), 0, "{}", look.describe());
     }
 );
+
+#[test]
+fn ready_to_ship_reports_preview_errors_instead_of_looking_forever() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        Goes::Main
+            .set(&sb.state, topic.repos[0].display().to_string())
+            .unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.sees("Ready to ship");
+    me.sees("api · can be merged");
+
+    let manifest = me
+        .sb
+        .state
+        .data_dir
+        .join("workspaces")
+        .join(&topic.ws)
+        .join("sessions")
+        .join(&topic.set.id)
+        .join("manifest.json");
+    fs::write(&manifest, "{bad").unwrap();
+    let repo = me.cx.read(|cx| {
+        kernel::workspace::Workspace::get(cx)
+            .sessions()
+            .iter()
+            .find(|s| s.id == topic.set.id)
+            .unwrap()
+            .members[0]
+            .repo
+            .clone()
+    });
+    me.cx
+        .update(|_, cx| kernel::invalidate::status(cx, &repo).detach());
+    me.sees("api · its branches could not be read");
+    me.cannot_as("Merge", "Its branches could not be read");
+    assert_eq!(me.stands_still().times("looking at its branches"), 0);
+}

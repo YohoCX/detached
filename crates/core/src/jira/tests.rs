@@ -1322,3 +1322,35 @@ fn verified_user_returns_error_without_caching_failure() {
     forge.fail("");
     assert_eq!(verified_user(&sb.state, None, &src).unwrap(), "Jane Dev");
 }
+
+#[test]
+fn failed_transitions_keep_the_issue_and_surface_the_error() {
+    use crate::tracker::{IssueDetail, JiraTracker, TrackerProvider};
+
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+    let tracker = JiraTracker::new(&sb.state, &cloud.id);
+
+    forge.fail("/transitions");
+    let detail = tracker.issue("DET-101").unwrap();
+    assert_eq!(detail.issue.key, "DET-101");
+    assert!(detail.transitions.is_empty());
+    let err = detail.transitions_error.as_deref().unwrap();
+    assert!(err.contains("500"), "{err}");
+
+    let list_err = tracker.transitions("DET-101").unwrap_err().to_string();
+    assert!(list_err.contains("500"), "{list_err}");
+    let move_err = tracker
+        .transition("DET-101", "Done")
+        .unwrap_err()
+        .to_string();
+    assert!(move_err.contains("500"), "{move_err}");
+    assert!(!move_err.contains("No transitions"), "{move_err}");
+
+    let legacy = json!({ "issue": detail.issue });
+    let decoded: IssueDetail = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.transitions_error, None);
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    assert!(encoded.get("transitionsError").is_none());
+}

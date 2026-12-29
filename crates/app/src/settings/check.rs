@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use kernel::calls::{Scope, SettingsEdit};
 use kernel::proc;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -281,6 +281,29 @@ impl Check {
 
 impl Render for Check {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(defs) = &self.defs {
+            match defs.read(cx).known() {
+                Known::Reading => {
+                    return setting(self.id("row"), "Check")
+                        .says(self.id("state"), "Reading…")
+                        .tone(Tone::Dim);
+                }
+                Known::Failed(why) => {
+                    let retry = button(self.id("retry"), "Try again").on_click(cx.listener(
+                        |check, _, _, cx| {
+                            if let Some(defs) = &check.defs {
+                                defs.refresh(cx);
+                            }
+                        },
+                    ));
+                    return setting(self.id("row"), "Check")
+                        .says(self.id("state"), why.to_owned())
+                        .tone(Tone::Bad)
+                        .control(retry);
+                }
+                Known::Is(..) => {}
+            }
+        }
         if let Some(entry) = self.committed(cx) {
             let (line, tone) = match &entry.def {
                 Err(why) => (why.to_string(), Tone::Waits),
