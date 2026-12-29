@@ -109,6 +109,13 @@ Tests: `pipeline_jobs_poll_only_while_active_and_held`,
 `running_checks_update_as_jobs_end_and_failed_jobs_recover_on_retry`.
 To look at: a failing job shows Fix it mid-run; Checks hides empty repo headers until jobs load.
 
+## Truncated issue boards page active work and say when cut
+Boards stopped at 50, 100 or 200 issues silently while Linear loaded old done issues without paging. `BoardData.more`
+(`serde(default)`) marks capped Jira, plugin fallback (200) and Linear (10 pages, 14-day done cutoff) boards; the board
+shows "Not all issues are shown". Rejected: unbounded paging or wrapper wire types. Held by: `jira/board.rs`,
+`linear.rs`, `PluginTracker::board`, `render_columns`. Tests: `a_cut_board_says_not_all_issues_are_shown`.
+To look at: third-party tracker plugins that omit `more` report false; Linear team paging caps at 1,000 teams.
+
 ## Small ones
 - Damaged plugin binary (`catalog/binary.rs`): remove failed cache and re-download; `prebuilt_binary_is_downloaded_*`.
 - Mixed-case URL (`forge/http.rs`): `same_base` matches scheme/host case-insensitively; `github_link_pagination_*`.
@@ -127,3 +134,7 @@ To look at: a failing job shows Fix it mid-run; Checks hides empty repo headers 
 - Live History (`archive/transcript.rs`, `chats.rs`): evict growing row cache, wait while refreshing cached chats.
 - Plugin settings (`core/src/plugins.rs`): clear MCP tool cache in both `set_setting` branches.
 - Markdown images (`kit/src/markdown.rs`, `prepare.rs`): key `kept` by URL, prune removed/failed web loads on reload.
+- Custom background (`ground/scene.rs`, `settings/ground.rs`): `retry_picture` clears picture `asked` on re-pick.
+- Quick-open cache (`search/quick.rs`): bump a revision on `invalidate` so stale walks are not cached.
+- Theme live reload (`core/src/themes.rs`): include SHA-256 content hash in `Stamp` for same-tick same-size edits.
+- Usage Chats table (`usage/table.rs`): show "The first 100 of N" under Chats when `by_session` exceeds 100.

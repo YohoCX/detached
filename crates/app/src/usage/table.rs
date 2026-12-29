@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use kit::basis::{column, row, small, tiny};
 use kit::controls::{segmented, tip};
-use kit::fmt::{count, tokens, took_ms};
+use kit::fmt::{count, thousands, tokens, took_ms};
 use kit::patterns::{Sort, col, empty, table};
 use kit::tokens::{height, space};
 
@@ -267,6 +267,17 @@ impl UsageView {
         .sorted(self.order.column, self.order.sort)
         .on_sort(sort)
         .when(opens, |t| t.on_pick(pick));
+        let cut = (self.group == Group::Chat && report.by_session.len() > CHATS_MOST).then(|| {
+            let note = format!(
+                "The first {CHATS_MOST} of {}",
+                thousands(report.by_session.len())
+            );
+            div()
+                .id("usage.chats.more")
+                .test_support()
+                .aria_label(note.clone())
+                .child(tiny(note).faint().wraps())
+        });
         column()
             .gap(space::MD)
             .child(row().child(groups))
@@ -278,6 +289,7 @@ impl UsageView {
                     .child(table)
                     .into_any_element()
             })
+            .children(cut)
             .children(footnote(&report.totals).map(|note| {
                 div()
                     .id("usage.cache.note")

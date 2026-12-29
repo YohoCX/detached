@@ -175,6 +175,8 @@ pub struct BoardData {
     pub issues: Vec<Issue>,
     #[serde(default)]
     pub fallback: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

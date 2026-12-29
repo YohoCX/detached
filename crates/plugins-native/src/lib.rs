@@ -211,6 +211,24 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3600 + minute * 60 + second - tz_secs)
 }
 
+/// Formats Unix seconds as a UTC RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_rfc3339(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (hour, minute, second) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 fn parse_u32(bytes: &[u8]) -> Option<u32> {
     let mut n = 0u32;
     for &b in bytes {
@@ -243,6 +261,14 @@ mod tests {
         );
         assert_eq!(parse_rfc3339("not-a-date"), None);
         assert_eq!(parse_rfc3339("2024-02-29T12:30:45"), None);
+        for ts in [
+            "1970-01-01T00:00:00Z",
+            "2024-02-29T12:30:45Z",
+            "2025-12-31T23:59:59Z",
+            "2026-03-01T00:00:00Z",
+        ] {
+            assert_eq!(format_rfc3339(parse_rfc3339(ts).unwrap()), ts);
+        }
     }
 
     #[test]
