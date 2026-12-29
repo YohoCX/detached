@@ -111,7 +111,11 @@ mod tests {
         store
             .write(&sb.state, Kind::Skills, "check", &files)
             .unwrap();
-        let shared = store.list(&sb.state, Kind::Skills).unwrap().remove(0);
+        let shared = store
+            .list(&sb.state, Kind::Skills)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         store.accept(&sb.state, &shared).unwrap();
 
         let repos = discover(&[ws.display().to_string()], &[]);
@@ -128,7 +132,11 @@ mod tests {
 
         store.move_item(&sb.state, &shared).unwrap();
         assert!(!shared.path.exists());
-        let local = store.list(&sb.state, Kind::Skills).unwrap().remove(0);
+        let local = store
+            .list(&sb.state, Kind::Skills)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         assert_eq!(local.scope, Scope::Local);
 
         let local_watch: BTreeSet<String> =
@@ -141,7 +149,11 @@ mod tests {
 
         store.move_item(&sb.state, &local).unwrap();
         assert!(!local.path.exists());
-        let back = store.list(&sb.state, Kind::Skills).unwrap().remove(0);
+        let back = store
+            .list(&sb.state, Kind::Skills)
+            .unwrap()
+            .remove(0)
+            .unwrap();
         assert_eq!(back.scope, Scope::Shared);
     }
 }

@@ -397,7 +397,7 @@ fn unsupported(
     e: String,
 ) -> Error {
     let floor = match adapters::check_own_cli(p, catalog, &Version::new(0, 0, 0)) {
-        Cli::Old(v) => v,
+        adapters::Cli::Old(v) => v,
         _ => p.min_cli.clone(),
     };
     let installer = adapters::installer(p);
