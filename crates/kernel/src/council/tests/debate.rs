@@ -332,3 +332,60 @@ fn only_sides_that_made_their_case_are_answered(cx: &mut TestAppContext) {
     assert_eq!(rebuts(&s), [""; 0]);
     assert!(s.synthesis.is_some());
 }
+
+#[gpui::test]
+fn inactive_council_actions_are_rejected(cx: &mut TestAppContext) {
+    use crate::calls::{CouncilAction, Scope};
+
+    let f = boot(cx);
+    trust(&f);
+    codex(&f);
+    role(&f, "thesis", &format!("fake: {}", noted("FOR")));
+    let agree = noted("POSITION: agree\nOBJECTION: none");
+    let object = noted("POSITION: unchanged\nOBJECTION: Mutex contention");
+    role(&f, "antithesis", &format!("acp: {object}"));
+    role(
+        &f,
+        "rebuttal",
+        &format!("fake: first r1a fail boom; wait r2; {agree}"),
+    );
+    judge(&f, "Weighed both.");
+
+    let p = ask(&f, cx);
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.live
+            .iter()
+            .any(|l| l.name == "rebut2-thesis" && l.status == live::Status::Running)
+            && p.live
+                .iter()
+                .any(|l| l.name == "rebut-thesis" && l.status == live::Status::Degraded)
+    });
+
+    let (scope, id) = p.read_with(cx, |p, _| {
+        (Scope::local(p.scope().workspace.clone()), p.id())
+    });
+    let act = |cx: &mut TestAppContext, action: CouncilAction| {
+        let task = cx.update(|cx| scope.council_action(cx, id.clone(), action));
+        cx.executor().allow_parking();
+        cx.foreground_executor().block_test(task)
+    };
+
+    assert!(act(cx, CouncilAction::Retry("rebut-thesis".into())).is_err());
+    assert_eq!(
+        p.read_with(cx, |p, _| p
+            .live
+            .iter()
+            .find(|l| l.name == "rebut-thesis")
+            .unwrap()
+            .status),
+        live::Status::Degraded
+    );
+    assert!(act(cx, CouncilAction::Resume).is_err());
+
+    std::fs::write(f.dir.path().join("claude-config/r2"), "").unwrap();
+    let _ = ended(&p, cx);
+    assert!(act(cx, CouncilAction::Stop).is_err());
+    assert!(act(cx, CouncilAction::Resume).is_err());
+    assert!(act(cx, CouncilAction::Retry("rebut-thesis".into())).is_err());
+}

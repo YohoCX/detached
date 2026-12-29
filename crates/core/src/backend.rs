@@ -15,7 +15,7 @@ pub use crate::limits::Limit;
 use crate::state::AppState;
 
 mod ask;
-pub use ask::{Answer, Ask, Reply};
+pub use ask::{Answer, AnswerKind, Ask, Choice, Question, Reply};
 mod mode;
 pub use mode::Mode;
 mod spec;
@@ -639,20 +639,6 @@ impl Model {
             .filter(|m| m.matches(id))
             .min_by_key(|m| (m.value != id, m.value == "default"))
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Question {
-    pub question: String,
-    pub header: String,
-    pub multi: bool,
-    pub options: Vec<Choice>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Choice {
-    pub label: String,
-    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

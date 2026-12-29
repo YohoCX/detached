@@ -296,12 +296,16 @@ fn acts(tab: &Entity<DocTab>, cx: &App) -> Menu {
                 when_drawn(window, |w, cx| actions::dispatch(w, cx, "find.here"));
             }),
         );
-    let (path, full) = match &of.doc {
-        Doc::File(loc) => (Some(loc.path.clone()), checkout_path(&loc.repo, &loc.path)),
-        Doc::Loose(path) => (None, path.clone()),
+    let (path, full, reveal) = match &of.doc {
+        Doc::File(loc) => (
+            Some(loc.path.clone()),
+            checkout_path(&loc.repo, &loc.path),
+            loc.rev.is_none(),
+        ),
+        Doc::Loose(path) => (None, path.clone(), true),
         _ => return all,
     };
-    super::path_items(all, path.as_ref(), &full, cx)
+    super::path_items(all, path.as_ref(), &full, reveal, cx)
 }
 
 impl Render for Files {

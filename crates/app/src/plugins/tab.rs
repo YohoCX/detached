@@ -302,23 +302,27 @@ impl View {
         if tab.tui.is_some() {
             self.start_tui(window, cx);
         } else {
+            const OPEN_FIRST: &str = "Open the plugin tab first";
             self.load_rows(&p, &tab, cx);
             self.actions = tab
                 .actions
                 .iter()
                 .map(|action| {
+                    let check = cx.weak_entity();
                     let this = cx.weak_entity();
                     let id = action.id.clone();
-                    actions::register_plugin(
+                    actions::register_plugin_when(
                         cx,
                         &format!("plugin.{}.{}.{}", p.manifest.id, tab.id, id),
                         &action.title,
+                        move |cx| {
+                            (!check.upgrade().is_some_and(|v| v.read(cx).shown(cx)))
+                                .then_some(OPEN_FIRST)
+                        },
                         move |window, cx| {
                             let _ = this.update(cx, |v, cx| {
                                 if v.shown(cx) {
                                     v.act(&id, window, cx);
-                                } else {
-                                    kernel::activity::say("Open the plugin tab first", false, cx);
                                 }
                             });
                         },
@@ -326,17 +330,20 @@ impl View {
                 })
                 .collect();
             if tab.url.is_some() && !tab.actions.iter().any(|a| a.id == "open-in-browser") {
+                let check = cx.weak_entity();
                 let this = cx.weak_entity();
-                self.actions.push(actions::register_plugin(
+                self.actions.push(actions::register_plugin_when(
                     cx,
                     &format!("plugin.{}.{}.open-in-browser", p.manifest.id, tab.id),
                     "Open in browser",
+                    move |cx| {
+                        (!check.upgrade().is_some_and(|v| v.read(cx).shown(cx)))
+                            .then_some(OPEN_FIRST)
+                    },
                     move |_, cx| {
                         let _ = this.update(cx, |v, cx| {
                             if v.shown(cx) {
                                 v.open_selected_url(true, cx);
-                            } else {
-                                kernel::activity::say("Open the plugin tab first", false, cx);
                             }
                         });
                     },
@@ -358,6 +365,9 @@ impl View {
             return;
         }
         self.visible = visible;
+        if visible {
+            actions::raise(&self.actions, cx);
+        }
         if let Some(terminal) = &self.terminal {
             terminal.update(cx, |s, cx| s.set_visible(visible, cx));
         }
@@ -421,7 +431,7 @@ impl View {
         let workspace = Workspace::get(cx);
         crate::shell::active_view(cx) == Some(crate::shell::ShellView::Session)
             && workspace.scope().id() == self.scope.id()
-            && workspace.shown() == Some(&self.doc)
+            && crate::dock::doc_visible(&self.doc, cx)
     }
 
     fn stop_tui(&mut self, cx: &App) {

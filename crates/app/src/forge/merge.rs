@@ -54,6 +54,21 @@ pub(crate) fn held(why: &Hold) -> &str {
     }
 }
 
+fn held_with(blocking: Option<&Hold>, waiting: bool) -> bool {
+    match blocking {
+        None => false,
+        Some(Hold::PipelineRuns(_) | Hold::PipelineFailed(_)) if waiting => false,
+        Some(_) => true,
+    }
+}
+
+fn block_reason(mr: &MergeRequest, waiting: bool) -> Option<String> {
+    mr.blocking
+        .as_ref()
+        .filter(|why| held_with(Some(why), waiting))
+        .map(|why| format!("Cannot merge: {}", held(why)))
+}
+
 impl MergeWidget {
     /// The picked method while the MR allows it, else its own.
     fn method(&self, mr: &MergeRequest) -> MergeMethod {
@@ -85,22 +100,25 @@ impl MergeWidget {
 
     /// Opens the sheet; none once the merge is set to follow the pipeline.
     pub fn button(&self, mr: &MergeRequest, busy: bool, cx: &Context<MrPage>) -> Option<Button> {
-        let held = mr.blocking.is_some() && !running(mr);
-        let ready = !held
-            && matches!(
-                mr.pipeline,
-                None | Some(
+        let blocked = block_reason(mr, running(mr));
+        let ready = blocked.is_none()
+            && match &mr.pipeline {
+                None
+                | Some(
                     PipelineStatus::Success
-                        | PipelineStatus::Skipped
-                        | PipelineStatus::Pending
-                        | PipelineStatus::Running
-                )
-            );
+                    | PipelineStatus::Skipped
+                    | PipelineStatus::Pending
+                    | PipelineStatus::Running,
+                ) => true,
+                Some(
+                    PipelineStatus::Failed | PipelineStatus::Cancelled | PipelineStatus::Manual,
+                ) => false,
+            };
         (!mr.auto_merge).then(|| {
             button("merge.open", "Merge…")
                 .when(ready, Button::main)
                 .disabled(busy)
-                .grey(held.then_some("It cannot be merged yet"))
+                .grey(blocked)
                 .on_click(cx.listener(|p, _, _, cx| {
                     p.merge.open = true;
                     cx.notify();
@@ -164,7 +182,7 @@ impl MergeWidget {
         } else {
             "Merge"
         };
-        let held = mr.blocking.is_some() && !auto;
+        let blocked = block_reason(mr, auto);
         let action = self.action(mr);
         let title = format!("Merge {}", number(mr));
         let branches = format!("{} → {}", mr.source_branch, mr.target_branch);
@@ -178,7 +196,7 @@ impl MergeWidget {
                     button("merge.submit", submit)
                         .main()
                         .disabled(busy)
-                        .grey(held.then_some("It cannot be merged yet"))
+                        .grey(blocked)
                         .on_click(cx.listener(move |p, _, _, cx| {
                             p.merge = MergeWidget::default();
                             p.act(action.clone(), cx).detach();
@@ -235,5 +253,37 @@ impl MergeWidget {
             )
         });
         method.into_iter().chain(delete).chain(auto).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_pipeline_only_lifts_pipeline_holds() {
+        for lifted in [
+            Hold::PipelineRuns("ci still running".into()),
+            Hold::PipelineFailed("ci must pass".into()),
+        ] {
+            assert!(held_with(Some(&lifted), false), "{lifted:?}");
+            assert!(!held_with(Some(&lifted), true), "{lifted:?}");
+        }
+        for kept in [
+            Hold::Conflicts("conflict".into()),
+            Hold::Draft("draft".into()),
+            Hold::Unapproved("not approved".into()),
+            Hold::Threads("discussions not resolved".into()),
+            Hold::Behind("need rebase".into()),
+            Hold::ChangesAsked("requested changes".into()),
+            Hold::Protected("blocked by branch protection".into()),
+            Hold::Checking("checking".into()),
+            Hold::Other("other".into()),
+        ] {
+            assert!(held_with(Some(&kept), false), "{kept:?}");
+            assert!(held_with(Some(&kept), true), "{kept:?}");
+        }
+        assert!(!held_with(None, false));
+        assert!(!held_with(None, true));
     }
 }

@@ -159,13 +159,22 @@ fn act(id: CouncilRef, action: CouncilAction, scope: &ScopeId, cx: &mut App) -> 
             let Some(p) = live::find_in(scope, cx, &repo, &task, &run) else {
                 return Task::ready(Err(Error::Other("Council run no longer exists".into())));
             };
-            p.update(cx, |p, cx| match action {
-                CouncilAction::Stop => p.cancel(cx),
-                CouncilAction::Resume => p.resume(cx),
-                CouncilAction::Retry(name) => p.retry(&name, cx),
+            let result = p.update(cx, |p, cx| match action {
+                CouncilAction::Stop => p
+                    .cancel(cx)
+                    .then_some(())
+                    .ok_or_else(|| Error::Other("Council can no longer be cancelled".into())),
+                CouncilAction::Resume => p
+                    .resume(cx)
+                    .then_some(())
+                    .ok_or_else(|| Error::Other("Council is not paused".into())),
+                CouncilAction::Retry(name) => p
+                    .retry(&name, cx)
+                    .then_some(())
+                    .ok_or_else(|| Error::Other("Participant can no longer be retried".into())),
                 _ => unreachable!(),
             });
-            Task::ready(Ok(()))
+            Task::ready(result)
         }
     }
 }

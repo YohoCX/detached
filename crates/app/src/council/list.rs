@@ -160,28 +160,31 @@ impl List {
             Some(repo) => repo.into_any_element(),
             None => small("Council").strong().into_any_element(),
         };
+        let no_repo = self.repo.is_none().then_some("Pick a repository first");
         let reads = |r: &str| Workspace::get(cx).is_read_only(r);
         let new = (!self.repo.as_deref().is_some_and(reads)).then(|| {
-            button("council.new", "Start")
+            let start = button("council.new", "Start")
                 .main()
-                .tip("Start a Council on this repository")
-                .disabled(self.repo.is_none())
-                .on_click(cx.listener(|v, _, window, cx| v.open_form(window, cx)))
+                .on_click(cx.listener(|v, _, window, cx| v.open_form(window, cx)));
+            match no_repo {
+                Some(why) => start.grey(Some(why)),
+                None => start.tip("Start a Council on this repository"),
+            }
         });
-        let stats = icon_button("council.list.stats", Icon::Chart, "Statistics of roles").on_click(
-            cx.listener(|v, _, window, cx| {
+        let stats = icon_button("council.list.stats", Icon::Chart, "Statistics of roles")
+            .grey(no_repo)
+            .on_click(cx.listener(|v, _, window, cx| {
                 if let Some(repo) = &v.repo {
                     crate::usage::open_council(repo.clone(), window, cx);
                 }
-            }),
-        );
-        let refresh = icon_button("council.refresh", Icon::Refresh, "Refresh rounds").on_click(
-            cx.listener(|v, _, _, cx| {
+            }));
+        let refresh = icon_button("council.refresh", Icon::Refresh, "Refresh rounds")
+            .grey(no_repo)
+            .on_click(cx.listener(|v, _, _, cx| {
                 if let Some(r) = &v.rounds {
                     r.refresh(cx);
                 }
-            }),
-        );
+            }));
         row()
             .id("council.list.header")
             .test_support()

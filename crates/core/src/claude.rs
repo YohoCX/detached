@@ -1563,6 +1563,7 @@ fn question(q: &Value) -> Question {
             label: text(&o["label"]),
             description: text(&o["description"]),
         }),
+        kind: Default::default(),
     }
 }
 
@@ -1628,7 +1629,6 @@ fn last(stderr: &str) -> String {
     stderr.trim().lines().last().unwrap_or_default().into()
 }
 
-/// A random v4 UUID.
 fn uuid() -> String {
     let x = backend::random();
     format!(
