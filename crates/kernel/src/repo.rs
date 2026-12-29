@@ -1,10 +1,12 @@
 //! One listed repo: its status, branch names, compare base, tree ref and last sync's outcome.
 
+use std::collections::HashMap;
+
 use detached_core::error::Error;
 use detached_core::types::{Branches, PullResult, RepoStatus, WorkingLineCounts};
 use gpui::{App, Context, Entity};
 
-use crate::calls::{Scope, ScopeId};
+use crate::calls::{FileStamp, Scope, ScopeId};
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
 
@@ -31,14 +33,39 @@ pub fn compare_line_counts(
     )
 }
 
-/// `repo`'s branches in `scope`, read again when its refs or its status move.
+pub fn file_stamps(
+    cx: &mut App,
+    repo: &str,
+    paths: Vec<String>,
+) -> Entity<Resource<HashMap<String, Option<FileStamp>>>> {
+    let scope = Workspace::get(cx).scope().clone();
+    let path = repo.to_owned();
+    let key = format!("file-stamps\0{repo}\0{}", paths.join("\0"));
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::Status(repo.into())],
+        move |scope, cx| scope.file_stamps(cx, path.clone(), paths.clone()),
+    )
+}
+
+/// `repo`'s branches in `scope`, read again when its refs, head or fetch move.
 pub fn branches(cx: &mut App, scope: &Scope, repo: &str) -> Entity<Resource<Branches>> {
     let path = repo.to_owned();
     let policy = Policy {
         fresh_for: None,
         poll: None,
     };
-    let on = vec![On::Refs(repo.into()), On::Status(repo.into())];
+    let on = vec![
+        On::Refs(repo.into()),
+        On::Head(repo.into()),
+        On::Fetched(repo.into()),
+    ];
     let key = format!("branches\0{repo}");
     resource::named_for_view(cx, scope.clone(), key, policy, on, move |scope, cx| {
         scope.branches(cx, path.clone())

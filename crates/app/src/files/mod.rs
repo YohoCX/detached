@@ -88,6 +88,24 @@ struct RevealTargets(Vec<(WeakFocusHandle, RevealTarget)>);
 
 impl Global for RevealTargets {}
 
+pub(super) fn shown_on_screen(doc: &Doc, window: Option<&Window>, cx: &App) -> bool {
+    let Some(window) = window else {
+        return false;
+    };
+    if crate::window::covered(window, cx) {
+        return false;
+    }
+    if pages::is_open(pages::FILE, window, cx) {
+        return true;
+    }
+    if let Some((repo, tab)) = repos::shown(window, cx) {
+        return tab == view::TAB && doc.repo() == Some(&repo);
+    }
+    pages::is_open(pages::MISSION, window, cx)
+        && !pages::is_floating(window, cx)
+        && dock::doc_visible(doc, cx)
+}
+
 fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {
     let workspace = Workspace::get(cx);
     if !workspace.scope().id().is_local() {
@@ -117,13 +135,16 @@ fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {
             return nested;
         }
     }
-    match workspace.shown() {
-        Some(Doc::File(loc)) => Some(ResolvedReveal::Path(PathBuf::from(
+    let shown = workspace
+        .shown()
+        .filter(|doc| shown_on_screen(doc, window, cx));
+    match shown {
+        Some(Doc::File(loc)) if loc.rev.is_none() => Some(ResolvedReveal::Path(PathBuf::from(
             crate::util::checkout_path(&loc.repo, &loc.path),
         ))),
-        Some(Doc::Diff(diff)) => Some(ResolvedReveal::Path(PathBuf::from(
-            crate::util::checkout_path(&diff.repo, &diff.path),
-        ))),
+        Some(Doc::Diff(diff)) if diff.right == Side::Worktree => Some(ResolvedReveal::Path(
+            PathBuf::from(crate::util::checkout_path(&diff.repo, &diff.path)),
+        )),
         Some(Doc::Loose(path)) => Some(ResolvedReveal::Path(PathBuf::from(path))),
         _ => None,
     }
@@ -185,14 +206,18 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         dock::PathReveal {
             bind: |focus, path, cx| bind_reveal(focus, RevealTarget::Path(path), cx),
             unbind: unbind_reveal,
-            items: |menu, path, cx| path_items(menu, None, path, cx),
+            items: |menu, path, cx| path_items(menu, None, path, true, cx),
         },
     );
-    vec![
+    let mut regs: Vec<_> = viewer::STAND_INS
+        .into_iter()
+        .map(|id| actions::register_silent(cx, id))
+        .collect();
+    regs.extend([
         actions::register(cx, "panel.project", |w, cx| {
             show_tree(w, cx);
         }),
-        actions::register(cx, "diff.show", viewer::diff_shown),
+        actions::register_with_context(cx, "diff.show", viewer::can_diff_shown, viewer::diff_shown),
         actions::register_with_context(
             cx,
             "file.reveal",
@@ -209,5 +234,6 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 }
             },
         ),
-    ]
+    ]);
+    regs
 }

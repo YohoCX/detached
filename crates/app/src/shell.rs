@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId};
-use kernel::council::{Rounds, fixes, live};
+use kernel::council::{fixes, live};
 use kernel::pty::Shells;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -312,7 +312,6 @@ pub struct Shell {
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
-    remote_rounds: HashMap<(ScopeId, String), Interest<Rounds>>,
     jobs: Entity<jobs::Jobs>,
     notices: Entity<Notices>,
     focus: FocusHandle,
@@ -510,7 +509,6 @@ impl Shell {
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
-            remote_rounds: HashMap::new(),
             jobs: jobs::jobs(cx),
             notices: cx.new(Notices::new),
             focus,

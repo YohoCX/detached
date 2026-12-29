@@ -382,14 +382,32 @@ impl Repositories {
         let folded = !force_open && self.folded.contains(&group.key);
         let this = cx.weak_entity();
         let key = group.key.clone();
-        let section = section(SharedString::from(group.key.clone()), group.name.clone())
+        let empty = match &group.kind {
+            Kind::Folder { path, .. }
+                if keep_empty
+                    && repo_count == 0
+                    && !Workspace::get(cx)
+                        .repos()
+                        .iter()
+                        .any(|r| crate::util::in_folder(&r.path, path))
+                    && listing_note(cx).is_none() =>
+            {
+                Some(no_repositories(path, cx))
+            }
+            _ => None,
+        };
+        let mut section = section(SharedString::from(group.key.clone()), group.name.clone())
             .rows(rows)
-            .folded(folded)
-            .on_fold(move |folded, _, cx| {
-                let fold = |s: &mut Self, cx: &mut Context<Self>| s.fold(key.clone(), folded, cx);
-                let _ = this.update(cx, fold);
-            })
-            .when(folded, |s| s.count(repo_count));
+            .folded(folded);
+        if repo_count > 0 || empty.is_some() {
+            section = section
+                .on_fold(move |folded, _, cx| {
+                    let fold =
+                        |s: &mut Self, cx: &mut Context<Self>| s.fold(key.clone(), folded, cx);
+                    let _ = this.update(cx, fold);
+                })
+                .when(folded, |s| s.count(repo_count));
+        }
 
         let Kind::Folder { path, added } = &group.kind else {
             return Some(section);
@@ -399,8 +417,6 @@ impl Repositories {
             Icon::More,
             "More",
         );
-        let known = keep_empty && repo_count == 0 && listing_note(cx).is_none();
-        let empty = known.then(|| no_repositories(path, cx));
         let (path, added) = (path.clone(), *added);
         Some(
             section
@@ -639,10 +655,13 @@ impl Repositories {
     fn sync_actions(&self, cx: &mut App) -> (kit::controls::Button, kit::controls::Button) {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let mains: Vec<String> = w
-            .repos()
-            .iter()
-            .filter(|r| r.worktree_of.is_none())
+        let (mains, linked): (Vec<_>, Vec<_>) =
+            w.repos().iter().partition(|r| r.worktree_of.is_none());
+        let mut seen = BTreeSet::new();
+        let targets: Vec<String> = mains
+            .into_iter()
+            .chain(linked)
+            .filter(|r| seen.insert(w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path))))
             .map(|r| r.path.clone())
             .collect();
         let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
@@ -658,9 +677,9 @@ impl Repositories {
         .icon(Icon::Fetch)
         .busy(fetching.is_some())
         .disabled(running.is_some())
-        .grey(mains.is_empty().then_some("There are no repositories"))
+        .grey(targets.is_empty().then_some("There are no repositories"))
         .on_click(move |_, _, cx| {
-            sync_repos_in(scope.clone(), Sync::Fetch, mains.clone(), cx);
+            sync_repos_in(scope.clone(), Sync::Fetch, targets.clone(), cx);
         });
 
         (fetch, pull_button("pull-all", "Pull", behind(cx), cx))

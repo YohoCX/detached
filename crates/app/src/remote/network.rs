@@ -6,7 +6,7 @@ mod relay;
 use std::collections::BTreeMap;
 
 use detached_core::error::{Error, Result};
-use detached_remote::Relays;
+use detached_remote::{PathKind, Relays};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription,
     Task, Window, prelude::FluentBuilder,
@@ -35,6 +35,8 @@ struct Network {
     start_at_login: Option<bool>,
     /// Closing the door on those who are connected waits for a yes.
     asks_off: bool,
+    /// Removing the last or active relay of another machine waits for a yes.
+    asks_relays: Option<Relays>,
     adding: Option<Entity<Adding>>,
     check: Option<Entity<Check>>,
     relay_errors: BTreeMap<String, String>,
@@ -75,6 +77,7 @@ impl Network {
             scope: Workspace::get(cx).scope().clone(),
             start_at_login: cx.is_test().then_some(false),
             asks_off: false,
+            asks_relays: None,
             adding: None,
             check: None,
             relay_errors: BTreeMap::new(),
@@ -111,7 +114,13 @@ impl Network {
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.scope = Workspace::get(cx).scope().clone();
-        (self.asks_off, self.adding, self.check, self.fault) = (false, None, None, None);
+        (
+            self.asks_off,
+            self.asks_relays,
+            self.adding,
+            self.check,
+            self.fault,
+        ) = (false, None, None, None, None);
         self.relay_errors.clear();
         self.info_task = None;
         self.info_online = false;
@@ -236,8 +245,40 @@ impl Network {
     }
 
     fn save_relays(&mut self, relays: &Relays, cx: &mut Context<Self>) {
+        self.asks_relays = None;
         let work = save_relays(&self.scope, relays, cx);
         self.run(work, |_, _| {}, cx);
+    }
+
+    /// Warning when changing relays to `next` could cut off the machine in sight.
+    fn relay_cutoff(&self, next: &Relays, cx: &App) -> Option<String> {
+        let host = self.host(cx)?;
+        let empty = !next.public && next.owned.is_empty();
+        let active_gone = || {
+            let path = remote::live_path(&host.id, cx).or_else(|| host.path.clone());
+            if path.is_none_or(|p| p.kind != PathKind::Relayed) {
+                return false;
+            }
+            let Some(route) = remote::live_route(&host.id, cx) else {
+                return false;
+            };
+            let route = route.trim_end_matches('/');
+            let has = |list: &Relays| {
+                list.owned
+                    .iter()
+                    .any(|r| r.url.as_str().trim_end_matches('/') == route)
+            };
+            match has(&self.relays(cx)) {
+                true => !has(next),
+                false => !next.public,
+            }
+        };
+        (empty || active_gone()).then(|| {
+            let name = &host.name;
+            format!(
+                "{name} may drop this computer and become unreachable. Only someone at {name} can undo it."
+            )
+        })
     }
 
     fn access(&self, name: &str, writes: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -336,16 +377,19 @@ impl Network {
                 button("remove", "Remove")
                     .quiet()
                     .disabled(!writes)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let (this, url) = (cx.weak_entity(), url.clone());
-                        let go = move |_: &mut Window, cx: &mut App| {
-                            _ = this.update(cx, |this, cx| {
-                                let mut relays = this.relays(cx);
-                                relays.owned.retain(|r| r.url != url);
-                                this.save_relays(&relays, cx);
-                            });
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let mut next = this.relays(cx);
+                        next.owned.retain(|r| r.url != url);
+                        let says = match this.relay_cutoff(&next, cx) {
+                            Some(warn) => format!(
+                                "To add it again you need a new code from its server. {warn}"
+                            ),
+                            None => "To add it again you need a new code from its server.".into(),
                         };
-                        let says = "To add it again you need a new code from its server.";
+                        let this = cx.weak_entity();
+                        let go = move |_: &mut Window, cx: &mut App| {
+                            _ = this.update(cx, |this, cx| this.save_relays(&next, cx));
+                        };
                         confirm("network.sure", title.clone(), says, ("Remove", go))
                             .show(window, cx);
                     })),
@@ -379,9 +423,35 @@ impl Network {
                                     public: on,
                                     ..this.relays(cx)
                                 };
-                                this.save_relays(&relays, cx);
+                                if this.relay_cutoff(&relays, cx).is_some() {
+                                    this.asks_relays = Some(relays);
+                                    cx.notify();
+                                } else {
+                                    this.save_relays(&relays, cx);
+                                }
                             })),
                     ),
+            )
+            .when_some(
+                self.asks_relays
+                    .as_ref()
+                    .filter(|next| **next != relays)
+                    .and_then(|next| Some((next.clone(), self.relay_cutoff(next, cx)?))),
+                |s, (next, who)| {
+                    s.child(
+                        banner("network.relays.confirm", who)
+                            .tone(Tone::Waits)
+                            .button(button("network.relays.keep", "Keep").quiet().on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.asks_relays = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .button(button("network.relays.off", "Turn off").bad().on_click(
+                                cx.listener(move |this, _, _, cx| this.save_relays(&next, cx)),
+                            )),
+                    )
+                },
             )
             .children(rows)
             .children(self.adding.clone())

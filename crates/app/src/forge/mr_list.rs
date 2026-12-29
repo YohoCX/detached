@@ -127,6 +127,7 @@ struct MrCache {
     query: String,
     items: MrItems,
     stale_error: Option<String>,
+    cut: bool,
 }
 
 /// Merge requests for one repo or all session repos. Search and filter reset on remount.
@@ -393,9 +394,10 @@ impl MrList {
 
     /// What the repos have, newest first over several, or why there is nothing; and the error of
     /// a refresh that left the older ones.
-    fn collect_mrs(&self, cx: &App) -> (Result<Vec<RepoMr<'_>>, MrItems>, Option<String>) {
+    fn collect_mrs(&self, cx: &App) -> (Result<Vec<RepoMr<'_>>, MrItems>, Option<String>, bool) {
         let w = Workspace::get(cx);
         let mut mrs = vec![];
+        let mut cut = false;
         let lists = self.repos.iter().map(|repo| {
             let known = self.mrs.get(repo).map(|mrs| mrs.read(cx).known());
             let list = match known.unwrap_or(Known::Reading) {
@@ -403,6 +405,7 @@ impl MrList {
                 known => Ok(known),
             };
             if let Ok(Known::Is(Listed::Mrs(list), _)) = &list {
+                cut |= list.len() >= detached_core::forge::LIST;
                 mrs.extend(list.iter().map(|mr| (repo.as_str(), mr.clone())));
             }
             (repo.clone(), w.name_of(repo).to_owned(), list)
@@ -412,9 +415,9 @@ impl MrList {
             mrs.sort_by_key(|(_, mr)| Reverse((mr.updated, mr.number)));
         }
         match (mrs.is_empty(), &why) {
-            (false, _) => (Ok(mrs), told),
-            (_, Bare::Empty) => (Err(MrItems::Bare(why)), told),
-            _ => (Err(MrItems::Bare(why)), None),
+            (false, _) => (Ok(mrs), told, cut),
+            (_, Bare::Empty) => (Err(MrItems::Bare(why)), told, false),
+            _ => (Err(MrItems::Bare(why)), None, false),
         }
     }
 
@@ -424,13 +427,15 @@ impl MrList {
                 query,
                 items: MrItems::NoRepo,
                 stale_error: None,
+                cut: false,
             };
         }
-        let (found, stale_error) = self.collect_mrs(cx);
+        let (found, stale_error, cut) = self.collect_mrs(cx);
         MrCache {
             items: found.map_or_else(|why| why, |mrs| self.matching(&mrs, &query, cx)),
             query,
             stale_error,
+            cut,
         }
     }
 
@@ -545,6 +550,7 @@ impl MrList {
         &mut self,
         rows: Rc<Vec<CachedMr>>,
         shown: Option<(String, u64)>,
+        cut: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -555,6 +561,12 @@ impl MrList {
         let explanation = focused
             .and_then(|at| rows.get(at))
             .map(|row| pipeline_words(row.mr.pipeline.as_ref()));
+        let footer = match (explanation, cut) {
+            (Some(text), true) => Some(SharedString::from(format!("{text} · The 50 changed last"))),
+            (Some(text), false) => Some(text),
+            (None, true) => Some("The 50 changed last".into()),
+            (None, false) => None,
+        };
         let count = rows.len();
         let this = cx.weak_entity();
         let rows = list("mrs.rows", count, move |ix, window, cx| {
@@ -605,7 +617,7 @@ impl MrList {
                     .overflow_hidden()
                     .child(rows),
             )
-            .when_some(explanation, |d, text| d.child(mr_footer(text, cx)))
+            .when_some(footer, |d, text| d.child(mr_footer(text, cx)))
             .into_any_element()
     }
 }
@@ -622,9 +634,9 @@ impl Render for MrList {
             Some(Doc::Mr { repo, number }) => Some((repo.clone(), *number)),
             _ => None,
         };
-        let (items, stale_error) = {
+        let (items, stale_error, cut) = {
             let cache = self.ensure_cache(cx);
-            (cache.items.clone(), cache.stale_error.clone())
+            (cache.items.clone(), cache.stale_error.clone(), cache.cut)
         };
         let show_controls = !matches!(
             items,
@@ -645,7 +657,7 @@ impl Render for MrList {
                 .on(place),
         };
         let body = match items {
-            MrItems::Rows(rows) => self.render_rows(rows, shown, window, cx),
+            MrItems::Rows(rows) => self.render_rows(rows, shown, cut, window, cx),
             MrItems::NoRepo => {
                 let add = button("mrs.addRepo", "Add a repository").on_click(|_, w, cx| {
                     repos::open_add(w, cx);

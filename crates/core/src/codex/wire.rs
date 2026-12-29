@@ -242,6 +242,7 @@ pub(super) fn ask(method: &str, p: &Value, earlier: Option<&Tool>) -> Option<Ask
                     })
                 })
                 .collect(),
+            kind: Default::default(),
         })
         .collect();
     let mut input = p.clone();

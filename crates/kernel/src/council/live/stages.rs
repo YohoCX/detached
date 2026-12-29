@@ -418,15 +418,24 @@ impl Council {
     }
 
     /// Cancels each participant, closes its session and ends the run with what it had.
-    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.scope.is_local() {
-            return;
+            return false;
         }
-        if self.phase == Phase::Preparing {
-            self.cancelled.store(true, Ordering::SeqCst);
-            return cx.notify();
+        match self.phase {
+            Phase::Preparing => {
+                if self.cancelled.swap(true, Ordering::SeqCst) {
+                    return false;
+                }
+                cx.notify();
+                true
+            }
+            Phase::Running => {
+                self.end(End::Cancelled, cx);
+                true
+            }
+            Phase::Ending | Phase::Ended | Phase::Failed(_) => false,
         }
-        self.end(End::Cancelled, cx);
     }
 
     pub(super) fn end(&mut self, end: End, cx: &mut Context<Self>) {

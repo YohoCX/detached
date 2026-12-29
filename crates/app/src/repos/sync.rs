@@ -266,6 +266,9 @@ pub fn prune(repo: String, cx: &mut App) {
 }
 
 pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
+    if !super::writable_in(scope.id(), &repo, cx) {
+        return;
+    }
     let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
     let done = scope.sync(cx, repo, SyncOp::Prune);
     kernel::spawn(cx, async move |cx| {

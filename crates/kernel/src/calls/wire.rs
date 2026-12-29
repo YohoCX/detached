@@ -17,7 +17,7 @@ use super::chat::{
     OpenChat,
 };
 use super::council::{CouncilAction, CouncilRef};
-use super::files::{FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
+use super::files::{FileRead, FileSettingsEdit, FileSource, FileStamp, OpenedFile, PreviewDocs};
 use super::forge::{ForgeEdit, ForgeRead, ForgeView};
 use super::git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 use super::history::{CommitComparison, CommitView, FindMatch};
@@ -101,6 +101,10 @@ pub enum Call {
         path: String,
     },
     FilePatch(DiffDoc),
+    FileStamps {
+        repo: String,
+        paths: Vec<String>,
+    },
     CompareFiles {
         repo: String,
         base: String,
@@ -241,6 +245,8 @@ pub enum Call {
     ProcessLog {
         repo: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<u64>,
     },
     Ports,
     Sessions {
@@ -435,10 +441,13 @@ impl Call {
     /// The first level of `Version` that knows the call.
     pub(crate) fn level(&self) -> u32 {
         match self {
-            Self::Docs { .. }
+            Self::FileStamps { .. }
+            | Self::Docs { .. }
             | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
+            | Self::WorksetQuery(WorksetQuery::RepoCandidates(_))
             | Self::SecretHosts { .. }
-            | Self::EditEnv(crate::secrets::EnvEdit::RemoveSecretHost(_)) => 2,
+            | Self::EditEnv(crate::secrets::EnvEdit::RemoveSecretHost(_))
+            | Self::ChatQuery(ChatQuery::Search { .. }) => 2,
             Self::CouncilAction {
                 action: CouncilAction::Seen,
                 ..
@@ -448,7 +457,6 @@ impl Call {
             )
             | Self::OpenChat(OpenChat::Tab { .. })
             | Self::OwnCommits { .. } => 1,
-            Self::ChatQuery(ChatQuery::Search { .. }) => 2,
             Self::EditSettings(edit) => edit.level(),
             _ => 0,
         }
@@ -473,6 +481,7 @@ impl Call {
                 | Self::PreviewDocs(_)
                 | Self::InlineImage { .. }
                 | Self::FilePatch(_)
+                | Self::FileStamps { .. }
                 | Self::CompareFiles { .. }
                 | Self::ResolveFiles { .. }
                 | Self::Forge { .. }
@@ -629,6 +638,7 @@ pub(crate) enum Reply {
     FileRead(FileRead),
     InlineImage(Option<String>),
     FilePatch(detached_core::git::patch::FilePatch),
+    FileStamps(HashMap<String, Option<FileStamp>>),
     ComparedFiles(
         detached_core::types::CompareBase,
         Vec<detached_core::types::FileChange>,
@@ -675,7 +685,7 @@ pub(crate) enum Reply {
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
     CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
-    ProcessLog(Vec<String>),
+    ProcessLog(proc::LogReply),
     Ports(Vec<crate::ports::Port>),
     Sessions(Vec<crate::places::SessionPlace>),
     Sharing(Sharing),

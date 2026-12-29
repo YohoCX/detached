@@ -62,6 +62,9 @@ pub(crate) fn checkout_in(
     repo: &str,
     target: CheckoutTarget,
 ) -> Task<()> {
+    if !super::writable_in(scope.id(), repo, cx) {
+        return Task::ready(());
+    }
     let from = Repo::get_in(cx, scope.id(), repo).and_then(Repo::branch);
     let (name, rev) = match &target {
         CheckoutTarget::Rev { sha } => (kit::fmt::short_sha(sha, 10).to_string(), true),

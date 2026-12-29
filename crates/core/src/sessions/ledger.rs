@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::git::discovery;
 use crate::store;
+use crate::types::RepoInfo;
 use crate::usage::{Period, Report, Totals, report};
 
 /// Dates are in milliseconds since the epoch.

@@ -87,6 +87,9 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn repo_issue(&self, r: &'a RepoSnap, args: &Args<'_>) -> Result<Out<'a>, String> {
         let number = positive_u64(args, "number", "Issue number")?;
+        if self.snap.subject_mr.is_some() {
+            return Ok(Out::Value(Value::Null));
+        }
         let issue = forge::get_issue(self.core()?, std::path::Path::new(&r.info.path), number)
             .map_err(|e| e.to_string())?;
         Ok(Out::Row(issue_row(&issue)))
@@ -97,6 +100,9 @@ impl<'a> Ctx<'a> {
         r: &'a RepoSnap,
         args: &Args<'_>,
     ) -> Result<Out<'a>, String> {
+        if self.snap.subject_mr.is_some() {
+            return Ok(Out::Rows(vec![]));
+        }
         let all = boolean(args, "all") == Some(true);
         let list = forge::list_pipelines(self.core()?, std::path::Path::new(&r.info.path), all)
             .map_err(|e| e.to_string())?;

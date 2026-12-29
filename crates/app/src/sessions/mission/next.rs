@@ -46,6 +46,10 @@ pub(in crate::sessions) enum At {
         target: String,
         commits: u32,
     },
+    /// Its open merge request has commits on this machine that are not pushed yet.
+    Ahead {
+        commits: u32,
+    },
     Merged,
 }
 
@@ -109,7 +113,7 @@ fn act(at: &At) -> Option<Act> {
             blocked: Some(_), ..
         } => Act::Blocked,
         At::Open { .. } => Act::Ready,
-        At::Unpushed { .. } => Act::Push,
+        At::Unpushed { .. } | At::Ahead { .. } => Act::Push,
         At::Merged => Act::Finish,
     })
 }
@@ -161,6 +165,10 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
         (Act::Push, At::Unpushed { target, commits }) => {
             let commits = count(*commits as usize, "commit", "commits");
             place(format!("In {target}, {commits} not pushed"))
+        }
+        (Act::Push, At::Ahead { commits }) => {
+            let commits = count(*commits as usize, "commit", "commits");
+            place(format!("{commits} to push"))
         }
         (
             Act::Run,

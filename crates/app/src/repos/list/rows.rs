@@ -14,7 +14,7 @@ use kit::{Tone, fuzzy};
 
 use crate::repos::status::{CheckoutStatus, stands};
 use crate::settings::{Owner, worktree_owner};
-use crate::util::{folder_name, group_repos, in_folder};
+use crate::util::{folder_name, group_repos};
 
 const REMOVED: &str = "removed";
 
@@ -143,7 +143,11 @@ fn worktrees_of(
     trees
 }
 
-fn extra_groups(repos: &[RepoInfo], workspace: &settings::Workspace) -> Vec<Group> {
+fn extra_groups(
+    repos: &[RepoInfo],
+    existing: &[Group],
+    workspace: &settings::Workspace,
+) -> Vec<Group> {
     let mut out = Vec::new();
     let mut seen_folders: HashSet<String> = HashSet::new();
     for folder in workspace
@@ -151,9 +155,13 @@ fn extra_groups(repos: &[RepoInfo], workspace: &settings::Workspace) -> Vec<Grou
         .iter()
         .map(|f| f.trim_end_matches(['/', '\\']))
     {
-        if seen_folders.insert(folder.to_owned())
-            && !repos.iter().any(|r| in_folder(&r.path, folder))
-        {
+        let has_group = existing
+            .iter()
+            .any(|g| matches!(&g.kind, Kind::Folder { path, .. } if path == folder));
+        let is_solo = repos
+            .iter()
+            .any(|r| r.path.trim_end_matches(['/', '\\']) == folder);
+        if seen_folders.insert(folder.to_owned()) && !has_group && !is_solo {
             out.push(Group {
                 key: folder.to_owned(),
                 name: folder_name(folder).to_owned(),
@@ -267,7 +275,8 @@ pub(super) fn groups(
         })
         .collect();
 
-    groups.extend(extra_groups(repos, workspace));
+    let extra = extra_groups(repos, &groups, workspace);
+    groups.extend(extra);
     groups
 }
 

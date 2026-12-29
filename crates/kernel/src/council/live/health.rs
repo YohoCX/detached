@@ -2,14 +2,15 @@ use std::time::Duration;
 
 use detached_core::adapters::Provider;
 use detached_core::backend::{self, Probe};
-use detached_core::council::mode;
+use detached_core::council::debate::{SCOUT_ROLE, rebut_side};
+use detached_core::council::mode::{self, Stage};
 use detached_core::council::record::{self, End, Event};
 use detached_core::utc::span;
 use gpui::{Context, Entity};
 
 use super::participant::in_tool;
 use super::reach::{offline_since, probe_providers};
-use super::{Council, Councils, Phase, Status, TICK, limits};
+use super::{Council, Councils, Live, Phase, Status, TICK, limits};
 use crate::session::{self, Session};
 use crate::{blocking, clock};
 
@@ -159,13 +160,13 @@ impl Council {
     }
 
     /// Goes on after a pause: idle participants get their prompt again.
-    pub fn resume(&mut self, cx: &mut Context<Self>) {
+    pub fn resume(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.scope.is_local()
             || self.phase != Phase::Running
             || self.state.paused.is_none()
             || self.offline.is_some()
         {
-            return;
+            return false;
         }
         self.until = None;
         self.offline_paused = false;
@@ -196,6 +197,7 @@ impl Council {
             self.watch(&name, s, cx);
         }
         self.schedule(cx);
+        true
     }
 
     pub(super) fn back_off(&mut self, resets: Option<u64>, cx: &mut Context<Self>) {
@@ -237,21 +239,43 @@ impl Council {
         });
     }
 
-    /// Retries a degraded participant while its stage runs.
-    pub fn retry(&mut self, name: &str, cx: &mut Context<Self>) {
-        if !self.scope.is_local() {
-            return;
+    /// Whether `l` can still be retried in the active stage and rebuttal round.
+    pub fn can_retry(&self, l: &Live) -> bool {
+        if self.phase != Phase::Running || l.status != Status::Degraded {
+            return false;
         }
-        let stage = self.stage();
-        if let Some(l) = self
+        if self.live.last().is_none_or(|last| last.stage != l.stage) {
+            return false;
+        }
+        if l.stage != Stage::Rebut || l.role == SCOUT_ROLE {
+            return true;
+        }
+        let round = self
             .live
-            .iter_mut()
-            .find(|l| l.name == name && l.status == Status::Degraded && l.stage == stage)
-        {
-            (l.status, l.attempt) = (Status::Queued, 1);
-            cx.notify();
-            self.schedule(cx);
+            .iter()
+            .filter(|x| x.stage == Stage::Rebut && x.role != SCOUT_ROLE)
+            .map(|x| rebut_side(&x.name).1)
+            .max()
+            .unwrap_or(1);
+        rebut_side(&l.name).1 == round
+    }
+
+    /// Retries a degraded participant while its stage and rebuttal round run.
+    pub fn retry(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        if !self.scope.is_local() {
+            return false;
         }
+        let Some(i) = self
+            .live
+            .iter()
+            .position(|l| l.name == name && self.can_retry(l))
+        else {
+            return false;
+        };
+        (self.live[i].status, self.live[i].attempt) = (Status::Queued, 1);
+        cx.notify();
+        self.schedule(cx);
+        true
     }
 
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) -> bool {

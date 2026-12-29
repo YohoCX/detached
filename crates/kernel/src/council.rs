@@ -252,8 +252,22 @@ pub fn loaded_rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a Rounds> {
     loaded_rounds_in(cx, Workspace::get(cx).scope_id(), repo)
 }
 
+/// Shared history key: a worktree shares its listed main repository's Council records.
+pub(crate) fn history_repo(cx: &App, scope: &ScopeId, repo: &str) -> String {
+    let w = Workspace::get(cx);
+    let main = w.main_repo_in(scope, repo);
+    if w.repos_in(scope)
+        .iter()
+        .any(|r| w.path_key_in(scope, &r.path) == main)
+    {
+        main.to_owned()
+    } else {
+        w.path_key_in(scope, repo).to_owned()
+    }
+}
+
 pub(crate) fn loaded_rounds_in<'a>(cx: &'a App, scope: &ScopeId, repo: &str) -> Option<&'a Rounds> {
-    let repo = Workspace::get(cx).path_key_in(scope, repo);
+    let repo = history_repo(cx, scope, repo);
     let rounds = resource::find_named::<Rounds>(cx, scope, &format!("council.false\0{repo}"))?;
     let value = rounds.read(cx);
     value.value.as_ref().filter(|_| value.error.is_none())
@@ -265,13 +279,14 @@ pub fn rounds_in(
     repo: &str,
     read_only: bool,
 ) -> Entity<Resource<Rounds>> {
-    let repo = Workspace::get(cx).path_key_in(scope.id(), repo).to_owned();
-    resource::named(
+    let repo = history_repo(cx, scope.id(), repo);
+    let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));
+    resource::named_for_view(
         cx,
         scope,
         format!("council.{read_only}\0{repo}"),
         Policy {
-            fresh_for: Some(Duration::from_secs(30)),
+            fresh_for,
             poll: None,
         },
         vec![On::Refs(repo.clone()), On::CouncilHistory(repo.clone())],
@@ -420,18 +435,33 @@ pub fn refresh(cx: &mut App, repo: &str) {
 }
 
 fn refresh_in(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let hist = history_repo(cx, scope, repo);
+    let main = Workspace::get(cx).main_repo_in(scope, repo).to_owned();
     let mut scopes = HashSet::from([scope.clone()]);
     if scope.is_local() {
-        let workspaces = crate::waiting::Waiting::get(cx).workspaces_of(scope, repo, cx);
-        scopes.extend(workspaces.into_iter().map(ScopeId::local));
+        let waiting = crate::waiting::Waiting::get(cx);
+        for path in [repo, hist.as_str(), main.as_str()] {
+            scopes.extend(
+                waiting
+                    .workspaces_of(scope, path, cx)
+                    .into_iter()
+                    .map(ScopeId::local),
+            );
+        }
     }
     for scope in scopes {
         let path = Workspace::get(cx).path_key_in(&scope, repo).to_owned();
-        live::history_changed(cx, &scope, &path);
-        resource::input(
-            cx,
-            Input::Scoped(&scope, &BTreeSet::from([On::CouncilHistory(path)])),
-        );
+        let paths = BTreeSet::from([
+            path,
+            history_repo(cx, &scope, repo),
+            hist.clone(),
+            main.clone(),
+        ]);
+        for path in &paths {
+            live::history_changed(cx, &scope, path);
+        }
+        let inputs = paths.into_iter().map(On::CouncilHistory).collect();
+        resource::input(cx, Input::Scoped(&scope, &inputs));
     }
 }
 

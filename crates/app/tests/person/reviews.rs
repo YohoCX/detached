@@ -2,7 +2,7 @@
 
 use detached_core::api;
 use detached_core::types::MrAction;
-use detached_forge_fake::{Forge, MrState, Seed};
+use detached_forge_fake::{Forge, Kind, MrState, Seed, Status};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -567,6 +567,90 @@ everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
     me.sees("README.md");
 });
 
+#[test]
+fn disabled_buttons_give_a_reason() {
+    let grey = |me: &mut Person, name: &str| {
+        me.comes_to(&format!("{name:?} is not grey with a reason"), |l| {
+            let found = l.called(name);
+            !found.is_empty()
+                && found.iter().all(|e| {
+                    e.disabled() == Some(true)
+                        && e.description().is_some_and(|d| {
+                            !d.is_empty() && d != "Start a Council on this repository"
+                        })
+                })
+        });
+    };
+
+    let empty = &mut Person::at(Place::Here, |_| ());
+    empty.key("secondary-shift-p");
+    empty.types("Council");
+    empty.key("enter");
+    empty.sees("Pick a repository.");
+    for name in ["Start", "Statistics of roles", "Refresh rounds"] {
+        grey(empty, name);
+    }
+
+    let (me, forge, seed) = &mut servers(Place::Here, |_| ());
+    me.goes_to("Repositories");
+    me.press("github");
+    me.press_tab("Worktrees");
+    grey(me, "New worktree");
+    me.press_field("Branch");
+    me.types("feat");
+    me.comes_to("New worktree did not enable", |l| {
+        l.called("New worktree")
+            .iter()
+            .any(|e| e.disabled() != Some(true))
+    });
+
+    lists(me);
+    me.press("github · #1");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select new line 3");
+    me.types("Name it well");
+    me.press("Add to review");
+    me.press("Overview");
+    me.goes_into("Review summary");
+    me.types("Two things");
+    seed.projects[1].mrs[0].state = MrState::Closed;
+    forge.reset(seed.clone());
+    me.press("Refresh");
+    me.sees("Closed");
+    grey(me, "Submit review");
+}
+
+#[test]
+fn running_pipeline_does_not_clear_conflicts_or_draft_holds() {
+    let (me, forge, _) = &mut servers(Place::Here, |seed| {
+        seed.projects[0].mrs[0].draft = true;
+        for project in &mut seed.projects {
+            project.pipelines[0].status = Status::Running;
+            project.pipelines[0].jobs[0].status = Status::Running;
+        }
+    });
+    forge.set_mr_meta(Kind::Ghe, "owner/app", 1, vec![], true, None);
+    lists(me);
+
+    me.press("gitlab · !1");
+    me.sees("Cannot merge: it is a draft");
+    me.cannot("Merge…");
+
+    me.goes_to("Merge requests");
+    me.press("github · #1");
+    me.sees("Cannot merge: it has conflicts");
+    me.cannot("Merge…");
+
+    forge.set_mr_meta(Kind::Ghe, "owner/app", 1, vec![], false, None);
+    me.press("Refresh");
+    me.sees("Ready to merge");
+    me.press("Merge…");
+    me.press("Wait for the pipeline to pass");
+    me.press("Merge when it passes");
+    me.sees("Merges when the pipeline passes");
+}
+
 everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     me.goes_to("More");
@@ -583,3 +667,33 @@ everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
     me.sees_no("New merge request");
     assert!(forge.writes().is_empty());
 });
+
+everywhere!(
+    a_busy_github_repository_finds_my_requests_and_tells_when_the_list_is_cut,
+    |place| {
+        let (me, _forge, _) = &mut servers(place, |seed| {
+            let mrs = &mut seed.projects[1].mrs;
+            let mut mine = mrs[0].clone();
+            (mine.number, mine.title, mine.author) = (1, "My old request".into(), "TESTER".into());
+            mrs.clear();
+            mrs.push(mine.clone());
+            for n in 2..=61 {
+                let mut other = mine.clone();
+                (other.number, other.title, other.author) =
+                    (n, format!("Other {n}"), "maria".into());
+                other.source_branch = format!("other-{n}");
+                mrs.push(other);
+            }
+        });
+        me.goes_to("More");
+        me.goes_to("Merge requests");
+        me.sees("The 50 changed last");
+        me.press("State");
+        me.press("Mine");
+        me.sees("My old request");
+        me.sees_no("The 50 changed last");
+        me.press("State");
+        me.press("All states");
+        me.sees("The 50 changed last");
+    }
+);

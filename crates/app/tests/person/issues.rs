@@ -668,6 +668,35 @@ fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to
     me.sees("PTY leak (Done)");
 }
 
+#[test]
+fn editing_a_file_does_not_re_run_own_commits_for_the_issue_chip() {
+    let (me, _tracker) = &mut tracked(Place::Here, |sb, _, _| {
+        let github = sb.path("repos/github");
+        sb.commit(&github, "more.txt", "more\n", "DET-101 rewrite the login");
+    });
+    me.press("New chat");
+    me.sees("DET-101 In Progress");
+    me.comes_to_rest();
+
+    let before = me.gits().len();
+    me.writes("github", "draft.txt", "wip\n");
+    let trace = me.sb.path("git.trace");
+    me.comes_to("status ran", |_| {
+        fs::read_to_string(&trace).is_ok_and(|t| t.matches("built-in: ").count() > before)
+    });
+    me.comes_to_rest();
+    let ran = me.gits().split_off(before);
+    let all = ran.join("\n");
+    assert!(
+        ran.iter().any(|c| c.contains("status")),
+        "no status:\n{all}"
+    );
+    assert!(
+        !ran.iter().any(|c| c.contains("--no-merges")),
+        "OwnCommits should not re-run when HEAD and upstream are unchanged:\n{all}"
+    );
+}
+
 everywhere!(
     a_card_dropped_as_one_leaves_its_board_moves_only_there,
     |place| {

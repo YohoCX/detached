@@ -455,8 +455,11 @@ fn after_row(
     if let Some(Outcome::Published(Ok(mr))) = outcome {
         crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
     }
-    if matches!(outcome, Some(Outcome::Published(_))) {
+    if matches!(outcome, Some(Outcome::Published(_) | Outcome::Pushed)) {
         invalidate::forge(cx, scope, &row.checkout, On::Mrs);
+    }
+    if matches!(outcome, Some(Outcome::Pushed)) {
+        invalidate::forge(cx, scope, &row.checkout, On::Pipelines);
     }
     if let (Some(failed), Some(Outcome::Failed(e))) = (failed, outcome) {
         let name = Workspace::get(cx).name_of_in(scope, &row.repo);

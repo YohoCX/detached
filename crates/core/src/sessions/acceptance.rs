@@ -20,7 +20,7 @@ mod rebase;
 pub mod stray;
 
 pub use merge::Merge;
-use merge::{merge_preview, require_clean_target};
+use merge::{PlanInput, plan_merge, require_clean_target};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Row {
@@ -117,14 +117,15 @@ fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
         }),
         base => base,
     };
-    let mut staged = Ok(None);
+    let (mut staged, mut all_trees, mut base_merge) = (Ok(None), None, None);
     let mut committed = || -> Result<Commit> {
         if member.state != MemberState::Ready || member.stage != Stage::Ready {
             return Err(Error::Other(member.state.label().into()));
         }
-        let (tree, _) = provision::checkout(core, member)
+        all_trees = worktree::all_linked(&env, repo).ok();
+        let (tree, _) = provision::checkout_in(core, member, all_trees.as_deref())
             .ok_or_else(|| Error::Other("The session worktree is missing or has moved.".into()))?;
-        let st = status::status(&env, checkout)?;
+        let st = status::summary(&env, checkout)?;
         let clean = clean(&st);
         let branch = st
             .branch
@@ -135,12 +136,12 @@ fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
             .filter(|h| h == &tree.head)
             .ok_or_else(|| Error::Other("The checkout's head changed.".into()))?;
         let ahead = base_sha(&base)
-            .and_then(|sha| compare::with_base(&env, checkout, Some(sha)))
-            .map(|c| c.ahead)
+            .and_then(|base| compare::with_base(&env, checkout, Some(base)))
+            .map(|c| {
+                base_merge = Some(c.merge_base);
+                c.ahead
+            })
             .map_err(|e| e.to_string());
-        if worktree::sha(&env, checkout, "HEAD")? != sha {
-            return Err(Error::Other("The checkout's head changed.".into()));
-        }
         staged = draft::staged(&env, checkout, &st.changes, &sha).map_err(|e| e.to_string());
         Ok(Commit {
             branch,
@@ -155,47 +156,20 @@ fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
         Err(_) if member.state == MemberState::Ready => stray::on_no_branch(&env, checkout),
         _ => None,
     };
-    let server = match &base {
-        ComparisonBase::Selected { reference, .. } => Some(reference.clone()),
-        ComparisonBase::Unavailable(_) => None,
-    };
-    let behind = match (member.state, &target, &server) {
-        (MemberState::Ready, Ok(target), Some(from)) => {
-            compare::behind(&env, checkout, from, target).map_err(|e| e.to_string())
-        }
-        (MemberState::Ready, Err(why), _) => Err(why.clone()),
-        (state, ..) => Err(state.label().to_lowercase()),
-    };
-    let here = target.iter().map(|target| format!("refs/heads/{target}"));
-    let at = commit.as_ref().map(|c| &c.sha).ok();
-    let merged = at
-        .or(stray.as_ref().map(|(sha, _)| sha))
-        .is_some_and(|sha| {
-            (here.chain(server)).any(|into| ancestor(&env, repo, sha, &into).unwrap_or(false))
-        });
-    let bare = || merged && !stray::worked(&env, checkout, target.as_deref().ok());
-    let loose = (stray.as_ref())
-        .is_some_and(|(sha, clean)| !clean || !merged && !stray::on_a_branch(&env, repo, sha));
     let gate = match &commit {
         Ok(c) => gate::status(core, (workspace, checkout), &c.branch, &c.sha),
         Err(why) => Err(why.clone().into()),
     };
-    let merge = match (&commit, &stray) {
-        (Ok(c), _) if c.clean && (c.ahead == Ok(0) || bare()) => Ok(Merge::NoCommits),
-        (Ok(c), _) => c
-            .ahead
-            .as_ref()
-            .and(target.as_ref())
-            .map_err(Clone::clone)
-            .and_then(|target| {
-                merge_preview(&env, repo, c, &base, target).map_err(|e| e.to_string())
-            }),
-        (Err(_), Some((_, true))) if merged => Ok(match bare() {
-            true => Merge::NoCommits,
-            false => Merge::AlreadyMerged,
-        }),
-        (Err(why), _) => Err(why.clone()),
-    };
+    let plan = plan_merge(PlanInput {
+        env: &env,
+        member,
+        base: &base,
+        commit: &commit,
+        target: &target,
+        stray: stray.as_ref(),
+        trees: all_trees.as_deref(),
+        base_merge: base_merge.as_deref(),
+    });
     Row {
         repo: member.repo.clone(),
         checkout: member.path.clone(),
@@ -203,12 +177,14 @@ fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
         commit,
         gate,
         target,
-        behind: Some(behind),
-        merge,
+        behind: Some(plan.behind),
+        merge: plan.merge,
         staged,
-        merged,
-        loose,
-        barred: (marks::require(core, checkout).err()).map(|e| e.to_string()),
+        merged: plan.merged,
+        loose: plan.loose,
+        barred: marks::require_in(core, checkout, all_trees.as_deref())
+            .err()
+            .map(|e| e.to_string()),
     }
 }
 
@@ -357,11 +333,16 @@ pub fn apply_row(
                 // Git locks drop before the forge HTTP calls.
                 publish::push_mr(core, checkout, &current.commit, mr, &job)
             }
-            Action::Push if row.merge == Ok(Merge::AlreadyMerged) => {
+            Action::Push => {
                 drop(sessions);
-                let target = (current.target.as_deref())
-                    .ok_or_else(|| Error::Other("No target branch.".into()))?;
-                publish::push(core, repo, target, &job).map(Ok)
+                let (at, branch) = if row.merge == Ok(Merge::AlreadyMerged) {
+                    let target = (current.target.as_deref())
+                        .ok_or_else(|| Error::Other("No target branch.".into()))?;
+                    (repo, target)
+                } else {
+                    (checkout, current.commit.branch.as_str())
+                };
+                publish::push(core, at, branch, &job).map(Ok)
             }
             _ => Err(Error::Other(
                 row.gate.err().map(String::from).unwrap_or_else(|| {
@@ -615,16 +596,11 @@ mod tests {
         let preview = rows(&sb, &ws, &set).pop().unwrap();
         assert!(preview.merged, "its server has it");
         assert_eq!(preview.commit.as_ref().unwrap().ahead, Ok(2));
-        assert!(matches!(
-            perform(
-                &sb,
-                &ws,
-                &set.id,
-                &preview.selection().unwrap(),
-                Action::Merge
-            ),
+        let selected = preview.selection().unwrap();
+        assert_eq!(
+            perform(&sb, &ws, &set.id, &selected, Action::Merge),
             Outcome::Merged
-        ));
+        );
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), second);
         assert_eq!(sb.git(&sb.path("origin.git"), &["rev-parse", "main"]), base);
         assert_eq!(rows(&sb, &ws, &set)[0].merge, Ok(Merge::AlreadyMerged));

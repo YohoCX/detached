@@ -24,10 +24,14 @@ use crate::workspace::{View, Workspace};
 mod define;
 mod edit;
 mod environment;
+mod log;
 pub(crate) use define::define;
 pub use edit::Edit;
 pub(crate) use edit::edit;
 pub(crate) use environment::set as set_environment;
+pub(crate) use log::log_tail;
+use log::refresh_log;
+pub use log::{LogReply, log_in};
 
 /// The `kind` of the ask that an agent's `define` shows.
 pub const DEFINE: &str = "define";
@@ -57,6 +61,8 @@ pub struct Proc {
     open: bool,
     workspace: String,
     log_revision: u64,
+    /// Last revision where the buffer was cleared or an open line was rewritten in place.
+    log_reset: u64,
     mirrored_running: Option<bool>,
     run: Option<Run>,
     asked: bool,
@@ -82,6 +88,7 @@ impl Proc {
             open: false,
             workspace: String::new(),
             log_revision: 0,
+            log_reset: 0,
             mirrored_running: None,
             run: None,
             asked: false,
@@ -117,6 +124,7 @@ impl Proc {
                     self.log_revision += 1;
                     if std::mem::replace(&mut self.open, open) {
                         self.log.pop_back();
+                        self.log_reset = self.log_revision;
                     } else if self.log.len() == LOG {
                         self.log.pop_front();
                     }
@@ -429,54 +437,6 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
     }
 }
 
-fn log_key(repo: &str, name: &str) -> String {
-    format!("process-log:{repo}:{name}")
-}
-
-fn refresh_log(scope: &ScopeId, repo: &str, name: &str, cx: &mut App) {
-    if let Some(resource) = resource::find_named::<Vec<String>>(cx, scope, &log_key(repo, name)) {
-        resource.update(cx, |log, cx| log.refresh(cx));
-    }
-}
-
-pub fn log_in(cx: &mut App, scope: Scope, repo: &str, name: &str) -> Entity<Resource<Vec<String>>> {
-    let key = log_key(repo, name);
-    let (repo, name) = (repo.to_owned(), name.to_owned());
-    resource::named_for_view(
-        cx,
-        scope,
-        key,
-        Policy {
-            fresh_for: None,
-            poll: None,
-        },
-        vec![],
-        move |scope, cx| scope.process_log(cx, repo.clone(), name.clone()),
-    )
-}
-
-pub(crate) fn log_tail(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Vec<String> {
-    let w = Workspace::get(cx);
-    let path = w.path_key_in(scope, repo);
-    let Some(run) = get(cx, repo, name).filter(|_| paths(scope, w).any(|p| p == path)) else {
-        return vec![];
-    };
-    // JSON escaping can expand each byte sixfold.
-    let mut left: usize = 4 * 1024 * 1024;
-    let mut tail: Vec<_> = run
-        .read(cx)
-        .log
-        .iter()
-        .rev()
-        .map_while(|line| {
-            left = left.checked_sub(line.len() + 1)?;
-            Some(line.clone())
-        })
-        .collect();
-    tail.reverse();
-    tail
-}
-
 fn or_current(workspace: Option<&str>, cx: &App) -> String {
     workspace
         .unwrap_or(&Workspace::get(cx).local_id().workspace)
@@ -636,8 +596,9 @@ fn run(
         (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
         (p.asked, p._drain, p.workspace) = (false, None, ws.clone());
         p.busy += 1;
-        (p._drain, p.log) = (None, VecDeque::new());
+        (p._drain, p.log, p.open) = (None, VecDeque::new(), false);
         p.log_revision += 1;
+        p.log_reset = p.log_revision;
         changed(cx);
     });
     let core = crate::core(cx).clone();

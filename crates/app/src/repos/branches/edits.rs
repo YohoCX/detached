@@ -52,16 +52,45 @@ pub(crate) fn lands(row: &Row) -> Option<(Selection, Action)> {
     Some((row.selection()?, action))
 }
 
+/// Re-reads the target before landing so a moved target rebases instead of failing.
+async fn refresh_land(
+    scope: &Scope,
+    id: &str,
+    work: Vec<(Selection, Action)>,
+    cx: &mut AsyncApp,
+) -> Vec<(Selection, Action)> {
+    let preview = cx.update(|cx| scope.preview_acceptance(cx, id.to_owned()));
+    let Ok(rows) = preview.await else {
+        return work;
+    };
+    work.into_iter()
+        .map(|(picked, how)| {
+            let row = rows
+                .iter()
+                .find(|r| r.repo == picked.repo && r.checkout == picked.checkout);
+            if let Some((sel, act)) = row.and_then(lands)
+                && sel.commit == picked.commit
+                && sel.target == picked.target
+            {
+                (sel, act)
+            } else {
+                (picked, how)
+            }
+        })
+        .collect()
+}
+
 /// Sends that work of the mission `id` on its way and says how it went; the kernel itself tells
 /// what failed.
 pub(crate) fn land(scope: &Scope, id: &str, work: Vec<(Selection, Action)>, cx: &App) {
     let (scope, id) = (scope.clone(), id.to_owned());
-    let batches = [Action::Merge, Action::Rebase].map(|action| {
-        let of = work.iter().filter(|(_, how)| *how == action);
-        let rows: Vec<_> = of.map(|(picked, _)| picked.clone()).collect();
-        (rows, action)
-    });
     kernel::spawn(cx, async move |cx| {
+        let work = refresh_land(&scope, &id, work, cx).await;
+        let batches = [Action::Merge, Action::Rebase].map(|action| {
+            let of = work.iter().filter(|(_, how)| *how == action);
+            let rows: Vec<_> = of.map(|(picked, _)| picked.clone()).collect();
+            (rows, action)
+        });
         let mut said = BTreeSet::new();
         // One after the other: a mission runs one batch at a time.
         for (rows, action) in batches {
