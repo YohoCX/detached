@@ -887,3 +887,78 @@ everywhere!(
         me.sees("Could not move DET-101");
     }
 );
+
+everywhere!(
+    issues_show_load_error_instead_of_setup_when_trackers_fail,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            fs::write(sb.state.config_dir.join("plugins"), "").unwrap();
+        });
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Try again");
+        let look = me.stands_still();
+        assert_eq!(
+            look.times("Connect Jira or add a tracker plugin"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(look.buttons("Connect…"), 0, "{}", look.describe());
+        fs::remove_file(me.sb.state.config_dir.join("plugins")).unwrap();
+        me.press("Try again");
+        me.sees("Connect Jira or add a tracker plugin to see issues");
+        me.sees("Connect…");
+    }
+);
+
+everywhere!(
+    issues_keep_cached_data_on_refresh_errors_and_disable_only_mine_without_user,
+    |place| {
+        let (me, tracker) = &mut tracked(place, |_, tracker, _| tracker.fail("/myself"));
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.press("Board");
+        me.sees("DET-101");
+        me.sees("DET-102");
+        me.cannot_as("Only mine", "500");
+
+        tracker.fail("");
+        me.press("Refresh");
+        me.press("Only mine");
+        me.sees("Clear");
+        me.sees("DET-101");
+        me.press("Clear");
+        me.sees_no("Clear");
+
+        tracker.fail("/board");
+        me.press("Refresh");
+        me.sees("500");
+        assert!(me.stands_still().says("DET-101"));
+        tracker.fail("");
+        me.press("Refresh");
+        me.sees_no("500");
+        me.sees("DET-101");
+
+        me.press("List");
+        me.press("Fix login timeout");
+        me.sees("Raise timeout");
+        tracker.fail("/search");
+        me.press("Refresh");
+        me.sees("500");
+        assert!(me.stands_still().says("Fix login timeout"));
+        tracker.fail("");
+        me.press("Refresh");
+        me.sees_no("500");
+
+        tracker.fail("/issue/DET-101");
+        me.press("Refresh");
+        me.sees("500");
+        assert!(me.stands_still().says("Raise timeout"));
+        tracker.fail("");
+        me.press("Refresh");
+        me.sees_no("500");
+        me.sees("Raise timeout");
+    }
+);

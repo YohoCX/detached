@@ -128,7 +128,7 @@ impl View {
     /// The picked row's longer text; none when the tab shows none.
     fn detail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let field = self.current.as_ref()?.1.detail.clone()?;
-        let body = self.selected_for_display(cx).map(|row| {
+        let body = self.selected(cx).map(|row| {
             let value = row.get(&field).filter(|v| !v.is_null());
             value.map(cell_text).unwrap_or_default()
         });

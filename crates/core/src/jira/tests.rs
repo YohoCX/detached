@@ -1303,3 +1303,22 @@ fn caches_project_sources_and_cloud_410_without_caching_errors() {
     assert_eq!(count("/jira-cloud/rest/api/3/search"), 1);
     assert_eq!(count("/jira-cloud/rest/api/3/search/jql"), 2);
 }
+
+#[test]
+fn verified_user_returns_error_without_caching_failure() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+    let src = crate::tracker::TrackerSource::Jira {
+        account_id: cloud.id,
+    };
+
+    forge.fail("/myself");
+    let err = verified_user(&sb.state, None, &src)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("500"), "{err}");
+
+    forge.fail("");
+    assert_eq!(verified_user(&sb.state, None, &src).unwrap(), "Jane Dev");
+}

@@ -205,6 +205,7 @@ pub(super) fn describe(c: &Content) -> String {
             format!("File too large to show ({})", kit::fmt::human_bytes(*size))
         }
         Content::Missing => "No file here".into(),
+        Content::Folder => "Folder".into(),
         Content::Submodule { commit } => {
             format!("Submodule at {}", kit::fmt::short_sha(commit, 10))
         }
@@ -232,6 +233,7 @@ mod tests {
         };
         assert_eq!(describe(&large), "File too large to show (6.1 MB)");
         assert_eq!(describe(&Content::Missing), "No file here");
+        assert_eq!(describe(&Content::Folder), "Folder");
         let sub = Content::Submodule {
             commit: "0123456789abcdef".into(),
         };

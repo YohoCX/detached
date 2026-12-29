@@ -376,6 +376,12 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         if !jira::check_auth(&s.jira, cloud, req) {
             return Reply::json(401, json!({ "errorMessages": ["Unauthorized"] }));
         }
+        if !s.fail.is_empty() && path.contains(&s.fail) {
+            return Reply::json(
+                500,
+                json!({ "errorMessages": ["500 Internal Server Error"] }),
+            );
+        }
         if req.method != "GET" {
             let (method, body) = (req.method.clone(), req.body.clone());
             s.writes.push(Write { method, path, body });

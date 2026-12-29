@@ -73,6 +73,14 @@ impl<'a> View<'a> {
             .is_some_and(|source| source.loaded)
     }
 
+    /// Known workspaces on `scope`'s machine.
+    pub fn scopes_on(self, scope: &ScopeId) -> impl Iterator<Item = &'a ScopeId> {
+        self.sources
+            .0
+            .keys()
+            .filter(move |id| id.machine == scope.machine)
+    }
+
     pub fn repos(self) -> &'a [RepoInfo] {
         &self.source().repos
     }

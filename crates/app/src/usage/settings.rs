@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use kernel::agents::Edit;
 use kernel::calls::{Scope, SettingsEdit};
-use kernel::resource::{self, Interest};
+use kernel::resource::{self, Interest, Known};
 use kernel::session::history_policy;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -434,11 +434,24 @@ impl Page {
             .collect();
         let count = rows.len();
         if count == 0 {
-            let line = match self.seen.read(cx).value {
-                Some(_) => "A model is listed here after its first turn",
-                None => "The list of models is not read yet",
+            let (id, line, tone) = match self.seen.read(cx).known() {
+                Known::Is(..) => (
+                    "usage.price.empty",
+                    "A model is listed here after its first turn".into(),
+                    Tone::Dim,
+                ),
+                Known::Reading => (
+                    "usage.price.empty",
+                    "The list of models is not read yet".into(),
+                    Tone::Dim,
+                ),
+                Known::Failed(why) => (
+                    "usage.price.unread",
+                    format!("Could not read the list of models: {why}"),
+                    Tone::Bad,
+                ),
             };
-            return said("usage.price.empty", line, Tone::Dim).into_any_element();
+            return said(id, line, tone).into_any_element();
         }
         let rows = Rc::new(rows);
         let this = cx.weak_entity();
@@ -477,8 +490,10 @@ impl Render for Page {
         let about = format!(
             "US dollars for a million tokens. Built-in prices are of {BUILTIN_PRICES_AS_OF}.{hint}"
         );
+        let shown_failed = matches!(self.seen.read(cx).known(), Known::Failed(_))
+            && self.pricing(cx).models.is_empty();
         let unread = self.seen.read(cx).error.as_ref();
-        let unread = unread.filter(|_| self.scope.is_connected());
+        let unread = unread.filter(|_| self.scope.is_connected() && !shown_failed);
         let fault = (self.fault.clone()).or_else(|| unread.map(ToString::to_string));
         settings_page("settings.usage", "Limits and prices", [])
             .children(on_host("settings.usage.host", self.scope.id(), cx))
