@@ -262,3 +262,22 @@ fn cited_places_in_a_doc_are_opened_with_the_keyboard() {
     me.key("enter");
     me.finds_written("the third line");
 }
+
+everywhere!(
+    an_unreadable_index_is_shown_as_unreadable_not_missing,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            fs::create_dir_all(api.join("docs")).unwrap();
+            fs::write(api.join("docs/INDEX.md"), [0xff, 0xfe]).unwrap();
+        });
+        me.goes_to("Repositories");
+        me.press("api");
+        me.press_tab("Docs");
+        me.sees("INDEX.md");
+        me.sees("unreadable");
+        let look = me.stands_still();
+        assert_eq!(look.buttons("Create index…"), 0, "{}", look.describe());
+        assert_eq!(look.times("has no index"), 0, "{}", look.describe());
+    }
+);

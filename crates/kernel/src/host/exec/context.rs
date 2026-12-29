@@ -47,7 +47,7 @@ pub(super) fn tracker_transition_row(t: &detached_core::tracker::Transition) -> 
 
 pub(super) fn tracker_issue_row(
     issue: &detached_core::tracker::Issue,
-    transitions: Option<&[detached_core::tracker::Transition]>,
+    transitions: Option<Result<&[detached_core::tracker::Transition], &str>>,
     source: Option<&detached_core::tracker::TrackerSource>,
 ) -> Value {
     let category = tracker_status_category(issue.status_category);
@@ -77,8 +77,12 @@ pub(super) fn tracker_issue_row(
         "url": issue.web_url,
         "comments": comments,
     });
-    if let Some(trs) = transitions {
-        row["_transitions"] = Value::Array(trs.iter().map(tracker_transition_row).collect());
+    match transitions {
+        Some(Ok(trs)) => {
+            row["_transitions"] = Value::Array(trs.iter().map(tracker_transition_row).collect());
+        }
+        Some(Err(err)) => row["_transitionsError"] = json!(err),
+        None => {}
     }
     if let Some(src) = source {
         row["_source"] = json!(src);
@@ -393,13 +397,21 @@ impl<'a> Ctx<'a> {
                 return Err(format!("{}'s docs did not load in time", r.info.name));
             }
         };
-        if !docs.index
-            && !docs
+        let has_other = docs
+            .all
+            .iter()
+            .any(|d| d.error.is_none() && matches!(d.kind, DocKind::Plan | DocKind::Decision));
+        if !docs.index && !has_other {
+            return Err(format!("{} has no docs/INDEX.md", r.info.name));
+        }
+        if !has_other
+            && let Some(err) = docs
                 .all
                 .iter()
-                .any(|d| d.error.is_none() && matches!(d.kind, DocKind::Plan | DocKind::Decision))
+                .find(|d| d.path == detached_core::docs::INDEX)
+                .and_then(|d| d.error.as_deref())
         {
-            return Err(format!("{} has no docs/INDEX.md", r.info.name));
+            return Err(err.to_owned());
         }
         let hits = docs.find(query.unwrap_or_default()).into_iter();
         Ok(Out::List(

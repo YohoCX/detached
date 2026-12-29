@@ -358,6 +358,13 @@ impl IssueView {
         self.sync_avatars(&issue, cx);
 
         let header = self.detail_header(&issue, &detail.transitions);
+        let transitions_error = detail.transitions_error.map(|e| {
+            said(
+                "jira.detail.transitions_error",
+                format!("Transitions could not be read: {e}"),
+                Tone::Bad,
+            )
+        });
         let people = self.detail_people(&issue, cx);
         let desc_md = self.description_md.as_ref().map(|(_, md)| md.clone());
         let comments = self.detail_comments(&issue, cx);
@@ -371,6 +378,7 @@ impl IssueView {
                 .gap(space::LG)
                 .children(stale.map(|e| said("jira.detail.stale", e, Tone::Bad)))
                 .child(header)
+                .children(transitions_error)
                 .child(
                     div()
                         .id("jira.detail.summary")

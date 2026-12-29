@@ -118,7 +118,8 @@ enum State {
 
 struct View {
     doc_key: Doc,
-    scope_id: ScopeId,
+    scope: Scope,
+    id: String,
     fallback_title: String,
     provider: String,
     doc: Option<ExternalDoc>,
@@ -130,21 +131,15 @@ struct View {
 impl View {
     fn active(&self, cx: &App) -> bool {
         let w = Workspace::get(cx);
-        w.scope().id() == &self.scope_id && w.shown().is_some_and(|d| same_doc(d, &self.doc_key))
+        w.scope().id() == self.scope.id() && w.shown().is_some_and(|d| same_doc(d, &self.doc_key))
     }
 
-    fn new(
-        doc_key: Doc,
-        scope: Scope,
-        provider: String,
-        id: String,
-        fallback_title: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let scope_id = scope.id().clone();
-        let fetch = scope.get_ext_doc(cx, provider.clone(), id);
-        let load = cx.spawn_in(window, async move |this, cx| {
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = State::Loading;
+        let fetch = self
+            .scope
+            .get_ext_doc(cx, self.provider.clone(), self.id.clone());
+        self._load = cx.spawn_in(window, async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |v, cx| {
                 match result {
@@ -165,6 +160,18 @@ impl View {
                 cx.notify();
             });
         });
+        cx.notify();
+    }
+
+    fn new(
+        doc_key: Doc,
+        scope: Scope,
+        provider: String,
+        id: String,
+        fallback_title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let this = cx.weak_entity();
         let enabled = cx.weak_entity();
         let attach = actions::register_when(
@@ -188,21 +195,24 @@ impl View {
                 }
             },
         );
-        Self {
+        let mut view = Self {
             doc_key,
-            scope_id,
+            scope,
+            id,
             fallback_title,
             provider,
             doc: None,
             state: State::Loading,
-            _load: load,
+            _load: Task::ready(()),
             _actions: vec![attach],
-        }
+        };
+        view.reload(window, cx);
+        view
     }
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match &self.doc {
             Some(doc) if !doc.title.is_empty() => doc.title.clone(),
             _ => self.fallback_title.clone(),
@@ -259,6 +269,10 @@ impl Render for View {
                 .into_any_element(),
             State::Error(error) => banner("ext_doc.error", error.clone())
                 .tone(Tone::Bad)
+                .button(
+                    button("ext_doc.retry", "Try again")
+                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                )
                 .into_any_element(),
         };
         column()

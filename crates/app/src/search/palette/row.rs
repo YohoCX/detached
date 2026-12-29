@@ -136,7 +136,8 @@ impl Palette {
                 };
                 row.place(place, &[]).tip(path.clone())
             }
-            Item::Notice { text, error: true } => row.tip(text.clone()),
+            Item::Notice { text, error: true } => row.dim().tip(text.clone()),
+            Item::Notice { error: false, .. } => row.dim(),
             Item::ExternalDoc(hit) => {
                 let hit = hit.clone();
                 let attach = icon_button(

@@ -651,3 +651,29 @@ fn search_find_and_places_close_settings_when_navigating() {
         cx.read(|cx| Workspace::get(cx).name(cx) == Some("Other"))
     });
 }
+
+everywhere!(
+    a_failed_repo_reports_its_branches_while_other_repos_show,
+    |place| {
+        let me = &mut Person::at(place, two);
+        let config = me.sb.path("repos/web/.git/config");
+        let saved = fs::read(&config).unwrap();
+        fs::write(&config, "[broken\n").unwrap();
+
+        me.taps_shift_twice();
+        me.types("api-next");
+        me.sees("api-next");
+        me.sees("Branches of web could not be read");
+        me.key("secondary-a");
+        me.types("web-next");
+        me.sees("Branches of web could not be read");
+        assert!(me.stands_still().called("web-next").is_empty());
+        me.key("escape");
+
+        fs::write(&config, saved).unwrap();
+        me.taps_shift_twice();
+        me.types("web-next");
+        me.sees("web-next");
+        me.sees_no("Branches of web could not be read");
+    }
+);

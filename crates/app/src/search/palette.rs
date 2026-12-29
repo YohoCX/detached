@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use futures::stream::{FuturesUnordered, StreamExt};
 use gpui_kit::{
     App, AppContext, Context, Entity, EntityId, FocusHandle, KeyBinding, Pixels, Point,
     Subscription, Task, UniformListScrollHandle, Window,
@@ -228,6 +229,7 @@ pub struct Palette {
     recent_load: Option<Task<()>>,
     /// Search Everywhere's branches across all session repos, read once per open by `load`.
     branches: Vec<Item>,
+    branch_errors: Vec<String>,
     branch_repos: Vec<String>,
     load: Option<Task<()>>,
     mrs: HashMap<String, Interest<kernel::forge::Listed>>,
@@ -324,6 +326,7 @@ impl Palette {
             recent_seq: 0,
             recent_load: None,
             branches: vec![],
+            branch_errors: vec![],
             branch_repos: vec![],
             load: None,
             mrs: HashMap::new(),
@@ -366,6 +369,7 @@ impl Palette {
             {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
+                self.branch_errors.clear();
                 self.branch_repos.clear();
                 self.load = None;
                 self.clear_ext_docs();
@@ -410,6 +414,7 @@ impl Palette {
             self.file_error = None;
             self.branch_repos.clear();
             self.branches.clear();
+            self.branch_errors.clear();
             self.load = None;
             self.mrs.clear();
             self.clear_ext_docs();
@@ -579,38 +584,57 @@ impl Palette {
         }
         self.branch_repos = repos.clone();
         self.branches.clear();
+        self.branch_errors.clear();
         self.load = None;
         if repos.is_empty() {
             return;
         }
         let scope_id = self.scope.clone();
         let scope = Workspace::get(cx).scope().clone();
-        let tasks: Vec<_> = repos
+        let mut pending: FuturesUnordered<_> = repos
             .iter()
-            .map(|repo| (repo.clone(), scope.branches(cx, repo.clone())))
+            .map(|repo| {
+                let task = scope.branches(cx, repo.clone());
+                let repo = repo.clone();
+                async move { (repo, task.await) }
+            })
             .collect();
         self.load = Some(cx.spawn(async move |this, cx| {
-            let mut branches = Vec::new();
-            for (repo, task) in tasks {
-                let Ok(b) = task.await else { continue };
-                let local = b.local.into_iter().map(|l| Item::Branch {
-                    repo: repo.clone(),
-                    label: l.name.clone(),
-                    target: CheckoutTarget::Local { name: l.name },
-                });
-                let remote = b.remote.into_iter().map(|r| Item::Branch {
-                    repo: repo.clone(),
-                    label: format!("{}/{}", r.remote, r.name),
-                    target: CheckoutTarget::Remote {
-                        remote: r.remote,
-                        name: r.name,
-                    },
-                });
-                branches.extend(local.chain(remote));
+            while let Some((repo, result)) = pending.next().await {
+                let ok = this
+                    .update(cx, |this, cx| {
+                        if this.scope != scope_id || this.branch_repos != repos {
+                            return false;
+                        }
+                        match result {
+                            Ok(b) => {
+                                let local = b.local.into_iter().map(|l| Item::Branch {
+                                    repo: repo.clone(),
+                                    label: l.name.clone(),
+                                    target: CheckoutTarget::Local { name: l.name },
+                                });
+                                let remote = b.remote.into_iter().map(|r| Item::Branch {
+                                    repo: repo.clone(),
+                                    label: format!("{}/{}", r.remote, r.name),
+                                    target: CheckoutTarget::Remote {
+                                        remote: r.remote,
+                                        name: r.name,
+                                    },
+                                });
+                                this.branches.extend(local.chain(remote));
+                            }
+                            Err(_) => this.branch_errors.push(repo),
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !ok {
+                    return;
+                }
             }
             this.update(cx, |this, cx| {
                 if this.scope == scope_id && this.branch_repos == repos {
-                    this.branches = branches;
                     this.load = None;
                     cx.notify();
                 }

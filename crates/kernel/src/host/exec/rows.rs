@@ -91,9 +91,13 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         };
         let (info, detail) = detached_core::tracker::get_issue(core, ws, source.as_ref(), key)
             .map_err(|e| e.to_string())?;
+        let transitions = match &detail.transitions_error {
+            Some(err) => Err(err.as_str()),
+            None => Ok(detail.transitions.as_slice()),
+        };
         Ok(Out::Row(tracker_issue_row(
             &detail.issue,
-            Some(&detail.transitions),
+            Some(transitions),
             Some(&info.source),
         )))
     }),
@@ -147,9 +151,13 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         };
         let (info, detail) = detached_core::tracker::get_issue(core, ws, source.as_ref(), key)
             .map_err(|e| e.to_string())?;
+        let transitions = match &detail.transitions_error {
+            Some(err) => Err(err.as_str()),
+            None => Ok(detail.transitions.as_slice()),
+        };
         Ok(Out::Row(tracker_issue_row(
             &detail.issue,
-            Some(&detail.transitions),
+            Some(transitions),
             Some(&info.source),
         )))
     }),
@@ -339,6 +347,9 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         Ok(Out::Rows(rows))
     }),
     ("TrackerIssue", "transitions", |c, n, _| {
+        if let Some(err) = n.row().get("_transitionsError").and_then(Value::as_str) {
+            return Err(err.to_owned());
+        }
         if let Some(cached) = n.row().get("_transitions").and_then(Value::as_array) {
             return Ok(Out::Rows(cached.clone()));
         }
