@@ -140,12 +140,12 @@ impl Proc {
                 }
                 Output::Exit(code) => {
                     status = true;
-                    let stopped = self.asked;
-                    self.state = stopped
-                        .then_some(State::Stopped)
-                        .unwrap_or(State::Exited(code));
+                    self.state = match self.asked {
+                        true => State::Stopped,
+                        false => State::Exited(code),
+                    };
                     self.run = None;
-                    if !stopped && self.name == processes::gate::NAME {
+                    if !self.asked && self.name == processes::gate::NAME {
                         let scope = ScopeId::local(self.workspace.clone());
                         let repo = self.repo.clone();
                         cx.defer(move |cx| crate::invalidate::checked(cx, &scope, &repo));
@@ -646,8 +646,10 @@ fn run(
                 changed(cx);
                 p.done();
                 let run = run.inspect_err(|e| {
-                    let err = || State::Failed(e.to_string());
-                    p.state = p.asked.then_some(State::Stopped).unwrap_or_else(err);
+                    p.state = match p.asked {
+                        true => State::Stopped,
+                        false => State::Failed(e.to_string()),
+                    };
                 })?;
                 if cx.global::<Procs>().closing {
                     p.cancel.store(true, Ordering::SeqCst);

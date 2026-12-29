@@ -130,7 +130,13 @@ impl JobLog {
         }
     }
 
-    pub(super) fn start(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reopen(&mut self, cx: &mut Context<Self>) {
+        if self.error.is_some() {
+            self.fetch(false, cx);
+        }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
         (self.parser, self.rows, self.widest) = (LogParser::default(), vec![], 0);
         (self.following, self.complete, self.cut, self.error) = (true, false, false, None);
         self.only_failures = false;

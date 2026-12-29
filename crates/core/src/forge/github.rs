@@ -92,6 +92,73 @@ impl GitHub {
         self.0.list(&path, None, usize::MAX)
     }
 
+    fn submit_review(
+        &self,
+        pr: &str,
+        (base_sha, head_sha): (&str, &str),
+        body: &str,
+        comments: &[ReviewComment],
+        verdict: ReviewVerdict,
+    ) -> Result<()> {
+        let trimmed = body.trim();
+        if head_sha.is_empty()
+            || (verdict == ReviewVerdict::RequestChanges && trimmed.is_empty())
+            || (verdict == ReviewVerdict::Comment && trimmed.is_empty() && comments.is_empty())
+        {
+            return Err(Error::Other(
+                "A review needs its revision and words or comments".into(),
+            ));
+        }
+        if !comments.is_empty() {
+            if base_sha.is_empty() {
+                return Err(Error::Other(
+                    "A review needs its revision, summary, and comments".into(),
+                ));
+            }
+            let current = self.0.get(pr)?;
+            if current["base"]["sha"].as_str() != Some(base_sha) {
+                return Err(Error::Other(
+                    "The pull request revision changed. Review the new diff before submitting"
+                        .into(),
+                ));
+            }
+        }
+        let (event, expected) = match verdict {
+            ReviewVerdict::Comment => ("COMMENT", "COMMENTED"),
+            ReviewVerdict::Approve => ("APPROVE", "APPROVED"),
+            ReviewVerdict::RequestChanges => ("REQUEST_CHANGES", "CHANGES_REQUESTED"),
+        };
+        let mut payload = json!({"commit_id": head_sha, "event": event});
+        if !trimmed.is_empty() {
+            payload["body"] = json!(body);
+        }
+        if !comments.is_empty() {
+            let items: Vec<_> = comments
+                .iter()
+                .map(|c| {
+                    let side = match c.side {
+                        DiffSide::Old => "LEFT",
+                        DiffSide::New => "RIGHT",
+                    };
+                    json!({"body": c.body, "path": c.path, "line": c.line, "side": side})
+                })
+                .collect();
+            payload["comments"] = json!(items);
+        }
+        let sent = self
+            .0
+            .send("POST", &format!("{pr}/reviews"), Some(payload))?;
+        if sent["commit_id"].as_str() != Some(head_sha)
+            || sent["id"].as_u64().is_none()
+            || sent["state"] != expected
+        {
+            return Err(Error::Other(
+                "GitHub returned an unexpected review response".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The PR with its reviews, runs and source repo; `base` is the target repo's JSON.
     fn full(&self, p: &Project, n: u64, base: &Value) -> Result<MergeRequest> {
         use MergeMethod::*;
@@ -462,48 +529,8 @@ impl Forge for GitHub {
                 head_sha,
                 body,
                 comments,
-            } => {
-                if base_sha.is_empty()
-                    || head_sha.is_empty()
-                    || body.trim().is_empty()
-                    || comments.is_empty()
-                {
-                    return Err(Error::Other(
-                        "A review needs its revision, summary, and comments".into(),
-                    ));
-                }
-                let current = self.0.get(&pr)?;
-                if current["head"]["sha"].as_str() != Some(head_sha)
-                    || current["base"]["sha"].as_str() != Some(base_sha)
-                {
-                    return Err(Error::Other(
-                        "The pull request revision changed. Review the new diff before submitting"
-                            .into(),
-                    ));
-                }
-                let comments: Vec<_> = comments
-                    .iter()
-                    .map(|c| {
-                        let side = match c.side {
-                            DiffSide::Old => "LEFT",
-                            DiffSide::New => "RIGHT",
-                        };
-                        json!({"body": c.body, "path": c.path, "line": c.line, "side": side})
-                    })
-                    .collect();
-                let sent = self.0.send("POST", &format!("{pr}/reviews"), Some(json!({
-                    "commit_id": head_sha, "event": "COMMENT", "body": body, "comments": comments,
-                })))?;
-                if sent["commit_id"].as_str() != Some(head_sha)
-                    || sent["id"].as_u64().is_none()
-                    || sent["state"] != "COMMENTED"
-                {
-                    return Err(Error::Other(
-                        "GitHub returned an unexpected review response".into(),
-                    ));
-                }
-                Ok(())
-            }
+                verdict,
+            } => self.submit_review(&pr, (base_sha, head_sha), body, comments, *verdict),
             MrAction::Resolve {
                 thread_id,
                 resolved,
