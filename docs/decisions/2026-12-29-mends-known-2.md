@@ -68,8 +68,55 @@ transcript file was already missing.
 - To look at: `delete_removes_the_transcript_and_its_folder_and_never_follows_a_path` previously asserted that deleting
   an already-removed transcript returns `Err`; that line now asserts `Ok(())` so missing transcripts count as deleted.
 
+## Surface refresh and identity failures on Issues and model prices
+
+When loading trackers failed, Issues showed the setup screen; refresh failures over cached lists, details, and boards
+vanished silently; and a failed user check let `Only mine` empty the board. On Limits and prices, a failed model load
+still claimed the list was not read yet.
+
+- `JiraView::render`, `render_list`, `IssueView::body`, `render_board`, and `prices_table` now branch on `Known`: a
+  failed initial load shows the error with `Try again` (or an error line for model prices), while a refresh failure
+  over cached data renders a quiet error line above the kept content. `JiraRead::Sources` checks `plugins::list` when
+  no trackers were found so plugin scan errors surface instead of the setup screen.
+- `jira::verified_user` returns `Result<String>` without caching failures, `JiraBoards` carries `me_error` alongside
+  `me` (`#[serde(default)]` for 0.11.3 compatibility), and `Only mine` stays off and greyed with the reason without
+  hiding cards in `matches_filters`.
+- Rejected: discarding cached issues on a refresh failure, or caching a failed user lookup for five minutes.
+- Held by: `JiraView::render`, `JiraView::render_list`, `IssueView::body`, `JiraView::render_board`,
+  `JiraView::current_user_reason`, `jira::verified_user`, `JiraRead::Sources`, `JiraRead::Boards`, and `prices_table`.
+- Watched by: `issues::issues_show_load_error_instead_of_setup_when_trackers_fail`,
+  `issues::issues_keep_cached_data_on_refresh_errors_and_disable_only_mine_without_user`,
+  `jira::tests::verified_user_returns_error_without_caching_failure`, and
+  `usage::a_failed_models_load_says_so_instead_of_not_read_yet`.
+- To look at: when a Jira account exists and reading plugins fails, `JiraRead::Sources` still returns that account;
+  `Only mine` still matches assignees by display name.
+
+## Wait for known machine listings and device status
+
+Machines said `Nothing on it yet` while an online host's listing was unread, counted only one workspace per machine,
+and counted archived missions. Network settings showed remote access as `Off` with a live switch while device status
+was loading or unreadable.
+
+- `work_on` aggregates all loaded workspaces on the machine via `View::scopes_on`, counts only `visible()` missions and
+  deduplicated main repositories, and says `Reading what is on it…` while the host answers and none is loaded yet.
+  `Machines` and `ConnectSheet` observe listing changes so the line updates as soon as listings arrive.
+- `Network::access` disables the switch whenever `devices` is `None`, showing `Reading…` while loading and
+  `Could not be read` after a failure or disconnect.
+- Rejected: fetching unopened remote workspaces eagerly just to display counts on the Machines page.
+- Held by: `machines::work_on`, `View::scopes_on`, `ConnectSheet::new`, and `Network::access`.
+- Watched by: `machines::machines_waits_for_listing_sums_workspaces_and_skips_archived_missions` and
+  `machines::network_settings_holds_access_toggle_while_devices_are_unknown`.
+- To look at: workspaces on a remote machine that have not been opened on this computer are not counted in `work_on`.
+
 ## Small ones
 
 - Refuse closing a mission's sole chat tab in `DocTab::closable` via `dock::chats::only_chat` (leaving second chats and
   main-session chats closable), and show `New chat` in `shell/mission.rs` once the chat index is read and the mission
   has none; watched by `chats::a_mission_s_only_chat_does_not_close_with_the_tab_key`.
+- After dropping unsaved text on a missing file, `FileView::loaded` and `Loose::loaded` leave `Code` and show the
+  missing-file placeholder; reading a directory yields `Content::Folder` so Markdown links to folders report a folder
+  instead of missing (`edits::dropping_unsaved_text_on_a_deleted_file_shows_it_is_gone`,
+  `files::a_markdown_link_to_a_folder_says_it_is_a_folder`,
+  `git::diff::tests::folders_read_as_folder_instead_of_missing`).
+- Drop `!rows.loading()` from `plugins::tab::View::selected` and delete `selected_for_display` so row actions, Copy,
+  and Enter stay live during polling refreshes (`plugins::a_polling_plugin_table_keeps_row_actions_live_during_refresh`).

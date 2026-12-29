@@ -838,3 +838,22 @@ fn work_whose_answer_was_lost_begins_once() {
     let missions = me.sb.git(&me.sb.path("repos/api"), &["worktree", "list"]);
     assert_eq!(missions.lines().count(), 2, "{missions}");
 }
+
+everywhere!(
+    an_unpushed_branch_is_not_folded_into_up_to_date_while_a_local_only_repo_is,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            sb.git(&api, &["switch", "-qc", "feat"]);
+            sb.commit(&api, "local.txt", "hi\n", "Unpushed");
+            let local = common::repo(sb, "local");
+            sb.commit(&local, "note.txt", "only here\n", "Local only");
+            common::pushed(sb, "docs");
+        });
+        me.sees("feat, not pushed");
+        me.sees("2 up to date");
+        me.comes_to("Push button shown for unpushed branch", |look| {
+            look.buttons("Push") == 1
+        });
+    }
+);

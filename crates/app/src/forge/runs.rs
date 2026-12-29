@@ -92,11 +92,16 @@ impl Runs {
             let Some(mr) = branch.mr.loaded(cx) else {
                 continue;
             };
-            if mr.value.is_none() && mr.error.is_none() {
+            if mr.error.is_some() {
+                if mr.value.is_none() {
+                    branch.runs = None;
+                }
                 continue;
             }
-            let mut open = mr.value.iter().flatten();
-            let open = open.find(|mr| mr.state == MrState::Open);
+            let Some(mr) = mr.value.as_ref() else {
+                continue;
+            };
+            let open = mr.as_ref().filter(|mr| mr.state == MrState::Open);
             let of = open.map(|mr| mr.number);
             if branch.runs.as_ref().is_none_or(|(n, _)| *n != of) {
                 let list = forge::pipelines(cx, scope.clone(), repo, of, false);
@@ -212,6 +217,22 @@ mod tests {
         runs.read_with(cx, |r, _| {
             assert_eq!(r.branches.len(), 1);
             assert!(r.branches.contains_key(&feat_str));
+        });
+
+        wait(cx, |cx| {
+            runs.read(cx)
+                .branches
+                .get(&feat_str)
+                .is_some_and(|b| b.mr.loaded(cx).is_some())
+        });
+        cx.run_until_parked();
+        runs.read_with(cx, |r, cx| {
+            let branch = &r.branches[&feat_str];
+            assert!(branch.mr.read(cx).error.is_some());
+            assert!(
+                branch.runs.is_none(),
+                "errored current_mr should not subscribe to pipelines"
+            );
         });
     }
 }

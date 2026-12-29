@@ -479,6 +479,37 @@ everywhere!(what_is_written_while_a_process_is_saved_stays, |place| {
 });
 
 everywhere!(
+    starting_check_on_processes_records_its_verdict_for_the_mission,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = common::mission::topic(sb, &["api"]);
+            common::mark_trusted(sb, &topic.repos[0]);
+            let def = Definition {
+                name: processes::gate::NAME.into(),
+                command: "echo check-green".into(),
+                agents: Agents::Start,
+                ..Default::default()
+            };
+            processes::save(&sb.state, &topic.repos[0], &def).unwrap();
+            of = Some(topic);
+        });
+        let _topic = of;
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.press_tab("Mission");
+        me.sees("1 not run");
+        me.key("secondary-6");
+        me.press_by("check", "Start");
+        me.sees("Finished");
+        me.sees("check-green");
+        me.key("escape");
+        me.sees("1 passed");
+        assert_eq!(me.stands_still().times("not run"), 0);
+    }
+);
+
+everywhere!(
     a_broken_package_json_keeps_check_suggestions_and_manual_add,
     |place| {
         let me = &mut Person::at(place, |sb| {

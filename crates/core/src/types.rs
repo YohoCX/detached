@@ -57,6 +57,9 @@ pub struct RepoStatus {
     pub upstream: Option<String>,
     #[serde(default)]
     pub upstream_gone: bool,
+    /// True when the branch has no live upstream, a remote exists, and HEAD has unpushed commits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpushed: bool,
     pub ahead: u32,
     pub behind: u32,
     pub changes: Vec<FileChange>,
@@ -252,6 +255,7 @@ pub enum Content {
         size: u64,
     },
     Missing,
+    Folder,
     Submodule {
         commit: String,
     },

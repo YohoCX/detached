@@ -14,14 +14,14 @@ use serde::{Deserialize, Serialize};
 use time::{Date, Duration};
 
 use crate::backend;
-use crate::env::{Env, which};
+use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::hash::Sha256;
-use crate::os;
 use crate::proc::{self, pty::CommandBuilder};
 use crate::state::{AppState, Cancel};
 use crate::update::{self, Progress};
 
+mod cli;
 mod probe;
 mod providers;
 mod reach;
@@ -29,6 +29,7 @@ mod reach;
 pub mod testutil;
 pub(crate) mod verify;
 
+pub use cli::find_cli;
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
     parse_antigravity_limits,
@@ -526,19 +527,6 @@ fn check(provider: &Provider, raised: Option<&Version>, blocked: &[Version], v: 
     } else {
         Cli::Ok
     }
-}
-
-/// The configured CLI, the first in an absolute PATH directory, or the installer's default.
-pub fn find_cli(provider: &Provider, setting: Option<&str>, env: &Env) -> Option<PathBuf> {
-    if let Some(path) = setting.filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(path)).filter(|p| p.is_file());
-    }
-    let home = env.vars.iter().find(|(k, _)| k == "HOME");
-    let home = home.map(|(_, v)| PathBuf::from(v)).or_else(os::home_dir);
-    which(provider.cli, &env.path).or_else(|| {
-        let local = home?.join(".local/bin").join(cli_file(provider));
-        local.is_file().then_some(local)
-    })
 }
 
 pub fn installed_cli(core: &AppState, p: &Provider) -> Result<(PathBuf, Env)> {

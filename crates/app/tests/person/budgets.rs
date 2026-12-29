@@ -2,10 +2,11 @@
 //! opens.
 
 use detached_core::git::patch::FilePatch;
+use detached_core::jira;
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
 use detached_core::types::Side;
-use detached_forge_fake::{Kind, Status};
+use detached_forge_fake::{JiraSeed, Kind, Status};
 use kernel::doc::DiffDoc;
 use kernel::plugins::files::PrivateGroup;
 use kernel::ports::Port;
@@ -428,7 +429,7 @@ fn docs_staleness_runs_git_log_only_when_head_moves_and_docs_is_seen() {
             [
                 (
                     "docs/INDEX.md",
-                    "- docs/a.md — src/a.rs — read for a.\n- docs/b.md — src/b.rs — read for b.\n",
+                    "- docs/a.md — src/a.rs — read when a.\n- docs/b.md — src/b.rs — read when b.\n",
                 ),
                 ("docs/a.md", &doc("src/a.rs")),
                 ("docs/b.md", &doc("src/b.rs")),
@@ -449,7 +450,7 @@ fn docs_staleness_runs_git_log_only_when_head_moves_and_docs_is_seen() {
     me.goes_to("Repositories");
     me.press("api");
     me.press_tab("Docs");
-    me.sees("Read for a.");
+    me.sees("Read when a.");
     me.comes_to_rest();
 
     let before = git_logs(me);
@@ -500,6 +501,7 @@ fn editing_one_file_leaves_hidden_tree_and_other_open_tabs_alone() {
     me.key("secondary-d");
     me.sees("a.txt (diff)");
     me.sees("a0");
+    me.press_tab("Files");
     me.press_tab("b.txt");
     me.finds_written("b1");
     me.comes_to_rest();
@@ -591,4 +593,142 @@ fn editing_one_file_leaves_hidden_tree_and_other_open_tabs_alone() {
     );
     me.press("Show the tree");
     me.sees("c.txt");
+}
+
+#[test]
+fn leaving_home_pauses_the_issue_menu_until_back() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (forge, _) = common::make_forge(sb, &sb.path("repos"));
+        forge.seed_jira(JiraSeed::sample());
+        jira::save_account(&sb.state, crate::issues::account(&forge)).unwrap();
+        of = Some(forge);
+    });
+    let forge = of.unwrap();
+    let jira_hits = || {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.starts_with("/jira-cloud/"))
+            .count()
+    };
+
+    me.sees("From an issue");
+    me.comes_to("issue menu did not load", |_| jira_hits() > 0);
+    me.stands_still();
+
+    me.goes_to("History");
+    me.stands_still();
+    let before = jira_hits();
+    me.waits(65);
+    me.comes_back();
+    me.stands_still();
+    assert_eq!(
+        jira_hits(),
+        before,
+        "hidden Home Field refreshed Jira on window activation"
+    );
+
+    me.goes_to("Home");
+    me.comes_to("Home did not refresh Jira on return", |_| {
+        jira_hits() > before
+    });
+}
+
+#[test]
+fn mission_waits_for_mr_before_pipelines_and_ignores_local_commits() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut t = topic(sb, &["api"]);
+        t.open_mr(sb, 0, 1, &[("test", Status::Success)]);
+        of = Some(t);
+    });
+    let topic = of.unwrap();
+
+    me.goes_to("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.sees("Checks passed, ready to merge");
+    me.stands_still();
+
+    let reqs = topic.forge.requests();
+    assert!(
+        reqs.iter()
+            .any(|r| r.path.ends_with("/merge_requests/1/pipelines")),
+        "expected MR pipelines request: {reqs:?}"
+    );
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| r.path.ends_with("/pipelines") && !r.path.contains("/merge_requests/")),
+        "mission fetched branch pipelines before current_mr settled: {reqs:?}"
+    );
+
+    me.comes_to_rest();
+    let before = topic.forge.requests().len();
+    let tree = topic.trees[0].clone();
+    let tree_str = tree.display().to_string();
+    me.sb.commit(&tree, "local.txt", "wip\n", "Local wip");
+    let task = me
+        .cx
+        .update(|_, cx| kernel::invalidate::status(cx, &tree_str));
+    me.cx.foreground_executor().block_test(task);
+    let cx = me.cx.clone();
+    me.comes_to("status did not see local commit", |_| {
+        cx.read(|cx| {
+            Repo::get(cx, &tree_str)
+                .and_then(Repo::status)
+                .is_some_and(|s| s.ahead == 1)
+        })
+    });
+    me.comes_to_rest();
+    let after = topic.forge.requests();
+    assert_eq!(
+        after.len(),
+        before,
+        "local unpushed commit hit the forge: {:?}",
+        &after[before..]
+    );
+}
+
+#[test]
+fn a_read_only_turn_does_not_recheck_unchanged_repos() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let t = topic(sb, &["api", "web"]);
+        let peer = sb.path("peer-api");
+        let at = peer.display().to_string();
+        sb.git(&t.repos[0], &["worktree", "add", "-qb", "peer", &at]);
+        sb.commit(&peer, "src/retry.rs", "peer\n", "Peer change");
+        sessions::adopt(&sb.state, &t.ws, "Peer", &[at]).unwrap();
+        of = Some(t);
+    });
+    let _topic = of;
+    me.sizes(1600., 1000.);
+    me.goes_to("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.sees("What should we work on");
+    me.sees("1 conflict in api");
+    me.press_field("Message");
+    me.says("Start\nfake: say Ready");
+    me.hears("Ready");
+    me.cannot("Send");
+    me.comes_to_rest();
+
+    me.press_field("Message");
+    let before = me.gits().len();
+    me.says("Question\nfake: say Just answering");
+    me.hears("Just answering");
+    me.cannot("Send");
+    me.stands_still_for(1500);
+    me.comes_to_rest();
+    let ran = me.gits().split_off(before);
+    let all = ran.join("\n");
+    let count = |cmd: &str| ran.iter().filter(|c| c.starts_with(cmd)).count();
+    let merges = ran.iter().filter(|c| c.contains("merge-tree")).count();
+    assert_eq!(count("git status"), 0, "ran git status:\n{all}");
+    assert_eq!(count("git update-ref"), 2, "duplicate refs:\n{all}");
+    assert_eq!(count("git diff"), 0, "ran git diff:\n{all}");
+    assert_eq!(merges, 0, "read-only turn ran merge-tree:\n{all}");
 }

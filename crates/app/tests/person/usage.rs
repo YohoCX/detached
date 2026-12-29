@@ -297,6 +297,40 @@ fn custom_dates_hold_refresh_while_invalid() {
     me.press("Refresh");
 }
 
+everywhere!(
+    a_failed_models_load_says_so_instead_of_not_read_yet,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let blocked = sb.state.data_dir.join("runs").join("usage");
+            fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+            fs::write(&blocked, "").unwrap();
+        });
+        me.goes_to("Usage");
+        me.press("Prices");
+        me.sees("Could not read the list of models:");
+        let look = me.stands_still();
+        assert_eq!(
+            look.times("The list of models is not read yet"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(
+            look.times("A model is listed here after its first turn"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(
+            look.times("Could not read the list of models:"),
+            1,
+            "{}",
+            look.describe()
+        );
+    }
+);
+
 #[test]
 fn a_slow_machine_does_not_hold_back_local_usage_or_double_count_cache() {
     let me = &mut Person::at(Place::OtherMachine, |sb| {

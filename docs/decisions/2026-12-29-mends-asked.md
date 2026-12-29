@@ -95,6 +95,26 @@ times a second, and the client eagerly fetched council history for every reposit
 To look at: verify every field in `Rest` has an observer in `remote::host::observe` that sets `other` so no
 silent update waits for another subsystem to change, and verify `#[serde(flatten)]` keeps exact wire parity.
 
+## Skip duplicate turn-end refs and status refreshes for unchanged repos
+
+At the end of an agent turn, every repository in the mission wrote a second snapshot ref, checked turn-ref
+pruning, and triggered `invalidate::status_in` even when no working-tree files changed, re-running `git status`,
+acceptance previews, and overlap checks across untouched repositories.
+
+- `git::snapshot::snapshot_after` skips locking, `git update-ref`, and pruning when the computed end tree matches
+  the turn-start tree already pinned at turn start. `Session::apply_turn_changes` calls `invalidate::status_in`
+  only when `end != start` (diffing and `Docs::read` were already gated on changes).
+- Rejected: skipping the turn-end tree check based on tool names (misses bash, hooks, and external edits), and
+  combining `list_changes` with `compare_line_counts` into one `--raw --numstat` diff (the two use different
+  `--ignore-submodules=all` and `--diff-algorithm=histogram` flags and run only when files changed).
+- Rule: `core::git::snapshot::snapshot_after`, `kernel::session::events::turn_changes`,
+  `kernel::session::events::Session::apply_turn_changes`.
+- Tests: `kernel::session::tests::an_unchanged_turn_skips_duplicate_refs_and_status_refreshes`,
+  `person::budgets::a_read_only_turn_does_not_recheck_unchanged_repos`.
+
+To look at: a turn that only stages, commits, or switches branches without changing working-tree files now relies
+on the file watcher to refresh repository status (same as edits made outside a turn).
+
 ## Small ones
 
 - Overlap checks short-circuit before reading worksets or running git when no peer mission shares a repository

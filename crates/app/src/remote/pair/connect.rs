@@ -9,6 +9,7 @@ use futures::channel::oneshot;
 use gpui_kit::{AppContext, AsyncApp, Context, Entity, Subscription, Task, Window};
 use kernel::calls::{Machine, Pipe};
 use kernel::remote::{LinkState, Remote, knock};
+use kernel::workspace::Workspace;
 use kit::input::{InputEvent, InputState};
 
 use super::super::{
@@ -160,6 +161,7 @@ impl ConnectSheet {
             InputEvent::Change if this.faults[1].take().is_some() => cx.notify(),
             _ => {}
         });
+        let listings_sub = Workspace::observe_listings(cx, |_, cx| cx.notify());
         code_input.update(cx, |code, cx| code.select_all(window, cx));
         Self {
             code_input,
@@ -169,7 +171,7 @@ impl ConnectSheet {
             _knock_task: None,
             _tick_task: None,
             _remote_sub: None,
-            _input_subs: vec![code_sub, name_sub],
+            _input_subs: vec![code_sub, name_sub, listings_sub],
         }
     }
 

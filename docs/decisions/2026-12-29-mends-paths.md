@@ -126,3 +126,13 @@ To look at: `crates/app/src/repos/list/rows.rs` still trims folders with `trim_e
   (`reads_manifest_and_chunks_for_report_with_subfolder_image`).
 - Linked worktree discovery normalizes nested branch names with `super::files::slashed` in
   `core::git::discovery::add_linked` (`linked_worktrees_under_nested_branches_keep_forward_slashes`).
+- Windows CLI PATH checks in `core::owner::on_path` and `path_with` share `same_entry` (case-insensitive, trailing `\`
+  trimmed on Windows; exact on Unix; `path_entries_match_case_and_trailing_backslashes_only_on_windows`).
+- Windows `core::os::reveal_path` rewrites `\\?\UNC\` to `\\` only in Explorer's `/select` arg (`explorer_select_arg`),
+  leaving `os::canonical` UNC paths intact, and `core::plugins` uses `os::canonical` instead of raw `canonicalize`
+  (`explorer_select_arg_rewrites_verbatim_unc_paths`,
+  `install_copies_the_folder_without_its_git_off_and_records_its_source`).
+- Configured agent CLI paths expand leading `~/` or `~\` via `HOME`/`USERPROFILE` in `core::adapters::cli::find_cli`,
+  keeping the setting as typed (`a_configured_cli_path_opens_a_leading_tilde_from_home`).
+- Local Council `owner_findings` and `ready_fixes` resolve aliases across local workspaces via `View::local_key`
+  (`owner_findings_match_symlink_aliases_across_local_workspaces_and_remote_windows`).

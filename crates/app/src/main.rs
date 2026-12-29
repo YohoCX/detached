@@ -164,7 +164,9 @@ fn main() {
         owner::watch_window_close(headless, cx);
         // Before the window: the tabs it restores start their shells as it opens.
         if let Some(bound) = bound {
-            let read = |q: &str, cx: &mut App| host::query(cx, &Identity::owner(), q);
+            let read = |scope: kernel::calls::ScopeId, q: &str, cx: &mut App| {
+                host::query_in(cx, scope, &Identity::owner(), q)
+            };
             if let Err(e) = owner::attach(bound, read, cx) {
                 fail(e);
             }

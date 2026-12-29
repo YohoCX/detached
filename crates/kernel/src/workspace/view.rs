@@ -73,6 +73,14 @@ impl<'a> View<'a> {
             .is_some_and(|source| source.loaded)
     }
 
+    /// Known workspaces on `scope`'s machine.
+    pub fn scopes_on(self, scope: &ScopeId) -> impl Iterator<Item = &'a ScopeId> {
+        self.sources
+            .0
+            .keys()
+            .filter(move |id| id.machine == scope.machine)
+    }
+
     pub fn repos(self) -> &'a [RepoInfo] {
         &self.source().repos
     }
@@ -213,6 +221,17 @@ impl<'a> View<'a> {
                     .map(|m| m.repo.as_str())
             });
         self.path_key_in(scope, main.unwrap_or(key))
+    }
+
+    pub(crate) fn local_key<'p>(self, path: &'p str) -> &'p str
+    where
+        'a: 'p,
+    {
+        self.sources
+            .0
+            .iter()
+            .find_map(|(id, s)| id.is_local().then(|| s.aliases.get(path)).flatten())
+            .map_or(path, String::as_str)
     }
 
     pub(crate) fn local_has(self, workspace: &str, repo: &str) -> bool {

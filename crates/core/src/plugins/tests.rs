@@ -401,13 +401,19 @@ fn install_copies_the_folder_without_its_git_off_and_records_its_source() {
             .mode();
         assert_eq!(mode & 0o111, 0o111);
     }
-    let source = src.canonicalize().unwrap().display().to_string();
+    let source = crate::os::canonical(&src).unwrap().display().to_string();
+    assert!(!source.starts_with(r"\\?\"), "{source}");
     assert_eq!(
         block(&sb),
         json!({"global": {"local-postgres": {"on": false, "source": source}}, "workspaces": {}})
     );
-    let (files, links) = store::read_capped(&src.canonicalize().unwrap(), MAX).unwrap();
+    let (files, links) = store::read_capped(&crate::os::canonical(&src).unwrap(), MAX).unwrap();
     assert_eq!(p.hash, store::hash(&files, &links));
+    update(&sb.state, &p, &src).unwrap();
+    assert_eq!(
+        block(&sb)["global"]["local-postgres"]["source"],
+        json!(source)
+    );
 }
 
 #[test]
