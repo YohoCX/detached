@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{App, Entity, Global, Task, Window};
+use gpui_kit::{App, Entity, Global, Task, WeakEntity, Window};
 use kernel::blocking;
 use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
@@ -12,7 +12,8 @@ use kernel::workspace::Workspace;
 
 use super::{Session, document_id};
 use crate::dock::{
-    add_terminal, remove_doc, save_current, terminal_opened, terminal_tabs, terminals_seen,
+    DocTab, add_terminal, remove_doc, save_current, save_tab, terminal_opened, terminal_tabs,
+    terminals_seen,
 };
 
 /// What was asked of the machines and their lists may not show yet.
@@ -93,6 +94,60 @@ pub(super) fn end(scope: &Scope, shell: HostedPty, cx: &mut App) -> Task<()> {
             });
         }
     })
+}
+
+/// Names `shell` on its host; tells and reverts `tab` when the host does not confirm it.
+pub(super) fn rename(
+    scope: Option<Scope>,
+    shell: HostedPty,
+    tab: WeakEntity<DocTab>,
+    title: Option<String>,
+    was: Option<String>,
+    cx: &mut App,
+) {
+    if let Some(scope) = &scope
+        && !scope.id().is_local()
+        && scope.is_connected()
+        && pty::shells(scope.id(), cx).is_none()
+    {
+        return;
+    }
+    let done = match scope {
+        Some(scope) => {
+            let call = scope.name_pty(cx, &shell, title.clone());
+            cx.spawn(async move |_| match call.await {
+                WriteOutcome::Confirmed(()) => None,
+                WriteOutcome::Refused(e) => Some(e.to_string()),
+                WriteOutcome::Unknown => Some("the host did not confirm the rename".into()),
+            })
+        }
+        None => Task::ready(Some("Its machine is not connected".into())),
+    };
+    kernel::spawn(cx, async move |cx| {
+        let Some(why) = done.await else {
+            return;
+        };
+        cx.update(|cx| {
+            kernel::activity::say(format!("Could not rename terminal: {why}"), true, cx);
+            if let Some(tab) = tab.upgrade() {
+                let reverted = tab.update(cx, |tab, cx| {
+                    let still =
+                        matches!(&tab.doc, Doc::Terminal { title: now, .. } if *now == title);
+                    if still {
+                        tab.doc
+                            .set_terminal_title(was.as_deref().unwrap_or_default());
+                        cx.notify();
+                    }
+                    still
+                });
+                if reverted {
+                    save_tab(&tab, cx);
+                }
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 /// The shell of a tab, once its machine has opened it.

@@ -124,17 +124,14 @@ impl Sheet {
         let work = scope.edit_session(cx, edit);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let done = work.await;
-            _ = this.update_in(cx, |s, window, cx| {
+            _ = this.update_in(cx, |s, _, cx| {
                 match done {
                     Ok(set) => {
                         s.form = None;
                         if Workspace::get(cx).scope().id() == scope.id()
                             && let Some(set) = set
                         {
-                            Workspace::global(cx).update(cx, |w, cx| {
-                                w.select_saved_session(scope.id(), &set.id, cx)
-                            });
-                            crate::files::show_tree(window, cx);
+                            crate::files::show_tree_in(scope.id().clone(), set.id, cx);
                         }
                     }
                     Err(e) => {

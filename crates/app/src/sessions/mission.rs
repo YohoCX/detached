@@ -24,6 +24,7 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
+use kernel::own::{owned, set_own, take_own};
 use kernel::resource::{Interest, Known};
 use kernel::ui_state;
 use kernel::workset;
@@ -77,6 +78,30 @@ pub(super) fn set_folded(name: &str, folded: bool, cx: &mut App) {
         cx.default_global::<Opened>().0.insert(slot);
     }
     cx.refresh_windows();
+}
+
+/// The task of a mission whose answer is written as soon as that mission shows.
+struct Answers(ScopeId, String, u32);
+
+pub(crate) fn answer(scope: ScopeId, mission: String, task: u32, cx: &mut App) {
+    let win = Workspace::window_of(&scope, cx);
+    let put = move |cx: &mut App| set_own(Answers(scope, mission, task), cx);
+    match win {
+        Some(win) => cx.at_window(Some(win), put),
+        None => put(cx),
+    }
+}
+
+/// Drops a pending Answer handoff once this window shows another workspace, mission or page.
+pub(crate) fn sync_answer(page: Option<&crate::pages::Page>, cx: &mut App) {
+    let Some(Answers(of, mission, _)) = owned::<Answers>(cx) else {
+        return;
+    };
+    let w = Workspace::get(cx);
+    let on = page.is_none_or(|p| p.id == crate::pages::MISSION && w.session_id() == *mission);
+    if w.scope_id() != of || !on {
+        take_own::<Answers>(cx);
+    }
 }
 
 /// The panel's first tab.
@@ -322,6 +347,32 @@ impl Mission {
         let rows: Vec<_> = rows.chain(failed).collect();
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
+
+    fn asked(&self, cx: &mut App) -> Option<(ScopeId, String, u32)> {
+        let Answers(of, mission, task) = owned::<Answers>(cx)?;
+        if *of != self.tasks.of || *mission != self.tasks.mission {
+            return None;
+        }
+        let waiting = self.tasks.waiting(*task, cx)?;
+        let Answers(of, mission, task) = take_own::<Answers>(cx)?;
+        waiting.then_some((of, mission, task))
+    }
+
+    fn tell_asked(
+        &mut self,
+        of: &ScopeId,
+        mission: &str,
+        id: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.tasks.of == *of
+            && self.tasks.mission == mission
+            && crate::pages::is_open(crate::pages::MISSION, window, cx);
+        if here && self.tasks.waiting(id, cx) == Some(true) {
+            self.tasks.tell(id, window, cx);
+        }
+    }
 }
 
 /// Follows a mission until there is something in it to show.
@@ -368,10 +419,10 @@ impl Render for Mission {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The chat that comes takes the keyboard.
         if !chat_comes(cx)
-            && let Some(task) = self.tasks.asked(cx)
+            && let Some((of, mission, task)) = self.asked(cx)
         {
             cx.defer_in(window, move |this, window, cx| {
-                this.tasks.tell(task, window, cx)
+                this.tell_asked(&of, &mission, task, window, cx)
             });
         }
         let next = self.next(cx);
