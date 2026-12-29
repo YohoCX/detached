@@ -72,6 +72,18 @@ pub struct Run {
     pub results: Vec<(Selection, Action, Outcome)>,
     #[serde(default)]
     pub drafts: HashMap<String, Draft>,
+    /// The messages that are written again, for when no new one comes.
+    #[serde(skip)]
+    replaced: HashMap<String, draft::Message>,
+}
+
+impl Run {
+    fn put_back(&mut self, checkout: &str) {
+        match self.replaced.remove(checkout) {
+            Some(was) => _ = self.drafts.insert(checkout.into(), Draft::Ready(was)),
+            None => _ = self.drafts.remove(checkout),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -144,7 +156,10 @@ pub(crate) fn start_draft(
     let core = crate::core(cx).clone();
     let op = core.ops.id();
     run.update(cx, |r, cx| {
-        r.drafts.insert(checkout.clone(), Draft::Running(op));
+        let was = r.drafts.insert(checkout.clone(), Draft::Running(op));
+        if let Some(Draft::Ready(message)) = was {
+            r.replaced.insert(checkout.clone(), message);
+        }
         cx.notify();
     });
     cx.global_mut::<Runs>();
@@ -195,10 +210,11 @@ pub(crate) fn start_draft(
                     }
                     match result {
                         Ok(message) => {
+                            r.replaced.remove(&checkout);
                             r.drafts.insert(checkout, Draft::Ready(message));
                         }
                         Err(error) => {
-                            r.drafts.remove(&checkout);
+                            r.put_back(&checkout);
                             cx.notify();
                             return Err(error);
                         }
@@ -217,7 +233,7 @@ pub(crate) fn cancel_draft(cx: &mut App, scope: &ScopeId, id: &str, checkout: &s
     run(cx, scope, id).update(cx, |r, cx| {
         if matches!(r.drafts.get(checkout), Some(Draft::Running(current)) if *current == op) {
             Activity::cancel_op(op, cx);
-            r.drafts.remove(checkout);
+            r.put_back(checkout);
             cx.notify();
         }
     });
@@ -399,6 +415,22 @@ mod tests {
                 matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web)
             );
         });
+    }
+
+    #[test]
+    fn a_message_written_again_stands_until_the_new_one_comes() {
+        let was: draft::Message = serde_json::from_value(serde_json::json!({
+            "staged": { "tree": "1", "head": "2" }, "text": "Mend it", "stale": true,
+        }))
+        .unwrap();
+        let mut run = Run::default();
+        run.drafts.insert("api".into(), Draft::Running(1));
+        run.replaced.insert("api".into(), was.clone());
+        run.put_back("api");
+        assert!(run.drafts.get("api") == Some(&Draft::Ready(was)));
+        run.drafts.insert("web".into(), Draft::Running(2));
+        run.put_back("web");
+        assert!(!run.drafts.contains_key("web"));
     }
 
     #[gpui::test]

@@ -11,14 +11,25 @@ use super::Mission;
 use super::facts::set;
 
 impl Mission {
-    /// Has a message written for each repository with staged files.
-    pub(super) fn write_message(&mut self, cx: &mut Context<Self>) {
+    /// Has a message written for each repository with staged files; one that has its message is
+    /// left out, unless `all` are to be written again.
+    pub(super) fn write_message(&mut self, all: bool, cx: &mut Context<Self>) {
         let Some(id) = set(cx).map(|set| set.id.clone()) else {
             return;
         };
         let scope = Workspace::get(cx).scope().clone();
+        let run = acceptance::peek(cx, scope.id(), &id);
+        let has = |repo: &str| match run.and_then(|run| run.drafts.get(repo)) {
+            Some(Draft::Running(_)) => true,
+            Some(Draft::Ready(message)) => !all && !message.stale,
+            None => false,
+        };
         let facts = self.facts.read(cx);
-        for row in facts.repos.iter().filter_map(|r| facts.row(&r.path, cx)) {
+        let lacking: Vec<_> = (facts.repos.iter())
+            .filter(|repo| !has(&repo.path))
+            .filter_map(|repo| facts.row(&repo.path, cx))
+            .collect();
+        for row in lacking {
             if let (Ok(Some(staged)), Some(selection)) = (&row.staged, row.selection()) {
                 let done = scope.draft_commit_message(cx, id.clone(), selection, staged.clone());
                 super::acts::report(done, cx);
@@ -74,7 +85,7 @@ impl Mission {
         if bodies.is_empty() {
             bodies.push(empty("Nothing was written.").into_any_element());
         }
-        let again = cx.listener(|this, _, _, cx| this.write_message(cx));
+        let again = cx.listener(|this, _, _, cx| this.write_message(true, cx));
         let view = cx.entity();
         let close = move |_: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| {

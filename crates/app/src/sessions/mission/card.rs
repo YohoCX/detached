@@ -287,7 +287,7 @@ pub(super) fn git(view: Entity<Mission>) -> impl IntoElement {
             },
         );
         let message = act("message", "Write a commit message", &view, |this, _, cx| {
-            this.write_message(cx);
+            this.write_message(false, cx);
         });
         let commit = item("commit", "Ask the agent to commit");
         let commit = commit.on_click(|_, cx| {
