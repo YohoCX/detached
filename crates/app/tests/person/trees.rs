@@ -101,6 +101,7 @@ everywhere!(
             let kept = kept.join("sessions").join(&topic.set.id);
             let mut set = serde_json::to_value(&topic.set).unwrap();
             set["members"][1]["stage"] = "pending".into();
+            set["members"][1]["state"] = "provisioning".into();
             set["members"][1]["error"] = "The branch is taken".into();
             fs::write(kept.join("manifest.json"), set.to_string()).unwrap();
             let api = topic.repos[0].display().to_string();
