@@ -333,6 +333,27 @@ mod tests {
     }
 
     #[test]
+    fn worktrees_of_a_repository_whose_git_is_a_file_are_listed() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let [main, tree] = ["work/api", "trees/side"].map(|p| sb.path(p));
+        fs::create_dir_all(&main).unwrap();
+        fs::create_dir_all(sb.path("kept")).unwrap();
+        let git = sb.path("kept/api.git").display().to_string();
+        sb.git(&main, &["init", "-q", "--separate-git-dir", &git]);
+        sb.commit(&main, "a.txt", "a", "a");
+        let at = tree.display().to_string();
+        sb.git(&main, &["worktree", "add", "-qb", "side", &at]);
+        let work = sb.path("work").display().to_string();
+        let (_, repos) = sb.state.add_folder_in(None, work, false).unwrap();
+        let listed: Vec<_> = (repos.iter())
+            .map(|r| (crate::os::real(Path::new(&r.path)), r.worktree_of.clone()))
+            .collect();
+        let real = crate::os::real(&tree);
+        let of = Some(main.display().to_string());
+        assert_eq!(listed, [(crate::os::real(&main), None), (real, of)]);
+    }
+
+    #[test]
     fn main_checkouts_of_one_name_get_folders_until_they_differ() {
         let repo = |path: &str, name: &str, worktree_of: Option<&str>| RepoInfo {
             path: path.into(),
