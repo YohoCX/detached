@@ -166,10 +166,6 @@ impl ResultPane {
         }
     }
 
-    pub(super) fn mark(&self) -> Option<&MarkId> {
-        self.mark.as_ref()
-    }
-
     pub(super) fn keep_stopped(&mut self) {
         self.stopped.extend(self.mark.clone());
     }

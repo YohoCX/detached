@@ -34,13 +34,15 @@ impl Code {
         cx: &mut Context<Self>,
     ) -> Task<bool> {
         if self.saving {
-            let (tell, saved) = oneshot::channel::<()>();
+            let (tell, saved) = oneshot::channel();
             self.waiting.push(tell);
             return kernel::spawn_entity_or(
                 cx,
                 || false,
                 async move |this, cx| {
-                    _ = saved.await;
+                    if saved.await != Ok(true) {
+                        return false;
+                    }
                     match this.update(cx, |c, cx| c.save(resource, cx)) {
                         Ok(again) => again.await,
                         Err(_) => false,
@@ -81,7 +83,6 @@ impl Code {
                         });
                     }
                     c.saving = false;
-                    c.waiting.clear();
                     let result = match result {
                         WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
                             let current = c.text(cx);
@@ -99,6 +100,9 @@ impl Code {
                         WriteOutcome::Refused(e) => Err(e.to_string()),
                         WriteOutcome::Unknown => Err("The host did not confirm the save.".into()),
                     };
+                    for tell in c.waiting.drain(..) {
+                        _ = tell.send(result.is_ok());
+                    }
                     if let Err(e) = &result {
                         say_save_error(e, cx);
                     }

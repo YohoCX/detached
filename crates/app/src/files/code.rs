@@ -47,8 +47,8 @@ pub(super) struct Code {
     edit: Option<bool>,
     dirty: bool,
     saving: bool,
-    /// Saves asked for during a save.
-    waiting: Vec<oneshot::Sender<()>>,
+    /// Saves asked for during a save; each hears whether that one went well.
+    waiting: Vec<oneshot::Sender<bool>>,
     kept: Option<Draft>,
     disk: Option<String>,
     external: Option<Option<String>>,

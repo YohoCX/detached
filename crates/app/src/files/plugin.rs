@@ -66,6 +66,8 @@ pub(super) struct PluginFile {
     split_size: Option<f32>,
     width: Option<Pixels>,
     running: bool,
+    /// What the last run was asked for; others may go before it.
+    asked: Option<MarkId>,
     takers_task: Task<()>,
     read_task: Task<()>,
     env_task: Task<()>,
@@ -116,6 +118,7 @@ impl PluginFile {
             split_size: None,
             width: None,
             running: false,
+            asked: None,
             takers_task: Task::ready(()),
             read_task: Task::ready(()),
             env_task: Task::ready(()),
@@ -388,7 +391,7 @@ impl PluginFile {
         let (Some(file), Some(plugin)) = (self.file.clone(), self.chosen.clone()) else {
             return;
         };
-        if self.running && self.pane.read(cx).mark() == mark.as_ref() {
+        if self.running && self.asked == mark {
             return;
         }
         let stopped = self.running;
@@ -397,6 +400,7 @@ impl PluginFile {
             self.pane.update(cx, |p, _| p.keep_stopped());
         }
         self.running = true;
+        self.asked = mark.clone();
         self.side.shows_result = true;
         self.pane.update(cx, |p, cx| p.start(mark.clone(), cx));
         self.poll_waiting(file.scope.clone(), plugin.id.clone(), cx);

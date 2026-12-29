@@ -275,7 +275,12 @@ impl Processes {
             .child(
                 button("processes.save", "Save")
                     .main()
-                    .disabled(f.saving)
+                    .disabled(
+                        f.saving
+                            || f.editing
+                                .as_ref()
+                                .is_some_and(|d| self.busy.contains(&d.name)),
+                    )
                     .grey((!f.valid(cx)).then_some("Fill in what it needs first"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx))),
             )
