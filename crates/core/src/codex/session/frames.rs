@@ -320,7 +320,7 @@ impl Live {
     }
 }
 
-pub(super) fn apply_usage(
+pub(in crate::codex) fn apply_usage(
     prev: &mut Option<(u64, u64, u64)>,
     turn_tokens: &mut Option<(u64, u64)>,
     turn_cache_read: &mut Option<u64>,
