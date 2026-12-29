@@ -80,10 +80,10 @@ fn a_table_saved_again_leaves_the_earlier_one() {
     me.press("All");
     me.press("Save as CSV");
     me.picks_file(to.clone());
-    me.sees("Saved ");
+    me.sees("detached-usage-all-provider (2).csv");
     let read = |name: &str| fs::read_to_string(to.join(name)).unwrap();
     assert_eq!(read("detached-usage-all-provider.csv"), "kept");
-    assert!(read("detached-usage-all-provider 2.csv").contains("claude"));
+    assert!(read("detached-usage-all-provider (2).csv").contains("claude"));
 }
 
 everywhere!(usage_is_counted_by_the_prices_one_sets, |place| {
