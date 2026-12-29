@@ -10,10 +10,11 @@ use kernel::chat::Preparing;
 use kit::Tone;
 use kit::basis::column;
 use kit::controls::button;
-use kit::patterns::{bubble, happened};
+use kit::patterns::happened;
 use kit::tokens::{space, width};
 
 use super::ChatView;
+use super::outgoing::on_its_way;
 
 impl ChatView {
     pub(super) fn preparing(
@@ -22,10 +23,14 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let said = preparing.messages.iter().enumerate().map(|(i, held)| {
-            let text = held.text.clone();
-            let said = bubble(("chat.held", i), format!("You: {text}")).child(text);
+            let files: Vec<_> = held.chips.iter().map(|c| c.name.as_str()).collect();
+            let said = on_its_way(("chat.held", i), held.text.clone(), files.join(", "));
             div().flex().justify_end().child(said)
         });
+        let on_way = self.on_way(cx).into_iter().enumerate();
+        let on_way: Vec<_> = on_way
+            .map(|(i, entry)| self.outgoing_row(i, &entry, cx))
+            .collect();
         let names = preparing.repos.join(", ");
         let line =
             match &preparing.error {
@@ -50,6 +55,6 @@ impl ChatView {
             .overflow_y_scroll()
             .px(space::MD)
             .pt(space::XL)
-            .child(talk.children(said).child(line))
+            .child(talk.children(said).children(on_way).child(line))
     }
 }

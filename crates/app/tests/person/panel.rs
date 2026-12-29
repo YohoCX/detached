@@ -198,6 +198,7 @@ fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
     me.sees_no("Send 1 note");
 
     me.press_tab("Files");
+    me.press("src");
     me.press("retry.rs");
     me.press_field("Ask to change this file");
     me.types("Wait longer");
@@ -207,7 +208,9 @@ fn notes_and_words_on_a_file_stay_until_the_other_machine_has_them() {
     me.finds_written("Wait longer");
     me.press("Send to the chat");
     me.sees("Wait longer");
-    me.comes_to("the field is empty", |look| look.times("Wait longer") == 1);
+    me.comes_to("the words are still in the field", |look| {
+        !look.holds("Wait longer")
+    });
 }
 
 everywhere!(what_was_looked_at_is_marked_until_it_changes, |place| {

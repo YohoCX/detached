@@ -8,7 +8,7 @@ use detached_core::{api, sessions};
 
 use crate::common;
 use crate::common::mission::topic;
-use crate::hand::{Person, everywhere};
+use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(
@@ -255,3 +255,18 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+#[test]
+fn a_mission_on_a_slow_machine_opens_when_it_comes() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.news_is_late();
+    me.press("api");
+    me.key("secondary-n");
+    me.types("Retry payments\nfake: first begun say ok; say Payments wait");
+    me.key("enter");
+    me.agent_makes("begun");
+    me.waits(13);
+    me.sees("The mission has started on Home");
+    me.news_comes();
+    me.sees("Payments wait");
+}
