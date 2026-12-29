@@ -30,9 +30,9 @@ pub struct Entry {
     /// The owner's or the agent's title, over the one its first message gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The title is the owner's, so the agent keeps it.
+    /// The agent gave the title; any other is taken for the owner's, also one of 0.11.3.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub named: bool,
+    pub by_agent: bool,
     /// The tokens in its context after its last answer, and how many there can be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<(u64, u64)>,
@@ -220,15 +220,15 @@ fn archive_where(core: &AppState, pred: impl Fn(&Entry) -> bool) -> Result<()> {
 
 /// Titles chat `id` with the first line of its owner's `title`.
 pub fn retitle(core: &AppState, id: &str, title: &str) -> Result<String> {
-    put_title(core, id, title, true)
+    put_title(core, id, title, false)
 }
 
 /// The same for the agent's `title`, refused once the owner gave one.
 pub fn retitle_by_agent(core: &AppState, id: &str, title: &str) -> Result<String> {
-    put_title(core, id, title, false)
+    put_title(core, id, title, true)
 }
 
-fn put_title(core: &AppState, id: &str, title: &str, named: bool) -> Result<String> {
+fn put_title(core: &AppState, id: &str, title: &str, by_agent: bool) -> Result<String> {
     let Some(line) = title.lines().map(str::trim).find(|l| !l.is_empty()) else {
         return Err(Error::Other("Give the conversation a title".into()));
     };
@@ -236,9 +236,9 @@ fn put_title(core: &AppState, id: &str, title: &str, named: bool) -> Result<Stri
     let mut free = true;
     edit_when(core, |all| {
         let entry = all.entry(id.into()).or_default();
-        free = named || !entry.named;
+        free = !by_agent || entry.by_agent || entry.title.is_none();
         if free {
-            (entry.title, entry.named) = (Some(title.clone()), named);
+            (entry.title, entry.by_agent) = (Some(title.clone()), by_agent);
         }
         free
     })?;
@@ -488,6 +488,10 @@ mod tests {
         assert!(agent("Again").unwrap_err().to_string().contains("owner"));
         let title = super::index(&sb.state)["a"].title.clone();
         assert_eq!(title.as_deref(), Some("Mine"));
+
+        let old = r#"{"b": {"title": "Of 0.11.3"}}"#;
+        std::fs::write(sb.state.data_dir.join(super::FILE), old).unwrap();
+        assert!(super::retitle_by_agent(&sb.state, "b", "Again").is_err());
     }
 
     #[test]
