@@ -570,7 +570,8 @@ fn loading_and_failed_searches_never_claim_empty_or_offer_new_mission() {
     // Seed one recent file so `nav::recent` checks it asynchronously on the blocking pool.
     me.key("secondary-p");
     me.types("Retry.rs");
-    me.press_line("Retry.rs");
+    me.comes_to("Retry.rs did not show", |l| l.buttons("Retry.rs") > 0);
+    me.key("enter");
     me.finds_written("fn retry()");
     let held = me.has_no_free_thread();
     me.key("secondary-p");
