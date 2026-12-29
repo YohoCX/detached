@@ -1040,8 +1040,7 @@ everywhere!(
     |place| {
         let mut of = None;
         let me = &mut Person::at(place, |sb| {
-            let mut topic = topic(sb, &["api"]);
-            topic.open_mr(sb, 0, 142, &[("test", Status::Running)]);
+            let topic = topic(sb, &["api"]);
             common::mark_trusted(sb, &topic.repos[0]);
             of = Some(topic);
         });
@@ -1053,12 +1052,11 @@ everywhere!(
             let act = json!({"action": action, "args": args}).to_string();
             format!("act {}", act.replace(';', "\\u003b"))
         };
-        let watch = act("watch", json!({"repo": repo}));
         let track = act(
             "track",
             json!({"items": [{
                 "title": "Parse invoices",
-                "brief": format!("fake: {watch}; wait never"),
+                "brief": "fake: wait never",
             }]}),
         );
         let work = act(
@@ -1071,9 +1069,22 @@ everywhere!(
         me.hears("Started");
 
         let file = me.sb.state.data_dir.join("messages.json");
-        let worker = me.until("the worker is not written down", |_| {
+        let (worker, task_worker) = me.until("the workers are not written down", |_| {
             let saved: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
-            saved["dispatches"].as_object()?.keys().next().cloned()
+            let (worker, dispatch) = saved["dispatches"].as_object()?.iter().next()?;
+            let lead = dispatch["conductor"].as_str()?;
+            let members = saved["groups"].as_array()?.iter().find_map(|g| {
+                let members = g["members"].as_array()?;
+                members
+                    .iter()
+                    .any(|id| id.as_str() == Some(lead))
+                    .then_some(members)
+            })?;
+            let task = members
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|&id| id != worker.as_str() && id != lead)?;
+            Some((worker.clone(), task.to_owned()))
         });
         let sends: Vec<String> = (1..=9)
             .map(|n| act("send", json!({"to": worker, "text": format!("Note {n}")})))
@@ -1081,16 +1092,20 @@ everywhere!(
         me.says(&format!("Send notes\nfake: {}; say Sent", sends.join("; ")));
         me.hears("Sent");
 
+        let tell_task = act(
+            "send",
+            json!({"to": task_worker, "text": "Keep totals exact"}),
+        );
         let audit = act(
             "work",
             json!({"repo": repo, "brief": "Audit rates\nfake: say All rates verified"}),
         );
-        me.says(&format!("Audit\nfake: {audit}; say Auditing"));
+        me.says(&format!("Audit\nfake: {tell_task}; {audit}; say Auditing"));
         me.sees("Noted");
 
         me.press("Add a tool");
         me.press_by("Checks", "Agents");
-        me.sees("Parse invoices waits");
+        me.sees("Retry payments · Start both to Parse invoices");
         assert_eq!(me.stands_still().times("Your task"), 0);
         me.sees("Audit rates to Retry payments");
     }
