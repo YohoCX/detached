@@ -42,8 +42,7 @@ pub use providers::{
 /// The asset of the rolling `adapters` release that adapters.yml publishes.
 pub const CATALOG_URL: &str =
     "https://github.com/YohoCX/detached/releases/download/adapters/adapters.json";
-/// The catalog key's public half, which `make adapters-sign` prints when it makes the key; not the
-/// update key.
+/// The catalog key's public half from `make adapters-sign`, not the update key.
 pub const CATALOG_KEY: &str = "RWT9xIvsiSrasBAM7IXWjh5ZEzilkKJ6Hq8BtB6hhAL3Zze7BJF9rs95";
 /// Days after its `published` date before a version installs on its own.
 pub const COOL_DOWN: u64 = 3;
@@ -223,8 +222,7 @@ pub fn today() -> Date {
     crate::utc::today()
 }
 
-/// The key of this machine's build in an entry's artifacts: `macos-aarch64`, `windows-x86_64`,
-/// `linux-x86_64-gnu`.
+/// Artifact key for this build, such as `macos-aarch64` or `linux-x86_64-gnu`.
 pub fn target() -> String {
     let platform = update::platform();
     match cfg!(target_os = "linux") {
@@ -234,8 +232,7 @@ pub fn target() -> String {
     }
 }
 
-/// The catalog at `url` once its signature by `key` holds and its serial is not below the last one
-/// accepted, which it then replaces in `data`.
+/// Fetches, verifies, and saves the catalog at `url` when its serial is not older.
 pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
     if key.is_empty() {
         return Err(Error::Other(

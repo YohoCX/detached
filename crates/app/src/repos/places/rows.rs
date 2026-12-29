@@ -216,13 +216,13 @@ fn host_actions(host: &HostView, rank: usize, cx: &App) -> AnyElement {
                 ));
         }
         LinkState::Down => {
-            let again = host.remote.clone();
+            let (again, id) = (host.remote.clone(), host.id.clone());
             bar = bar.child(row_action(
                 ("places.connect", rank),
                 "Connect",
                 move |w, cx| {
                     window::sink(w, cx);
-                    again.read(cx).retry();
+                    remote::retry_host(&id, cx);
                     remote::switch_to_host(again.clone(), cx);
                 },
                 cx,
@@ -498,11 +498,12 @@ fn host_acts(host: HostView) -> Level {
             }));
         }
         if host.state == LinkState::Down {
-            let (again, kept, id) = (host.remote.clone(), host.remote.clone(), host.id.clone());
+            let (again, id) = (host.remote.clone(), host.id.clone());
             lines.push(act("Try now", Icon::Refresh, move |_, cx| {
-                again.read(cx).retry();
+                remote::retry_host(&id, cx);
                 remote::switch_to_host(again.clone(), cx);
             }));
+            let (kept, id) = (host.remote.clone(), host.id.clone());
             lines.push(act("Read the chats kept here", Icon::Chat, move |_, cx| {
                 remote::set_browse_cached(&id, true, cx);
                 remote::switch_to_host(kept.clone(), cx);

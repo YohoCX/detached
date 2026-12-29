@@ -1,6 +1,6 @@
 //! A terminal as one works in it: where it opens, what it shows and what its keys do.
 
-use gpui_kit::{Modifiers, Pixels, Point};
+use gpui_kit::{ClipboardItem, Modifiers, Pixels, Point};
 
 use crate::common::{self, mission::topic};
 use crate::hand::{Person, Place, everywhere};
@@ -270,6 +270,41 @@ fn a_shell_of_a_machine_goes_on_where_the_line_broke() {
     me.sees_no("Take terminal control");
     runs(me, &says_42("mine"));
     me.sees("mine-42");
+}
+
+#[test]
+fn a_terminal_controlled_elsewhere_leaves_my_clipboard_alone() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    runs(me, &says_42("ready"));
+    me.sees("ready-42");
+    me.over_there(|me| {
+        me.press("Terminal");
+        me.sees("ready-42");
+        me.press("Take terminal control");
+        me.sees_no("Take terminal control");
+    });
+    me.sees("Take terminal control");
+    me.cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("mine".into())));
+    let copies = os(
+        r"printf '\033]52;c;dGhlaXJz\007'",
+        r#"[Console]::Write("$([char]27)]52;c;dGhlaXJz$([char]7)")"#,
+    );
+    me.over_there(|me| {
+        runs(me, copies);
+        me.has_copied("theirs");
+        runs(me, &says_42("copied"));
+        me.sees("copied-42");
+    });
+    me.sees("copied-42");
+    assert_eq!(
+        me.cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("mine")
+    );
 }
 
 #[test]

@@ -95,6 +95,7 @@ pub struct Session {
     frame_pending: Option<WindowId>,
     /// A left press started a selection.
     pub pressed: bool,
+    pub(super) reported: Option<gpui_kit::MouseButton>,
     /// Wheel lines not scrolled yet.
     pub scrolled: f32,
     pub(super) links: Vec<super::links::TerminalLink>,
@@ -254,6 +255,7 @@ impl Session {
             focused: false,
             frame_pending: None,
             pressed: false,
+            reported: None,
             scrolled: 0.,
             links: Vec::new(),
             hovered_link: None,
@@ -457,6 +459,10 @@ impl Session {
         self.hosted.as_ref().is_some_and(|h| h.held.is_some())
     }
 
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
     pub fn host_status(&self) -> Option<&str> {
         let hosted = self.hosted.as_ref()?;
         hosted.input.is_none().then(|| {
@@ -570,7 +576,12 @@ impl Session {
         match e {
             // Windows names a console by the path of its program.
             Event::Title(t) => self.title = t.filter(|t| !t.ends_with(".exe")),
-            Event::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
+            Event::Clipboard(s) => {
+                if !self.viewing_host() && self.host_status().is_none() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(s));
+                }
+                return;
+            }
             Event::ClipboardRead => {
                 self.reply_clipboard(cx);
                 return;
