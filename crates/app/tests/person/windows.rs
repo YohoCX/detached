@@ -357,7 +357,7 @@ fn a_window_on_another_machine_comes_back_there() {
 
 #[test]
 fn a_window_opened_on_another_machine_still_knows_this_computer() {
-    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "web"));
+    let me = &mut Person::at(Place::OtherWorkspace, |sb| _ = common::pushed(sb, "web"));
     let home = Sandbox::new();
     let folder = home.clone_pair("api").display().to_string();
     let office = home.state.save_workspace("Office".into(), None).unwrap();

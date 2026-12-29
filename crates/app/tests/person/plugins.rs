@@ -640,9 +640,10 @@ everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
     me.press("Hide the panel");
     me.press_field("Message");
     me.says(&format!("End it\nfake: {merge}; {end}"));
-    me.press("Merge");
+    me.press("Allow once");
     assert_eq!(told(me, "mr.merged", 1)[0]["mr"]["title"], "Web waits");
-    me.press("Finish");
+    me.sees("Finish this mission?");
+    me.press("Allow once");
     let ended = &told(me, "session.finished", 1)[0]["session"]["summary"];
     assert_eq!(
         (&ended["goal"], &ended["outcome"]),
