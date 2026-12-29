@@ -21,14 +21,14 @@ use kit::tokens::space;
 
 use super::away::{at_work, close_shells};
 use super::finish::drafts;
-use crate::dock::{self, DocTab};
+use crate::dock::DocTab;
 use crate::settings;
 use crate::util::names_in;
 
 /// Deletes the missions for good; what is not saved in their tabs is kept as drafts first.
 fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
     let kept = drafts::keep(&unsaved(&scope, &ids, cx), cx);
-    let unseen = dock::unseen(scope.id(), &ids, cx);
+    let unseen = drafts::unseen(scope.id(), &ids, cx);
     window.spawn(cx, async move |cx| {
         let mut files = kept.await?;
         files.extend(unseen.await.into_iter().map(|draft| draft.file));
@@ -60,9 +60,9 @@ fn unsaved(scope: &Scope, ids: &[String], cx: &App) -> Vec<Entity<DocTab>> {
 fn unsaved_lines(scope: &Scope, ids: &[String], cx: &App) -> Task<Vec<String>> {
     let tabs = unsaved(scope, ids, cx).into_iter();
     let mut names: Vec<_> = tabs.map(|tab| tab.read(cx).title(cx).to_string()).collect();
-    let unseen = dock::unseen(scope.id(), ids, cx);
+    let unseen = drafts::unseen(scope.id(), ids, cx);
     cx.spawn(async move |_| {
-        names.extend(unseen.await.iter().map(dock::Unseen::name));
+        names.extend(unseen.await.iter().map(drafts::Unseen::name));
         let line = |name| format!("{name} is not saved: it is kept as a draft");
         names.into_iter().map(line).collect()
     })

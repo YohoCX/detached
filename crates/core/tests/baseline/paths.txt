@@ -141,7 +141,6 @@ path_dock crates/app/src/dock/skin/tab_bar.rs 3
 path_dock crates/app/src/dock/tools.rs 1
 path_dock crates/app/src/files/api.rs 2
 path_dock crates/app/src/files/code.rs 1
-path_dock crates/app/src/files/content.rs 1
 path_dock crates/app/src/files/diff.rs 1
 path_dock crates/app/src/files/file.rs 4
 path_dock crates/app/src/files/loose.rs 2
@@ -179,7 +178,7 @@ path_dock crates/app/src/sessions/archive.rs 1
 path_dock crates/app/src/sessions/archive/bulk.rs 1
 path_dock crates/app/src/sessions/archive/reader.rs 3
 path_dock crates/app/src/sessions/delete.rs 1
-path_dock crates/app/src/sessions/finish/drafts.rs 3
+path_dock crates/app/src/sessions/finish/drafts.rs 2
 path_dock crates/app/src/sessions/mission.rs 4
 path_dock crates/app/src/sessions/mod.rs 1
 path_dock crates/app/src/settings/api.rs 1

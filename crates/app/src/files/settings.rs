@@ -15,7 +15,7 @@ use kit::controls::{FieldEvent, FieldState, button, field};
 use kit::patterns::{said, setting, settings, settings_page};
 
 use crate::settings::on_host;
-use crate::util::clear_if;
+use kit::controls::clear_if;
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {

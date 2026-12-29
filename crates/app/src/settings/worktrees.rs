@@ -23,8 +23,8 @@ use kit::controls::{FieldState, button, field, tag};
 use kit::patterns::{Setting, page_body, said, setting, settings};
 use kit::tokens::space;
 
-use crate::util::clear_if;
 use crate::window;
+use kit::controls::clear_if;
 
 pub(crate) use owner::{Owner, worktree_owner};
 pub(crate) use remove::{

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::mr::is_gitlab;
 use super::MrPage;
-use crate::util::clear_if;
+use kit::controls::clear_if;
 
 /// The summary among the drafts of the request.
 pub(super) const SUMMARY: &str = "review";

@@ -80,6 +80,20 @@ pub fn fill<M: InputModeKind>(
     to_end(state, cx);
 }
 
+/// Empties a field once what stood in it was `sent`, unless other words stand there by now.
+pub fn clear_if<M: InputModeKind>(
+    field: &Entity<InputBaseState<M>>,
+    sent: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    field.update(cx, |field, cx| {
+        if field.value().trim() == sent.trim() {
+            field.set_value("", window, cx);
+        }
+    });
+}
+
 fn to_end<M: InputModeKind>(state: &mut InputBaseState<M>, cx: &mut Context<InputBaseState<M>>) {
     let end = state.text().len();
     state.set_selected_range(end..end, cx);

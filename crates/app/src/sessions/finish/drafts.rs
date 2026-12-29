@@ -12,8 +12,10 @@ use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::dock::{self, DocTab, remove_doc};
+use crate::dock::{DocTab, remove_doc, tabs_in};
 use crate::util::base_name;
+
+pub(in crate::sessions) use crate::dock::{Unseen, unseen};
 
 pub(super) fn doc_id(doc: &Doc) -> String {
     serde_json::to_string(doc).unwrap_or_default()
@@ -25,7 +27,7 @@ pub(in crate::sessions) fn unsaved(
     sessions: impl Fn(&str) -> bool,
     cx: &App,
 ) -> Vec<Entity<DocTab>> {
-    let mut tabs = dock::tabs_in(scope, cx);
+    let mut tabs = tabs_in(scope, cx);
     tabs.retain(|tab| {
         let tab = tab.read(cx);
         tab.session.as_deref().is_some_and(&sessions) && tab.unsaved(cx)
@@ -90,7 +92,7 @@ pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
     }
     let mut tabs = unsaved(&scope, |id| ended.iter().any(|e| e == id), cx);
     tabs.retain(|tab| !tab.read(cx).kept);
-    let (kept, unseen) = (keep(&tabs, cx), dock::unseen(&scope, &ended, cx));
+    let (kept, unseen) = (keep(&tabs, cx), unseen(&scope, &ended, cx));
     crate::spawn_window(window, cx, async move |cx| {
         let (kept, unseen) = (kept.await, unseen.await);
         _ = cx.update(|window, cx| {
@@ -130,7 +132,7 @@ pub(in crate::sessions) fn close_tabs(
     window: &mut Window,
     cx: &mut App,
 ) {
-    for tab in dock::tabs_in(scope, cx) {
+    for tab in tabs_in(scope, cx) {
         if tab.read(cx).session.as_deref() == Some(session) {
             remove_doc(tab, window, cx);
         }

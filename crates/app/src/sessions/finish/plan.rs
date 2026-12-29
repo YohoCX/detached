@@ -9,8 +9,7 @@ use kernel::calls::ScopeId;
 use kernel::session;
 use kernel::workspace::Workspace;
 
-use super::drafts::{doc_id, unsaved};
-use crate::dock::Unseen;
+use super::drafts::{Unseen, doc_id, unsaved};
 
 fn selected(target: &Target, session: &str) -> bool {
     match target {

@@ -29,7 +29,7 @@ pub use counts::{Counts, counts};
 pub use cross::{cross, row_button};
 pub(crate) use dot::signal;
 pub use dot::{Dot, dot};
-pub use field::{AreaState, Field, FieldEvent, FieldState, field, fill, go_on, search};
+pub use field::{AreaState, Field, FieldEvent, FieldState, clear_if, field, fill, go_on, search};
 pub(crate) use field::{More, edits, look};
 pub(crate) use keys::chord;
 pub use keys::{Keys, keys};
