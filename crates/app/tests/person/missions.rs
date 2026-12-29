@@ -305,6 +305,33 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.sees_no("Look around, unread");
 });
 
+#[test]
+fn a_failed_check_in_add_repository_stops_checking_and_clears_when_mended() {
+    let mut of = None;
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        of = Some(topic(sb, &["api"]));
+        common::pushed(sb, "web");
+    });
+    me.press("Retry payments");
+    me.menu_of("Retry payments");
+    me.press("Add a repository…");
+    me.sees("Add a repository to Retry payments");
+    me.stands_still();
+    me.loses_the_line();
+    me.press("web");
+    me.sees("cannot be reached");
+    me.sees_no("Checking…");
+    me.cannot("Add web");
+    me.has_the_line_again();
+    me.press_field("Branch");
+    me.key("secondary-a");
+    me.types("retry-web");
+    me.sees_no("cannot be reached");
+    me.sees_no("Checking…");
+    me.press("Add web");
+    me.sees("2 repositories");
+}
+
 everywhere!(services_of_a_mission_run_where_it_is, |place| {
     let mut ready = std::path::PathBuf::new();
     let me = &mut Person::at(place, |sb| {

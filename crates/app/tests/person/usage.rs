@@ -215,3 +215,24 @@ everywhere!(the_menu_says_what_is_left_for_the_model_in_use, |place| {
     me.key("escape");
     me.sees("Claude 5% left");
 });
+
+#[test]
+fn custom_dates_hold_refresh_while_invalid() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "week", "claude", 10, Some(0.40));
+    });
+    me.goes_to("Usage");
+    me.sees("$0.40");
+    me.press("Custom");
+    me.sees("No agent worked in this period.");
+    me.goes_into("From");
+    me.key("secondary-a");
+    me.types("not-a-date");
+    me.press("Show");
+    me.sees("Invalid date");
+    me.cannot_as("Refresh", "Invalid date");
+    me.press("30 days");
+    me.sees("$0.40");
+    me.press("Refresh");
+}

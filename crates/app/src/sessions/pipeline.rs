@@ -12,6 +12,8 @@ use kernel::workspace::Workspace;
 pub(super) enum Pipe {
     /// Not read at this commit, so nobody can say that it passed.
     Unread,
+    /// Its server could not be read.
+    Unknown,
     Failed,
     /// That of the merge request with this number.
     Runs(u64),
@@ -37,15 +39,18 @@ pub(super) fn keep(path: &str, at: Pipe, cx: &mut App) -> bool {
     let Some((key, head)) = place(path, cx) else {
         return false;
     };
-    let new = (head, at);
     let seen = &mut cx.default_global::<Seen>().0;
+    // A server that is down takes away nothing it said of this commit before.
+    if at == Pipe::Unknown && seen.get(&key).is_some_and(|(of, _)| *of == head) {
+        return false;
+    }
+    let new = (head, at);
     seen.insert(key, new.clone()).as_ref() != Some(&new)
 }
 
 pub(super) fn of(path: &str, cx: &App) -> Pipe {
-    let pushed = || {
-        let status = Repo::get(cx, path).and_then(Repo::status);
-        status.is_some_and(|s| s.upstream.is_some())
+    let Some(status) = Repo::get(cx, path).and_then(Repo::status) else {
+        return Pipe::Unread;
     };
     let seen = place(path, cx).and_then(|(key, head)| {
         let (at, pipe) = cx.try_global::<Seen>()?.0.get(&key)?;
@@ -55,7 +60,7 @@ pub(super) fn of(path: &str, cx: &App) -> Pipe {
         Some(Pipe::Runs(mr)) if !followed(path, mr, cx) => Pipe::Unread,
         Some(pipe) => pipe,
         // Only a pushed branch has a merge request.
-        None if pushed() => Pipe::Unread,
+        None if status.upstream.is_some() => Pipe::Unread,
         None => Pipe::Calm,
     }
 }

@@ -95,14 +95,23 @@ impl Pipelines {
         })
     }
 
+    pub(super) fn cant_run(&self) -> Option<&'static str> {
+        match () {
+            _ if self.read_only => Some("This view is read-only"),
+            _ if self.mr.is_some() => Some("Open Pipelines to run a pipeline"),
+            _ if self.busy => Some("Another action is running"),
+            _ => None,
+        }
+    }
+
     pub(in super::super) fn open_run_for(
         &mut self,
         repo: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only || self.busy || self.mr.is_some() {
-            return;
+        if let Some(why) = self.cant_run() {
+            return kernel::activity::say(why, false, cx);
         }
         let candidates = match repo.or_else(|| self.picked_repo(cx)) {
             Some(repo) => vec![repo],
@@ -117,20 +126,10 @@ impl Pipelines {
         if candidates.is_empty() {
             return;
         }
-        let scope = self.scope.id().clone();
-        self.run_seq += 1;
-        let seq = self.run_seq;
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        self.asking = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut outcome = None;
             for repo in candidates {
-                let task = this
-                    .update(cx, |this, cx| {
-                        (this.scope.id() == &scope && this.run_seq == seq)
-                            .then(|| this.read_run_options(&repo, cx))
-                    })
-                    .ok()
-                    .flatten();
-                let Some(form) = task else {
+                let Ok(form) = this.update(cx, |this, cx| this.read_run_options(&repo, cx)) else {
                     return;
                 };
                 match form.await {
@@ -145,13 +144,21 @@ impl Pipelines {
             }
             let Some((repo, form)) = outcome else { return };
             _ = this.update_in(cx, |this, window, cx| {
-                if this.scope.id() != &scope || this.run_seq != seq {
-                    return;
-                }
+                this.asking = None;
                 match form {
                     Ok(None) => {
                         this.run = None;
-                        this.note = Some(this.setup_note_text(&repo, cx));
+                        let hosts = this
+                            .hosts
+                            .get(&repo)
+                            .and_then(|h| h.read(cx).value.as_ref());
+                        let setup = hosts
+                            .and_then(|h| h.setup.as_ref())
+                            .map(ToString::to_string);
+                        this.note = Some(setup.unwrap_or_else(|| {
+                            let name = Workspace::get(cx).name_of_in(this.scope.id(), &repo);
+                            format!("{name} has no account or no remote to run pipelines with")
+                        }));
                     }
                     Ok(Some(form)) => {
                         let branch =
@@ -163,8 +170,8 @@ impl Pipelines {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
+        cx.notify();
     }
 
     fn make_var(
@@ -283,14 +290,18 @@ impl Pipelines {
 
     pub(super) fn run_sheet(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
         let blank = self.run_branch(f, cx).is_empty();
-        let can_submit = !self.busy && !blank && (!f.github || f.workflow.is_some());
-        let unchosen = f.workflow.is_none() && !f.workflows.is_empty();
+        let why = match f.workflow {
+            _ if blank => Some("Choose a branch"),
+            None if f.github && f.workflows.is_empty() => Some("This repository has no workflow"),
+            None if f.github => Some("Choose a workflow first"),
+            _ => None,
+        };
         let close_this = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut App| {
             close_this
                 .update(cx, |this, cx| {
                     this.left = this.run.take();
-                    this.note = None;
+                    (this.note, this.asking) = (None, None);
                     cx.notify();
                 })
                 .ok();
@@ -299,14 +310,13 @@ impl Pipelines {
             button("run.cancel", "Cancel")
                 .quiet()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    (this.run, this.note) = (None, None);
+                    (this.run, this.note, this.asking) = (None, None, None);
                     cx.notify();
                 }));
         let start = button("run.start", "Run")
             .main()
-            .busy(self.busy)
-            .disabled(!can_submit)
-            .grey(unchosen.then_some("Choose a workflow first"))
+            .busy(self.busy || self.asking.is_some())
+            .grey(why)
             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)));
         let error = self.note.clone().map(|e| said("run.error", e, Tone::Bad));
         sheet("run.form", "Run pipeline", close)

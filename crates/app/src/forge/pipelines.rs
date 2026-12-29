@@ -6,8 +6,8 @@ use detached_core::types::{JobAction, Pipeline, PipelineAction, PipelineStatus, 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ListState,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::basis::{column, scroll};
@@ -89,7 +89,8 @@ pub struct Pipelines {
     /// What a form closed without Cancel had, for its next opening.
     left: Option<run::RunForm>,
     first_shown: bool,
-    run_seq: u64,
+    /// Reads what a run needs, for the form.
+    asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -133,7 +134,7 @@ impl Pipelines {
             run: None,
             left: None,
             first_shown: false,
-            run_seq: 0,
+            asking: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -165,7 +166,7 @@ impl Pipelines {
         }
         self.repo_scope = scope;
         self.run = None;
-        self.run_seq += 1;
+        self.asking = None;
         self.sync(cx);
     }
 
@@ -221,7 +222,7 @@ impl Pipelines {
         if scope_changed {
             self.subjects.clear();
             (self.run, self.left) = (None, None);
-            self.run_seq += 1;
+            self.asking = None;
         }
         if scope_changed || repos_changed {
             self.expanded.clear();
@@ -388,6 +389,9 @@ impl Pipelines {
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.note = None;
+        for hosts in self.hosts.values() {
+            hosts.refresh(cx);
+        }
         for (list, _) in self.lists.values() {
             list.refresh(cx);
         }
@@ -484,14 +488,6 @@ impl Pipelines {
             .is_some_and(|h| h.setup.is_some())
     }
 
-    fn setup_note_text(&self, repo: &str, cx: &App) -> String {
-        self.hosts
-            .get(repo)
-            .and_then(|h| h.read(cx).value.as_ref()?.setup.as_ref())
-            .map(ToString::to_string)
-            .unwrap_or_default()
-    }
-
     fn pipeline_action(
         &mut self,
         repo: String,
@@ -546,10 +542,8 @@ impl Render for Pipelines {
                 None,
                 true,
             )
-        } else if self.is_all() {
-            self.render_all(ringed, cx)
         } else {
-            self.render_single(ringed, cx)
+            self.render_repos(ringed, cx)
         };
 
         let show_controls = self.mr.is_none() && !self.active_repos.is_empty() && !setup_off;

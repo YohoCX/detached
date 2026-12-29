@@ -176,6 +176,8 @@ struct Ask {
     missions: Vec<Mission>,
     /// None while the machines are asked.
     plans: Option<Vec<(Scope, Plan)>>,
+    /// They could not be asked.
+    failed: bool,
     unsaved: Vec<String>,
     error: Option<String>,
     busy: bool,
@@ -225,7 +227,7 @@ impl Delete {
                 ask.unsaved = unsaved;
                 match error {
                     None => ask.plans = Some(plans),
-                    Some(e) => ask.error = Some(e),
+                    Some(e) => (ask.failed, ask.error) = (true, Some(e)),
                 }
                 cx.notify();
             });
@@ -233,6 +235,7 @@ impl Delete {
         let mut ask = Ask {
             missions,
             plans: None,
+            failed: false,
             unsaved: vec![],
             error: None,
             busy: false,
@@ -301,9 +304,9 @@ impl Render for Delete {
                 ),
             };
             let works = |m: &Mission| {
-                let set = set_of(m, cx);
-                set.and_then(|set| blocker(m.0.id(), set, None, Except::Nothing, cx))
-                    .is_some()
+                let holds = |set, except| blocker(m.0.id(), set, None, except, cx);
+                set_of(m, cx)
+                    .is_some_and(|set| holds(set, Except::Nothing) != holds(set, Except::Agents))
             };
             let works = ask.error.is_none() && ask.missions.iter().any(works);
             let stop = match ask.busy {
@@ -320,7 +323,7 @@ impl Render for Delete {
                 words.extend(works.then(|| say(stop)));
                 parts(words)
             });
-            let looking = words.is_none() && ask.error.is_none();
+            let looking = words.is_none() && !ask.failed;
             let goes = ask
                 .plans
                 .as_ref()
@@ -338,13 +341,20 @@ impl Render for Delete {
                 _ => button("sessions.delete.confirm", "Delete")
                     .bad()
                     .disabled(ask.busy)
-                    .grey(
-                        goes.is_none()
-                            .then_some("Still reading what goes with them"),
-                    )
+                    .grey(goes.is_none().then_some(match ask.failed {
+                        true => "What goes with them could not be read",
+                        false => "Still reading what goes with them",
+                    }))
                     .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             };
             let none = ask.plans.as_ref().is_some_and(Vec::is_empty);
+            let again =
+                ask.failed.then(|| {
+                    let (missions, after) = (ask.missions.clone(), ask.after.clone());
+                    button("sessions.delete.again", "Try again").on_click(cx.listener(
+                        move |this, _, _, cx| this.ask(missions.clone(), after.clone(), cx),
+                    ))
+                });
             sheet("sessions.delete", title, move |_, cx| {
                 _ = this.update(cx, |this, cx| this.close(cx));
             })
@@ -362,6 +372,7 @@ impl Render for Delete {
                     .disabled(ask.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
+            .when_some(again, |sheet, again| sheet.act(again))
             .when(!none, |sheet| sheet.act(act))
         });
         div().children(shown)

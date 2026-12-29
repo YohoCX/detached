@@ -7,7 +7,7 @@ use detached_core::types::{MergeRequest, MrState, RepoStatus};
 use gpui_kit::{App, Context, SharedString};
 use kernel::calls::{MrDetail, Scope};
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::workspace::Workspace;
 use kernel::{forge as kforge, workset::acceptance};
 use kit::basis::Icon;
@@ -44,8 +44,10 @@ fn landed(sheet: &mut Sheet, cx: &mut Context<Sheet>) {
     sheet.landed(cx);
 }
 
-fn status<'a>(scope: &Scope, path: &str, cx: &'a App) -> Option<&'a RepoStatus> {
-    Repo::get_in(cx, scope.id(), path)?.status()
+type Status = Result<RepoStatus, String>;
+
+fn status<'a>(scope: &Scope, path: &str, cx: &'a App) -> Option<&'a Status> {
+    Repo::get_in(cx, scope.id(), path)?.status.as_ref()
 }
 
 impl Stock {
@@ -77,6 +79,7 @@ impl Stock {
     pub fn follow(&mut self, scope: &Scope, cx: &mut Context<Sheet>) {
         for Checkout { member, mr, .. } in self.checkouts.iter_mut().filter(|c| c.mr.is_none()) {
             let of = status(scope, &member.path, cx)
+                .and_then(|s| s.as_ref().ok())
                 .and_then(|s| Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?)));
             *mr = of.map(|of| {
                 let mr = kforge::current_mr(cx, scope.clone(), &member.path, &of);
@@ -123,13 +126,24 @@ impl Stock {
             let Some(status) = status(scope, &member.path, cx) else {
                 continue;
             };
+            let Ok(status) = status else {
+                let what = "its files could not be read".into();
+                add(Icon::Warning, what, "they stay in the worktree");
+                continue;
+            };
             if !status.changes.is_empty() {
                 let files = not_committed(status.changes.len());
                 add(Icon::File, files, "kept in the worktree");
             }
             let mr = mr.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
             let open = (mr.and_then(|mr| mr.as_ref())).filter(|mr| mr.state == MrState::Open);
-            let last = last.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
+            let last = last.as_ref().map(|mr| mr.known(cx));
+            let unread = open.is_none() && matches!(last, Some(Known::Failed(_)));
+            let last = last.and_then(|mr| match mr {
+                Known::Is(mr, _) => Some(mr),
+                _ => None,
+            });
+            let open = open.or_else(|| Some(&last?.mr).filter(|mr| mr.state == MrState::Open));
             let work = Work {
                 status,
                 row: self.row(&member.path, cx),
@@ -143,6 +157,10 @@ impl Stock {
             if let Some(mr) = open {
                 let what = format!("{} is not merged", forge::number(mr));
                 add(Icon::Mr, what, "stays open");
+            }
+            if unread {
+                let what = "its merge request could not be read".into();
+                add(Icon::Mr, what, "stays as it is");
             }
         }
         left
