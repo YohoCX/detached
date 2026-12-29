@@ -810,10 +810,11 @@ everywhere!(a_result_names_the_environment_it_ran_in, |place| {
 fn a_running_card_shows_when_a_question_in_chat_holds_it() {
     let text = "form\nrun First\nrun hang\n";
     let me = &mut Person::at(Place::Here, |sb| seed(sb, text));
-    me.sizes(1400., 900.);
+    me.sizes(1700., 900.);
     opens(me);
     me.press_by("hang", "Send");
     me.sees("Sending…");
+    me.sees("Running…");
     me.press("Variables and result");
     me.sees_no("Running…");
     me.sees("Sending…");

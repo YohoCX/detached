@@ -125,21 +125,32 @@ pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resourc
 }
 
 pub fn loaded_mrs(cx: &App, scope: &crate::calls::ScopeId, repo: &str) -> Vec<MergeRequest> {
+    let mut repos = vec![repo.to_owned()];
+    if let Some(w) = crate::workspace::Workspace::try_get(cx) {
+        let main = w.main_repo_in(scope, &repos[0]).to_owned();
+        for r in w.repos_in(scope).iter().chain(w.session_repos_in(scope)) {
+            if w.main_repo_in(scope, &r.path) == main.as_str() && !repos.contains(&r.path) {
+                repos.push(r.path.clone());
+            }
+        }
+    }
     let mut out = Vec::new();
-    for filter in [
-        MrFilter::Open,
-        MrFilter::Mine,
-        MrFilter::ReviewRequested,
-        MrFilter::Assigned,
-        MrFilter::All,
-    ] {
-        let key = format!("mrs\0{repo}\0{filter:?}");
-        if let Some(res) = resource::find_named::<Listed>(cx, scope, &key)
-            && let Some(Listed::Mrs(list)) = &res.read(cx).value
-        {
-            for mr in list {
-                if !out.iter().any(|m: &MergeRequest| m.number == mr.number) {
-                    out.push(mr.clone());
+    for checkout in &repos {
+        for filter in [
+            MrFilter::Open,
+            MrFilter::Mine,
+            MrFilter::ReviewRequested,
+            MrFilter::Assigned,
+            MrFilter::All,
+        ] {
+            let key = format!("mrs\0{checkout}\0{filter:?}");
+            if let Some(res) = resource::find_named::<Listed>(cx, scope, &key)
+                && let Some(Listed::Mrs(list)) = &res.read(cx).value
+            {
+                for mr in list {
+                    if !out.iter().any(|m: &MergeRequest| m.number == mr.number) {
+                        out.push(mr.clone());
+                    }
                 }
             }
         }

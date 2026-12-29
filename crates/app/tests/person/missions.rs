@@ -258,7 +258,7 @@ everywhere!(
         me.types("Family");
         me.key("enter");
         me.key("secondary-n");
-        me.press("docs");
+        me.press_by("New branch", "docs");
         me.goes_into("Message");
         me.types("Write it\nfake: say Written");
         me.key("enter");

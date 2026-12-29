@@ -736,6 +736,8 @@ fn non_current_repo_opens_existing_mr_and_closing_window_still_finishes_creation
     let topic = of.unwrap();
     me.goes_to("More");
     me.goes_to("Merge requests");
+    me.press_by("Refresh", "api");
+    me.press_item("All repos");
     me.sees("!88");
     me.goes_to("Retry payments");
     me.sees("2 repositories, 2 files");
