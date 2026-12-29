@@ -73,6 +73,12 @@ impl ConfirmSheet {
             _watch: watch,
         };
         sheet.start_tick(cx);
+        cx.on_release(|sheet, cx| {
+            if matches!(sheet.status, Status::Asks) {
+                cx.defer(super::tell_of_knocks);
+            }
+        })
+        .detach();
         sheet
     }
 

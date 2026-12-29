@@ -141,6 +141,8 @@ pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx:
 /// Compares the words with the device that wants in here.
 fn compare(knock: &str, window: &mut Window, cx: &mut App) {
     let pending = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
+    // Told again when it is closed without an answer.
+    cx.default_global::<Told>().0.remove(knock);
     if let Some(knock) = pending.into_iter().find(|k| k.id == knock) {
         open_confirm(own(cx), knock, window, cx);
     }
@@ -154,40 +156,46 @@ fn own(cx: &App) -> InviteTarget {
     }
 }
 
-/// Tells of a device that waits for an answer while no sheet asks it.
-pub(super) fn tell_of_knocks(cx: &mut App) {
+/// The notices of devices that wait for an answer.
+#[derive(Default)]
+struct Told(HashMap<String, u64>);
+
+impl Global for Told {}
+
+pub(super) fn watch_knocks(cx: &mut App) {
     crate::notices::opens(KNOCK, compare, cx);
-    let mut told = HashMap::<String, u64>::new();
-    devices::observe(cx, move |cx| {
-        let waits = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
-        told.retain(|id, notice| {
-            let on = waits.iter().any(|knock| knock.id == *id);
-            if !on {
-                Activity::global(cx).update(cx, |a, cx| a.dismiss(*notice, cx));
-            }
-            on
-        });
-        if window::is_afloat(INVITE_ID, cx) || window::is_afloat(CONFIRM_ID, cx) {
-            return;
+    devices::observe(cx, tell_of_knocks).detach();
+}
+
+/// Tells of a device that waits for an answer while no sheet asks it.
+fn tell_of_knocks(cx: &mut App) {
+    let waits = devices::snapshot(cx).map(|d| d.pending).unwrap_or_default();
+    let mut told = std::mem::take(&mut cx.default_global::<Told>().0);
+    told.retain(|id, notice| {
+        let on = waits.iter().any(|knock| knock.id == *id);
+        if !on {
+            Activity::global(cx).update(cx, |a, cx| a.dismiss(*notice, cx));
         }
+        on
+    });
+    if !window::is_afloat(INVITE_ID, cx) && !window::is_afloat(CONFIRM_ID, cx) {
         for knock in waits {
             told.entry(knock.id.clone()).or_insert_with(|| {
-                let title = format!("{} wants in", knock.name);
                 let open = ToastAction::Open {
                     what: KNOCK,
                     of: knock.id,
                 };
                 let notice = Notice {
                     level: Level::Warn,
-                    title,
+                    title: format!("{} wants in", knock.name),
                     action: Some(("Compare".into(), open)),
                     ..Notice::default()
                 };
                 kernel::activity::notify(notice, cx)
             });
         }
-    })
-    .detach();
+    }
+    cx.default_global::<Told>().0 = told;
 }
 
 fn relay_urls(relays: &Relays) -> Vec<String> {

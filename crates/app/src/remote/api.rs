@@ -572,7 +572,7 @@ pub fn host_key_id(data: &std::path::Path) -> Result<String> {
 
 pub fn install(service: bool, cx: &mut App) {
     super::install_inner(service, cx);
-    super::pair::tell_of_knocks(cx);
+    super::pair::watch_knocks(cx);
 }
 
 /// Before the windows open, as one of them may come back to a workspace there.
