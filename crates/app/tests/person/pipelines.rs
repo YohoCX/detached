@@ -403,5 +403,6 @@ everywhere!(jobs_stay_when_their_server_goes_down, |place| {
     forge.fail("/jobs");
     me.press("Refresh");
     me.sees("500");
-    me.sees("lint");
+    let look = me.stands_still();
+    assert!(look.things.iter().any(|e| e.label() == Some("lint")));
 });
