@@ -53,7 +53,12 @@ pub(crate) fn open_finish(id: &str, window: &mut Window, cx: &mut App) {
 /// Asks before the mission is deleted.
 pub(crate) fn ask_delete(set: &Workset, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
-    super::delete::ask(vec![(scope, set.id.clone(), set.name.clone())], |_| (), cx);
+    super::delete::ask(
+        vec![(scope, set.id.clone(), set.name.clone())],
+        vec![],
+        |_| (),
+        cx,
+    );
 }
 
 /// Opens a mission on its chat and the tools it had.

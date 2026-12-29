@@ -435,6 +435,7 @@ fn dispatch_repo_read(
             files::inline_image(core, &root, rev.as_deref(), &path)
         }
         Call::FilePatch(doc) => files::patch(core, doc),
+        Call::FileStamps { repo, paths } => files::stamps(&repo, &paths),
         Call::CompareFiles { repo, base, target } => {
             files::compare(core, &repo, &base, target.as_deref())
         }
@@ -654,6 +655,7 @@ fn run_read(
         | Call::PreviewDocs(_)
         | Call::InlineImage { .. }
         | Call::FilePatch(_)
+        | Call::FileStamps { .. }
         | Call::CompareFiles { .. }
         | Call::ResolveFiles { .. }
         | Call::AvailableFiles(_)

@@ -176,10 +176,12 @@ impl Removal {
             true => "What is not committed is lost with its worktree. Branches stay.",
             false => "Branches stay.",
         };
+        let skipped: Vec<_> = self.skipped.iter().cloned().map(quiet).collect();
         d.children(leaves)
             .children(looks)
             .children(none.then(|| quiet("There are no worktrees left.")))
             .children(trees)
+            .children(skipped)
             .children(keep)
             .children((there && self.out.is_none()).then(|| quiet(stays)))
     }

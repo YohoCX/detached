@@ -560,3 +560,107 @@ everywhere!(changes_show_a_worktree_and_keep_what_is_open, |place| {
     me.press_tab("Changes");
     me.sees("loose.txt");
 });
+
+everywhere!(
+    a_comparison_chosen_in_changes_leaves_the_mission_alone,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = topic(sb, &["api"]));
+        me.press("Retry payments");
+        me.sees("1 file");
+        me.press_tab("Changes");
+        me.sees("src/retry.rs");
+        me.press("Compare with another branch or commit");
+        me.types("HEAD");
+        me.press_line("Compare with HEAD");
+        me.sees("Nothing has changed yet.");
+        me.press_tab("Mission");
+        me.sees("1 file");
+        me.sees("src/retry.rs");
+        me.press("What to do with the changes");
+        me.press("Open merge request…");
+        me.sees("New merge request");
+        me.press("Cancel");
+        me.press_tab("Changes");
+        me.sees("Against HEAD");
+        me.sees("Nothing has changed yet.");
+    }
+);
+
+everywhere!(
+    seen_ticks_follow_each_comparison_and_clear_when_a_file_changes,
+    |place| {
+        let words = "Mend it\nfake: in api; write a.txt one; say Mended";
+        let me = &mut crate::work::begins_over(place, words, "{}", |sb, api| {
+            fs::write(api.join("dot.ppm"), dot([255, 0, 0])).unwrap();
+            sb.commit(api, "note.txt", "old\n", "Base");
+            sb.git(api, &["add", "dot.ppm"]);
+            sb.git(api, &["commit", "-qm", "Dot"]);
+            sb.git(api, &["push", "-q", "origin", "main"]);
+        });
+        me.sizes(1600., 900.);
+        me.sees("Mended");
+        let tree = me.tree("feature/mission");
+        fs::write(tree.join("note.txt"), "one\n").unwrap();
+        fs::write(tree.join("dot.ppm"), dot([0, 0, 255])).unwrap();
+        me.shows_the_panel();
+        me.press_tab("Changes");
+        me.sees("note.txt");
+
+        let is_seen = |look: &Look, file: &str, want: bool| {
+            let button = if want {
+                "Mark as not seen"
+            } else {
+                "Mark as seen"
+            };
+            let row = look
+                .things
+                .iter()
+                .find(|e| e.role() == Some(gpui_kit::Role::ListItem) && e.label() == Some(file));
+            row.is_some_and(|row| {
+                look.things
+                    .iter()
+                    .any(|e| e.path().starts_with(row.path()) && e.label() == Some(button))
+            })
+        };
+
+        me.press("Last turn");
+        me.sees("a.txt");
+        me.press("a.txt");
+        me.sees("api / a.txt");
+        me.comes_to("a.txt is not ticked in Last turn", |l| {
+            is_seen(l, "a.txt", true)
+        });
+        me.key("escape");
+        me.press("Against main");
+        me.sees("a.txt");
+        assert!(is_seen(&me.stands_still(), "a.txt", false));
+
+        me.press("note.txt");
+        me.sees("api / note.txt");
+        me.comes_to("note.txt is not ticked", |l| is_seen(l, "note.txt", true));
+        me.press("dot.ppm");
+        me.sees("Before");
+        me.comes_to("dot.ppm is not ticked", |l| is_seen(l, "dot.ppm", true));
+        me.key("escape");
+
+        fs::write(tree.join("note.txt"), "two changed\n").unwrap();
+        let wide = [b"P6\n2 1\n255\n".as_slice(), &[0, 255, 0, 0, 255, 0]].concat();
+        fs::write(tree.join("dot.ppm"), wide).unwrap();
+        me.comes_to("same-line edit kept note.txt ticked", |l| {
+            is_seen(l, "note.txt", false)
+        });
+        me.comes_to("binary overwrite kept dot.ppm ticked", |l| {
+            is_seen(l, "dot.ppm", false)
+        });
+
+        let held = me.work_waits();
+        me.press("note.txt");
+        me.sees("Reading note.txt…");
+        assert!(is_seen(&me.stands_still(), "note.txt", false));
+        drop(held);
+        me.sees("two changed");
+        me.comes_to("note.txt is not ticked once read", |l| {
+            is_seen(l, "note.txt", true)
+        });
+    }
+);

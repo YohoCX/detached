@@ -644,3 +644,43 @@ everywhere!(a_past_chat_is_told_with_its_mission, |place| {
     me.press("Retry payments");
     me.sees("Claude Agent · Retry payments");
 });
+
+#[test]
+fn bulk_history_acts_on_reachable_missions_when_a_machine_is_away() {
+    let mut docs_tree = PathBuf::new();
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        docs_tree = past(sb, "docs").1;
+    });
+    let own = me.own.as_ref().unwrap();
+    let (_, api_tree) = past(own, "api");
+    let (_, web_tree) = past(own, "web");
+    me.restarts();
+    crate::machines::comes_home(me);
+    me.goes_to("History");
+    me.sees("3 missions");
+    me.loses_the_line();
+    me.sees("Not connected: Home");
+
+    me.press_by("Repository", "More");
+    me.press("Remove worktrees of archived…");
+    me.sees("Remove worktrees");
+    me.sees("docs work: Home is not connected");
+    me.press("Remove 2");
+    me.sees_no("Remove worktrees");
+    assert!(!api_tree.exists() && !web_tree.exists() && docs_tree.exists());
+
+    me.press_by("Repository", "More");
+    me.press("Delete archived");
+    me.press("All in the list…");
+    me.sees("Delete 2 archived missions?");
+    me.sees("docs work: Home is not connected");
+    me.press("Delete");
+    me.sees("Deleted");
+    me.press_by("Repository", "State");
+    me.press("Archived");
+    me.sees("1 mission ");
+    me.sees("docs work");
+    me.sees_no("api work");
+    me.sees_no("web work");
+    assert!(docs_tree.exists());
+}

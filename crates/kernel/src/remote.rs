@@ -52,7 +52,7 @@ impl Version {
             protocol: 18,
             build: env!("CARGO_PKG_VERSION").into(),
             plugin_files: true,
-            level: 2,
+            level: 3,
         }
     }
 

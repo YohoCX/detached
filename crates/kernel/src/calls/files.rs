@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use detached_core::error::{Error, Result};
@@ -58,6 +59,13 @@ pub struct FileRead {
 pub struct PreviewDocs {
     pub paths: Vec<String>,
     pub readme: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStamp {
+    pub len: u64,
+    pub modified_secs: u64,
+    pub modified_nanos: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -144,6 +152,19 @@ impl Scope {
     pub fn file_patch(&self, cx: &App, doc: DiffDoc) -> Task<Result<FilePatch>> {
         self.query(cx, Call::FilePatch(doc), |reply| match reply {
             Reply::FilePatch(patch) => Ok(patch),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn file_stamps(
+        &self,
+        cx: &App,
+        repo: String,
+        paths: Vec<String>,
+    ) -> Task<Result<HashMap<String, Option<FileStamp>>>> {
+        let call = Call::FileStamps { repo, paths };
+        self.query(cx, call, |reply| match reply {
+            Reply::FileStamps(stamps) => Ok(stamps),
             _ => Err(invalid()),
         })
     }
@@ -342,6 +363,34 @@ pub(super) fn patch(core: &AppState, doc: DiffDoc) -> Result<Reply> {
         &doc.right,
     )
     .map(Reply::FilePatch)
+}
+
+pub(super) fn stamps(repo: &str, paths: &[String]) -> Result<Reply> {
+    let root = Path::new(repo);
+    absolute(root)?;
+    let mut out = HashMap::with_capacity(paths.len());
+    for path in paths {
+        let stamp = if files::working_file(root, path) {
+            let full = root.join(path);
+            let meta = std::fs::metadata(&full).or_else(|_| std::fs::symlink_metadata(&full));
+            meta.ok().map(|m| {
+                let (secs, nanos) = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+                FileStamp {
+                    len: m.len(),
+                    modified_secs: secs,
+                    modified_nanos: nanos,
+                }
+            })
+        } else {
+            None
+        };
+        out.insert(path.clone(), stamp);
+    }
+    Ok(Reply::FileStamps(out))
 }
 
 pub(super) fn compare(

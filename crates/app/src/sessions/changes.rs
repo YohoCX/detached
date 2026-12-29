@@ -6,7 +6,7 @@ mod opened;
 mod pane;
 mod turn;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use gpui_kit::base::{
     ElementExt, TestSupportExt,
@@ -17,12 +17,12 @@ use gpui_kit::{
     KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px, relative,
 };
+use kernel::calls::FileStamp;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
 use kernel::own::{Own, set_own};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
-use kernel::ui_state;
 use kernel::workspace::{self, Workspace};
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
@@ -122,8 +122,8 @@ pub(super) fn show_work(repo: String, window: &mut Window, cx: &mut App) {
     panel::open_tool(NAME, window, cx);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum From {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum From {
     Base,
     Commit,
     Turn,
@@ -131,15 +131,13 @@ enum From {
 
 const FROM: [From; 3] = [From::Base, From::Commit, From::Turn];
 
-/// The lines a file had changed when it was seen, by its place.
-type Seen = BTreeMap<String, Option<(usize, usize)>>;
-
-struct RepoChanges {
-    path: String,
+pub(super) struct RepoChanges {
+    pub(super) path: String,
     name: String,
     since_base: Changed,
     since_commit: Changed,
     main: Interest<Option<String>>,
+    pub(super) stamps: Option<(Vec<String>, Interest<HashMap<String, Option<FileStamp>>>)>,
 }
 
 struct Changes {
@@ -156,6 +154,8 @@ struct Changes {
     /// It is the only one there can be: the tab of its page.
     fixed: bool,
     picked: Option<DiffDoc>,
+    auto_see: Option<DiffDoc>,
+    pending_seen: HashSet<(From, String)>,
     opened: Vec<DiffDoc>,
     /// The one of them that the next file takes the place of; a double click keeps it.
     passing: Option<DiffDoc>,
@@ -216,6 +216,8 @@ impl Changes {
             only: None,
             fixed: false,
             picked: None,
+            auto_see: None,
+            pending_seen: HashSet::new(),
             opened: Vec::new(),
             passing: None,
             over: false,
@@ -225,6 +227,7 @@ impl Changes {
                 Workspace::observe(cx, follow),
                 chat::observe_open(cx),
                 cx.observe(&pane, |_, _, cx| cx.notify()),
+                cx.subscribe(&pane, |this, _, _: &files::Landed, cx| this.seen_landed(cx)),
                 cx.subscribe(&find, |this, _, e: &FieldEvent, cx| match e {
                     FieldEvent::PressEnter { .. } => this.step(0, cx),
                     _ => cx.notify(),
@@ -242,9 +245,11 @@ impl Changes {
         if self.of != of {
             let picked = self.change_tabs(of);
             self.anew = true;
+            self.auto_see = None;
+            self.pending_seen.clear();
             self.repos.clear();
             self.only = self.only.take().filter(|_| self.fixed);
-            self.pick(picked, cx);
+            self.pick(picked, false, cx);
         }
         let mut old = std::mem::take(&mut self.repos);
         for (path, name) in self.listed(cx) {
@@ -262,24 +267,40 @@ impl Changes {
                         since_base: Changed::default(),
                         since_commit: Changed::default(),
                         main: Interest::view(main, cx),
+                        stamps: None,
                     }
                 }
             };
             match self.from {
-                From::Base => repo.since_base.follow(&repo.path, true, follow, cx),
-                From::Commit => repo.since_commit.follow(&repo.path, false, follow, cx),
+                From::Base => repo.since_base.follow(&repo.path, true, true, follow, cx),
+                From::Commit => repo
+                    .since_commit
+                    .follow(&repo.path, false, false, follow, cx),
                 From::Turn => {}
+            }
+            if let Some(files) = match self.from {
+                From::Base => repo.since_base.files(&repo.path, cx),
+                From::Commit => repo.since_commit.files(&repo.path, cx),
+                From::Turn => None,
+            } {
+                let paths: Vec<String> = files.into_iter().map(|f| f.doc.path).collect();
+                if repo.stamps.as_ref().map(|(p, _)| p) != Some(&paths) {
+                    repo.stamps = (!paths.is_empty()).then(|| {
+                        let stamps = kernel::repo::file_stamps(cx, &repo.path, paths.clone());
+                        (paths, Interest::observe_view(stamps, true, follow, cx))
+                    });
+                }
             }
             self.repos.push(repo);
         }
-        self.count_seen(cx);
+        self.adopt_seen(cx);
         cx.notify();
     }
 
     fn compare(&mut self, from: From, cx: &mut Context<Self>) {
         self.from = from;
         self.follow(cx);
-        self.pick(None, cx);
+        self.pick(None, false, cx);
     }
 
     fn show_only(&mut self, repo: String, from: From, cx: &mut Context<Self>) {
@@ -318,7 +339,7 @@ impl Changes {
         Some(found.map(|hit| hit.item.clone()).collect())
     }
 
-    fn pick(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
+    fn pick(&mut self, doc: Option<DiffDoc>, mark: bool, cx: &mut Context<Self>) {
         let was_open = self.picked.is_some();
         match &doc {
             Some(doc) => {
@@ -338,11 +359,19 @@ impl Changes {
         }
         self.over = false;
         self.picked = doc.clone();
-        if let Some(file) = self.all(cx).iter().find(|f| Some(&f.doc) == doc.as_ref()) {
+        let file = self
+            .all(cx)
+            .into_iter()
+            .find(|f| Some(&f.doc) == doc.as_ref());
+        if let Some(file) = &file {
             files::select_change(&file.doc.repo, file.change.clone(), cx);
+        }
+        let already = mark && doc.is_some() && self.pane.read(cx).shown(cx) == doc.as_ref();
+        self.auto_see = if mark && !already { doc.clone() } else { None };
+        self.pane.update(cx, |pane, cx| pane.show(doc, cx));
+        if already && let Some(file) = &file {
             self.see(file, true, cx);
         }
-        self.pane.update(cx, |pane, cx| pane.show(doc, cx));
         if was_open != self.picked.is_some() {
             self.width = px(0.);
             cx.refresh_windows();
@@ -393,7 +422,7 @@ impl Changes {
             .on_pick(move |ix, _, cx| {
                 view_pick.update(cx, |this, cx| {
                     if let Some(doc) = this.opened.get(ix).cloned() {
-                        this.pick(Some(doc), cx);
+                        this.pick(Some(doc), true, cx);
                     }
                 });
             })
@@ -421,19 +450,6 @@ impl Changes {
             .child(div().flex_1().min_w_0().child(strip))
     }
 
-    fn seen(&self, cx: &App) -> Seen {
-        ui_state::get(&self.of, cx).unwrap_or_default()
-    }
-
-    fn see(&self, file: &ChangedFile, seen: bool, cx: &mut App) {
-        let mut all = self.seen(cx);
-        match seen {
-            true => all.insert(place(file), file.lines),
-            false => all.remove(&place(file)),
-        };
-        ui_state::set(&self.of, all, cx);
-    }
-
     /// With a file open the arrows go through the files, not only through their rows.
     fn walk(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.list, cx);
@@ -445,11 +461,11 @@ impl Changes {
         &self,
         id: String,
         file: &ChangedFile,
-        seen: &Seen,
+        seen: &opened::Seen,
         beside: bool,
         cx: &Context<Self>,
     ) -> ListRow {
-        let is_seen = seen.get(&place(file)).is_some_and(|at| *at == file.lines);
+        let is_seen = self.is_seen(file, seen, cx);
         let picked = self.picked.as_ref() == Some(&file.doc);
         let (one, doc, of) = (file.clone(), file.doc.clone(), file.doc.clone());
         let text = self.pane.read(cx).text(cx).filter(|_| picked);
@@ -473,10 +489,16 @@ impl Changes {
             .picked(picked)
             .action(mark)
             .menu(move |cx| acts(&of, text.clone(), cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(doc.clone()), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(doc.clone()), true, cx)))
     }
 
-    fn repo(&self, at: usize, seen: &Seen, beside: bool, cx: &Context<Self>) -> Option<Section> {
+    fn repo(
+        &self,
+        at: usize,
+        seen: &opened::Seen,
+        beside: bool,
+        cx: &Context<Self>,
+    ) -> Option<Section> {
         let repo = Some(&self.repos[at]).filter(|repo| self.shows(repo))?;
         let files = self.found(repo, cx).filter(|files| !files.is_empty())?;
         let rows = files.iter().enumerate();
@@ -757,7 +779,7 @@ impl Render for Changes {
                     "up" if listed => this.step(-1, cx),
                     "j" => this.step(1, cx),
                     "k" => this.step(-1, cx),
-                    "escape" => this.pick(None, cx),
+                    "escape" => this.pick(None, false, cx),
                     _ => return,
                 }
                 cx.stop_propagation();

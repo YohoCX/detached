@@ -673,7 +673,7 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
         acts = acts.item(
             item("worktrees", "Remove its worktrees from disk…").on_click(move |window, cx| {
                 let of = (Workspace::get(cx).scope().clone(), id.clone(), name.clone());
-                settings::remove_worktrees_of(vec![of], window, cx);
+                settings::remove_worktrees_of(vec![of], vec![], window, cx);
             }),
         );
     }

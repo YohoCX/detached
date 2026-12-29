@@ -205,9 +205,34 @@ pub(crate) fn graphql(s: &mut State, k: Kind, req: &Req) -> Option<Reply> {
                         .is_none_or(|r| live(s, p, m.number).reviewers.iter().any(|u| u == r))
                     && arg("assigneeUsername").is_none()
             };
-            let nodes = s.projects[p].mrs.iter().rev().filter(pick);
+            let nodes = s.projects[p].mrs.iter().rev().filter(pick).take(50);
             let nodes: Vec<_> = nodes.map(|m| gl_node(s, p, m)).collect();
             data(json!({ "project": { "mergeRequests": { "nodes": nodes } } }))
+        }
+        Kind::Ghe if q.contains("search(") => {
+            let terms: Vec<_> = v["q"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect();
+            let term = |k: &str| terms.iter().find_map(|t| t.strip_prefix(k));
+            let Some(p) = term("repo:").and_then(find) else {
+                return data(json!({ "search": { "nodes": [] } }));
+            };
+            let pick = |m: &&Mr| {
+                (!terms.contains(&"is:open") || m.state == MrState::Open)
+                    && term("author:").is_none_or(|a| m.author.eq_ignore_ascii_case(a))
+                    && term("user-review-requested:").is_none_or(|r| {
+                        live(s, p, m.number)
+                            .reviewers
+                            .iter()
+                            .any(|u| u.eq_ignore_ascii_case(r))
+                    })
+                    && term("assignee:").is_none()
+            };
+            let nodes = s.projects[p].mrs.iter().rev().filter(pick).take(50);
+            let nodes: Vec<_> = nodes.map(|m| gh_node(s, p, m)).collect();
+            data(json!({ "search": { "nodes": nodes } }))
         }
         Kind::Ghe if q.contains("pullRequests(") => {
             let Some(p) = find(&repo()?) else {
@@ -218,7 +243,7 @@ pub(crate) fn graphql(s: &mut State, k: Kind, req: &Req) -> Option<Reply> {
                 let state = format!("{:?}", m.state).to_uppercase();
                 states.is_none_or(|all| all.iter().any(|x| *x == state))
             };
-            let nodes = s.projects[p].mrs.iter().rev().filter(pick);
+            let nodes = s.projects[p].mrs.iter().rev().filter(pick).take(50);
             let nodes: Vec<_> = nodes.map(|m| gh_node(s, p, m)).collect();
             data(json!({ "repository": { "pullRequests": { "nodes": nodes } } }))
         }
@@ -398,8 +423,12 @@ pub(crate) fn gitlab(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Re
             Some(Reply::json(200, gl_mr(s, p, mr(s, p, n)?)))
         }
         ("GET", ["merge_requests", n, "pipelines"]) => {
-            let head = &mr(s, p, n)?.head_sha;
-            let list = s.projects[p].pipelines.iter().filter(|pl| pl.sha == *head);
+            let m = mr(s, p, n)?;
+            let mr_ref = format!("refs/merge-requests/{}/", m.number);
+            let list = s.projects[p]
+                .pipelines
+                .iter()
+                .filter(|pl| pl.sha == m.head_sha || pl.r#ref.starts_with(&mr_ref));
             let list: Vec<_> = list.map(|pl| gl_pipeline(s, p, pl)).collect();
             Some(Reply::json(200, json!(list)))
         }

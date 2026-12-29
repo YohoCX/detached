@@ -361,11 +361,19 @@ fn apply_row(
                 };
                 publish::publish(core, &member.path, &current.commit, &mr, &job)
             }
-            Action::Push if row.merge == Ok(Merge::AlreadyMerged) => {
+            Action::Push => {
                 drop(sessions);
-                let target = (current.target.as_deref())
-                    .ok_or_else(|| Error::Other("No target branch.".into()))?;
-                publish::push(core, Path::new(&member.repo), target, &job)
+                let (at, branch) = match row.merge == Ok(Merge::AlreadyMerged) {
+                    true => (
+                        repo,
+                        current
+                            .target
+                            .as_deref()
+                            .ok_or_else(|| Error::Other("No target branch.".into()))?,
+                    ),
+                    false => (checkout, current.commit.branch.as_str()),
+                };
+                publish::push(core, at, branch, &job)
             }
             _ => Err(Error::Other(
                 row.gate.err().map(String::from).unwrap_or_else(|| {

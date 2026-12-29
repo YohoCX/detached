@@ -26,8 +26,9 @@ use crate::dock::DocTab;
 use crate::settings;
 use crate::util::names_in;
 
-/// Deletes the missions for good; what is not saved in their tabs is kept as drafts first.
-fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+/// Deletes one mission for good; what is not saved in its tabs is kept as drafts first.
+fn delete(scope: Scope, id: String, window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+    let ids = [id.clone()];
     let kept = drafts::keep(&unsaved(&scope, &ids, cx), cx);
     let unseen = drafts::unseen(scope.id(), &ids, cx);
     window.spawn(cx, async move |cx| {
@@ -35,32 +36,27 @@ fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> 
         files.extend(unseen.await.into_iter().map(|draft| draft.file));
         let done = cx.update(|_, cx| {
             let sets = Workspace::get(cx).sessions_in(scope.id()).iter();
-            let sets = sets.filter(|set| ids.contains(&set.id));
+            let sets = sets.filter(|set| set.id == id);
             let trees: Vec<_> = sets.flat_map(|set| set.members.clone()).collect();
             (
                 trees,
-                scope.edit_session(cx, EditSession::Delete(ids.clone())),
+                scope.edit_session(cx, EditSession::Delete(vec![id.clone()])),
             )
         });
         let (trees, done) = done.map_err(|_| Error::Cancelled)?;
         done.await?;
         // One that stays in History comes back with its tabs, as an archived one.
-        let mut gone = vec![];
-        for id in &ids {
-            let left = cx.update(|_, cx| scope.preview_delete(cx, vec![id.clone()]));
-            if left.map_err(|_| Error::Cancelled)?.await.is_err() {
-                gone.push(id);
-            }
-        }
-        // What was typed while the missions went.
-        let late = cx.update(|_, cx| drafts::keep(&unsaved(&scope, &ids, cx), cx));
+        let left = cx.update(|_, cx| scope.preview_delete(cx, vec![id.clone()]));
+        let gone = left.map_err(|_| Error::Cancelled)?.await.is_err();
+        // What was typed while the mission went.
+        let late = cx.update(|_, cx| drafts::keep(&unsaved(&scope, &[id.clone()], cx), cx));
         files.extend(late.map_err(|_| Error::Cancelled)?.await?);
         let _ = cx.update(|window, cx| {
             close_shells(&scope, &trees, window, cx);
-            for id in gone {
-                drafts::close_tabs(scope.id(), id, |_| true, window, cx);
+            if gone {
+                drafts::close_tabs(scope.id(), &id, |_| true, window, cx);
                 if !scope.id().is_local() {
-                    kernel::chat::forget_mission(scope.id(), id, cx);
+                    kernel::chat::forget_mission(scope.id(), &id, cx);
                 }
             }
             files
@@ -220,6 +216,7 @@ struct Delete(Option<Ask>);
 
 struct Ask {
     missions: Vec<Mission>,
+    skipped: Vec<String>,
     /// None while the machines are asked.
     plans: Option<Vec<(Scope, Plan)>>,
     /// They could not be asked.
@@ -246,14 +243,27 @@ pub(super) fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 /// Asks whether the missions go; `after` runs once they are gone, or some of them.
-pub(super) fn ask(missions: Vec<Mission>, after: impl Fn(&mut App) + 'static, cx: &mut App) {
+pub(super) fn ask(
+    missions: Vec<Mission>,
+    skipped: Vec<String>,
+    after: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) {
     if let Some(view) = owned::<WeakEntity<Delete>>(cx).and_then(WeakEntity::upgrade) {
-        view.update(cx, |view, cx| view.ask(missions, Rc::new(after), cx));
+        view.update(cx, |view, cx| {
+            view.ask(missions, skipped, Rc::new(after), cx)
+        });
     }
 }
 
 impl Delete {
-    fn ask(&mut self, missions: Vec<Mission>, after: Rc<dyn Fn(&mut App)>, cx: &mut Context<Self>) {
+    fn ask(
+        &mut self,
+        missions: Vec<Mission>,
+        skipped: Vec<String>,
+        after: Rc<dyn Fn(&mut App)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.0.as_ref().is_some_and(|ask| ask.busy) {
             return;
         }
@@ -280,6 +290,7 @@ impl Delete {
         });
         let mut ask = Ask {
             missions,
+            skipped,
             plans: None,
             failed: false,
             unsaved: vec![],
@@ -309,25 +320,38 @@ impl Delete {
             return;
         }
         ask.busy = true;
-        let deleted: Vec<_> = (places(&ask.missions).into_iter())
-            .map(|(scope, ids)| delete(scope, ids, window, cx))
-            .collect();
+        let missions = ask.missions.clone();
         let after = ask.after.clone();
         ask._task = crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let mut done = Ok(());
-            for deleted in deleted {
-                done = done.and(deleted.await);
+            let mut failed = vec![];
+            for (scope, id, name) in &missions {
+                let done = cx.update(|window, cx| delete(scope.clone(), id.clone(), window, cx));
+                match done {
+                    Ok(task) => {
+                        if let Err(e) = task.await {
+                            failed.push((name.clone(), e.to_string()));
+                        }
+                    }
+                    Err(_) => {
+                        failed.push((name.clone(), "Stopped before it was deleted.".into()));
+                        break;
+                    }
+                }
             }
             _ = this.update(cx, |this, cx| {
-                match (done, &mut this.0) {
-                    (Err(e), Some(ask)) if ask.missions.len() == 1 => {
+                match (&failed[..], &mut this.0) {
+                    ([(_, e)], Some(ask)) if ask.missions.len() == 1 => {
                         ask.busy = false;
-                        ask.error = Some(e.to_string());
+                        ask.error = Some(e.clone());
                     }
                     // Some of them are gone, and the sheet still lists them all.
-                    (Err(e), _) => {
+                    ([_, ..], _) => {
                         this.0 = None;
-                        kernel::activity::say(e.to_string(), true, cx);
+                        let words: Vec<_> = failed
+                            .iter()
+                            .map(|(name, why)| format!("{name}: {why}"))
+                            .collect();
+                        kernel::activity::say(words.join("\n"), true, cx);
                     }
                     _ => this.0 = None,
                 }
@@ -366,6 +390,9 @@ impl Render for Delete {
                     true => words.push(say("There is nothing to delete.")),
                     false => words.extend(deletion(plans, cx)),
                 }
+                if !ask.skipped.is_empty() {
+                    words.push(("Stays where it is".into(), ask.skipped.clone()));
+                }
                 words.extend(works.then(|| say(stop)));
                 parts(words)
             });
@@ -376,11 +403,16 @@ impl Render for Delete {
                 .map(|plans| plans.iter().any(|(_, p)| goes(p)));
             let act = match goes {
                 Some(false) => {
-                    let missions = ask.missions.clone();
+                    let (missions, skipped) = (ask.missions.clone(), ask.skipped.clone());
                     button("sessions.delete.trees", "Remove worktrees…").on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.close(cx);
-                            settings::remove_worktrees_of(missions.clone(), window, cx);
+                            settings::remove_worktrees_of(
+                                missions.clone(),
+                                skipped.clone(),
+                                window,
+                                cx,
+                            );
                         },
                     ))
                 }
@@ -394,13 +426,15 @@ impl Render for Delete {
                     .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             };
             let none = ask.plans.as_ref().is_some_and(Vec::is_empty);
-            let again =
-                ask.failed.then(|| {
-                    let (missions, after) = (ask.missions.clone(), ask.after.clone());
-                    button("sessions.delete.again", "Try again").on_click(cx.listener(
-                        move |this, _, _, cx| this.ask(missions.clone(), after.clone(), cx),
-                    ))
-                });
+            let again = ask.failed.then(|| {
+                let (missions, skipped, after) =
+                    (ask.missions.clone(), ask.skipped.clone(), ask.after.clone());
+                button("sessions.delete.again", "Try again").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.ask(missions.clone(), skipped.clone(), after.clone(), cx)
+                    },
+                ))
+            });
             sheet("sessions.delete", title, move |_, cx| {
                 _ = this.update(cx, |this, cx| this.close(cx));
             })

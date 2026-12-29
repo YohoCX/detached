@@ -359,6 +359,17 @@ pub(crate) fn start(
                     if matches!(outcome, Outcome::Published(_)) {
                         invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());
                     }
+                    if matches!(outcome, Outcome::Pushed) {
+                        invalidate::publish(
+                            cx,
+                            &scope,
+                            [
+                                On::Mrs(row.checkout.clone()),
+                                On::Pipelines(row.checkout.clone()),
+                            ]
+                            .into(),
+                        );
+                    }
                     if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
                         let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
                         let title = format!("{failed} {name}");

@@ -45,7 +45,9 @@ pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 use dispatch::{StreamOutput, dispatch, dispatch_write, keep};
-pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
+pub use files::{
+    FileData, FileRead, FileSettingsEdit, FileSource, FileStamp, OpenedFile, PreviewDocs,
+};
 pub use forge::{
     ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, PipelineHosts, PipelineRunOptions,
 };
