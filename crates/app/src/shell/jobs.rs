@@ -38,15 +38,18 @@ impl Render for Jobs {
             true => title(op),
             false => format!("{}: {}", title(op), op.line),
         };
-        let id = op.id;
+        let (id, stop_op) = (op.id, op.clone());
+        let stop = icon_button(("op.cancel", id as usize), Icon::Close, "Stop");
+        let stop = stop.on_click(move |_, _, cx| {
+            if !crate::repos::stop_sync(&scope, &stop_op, cx) {
+                Activity::cancel_in(&scope, id, cx);
+            }
+        });
         let row = list_row(("op", id as usize), title(op))
             .on(On::Ground)
             .leading(spinner(Tone::Runs.color(cx)))
             .tip(ops.iter().map(line).collect::<Vec<_>>().join("\n"))
-            .facts(
-                icon_button(("op.cancel", id as usize), Icon::Close, "Stop")
-                    .on_click(move |_, _, cx| Activity::cancel_in(&scope, id, cx)),
-            );
+            .facts(stop);
         match ops.len() {
             1 => row.into_any_element(),
             n => row.aside(format!("+{} more", n - 1)).into_any_element(),

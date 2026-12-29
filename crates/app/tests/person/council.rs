@@ -1190,6 +1190,42 @@ everywhere!(
     }
 );
 
+everywhere!(
+    a_paused_council_and_fix_recheck_say_paused_and_offer_go_on,
+    |place| {
+        let (me, _topic) = &mut finds(place);
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.goes_into("Budget");
+        me.types("50");
+        me.press("Start");
+        me.sees("Paused until you press Go on");
+
+        me.press("Add a tool");
+        me.press("Council");
+        me.sees("Paused · 1 round");
+        me.sees_no("Running · 1 round");
+
+        me.press_by("Cancel", "Go on");
+        me.sees("Six is too much");
+
+        role(
+            &me.sb,
+            "f1",
+            &format!("limited-until 4102444800\nfake-resume: {DONE}"),
+        );
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.types("\nfake: write src/retry.rs mended; commit Mend it\n");
+        me.press_by("Cancel", "Start");
+        me.sees("Fix: re-check paused");
+        me.sees_no("re-check running");
+        me.press_by("See the re-check", "Go on");
+        me.sees("re-check passed: fix ready");
+    }
+);
+
 #[test]
 fn accepting_fix_settings_does_not_steal_focus_from_chat() {
     let (me, topic) = &mut finds(Place::Here);

@@ -1506,12 +1506,16 @@ fn a_codex_below_the_floor_or_blocked_warns_a_chat_and_refuses_a_participant() {
 fn server_request_resolved_emits_ask_gone_and_sends_no_response() {
     let (sb, home, spec) = setup();
     let (session, rx, _) = open(&sb, &spec, None);
+    let resolve = std::fs::File::create(home.join("resolve")).unwrap();
+    resolve.lock().unwrap();
+    let done = std::fs::File::create(home.join("done")).unwrap();
+    done.lock().unwrap();
     session.prompt(&"resolve-ask".into()).unwrap();
     let (ask, reply) = until(&rx, |e| match e {
         Event::Ask(ask, reply) => Some((ask, reply)),
         _ => None,
     });
-    std::fs::write(home.join("resolve"), "").unwrap();
+    drop(resolve);
     let gone = until(&rx, |e| match e {
         Event::AskGone(id) => Some(id),
         Event::Ended(..) | Event::Closed | Event::Exited(_) => panic!("ended before ask_gone"),
@@ -1519,7 +1523,7 @@ fn server_request_resolved_emits_ask_gone_and_sends_no_response() {
     });
     assert_eq!(gone, ask.tool.id);
     drop(reply);
-    std::fs::write(home.join("done"), "").unwrap();
+    drop(done);
     assert_eq!(turn(&rx).0, "resolved");
     close(session, &rx);
     assert!(

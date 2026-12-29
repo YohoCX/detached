@@ -7,6 +7,7 @@ mod rows;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
+use detached_core::error::Error;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
@@ -28,16 +29,14 @@ use kit::tokens::{height, space, width};
 
 use super::repository::locate;
 use super::status::listing_note;
-use super::sync::{Kind as Sync, pull_button, sync_repos_in};
+use super::sync::{Bulk, Kind as Sync, families, pull_button, sync_repos_in};
 use super::{State, take_off};
 use crate::pages::{self, PageSpec, Place};
 use crate::settings;
 use add::Add;
 pub(crate) use add::{open_add, open_add_or};
 pub(crate) use rows::behind;
-use rows::{
-    Badge, Group, Kind, Row, WorktreeRow, groups, is_merged_into, matches_find, repo_state,
-};
+use rows::{Badge, Group, Kind, Merged, Row, WorktreeRow, groups, matches_find, repo_state};
 pub(super) use rows::{can_pull, state_of};
 
 const FOLDED: &str = "repos.folded";
@@ -97,8 +96,7 @@ struct Repositories {
     /// The sheet that adds, and whether it shows: closed, it keeps what was typed.
     add: Option<(Entity<Add>, bool)>,
     on_cancel: Option<fn(&mut App)>,
-    /// By worktree; nothing when it has no commits of its own.
-    merged: HashMap<String, (MergedKey, Option<bool>)>,
+    merged: HashMap<String, (MergedKey, Merged)>,
     checking: HashMap<String, MergedKey>,
     tasks: Option<Interest<Tasks>>,
     seen: bool,
@@ -232,7 +230,9 @@ impl Repositories {
             .filter(|r| r.worktree_of.is_some())
             .map(|r| r.path.clone())
             .collect();
-        self.merged.retain(|p, _| paths.contains(p));
+        self.merged.retain(|p, (_, m)| {
+            paths.contains(p) && (*m != Merged::Unknown || scope.is_connected())
+        });
         self.checking.retain(|p, _| paths.contains(p));
         if scope.is_connected() {
             self.check_merged(&scope, cx);
@@ -283,22 +283,26 @@ impl Repositories {
             let (main, head) = (key.main.clone(), key.wt_head.clone());
             let done = scope.branches_containing(cx, main, head, Some(path.clone()));
             kernel::spawn_entity(cx, async move |this, cx| {
-                let branches = done.await.ok();
+                let result = done.await;
                 let _ = this.update(cx, |this, cx| {
                     if this.checking.get(&path) != Some(&key) {
                         return;
                     }
                     this.checking.remove(&path);
-                    if let Some(branches) = branches {
-                        let merged = (!branches.is_empty()).then(|| {
-                            is_merged_into(
-                                &branches,
-                                &key.wt_branch,
-                                key.main_branch.as_deref(),
-                                key.main_upstream.as_deref(),
-                            )
-                        });
-                        this.merged.insert(path, (key, merged));
+                    let merged = match result {
+                        Ok(branches) => Merged::from_branches(
+                            &branches,
+                            &key.wt_branch,
+                            key.main_branch.as_deref(),
+                            key.main_upstream.as_deref(),
+                        ),
+                        Err(Error::Cancelled | Error::Link(_)) => return,
+                        Err(_) if Workspace::get(cx).scope().is_connected() => Merged::Unknown,
+                        Err(_) => return,
+                    };
+                    let notify = merged != Merged::Unknown;
+                    this.merged.insert(path, (key, merged));
+                    if notify {
                         cx.notify();
                     }
                 });
@@ -311,7 +315,7 @@ impl Repositories {
         let clean = Repo::get(cx, path)
             .and_then(Repo::status)
             .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none() && s.branch.is_some());
-        clean && self.merged.get(path).is_some_and(|(_, m)| *m == Some(true))
+        clean && self.merged.get(path).map(|(_, m)| *m) == Some(Merged::Yes)
     }
 
     fn repo_open(&self, path: &str, wt_needs_hand: bool, wt_found: bool, external: bool) -> bool {
@@ -362,7 +366,7 @@ impl Repositories {
                 .map(|wt| {
                     let merged = self.is_merged_clean(&wt.path, cx);
                     let mut ws = repo_state(&wt.path, true, &wt.name, merged, cx);
-                    if self.merged.get(&wt.path).is_some_and(|(_, m)| m.is_none()) {
+                    if self.merged.get(&wt.path).map(|(_, m)| *m) == Some(Merged::NoCommits) {
                         ws.state.get_or_insert_with(|| Badge {
                             tone: Tone::Dim,
                             text: "no commits of its own".into(),
@@ -670,22 +674,15 @@ impl Repositories {
     fn sync_actions(&self, cx: &mut App) -> (kit::controls::Button, kit::controls::Button) {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let (mains, linked): (Vec<_>, Vec<_>) =
-            w.repos().iter().partition(|r| r.worktree_of.is_none());
-        let mut seen = BTreeSet::new();
-        let targets: Vec<String> = mains
-            .into_iter()
-            .chain(linked)
-            .filter(|r| seen.insert(w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path))))
-            .map(|r| r.path.clone())
-            .collect();
-        let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
-        let fetching = running.filter(|b| b.kind == Sync::Fetch);
+        let targets = families(w, w.repos());
+        let state = State::global(cx);
+        let running = state.read(cx).sync.get(scope.id()).map(Bulk::progress);
+        let fetching = running.filter(|(kind, _, _)| *kind == Sync::Fetch);
 
         let fetch = button(
             "fetch-all",
             match fetching {
-                Some(b) => format!("Fetching {} of {}", b.done, b.total),
+                Some((_, done, total)) => format!("Fetching {done} of {total}"),
                 None => "Fetch".into(),
             },
         )

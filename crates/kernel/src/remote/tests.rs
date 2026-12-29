@@ -2366,3 +2366,23 @@ fn peer_last_seen_persists_on_disconnect_without_bumping_revision(cx: &mut TestA
     );
     assert_eq!(after.revision, revision);
 }
+
+#[gpui::test]
+fn noisy_updates_from_another_workspace_do_not_starve_the_heartbeat(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let _host_dir = crate::boot(&mut host);
+    let _client_dir = crate::boot(cx);
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let remote =
+        host.read(|host| cx.update(|cx| Remote::loopback("home".into(), workspace, host, cx)));
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+
+    // Ring the host feed faster than FRAME with unchanged state past SILENCE.
+    let step = crate::blocking::FRAME / 2;
+    let steps = (SILENCE + Duration::from_secs(1)).as_millis() / step.as_millis();
+    for _ in 0..steps {
+        host.update(|cx| Activity::global(cx).update(cx, |_, cx| cx.notify()));
+        tick(cx, step);
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+    }
+}

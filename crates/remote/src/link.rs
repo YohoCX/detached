@@ -725,7 +725,16 @@ fn tell(connection: &Connection, way: &'static str) {
     });
 }
 
-fn bridge(mut send: SendStream, mut recv: RecvStream, max_frame: usize) -> BytePipe {
+fn bridge(send: SendStream, recv: RecvStream, max_frame: usize) -> BytePipe {
+    bridge_with(send, recv, max_frame, DIAL)
+}
+
+fn bridge_with(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    max_frame: usize,
+    drain: Duration,
+) -> BytePipe {
     let (tx, mut outgoing) = mpsc::channel::<Vec<u8>>(BUFFER);
     let (incoming, rx) = mpsc::channel(BUFFER);
     tokio::spawn(async move {
@@ -749,12 +758,12 @@ fn bridge(mut send: SendStream, mut recv: RecvStream, max_frame: usize) -> ByteP
         tokio::select! {
             result = &mut write => {
                 if result.is_ok() {
-                    _ = timeout(DIAL, read).await;
+                    _ = timeout(drain, read).await;
                 }
             }
             result = &mut read => {
                 if result.is_ok() {
-                    _ = write.await;
+                    _ = timeout(drain, write).await;
                 }
             }
         }

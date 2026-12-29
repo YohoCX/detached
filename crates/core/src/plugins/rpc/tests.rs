@@ -525,3 +525,80 @@ fn a_program_of_a_plugin_ends_before_its_folder_moves() {
         });
     }
 }
+
+#[test]
+fn broken_stdin_stops_and_evicts_plugin_and_alive_tracks_process() {
+    let sb = Sandbox::new();
+    let plugin = install_fake_files(&sb, "broken-stdin");
+    let pool = Pool::default();
+    let cancel = Cancel::default();
+    let call = |text: &str| {
+        pool.call_with(
+            &sb.state,
+            &plugin,
+            Cmd::Files(0),
+            files_call("files/read", text, &cancel),
+            None,
+        )
+    };
+
+    // "deaf" replies and parks with stdout open so closing stdin alone does not end the child.
+    call("deaf").unwrap();
+    let daemon = pool
+        .daemons
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let pid = daemon.proc.lock().unwrap().pid();
+    daemon.outbox.close();
+    assert!(daemon.alive());
+
+    assert!(call("").is_err());
+    assert!(!daemon.alive());
+    assert!(pool.daemons.lock().unwrap().is_empty());
+    crate::testutil::eventually("broken rpc daemon stopped", || !crate::testutil::alive(pid));
+
+    // The pool starts a fresh daemon on the next call, and alive() tracks a dead process directly.
+    call("").unwrap();
+    let fresh = pool
+        .daemons
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    fresh.proc.lock().unwrap().kill();
+    crate::testutil::eventually("killed rpc daemon exited", || {
+        !fresh.proc.lock().unwrap().running()
+    });
+    fresh.dead.store(false, Ordering::SeqCst);
+    assert!(!fresh.alive());
+
+    // The same rule holds for MCP servers when stdin fails while stdout stays open.
+    let spec = plugins::spec(&sb.state, &plugin, Cmd::Files(0), &plugin.dir).unwrap();
+    let stop = Cancel::default();
+    let (server, _) =
+        plugins::mcp::Server::start_with(&spec, None, vec![], CALL_TIMEOUT, &cancel, &stop)
+            .unwrap();
+    server
+        .request(
+            "files/read",
+            json!({"path": "a.demo", "text": "deaf", "mark": 1}),
+            CALL_TIMEOUT,
+            &cancel,
+            None,
+        )
+        .unwrap();
+    server.outbox.close();
+    assert!(server.alive());
+    assert!(
+        server
+            .request("tools/list", json!({}), CALL_TIMEOUT, &cancel, None)
+            .is_err()
+    );
+    assert!(!server.alive());
+}

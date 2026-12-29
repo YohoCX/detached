@@ -1354,3 +1354,29 @@ fn failed_transitions_keep_the_issue_and_surface_the_error() {
     let encoded = serde_json::to_value(&decoded).unwrap();
     assert!(encoded.get("transitionsError").is_none());
 }
+
+#[test]
+fn board_issues_omit_description_and_comments_while_get_issue_reads_them() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+    let dc = save_dc(&sb, &forge, "jira-dc-token");
+    let all = boards(&sb.state, Some(&cloud.id), None).unwrap();
+
+    let scrum = board_issues(&sb.state, Some(&cloud.id), &all[0]).unwrap();
+    assert_eq!(scrum.issues.len(), 2);
+    for issue in &scrum.issues {
+        assert!(issue.description.is_empty(), "{}", issue.key);
+        assert!(issue.comments.is_empty(), "{}", issue.key);
+    }
+
+    let kanban = board_issues(&sb.state, Some(&dc.id), &all[1]).unwrap();
+    assert_eq!(kanban.issues.len(), 1);
+    assert!(kanban.issues[0].description.is_empty());
+    assert!(kanban.issues[0].comments.is_empty());
+
+    let full = get_issue(&sb.state, Some(&cloud.id), "DET-101").unwrap();
+    assert!(full.description.contains("Raise timeout"));
+    assert_eq!(full.comments.len(), 1);
+    assert!(full.comments[0].body.contains("staging"));
+}

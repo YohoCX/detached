@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use detached_core::plugins::Scope;
 use detached_core::plugins::catalog::{Catalog, Entry};
+use detached_core::plugins::{Scope, State};
 use gpui_kit::{
     AnyElement, AsyncApp, AsyncWindowContext, Context, IntoElement, ParentElement, SharedString,
     div, prelude::FluentBuilder,
@@ -17,12 +17,12 @@ use kit::patterns::{said, setting, settings};
 use super::{Change, Page};
 
 pub(super) fn git_name(url: &str, subdir: Option<&str>) -> String {
-    let last = |s: &str| {
+    fn last(s: &str) -> Option<&str> {
         s.trim_end_matches('/')
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
-    };
+    }
     subdir
         .and_then(last)
         .or_else(|| {
@@ -193,8 +193,15 @@ impl Page {
             .about(line.join(". "))
             .map(|r| match (have, next) {
                 (Some(p), Some(next)) => {
+                    let (what, label) = match matches!(p.state, State::Broken(_)) {
+                        true => ("reinstall", "Install again"),
+                        false => ("update", "Update"),
+                    };
                     let change = Change::UpdateCatalog(p.clone(), next.version.clone());
-                    r.control(act("update", "Update", change).main())
+                    r.control(act(what, label, change).main())
+                }
+                (Some(p), None) if matches!(p.state, State::Broken(_)) => {
+                    r.control(said(id("status"), "Broken", Tone::Bad))
                 }
                 (Some(_), None) => r.control(said(id("status"), "Installed", Tone::Dim)),
                 (None, _) if entry.themes_only && into != Scope::Global => {

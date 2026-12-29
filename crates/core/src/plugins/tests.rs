@@ -2562,3 +2562,82 @@ fn set_setting_clears_mcp_tool_cache_for_installed_and_dev_plugins() {
         assert_eq!(check_env(&after), "b");
     }
 }
+
+#[test]
+fn a_broken_catalog_plugin_has_a_reinstall_entry_and_keeps_its_secrets() {
+    let sb = Sandbox::new();
+    let f = catalog::testutil::Fixture::new();
+    let manifest = |version: &str| {
+        format!(
+            "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"{version}\"\n\n\
+             [[secrets]]\nname = \"API_TOKEN\"\n\n[mcp]\nrun = [\"fake-mcp\"]\n"
+        )
+    };
+    let entry = |version: &str, min_app: Option<&str>| {
+        let toml = manifest(version);
+        let files = [("plugin.toml", toml.as_bytes())];
+        let mut e = f.entry("demo", "Demo", "Demo", version, &files);
+        if let Some(min) = min_app {
+            e.min_app = min.parse().unwrap();
+        }
+        e
+    };
+    let cancel = Cancel::default();
+    let v1 = entry("0.1.0", None);
+    f.publish(1, &[v1.clone()]);
+    catalog::fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
+    let installed = catalog::install(
+        &sb.state,
+        &Scope::Global,
+        "demo",
+        &catalog::Version::new(0, 1, 0),
+        &cancel,
+    )
+    .unwrap();
+    set_on(&sb.state, &installed, true).unwrap();
+    accept(&sb.state, &find(&sb, None, &Scope::Global, "demo")).unwrap();
+    crate::secrets::save_plugin(
+        &sb.state,
+        &Scope::Global,
+        "demo",
+        &[("API_TOKEN".into(), Some("keep-me".into()))],
+    )
+    .unwrap();
+
+    let v2 = entry("0.2.0", None);
+    let v3 = entry("0.3.0", Some("99.0.0"));
+    f.publish(2, &[v1, v2, v3]);
+    let cat = catalog::fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
+
+    fs::write(installed.dir.join("plugin.toml"), "not toml =").unwrap();
+    let broken = find(&sb, None, &Scope::Global, "demo");
+    assert!(matches!(broken.state, State::Broken(_)));
+    assert!(broken.from_catalog);
+
+    let app = crate::adapters::app_version();
+    let pick = cat.update_for(&broken, &app).unwrap();
+    assert_eq!(pick.version, catalog::Version::new(0, 2, 0));
+
+    let mut non_catalog = broken.clone();
+    non_catalog.from_catalog = false;
+    assert!(cat.update_for(&non_catalog, &app).is_none());
+
+    catalog::update(&sb.state, &broken, &pick.version, &cancel).unwrap();
+    let upgraded = find(&sb, None, &Scope::Global, "demo");
+    assert_eq!(upgraded.manifest.version, "0.2.0");
+    assert_eq!(upgraded.state, State::Consent);
+    accept(&sb.state, &upgraded).unwrap();
+
+    fs::write(upgraded.dir.join("plugin.toml"), "not toml =").unwrap();
+    let broken = find(&sb, None, &Scope::Global, "demo");
+    let same = cat.update_for(&broken, &app).unwrap();
+    assert_eq!(same.version, catalog::Version::new(0, 2, 0));
+    catalog::update(&sb.state, &broken, &same.version, &cancel).unwrap();
+    let mended = find(&sb, None, &Scope::Global, "demo");
+    assert_eq!(mended.state, State::On);
+    assert_eq!(mended.manifest.version, "0.2.0");
+
+    let saved = crate::secrets::plugin_values(&sb.state, &Scope::Global, "demo").unwrap();
+    let token = saved.get("API_TOKEN").map(String::as_str);
+    assert_eq!(token, Some("keep-me"));
+}

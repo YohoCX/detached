@@ -1093,3 +1093,52 @@ async fn open_redials_once_when_cached_connection_fails_open_bi() {
     drop((pipe1, pipe2, server));
     raw_host.close().await;
 }
+
+#[tokio::test]
+async fn bridge_times_out_stalled_write_after_peer_closes_send_side() {
+    let host = builder()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let client = builder()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let addr = EndpointAddr::new(host.id()).with_ip_addr(host.bound_sockets()[0]);
+
+    let server = tokio::spawn({
+        let host = host.clone();
+        async move {
+            let conn = host.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut buf = [0u8; 7];
+            recv.read_exact(&mut buf).await.unwrap();
+            send.finish().unwrap();
+            let mut tail = [0u8; 1];
+            let res = recv.read(&mut tail).await;
+            (conn, res)
+        }
+    });
+
+    let conn = client.connect(addr, ALPN).await.unwrap();
+    let (send, recv) = conn.open_bi().await.unwrap();
+    let mut pipe = bridge_with(send, recv, 1024, Duration::from_millis(100));
+    pipe.tx.send(vec![0, 0, 0, 3, 1, 2, 3]).await.unwrap();
+
+    assert_eq!(timeout(WAIT, pipe.rx.next()).await.unwrap(), None);
+    let (_h_conn, read_after_drain) = timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!matches!(read_after_drain, Ok(Some(_))));
+    assert!(pipe.tx.send(vec![0, 0, 0, 1, 9]).await.is_err());
+
+    conn.close(0u32.into(), b"done");
+    client.close().await;
+    host.close().await;
+}
