@@ -124,6 +124,15 @@ impl JobLog {
         self.fetch(true, cx);
     }
 
+    /// The job as the list of its pipeline has it.
+    fn known_job(&self, cx: &mut App) -> Option<Job> {
+        let scope = self.scope.clone();
+        let jobs = forge::jobs(cx, scope, &self.repo, &self.project, self.pipeline?);
+        let stages = jobs.read(cx).value.as_ref()?;
+        let mut all = stages.iter().flat_map(|stage| &stage.jobs);
+        all.find(|job| job.id == self.id).cloned()
+    }
+
     fn fetch(&mut self, restart: bool, cx: &mut Context<Self>) {
         let mut offset = if restart { 0 } else { self.next };
         let mut replacing = restart && !self.rows.is_empty();
@@ -143,18 +152,8 @@ impl JobLog {
             self.id,
         );
         let pipeline = self.pipeline;
-        let job = pipeline.and_then(|pipeline| {
-            let jobs = forge::jobs(cx, scope.clone(), &repo, &project, pipeline);
-            jobs.read(cx)
-                .value
-                .as_ref()?
-                .iter()
-                .flat_map(|stage| &stage.jobs)
-                .find(|job| job.id == id)
-                .cloned()
-        });
-        if job.is_some() {
-            self.job = job;
+        if let Some(job) = self.known_job(cx) {
+            self.job = Some(job);
         }
         cx.notify();
         self._fetch = kernel::spawn_entity(cx, async move |this, cx| {

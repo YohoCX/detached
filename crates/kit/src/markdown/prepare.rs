@@ -76,15 +76,19 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
             diagrams: HashSet::new(),
         };
     };
-    let mut code = vec![];
+    let (mut code, mut blocks) = (vec![], vec![]);
     visit(&root, &mut |n| {
         if let Node::Code(_) | Node::InlineCode(_) = n
             && let Some(p) = n.position()
         {
-            code.push(p.start.offset..p.end.offset);
+            let range = p.start.offset..p.end.offset;
+            if matches!(n, Node::Code(_)) {
+                blocks.push(range.clone());
+            }
+            code.push(range);
         }
     });
-    let dropped: Vec<_> = hidden(text, &code).collect();
+    let dropped: Vec<_> = hidden(text, &code, &blocks).collect();
     if !dropped.is_empty() {
         let (mut visible, mut at) = (String::new(), 0);
         for range in dropped {
@@ -214,8 +218,13 @@ pub(super) fn is_closed_fence(text: &str, span: Range<usize>) -> bool {
 }
 
 /// `HIDDEN` elements outside code, from their start tag to the end of their end tag.
-fn hidden<'a>(text: &'a str, code: &'a [Range<usize>]) -> impl Iterator<Item = Range<usize>> + 'a {
+fn hidden<'a>(
+    text: &'a str,
+    code: &'a [Range<usize>],
+    blocks: &'a [Range<usize>],
+) -> impl Iterator<Item = Range<usize>> + 'a {
     let lower = text.to_ascii_lowercase();
+    let in_code = |offset: usize| code.iter().any(|c| c.contains(&offset));
     let mut at = 0;
     std::iter::from_fn(move || {
         loop {
@@ -223,28 +232,54 @@ fn hidden<'a>(text: &'a str, code: &'a [Range<usize>]) -> impl Iterator<Item = R
             at = start + 1;
             let rest = &lower[at..];
             let Some(tag) = HIDDEN.iter().find(|t| {
-                rest.starts_with(**t) && rest[t.len()..].starts_with([' ', '\t', '\n', '/', '>'])
+                rest.starts_with(**t)
+                    && rest[t.len()..].starts_with([' ', '\t', '\n', '\r', '/', '>'])
             }) else {
                 continue;
             };
             let open_end = at + rest.find('>')? + 1;
-            if code.iter().any(|c| c.contains(&start)) {
+            if in_code(start) || in_code(open_end - 1) {
                 continue;
             }
-            let close = match lower[..open_end].ends_with("/>") {
-                true => Some(open_end),
-                false => lower[open_end..].find(&format!("</{tag}")).and_then(|i| {
-                    lower[open_end + i..]
-                        .find('>')
-                        .map(|j| open_end + i + j + 1)
-                }),
+            let close = if lower[..open_end].ends_with("/>") {
+                Some(open_end)
+            } else {
+                close_tag(&lower, open_end, tag)
+                    .filter(|&(close_start, end)| !in_code(close_start) && !in_code(end - 1))
+                    .map(|(_, end)| end)
             };
-            if let Some(end) = close {
-                at = end;
-                return Some(start..end);
+            let Some(end) = close else {
+                continue;
+            };
+            if has_blank_line(&lower[start..end])
+                || blocks.iter().any(|b| b.start < end && start < b.end)
+            {
+                continue;
             }
+            at = end;
+            return Some(start..end);
         }
     })
+}
+
+fn close_tag(lower: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
+    let needle = format!("</{tag}");
+    let mut search = from;
+    while let Some(i) = lower[search..].find(&needle) {
+        let start = search + i;
+        let after = start + needle.len();
+        if lower[after..].starts_with([' ', '\t', '\n', '\r', '>']) {
+            let end = after + lower[after..].find('>')? + 1;
+            return Some((start, end));
+        }
+        search = after;
+    }
+    None
+}
+
+fn has_blank_line(text: &str) -> bool {
+    text.split('\n')
+        .any(|line| line.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r')))
 }
 
 /// About how much text is laid out in a frame.

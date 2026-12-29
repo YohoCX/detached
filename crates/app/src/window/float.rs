@@ -147,6 +147,7 @@ pub(crate) fn register(cx: &mut App) {
             pop: pop_over,
             close: close_over,
             shown: shown_over,
+            in_sight: super::in_sight,
         },
     );
     super::overlay(cx, kit::controls::menu_layer);

@@ -162,6 +162,130 @@ impl Session {
     pub(in crate::terminal) fn opening(&self) -> bool {
         self.hosted.is_some() && self.host_target.is_none() && !self.ended
     }
+
+    pub(super) fn clear_pending(&mut self) {
+        self.pending_input.clear();
+        self._drain_input = None;
+    }
+
+    pub(super) fn has_writer(&self) -> bool {
+        !self.ended
+            && (self.input.is_some()
+                || self
+                    .hosted
+                    .as_ref()
+                    .is_some_and(|hosted| hosted.leader && hosted.input.is_some()))
+    }
+
+    fn send_now(&mut self, bytes: Vec<u8>) -> Option<Result<()>> {
+        let control = Control::Input(bytes);
+        if let Some(input) = &self.input {
+            Some(input.send(control))
+        } else if let Some(input) = self
+            .hosted
+            .as_mut()
+            .filter(|hosted| hosted.leader)
+            .and_then(|hosted| hosted.input.as_mut())
+        {
+            Some(input.try_send(control))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn flush_or_drain(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.flush_pending(cx) {
+            SendOutcome::Sent => true,
+            SendOutcome::Full => {
+                self.ensure_drain(cx);
+                true
+            }
+            SendOutcome::Stopped => false,
+        }
+    }
+
+    fn flush_pending(&mut self, cx: &mut Context<Self>) -> SendOutcome {
+        while let Some(chunk) = self.pending_input.front() {
+            match self.send_now(chunk.clone()) {
+                Some(Ok(())) => {
+                    self.pending_input.pop_front();
+                }
+                Some(Err(Error::Io(err))) if err.kind() == io::ErrorKind::WouldBlock => {
+                    return SendOutcome::Full;
+                }
+                Some(Err(error)) => {
+                    self.clear_pending();
+                    kernel::activity::say(error.to_string(), true, cx);
+                    return SendOutcome::Stopped;
+                }
+                None => {
+                    self.clear_pending();
+                    return SendOutcome::Stopped;
+                }
+            }
+        }
+        SendOutcome::Sent
+    }
+
+    fn ensure_drain(&mut self, cx: &mut Context<Self>) {
+        if self._drain_input.is_some() || self.pending_input.is_empty() {
+            return;
+        }
+        self._drain_input = Some(kernel::spawn_entity(cx, async move |this, cx| {
+            loop {
+                let wait = this.read_with(cx, |s, _| {
+                    let bytes = s.pending_input.front()?.len();
+                    if let Some(input) = &s.input {
+                        Some(WaitTarget::Local(input.clone(), bytes))
+                    } else if let Some(input) = s
+                        .hosted
+                        .as_ref()
+                        .filter(|hosted| hosted.leader)
+                        .and_then(|hosted| hosted.input.clone())
+                    {
+                        Some(WaitTarget::Hosted(input, bytes))
+                    } else {
+                        None
+                    }
+                });
+                match wait {
+                    Ok(Some(WaitTarget::Local(input, bytes))) => input.wait_room(bytes).await,
+                    Ok(Some(WaitTarget::Hosted(input, bytes))) => input.wait_room(bytes).await,
+                    _ => {
+                        let _ = this.update(cx, |s, _| s.clear_pending());
+                        return;
+                    }
+                }
+                let more = this.update(cx, |s, cx| {
+                    if s.ended {
+                        s.clear_pending();
+                        return false;
+                    }
+                    match s.flush_pending(cx) {
+                        SendOutcome::Full => true,
+                        SendOutcome::Sent | SendOutcome::Stopped => {
+                            s._drain_input = None;
+                            false
+                        }
+                    }
+                });
+                if !matches!(more, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+}
+
+enum SendOutcome {
+    Sent,
+    Full,
+    Stopped,
+}
+
+enum WaitTarget {
+    Local(pty::Input, usize),
+    Hosted(PtyInput, usize),
 }
 
 struct BatchState {
@@ -299,6 +423,9 @@ fn apply_state(
                 kernel::activity::say("Not sent: another window controls this terminal", true, cx);
             }
         }
+        if !leader {
+            s.clear_pending();
+        }
     }
     if state.exited {
         s.exited(cx);
@@ -427,6 +554,7 @@ async fn follow_host(
                 hosted.leader = false;
                 hosted.requested = None;
             }
+            s.clear_pending();
             cx.notify();
             true
         });

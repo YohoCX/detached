@@ -585,8 +585,7 @@ fn shortcuts_do_not_act_behind_settings_sheets_or_the_tour() {
     me.sees_no("Keyboard shortcuts");
     intact(me, "modal sheet");
 
-    me.cx
-        .update(|w, cx| detached_app::tour::start_welcome(w, cx));
+    me.cx.update(detached_app::tour::start_welcome);
     me.sees("1 of 5");
     blocked.iter().for_each(|id| run(me, id));
     me.key("escape");

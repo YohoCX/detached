@@ -96,7 +96,7 @@ fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful
         let held = held.clone();
         move |cx: &mut App| held.update(cx, |held, _| *held = to)
     };
-    let (press, lift, leave) = (set(true), set(false), set(false));
+    let (press, lift, lift_out, leave) = (set(true), set(false), set(false), set(false));
     row()
         .id(id)
         .window_control_area(WindowControlArea::Drag)
@@ -106,9 +106,11 @@ fn grab(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Stateful
             }
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| lift(cx))
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| lift_out(cx))
         .on_mouse_down_out(move |_, _, cx| leave(cx))
-        .on_mouse_move(move |_, window, cx| {
-            if held.update(cx, |held, _| std::mem::take(held)) {
+        .on_mouse_move(move |e, window, cx| {
+            let was = held.update(cx, |held, _| std::mem::take(held));
+            if was && e.pressed_button == Some(MouseButton::Left) {
                 window.start_window_move();
             }
         })
@@ -273,7 +275,8 @@ fn buttons(window: &Window, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{TestAppContext, div};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Modifiers, TestAppContext, div};
 
     use super::*;
     use crate::stage::stage;
@@ -350,5 +353,26 @@ mod tests {
             assert_eq!(chrome(w, cx), Chrome::None);
             set_chrome(None, cx);
         });
+    }
+
+    #[gpui_kit::test]
+    fn releasing_outside_the_bar_does_not_drag_on_later_hover(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| div().size_full().child(bar().on(Chrome::None)));
+        let grab = cx.update(|w, _| w.find("bar.before").bounds());
+        let inside = grab.center();
+        let below = point(inside.x, grab.bottom() + height::head());
+        let left = MouseButton::Left;
+
+        cx.simulate_mouse_down(inside, left, Modifiers::none());
+        cx.simulate_mouse_up(below, left, Modifiers::none());
+        cx.simulate_mouse_move(inside, None, Modifiers::none());
+
+        cx.simulate_mouse_down(inside, left, Modifiers::none());
+        cx.simulate_mouse_up(below, left, Modifiers::none());
+        cx.simulate_mouse_move(inside, Some(left), Modifiers::none());
+
+        cx.simulate_mouse_down(inside, left, Modifiers::none());
+        cx.simulate_mouse_move(inside, None, Modifiers::none());
+        cx.simulate_mouse_move(inside, Some(left), Modifiers::none());
     }
 }

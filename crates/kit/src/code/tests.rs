@@ -12,7 +12,9 @@ use gpui_kit::{
     test::TestWindowExt,
 };
 
-use super::{ColorSpan, Notes, ProblemNote, Word, Words, code, indent::indent, plugin::RETURNED};
+use super::{
+    ColorSpan, Mark, Notes, ProblemNote, Word, Words, code, indent::indent, plugin::RETURNED,
+};
 use crate::highlight::{Language, Syntax};
 use crate::stage::{FIND, dress};
 use crate::theme::colors;
@@ -537,6 +539,59 @@ fn a_problem_underlines_its_words_and_paints_no_block(cx: &mut TestAppContext) {
         assert!(host > 0. && line > host, "{host} and {line}");
         assert!(lines.iter().all(|line| line.wavy == false.into()));
     });
+}
+
+#[gpui_kit::test]
+fn a_mark_on_a_problem_line_shows_its_problem_in_its_tip(cx: &mut TestAppContext) {
+    let mut stand = Stand::new(
+        "GET https://{{host}}/api\nGET https://example.test\n".into(),
+        true,
+        cx,
+    );
+    let notes = Notes {
+        marks: vec![
+            Mark {
+                line: 1,
+                title: "GET api".into(),
+            },
+            Mark {
+                line: 2,
+                title: "GET ok".into(),
+            },
+        ],
+        problems: vec![
+            ProblemNote {
+                line: 1,
+                chars: Some(12..20),
+                error: true,
+                message: "Unknown variable: host".into(),
+            },
+            ProblemNote {
+                line: 1,
+                chars: None,
+                error: false,
+                message: "Check scheme".into(),
+            },
+        ],
+        ..Notes::default()
+    };
+    note(&mut stand, "here", notes);
+    let want = "GET api\nUnknown variable: host\nCheck scheme";
+    stand.cx.update(|window, _| {
+        assert_eq!(window.find("code.mark.1").label(), Some("GET api"));
+        assert_eq!(window.find("code.mark.1").description(), Some(want));
+        assert_eq!(window.find("code.mark.2").description(), None);
+        assert!(window.try_find("code.problem.1").is_none());
+    });
+    stand
+        .cx
+        .update(|window, cx| window.hover("code.mark.1", cx));
+    let delay = std::time::Duration::from_secs(1);
+    stand.cx.executor().advance_clock(delay);
+    stand.cx.run_until_parked();
+    stand.draw();
+    stand.draw();
+    assert!(stand.says(want));
 }
 
 #[gpui_kit::test]

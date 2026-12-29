@@ -1,4 +1,4 @@
-# Trackers, stops, terminals, secret hosts, remote windows and picture contrast
+# Trackers, stops, terminals, secret hosts, remote windows, relay and UI
 
 2026-12-29
 
@@ -83,6 +83,39 @@ To look at: mean luminance keeps uniform and ordinary photos at 4.5:1 without wa
 half-white photo can still leave low-contrast patches under the menu; decide whether a high percentile would be better
 than the mean.
 
+## Large terminal pastes stream in chunks with backpressure
+
+Pasting more than 256 KiB into a terminal failed whole with `Terminal input queue is full`.
+
+- `Session::write` (`crates/app/src/terminal/session.rs`) splits writes over 64 KiB into `pending_input` and drains via
+  `Input::wait_room` / `PtyInput::wait_room` (`pty/input.rs`, `calls/pty.rs`); `pty::serve` (`pty.rs`) also waits on
+  `Control::Input`. Later typing queues behind an active paste; close, disconnect or losing control drops pending
+  chunks; bracketed paste marks wrap the whole once.
+- Rejected: raising `INPUT_BYTES` (still fails on larger files, grows memory); removing the bound (starves resizes).
+- Watched by `input_wait_room_wakes_on_drain_and_close`, `large_paste_chunks_queues_later_input_and_stops_on_close`
+  and `a_large_paste_arrives_whole_and_in_order`.
+
+To look at: durable helpers started before this build do not wait inside `pty::serve`, so a paste over 256 KiB can
+still be refused until that helper restarts; check pacing on slow remote links too.
+
+## Self-hosted relay handles IPv4-only hosts, pending codes and unauthenticated traffic
+
+A relay failed on IPv4-only kernels, hid its enrollment code forever after a restart before enrollment, and let
+unauthenticated `/v1/admissions` traffic exhaust its 256/min global quota.
+
+- `Allowlist::open` (`crates/server/src/allowlist.rs`) returns the saved code whenever `host` is `None`. `listen_with`
+  and `spawn_discovery` (`crates/server/src/main.rs`) fall back to `0.0.0.0` on `EAFNOSUPPORT` for TCP 443 and UDP
+  7842. `Rate` enforces 16/min per IP (IPv4-mapped IPv6 folded to IPv4, IPv6 grouped by `/64`) before reading the body,
+  and charges the 256/min global quota only after verifying the outer signature and host grant via `verify_grant`.
+- Rejected: a separate flag to reprint the code (reprinting while unenrolled needs no new CLI); removing the global
+  limit (a leaked grant could still flood reservations).
+- Watched by `pending_enrollment_code_is_returned_on_reopen_until_enrolled`,
+  `ipv6_absence_falls_back_to_ipv4_for_both_listeners` and
+  `unauthenticated_admissions_do_not_exhaust_global_quota_and_ipv6_buckets_by_64`.
+
+To look at: `EAFNOSUPPORT` is hardcoded as 97 on Linux and 47 elsewhere to avoid a `libc` dependency; check if non-x86
+or non-ARM Linux targets with other errno numbers are ever built.
+
 ## Small ones
 
 - Optional `tracker` selector on `jiraSearch`, `jiraIssue` and `JiraAct`/`TrackerAct`
@@ -97,3 +130,10 @@ than the mean.
   `workspace.rs::open_scope` moves `to` into `local` before dropping it when `local` is empty, so returning to this
   computer opens the workspace the window came from. Watched by
   `a_window_on_another_machine_keeps_its_local_workspace_across_restart`.
+- `gutter` (`crates/kit/src/code/plugin.rs`) puts line problems in the mark button's tooltip with `Button::tone`
+  (`button.rs`), and `render_part` (`files/result.rs`) adds tooltips to `PartKind::Table` cells. Watched by
+  `a_mark_on_a_problem_line_shows_its_problem_in_its_tip` and `table_result_cells_show_their_full_text_in_a_tip`.
+- `grab` (`crates/kit/src/frame/bar.rs`) clears `held` on `on_mouse_up_out` and only drags on `on_mouse_move` when
+  `e.pressed_button == Some(MouseButton::Left)`. Watched by `releasing_outside_the_bar_does_not_drag_on_later_hover`.
+- `hidden` (`crates/kit/src/markdown/prepare.rs`) skips tags whose close tag lies in code, spans a blank line, or
+  overlaps a code block. Watched by `a_hidden_tag_in_prose_does_not_cut_into_code_or_across_paragraphs`.
