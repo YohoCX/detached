@@ -168,3 +168,33 @@ fn a_terminal_with_a_command_asks_before_it_ends_it() {
     me.press_by("Cancel", "Close");
     me.comes_to("the command still runs", |_| !runs());
 }
+
+#[test]
+fn what_is_typed_while_connecting_to_a_controlled_terminal_is_not_dropped_silently() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types(&says_42("first"));
+    me.key("enter");
+    me.sees("first-42");
+    let next = me.closes();
+    me.over_there(|me| {
+        me.press("Terminal");
+        me.sees("first-42");
+        me.types(&says_42("host"));
+        me.key("enter");
+        me.sees("host-42");
+    });
+    me.shells_keep_silent(true);
+    me.opens(next);
+    me.press("Terminal");
+    me.sees("Connecting to the shell…");
+    me.sees("What you type waits for it.");
+    me.press_tab("api");
+    me.types(&says_42("dropped"));
+    me.key("enter");
+    me.shells_keep_silent(false);
+    me.sees("Not sent: another window controls this terminal");
+    me.sees("host-42");
+    me.sees("Take terminal control");
+    assert_eq!(me.stands_still().times("dropped-42"), 0);
+}

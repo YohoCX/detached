@@ -411,7 +411,7 @@ pub enum Call {
 
 impl Call {
     /// The first level of `Version` that knows the call.
-    pub(super) fn level(&self) -> u32 {
+    pub(crate) fn level(&self) -> u32 {
         match self {
             Self::CouncilAction {
                 action: CouncilAction::Seen,
@@ -422,6 +422,7 @@ impl Call {
             )
             | Self::OpenChat(OpenChat::Tab { .. })
             | Self::OwnCommits { .. } => 1,
+            Self::ChatQuery(ChatQuery::Search { .. }) => 2,
             Self::EditSettings(edit) => edit.level(),
             _ => 0,
         }
@@ -667,6 +668,7 @@ pub(crate) enum Reply {
     PromptReceipt(Option<crate::session::PromptState>),
     ChatArchive(ArchiveHistory),
     ChatTranscript(Vec<detached_core::backend::Update>),
+    ChatSearch(Vec<String>),
     ChatAttachments(Vec<std::result::Result<Attachment, String>>),
     CouncilHistory(Box<crate::council::Rounds>),
     CouncilPreview(Box<detached_core::council::run::Preview>),

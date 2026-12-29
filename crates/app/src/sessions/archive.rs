@@ -154,10 +154,14 @@ impl Archive {
                     );
                     Shelf {
                         machine: machine.clone(),
-                        record: Interest::view(record, cx),
+                        record: Interest::observe_view(record, true, Self::prune_filter, cx),
                     }
                 })
                 .collect();
+        } else {
+            for (shelf, machine) in self.shelves.iter_mut().zip(machines) {
+                shelf.machine.name = machine.name;
+            }
         }
         let sets = Workspace::get(cx).sessions().iter();
         let seen: Vec<_> = sets
@@ -179,6 +183,7 @@ impl Archive {
             });
             self.seen = seen;
         }
+        self.prune_filter(cx);
         cx.notify();
     }
 

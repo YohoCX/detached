@@ -488,3 +488,44 @@ everywhere!(
         me.cannot_as("Start", "no commits to start from");
     }
 );
+
+everywhere!(
+    base_picker_lists_local_branches_beside_remote_and_keeps_manual_pick,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            sb.git(&api, &["tag", "v1"]);
+            sb.git(&api, &["switch", "-qc", "develop"]);
+            sb.git(&api, &["push", "-q", "origin", "develop"]);
+            sb.commit(&api, "local.txt", "unpushed\n", "Local only");
+            sb.git(&api, &["switch", "-q", "main"]);
+        });
+        me.key("secondary-n");
+        me.types("Use local base\nfake: say Started");
+        me.press("New branch from main");
+        me.types("fix/local");
+        me.press_by("api", "main");
+        me.types("v1");
+        me.press("Use “v1”");
+        me.press("v1");
+        me.comes_to(
+            "manual base and both local and remote branches are listed",
+            |look| {
+                let has = |name: &str| {
+                    look.things.iter().any(|e| {
+                        e.visible()
+                            && e.role() == Some(gpui_kit::Role::ListBoxOption)
+                            && (e.label() == Some(name) || look.words(e) == name)
+                    })
+                };
+                has("v1") && has("develop") && has("origin/develop")
+            },
+        );
+        me.press_line("develop");
+        me.press("Done");
+        me.sees("fix/local from develop");
+        me.press("Start");
+        me.hears("Started");
+        assert!(me.tree("fix/local").join("local.txt").exists());
+    }
+);

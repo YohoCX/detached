@@ -7,7 +7,7 @@ use kernel::workspace::Workspace;
 use crate::common;
 use crate::hand::{Person, Place, everywhere};
 use crate::past;
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// Two repositories with files alike, each with a branch of its own.
 fn two(sb: &Sandbox) {
@@ -244,3 +244,60 @@ everywhere!(
         me.press_line("deploy");
     }
 );
+
+#[test]
+fn search_everywhere_finds_a_setting_when_another_page_title_matches() {
+    let me = &mut Person::at(Place::Here, two);
+    for (query, page, on_page) in [
+        ("log", "Updates", "Command line"),
+        ("agent", "New missions", "Second opinion"),
+    ] {
+        me.taps_shift_twice();
+        me.types(query);
+        me.press_line(page);
+        me.sees(on_page);
+        me.key("escape");
+    }
+}
+
+everywhere!(a_chat_is_found_by_its_words_after_a_restart, |place| {
+    let me = &mut begins_over(place, "Mend it\nfake: say First answer", "{}", |sb, _| {
+        _ = past::mission(sb, "docs")
+    });
+    me.hears("First answer");
+    me.stands_still();
+    me.says("Check the quokka\nfake: say Xylophone");
+    me.hears("Xylophone");
+    me.stands_still();
+    me.says("Wrap up\nfake: say All done");
+    me.hears("All done");
+    me.stands_still();
+    me.goes_to("docs work");
+    me.sees_no("Xylophone");
+    me.sees_no("quokka");
+    if place == Place::OtherMachine {
+        me.starts_anew_there();
+    }
+    me.restarts();
+    me.sees_no("Xylophone");
+    me.key("secondary-k");
+    me.types("quokka");
+    me.comes_to("found by what was asked", |look| {
+        look.things.iter().any(|e| {
+            e.visible() && e.role() == Some(Role::ListBoxOption) && e.label() == Some("Mend it")
+        })
+    });
+    me.key("secondary-a");
+    me.types("xylophone");
+    me.press_line("Mend it");
+    me.hears("Xylophone");
+    if place == Place::OtherMachine {
+        me.is_older_there(Some(1));
+        me.goes_to("docs work");
+        me.key("secondary-k");
+        me.types("xylophone");
+        me.press_line("Mend it");
+        me.hears("Xylophone");
+        me.sees_no("Detached on that machine is older");
+    }
+});

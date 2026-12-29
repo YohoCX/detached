@@ -594,7 +594,7 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
         Call::PreviewAcceptance(id) => review::preview(core, workspace, &id),
         Call::ReadLimits => detached_core::limits::Snapshot::load(core).map(Reply::Limits),
         Call::WorksetQuery(query) => worksets::query(core, workspace, query),
-        Call::ChatQuery(query) => chat::query(core, workspace, query),
+        Call::ChatQuery(query) => chat::query(core, workspace, query, &ctx.cancel),
         Call::CouncilHistory { repo, read_only } => crate::council::history(core, &repo, read_only)
             .map(|rounds| Reply::CouncilHistory(Box::new(rounds))),
         _ => unreachable!("a query call was checked before dispatch"),

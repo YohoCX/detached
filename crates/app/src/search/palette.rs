@@ -1,10 +1,11 @@
 //! One list over the window for missions, actions, files, branches and merge requests.
 
 mod items;
+mod live;
 mod render;
 mod row;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::{
@@ -38,6 +39,7 @@ use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
 use kernel::own::{Own, owned};
+use kernel::resource::Interest;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
@@ -91,12 +93,15 @@ enum Item {
     /// The name over the rows after it.
     Group(String),
     ExternalDoc(detached_core::ext_docs::DocHit),
-    ExternalDocError(String),
+    Notice {
+        text: String,
+        error: bool,
+    },
 }
 
 impl Item {
     fn selectable(&self) -> bool {
-        !matches!(self, Item::Group(_) | Item::ExternalDocError(_))
+        !matches!(self, Item::Group(_) | Item::Notice { .. })
     }
 
     /// What the query matches.
@@ -117,7 +122,7 @@ impl Item {
             | Item::Chat(title, ..)
             | Item::Waiting(title, _)
             | Item::Group(title)
-            | Item::ExternalDocError(title) => title,
+            | Item::Notice { text: title, .. } => title,
             Item::ExternalDoc(hit) => &hit.title,
         }
     }
@@ -159,6 +164,13 @@ struct MrSearch {
     _load: Task<()>,
 }
 
+struct ChatSearch {
+    query: String,
+    matches: Option<HashSet<String>>,
+    older: bool,
+    _load: Task<()>,
+}
+
 pub struct Palette {
     scope: ScopeId,
     /// The mode this view last saw open.
@@ -178,12 +190,14 @@ pub struct Palette {
     branches: Vec<Item>,
     branch_repos: Vec<String>,
     load: Option<Task<()>>,
+    mrs: HashMap<String, Interest<kernel::forge::Listed>>,
     ext_docs: Vec<detached_core::ext_docs::ProviderHits>,
     ext_docs_asked: Option<String>,
     ext_docs_seq: u64,
     ext_docs_load: Option<Task<()>>,
     ext_docs_notified: HashSet<String>,
     mr: Option<MrSearch>,
+    chats: Option<ChatSearch>,
     scroll: UniformListScrollHandle,
     /// Where the lit row stands.
     spot: Spot,
@@ -216,6 +230,7 @@ impl Palette {
                     this.search(cx);
                     this.search_ext_docs(cx);
                     this.search_mr(cx);
+                    this.search_chats(cx);
                     cx.notify();
                 }
             }),
@@ -265,12 +280,14 @@ impl Palette {
             branches: vec![],
             branch_repos: vec![],
             load: None,
+            mrs: HashMap::new(),
             ext_docs: vec![],
             ext_docs_asked: None,
             ext_docs_seq: 0,
             ext_docs_load: None,
             ext_docs_notified: HashSet::new(),
             mr: None,
+            chats: None,
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
             mouse: None,
@@ -343,9 +360,11 @@ impl Palette {
             self.branch_repos.clear();
             self.branches.clear();
             self.load = None;
+            self.mrs.clear();
             self.clear_ext_docs();
             self.ext_docs_notified.clear();
             self.mr = None;
+            self.chats = None;
             self.sel = 0;
         }
         if matches!(
@@ -392,7 +411,9 @@ impl Palette {
         self.search(cx);
         self.search_ext_docs(cx);
         self.search_mr(cx);
+        self.search_chats(cx);
         self.load_branches(cx);
+        self.watch_mrs(cx);
         cx.notify();
     }
 
@@ -613,7 +634,10 @@ impl Palette {
                     line.as_str()
                 };
                 rows.push(Row {
-                    item: Item::ExternalDocError(format!("{}: {detail}", group.provider_name)),
+                    item: Item::Notice {
+                        text: format!("{}: {detail}", group.provider_name),
+                        error: true,
+                    },
                     indices: vec![],
                 });
                 continue;

@@ -262,8 +262,12 @@ fn apply_state(
         {
             hosted.requested = Some(wanted);
         }
-        if let Some(held) = hosted.held.take().filter(|_| leader) {
-            s.write(held, cx);
+        if let Some(held) = hosted.held.take() {
+            if leader {
+                s.write(held, cx);
+            } else if !held.is_empty() {
+                kernel::activity::say("Not sent: another window controls this terminal", true, cx);
+            }
         }
     }
     if state.exited {

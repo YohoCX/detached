@@ -30,7 +30,7 @@ const SYNC: [&str; 6] = [
 ];
 const BRANCHES: [&str; 3] = ["vcs.checkout", "vcs.newBranch", "vcs.deleteBranch"];
 /// The most of one group while everything is searched.
-const FEW: usize = 5;
+pub(super) const FEW: usize = 5;
 
 type Group = (&'static str, Vec<Row>);
 
@@ -193,15 +193,23 @@ impl Palette {
         let settings = settings::pages(cx).into_iter();
         pages.extend(settings.map(|(id, title, group)| Item::Settings { id, title, group }));
         let mut there = hits(&pages, query);
-        let has = |p: &Item| matches!(p, Item::Settings { id, .. } if settings::holds(id, query));
-        pages.retain(|p| there.is_empty() && has(p));
+        let matched = |id: &str| {
+            there
+                .iter()
+                .any(|r| matches!(r.item, Item::Settings { id: hit, .. } if hit == id))
+        };
+        pages.retain(|p| {
+            matches!(p, Item::Settings { id, .. } if !matched(id) && settings::holds(id, query))
+        });
         let (plugins, actions): (Vec<_>, Vec<_>) = all_actions(window, cx)
             .filter(|(a, _)| !titles.iter().any(|title| title == a.title))
             .map(|(a, off)| Item::Action(a, off))
             .partition(|i| matches!(i, Item::Action(a, _) if a.group == actions::Group::Plugins));
         let mut about = hits(&pages, "");
         let typed = query.to_lowercase();
-        if !(actions.iter()).any(|a| a.text().to_lowercase().starts_with(&typed)) {
+        if there.is_empty()
+            && !(actions.iter()).any(|a| a.text().to_lowercase().starts_with(&typed))
+        {
             there.append(&mut about);
         }
         let mut rows = listed(vec![
@@ -212,7 +220,7 @@ impl Palette {
             ("Settings", few(about)),
             ("Files", self.files.clone()),
             ("Branches", few(hits(&self.branches, query))),
-            ("Merge requests", few(hits(&merge_requests(cx), query))),
+            ("Merge requests", self.merge_requests(query, cx)),
             ("Plugins", few(hits(&plugins, query))),
         ]);
         self.append_ext_docs(&mut rows);
@@ -254,6 +262,9 @@ impl Palette {
             .filter(|s| s.archived.is_some())
             .map(session_item)
             .collect();
+        let chat_search = self.chats.as_ref().filter(|s| s.query == query);
+        let saved = chat_search.and_then(|s| s.matches.as_ref());
+        let older = chat_search.is_some_and(|s| s.older);
         let mut groups = vec![
             ("Needs you", hits(&waiting_items(cx), query)),
             ("Recent", hits(&recent_items(&recent, cx), query)),
@@ -261,7 +272,7 @@ impl Palette {
             ("Tabs", hits(&tabs, query)),
             (
                 "Chats",
-                session_hits(&other_chats(query, &recent, cx), query, cx),
+                session_hits(&other_chats(query, &recent, cx), query, saved, older, cx),
             ),
             ("Archived", hits(&archived, query)),
         ];
@@ -417,17 +428,14 @@ impl Palette {
                 chat.open(cx);
             }
             Item::Waiting(_, entry) => crate::waiting::open(&entry, cx),
-            Item::Mr { repo, number, .. } => {
-                crate::window::enter_session(window, cx);
-                dock::open_doc(Doc::Mr { repo, number }, true, window, cx);
-            }
+            Item::Mr { repo, number, .. } => dock::show_mr(repo, number, window, cx),
             Item::Branch { repo, target, .. } => {
                 repos::checkout(cx, &repo, target).detach();
             }
             Item::ExternalDoc(hit) => {
                 crate::plugins::open_ext_doc(hit, window, cx);
             }
-            Item::Group(_) | Item::ExternalDocError(_) => {}
+            Item::Group(_) | Item::Notice { .. } => {}
         }
     }
 }
@@ -501,22 +509,6 @@ fn checkouts(repos: Vec<RepoInfo>, query: &str) -> Vec<Row> {
         indices: vec![],
     }));
     rows
-}
-
-/// Those already read for a repository of the current session.
-fn merge_requests(cx: &App) -> Vec<Item> {
-    let w = Workspace::get(cx);
-    let of_repo = |repo: &RepoInfo| {
-        let repo = repo.path.clone();
-        kernel::forge::loaded_mrs(cx, w.scope().id(), &repo)
-            .into_iter()
-            .map(move |mr| Item::Mr {
-                title: format!("!{} {}", mr.number, mr.title),
-                repo: repo.clone(),
-                number: mr.number,
-            })
-    };
-    w.session_repos().iter().flat_map(of_repo).collect()
 }
 
 fn waiting_items(cx: &App) -> Vec<Item> {
@@ -605,7 +597,13 @@ pub(super) fn resolve_sel(rows: &[Row], sel: usize) -> usize {
         .unwrap_or(0)
 }
 
-fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
+fn session_hits(
+    items: &[Item],
+    query: &str,
+    saved: Option<&HashSet<String>>,
+    older: bool,
+    cx: &App,
+) -> Vec<Row> {
     let mut rows = hits(items, query);
     if query.is_empty() {
         return rows;
@@ -617,7 +615,6 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
             _ => None,
         })
         .collect();
-    // What was said is long: only the words as they are typed are looked for in it.
     let lower = query.to_lowercase();
     let contains = |s: &str| s.to_lowercase().contains(&lower);
     for item in items {
@@ -627,16 +624,25 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
         if found.contains(&std::rc::Rc::as_ptr(chat)) {
             continue;
         }
-        let matches = fuzzy::among(query, &[owner, &chat.tab.place])
-            || chat.tab.chat.as_ref().is_some_and(|entity| {
-                let c = entity.read(cx);
-                c.queued(cx).iter().any(|text| contains(text))
-                    || c.feed(cx).any(|(_, item)| match item {
+        let in_saved = saved.is_some_and(|ids| {
+            ids.contains(&chat.key(cx))
+                || chat.tab.chat.as_ref().is_some_and(|c| {
+                    c.read(cx)
+                        .sessions
+                        .iter()
+                        .any(|s| s.read(cx).id.as_deref().is_some_and(|id| ids.contains(id)))
+                })
+        });
+        let in_live = chat.tab.chat.as_ref().is_some_and(|entity| {
+            let c = entity.read(cx);
+            c.queued(cx).iter().any(|text| contains(text))
+                || (older
+                    && c.feed(cx).any(|(_, item)| match item {
                         kernel::session::Item::Text(text) => contains(text),
                         _ => item.asked().is_some_and(contains),
-                    })
-            });
-        if matches {
+                    }))
+        });
+        if fuzzy::among(query, &[owner, &chat.tab.place]) || in_saved || in_live {
             rows.push(Row {
                 item: item.clone(),
                 indices: vec![],

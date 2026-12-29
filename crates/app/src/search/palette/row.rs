@@ -26,7 +26,8 @@ fn icon(item: &Item) -> Option<Icon> {
         Item::Chat(..) => Icon::Chat,
         Item::NewSession { .. } => Icon::Plus,
         Item::ExternalDoc(_) => Icon::Book,
-        Item::ExternalDocError(_) => Icon::Warning,
+        Item::Notice { error: true, .. } => Icon::Warning,
+        Item::Notice { error: false, .. } => return None,
         Item::Recent(tab) => match tab.doc {
             Doc::Chat { .. } => Icon::Chat,
             Doc::Terminal { .. } => Icon::Terminal,
@@ -135,7 +136,7 @@ impl Palette {
                 };
                 row.place(place, &[]).tip(path.clone())
             }
-            Item::ExternalDocError(why) => row.tip(why.clone()),
+            Item::Notice { text, error: true } => row.tip(text.clone()),
             Item::ExternalDoc(hit) => {
                 let hit = hit.clone();
                 let attach = icon_button(
