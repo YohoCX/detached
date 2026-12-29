@@ -704,6 +704,7 @@ everywhere!(
         me.types("\nfake: write b.txt two; commit Add two\n");
         me.sb.commit(&topic.trees[0], "late.txt", "late", "Late");
         me.press("Start");
+        me.sees("moved since");
         me.press("Retry");
         me.sees_no("moved since");
         me.finds_written("commit Add two");
