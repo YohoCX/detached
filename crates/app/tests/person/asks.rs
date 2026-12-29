@@ -401,8 +401,9 @@ fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
     );
     let me = &mut begins(Place::Here, words);
     me.sees("echo first");
-    me.press_twice("Allow once");
+    me.press("Allow once");
     me.sees("echo second");
+    me.clicks_second("Allow once");
     assert!(!me.stands_still().answers("Both done"));
     me.press("Tell it what to do");
     me.types("use the cache instead");
@@ -418,8 +419,9 @@ fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
         assert_eq!(look.called("Send answer")[0].disabled(), Some(true));
     };
     me.says("Again\nfake: question two");
-    me.press_twice("Left");
+    me.press("Left");
     me.sees("And then?");
+    me.clicks_second("Up");
     unsent(me);
     me.press("Skip all");
     me.sees("answered null");
