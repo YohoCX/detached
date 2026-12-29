@@ -387,6 +387,22 @@ fn summary(run: &Run) -> String {
     )
 }
 
+/// What sits over the chart, and whether there is no raw-finding flow to summarize.
+fn note(run: &Run) -> (String, bool) {
+    if !run.stages.raw.is_empty() {
+        return (summary(run), false);
+    }
+    let has_findings = !run.findings.is_empty()
+        || !run.set_aside.is_empty()
+        || !run.stages.merged.is_empty()
+        || !run.stages.verified.is_empty();
+    let text = match has_findings {
+        true => "This round was kept without what each agent found first.",
+        false => "Nothing found",
+    };
+    (text.into(), true)
+}
+
 pub(super) fn render(run: &Run, picked: Option<usize>, cx: &Context<round::RunView>) -> AnyElement {
     let least = COLUMN * 4. + GUTTER * 3.;
     // The height is the same at any width.
@@ -409,14 +425,14 @@ pub(super) fn render(run: &Run, picked: Option<usize>, cx: &Context<round::RunVi
     .w_full()
     .min_w(px(least))
     .h(px(high));
-    let raw = run.stages.raw.is_empty();
+    let (line, empty) = note(run);
     column()
         .id("council.flow")
         .test_support()
         .gap(space::MD)
-        .child(div().px(space::SM).child(match raw {
-            true => tiny("This round was kept without what each agent found first.").dim(),
-            false => small(summary(run)).dim(),
+        .child(div().px(space::SM).child(match empty {
+            true => tiny(line).dim(),
+            false => small(line).dim(),
         }))
         .child(
             div()
@@ -506,5 +522,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn flow_says_nothing_found_unless_findings_lack_raw_records() {
+        assert_eq!(note(&Run::default()), ("Nothing found".into(), true));
+
+        let missing = "This round was kept without what each agent found first.".to_string();
+        for mut run in [
+            Run {
+                findings: vec![Finding::default()],
+                ..Run::default()
+            },
+            Run {
+                set_aside: vec![Finding::default()],
+                ..Run::default()
+            },
+            {
+                let mut r = Run::default();
+                r.stages.merged.push(Finding::default());
+                r
+            },
+            {
+                let mut r = Run::default();
+                r.stages.verified.push(Finding::default());
+                r
+            },
+        ] {
+            assert_eq!(note(&run), (missing.clone(), true));
+            run.stages.raw.push(Finding::default());
+            assert_eq!(note(&run), (summary(&run), false));
+        }
+
+        let imported = round();
+        assert_eq!(note(&imported), (summary(&imported), false));
     }
 }

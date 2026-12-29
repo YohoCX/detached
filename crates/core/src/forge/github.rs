@@ -260,7 +260,10 @@ impl GitHub {
             can_delete_source_branch: src["permissions"]["push"] == true
                 && src["default_branch"] != v["head"]["ref"],
             auto_merge: !v["auto_merge"].is_null(),
-            pipeline: (!runs.is_empty()).then(|| rollup(runs.iter().map(|r| r.status.clone()))),
+            pipeline: {
+                let runs = last_runs(&runs);
+                (!runs.is_empty()).then(|| rollup(runs.into_iter().map(|r| r.status.clone())))
+            },
             web_url: s(&v["html_url"]),
             project_url: s(&v["base"]["repo"]["html_url"]),
             updated: time(&v["updated_at"]),

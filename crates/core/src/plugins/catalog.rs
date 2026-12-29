@@ -73,17 +73,21 @@ impl Catalog {
             .find(|e| e.id == id && e.version == *version)
     }
 
-    /// Newer compatible catalog entry for an installed catalog plugin, if any.
+    /// Newer compatible catalog entry for an installed catalog plugin, or the newest compatible
+    /// entry to reinstall when the plugin is broken.
     pub fn update_for(&self, plugin: &Plugin, app: &Version) -> Option<&Entry> {
         if !plugin.from_catalog {
             return None;
         }
-        let current = Version::parse(&plugin.manifest.version).ok()?;
         let newest = self
             .plugins
             .iter()
             .filter(|e| e.id == plugin.manifest.id && e.min_app <= *app)
             .max_by(|a, b| a.version.cmp(&b.version))?;
+        if matches!(plugin.state, super::State::Broken(_)) {
+            return Some(newest);
+        }
+        let current = Version::parse(&plugin.manifest.version).ok()?;
         (newest.version > current).then_some(newest)
     }
 }

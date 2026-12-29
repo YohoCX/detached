@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use detached_core::types::MergeRequest;
+use detached_core::types::{MergeRequest, MrState};
 use gpui_kit::{
     App, AppContext, Context, Entity, Global, IntoElement, Render, Styled, Subscription, Task,
     WeakEntity, Window, WindowId, div,
@@ -14,7 +14,7 @@ use kernel::activity;
 use kernel::calls::Scope;
 use kernel::forge;
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{self, Interest};
 use kernel::workspace::Workspace;
 use kit::basis::Icon;
 use kit::controls::button;
@@ -168,6 +168,30 @@ impl MrChip {
         form.is_some()
     }
 
+    fn existing_mr(&self, repo: &str, cx: &App) -> Option<MergeRequest> {
+        if self.repo.as_deref() == Some(repo)
+            && let Some(mr) = self.mr(cx)
+        {
+            return mr;
+        }
+        let key = branch_key(repo, cx)?;
+        let named = format!("mr\0{repo}\0{key}");
+        if let Some(res) = resource::find_named::<Option<MergeRequest>>(cx, self.scope.id(), &named)
+        {
+            let r = res.read(cx);
+            if r.error.is_none()
+                && let Some(mr) = &r.value
+            {
+                return mr.clone();
+            }
+        }
+        let branch = key.split('\0').next()?;
+        let open = |mr: &MergeRequest| mr.state == MrState::Open && mr.source_branch == branch;
+        forge::loaded_mrs(cx, self.scope.id(), repo)
+            .into_iter()
+            .find(open)
+    }
+
     fn open_form_for(
         &mut self,
         target: Option<String>,
@@ -180,9 +204,7 @@ impl MrChip {
         let Some(repo) = target.or_else(|| self.repo.clone()) else {
             return activity::say(NOT_PUSHED, false, cx);
         };
-        if self.repo.as_deref() == Some(repo.as_str())
-            && let Some(Some(mr)) = self.mr(cx)
-        {
+        if let Some(mr) = self.existing_mr(&repo, cx) {
             return show_mr(cx, window, repo, mr.number);
         }
         if Repo::get(cx, &repo).is_some_and(|r| r.status.is_none()) {

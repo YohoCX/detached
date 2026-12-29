@@ -772,3 +772,36 @@ fn a_plugin_file_opened_from_a_draft_offline_attaches_after_reconnect() {
     me.has_the_line_again();
     me.sees("Demo: draft");
 }
+
+everywhere!(a_result_names_the_environment_it_ran_in, |place| {
+    let text = "form\nrun Check\nGET {{host}}/check\n";
+    let envs = r#"{"dev": {"host": "https://dev.test"}, "prod": {"host": "https://prod.test"}}"#;
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        common::write(&api, [("flow.demo", text), ("http-client.env.json", envs)]);
+        plugin(sb, "Demo");
+    });
+    me.sizes(1400., 1400.);
+    opens(me);
+    me.press_by("Choose an environment to fill in 1 variable", "Environment");
+    me.press_item("dev");
+    me.sees("https://dev.test");
+    me.press_by("Check", "Send");
+    me.comes_to("card and result pane both name dev", |look| {
+        look.times("200 OK, 12 ms in dev") == 2
+    });
+
+    me.press("Environment");
+    me.press_item("prod");
+    me.sees("https://prod.test");
+    let look = me.stands_still();
+    let dev = look.times("200 OK, 12 ms in dev");
+    assert_eq!(dev, 2, "{}", look.describe());
+    assert_eq!(look.times("in prod"), 0, "{}", look.describe());
+
+    me.press_by("Check", "Send");
+    me.comes_to("card and result pane both name prod", |look| {
+        look.times("200 OK, 12 ms in prod") == 2
+    });
+    me.sees_no("in dev");
+});

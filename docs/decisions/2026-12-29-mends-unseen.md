@@ -15,6 +15,7 @@ To look at: stuck running pipeline watches time out at 12 hours (`MAX_RUN`) inst
 existing test expects a 3-hour running pipeline to stay watched; adjust if that test should change.
 To look at: `app_activation` uses `cx.defer` to skip inter-window focus switches while keeping single-window leave
 and return immediate; window managers that split blur and focus across separate OS turns may still briefly deactivate.
+To look at: Jira board cards still clone `BoardData` during render (`jira/board/state.rs`); left untouched here.
 
 ## Hidden views let go of their interests
 
@@ -128,3 +129,11 @@ Tests: `switching_local_workspaces_keeps_ledger_shelves`, `switching_local_works
   (`switching_between_two_windows_does_not_fire_app_activation`).
 - `JiraView::step_detail` (`jira/view.rs`) marks arrow selection at once and delays `IssueView` (`shared_view`) by
   150 ms with one replaceable task (`arrow_steps_in_the_issue_list_load_only_where_selection_rests`).
+- Jira board fetches drop `description`/`comment` (`AGILE_FIELDS`), load full detail in `with_full_issue`, and guard
+  hidden `JiraView` observers (`a_board_stays_quiet_when_hidden_and_loads_full_issue_on_work_start`).
+- Failed worktree merge checks cache `Merged::Unknown` per `MergedKey` until the branch, head, or connection changes
+  (`a_worktree_whose_main_cannot_answer_is_not_asked_again_until_it_changes`).
+- `sync::families` deduplicates folder Fetch-all and Prune-all per repository family, and `Kind::Prune` coordinates
+  through `State.sync` (`folder_fetch_and_prune_all_deduplicate_worktrees_and_coordinate_with_bulk_sync`).
+- Compare validates typed commits via `Call::CheckCompareBase` (`level: 4`, `git merge-base` only) and falls back to
+  `CompareFiles` on older hosts (`typing_a_commit_in_compare_checks_merge_base_without_status_or_diff`).

@@ -86,11 +86,7 @@ fn live_row(c: &Council) -> Row {
         } else {
             council::told(&run, Some(&c.state), ending)
         },
-        stands: if paused {
-            ("Paused", Tone::Waits)
-        } else {
-            council::stands(&run, Some(&c.state), None, ending)
-        },
+        stands: council::stands(&run, Some(&c.state), None, ending, paused),
     }
 }
 
@@ -107,7 +103,7 @@ fn recorded_row(repo: &str, run: &Run, state: &State, track: Option<&Track>) -> 
         at: run.started_at,
         life: Life::Ended,
         aside: council::told(run, Some(state), ending),
-        stands: council::stands(run, Some(state), track, ending),
+        stands: council::stands(run, Some(state), track, ending, false),
     })
 }
 

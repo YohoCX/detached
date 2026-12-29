@@ -162,15 +162,18 @@ impl Since {
             return false;
         }
         let now = place_in(Some(id), cx);
-        let same_mission = now.1 == self.place.1 || (scope == &now.0 && session == now.1);
-        let same_page =
-            now.2 == self.place.2 || now.2.as_ref().is_some_and(|p| p.id == pages::MISSION);
-        now.0 == self.place.0 && same_mission && same_page
+        let entered = scope == &now.0
+            && session == now.1
+            && now.2.as_ref().is_some_and(|p| p.id == pages::MISSION);
+        now == self.place || (now.0 == self.place.0 && entered)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, TestAppContext,
@@ -209,9 +212,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn double_click_and_lone_modifier_do_not_break_quiet(cx: &mut TestAppContext) {
-        let sb = detached_core::git::testutil::Sandbox::new();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
-            kernel::init(sb.state.clone(), cx);
+            kernel::init(Arc::new(state), cx);
             crate::window::register(cx);
         });
         let window = cx.add_empty_window();
@@ -257,9 +260,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn closed_menu_hold_does_not_block_but_newer_hold_and_settings_do(cx: &mut TestAppContext) {
-        let sb = detached_core::git::testutil::Sandbox::new();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
         cx.update(|cx| {
-            kernel::init(sb.state.clone(), cx);
+            kernel::init(Arc::new(state), cx);
             crate::window::register(cx);
         });
         let handle = cx.add_window(|_, _| HoldView {
@@ -320,6 +323,27 @@ mod tests {
             crate::window::cover(id, None, cx);
             assert!(!super::float::blocked(cx));
             assert!(since.here(w, cx));
+        });
+        cx.update(kernel::end);
+    }
+
+    #[gpui_kit::test]
+    fn quiet_entered_rejects_other_mission_on_mission_page(cx: &mut TestAppContext) {
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        cx.update(|cx| {
+            kernel::init(Arc::new(state), cx);
+            crate::window::register(cx);
+        });
+        let window = cx.add_empty_window();
+        window.update(|w, cx| {
+            kernel::workspace::attach(w.window_handle().window_id(), cx);
+            let scope = Workspace::get(cx).scope().id().clone();
+            let since = Since::now(w, cx);
+            assert!(since.quiet_entered(&scope, "new-mission", cx));
+
+            pages::open_page(pages::Page::new(pages::MISSION), w, cx);
+            assert!(!since.quiet_entered(&scope, "new-mission", cx));
+            assert!(since.quiet_entered(&scope, since.session(), cx));
         });
         cx.update(kernel::end);
     }

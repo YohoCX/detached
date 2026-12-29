@@ -1063,6 +1063,49 @@ fn plugin_log_tab_says_loading_while_reading() {
     me.sees("Nothing in the log yet.");
 }
 
+#[test]
+fn a_late_plugin_install_keeps_another_settings_page_and_notifies() {
+    let theme =
+        r##"{"name": "Sunset", "light": {"primary": "#00aa00"}, "dark": {"primary": "#00aa00"}}"##;
+    let catalog = Fixture::new();
+    let pastel = "detached = 2\nid = \"pastel\"\nname = \"Pastel\"\nthemes = [\"pastel.json\"]\n";
+    let entry = catalog.entry(
+        "pastel",
+        "Pastel",
+        "Adds a theme",
+        "0.1.0",
+        &[
+            ("plugin.toml", pastel.as_bytes()),
+            ("pastel.json", theme.as_bytes()),
+        ],
+    );
+    catalog.publish(1, &[entry]);
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let (url, key) = (catalog.url(), catalog.key.clone());
+    me.cx
+        .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Catalog");
+    me.sees("0.1.0. Adds a theme");
+    let held = me.work_waits();
+    me.press("Install");
+    me.press_tab("General");
+    me.sees("Appearance");
+    drop(held);
+    me.sees("Pastel is installed");
+    let look = me.stands_still();
+    assert!(
+        look.says("System follows the computer"),
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Installed"), 0, "{}", look.describe());
+    me.press_by("Pastel is installed", "Open");
+    me.sees("Installed");
+    me.sees("Pastel");
+}
+
 everywhere!(
     a_plugin_tab_remembers_its_picked_repository_across_restarts,
     |place| {
@@ -1127,3 +1170,66 @@ everywhere!(a_failed_external_doc_loads_when_tried_again, |place| {
     me.sees("Max 100 requests per minute.");
     me.sees_no("Try again");
 });
+
+everywhere!(
+    a_broken_catalog_plugin_can_be_installed_again_and_keeps_its_secrets,
+    |place| {
+        let catalog = Fixture::new();
+        let text = format!(
+            "{}\n[[secrets]]\nname = \"API_TOKEN\"\ntitle = \"API token\"\n",
+            demo("0.1.0", "[]")
+        );
+        let entry = catalog.entry(
+            "demo",
+            "Demo",
+            "Shows rows",
+            "0.1.0",
+            &[("plugin.toml", text.as_bytes())],
+        );
+        catalog.publish(1, &[entry]);
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        let (url, key) = (catalog.url(), catalog.key.clone());
+        let set_catalog = |me: &mut Person| {
+            let (url, key) = (url.clone(), key.clone());
+            me.cx
+                .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+        };
+        if place == Place::OtherMachine {
+            me.over_there(set_catalog);
+        } else {
+            set_catalog(me);
+        }
+        me.press("Settings");
+        me.press_tab("Plugins");
+        me.press("Open the Catalog");
+        me.press("Install");
+        me.press("Allow");
+        me.sees("On, 0.1.0");
+        me.press("Details");
+        me.press("Secrets");
+        me.press_field("API token");
+        me.types("keep-me");
+        me.press("Save");
+        me.sees_no("Save");
+        me.key("escape");
+
+        fs::write(me.sb.path("config/plugins/demo/plugin.toml"), "not toml =").unwrap();
+        me.waits(31);
+
+        me.opens_settings("Plugins", "Installed");
+        me.sees("Install again");
+        me.sees_no("On, 0.1.0");
+        me.press("Catalog");
+        me.sees("Install again");
+        assert_eq!(me.stands_still().times("Installed"), 1);
+
+        me.press("Install again");
+        me.sees_no("Install again");
+        me.comes_to("Catalog shows Installed", |l| l.times("Installed") == 2);
+        me.goes_to("Installed");
+        me.sees("On, 0.1.0");
+        me.press("Details");
+        me.press("Secrets");
+        me.sees("Forget it");
+    }
+);

@@ -101,7 +101,7 @@ impl Screen {
         let _settings = cx.observe(&Settings::global(cx), |_, _, cx| cx.notify());
         // A form that closes takes the keyboard with it, and Escape would not close Settings.
         let _lost = cx.on_focus_lost(window, |s, window, cx| s.focus.focus(window, cx));
-        Screen {
+        let screen = Screen {
             context,
             focus,
             return_focus,
@@ -118,7 +118,9 @@ impl Screen {
             _workspace,
             _settings,
             _lost,
-        }
+        };
+        screen.sync_shown(cx);
+        screen
     }
 
     pub(super) fn exception_repos(&self, cx: &App) -> Vec<detached_core::types::RepoInfo> {
@@ -185,6 +187,7 @@ impl Screen {
 
     pub(super) fn show(&mut self, id: &'static str, cx: &mut Context<Self>) {
         if self.agent_target.take().is_some() {
+            self.sync_shown(cx);
             cx.notify();
         }
         if id != self.page && self.pages.iter().any(|p| p.0.id == id) {
@@ -197,6 +200,7 @@ impl Screen {
             self.page = id;
             self.scroll
                 .set_offset(self.offsets.get(id).copied().unwrap_or_default());
+            self.sync_shown(cx);
             cx.notify();
         }
     }
@@ -233,8 +237,8 @@ impl Screen {
         }) = &request.2
         {
             let key = (scope.id().clone(), *provider);
-            if *log_in {
-                self.agent_pages.remove(&key);
+            if *log_in && let Some(old) = self.agent_pages.remove(&key) {
+                agents::leave(&old, cx);
             }
             let view = self.agent_pages.entry(key.clone()).or_insert_with(|| {
                 agents::agent_page(scope.clone(), Some(*provider), *log_in, window, cx)
@@ -245,7 +249,13 @@ impl Screen {
         if request.2.is_some() {
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
+        self.sync_shown(cx);
         cx.notify();
+    }
+
+    fn sync_shown(&self, cx: &mut Context<Self>) {
+        let inside = self.shown().iter().map(AnyView::entity_id).collect();
+        crate::window::shows(cx.entity_id(), inside, cx);
     }
 
     fn shown(&self) -> Option<AnyView> {
@@ -316,8 +326,7 @@ impl Render for Screen {
             .map(|button| button.toggles(self.menu).on_click(turn));
         let head = self.head(menu, cx);
         let shown = self.shown();
-        let inside = shown.iter().map(AnyView::entity_id).collect();
-        crate::window::shows(cx.entity_id(), inside, cx);
+        self.sync_shown(cx);
         let inner = column().w_full().max_w(width::page()).children(shown);
         let body = div()
             .id("settings.body")

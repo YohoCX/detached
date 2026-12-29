@@ -23,12 +23,7 @@ pub(crate) struct Closed;
 
 impl EventEmitter<Closed> for Console {}
 
-pub(crate) fn console(
-    session: Entity<Session>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<Console> {
-    session.read(cx).focus.clone().focus(window, cx);
+pub(crate) fn console(session: Entity<Session>, cx: &mut App) -> Entity<Console> {
     cx.new(|cx| {
         cx.observe(&session, |this: &mut Console, session, cx| {
             let said = session.read(cx).said();
@@ -54,6 +49,10 @@ pub(crate) fn console(
 impl Console {
     pub(crate) fn running(&self, cx: &App) -> bool {
         self.session.read(cx).running()
+    }
+
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| session.close(cx));
     }
 }
 
