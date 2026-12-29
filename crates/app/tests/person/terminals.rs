@@ -46,6 +46,27 @@ fn both_sides_of_the_line_have_the_same_terminals() {
     me.sees_no("server");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_name_one_only_looked_at_is_not_given() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    let named = |me: &mut Person| {
+        me.press("Search or run a command");
+        me.types("Rename terminal tab");
+        me.key("enter");
+    };
+    named(me);
+    me.key("enter");
+    me.types("sleep 600");
+    me.key("enter");
+    me.sees("Close sleep");
+    named(me);
+    me.types("server");
+    me.key("enter");
+    me.sees("Close server");
+}
+
 everywhere!(
     the_terminal_in_sight_stays_when_another_is_closed,
     |place| {
