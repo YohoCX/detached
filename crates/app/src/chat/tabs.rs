@@ -603,6 +603,12 @@ impl DocKind for ChatDocs {
         Some(view.read(cx).input_focus(cx))
     }
 
+    fn all_repos(&self, view: &AnyView, cx: &App) -> bool {
+        view.clone()
+            .downcast::<view::ChatView>()
+            .is_ok_and(|v| v.read(cx).all_repos(cx))
+    }
+
     /// Shown again, it keeps its view.
     fn replace(&self, view: &AnyView, old: &Doc, new: &Doc, _: &mut Window, cx: &mut App) -> bool {
         if old != new {

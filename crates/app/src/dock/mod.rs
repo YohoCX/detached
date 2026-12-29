@@ -662,7 +662,32 @@ fn page_repo(cx: &App) -> Option<Option<String>> {
     crate::pages::picked_repo(window, cx)
 }
 
-/// Whether the current focus is Overview or an "All repos" view in a multi-repo session.
+/// The single session repository the focused tab is on, if any.
+fn focused_repo(cx: &App) -> Option<String> {
+    let w = Workspace::get(cx);
+    let in_session = |path: &str| w.session_repos().iter().any(|r| r.path == path);
+    let focused = focused_doc_tab(cx);
+    if focused
+        .as_ref()
+        .is_some_and(|tab| tab.read(cx).all_repos(cx))
+    {
+        return None;
+    }
+    if let Some(repo) = focused
+        .as_ref()
+        .and_then(|tab| tab.read(cx).repo(cx))
+        .filter(|path| in_session(path))
+    {
+        return Some(repo);
+    }
+    w.shown()
+        .or_else(|| focused.as_ref().map(|tab| &tab.read(cx).doc))
+        .and_then(Doc::repo)
+        .filter(|path| in_session(path))
+        .map(String::from)
+}
+
+/// Whether the current focus does not name one repository in a multi-repo session.
 pub fn repo_ambiguous(cx: &App) -> bool {
     let w = Workspace::get(cx);
     if let Some(picked) = page_repo(cx) {
@@ -671,55 +696,28 @@ pub fn repo_ambiguous(cx: &App) -> bool {
     if w.session_repos().len() < 2 {
         return false;
     }
-    let view = hooks::active_view(cx);
-    if view == Some(HostView::Overview) {
-        return true;
+    match hooks::active_view(cx) {
+        Some(HostView::Overview) => true,
+        Some(HostView::Other) => false,
+        Some(HostView::Session) | None => focused_repo(cx).is_none(),
     }
-    if view.is_some_and(|v| v != HostView::Session) {
-        return false;
-    }
-    let focused = focused_doc_tab(cx);
-    w.shown() == Some(&Doc::SessionOverview)
-        || focused.as_ref().is_some_and(|tab| {
-            tab.read(cx).doc == Doc::SessionOverview || tab.read(cx).all_repos(cx)
-        })
 }
 
-/// The repo for a global action: the page's or the focused view's picked repo, else shown `Doc::repo()`, else
+/// The repo for a global action: the page's or the focused view's repository, else
 /// `Workspace::session_current()`.
 pub fn active_repo(cx: &App) -> Option<String> {
     let w = Workspace::get(cx);
-    let in_session = |path: &str| w.session_repos().iter().any(|r| r.path == path);
-    let dock_visible = hooks::active_view(cx).is_none_or(|v| v == HostView::Session);
-    if dock_visible {
-        let focused = focused_doc_tab(cx);
-        if let Some(repo) = focused
-            .as_ref()
-            .and_then(|tab| tab.read(cx).repo(cx))
-            .filter(|path| in_session(path))
-        {
-            return Some(repo);
-        }
-        if let Some(repo) = w
-            .shown()
-            .and_then(Doc::repo)
-            .filter(|path| in_session(path))
-            .map(String::from)
-        {
-            return Some(repo);
-        }
-        if w.shown().is_none()
-            && let Some(repo) = focused
-                .as_ref()
-                .and_then(|tab| tab.read(cx).doc.repo().map(String::from))
-                .filter(|path| in_session(path))
-        {
-            return Some(repo);
-        }
+    if let Some(picked) = page_repo(cx) {
+        return picked
+            .filter(|path| w.repos_at_hand().iter().any(|r| r.path == *path))
+            .or_else(|| w.session_current().map(String::from));
     }
-    (page_repo(cx).flatten())
-        .filter(|path| w.repos_at_hand().iter().any(|r| r.path == *path))
-        .or_else(|| w.session_current().map(String::from))
+    if hooks::active_view(cx).is_none_or(|v| v == HostView::Session)
+        && let Some(repo) = focused_repo(cx)
+    {
+        return Some(repo);
+    }
+    w.session_current().map(String::from)
 }
 
 /// Runs `f` on the focused view's repo, or asks via `choose_checkout` when focus is on

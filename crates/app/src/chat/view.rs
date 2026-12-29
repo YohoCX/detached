@@ -538,6 +538,10 @@ impl ChatView {
         &self.session == chat
     }
 
+    pub(super) fn all_repos(&self, cx: &App) -> bool {
+        self.session.read(cx).all_repos
+    }
+
     pub(super) fn input_focus(&self, cx: &App) -> FocusHandle {
         gpui_kit::Focusable::focus_handle(self.input.read(cx), cx)
     }
