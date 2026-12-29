@@ -100,9 +100,15 @@ pub(in crate::plugins) fn ensure_binary_at(
         return Err(Error::Cancelled);
     }
     match fs::symlink_metadata(path) {
-        Ok(_) => {
-            verify_binary(path, binary)?;
-            return Ok(path.to_path_buf());
+        Ok(meta) => {
+            if verify_binary(path, binary).is_ok() {
+                return Ok(path.to_path_buf());
+            }
+            if meta.is_dir() {
+                fs::remove_dir_all(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),

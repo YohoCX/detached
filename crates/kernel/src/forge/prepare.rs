@@ -53,7 +53,7 @@ fn resolve_pipeline_project(
         {
             return Ok(p.project);
         }
-        if let Ok(list) = core_forge::list_pipelines(core, path, true)
+        if let Ok(list) = core_forge::list_pipelines(core, path, true, None)
             && let Some(p) = list.into_iter().find(|p| p.id == pid)
         {
             return Ok(p.project);

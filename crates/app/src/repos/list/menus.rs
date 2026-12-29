@@ -162,6 +162,7 @@ fn branches(scope: &Scope, repo: &str) -> Menu {
 
 /// The menu of a folder group.
 pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
+    let state = State::global(cx);
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let repos: Vec<_> = w
@@ -175,7 +176,7 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
         .map(|r| r.path.clone())
         .collect();
     let all_read_only = !repos.is_empty() && repos.iter().all(|r| w.is_read_only(&r.path));
-    let busy = State::global(cx).read(cx).sync.contains_key(scope.id());
+    let busy = state.read(cx).sync.contains_key(scope.id());
     let fetch_repos = families(w, repos.iter().copied());
     let (fetch_scope, pull_scope) = (scope.clone(), scope.clone());
     let pull_label = match pullable.len() {
@@ -223,10 +224,11 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
 
 /// The menu of the whole page.
 pub(super) fn all(cx: &mut App) -> Menu {
+    let state = State::global(cx);
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let off = (!scope.is_connected()).then_some("Its machine is not connected");
-    let busy = State::global(cx).read(cx).sync.contains_key(scope.id());
+    let busy = state.read(cx).sync.contains_key(scope.id());
     let mine = families(w, w.repos().iter().filter(|r| !r.read_only));
     let no_prune = off
         .or_else(|| busy.then_some("busy"))
