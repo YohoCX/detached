@@ -6,15 +6,16 @@ mod suggest;
 
 use std::path::PathBuf;
 
-use detached_core::backend::Part;
+use detached_core::backend::{Chip, Part};
 use detached_core::error::Result as CoreResult;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, ClipboardEntry, ClipboardItem, Context, Div, ExternalPaths, ImageFormat,
+    App, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths, ImageFormat,
     InteractiveElement, IntoElement, ParentElement, Styled, Task, Window, deferred, div,
 };
 use kernel::blocking;
 use kernel::calls::Attachment;
+use kernel::chat::Chat;
 use kit::basis::small;
 use kit::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Paste};
 use kit::patterns::{Composer, Sent, composer};
@@ -34,6 +35,30 @@ const IMAGES: [ImageFormat; 4] = [
     ImageFormat::Gif,
     ImageFormat::Webp,
 ];
+
+/// The files of a message that was sent, from the copies its machine kept.
+pub(super) fn read_files(
+    chat: &Entity<Chat>,
+    chips: Vec<Chip>,
+    cx: &mut App,
+) -> Task<Vec<Attached>> {
+    let chat = chat.read(cx);
+    let paths: Vec<_> = chips.iter().filter_map(|c| c.saved.clone()).collect();
+    let read = match crate::chat::route(chat.scope(), cx) {
+        Some(scope) if !paths.is_empty() => {
+            scope.chat_attachments(cx, paths, chat_scoped_repos(chat, cx))
+        }
+        _ => Task::ready(Ok(vec![])),
+    };
+    cx.spawn(async move |_| {
+        let mut read = read.await.unwrap_or_default().into_iter();
+        let files = chips.into_iter().map(|chip| {
+            let file = chip.saved.as_ref().and_then(|_| read.next());
+            Attached::sent(&chip, file.and_then(Result::ok))
+        });
+        files.collect()
+    })
+}
 
 impl ChatView {
     pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -60,10 +85,9 @@ impl ChatView {
         session.is_some_and(|s| s.read(cx).stopping())
     }
 
-    /// Whether the open session's agent is known to take no images; before it opens, it is not.
+    /// Whether the agent taking the next message is known to take no images.
     pub(super) fn takes_no_images(&self, cx: &App) -> bool {
-        let session = self.session.read(cx).current();
-        session.is_some_and(|s| s.read(cx).version.is_some() && !s.read(cx).images)
+        self.session.read(cx).takes_no_images(cx)
     }
 
     /// Reads the files off the UI thread and holds them beside the composer.
@@ -97,7 +121,11 @@ impl ChatView {
             let mut a = Attached::loaded(file);
             if local_upload && let Part::File { path, text } = &mut a.part {
                 if text.is_none() {
-                    a.note = Some("Attach a text file or image from this computer".into());
+                    let note = match a.size > kernel::calls::TEXT_MAX {
+                        true => "Over 100 KB: too big to send to another machine",
+                        false => "Attach a text file or image from this computer",
+                    };
+                    a.note = Some(note.into());
                 }
                 *path = path.file_name().map(PathBuf::from).unwrap_or_default();
             }

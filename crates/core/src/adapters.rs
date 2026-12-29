@@ -27,7 +27,7 @@ mod providers;
 mod reach;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
-mod verify;
+pub(crate) mod verify;
 
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
@@ -252,18 +252,18 @@ pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
             catalog.serial, last.serial
         )));
     }
-    verify::save_catalog(data, key, &json, &signature)?;
+    verify::save(&data.join("adapters"), key, &json, &signature)?;
     Ok(catalog)
 }
 
 /// The last catalog `fetch` accepted, once its signature holds.
 pub fn stored(data: &Path) -> Option<Catalog> {
-    verify::stored(data)
+    verify::stored(&data.join("adapters"), CATALOG_KEY)
 }
 
 /// The stored catalog once its signature by `key` holds.
 pub fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
-    verify::stored_with_key(data, key)
+    verify::stored_with_key(&data.join("adapters"), key)
 }
 
 /// The version in use and the one kept for rollback.

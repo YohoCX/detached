@@ -126,6 +126,7 @@ mod tests {
             staged: Ok(None),
             merged: false,
             loose: false,
+            barred: None,
         }
     }
 

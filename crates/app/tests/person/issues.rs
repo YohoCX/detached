@@ -115,6 +115,21 @@ everywhere!(an_issue_goes_from_the_list_into_work, |place| {
     me.sees("From an issue");
 });
 
+everywhere!(
+    an_issue_is_not_asked_about_where_nothing_is_written,
+    |place| {
+        let (me, _tracker) = &mut issues(place, |_| ());
+        me.goes_to("Repositories");
+        me.menu_of("github");
+        me.press("Read only");
+        me.goes_to("Issues");
+        me.press("Fix login timeout");
+        me.press("Ask agent");
+        me.sees("What should we work on in gitlab?");
+        me.finds_written("Fix login timeout");
+    }
+);
+
 everywhere!(a_card_is_moved_on_its_board, |place| {
     let (me, tracker) = &mut issues(place, |_| ());
     me.press("Board");
@@ -270,10 +285,14 @@ everywhere!(a_new_request_moves_its_issue_when_one_asks, |place| {
 
 /// Puts in the plugin of a tracker with the issues `ENG-1` and `ENG-2`.
 fn plugin(sb: &Sandbox, id: &str, name: &str, scope: &Scope) -> Plugin {
+    plugin_with(sb, id, name, scope, "")
+}
+
+fn plugin_with(sb: &Sandbox, id: &str, name: &str, scope: &Scope, arg: &str) -> Plugin {
     let dir = sb.path(id);
     let bin = format!("fake_tracker{EXE_SUFFIX}");
     let is = format!(
-        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\", \"{arg}\"]\n"
     );
     common::write(&dir, [("plugin.toml", is)]);
     fs::copy(fake_tracker(), dir.join(&bin)).unwrap();
@@ -370,4 +389,22 @@ fn a_board_rolls_one_way_at_a_time() {
     assert_eq!((aside.x < at.x, aside.y), (true, down.y));
     me.press("More columns");
     me.sees("Extra 4");
+}
+
+#[test]
+fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
+    let words = r#"Close it
+fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;
+    let me = &mut begins_over(Place::Here, words, "{}", |sb, _| {
+        common::step_by_step(sb);
+        let p = plugin_with(sb, "linear", "Linear", &Scope::Global, "--omit-to-status");
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.sees("Move ENG-1 from In Progress to Done");
+    me.press("Update");
+    me.hears("Moved");
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.press("Board");
+    me.sees("PTY leak (Done)");
 }

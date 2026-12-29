@@ -574,6 +574,10 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
             let ws = (!workspace.is_empty()).then_some(workspace.as_str());
             detached_core::skills::Skills::load_in(core, ws, repo.as_deref()).map(Reply::Skills)
         }
+        Call::Docs { repo } => Ok(Reply::Docs(detached_core::docs::Docs::load(
+            &core.env(),
+            Path::new(&repo),
+        ))),
         Call::EnvOverrides { checkout } => {
             crate::secrets::overrides(core, workspace, &checkout).map(Reply::EnvOverrides)
         }

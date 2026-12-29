@@ -803,7 +803,7 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
     let w = |process: Option<&str>| WatchAct {
         repo: Some(f.repo.clone()),
         process: process.map(String::from),
-        pipeline: None,
+        ..WatchAct::default()
     };
     let refused = cx.update(|cx| watch(cx, &watcher, &Identity::owner(), &w(Some("dev"))));
     assert!(refused.unwrap_err().to_string().contains("does not run"));
@@ -915,8 +915,7 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     wait_until(cx, |cx| held.loaded(cx).is_some_and(|r| r.value.is_some()));
     let w = WatchAct {
         repo: Some(a.clone()),
-        process: None,
-        pipeline: None,
+        ..WatchAct::default()
     };
     let tick = |cx: &mut TestAppContext| {
         cx.executor().advance_clock(Duration::from_secs(10));
@@ -1213,7 +1212,8 @@ fn a_missing_wake_ack_retries_once_then_leaves_the_message_pending_and_the_sessi
     cx.executor().advance_clock(Duration::from_secs(11));
     wait_until(cx, |cx| b.read(cx).state == State::Idle);
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
-    assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
+    let back = |s: &Session, _: &App| crate::session::tests::returned(s) == ["my next prompt"];
+    assert!(b.read_with(cx, back));
     assert!(
         inbox_of(&y, cx)
             .iter()
@@ -1863,6 +1863,89 @@ fn a_workers_words_reach_a_mirror_without_the_inboxes(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn who_leads_a_worker_reaches_a_mirror_without_its_steps(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    f.list(cx);
+    let (lead, lead_id) = open(&f, "default", "fake: say ready", cx);
+    let here = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    let main = detached_core::sessions::MAIN.to_owned();
+    let chat = cx.update(|cx| {
+        crate::chat::local(here.workspace.clone(), main, f.repo.clone(), 0, vec![], cx)
+    });
+    chat.update(cx, |chat, _| chat.sessions.push(lead.clone()));
+    let given = |conductor: &str| Dispatch {
+        conductor: conductor.into(),
+        brief: "Index the files".into(),
+        ..Dispatch::default()
+    };
+    let (ours, other) = (given(&lead_id), given("elsewhere"));
+    let saved = cx.update(|cx| {
+        let put = move |s: &mut Saved| {
+            s.dispatches.insert("ours".into(), ours);
+            s.dispatches.insert("other".into(), other);
+            Ok(true)
+        };
+        write(cx, put, None)
+    });
+    finish(cx, saved).unwrap();
+
+    let mut kept = session::Transcripts::default();
+    let before = cx.read(|cx| capture(&here, &mut kept, cx));
+    let all = &before.saved.dispatches;
+    assert_eq!(all.keys().collect::<Vec<_>>(), ["ours"]);
+    let far = ScopeId {
+        machine: crate::calls::Machine::Host("home".into()),
+        workspace: here.workspace.clone(),
+    };
+    cx.update(|cx| project(&far, View::default(), cx)).unwrap();
+    let patch = before.patch(&View::default());
+    cx.update(|cx| apply(&far, patch, cx)).unwrap();
+    cx.read(|cx| assert_eq!(&Messages::in_scope(&far, cx).unwrap().saved.dispatches, all));
+
+    let step = cx.update(|cx| record_activity(cx, "ours".into(), "Read a file".into()));
+    finish(cx, step).unwrap();
+    let after = cx.read(|cx| capture(&here, &mut kept, cx));
+    assert!(after.patch(&before).is_empty(), "each step is sent");
+}
+
+#[gpui::test]
+fn a_worker_that_asks_is_one_session_on_a_mirror(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (worker, _) = open(&f, "default", "fake: say ready", cx);
+    let from = worker.read_with(cx, |s, _| s.items.len());
+    worker.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    let ask = waiting(&worker, from, cx);
+    wait_until(cx, |cx| {
+        crate::waiting::Waiting::get(cx).ask(&ask).is_some()
+    });
+    let here = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    let (mut one, mut two) = <(session::Transcripts, session::Transcripts)>::default();
+    let (view, asks) = cx.read(|cx| {
+        let s = worker.read(cx);
+        let mut view = Messages::get(cx).clone();
+        view.working = [(s.entry_id().into(), one.capture("worker", s, cx))].into();
+        (view, crate::waiting::capture(&here, &mut two, cx))
+    });
+    let far = ScopeId {
+        machine: crate::calls::Machine::Host("home".into()),
+        ..here
+    };
+    cx.update(|cx| {
+        project(&far, view, cx).unwrap();
+        crate::waiting::project(&far, asks, cx).unwrap();
+    });
+    cx.read(|cx| {
+        let waiting = crate::waiting::Waiting::get(cx);
+        let crate::waiting::Kind::Ask { session, .. } = &waiting.ask_in(&far, &ask).unwrap().kind
+        else {
+            panic!("it asks");
+        };
+        assert_eq!(workers(&far, cx).next(), session.upgrade());
+    });
+    worker.update(cx, Session::end);
+}
+
 /// One thread is free, and only as the app quits, so what is saved twice is saved in the order it came.
 #[gpui::test]
 fn the_quit_puts_no_older_list_over_a_newer_one(cx: &mut TestAppContext) {
@@ -1897,4 +1980,21 @@ fn the_quit_puts_no_older_list_over_a_newer_one(cx: &mut TestAppContext) {
     drop(gates);
     let saved = Store::open(&f.core).unwrap().load().unwrap();
     assert!(saved.wake.contains("first") && saved.wake.contains("second"));
+}
+
+#[gpui::test]
+fn watch_refuses_both_process_and_pipeline(cx: &mut TestAppContext) {
+    let (_dir, _forge, a, _) = crate::host::tests::boot(cx);
+    let both = WatchAct {
+        repo: Some(a),
+        process: Some("dev".into()),
+        pipeline: Some("7".into()),
+        ..WatchAct::default()
+    };
+    let err = cx
+        .update(|cx| watch(cx, "w", &Identity::owner(), &both))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("process") && err.contains("pipeline"), "{err}");
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
 }

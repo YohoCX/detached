@@ -1,8 +1,11 @@
 //! The box one writes in: what a message carries, and how its agent works.
 
+use detached_core::backend::SlashCommand;
+use detached_core::chat_settings::Preset;
 use gpui_kit::test::TestWindowExt;
 
-use crate::hand::{Place, everywhere};
+use crate::common;
+use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 const WORDS: &str = "Retry payments\nfake: say Payments wait";
@@ -254,3 +257,49 @@ everywhere!(
         me.sees("5-hour, 69% left");
     }
 );
+
+everywhere!(
+    an_empty_chat_follows_what_new_missions_start_with,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::codex(sb);
+            let review = SlashCommand {
+                name: "security-check".into(),
+                description: "Check security".into(),
+                hint: String::new(),
+            };
+            let known = |p: &mut Preset| p.choices("claude").commands = Some(vec![review]);
+            Preset::save(&sb.state, known).unwrap();
+        });
+        me.goes_to("Home");
+        me.press("New chat");
+        me.sees("On its own");
+        me.types("/sec");
+        me.sees("/security-check");
+        for _ in 0..4 {
+            me.key("backspace");
+        }
+        me.opens_settings("Agents", "New missions");
+        me.press("Agent");
+        me.press("Codex");
+        me.press("Step by step");
+        me.has_set("Works", "Step by step");
+        me.press("Back");
+        me.sees("Step by step");
+        me.says("Hello\nacp: say From Codex");
+        me.hears("From Codex");
+    }
+);
+
+#[test]
+fn a_text_too_big_for_another_machine_is_told_from_a_file_that_is_no_text() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let (big, bin) = (me.sb.path("big.log"), me.sb.path("raw.bin"));
+    std::fs::write(&big, "a".repeat(150_000)).unwrap();
+    std::fs::write(&bin, [0xff, 0xfe, 0, 1]).unwrap();
+    me.pastes_files(&[big, bin]);
+    me.sees("raw.bin: Attach a text file or image from this computer");
+    me.sees("big.log: Over 100 KB");
+}

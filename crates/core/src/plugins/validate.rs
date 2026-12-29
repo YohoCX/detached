@@ -54,6 +54,14 @@ pub(super) fn consent_files(files: &Files, links: &Links) -> (Vec<String>, Vec<S
     )
 }
 
+pub(super) fn manifest_to_install(files: &Files, links: &Links) -> Result<Manifest> {
+    let m = manifest(files, links)?;
+    if let Some(msg) = m.tracker_warning() {
+        return Err(other(msg));
+    }
+    Ok(m)
+}
+
 pub(super) fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
     let text = files.get(Path::new("plugin.toml"));
     let text = text.ok_or_else(|| other("No plugin.toml in the folder"))?;

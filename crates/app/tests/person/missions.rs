@@ -8,7 +8,7 @@ use detached_core::{api, sessions};
 
 use crate::common;
 use crate::common::mission::topic;
-use crate::hand::{Person, everywhere};
+use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(
@@ -255,3 +255,53 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+everywhere!(services_of_a_mission_run_where_it_is, |place| {
+    let mut ready = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        let tree = topic(sb, &["api"]).trees.remove(0);
+        ready = sb.path("ready");
+        let at = ready.display();
+        let command = if cfg!(windows) {
+            format!("if exist \"{at}\" (ping -n 60 127.0.0.1 >NUL) else (exit 2)")
+        } else {
+            format!("test -f '{at}' && sleep 60 || exit 2")
+        };
+        let worker = detached_core::processes::Definition {
+            name: "worker".into(),
+            command,
+            ..Default::default()
+        };
+        detached_core::processes::save(&sb.state, &tree, &worker).unwrap();
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.key("secondary-6");
+    me.press("Start");
+    me.sees("Failed with code 2");
+    me.key("escape");
+    me.sees("1 failed");
+    fs::write(&ready, "").unwrap();
+    me.points_at("worker");
+    me.press_by("worker", "Start again");
+    me.sees("1 running");
+    me.points_at("worker");
+    me.press_by("worker", "Stop");
+    me.sees_no("1 running");
+});
+
+#[test]
+fn a_mission_on_a_slow_machine_opens_when_it_comes() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.news_is_late();
+    me.press("api");
+    me.key("secondary-n");
+    me.types("Retry payments\nfake: first begun say ok; say Payments wait");
+    me.key("enter");
+    me.agent_makes("begun");
+    me.waits(13);
+    me.sees("The mission has started on Home");
+    me.news_comes();
+    me.sees("Payments wait");
+}

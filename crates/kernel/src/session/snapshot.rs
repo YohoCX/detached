@@ -83,6 +83,9 @@ pub(crate) struct Snapshot {
     /// Of those of `queued` that can still be changed: all but the one that goes to the agent now.
     #[serde(default)]
     queue_keys: Option<Vec<u64>>,
+    /// Beside `queue_keys`; empty for one that was not sent from a window elsewhere.
+    #[serde(default)]
+    queue_receipts: Option<Vec<String>>,
     prompt_states: BTreeMap<String, PromptState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     prompt_rows: PromptRows,
@@ -148,6 +151,12 @@ impl Snapshot {
             metrics: s.turn_metrics().cloned(),
             queued: s.queued(),
             queue_keys: Some(s.queue.iter().map(|s| s.queue_key).collect()),
+            queue_receipts: Some(
+                s.queue
+                    .iter()
+                    .map(super::Submission::receipt_shown)
+                    .collect(),
+            ),
             prompt_states: s.prompt_states.clone(),
             prompt_rows: s.prompt_rows.clone(),
             tokens: s.tokens,
@@ -256,7 +265,9 @@ impl Snapshot {
             s.mirrored_queue = self.queued;
             s.structure_rev += 1;
         }
-        s.mirrored_keys = self.queue_keys;
+        let receipts = self.queue_receipts.unwrap_or_default().into_iter();
+        let receipts = receipts.map(Some).chain(std::iter::repeat(None));
+        s.mirrored_keys = (self.queue_keys).map(|keys| keys.into_iter().zip(receipts).collect());
         s.prompt_states = self.prompt_states;
         s.prompt_rows = self.prompt_rows;
         s.tokens = self.tokens;

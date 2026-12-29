@@ -127,10 +127,10 @@ fn stream(
         .filter(|t| (7..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_ascii_lowercase);
     if let (Some(t), None) = (text, &hash) {
-        args.extend(["-i".into(), format!("--grep={t}")]);
+        args.extend(["-i".into(), "-F".into(), format!("--grep={t}")]);
     }
     if let Some(a) = author {
-        args.push(format!("--author={a}"));
+        args.extend(["-F".into(), format!("--author={a}")]);
     }
     if !ranged {
         if q.path.is_some() {

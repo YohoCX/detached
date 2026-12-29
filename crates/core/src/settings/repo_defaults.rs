@@ -464,10 +464,6 @@ impl<'a, P: AsRef<Path> + ?Sized> From<(&'a str, &'a P)> for At<'a> {
     }
 }
 
-fn covers(entry: &Path, target: &Path) -> bool {
-    target.starts_with(entry)
-}
-
 /// The checkout that holds `path` and the main one of its repository, both real.
 fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
     let path = norm(path);
@@ -482,7 +478,7 @@ fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
 
 /// The real path `at` as the workspace's list of repositories spells it.
 fn listed(w: &Workspace, at: &Path) -> Option<String> {
-    if (w.excluded_repos.iter()).any(|ex| covers(&norm(Path::new(ex)), at)) {
+    if crate::knowledge::excluded(w, at) {
         return None;
     }
     w.folders.iter().find_map(|f| {

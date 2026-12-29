@@ -3,9 +3,10 @@ use std::fs::{self, File};
 use std::path::Path;
 
 use semver::Version;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{CATALOG_KEY, Catalog, Installed};
+use super::Installed;
 use crate::error::{Error, Result};
 use crate::update;
 
@@ -37,34 +38,33 @@ mod test_keys {
     }
 }
 
-pub(super) fn save_catalog(data: &Path, key: &str, json: &[u8], signature: &[u8]) -> Result<()> {
-    let dir = data.join("adapters");
-    fs::create_dir_all(&dir)?;
+/// Keeps a catalog and its signature in `dir`.
+pub(crate) fn save(dir: &Path, key: &str, json: &[u8], signature: &[u8]) -> Result<()> {
+    fs::create_dir_all(dir)?;
     let _lock = crate::store::file_lock(&dir.join(".catalog.lock"))?;
     crate::store::atomic(&dir.join("catalog.json.minisig"), signature)?;
     crate::store::atomic(&dir.join("catalog.json"), json)?;
     #[cfg(any(test, feature = "testutil"))]
-    test_keys::remember(&dir, key);
+    test_keys::remember(dir, key);
     #[cfg(not(any(test, feature = "testutil")))]
     let _ = key;
     Ok(())
 }
 
-pub(super) fn stored(data: &Path) -> Option<Catalog> {
+pub(crate) fn stored<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
     #[cfg(any(test, feature = "testutil"))]
     {
-        let key = test_keys::get(&data.join("adapters")).unwrap_or_else(|| CATALOG_KEY.to_owned());
-        stored_with_key(data, &key)
+        let key = test_keys::get(dir).unwrap_or_else(|| key.to_owned());
+        stored_with_key(dir, &key)
     }
     #[cfg(not(any(test, feature = "testutil")))]
-    stored_with_key(data, CATALOG_KEY)
+    stored_with_key(dir, key)
 }
 
-pub(super) fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
+pub(crate) fn stored_with_key<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
     if key.is_empty() {
         return None;
     }
-    let dir = data.join("adapters");
     let _lock = File::open(dir.join(".catalog.lock")).ok().and_then(|f| {
         f.lock_shared().ok()?;
         Some(f)

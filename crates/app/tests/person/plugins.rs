@@ -5,13 +5,16 @@ use std::fs;
 use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
+use detached_core::jira;
 use detached_core::plugins::catalog::testutil::{Fixture, other_signer};
 use detached_core::plugins::{self, Scope};
-use detached_core::testutil::{fake_mcp, fake_pg};
+use detached_core::testutil::{fake_hook, fake_mcp, fake_pg};
+use detached_forge_fake::JiraSeed;
 use kernel::plugins::CatalogSource;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common;
+use crate::common::mission::topic;
 use crate::hand::{Person, Place, everywhere};
 use crate::work::begins_over;
 
@@ -20,7 +23,12 @@ fn plugin(sb: &Sandbox, id: &str, text: &str) -> PathBuf {
     let bin = sb.path("bin");
     if !bin.exists() {
         fs::create_dir(&bin).unwrap();
-        for (name, from) in [("pg-dev", fake_pg()), ("fake-mcp", fake_mcp())] {
+        let all = [
+            ("pg-dev", fake_pg()),
+            ("fake-mcp", fake_mcp()),
+            ("fake-hook", fake_hook()),
+        ];
+        for (name, from) in all {
             let to = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
             fs::copy(from, to).unwrap();
         }
@@ -497,6 +505,37 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
 }
 
 #[test]
+fn a_catalog_offers_another_machine_what_its_version_can_run() {
+    let catalog = Fixture::new();
+    let entry = |version: &str, min_app: &str| {
+        let text = demo(version, "[]");
+        let files = [("plugin.toml", text.as_bytes())];
+        let mut entry = catalog.entry("demo", "Demo", "Shows rows", version, &files);
+        entry.min_app = min_app.parse().unwrap();
+        entry
+    };
+    let own = detached_core::adapters::app_version().to_string();
+    catalog.publish(1, &[entry("0.1.0", "0.10.0"), entry("0.2.0", &own)]);
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let (url, key) = (catalog.url(), catalog.key.clone());
+    me.over_there(|me| {
+        me.cx
+            .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+    });
+    me.is_older_there(Some(1));
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.sees("0.1.0. Shows rows");
+    me.press("Install");
+    me.press("Allow");
+    me.sees("On, 0.1.0");
+    me.sees_no("0.2.0 is out");
+    me.is_older_there(None);
+    me.sees("0.2.0 is out");
+}
+
+#[test]
 fn a_plugin_that_broke_can_still_be_mended_or_removed() {
     let me = &mut Person::at(Place::Here, |sb| {
         common::pushed(sb, "api");
@@ -538,4 +577,109 @@ fn a_plugin_in_work_says_what_it_does() {
     me.press("Log");
     me.sees("In development");
     me.sees("fake_mcp ready");
+}
+
+everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
+    let (mut of, mut account, mut log) = (None, String::new(), PathBuf::new());
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        sb.git(&topic.trees[1], &["push", "-q", "-u", "origin", "retry"]);
+        topic.forge.seed_jira(JiraSeed::sample());
+        let to = crate::issues::account(&topic.forge);
+        account = jira::save_account(&sb.state, to).unwrap().id;
+        log = sb.path("hooks.jsonl");
+        let text = format!(
+            "detached = 2\nid = \"notes\"\nname = \"Notes\"\n\n[[hooks]]\nid = \"all\"\n\
+             on = [\"mr.opened\", \"mr.merged\", \"issue.transitioned\", \"session.finished\"]\n\
+             run = [\"fake-hook\", \"record\", {:?}]\n",
+            log.display().to_string()
+        );
+        has(sb, "notes", &text);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let told = |me: &mut Person, event: &str, times: usize| {
+        me.until(&format!("no {times} hooks of {event}"), |_| {
+            let all = fs::read_to_string(&log).ok()?;
+            let all = all.lines().map(|l| serde_json::from_str(l).unwrap());
+            let of: Vec<Value> = all.filter(|e: &Value| e["event"] == event).collect();
+            (of.len() >= times).then_some(of)
+        })
+    };
+    let act =
+        |action: &str, args: Value| format!("act {}", json!({"action": action, "args": args}));
+    let web = &topic.trees[1];
+
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    let open = act(
+        "forge",
+        json!({"op": "open_mr", "repo": web, "title": "Web waits"}),
+    );
+    let to = json!({"op": "transition", "key": "DET-101", "to": "Done"});
+    let does = format!("{open}; {}; say Opened", act("tracker", to));
+    me.says(&format!("Open it\nfake: {does}"));
+    me.hears("Opened");
+    assert_eq!(told(me, "mr.opened", 1)[0]["mr"]["title"], "Web waits");
+    assert_eq!(
+        told(me, "issue.transitioned", 1)[0]["issue"]["accountId"],
+        account
+    );
+
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees_no("New merge requests");
+    told(me, "mr.opened", 2);
+
+    let merge = act("forge", json!({"op": "merge", "repo": web, "mr": 1}));
+    let end = json!({"force": true, "goal": "Wait longer", "result": "It waits"});
+    let end = act("finish_session", end);
+    me.sees("Ready to merge");
+    me.press("Hide the panel");
+    me.press_field("Message");
+    me.says(&format!("End it\nfake: {merge}; {end}"));
+    me.press("Allow once");
+    assert_eq!(told(me, "mr.merged", 1)[0]["mr"]["title"], "Web waits");
+    me.sees("Finish this mission?");
+    me.press("Allow once");
+    let ended = &told(me, "session.finished", 1)[0]["session"]["summary"];
+    assert_eq!(
+        (&ended["goal"], &ended["outcome"]),
+        (&json!("Wait longer"), &json!("It waits"))
+    );
+    for (event, n) in [
+        ("mr.opened", 2),
+        ("mr.merged", 1),
+        ("issue.transitioned", 1),
+    ] {
+        assert_eq!(told(me, event, n).len(), n, "{event}");
+    }
+});
+
+#[test]
+fn an_installed_tracker_plugin_without_a_pinned_version_warns_and_keeps_working() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let dir = sb.path("config/plugins/legacy-tracker");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            "detached = 2\nid = \"legacy-tracker\"\nname = \"Legacy Tracker\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
+        )
+        .unwrap();
+        let p = plugins::list(&sb.state, None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.manifest.id == "legacy-tracker")
+            .unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.sees("Legacy Tracker");
+    me.sees("On");
+    me.sees("Pin the uvx package version");
 }

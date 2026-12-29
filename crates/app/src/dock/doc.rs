@@ -369,7 +369,7 @@ impl Render for DocTab {
         let archive = self
             .archived
             .then_some(match &self.doc {
-                Doc::Chat { .. } => Some("Read earlier conversations from the Archive page."),
+                Doc::Chat { .. } => Some("Read earlier conversations from the History page."),
                 Doc::Terminal { .. } => {
                     Some("Terminal output was kept only while the shell was open.")
                 }
