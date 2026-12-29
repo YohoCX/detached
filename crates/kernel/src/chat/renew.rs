@@ -70,9 +70,18 @@ pub struct Next {
 }
 
 impl Chat {
-    /// Whether nothing can start here, as the agent of the next message is not installed.
+    /// What keeps the next message's agent from starting here, when it lacks a CLI or adapter.
+    pub fn agent_hindrance(&self, cx: &App) -> Option<&'static str> {
+        if self.next.is_none() && self.live(cx).is_some() {
+            return None;
+        }
+        Agents::known(cx, &self.scope)
+            .and_then(|a| a.hindrance(self.agent(), &provider_config_in(&self.scope, cx)))
+    }
+
+    /// Whether nothing can start here, as the agent of the next message lacks its CLI or adapter.
     pub fn agent_missing(&self, cx: &App) -> bool {
-        (self.next.is_some() || self.live(cx).is_none()) && self.lacks(self.agent(), cx)
+        self.agent_hindrance(cx).is_some()
     }
 
     pub(super) fn lacks(&self, p: &Provider, cx: &App) -> bool {

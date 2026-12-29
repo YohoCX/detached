@@ -275,12 +275,10 @@ impl Who {
                 }
                 _ if !config.shows(p) => Some("off"),
                 _ if !agents.loaded() => self.scope.is_local().then_some("checking"),
-                None => Some("not installed"),
-                _ if config.adapter(p).is_some() && r.installed.current.is_none() => {
-                    Some("no adapter")
-                }
-                Some(LoginStatus::LoggedOut) => Some("not logged in"),
-                _ => None,
+                _ => agents.hindrance(p, &config).or_else(|| {
+                    (r.cli.as_ref().map(|c| c.login) == Some(LoginStatus::LoggedOut))
+                        .then_some("not logged in")
+                }),
             };
             let who = self.clone();
             row.grey(off)

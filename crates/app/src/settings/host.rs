@@ -161,7 +161,7 @@ impl Host {
         seek("", self.window, cx);
         let (context, pages, agents, return_focus) = {
             let screen = screen.read(cx);
-            let pages = screen
+            let pages: HashMap<_, _> = screen
                 .pages
                 .iter()
                 .filter(|(p, _)| {
@@ -179,6 +179,12 @@ impl Host {
                 screen.return_focus.clone(),
             )
         };
+        if let Some(view) = pages.get("agents") {
+            super::agents::reset_scan(view, cx);
+        }
+        for view in agents.values() {
+            super::agents::reset_scan(view, cx);
+        }
         self.drafts.insert(context, Drafts { pages, agents });
         return_focus
     }

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::council::Run;
 use detached_core::council::record::{Ending, State};
+use detached_core::council::track::Track;
 use gpui_kit::{App, Context, SharedString};
 use kernel::calls::{CouncilAction, CouncilRef};
 use kernel::council::live::{self, Council, Phase};
@@ -63,13 +64,13 @@ fn live_row(c: &Council) -> Row {
         aside: if runs {
             far(c)
         } else {
-            council::told(&run, ending)
+            council::told(&run, Some(&c.state), ending)
         },
-        stands: council::stands(&run, ending),
+        stands: council::stands(&run, Some(&c.state), None, ending),
     }
 }
 
-fn recorded_row(repo: &str, run: &Run, state: &State) -> Option<Row> {
+fn recorded_row(repo: &str, run: &Run, state: &State, track: Option<&Track>) -> Option<Row> {
     let started = state.started.as_ref()?;
     let ending = Some(state.ending().unwrap_or(Ending::Interrupted));
     Some(Row {
@@ -81,8 +82,8 @@ fn recorded_row(repo: &str, run: &Run, state: &State) -> Option<Row> {
         title: live::title_of(&started.mode, &started.subject),
         at: run.started_at,
         runs: false,
-        aside: council::told(run, ending),
-        stands: council::stands(run, ending),
+        aside: council::told(run, Some(state), ending),
+        stands: council::stands(run, Some(state), track, ending),
     })
 }
 
@@ -165,7 +166,11 @@ impl Councils {
             let ours = |r: &&Run| all.belongs_to(&r.task, &r.round, &repo.path, Some(id), cx);
             Some(all.runs.iter().filter(ours).filter_map(|r| {
                 let state = all.records.get(&(r.task.clone(), r.round.clone()))?;
-                Some((state.ended.is_some(), recorded_row(&repo.path, r, state)?))
+                let track = all.tasks.get(&r.task).and_then(|t| t.track.as_ref());
+                Some((
+                    state.ended.is_some(),
+                    recorded_row(&repo.path, r, state, track)?,
+                ))
             }))
         });
         let recorded: Vec<_> = recorded.flatten().collect();
@@ -228,17 +233,17 @@ impl Councils {
                 continue;
             };
             for (task, entry) in &all.tasks {
-                let Some(track) = entry.track.as_ref().filter(|t| !t.running) else {
+                let Some(track) = &entry.track else {
                     continue;
                 };
-                let Some(round) = track.rounds.last() else {
-                    continue;
-                };
-                if !all.belongs_to(task, round, &repo.path, Some(w.session_id()), cx) {
-                    continue;
-                }
                 for thread in &track.threads {
-                    let Some(id) = thread.marks.last().and_then(|m| m.as_ref()?.finding()) else {
+                    let found = thread.standing(&track.rounds).find(|(round, _)| {
+                        all.records
+                            .get(&(task.clone(), (*round).into()))
+                            .is_some_and(|s| s.ended.is_some())
+                            && all.belongs_to(task, round, &repo.path, Some(w.session_id()), cx)
+                    });
+                    let Some((round, id)) = found else {
                         continue;
                     };
                     let key =
@@ -246,7 +251,7 @@ impl Councils {
                     let at = (
                         repo.path.clone(),
                         task.clone(),
-                        round.clone(),
+                        round.to_string(),
                         id.to_string(),
                     );
                     let Some(row) = council::thread_row(key, thread) else {

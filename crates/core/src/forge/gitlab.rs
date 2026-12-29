@@ -45,18 +45,22 @@ fn status(s: &str) -> PipelineStatus {
 
 fn mr_state(s: &str) -> MrState {
     match s {
-        "opened" => MrState::Open,
+        "opened" | "locked" => MrState::Open,
         "merged" => MrState::Merged,
         _ => MrState::Closed,
     }
 }
 
-pub(super) fn draft_title(t: &str, draft: bool) -> String {
+pub fn strip_draft(t: &str) -> &str {
     let lower = t.to_ascii_lowercase();
-    let bare = ["draft:", "[draft]", "(draft)"]
+    ["draft:", "[draft]", "(draft)", "wip:", "[wip]"]
         .iter()
         .find(|d| lower.starts_with(*d))
-        .map_or(t, |d| t[d.len()..].trim_start());
+        .map_or(t, |d| t[d.len()..].trim_start())
+}
+
+pub(super) fn draft_title(t: &str, draft: bool) -> String {
+    let bare = strip_draft(t);
     if draft {
         format!("Draft: {bare}")
     } else {
@@ -144,10 +148,14 @@ impl GitLab {
         let has_conflicts =
             v["has_conflicts"] == true || v["detailed_merge_status"].as_str() == Some("conflict");
         let approvals_required = approvals["approvals_required"].as_u64().map(|n| n as u32);
-        let blocking = match v["detailed_merge_status"].as_str() {
-            Some("mergeable") => None,
-            Some(d) => Some(d.replace('_', " ")),
-            None => (v["merge_status"] != "can_be_merged").then(|| "cannot be merged".into()),
+        let blocking = if v["state"].as_str() == Some("locked") {
+            Some("being merged".into())
+        } else {
+            match v["detailed_merge_status"].as_str() {
+                Some("mergeable") => None,
+                Some(d) => Some(d.replace('_', " ")),
+                None => (v["merge_status"] != "can_be_merged").then(|| "cannot be merged".into()),
+            }
         };
         Ok(MergeRequest {
             provider: self.api.account.provider.clone(),

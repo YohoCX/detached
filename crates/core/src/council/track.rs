@@ -32,6 +32,9 @@ pub struct Prior {
     pub gone: bool,
     /// Commits since its round changed its lines.
     pub changed: bool,
+    /// Highest severity covered by an earlier dismissal on this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<Severity>,
 }
 
 /// The finding `f` of `from` as it lies at `to`, also in a file of another name, None when the file
@@ -216,11 +219,27 @@ pub struct Track {
     pub running: bool,
 }
 
+impl Thread {
+    /// Rounds and finding ids of this thread, newest first, while it is open or fix ready.
+    pub fn standing<'a>(
+        &'a self,
+        rounds: &'a [String],
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        let open = matches!(self.fate, Fate::Open | Fate::FixReady);
+        rounds
+            .iter()
+            .zip(&self.marks)
+            .rev()
+            .filter(move |_| open)
+            .filter_map(|(round, mark)| Some((round.as_str(), mark.as_ref()?.finding()?)))
+    }
+}
+
 fn key(run: &str, id: &str) -> String {
     format!("{run}/{id}")
 }
 
-fn rank(s: Severity) -> u8 {
+pub(crate) fn rank(s: Severity) -> u8 {
     match s {
         Severity::Minor => 0,
         Severity::Major => 1,
@@ -236,6 +255,7 @@ pub fn complete(s: &State) -> bool {
 
 /// A round's findings that count: standing alone, their quote found, and not set aside by a verdict.
 fn standing(s: &State) -> impl Iterator<Item = &Found> {
+    let seeks = s.seeks_findings();
     let aside = |f: &&Found| {
         f.verdict.as_ref().is_some_and(|(v, _)| {
             matches!(
@@ -245,7 +265,7 @@ fn standing(s: &State) -> impl Iterator<Item = &Found> {
         })
     };
     s.heads()
-        .filter(move |f| f.unverified.is_none() && !aside(f))
+        .filter(move |f| seeks && f.unverified.is_none() && !aside(f))
 }
 
 /// Whether the round left something to mend.
@@ -260,6 +280,7 @@ pub fn raises(s: &State, f: &host::Finding) -> bool {
         finding: f.clone(),
         gone: false,
         changed: false,
+        dismissed: None,
     };
     standing(s).any(|x| !beside(std::slice::from_ref(&p), &x.finding).is_empty())
 }
@@ -546,11 +567,15 @@ pub fn priors(core: &AppState, repo: &Path, task: &str, head: &str) -> Result<Ve
         };
         let from = [started.subject.head_sha.as_str(), head];
         let (at, changed) = map(&env, repo, from, &f.finding).unwrap_or((None, false));
+        let dismissed = matches!(t.fate, Fate::Dismissed(_))
+            .then(|| t.seen.iter().map(|x| x.2).max_by_key(|s| rank(*s)))
+            .flatten();
         out.push(Prior {
             key: key.clone(),
             gone: at.is_none(),
             finding: at.unwrap_or_else(|| f.finding.clone()),
             changed,
+            dismissed,
         });
     }
     Ok(out)
