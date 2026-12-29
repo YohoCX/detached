@@ -1,8 +1,9 @@
+mod arg;
+mod dev;
 pub mod files;
 pub mod output;
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -25,26 +26,13 @@ use crate::resource::{self, On, Policy, Resource, When};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
+pub use arg::{Arg, CommandPreview};
+use dev::sync_dev_dirs;
+pub(crate) use dev::{DevDirs, dev_dirs};
+
 const LIST: &str = "plugins";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Default)]
-pub(crate) struct DevDirs(BTreeSet<String>);
-
-impl Global for DevDirs {}
-
-pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
-    cx.try_global::<DevDirs>()
-        .map_or_else(BTreeSet::new, |d| d.0.clone())
-}
-
-fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
-    if dev_dirs(cx) != dirs {
-        cx.set_global(DevDirs(dirs));
-        // Who asks whether there is a tracker looks again.
-        Settings::global(cx).update(cx, |_, cx| cx.notify());
-    }
-}
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
     resource::named(
         cx,
@@ -174,14 +162,6 @@ pub struct ActionResult {
     pub inbox_routed: bool,
     #[serde(default)]
     pub inbox_warning: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct CommandPreview {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
-    pub confirmation: Option<String>,
-    pub title: String,
 }
 
 impl GlobalActionRef {
@@ -1347,7 +1327,7 @@ pub(crate) fn preview(
         .ok_or_else(invalid)?;
     Ok(Reply::PluginActionPreview(CommandPreview {
         program: spec.program,
-        args: spec.args,
+        args: Arg::from_os_vec(spec.args),
         confirmation: action.confirmation(row.as_ref())?,
         title: action.title.clone(),
     }))
@@ -1370,7 +1350,7 @@ pub(crate) fn preview_global(
     let spec = plugins::spec(core, &plugin, Cmd::GlobalAction(&target.action, &ctx), &cwd)?;
     Ok(Reply::PluginActionPreview(CommandPreview {
         program: spec.program,
-        args: spec.args,
+        args: Arg::from_os_vec(spec.args),
         confirmation: action.confirmation(&ctx, &plugin.dir)?,
         title: action.title.clone(),
     }))
@@ -1408,9 +1388,11 @@ pub(crate) fn run_global(
                         core,
                         target.repo_path().filter(|_| action.needs_repo()),
                     );
+                    let args = preview.as_ref().map(CommandPreview::args_os).transpose()?;
                     let confirmed = preview
                         .as_ref()
-                        .map(|p| (p.program.as_path(), p.args.as_slice()));
+                        .zip(args.as_deref())
+                        .map(|(p, args)| (p.program.as_path(), args));
                     let stdout = plugins::execute(
                         core,
                         &plugin,
@@ -1470,12 +1452,13 @@ pub(crate) fn run(
                 core.op(op, |cancel| {
                     let plugin = tab.active(core, &workspace)?;
                     let cwd = tab.folder(core)?;
+                    let args = preview.args_os()?;
                     plugins::execute(
                         core,
                         &plugin,
                         Cmd::Action(&tab.tab, &action, row.as_ref()),
                         &cwd,
-                        Some((&preview.program, &preview.args)),
+                        Some((&preview.program, &args)),
                         cancel,
                     )?
                     .success()?;
