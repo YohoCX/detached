@@ -1,5 +1,6 @@
 //! The skills in a repository, which are one for all its checkouts.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::{Config, Folder, Skills, Source, entries};
@@ -20,13 +21,9 @@ impl Skills {
     ) -> Result<()> {
         let store = RepoStore::open(core, repo.as_ref())?;
         let main = repo_defaults::main_checkout(&store.repo);
-        let [own, repo_key] = [&store.repo, &main].map(|p| p.to_string_lossy().into_owned());
-        let (own, all) = (format!(":{own}:"), format!(":{repo_key}:"));
-        let kept: Vec<_> = (config.disabled.iter())
-            .filter(|k| k.contains(&own))
-            .map(|k| k.replacen(&own, &all, 1))
-            .collect();
+        let kept = keys_at(&config.disabled, &store.repo, &main);
         config.disabled.extend(kept);
+        let repo_key = main.to_string_lossy().into_owned();
         for (source, scope, path) in [
             (
                 Source::Local,
@@ -80,6 +77,13 @@ impl Skills {
     }
 }
 
+/// The keys that skills of the checkout `from` have in `all`, as they are for `to`.
+pub(crate) fn keys_at(all: &BTreeSet<String>, from: &Path, to: &Path) -> Vec<String> {
+    let [from, to] = [from, to].map(|p| format!(":{}:", p.display()));
+    let of = all.iter().filter(|key| key.contains(&from));
+    of.map(|key| key.replacen(&from, &to, 1)).collect()
+}
+
 /// Whether two keys are of one skill, in any checkouts of its repository.
 pub(crate) fn same_skill(a: &str, b: &str) -> bool {
     let of = |key: &str| {
@@ -96,8 +100,6 @@ pub(crate) fn same_skill(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::super::BLOCK;
     use super::super::tests::{put, setup};
     use super::*;

@@ -491,7 +491,7 @@ fn what_is_chosen_for_a_repository_holds_in_its_worktrees() {
         sb.git(&repo, &["worktree", "add", "-qb", branch, &name(&tree)]);
         tree
     });
-    let (main, host) = (name(&repo), "git.example.com");
+    let host = "git.example.com";
     let id = |id: &str| Some(id.to_owned());
     let set = |repo: &Path, account: Option<&str>| {
         let (repo, account) = (name(repo), account.map(str::to_owned));
@@ -513,7 +513,9 @@ fn what_is_chosen_for_a_repository_holds_in_its_worktrees() {
         [id("a"), id("a"), id("a")]
     );
 
-    // What an earlier version kept for one worktree stays there until the next choice.
+    assert_eq!(of(&repo.join("nested")), None);
+
+    // A worktree may have a choice of its own, which the one for the repository leaves alone.
     sb.state
         .update(|s| {
             let tree = name(&trees[0]);
@@ -529,21 +531,27 @@ fn what_is_chosen_for_a_repository_holds_in_its_worktrees() {
         [&repo, &trees[0], &trees[1]].map(|r| of(r)),
         [id("a"), id("own"), id("a")]
     );
-    set(&trees[1], Some("b"));
+    set(&repo, Some("b"));
+    set(&trees[1], Some("c"));
     assert_eq!(
         [&repo, &trees[0], &trees[1]].map(|r| of(r)),
-        [id("b"), id("b"), id("b")]
+        [id("b"), id("own"), id("c")]
+    );
+    set(&trees[0], None);
+    assert_eq!(
+        [&repo, &trees[0], &trees[1]].map(|r| of(r)),
+        [id("b"), id("b"), id("c")]
     );
     let s = sb.state.get_settings();
-    assert_eq!(s.repo_accounts.keys().collect::<Vec<_>>(), [&main]);
     let other = &s.forge_accounts[&name(&trees[0])];
     assert_eq!(
         other.iter().collect::<Vec<_>>(),
         [(&"other.example.com".into(), &"else".into())]
     );
-    set(&trees[0], None);
-    assert_eq!(
-        [&repo, &trees[0], &trees[1]].map(|r| of(r)),
-        [None, None, None]
-    );
+
+    // Another spelling of the same checkout is not another one.
+    let odd = repo.join("..").join(repo.file_name().unwrap());
+    set(&odd, Some("d"));
+    assert_eq!([&repo, &trees[0]].map(|r| of(r)), [id("d"), id("d")]);
+    assert_eq!(sb.state.get_settings().repo_accounts.len(), 2);
 }

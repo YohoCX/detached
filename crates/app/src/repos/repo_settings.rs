@@ -187,7 +187,8 @@ impl SettingsTab {
             let remotes: Vec<_> = (forge.hosts.iter())
                 .flat_map(|h| h.remotes.clone())
                 .collect();
-            let chosen = settings::kept_for(&data.settings.mr_remotes, repo, cx).next();
+            let chosen =
+                settings::kept_for(&data.settings.mr_remotes, (scope.id(), repo), cx).next();
             let at = chosen.and_then(|c| remotes.iter().position(|r| r == c));
             let names = std::iter::once(found).chain(remotes.clone());
             let of = (scope.clone(), repo.to_owned());
@@ -221,7 +222,8 @@ impl SettingsTab {
                     account,
                 };
                 let id = ("settings.forgeAccount", n);
-                let chosen = settings::kept_for(own, repo, cx).find_map(|c| c.get(&h.host));
+                let chosen =
+                    settings::kept_for(own, (scope.id(), repo), cx).find_map(|c| c.get(&h.host));
                 let select = pick(id, &h.host, first, accounts.iter().collect(), chosen, set);
                 setting(("settings.forge", n), format!("Merge requests, {}", h.host))
                     .about("Read and answered as this account")

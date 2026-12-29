@@ -125,7 +125,7 @@ type Go = fn(&mut MrPage, usize, &mut Context<MrPage>);
 /// The remote chosen for the requests of `repo`.
 fn remote_of<'a>(scope: &ScopeId, repo: &str, cx: &'a App) -> Option<&'a String> {
     let settings = Settings::in_scope(cx, scope)?;
-    crate::settings::kept_for(&settings.mr_remotes, repo, cx).next()
+    crate::settings::kept_for(&settings.mr_remotes, (scope, repo), cx).next()
 }
 
 impl MrPage {

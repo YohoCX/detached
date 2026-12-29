@@ -465,7 +465,7 @@ impl<'a, P: AsRef<Path> + ?Sized> From<(&'a str, &'a P)> for At<'a> {
 }
 
 /// The checkout that holds `path` and the main one of its repository, both real.
-pub(super) fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
+fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
     let path = norm(path);
     let dir = path
         .ancestors()
@@ -747,10 +747,24 @@ pub(crate) fn prune_workspace(settings: &mut Settings, workspace: &str) {
 }
 
 pub(crate) fn copy_repo(settings: &mut Settings, workspace: &str, from: &str, to: &str) {
+    let turn_off = |all: &mut BTreeSet<String>| {
+        let (from, to) = (norm(Path::new(from)), main_checkout(Path::new(to)));
+        all.extend(skills::keys_at(all, &from, &to));
+    };
+    if let Some(mut config) = settings.block::<skills::Config>(skills::BLOCK) {
+        turn_off(&mut config.disabled);
+        if let Ok(config) = serde_json::to_value(config) {
+            settings.other.insert(skills::BLOCK.into(), config);
+        }
+    }
     if let Some(mut block) = settings.block::<Block>(BLOCK)
         && let Some(ws) = block.workspaces.get_mut(workspace)
     {
         super::copy(&mut ws.exceptions, from, to);
+        let own = ws.exceptions.get_mut(to).and_then(|e| e.skills.as_mut());
+        for skills in own.into_iter().chain(&mut ws.defaults.skills) {
+            turn_off(&mut skills.disabled);
+        }
         put(settings, &block);
     }
 }

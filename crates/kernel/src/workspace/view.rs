@@ -185,7 +185,7 @@ impl<'a> View<'a> {
         self.source().path_key(path)
     }
 
-    pub(crate) fn path_key_in<'p>(self, scope: &ScopeId, path: &'p str) -> &'p str
+    pub fn path_key_in<'p>(self, scope: &ScopeId, path: &'p str) -> &'p str
     where
         'a: 'p,
     {

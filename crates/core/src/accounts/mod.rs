@@ -202,7 +202,7 @@ pub fn credentials(state: &AppState, repo: &Path, remote_urls: &[String]) -> Res
 }
 
 fn repo_override(state: &AppState, repo: &Path) -> Option<String> {
-    let s = state.settings.lock().unwrap();
+    let s = state.get_settings();
     kept(&s.repo_accounts, repo).next().cloned()
 }
 

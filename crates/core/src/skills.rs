@@ -16,7 +16,7 @@ use crate::state::AppState;
 use crate::store;
 use crate::{claude, plugins, proc};
 
-pub(crate) use of_repo::same_skill;
+pub(crate) use of_repo::{keys_at, same_skill};
 
 mod index;
 use index::has_links;
