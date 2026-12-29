@@ -24,7 +24,8 @@ views never schedule reloads themselves.
 - `Resource::new(policy, load)`: `load` runs on the UI thread and returns the job for `blocking::run`.
   `Resource::on(on)` adds an input (chainable).
 - `Resource::value`, `error`, `at`, `loading()`, `refresh(cx)` (loads now, whatever the age).
-- `Resource::edit(f, cx)` changes the value ahead of its write; a load already running is dropped.
+- `Resource::edit(f, cx)` changes the value ahead of its write; what a load already running
+  brings, a value or an error, is dropped.
   The caller refreshes once the write is done.
 - `Interest::new(resource, cx)` holds and refreshes it and starts its poll; `Interest::view` also
   redraws the view; `Interest::shared_view` joins without a refresh unless stale or unheld.
@@ -51,8 +52,9 @@ views never schedule reloads themselves.
 - `get` and `named` resources stay registered; `named_for_view` releases its value with its last handle.
 - A value read without an interest may be stale.
 - Many refreshes during a load end in one load after it.
-- A scoped invalidation discards the running load's result; a matching `Head` or `MrRemote` change
-  also clears the value at once.
+- A scoped invalidation discards the running load's result, but never that of two loads in a row: a
+  change that comes with every load would else keep the value from being shown. A matching `Head` or
+  `MrRemote` change always discards it, and clears the value at once.
 - A failed load keeps the last value and sets `error`; a later success clears it.
 - Without `fresh_for` activation never reloads; without `poll` nothing times it.
 - `at` and the poll use the background executor's clock: tests drive them with `advance_clock`.

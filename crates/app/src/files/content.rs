@@ -28,6 +28,17 @@ pub(super) struct TabContent {
     pub draft: Option<Draft>,
 }
 
+impl TabContent {
+    /// What was just written to the file.
+    pub fn set_text(&mut self, text: &str) {
+        self.content = Ok(Loaded::File(Content::Text {
+            text: text.to_owned(),
+            fixed: None,
+        }));
+        self.draft = None;
+    }
+}
+
 pub(super) fn tab(
     cx: &mut App,
     scope: Scope,

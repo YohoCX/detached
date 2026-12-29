@@ -74,8 +74,11 @@ impl Code {
             async move |this, cx| {
                 let result = write.await;
                 let update = this.update(cx, |c, cx| {
-                    if matches!(&result, WriteOutcome::Confirmed(_)) {
+                    if let WriteOutcome::Confirmed(write) = &result {
                         resource.update(cx, |r, cx| {
+                            if let TextWrite::Saved(written) = write {
+                                r.edit(|tab| tab.set_text(written), cx);
+                            }
                             // A read started before the save can still report the old version.
                             if r.loading() {
                                 r.refresh(cx);
