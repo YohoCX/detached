@@ -243,23 +243,45 @@ fn a_refused_act_is_found_once() {
     me.sees("1 of 2");
 }
 
-#[test]
-fn an_answer_cut_off_says_why_and_goes_on() {
-    let me = &mut begins_to(Place::Here, "Retry payments\nfake: say Part; refusal", "{}");
+everywhere!(an_answer_cut_off_says_why_and_goes_on, |place| {
+    let me = &mut begins_to(place, "Retry payments\nfake: say Part; refusal", "{}");
     me.sees("Claude refused to answer this");
     assert_eq!(me.stands_still().buttons("Go on"), 0);
     me.says("Go\nfake: max-turns");
     me.sees("Claude stopped at the limit of steps in one turn");
     me.sees("Go on");
-    me.says("Go\nfake: say Half; max-tokens");
-    me.sees("The answer was cut off at the limit of its length");
-    me.comes_to_rest();
+    me.says("Go\nfake: wait gate; say Half; max-tokens");
+    me.sees("Stop");
+    me.goes_to("Home");
+    me.sees("1 agent");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees_no("1 agent");
     me.restarts();
     me.goes_to("Retry payments");
     me.sees("The answer was cut off at the limit of its length");
     me.press("Go on");
     me.sees("said Go on from where you stopped.");
     me.sees_no("cut off at the limit");
+});
+
+#[test]
+fn a_finished_remote_chat_is_not_shown_as_cut_off_after_restart() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    me.says("Finish\nfake: wait gate; say All done");
+    me.sees("Stop");
+    let next = me.closes();
+    me.over_there(|host| {
+        host.sees("1 agent");
+        std::fs::write(host.sb.path("claude/gate"), "").unwrap();
+        host.sees_no("1 agent");
+        host.waits(31 * 60);
+    });
+    me.opens(next);
+    me.goes_to("Retry payments");
+    me.hears("All done");
+    me.stands_still();
+    me.sees_no("The app closed before the agent was done");
 }
 
 #[test]

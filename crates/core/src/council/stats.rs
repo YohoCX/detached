@@ -81,6 +81,9 @@ fn task(runs: &[(&str, &State)], rows: &mut Stats) {
     };
     for (run, s) in runs {
         let mode = s.started.as_ref().map_or("", |x| x.mode.as_str());
+        if s.dropped_tokens > 0 {
+            rows.entry((By::Mode, mode.into())).or_default().tokens += s.dropped_tokens;
+        }
         for p in &s.participants {
             let mut add = |by, k: &str| rows.entry((by, k.into())).or_default().tokens += p.tokens;
             add(By::Mode, mode);

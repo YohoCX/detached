@@ -1,5 +1,13 @@
 use super::{Event, Fixing, Found, Idea, Participant, Stage, State, Status};
 
+pub(super) fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+pub(super) fn is_zero_cost(c: &f64) -> bool {
+    *c == 0.
+}
+
 impl Found {
     /// What the verifier wrote to its verdict.
     pub fn said(&self) -> &str {
@@ -26,6 +34,11 @@ impl Found {
 }
 
 impl State {
+    pub fn tokens(&self) -> u64 {
+        let active: u64 = self.participants.iter().map(|p| p.tokens).sum();
+        active.saturating_add(self.dropped_tokens)
+    }
+
     /// Whether this run looks for findings to mend rather than an answer, ideas or a triage.
     pub fn seeks_findings(&self) -> bool {
         let mode = self.started.as_ref().map_or("", |s| s.mode.as_str());
@@ -226,14 +239,21 @@ impl State {
             }
             Event::Dropped { reason } => {
                 self.notes.push(reason.clone());
-                let verify: Vec<String> = self
+                for p in self
                     .participants
                     .iter()
                     .filter(|p| p.stage == Stage::Verify)
-                    .map(|p| p.name.clone())
-                    .collect();
-                self.participants.retain(|p| !verify.contains(&p.name));
+                {
+                    self.dropped_tokens = self.dropped_tokens.saturating_add(p.tokens);
+                    self.dropped_cost += p.cost;
+                }
+                self.participants.retain(|p| p.stage != Stage::Verify);
                 self.findings.iter_mut().for_each(|f| f.verdict = None);
+            }
+            Event::Note { text } => {
+                if !self.notes.iter().any(|n| n == text) {
+                    self.notes.push(text.clone());
+                }
             }
             _ => {}
         }

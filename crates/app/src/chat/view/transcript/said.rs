@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ChatAction;
-use kernel::chat::Chat;
+use kernel::chat::{Chat, Cut};
 use kernel::session::{Item, Session};
 use kit::Tone;
 use kit::basis::{Icon, row, tiny};
@@ -350,7 +350,10 @@ impl ChatView {
         let full = SharedString::from(full.join(" · "));
         // The agent's own record does not say why a turn stopped.
         let stop = match turn.ms {
-            None if self.is_last(at, cx) => self.kept.stop,
+            None if self.is_last(at, cx) => match self.session.read(cx).cut() {
+                Some(Cut::Stop(stop)) => Some(stop),
+                _ => None,
+            },
             _ => turn.stop,
         };
         let cut = stop.and_then(|stop| self.cut_off(i, at, stop, cx));

@@ -49,7 +49,9 @@ log, and external-doc tabs and run global actions.
    first; running it rechecks the install and argv on the same machine.
 4. `[[schedules]]` run in-process on GPUI timers while Detached or `--host-service` is open,
    non-overlapping, tracked in Activity ops, delivering `{"notice": …}` stdout as Activity notices
-   and cancelling when the plugin is disabled, changed, removed or Detached quits.
+   and cancelling when the plugin is disabled, changed, removed or Detached quits. Each schedule's
+   last run is kept in `ui_state` so after a restart it waits `every_secs` less the elapsed time
+   (at least one minute) instead of starting its full interval over.
 5. A TUI starts from the reviewed argv on a [kernel-owned PTY](../../kernel/src/pty.md). A local
    view holds it, so disabling the install or closing the tab ends it; a restored tab starts the
    command again. The host keeps a remote TUI across link drops and the client reattaches.
