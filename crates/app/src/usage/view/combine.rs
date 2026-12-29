@@ -23,11 +23,8 @@ pub(in crate::usage) enum MachineNote {
     },
 }
 
-#[derive(Clone)]
-pub(super) enum Slot {
-    Pending,
-    Done(Result<Report, (bool, String)>),
-}
+/// What a machine answered: its report, or whether it is away and why. None until then.
+pub(super) type Slot = Option<Result<Report, (bool, String)>>;
 
 pub(super) type RawSlot = (usize, Option<String>, SharedString, Slot);
 pub(super) type Combined = (
@@ -53,7 +50,7 @@ pub(super) fn combine_reports(
     let mut any_pending = false;
     for (idx, host_id, name, slot) in raw {
         let rep = match slot {
-            Slot::Pending => {
+            None => {
                 any_pending = true;
                 let cached = host_id
                     .as_deref()
@@ -64,7 +61,7 @@ pub(super) fn combine_reports(
                 });
                 cached.map(|c| c.report)
             }
-            Slot::Done(Ok(report)) => {
+            Some(Ok(report)) => {
                 if idx == arrived
                     && let Some(id) = &host_id
                 {
@@ -72,7 +69,7 @@ pub(super) fn combine_reports(
                 }
                 Some(report)
             }
-            Slot::Done(Err((away, err))) => {
+            Some(Err((away, err))) => {
                 let cached = host_id
                     .as_deref()
                     .and_then(|id| load_remote_report(core, id, period, now_ms));

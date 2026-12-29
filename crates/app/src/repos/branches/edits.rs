@@ -480,7 +480,7 @@ mod tests {
             dir: _host_dir,
             state: host_state,
         } = Sandbox::new();
-        let mut host = cx.new_app();
+        let host = cx.new_app();
         host.update(|cx| kernel::init(Arc::new(host_state), cx));
         cx.update(|cx| kernel::init(Arc::new(client_state), cx));
         let ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());

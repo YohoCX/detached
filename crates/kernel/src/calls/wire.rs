@@ -560,6 +560,13 @@ impl Pipe {
         (Self { tx: a_tx, rx: b_rx }, Self { tx: b_tx, rx: a_rx })
     }
 
+    /// The first word of a client that watches `workspace`.
+    #[cfg(any(test, feature = "testutil"))]
+    pub async fn subscribe(&mut self, workspace: String) -> Result<()> {
+        let version = Version::current();
+        self.send(&Request::Subscribe { workspace, version }).await
+    }
+
     pub(crate) async fn send(&mut self, value: &impl Serialize) -> Result<()> {
         send(&mut self.tx, value).await
     }
