@@ -221,15 +221,17 @@ everywhere!(the_history_of_a_file_and_of_its_lines_is_read, |place| {
     me.press_tab("Files");
     me.sees("newer.rs");
     common::wait_until(&mut me.cx, |cx| {
-        let w = kernel::workspace::Workspace::get(cx);
-        w.repos().iter().any(|r| {
-            kernel::repo::Repo::get(cx, &r.path)
-                .and_then(|r| r.status())
-                .is_some_and(|s| {
-                    s.changes
-                        .iter()
-                        .any(|c| c.path == "src/newer.rs" && c.orig_path.is_some())
-                })
+        cx.read(|cx| {
+            let w = kernel::workspace::Workspace::get(cx);
+            w.repos().iter().any(|r| {
+                kernel::repo::Repo::get(cx, &r.path)
+                    .and_then(|r| r.status())
+                    .is_some_and(|s| {
+                        s.changes
+                            .iter()
+                            .any(|c| c.path == "src/newer.rs" && c.orig_path.is_some())
+                    })
+            })
         })
     });
     me.menu_of("newer.rs");
