@@ -878,8 +878,10 @@ everywhere!(
                 }
             }
             common::wait_until(&mut me.cx, |cx| {
-                let w = Workspace::get(cx);
-                !w.switching() && w.scope().id() != &another_scope
+                cx.read(|cx| {
+                    let w = Workspace::get(cx);
+                    !w.switching() && w.scope().id() != &another_scope
+                })
             });
         };
         to_origin(me);

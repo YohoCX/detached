@@ -322,7 +322,7 @@ fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_i
     me.key("secondary-o");
     me.press_line("Other");
     common::wait_until(&mut me.cx, |cx| {
-        Workspace::get(cx).id() == Some(other_id.as_str())
+        cx.read(|cx| Workspace::get(cx).id() == Some(other_id.as_str()))
     });
     drop(held);
     me.sees("Could not make worktrees for Retry payments");
@@ -337,7 +337,7 @@ fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_i
     me.key("secondary-o");
     me.press_line("Default");
     common::wait_until(&mut me.cx, |cx| {
-        Workspace::get(cx).id() == Some(default_id.as_str())
+        cx.read(|cx| Workspace::get(cx).id() == Some(default_id.as_str()))
     });
     me.goes_to("Retry payments");
     me.sees("api: install incomplete");

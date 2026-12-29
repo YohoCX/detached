@@ -507,7 +507,7 @@ impl FileView {
 
     /// Shows the source and finds words there.
     fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(cx), cx);
+        reading::leave_preview(&self.code, self.can_edit(cx), &mut self.preview, cx);
         cx.notify();
         kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
     }
@@ -517,7 +517,7 @@ impl FileView {
             return;
         }
         // Go to Line shows the source without changing what a markdown file opens in.
-        reading::leave_preview(&self.code, &mut self.preview, self.can_edit(cx), cx);
+        reading::leave_preview(&self.code, self.can_edit(cx), &mut self.preview, cx);
         let goto = cx.new(|cx| GotoLine::new(window, cx));
         let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
             this.goto = None;

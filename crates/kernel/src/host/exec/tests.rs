@@ -121,6 +121,7 @@ fn a_queue_over_256_kib_fits_in_inbox_pages() {
             read_bytes: 0,
             report: false,
             worker: None,
+            at: None,
         });
     }
     assert!(run(&snap, "{ inbox { text } }").is_err());

@@ -920,9 +920,8 @@ fn apply_schedules(generation: u64, desired: HashMap<ScheduleKey, DesiredSchedul
             continue;
         }
         let (every, tick_key) = (want.every, key.clone());
-        let first = cx
-            .background_executor()
-            .timer(schedules::first_wait(&key, every, cx));
+        let wait = schedules::first_wait(&key, every, cx);
+        let first = cx.background_executor().timer(wait);
         let timer = crate::spawn(cx, async move |cx| {
             first.await;
             loop {
@@ -959,8 +958,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
     if entry.running_op.is_some() {
         return true;
     }
-    let plugin = entry.plugin.clone();
-    let cwd = entry.cwd.clone();
+    let (plugin, cwd) = (entry.plugin.clone(), entry.cwd.clone());
     let scope = match &key.scope {
         plugins::Scope::Global => Workspace::get(cx).local_id().clone(),
         plugins::Scope::Workspace(id) => ScopeId::local(id.clone()),

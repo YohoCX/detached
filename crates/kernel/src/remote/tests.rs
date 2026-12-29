@@ -2081,7 +2081,7 @@ fn a_slow_link_carries_a_big_snapshot_and_a_large_prompt(cx: &mut TestAppContext
     use crate::calls::ChatAction;
 
     let _client = crate::boot(cx);
-    let (mut host, _dir, local, chat) = boot_slow_host(cx);
+    let (host, _dir, local, chat) = boot_slow_host(cx);
     let foreground = cx.foreground_executor().clone();
     let chat_id = host.update(|cx| {
         let session = chat.read(cx).current().unwrap().clone();
@@ -2164,7 +2164,7 @@ fn a_slow_link_carries_a_big_snapshot_and_a_large_prompt(cx: &mut TestAppContext
 
     // An unpaired stranger still times out after OPEN_TIMEOUT.
     let (mut client, server_pipe) = slow_pair(80 * 1024, bg);
-    let mut served = host
+    let served = host
         .read(|cx| crate::calls::serve(cx, server_pipe, "stranger".into()))
         .fuse();
     foreground

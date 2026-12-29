@@ -650,17 +650,17 @@ const ACTIONS: [(&str, Run); 15] = [
 pub(super) fn register(cx: &mut App) -> Vec<Registration> {
     super::register_doc(cx, "new-tab", EmptyDoc);
     hooks::register_new_tab(cx, "dock.tools", 20, tool_items);
-    let register = |(id, run)| actions::register(cx, id, run);
-    ACTIONS
+    let mut all: Vec<_> = ACTIONS
         .into_iter()
-        .map(register)
-        .chain([actions::register_when(
-            cx,
-            "pane.close",
-            can_close_half,
-            |w, cx| close_half(None, w, cx),
-        )])
-        .collect()
+        .map(|(id, run)| actions::register(cx, id, run))
+        .collect();
+    all.push(actions::register_when(
+        cx,
+        "pane.close",
+        can_close_half,
+        |w, cx| close_half(None, w, cx),
+    ));
+    all
 }
 
 struct EmptyDoc;
