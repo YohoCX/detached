@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
@@ -17,7 +18,10 @@ pub(super) fn drive(
     let pty::Spawned {
         pty,
         mut reader,
+        #[cfg(windows)]
         writer,
+        #[cfg(not(windows))]
+            writer: _,
         mut child,
     } = spawned;
     let pid = child.process_id().unwrap_or(0);
@@ -34,9 +38,11 @@ pub(super) fn drive(
         Arc::new(crate::proc::job::Job::new(handle?)?)
     };
     let pty = Arc::new(Mutex::new(Some(pty)));
-    let writer = Arc::new(Mutex::new(Some(writer)));
     #[cfg(windows)]
-    let (held, wait_pty, wait_writer) = (job.clone(), pty.clone(), writer.clone());
+    let (held, wait_pty, writer, wait_writer) = {
+        let writer = Arc::new(Mutex::new(Some(writer)));
+        (job.clone(), pty.clone(), writer.clone(), writer)
+    };
     let (read, done) = mpsc::channel::<()>();
     let sink = out.clone();
     thread("process read", move || {
@@ -47,6 +53,7 @@ pub(super) fn drive(
                 Ok(0) => break,
                 Ok(n) => {
                     // ConPTY prints nothing until told its cursor, and ends once this input closes.
+                    #[cfg(windows)]
                     if buf[..n].windows(4).any(|w| w == b"\x1b[6n")
                         && let Some(w) = writer.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
                     {
@@ -154,6 +161,48 @@ mod tests {
         }
         assert!(
             got.contains(&Output::Line(format!("META_VAR={literal}"))),
+            "{got:?}"
+        );
+        assert_eq!(got.last(), Some(&Output::Exit(Some(0))));
+        drop(run);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_run_does_not_reply_to_cursor_position_queries() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let command = "python3 -c 'import os, select, sys, termios; \
+            a = termios.tcgetattr(0); a[3] &= ~termios.ICANON; \
+            termios.tcsetattr(0, termios.TCSANOW, a); \
+            pad = (b\"x\" * 4095 + bytes([10])) * 128; \
+            sys.stdout.buffer.write(bytes([27]) + b\"[6n\" + bytes([10]) + pad); \
+            sys.stdout.buffer.flush(); \
+            r = os.read(0, 64) if select.select([0], [], [], 0)[0] else b\"\"; \
+            print(\"reply=\" + repr(r))'";
+        let def = Definition {
+            name: "dsr".into(),
+            command: command.into(),
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
+        let mut got = vec![];
+        loop {
+            match rx.recv_timeout(crate::testutil::scaled(Duration::from_secs(10))) {
+                Ok(Output::Line(l)) if !l.is_empty() && l.bytes().all(|b| b == b'x') => {}
+                Ok(o) => got.push(o),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    run.stop();
+                    panic!("process hung after printing cursor query");
+                }
+            }
+        }
+        assert!(got.contains(&Output::Line("reply=b''".into())), "{got:?}");
+        assert!(
+            !got.iter()
+                .any(|o| matches!(o, Output::Line(l) if l.contains("1;1R"))),
             "{got:?}"
         );
         assert_eq!(got.last(), Some(&Output::Exit(Some(0))));

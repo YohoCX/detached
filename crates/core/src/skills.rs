@@ -280,9 +280,9 @@ impl Skills {
         }
         for entry in entries(&path) {
             if entry.1.join("SKILL.md").is_file() {
-                let read = entry.1.canonicalize().map_err(Error::from);
-                let error = read.and_then(|p| store::read(&p, true)).err();
-                let error = error.map(|e| e.to_string());
+                let read = |p: PathBuf| store::walk_all(&p, true, Some(MAX_SKILL_BYTES), false);
+                let error = entry.1.canonicalize().map_err(Error::from).and_then(read);
+                let error = error.err().map(|e| e.to_string());
                 self.add(
                     (source, repo.clone(), None),
                     entry,
@@ -389,7 +389,7 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
 
 fn linked(dir: &Path) -> bool {
     let read = dir.canonicalize().map_err(Error::from);
-    read.and_then(|p| store::read(&p, true))
+    read.and_then(|p| store::walk_all(&p, true, Some(MAX_SKILL_BYTES), false))
         .is_ok_and(|(_, links)| !links.is_empty())
 }
 
@@ -421,7 +421,7 @@ fn read_checked(skill: &Skill) -> Result<(PathBuf, store::Files, store::Links)> 
         }
         None => {
             let from = skill.path.canonicalize()?;
-            let (files, links) = store::read(&from, true)?;
+            let (files, links) = store::walk_all(&from, true, Some(MAX_SKILL_BYTES), false)?;
             (from, files, links)
         }
     };

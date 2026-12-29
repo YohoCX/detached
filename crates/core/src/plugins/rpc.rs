@@ -226,9 +226,19 @@ impl Daemon {
         !self.dead.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
     pub(super) fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        let cancel = Cancel::default();
-        self.call_with(RpcCall::new(method, params, timeout, &cancel), None)
+        self.call_cancellable(method, params, timeout, &Cancel::default())
+    }
+
+    pub(super) fn call_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &Cancel,
+    ) -> Result<Value> {
+        self.call_with(RpcCall::new(method, params, timeout, cancel), None)
     }
 
     pub(super) fn call_with(

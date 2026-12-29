@@ -85,6 +85,21 @@ pub(in crate::plugins) fn ensure_binary(
     ensure_binary_at(&path, &lock, binary, cancel, stop)
 }
 
+pub(in crate::plugins) fn ensure_binary_in(
+    data: &Path,
+    binary: &Binary,
+    cancel: &Cancel,
+) -> Result<PathBuf> {
+    static LOCKS: std::sync::LazyLock<crate::state::RepoLocks> =
+        std::sync::LazyLock::new(Default::default);
+    let path = binary_path(data, &binary.sha256)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::Other("Invalid binary path".into()))?;
+    let lock = LOCKS.get(dir);
+    ensure_binary_at(&path, &lock, binary, cancel, None)
+}
+
 fn ensure_binary_at(
     path: &Path,
     lock: &Mutex<()>,

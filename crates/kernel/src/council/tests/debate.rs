@@ -305,3 +305,47 @@ fn scouts_share_capped_facts_board_and_never_repeat_answered_question(cx: &mut T
         assert_eq!(board[0]["question"], "Where is x defined?");
     }
 }
+
+#[gpui::test]
+fn debate_skips_rebuttal_with_one_survivor_and_omits_degraded_sides_from_others(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx);
+    trust(&f);
+    role(&f, "thesis", &format!("fake: {}", noted("FOR")));
+    role(&f, "antithesis", "fake: say no-done");
+    let agree = noted("POSITION: agree\nOBJECTION: none\nAll agree.");
+    role(&f, "rebuttal", &format!("fake: {agree}\nacp: {agree}"));
+    judge(&f, "One side survived.");
+
+    let s = ended(&ask(&f, cx), cx);
+    assert!(
+        !s.participants.iter().any(|p| p.stage == Stage::Rebut),
+        "{:?}",
+        s.participants
+    );
+    assert!(s.synthesis.is_some());
+
+    three_providers(&f);
+    role(&f, "thesis", &format!("fake: {}", noted("THESIS")));
+    role(&f, "antithesis", &format!("acp: {}", noted("ANTI")));
+    role(&f, "challenger", "acp: say no-done");
+
+    let p = ask(&f, cx);
+    let s = ended(&p, cx);
+    let rebuts: Vec<&str> = s
+        .participants
+        .iter()
+        .filter(|p| p.stage == Stage::Rebut)
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(rebuts, ["rebut-thesis", "rebut-antithesis"]);
+    let thesis = data(&f, &p, "rebut-thesis", cx);
+    let others: Vec<&str> = thesis["others"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["by"].as_str())
+        .collect();
+    assert_eq!(others, ["antithesis"]);
+}

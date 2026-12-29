@@ -159,7 +159,12 @@ impl<'a> Host<'a> {
     /// workspace has.
     fn place_of(&self, params: &Value) -> Result<PathBuf> {
         let path = params["path"].as_str().filter(|path| !path.is_empty());
-        let Some(path) = path.map(|path| self.base.join(path)) else {
+        let base_dir = if self.base.is_dir() {
+            &self.base
+        } else {
+            self.base.parent().unwrap_or(&self.base)
+        };
+        let Some(path) = path.map(|path| base_dir.join(path)) else {
             return Ok(self.base.clone());
         };
         if path == self.base {

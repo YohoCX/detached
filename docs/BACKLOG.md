@@ -4,6 +4,7 @@ Features after milestone 1, newest first.
 
 | Item | Notes |
 | --- | --- |
+| Notice of native crashes on Windows | Crash markers and fatal signal capture run on macOS and Linux; Windows reports Rust panics alone. |
 | An agent arranges the window by a word in the chat | It sees what is open, opens any page, list, file and tool with its place and size, runs any command of the app's own list and changes settings, in the window where the person writes; `detached-cli` gets the same acts. The owner's wish of 2026-12-26. |
 | A Council goes on after the app is started again | On this machine it ends as `Interrupted` with its app; on another one, and after a limit, it goes on. |
 | A merge conflict or the log of a failed job goes to the agent | Both are shown, neither can be handed over with a button. |

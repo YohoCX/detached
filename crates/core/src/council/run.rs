@@ -175,7 +175,7 @@ pub fn again(s: &Subject) -> Start {
     }
 }
 
-/// What an agent's act asks for in `repo`: an MR, issue, document or question reads the repo's current branch.
+/// What an agent's act asks for in `repo`; an issue, doc or question uses the current branch.
 pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
     fn given(t: &Option<String>) -> Option<&str> {
         t.as_deref().map(str::trim).filter(|t| !t.is_empty())
@@ -219,6 +219,7 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
             let base = base_or_default(core, repo, base.as_deref());
             (branch.clone(), base, Over::Branch)
         }
+        CouncilOver::Mr(n) => (String::new(), String::new(), Over::Mr(*n)),
         other => {
             let at = out(
                 &core.env(),
@@ -233,11 +234,10 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
                 ));
             }
             let over = match other {
-                CouncilOver::Mr(n) => Over::Mr(*n),
                 CouncilOver::Issue(n) => Over::Issue(*n),
                 CouncilOver::Document(p) => Over::Document(p.clone()),
                 CouncilOver::Question(q) => Over::Question(q.clone()),
-                CouncilOver::Branch { .. } => unreachable!("matched above"),
+                CouncilOver::Branch { .. } | CouncilOver::Mr(_) => unreachable!("matched above"),
             };
             (at.clone(), at, over)
         }

@@ -9,7 +9,7 @@ use crate::plugins::files::{
 use crate::plugins::host::SendParams;
 use crate::plugins::pipe::RpcCall;
 use crate::plugins::rpc::Daemon;
-use crate::plugins::valid_file_name;
+use crate::plugins::{program, valid_file_name};
 
 pub(super) fn put(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -887,4 +887,146 @@ fn readme_files_section_is_short_and_every_json_block_parses() {
     ] {
         assert!(seen_methods.contains(method), "missing {method} in guide");
     }
+}
+
+#[test]
+fn test_plugin_resolves_prebuilt_binaries_for_every_kind() {
+    const CHILD: &str = "DETACHED_PLUGIN_BINARY_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::testutil::again(|cmd| {
+            cmd.env(CHILD, "1")
+                .env("DETACHED_CONFIG_DIR", tmp.path().join("config"))
+                .env("DETACHED_DATA_DIR", tmp.path().join("data"))
+                .env("DETACHED_CACHE_DIR", tmp.path().join("cache"));
+        });
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let f = crate::plugins::catalog::testutil::Fixture::new();
+    let target = crate::update::platform();
+    let bin_section = |section: &str, url_path: &str, exe: PathBuf| {
+        let bin = f.serve_binary(url_path, &fs::read(exe).unwrap());
+        format!(
+            "[{section}.{target}]\nurl = {:?}\nsha256 = {:?}\nsize = {}\n",
+            bin.url, bin.sha256, bin.size
+        )
+    };
+    let cancel = Cancel::default();
+
+    let mcp_dir = tmp.path().join("bin-mcp");
+    put(
+        &mcp_dir.join("plugin.toml"),
+        &format!(
+            "detached = 2\nid = \"bin-mcp\"\nname = \"Bin MCP\"\n\
+             [mcp]\nrun = [\"{{binary}}\"]\n{}",
+            bin_section("mcp.binary", "/mcp", crate::testutil::fake_mcp()),
+        ),
+    );
+    let report = test_plugin(&mcp_dir, &TestOptions::default(), &cancel).unwrap();
+    assert_eq!(report.server_name.as_deref(), Some("fake-mcp"));
+    assert!(!report.tools.is_empty());
+
+    let files_dir = tmp.path().join("bin-files");
+    put(
+        &files_dir.join("plugin.toml"),
+        &format!(
+            "detached = 3\nid = \"bin-files\"\nname = \"Bin Files\"\n\
+             [[files]]\nextensions = [\"demo\"]\nrun = [\"{{binary}}\"]\n{}",
+            bin_section("binary", "/files", crate::testutil::fake_files()),
+        ),
+    );
+    put(&files_dir.join("examples/sample.demo"), "run clean\n");
+    let report = test_plugin(&files_dir, &TestOptions::default(), &cancel).unwrap();
+    assert_eq!(report.files.unwrap().cases.len(), 1);
+
+    let hook_dir = tmp.path().join("bin-hook");
+    let events_log = tmp.path().join("events.jsonl");
+    put(
+        &hook_dir.join("plugin.toml"),
+        &format!(
+            "detached = 2\nid = \"bin-hook\"\nname = \"Bin Hook\"\n\
+             [[hooks]]\nid = \"ci\"\non = [\"pipeline.failed\"]\n\
+             run = [\"{{binary}}\", \"record\", {:?}]\n{}",
+            events_log.display().to_string(),
+            bin_section("binary", "/hook", crate::testutil::fake_hook()),
+        ),
+    );
+    let report = test_plugin(
+        &hook_dir,
+        &TestOptions {
+            hook: Some("pipeline.failed".into()),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(report.hook.unwrap().runs[0].code, Some(0));
+
+    let tracker_dir = tmp.path().join("bin-tracker");
+    put(
+        &tracker_dir.join("plugin.toml"),
+        &format!(
+            "detached = 2\nid = \"bin-tracker\"\nname = \"Bin Tracker\"\n\
+             [tracker]\nrun = [\"{{binary}}\"]\n{}",
+            bin_section("binary", "/tracker", crate::testutil::fake_tracker()),
+        ),
+    );
+    let report = test_plugin(
+        &tracker_dir,
+        &TestOptions {
+            tracker_smoke: true,
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(report.tracker.unwrap().user, "Alice Dev");
+}
+
+#[test]
+fn tracker_smoke_honors_cancel_while_waiting_on_a_call() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let plugin_dir = tmp.path().join("hang-tracker");
+    let marker = tmp.path().join("called");
+    let py = working_python();
+    put(
+        &plugin_dir.join("hang.py"),
+        "import pathlib, sys\n\
+         sys.stdin.readline()\n\
+         pathlib.Path(sys.argv[1]).write_text('1')\n\
+         sys.stdin.read()\n",
+    );
+    put(
+        &plugin_dir.join("plugin.toml"),
+        &format!(
+            "detached = 2\nid = \"hang-tracker\"\nname = \"Hang Tracker\"\n\
+             [tracker]\nrun = [{py:?}, \"{{plugin_dir}}/hang.py\", {:?}]\n",
+            marker.display().to_string(),
+        ),
+    );
+
+    let cancel = Cancel::default();
+    let done = AtomicBool::new(false);
+    let opts = TestOptions {
+        tracker_smoke: true,
+        timeout: Some(crate::testutil::scaled(Duration::from_secs(3))),
+        ..Default::default()
+    };
+    let err = std::thread::scope(|s| {
+        let handle = s.spawn(|| {
+            let res = test_plugin(&plugin_dir, &opts, &cancel);
+            done.store(true, Ordering::SeqCst);
+            res
+        });
+        crate::testutil::eventually("tracker received verify", || {
+            marker.exists() || done.load(Ordering::SeqCst)
+        });
+        assert!(marker.exists(), "tracker exited before receiving verify");
+        cancel.store(true, Ordering::SeqCst);
+        handle.join().unwrap().unwrap_err()
+    });
+    assert!(matches!(err, crate::error::Error::Cancelled), "{err}");
 }

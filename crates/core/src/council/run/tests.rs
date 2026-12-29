@@ -572,3 +572,37 @@ fn different_questions_get_distinct_tasks() {
         assert_ne!(task(name), name.as_str());
     }
 }
+
+#[test]
+fn an_mr_council_act_starts_on_a_detached_head() {
+    let sb = Sandbox::new();
+    let repo = sb.path("r");
+    fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q", "-b", "main"]);
+    sb.git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    sb.git(&repo, &["checkout", "-q", "--detach", "HEAD"]);
+    let at = repo.display().to_string();
+    let act = |mode: &str, over| CouncilAct {
+        mode: mode.into(),
+        over,
+        repo: None,
+        intent: Some("review the MR".into()),
+        focus: Some("races".into()),
+        criteria: None,
+        paths: vec![],
+        depth: None,
+        lenses: vec![],
+        who: Default::default(),
+    };
+    let start = start_of(&sb.state, &act("review", CouncilOver::Mr(7)), &at).unwrap();
+    assert_eq!(start.over, Over::Mr(7));
+    assert!(start.branch.is_empty() && start.base.is_empty());
+    let err = start_of(
+        &sb.state,
+        &act("dialectic", CouncilOver::Question("why".into())),
+        &at,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("detached"), "{err}");
+}

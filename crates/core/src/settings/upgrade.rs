@@ -348,4 +348,27 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         }
     }
+
+    #[test]
+    fn startup_chores_assign_workspace_ids_and_upgrade_repo_defaults() {
+        let sb = Sandbox::new();
+        let a = sb.clone_pair("a").display().to_string();
+        let b = sb.clone_pair("b").display().to_string();
+        let fetch = std::collections::BTreeMap::from([(a.clone(), false), (b.clone(), false)]);
+        let saved = json!({
+            "workspaces": [{"name": "Work", "folders": [a, b], "active": true}],
+            "git": {"autoFetchRepos": fetch},
+        });
+        put(sb.state.config_dir.join("settings.json"), saved.to_string());
+        sb.state.update(|_| Ok(())).unwrap();
+        sb.state.run_startup_chores();
+        let now = sb.state.get_settings();
+        let ws = &now.workspaces[0];
+        assert!(!ws.id.is_empty());
+        let block: crate::settings::repo_defaults::Block = now
+            .block(crate::settings::repo_defaults::BLOCK)
+            .expect("repoDefaults block written");
+        assert!(block.upgraded);
+        assert_eq!(block.workspaces[&ws.id].defaults.fetch, Some(false));
+    }
 }

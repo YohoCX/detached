@@ -121,35 +121,37 @@ impl Council {
         round: u32,
         cx: &mut Context<Self>,
     ) {
-        self.debate.rebut_round = round;
         let sides: Vec<_> = (p.finders.iter())
-            .map(|f| {
-                let st = self.state.participants.iter().find(|x| x.name == f.name);
-                let done = st.is_some_and(|x| x.status == record::Status::Done);
+            .filter_map(|f| {
+                let st = self
+                    .state
+                    .participants
+                    .iter()
+                    .find(|x| x.name == f.name && x.status == record::Status::Done)?;
                 let mine = self
                     .state
                     .findings
                     .iter()
                     .filter(|x| x.participant == f.name);
-                let case = st.and_then(|x| x.note.clone());
-                (
-                    f,
-                    done,
-                    (f.name.clone(), case, mine.collect::<Vec<&Found>>()),
-                )
+                let case = st.note.clone();
+                Some((f, (f.name.clone(), case, mine.collect::<Vec<&Found>>())))
             })
             .collect();
+        if sides.len() < 2 {
+            self.schedule(cx);
+            return;
+        }
+        self.debate.rebut_round = round;
         let prior = if round > 1 {
             self.state.rebuttals()
         } else {
             vec![]
         };
         let add: Vec<_> = (sides.iter())
-            .filter(|(_, done, _)| *done)
-            .map(|(f, ..)| {
+            .map(|(f, _)| {
                 let others: Vec<_> = (sides.iter())
-                    .filter(|(o, ..)| o.name != f.name)
-                    .map(|(.., out)| out.clone())
+                    .filter(|(o, _)| o.name != f.name)
+                    .map(|(_, out)| out.clone())
                     .collect();
                 let ctx = RebutContext {
                     subject: &p.data,
@@ -191,7 +193,7 @@ impl Council {
             })
             .filter_map(|x| x.note.as_deref())
             .collect();
-        if !debate::should_continue_rebut(round, &notes) {
+        if notes.len() < 2 || !debate::should_continue_rebut(round, &notes) {
             return false;
         }
         self.start_rebut_round(p, round + 1, cx);

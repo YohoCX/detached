@@ -460,7 +460,7 @@ pub(crate) fn read_source(path: &Path, max: u64) -> Result<(Files, Links)> {
     walk_all(path, false, Some(max), true)
 }
 
-fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result<(Files, Links)> {
+pub(crate) fn walk_all(p: &Path, out: bool, cap: Option<u64>, ig: bool) -> Result<(Files, Links)> {
     #[derive(Default)]
     struct Walk {
         files: Files,
@@ -546,15 +546,15 @@ fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result
         Ok(())
     }
 
-    no_links(path)?;
-    let root = crate::os::canonical(path)?;
+    no_links(p)?;
+    let root = crate::os::canonical(p)?;
     let mut all = Walk {
         out,
         cap,
-        unignored,
+        unignored: ig,
         ..Walk::default()
     };
-    if unignored {
+    if ig {
         let (ignores, tracked) = tracked::source_filters(&root);
         all.ignores = ignores;
         all.tracked = tracked;
