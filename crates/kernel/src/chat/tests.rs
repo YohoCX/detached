@@ -659,3 +659,64 @@ fn cleared_folds_past_turns_using_cached_and_provider_commands(cx: &mut TestAppC
     });
     assert_eq!(cut(cx), Some(3));
 }
+
+#[gpui::test]
+fn resuming_a_past_chat_in_another_workspace_keeps_that_workspace_and_its_repos(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::CLAUDE;
+
+    let sb = Sandbox::new();
+    let api = sb.clone_pair("api");
+    let web = sb.clone_pair("web");
+    sb.state
+        .add_folder(None, api.display().to_string())
+        .unwrap();
+    let ws_a = sb.state.get_settings().workspaces[0].id.clone();
+    let ws_b = sb.state.save_workspace("Other".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws_b.clone()), web.display().to_string())
+        .unwrap();
+    let state = Arc::new(sb.state);
+    let _dir = sb.dir;
+    cx.update(|cx| {
+        crate::init(state, cx);
+        crate::invalidate::relist(cx);
+    });
+
+    let scope_a = ScopeId::local(ws_a.clone());
+    let scope_b = ScopeId::local(ws_b.clone());
+    wait_until(cx, |cx| {
+        let w = Workspace::get(cx);
+        w.scope().id() == &scope_a && w.loaded() && !w.repos().is_empty()
+    });
+    let ws = cx.read(Workspace::global);
+    ws.update(cx, |w, cx| w.switch(ws_b.clone(), cx));
+    wait_until(cx, |cx| {
+        let w = Workspace::get(cx);
+        w.scope().id() == &scope_b && w.loaded() && !w.repos().is_empty()
+    });
+    ws.update(cx, |w, cx| w.switch(ws_a.clone(), cx));
+    wait_until(cx, |cx| Workspace::get(cx).scope().id() == &scope_a);
+
+    let web_str = web.display().to_string();
+    let chat = cx.update(|cx| local(ws_b.clone(), MAIN.into(), web_str.clone(), 0, vec![], cx));
+    chat.update(cx, |c, cx| c.open_past(&CLAUDE, "past-b".into(), cx));
+
+    let session = chat.read_with(cx, |c, _| c.current().cloned().unwrap());
+    assert_eq!(session.read_with(cx, |s, _| s.workspace().clone()), scope_b);
+
+    let chat_id = chat.read_with(cx, |c, _| c.id().to_owned());
+    let captured = cx.read(|cx| {
+        let mut transcripts = crate::session::Transcripts::default();
+        capture(&scope_b, &mut transcripts, cx)
+    });
+    let snap = serde_json::to_value(&captured[&chat_id]).unwrap();
+    let repos: Vec<_> = snap["sessions"][0]["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    assert_eq!(repos, ["web"]);
+}

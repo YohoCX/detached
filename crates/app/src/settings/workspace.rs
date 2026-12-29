@@ -161,13 +161,13 @@ impl Render for Page {
         let add = button("settings.workspace.add", "Add a folder")
             .grey(off)
             .on_click(|_, window, cx| {
-                super::close(cx);
+                super::close_in(window, cx);
                 repos::open_add(window, cx);
             });
         let adopt = button("settings.workspace.adopt.go", "Adopt worktrees…")
             .grey(off)
             .on_click(|_, window, cx| {
-                super::close(cx);
+                super::close_in(window, cx);
                 actions::dispatch(window, cx, "session.adopt");
             });
         let adopt = setting("settings.workspace.adopt", "Worktrees you already have")

@@ -109,55 +109,61 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         return window::go_to(other, open, cx);
     }
     if target.is_local() {
-        Workspace::global(cx).update(cx, |w, cx| {
-            w.switch_scope(&target, cx);
-            match &landing {
-                Landing::Session(sid) => w.select_saved_session(&target, sid, cx),
-                Landing::Repo(repo) => {
-                    w.select_saved_session(&target, MAIN, cx);
-                    if !w.view(cx).switching() && w.view(cx).scope().id() == &target {
-                        w.set_current(Some(repo.clone()), cx);
-                    }
+        open_local(target, landing, window, cx);
+    } else {
+        open_remote(target, landing, window, cx);
+    }
+}
+
+fn open_local(target: ScopeId, landing: Landing, window: Option<&mut Window>, cx: &mut App) {
+    Workspace::global(cx).update(cx, |w, cx| {
+        w.switch_scope(&target, cx);
+        match &landing {
+            Landing::Session(sid) => w.select_saved_session(&target, sid, cx),
+            Landing::Repo(repo) => {
+                w.select_saved_session(&target, MAIN, cx);
+                if !w.view(cx).switching() && w.view(cx).scope().id() == &target {
+                    w.set_current(Some(repo.clone()), cx);
                 }
-                _ => {}
             }
-        });
-        if let Some(window) = window {
-            let defer = matches!(landing, Landing::NewMission | Landing::Repo(_)) && {
-                let w = Workspace::get(cx);
-                w.switching() || w.scope().id() != &target
-            };
-            if defer {
-                let handle = window.window_handle();
-                let ws = Workspace::global(cx);
-                let target_obs = target;
-                let selection = cx.observe(&ws, move |w, cx| {
-                    let (switching, matched) = {
-                        let w = w.read(cx);
-                        (
-                            w.view(cx).switching(),
-                            w.view(cx).scope().id() == &target_obs,
-                        )
-                    };
-                    if !switching && matched {
-                        own::<Selection>(cx).0.clear();
-                        if let Landing::Repo(repo) = &landing {
-                            w.update(cx, |w, cx| w.set_current(Some(repo.clone()), cx));
-                        }
-                        let _ = handle.update(cx, |_, window, cx| {
-                            apply_landing(&landing, window, cx);
-                        });
-                    } else if !switching {
-                        own::<Selection>(cx).0.clear();
-                    }
-                });
-                own::<Selection>(cx).0 = vec![selection];
-            } else {
-                apply_landing(&landing, window, cx);
-            }
+            _ => {}
         }
+    });
+    let Some(window) = window else {
+        return;
+    };
+    let defer = matches!(landing, Landing::NewMission | Landing::Repo(_)) && {
+        let w = Workspace::get(cx);
+        w.switching() || w.scope().id() != &target
+    };
+    if !defer {
+        apply_landing(&landing, window, cx);
         return;
     }
+    let handle = window.window_handle();
+    let ws = Workspace::global(cx);
+    let selection = cx.observe(&ws, move |w, cx| {
+        let (switching, matched) = {
+            let w = w.read(cx);
+            let v = w.view(cx);
+            (v.switching(), v.scope().id() == &target)
+        };
+        if !switching && matched {
+            own::<Selection>(cx).0.clear();
+            if let Landing::Repo(repo) = &landing {
+                w.update(cx, |w, cx| w.set_current(Some(repo.clone()), cx));
+            }
+            let _ = handle.update(cx, |_, window, cx| {
+                apply_landing(&landing, window, cx);
+            });
+        } else if !switching {
+            own::<Selection>(cx).0.clear();
+        }
+    });
+    own::<Selection>(cx).0 = vec![selection];
+}
+
+fn open_remote(target: ScopeId, landing: Landing, window: Option<&mut Window>, cx: &mut App) {
     let Some(host) = remote::host_for(&target, cx) else {
         kernel::activity::say("That machine is no longer connected", true, cx);
         return;
@@ -304,7 +310,7 @@ fn ready_notice(target: &ScopeId, host: &str, landing: &Landing, cx: &mut App) {
 
 fn apply_landing(landing: &Landing, window: &mut Window, cx: &mut App) {
     if !matches!(landing, Landing::Stay) {
-        crate::settings::close(cx);
+        crate::settings::close_in(window, cx);
     }
     match landing {
         Landing::Stay => {}

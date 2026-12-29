@@ -17,7 +17,7 @@ use kit::controls::{FieldEvent, FieldState};
 use super::away::{archive_now, at_work, finish_resume};
 
 mod view;
-pub(crate) use super::away::{archive, archive_set};
+pub(crate) use super::away::{archive, archive_set, resume};
 
 /// A sheet for each workspace: one at work does not stand in the way of another.
 #[derive(Default)]

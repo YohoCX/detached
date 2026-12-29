@@ -229,13 +229,13 @@ pub fn observe(cx: &mut App, changed: impl FnMut(&mut App) + 'static) -> Subscri
     cx.observe_global::<Authority>(changed)
 }
 
+/// Leaves out what `peer` did itself, so a device does not hear its own change echoed back.
 pub(super) fn changes_after(revision: u64, peer: Option<&str>, cx: &App) -> Vec<Change> {
     cx.try_global::<Authority>()
         .into_iter()
         .flat_map(|state| &state.changes)
         .filter(|(change, actor)| {
-            change.revision > revision
-                && !(change.paired && peer.is_some() && peer == actor.as_deref())
+            change.revision > revision && peer.is_none_or(|p| actor.as_deref() != Some(p))
         })
         .map(|(change, _)| change.clone())
         .collect()

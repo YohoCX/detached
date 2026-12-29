@@ -137,7 +137,7 @@ impl Session {
     }
 
     /// Stays closed and notifies when its transcript or read error is ready.
-    pub fn past(mut spec: Spec, id: String, cx: &mut App) -> Entity<Session> {
+    pub fn past(scope: ScopeId, mut spec: Spec, id: String, cx: &mut App) -> Entity<Session> {
         spec.tools = None;
         let read = transcript(
             spec.provider,
@@ -152,8 +152,7 @@ impl Session {
             },
             cx,
         );
-        let workspace = Workspace::get(cx).local_id().clone();
-        let past = Self::ended(spec, Some(id), workspace, cx);
+        let past = Self::ended(spec, Some(id), scope, cx);
         past.update(cx, |s, cx| {
             s.task(cx, async move |this, cx| {
                 let read = read.await;

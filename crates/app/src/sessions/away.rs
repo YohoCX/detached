@@ -81,11 +81,11 @@ pub(crate) fn bring_back(id: &ScopeId, mission: &str, window: &mut Window, cx: &
     let Some(set) = w.sessions_in(id).iter().find(|s| s.id == mission).cloned() else {
         return kernel::activity::say("The mission is no longer in History", true, cx);
     };
-    crate::settings::close(cx);
+    crate::settings::close_in(window, cx);
     resume(scope, set, window, cx);
 }
 
-fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
+pub(crate) fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
     let since = Since::now(window, cx);
     resume_with(scope, set, since, |_| true, window, cx);
 }

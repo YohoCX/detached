@@ -817,7 +817,8 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     f.core.add_folder(Some(id.clone()), path).unwrap();
     let s = open(&f, Kind::Chat, cx);
     let scope = s.read_with(cx, |s, _| s.workspace.clone());
-    let passive = cx.update(|cx| Session::past(f.spec(Kind::Chat), "missing".into(), cx));
+    let passive =
+        cx.update(|cx| Session::past(scope.clone(), f.spec(Kind::Chat), "missing".into(), cx));
     let workspace = cx.read(Workspace::global);
     workspace.update(cx, |w, cx| w.switch(id.clone(), cx));
     wait_until(cx, |cx| {
@@ -2062,7 +2063,8 @@ fn take_over_after_duplicate_open_rejection_clears_previous_without_leaving_self
     let id = holder.read_with(cx, |s, _| s.id.clone().unwrap());
 
     let previous = cx.update(|cx| {
-        let prev = Session::past(f.spec(Kind::Chat), id.clone(), cx);
+        let scope = Workspace::get(cx).local_id().clone();
+        let prev = Session::past(scope, f.spec(Kind::Chat), id.clone(), cx);
         let now = cx.background_executor().now();
         prev.update(cx, |s, _| {
             s.state = State::Ended(End::Crashed("exited".into()));

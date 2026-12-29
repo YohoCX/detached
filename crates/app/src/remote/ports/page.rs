@@ -84,7 +84,7 @@ pub(super) fn open_forwarded(window: &mut Window, cx: &mut App) {
 }
 
 pub fn open_for(machine: Machine, window: &mut Window, cx: &mut App) {
-    crate::settings::close(cx);
+    crate::settings::close_in(window, cx);
     let page = page_for(machine, cx);
     match pages::floating(window, cx).is_some_and(|p| p.id == pages::PORTS) {
         true => pages::replace_over(page, window, cx),
