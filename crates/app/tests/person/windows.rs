@@ -6,17 +6,22 @@ use detached_app::{files, pages, remote};
 use detached_core::adapters::Version;
 use detached_core::git::testutil::Sandbox;
 use detached_core::jira;
+use detached_core::sessions::MAIN;
 use detached_core::update::{Install, Release};
 use detached_forge_fake::Forge;
 use detached_remote::{EndpointAddr, SecretKey};
 use gpui_kit::{
     App, Bounds, DisplayId, Point, SystemNotificationResponse, VisualTestContext, point, px, size,
 };
-use kernel::activity::{self, Level, Notice, ToastSignal};
+use kernel::activity::{self, Level, Notice, ToastAction, ToastSignal};
+use kernel::calls::{EditSession, ScopeId};
+use kernel::doc::Doc;
 use kernel::remote::Remote;
 use kernel::ui_state;
 use kernel::update::{State, Update};
+use kernel::workspace::Workspace;
 
+use crate::common::mission::topic;
 use crate::hand::{Look, Person, Place, goes_on, own};
 use crate::terminals::says_42;
 use crate::{common, issues};
@@ -587,5 +592,148 @@ fn a_window_opened_on_another_machine_still_knows_this_computer() {
     me.comes_to("this computer does not list its repository", |look| {
         look.times("1 repository") == 2
     });
+    host.quit();
+}
+
+#[test]
+fn a_notice_opens_in_the_workspace_where_its_work_began() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        sb.commit(&topic.trees[0], "notes.txt", "As it was", "Notes");
+        let id = sb.state.save_workspace("Third".into(), None).unwrap();
+        let docs = sb.clone_pair("docs").display().to_string();
+        sb.state.add_folder(Some(id), docs).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.cx.update(|w, _| w.activate_window());
+    me.press("Retry payments");
+    me.sees("1 file");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    me.types("Payments wait longer");
+    topic.forge.holds(Some("/merge_requests"));
+    me.press("Create");
+    me.press("Hide");
+    me.key("secondary-o");
+    me.press_line("Third");
+    me.is_taken_to("Third");
+    topic.forge.holds(None);
+    me.sees("Open !1");
+    me.press("Open !1");
+    me.is_taken_to("Default");
+    me.sees("Payments wait longer");
+
+    me.press("Retry payments");
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.press("Edit");
+    me.types("Wait longer. ");
+    me.finds_written("Wait longer. ");
+    let held = me.saves_nothing();
+    let ends = EditSession::Archive(topic.set.id.clone());
+    let ended = me
+        .cx
+        .update(|_, cx| Workspace::get(cx).scope().edit_session(cx, ends));
+    me.cx.foreground_executor().block_test(ended).unwrap();
+    me.sees_no("Retry payments");
+    me.key("secondary-o");
+    me.press_line("Third");
+    me.is_taken_to("Third");
+    drop(held);
+    me.sees("notes.txt is kept as a draft");
+    me.press("Open");
+    me.is_taken_to("Default");
+    me.finds_written("Wait longer. ");
+
+    let missing = Notice {
+        title: "Remote file kept".into(),
+        action: Some((
+            "Open".into(),
+            ToastAction::Doc {
+                scope: ScopeId::remote("gone".into(), "ws".into()),
+                session: MAIN.into(),
+                doc: Doc::NewTab,
+            },
+        )),
+        duration_ms: Some(0),
+        ..Notice::default()
+    };
+    me.cx.update(|_, cx| activity::notify(missing, cx));
+    me.sees("Remote file kept");
+    me.press("Open");
+    me.sees("Host workspace is unavailable");
+}
+
+#[test]
+fn a_local_terminal_in_a_remote_window_keeps_its_workspace() {
+    let me = &mut Person::at(Place::Here, three);
+    let home = Sandbox::new();
+    let folder = home.clone_pair("api").display().to_string();
+    let office = home.state.save_workspace("Office".into(), None).unwrap();
+    home.state.add_folder(Some(office.clone()), folder).unwrap();
+    let mut host = common::boot_app(&mut me.cx.new_app(), &home);
+    host.update(|_, cx| goes_on(&home, cx));
+    let line = common::Line::to(&mut host);
+    let addr = EndpointAddr::from(SecretKey::generate().public());
+    let link = |cx: &mut App| {
+        let dial = line.dial();
+        let open = move || std::future::ready(dial());
+        Remote::connect(addr.id.to_string(), office.clone(), open, cx)
+    };
+    me.cx.update(|_, cx| {
+        let remote = link(cx);
+        remote::remember_host("Home".into(), addr.clone(), remote, cx);
+    });
+    me.key("secondary-o");
+    me.types("Third");
+    me.menu_of("Third");
+    me.tries("Open in a new window");
+    me.is_taken_to("Third");
+    me.key("secondary-o");
+    me.types("Office");
+    me.press_line("Office");
+    me.is_taken_to("Office");
+    me.press("Terminal");
+    me.press("New terminal");
+    me.press("Local terminal");
+    me.types(&says_42("mine"));
+    me.key("enter");
+    me.sees("mine-42");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-o");
+    me.types("Office");
+    me.menu_of("Office");
+    me.tries("Open in a new window");
+    me.is_taken_to("Office");
+    me.press("Terminal");
+    me.sees("mine-42");
+    me.sees_no("The shell of this tab has ended.");
+    let pwd = if cfg!(windows) {
+        r#"echo "in-$(Split-Path -Leaf $pwd)""#
+    } else {
+        r#"printf 'in-%s\n' "$(basename "$PWD")""#
+    };
+    for front in ["Office", "Default"] {
+        me.goes_to_the_window_of(front);
+        let mut next = me.closes();
+        me.cx = common::launch(&mut next, &me.sb, |cx| {
+            goes_on(&me.sb, cx);
+            let _link = link(cx);
+            remote::restore_hosts(cx);
+        });
+        me.is_taken_to(front);
+        me.goes_to_the_window_of("Office");
+        me.press("Terminal");
+        me.press("New terminal");
+        me.press("Local terminal");
+        me.types(pwd);
+        me.key("enter");
+        me.sees("in-docs");
+    }
     host.quit();
 }

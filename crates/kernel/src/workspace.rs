@@ -148,7 +148,14 @@ impl Workspace {
             return;
         }
         self.sources.update(cx, |s, _| _ = s.ensure(scope));
-        self.to = None;
+        // Keep the slot's remembered local workspace when opening remote before initial rescan.
+        if self.local.workspace.is_empty()
+            && let Some(ws) = self.to.take()
+        {
+            self.local = ScopeId::local(ws);
+        } else {
+            self.to = None;
+        }
         self.reveal = None;
         self.activate(id, cx);
     }

@@ -93,7 +93,8 @@ fn setup(
     kernel::spawn(cx, async move |cx| {
         while let Some((tab, ask, send)) = rx.next().await {
             let answer = cx.update(|cx| match (tab, ask) {
-                (_, Ask::Q(q)) => query(&q, cx),
+                (Some(tab), Ask::Q(q)) => query_tab(tab, &q, &query, cx),
+                (None, Ask::Q(q)) => query(&q, cx),
                 (Some(tab), Ask::Env(profile)) => env(tab, profile, cx),
                 #[cfg(unix)]
                 (Some(_), Ask::Events { after }) => Task::ready(
@@ -457,6 +458,23 @@ pub fn claim_or_handoff(data: &Path, headless: bool, paths: &[PathBuf]) -> Resul
     }
 }
 
+fn query_tab(
+    tab: u64,
+    q: &str,
+    fallback: &impl Fn(&str, &mut App) -> Task<Result<Value>>,
+    cx: &mut App,
+) -> Task<Result<Value>> {
+    match kernel::pty::Ptys::get(cx).tab_context(tab) {
+        Some((ws, _)) if !ws.is_empty() => kernel::host::query_in(
+            cx,
+            kernel::calls::ScopeId::local(ws),
+            &kernel::host::Identity::owner(),
+            q,
+        ),
+        _ => fallback(q, cx),
+    }
+}
+
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     let ptys = kernel::pty::Ptys::get(cx);
     let Some((workspace, cwd)) = ptys.tab_context(tab) else {
@@ -468,7 +486,7 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
     let allowed = match owner.allowed.get(&key) {
         Some(allowed) => allowed.clone(),
         None => {
-            let allowed = ask(key.clone(), &cwd, cx).shared();
+            let allowed = ask(key.clone(), workspace.clone(), &cwd, cx).shared();
             cx.global_mut::<Owner>()
                 .allowed
                 .insert(key, allowed.clone());
@@ -497,6 +515,7 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
 
 fn ask(
     key: (u64, String),
+    workspace: String,
     cwd: &std::path::Path,
     cx: &mut App,
 ) -> Task<std::result::Result<(), &'static str>> {
@@ -516,7 +535,17 @@ fn ask(
                 let go = ("Allow this profile", |_: &mut Window, _: &mut App| ());
                 let sheet = crate::window::confirm("env.allow", title, says, go);
                 let ask = |_, w: &mut Window, cx: &mut App| sheet.answer(w, cx);
-                crate::shell::main_window(cx).and_then(|w| w.update(cx, ask).ok())
+                let target = (!workspace.is_empty())
+                    .then(|| {
+                        let scope = kernel::calls::ScopeId::local(workspace.clone());
+                        let id = kernel::workspace::Workspace::window_of(&scope, cx)?;
+                        crate::window::mains(cx)
+                            .into_iter()
+                            .find(|w| w.window_id() == id)
+                    })
+                    .flatten()
+                    .or_else(|| crate::shell::main_window(cx));
+                target.and_then(|w| w.update(cx, ask).ok())
             });
             let answer = match asked {
                 None => Err("No window to ask in."),

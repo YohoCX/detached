@@ -14,12 +14,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
-fn visible(loc: &Location, cx: &App) -> bool {
+fn visible(loc: &Location, repo: Option<&str>, cx: &App) -> bool {
+    if let Some(repo) = repo {
+        return loc.doc.is_none() && loc.repo == repo;
+    }
     let work = Workspace::get(cx);
     loc.doc.is_some() || work.session_repos().iter().any(|r| r.path == loc.repo)
 }
 
-/// Out of the peek first, then among the places of the mission, then among the pages.
+/// Out of the peek first, then among the places of the mission or repository, then among the pages.
 fn travel(forward: bool, w: &mut Window, cx: &mut App) {
     if pages::is_floating(w, cx) {
         if !forward && !pages::pop_over(w, cx) {
@@ -27,9 +30,12 @@ fn travel(forward: bool, w: &mut Window, cx: &mut App) {
         }
         return;
     }
-    if pages::is_open(pages::MISSION, w, cx) {
+    let repo = (pages::is_open(pages::REPOSITORY, w, cx))
+        .then(|| crate::repos::shown(w, cx).map(|(repo, _)| repo))
+        .flatten();
+    if pages::is_open(pages::MISSION, w, cx) || repo.is_some() {
         while let Some(loc) = nav::step(cx, forward) {
-            if visible(&loc, cx) {
+            if visible(&loc, repo.as_deref(), cx) {
                 return open_history(loc.into(), w, cx);
             }
         }

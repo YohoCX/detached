@@ -65,7 +65,13 @@ fn key_of(key: &str, slot: usize) -> String {
 /// that is free.
 pub fn prepare(slot: usize, open: Option<Scope>, cx: &mut App) {
     let window = add(slot, open, cx);
-    if window.read(cx).active.workspace.is_empty() {
+    let needs_relist = {
+        let w = window.read(cx);
+        w.active.workspace.is_empty()
+            || w.local.workspace.is_empty()
+            || !w.view(cx).loaded_in(&w.local)
+    };
+    if needs_relist {
         crate::invalidate::relist(cx);
     }
 }
@@ -98,9 +104,29 @@ fn add(slot: usize, open: Option<Scope>, cx: &mut App) -> Entity<Workspace> {
         }
         Some(open) => {
             window.active = open.id().clone();
-            if !cx.global::<Windows>().list.is_empty() {
-                window.local = Workspace::home(cx);
-            }
+            let known = |id: &ScopeId| {
+                !Settings::ready(cx)
+                    || Settings::get(cx)
+                        .workspaces
+                        .iter()
+                        .any(|w| w.id == id.workspace)
+            };
+            let fallback = || {
+                let all = &Settings::get(cx).workspaces;
+                let is_free =
+                    |w: &detached_core::settings::Workspace| !taken(&ScopeId::local(w.id.clone()));
+                all.iter()
+                    .filter(|w| is_free(w))
+                    .find(|w| w.active)
+                    .or_else(|| all.iter().find(|w| is_free(w)))
+                    .or_else(|| all.first())
+                    .map(|w| ScopeId::local(w.id.clone()))
+            };
+            window.local = last()
+                .map(|s| s.id().clone())
+                .filter(|id| known(id) && !taken(id))
+                .or_else(fallback)
+                .unwrap_or_else(|| ScopeId::local(String::new()));
             window.remember(cx);
             sources.update(cx, |s, _| _ = s.ensure(open));
         }

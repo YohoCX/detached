@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, Bounds, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
     Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
@@ -134,6 +134,8 @@ impl RenderOnce for Notice {
             .p(space::SM)
             .pl(space::MD)
             .when_some(self.focus, |d, focus| d.track_focus(&focus))
+            // Keep pointer clicks on the notice from stealing focus and pausing auto-dismiss.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .when_some(self.on_hover, |d, f| d.on_hover(f))
             .tooltip(move |window, cx| tip(says.read(cx).clone())(window, cx))
             .child(head)

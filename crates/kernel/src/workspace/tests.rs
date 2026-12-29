@@ -1121,3 +1121,47 @@ fn a_window_goes_home_to_a_workspace_that_no_other_window_has(cx: &mut TestAppCo
     });
     assert_eq!(home(cx), two, "another window has the last one");
 }
+
+#[gpui::test]
+fn a_window_opening_on_another_machine_keeps_its_own_local_workspace(cx: &mut TestAppContext) {
+    let (_dir, [one, two, three], windows) = boot_two(cx);
+    let remote = || {
+        Scope::remote("home".into(), "ws".into(), || async {
+            Err(detached_core::error::Error::Other("offline".into()))
+        })
+    };
+    windows[1].update(cx, |w, cx| w.switch_scope(&three, cx));
+    wait_until(cx, |cx| {
+        windows[1].read(cx).active == three && !crate::invalidate::rescanning(cx)
+    });
+    windows[1].update(cx, |w, cx| w.open_scope(remote(), cx));
+    assert_eq!(
+        windows[1].read_with(cx, |w, _| w.local.clone()),
+        three,
+        "opening a remote scope keeps the window's local workspace"
+    );
+    // Closing and reopening slot 1 on a remote scope restores its remembered local workspace.
+    cx.update(|cx| {
+        closed(WindowId::from(2), cx);
+        prepare(1, Some(remote()), cx);
+        attach(WindowId::from(3), cx);
+        let reopened = cx.at_window(Some(WindowId::from(3)), |cx| {
+            Workspace::get(cx).local_id().clone()
+        });
+        assert_eq!(reopened, three);
+    });
+    // Without a remembered local workspace, a remote window picks a free one rather than empty or taken.
+    cx.update(|cx| {
+        closed(WindowId::from(3), cx);
+        ui_state::remove("workspace.current@2", cx);
+        ui_state::remove("workspace.local@2", cx);
+        prepare(1, Some(remote()), cx);
+        attach(WindowId::from(4), cx);
+        let picked = cx.at_window(Some(WindowId::from(4)), |cx| {
+            Workspace::get(cx).local_id().clone()
+        });
+        assert!(!picked.workspace.is_empty());
+        assert_ne!(picked, one);
+        assert!(picked == two || picked == three);
+    });
+}

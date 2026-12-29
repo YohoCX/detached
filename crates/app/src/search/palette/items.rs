@@ -344,6 +344,15 @@ impl Palette {
         self.choose_item(row.item, window, cx);
     }
 
+    pub(super) fn restore_focus(&self, window: &mut Window, cx: &mut App) {
+        if self.input.focus_handle(cx).is_focused(window)
+            && let Some(before) = self.return_focus.clone()
+        {
+            // What it does may be for what had the keyboard.
+            give_back(before, window, cx);
+        }
+    }
+
     pub(super) fn choose_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         if Workspace::get(cx).scope().id() != &self.scope {
             return;
@@ -354,12 +363,7 @@ impl Palette {
             return;
         }
         let checkout = own::<Search>(cx).checkout.take();
-        if self.input.focus_handle(cx).is_focused(window)
-            && let Some(before) = self.return_focus.clone()
-        {
-            // What it does may be for what had the keyboard.
-            give_back(before, window, cx);
-        }
+        self.restore_focus(window, cx);
         close(cx);
         match item {
             Item::Checkout { path, .. } => match checkout {

@@ -208,12 +208,13 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             scope,
             session,
             doc,
-        } => Workspace::global(cx).update(cx, |w, cx| {
-            w.show_in_scope(scope, session, doc, true, cx);
-        }),
-        ToastAction::Session(sid) => {
-            sessions::select(&sid, window, cx);
-            sessions::open_mission(window, cx);
+        } => {
+            if crate::chat::route(&scope, cx).is_none() {
+                return kernel::activity::say("Host workspace is unavailable", true, cx);
+            }
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.show_in_scope(scope, session, doc, true, cx);
+            });
         }
         ToastAction::Open { what, of } => {
             if let Some(open) = cx.global::<Opens>().0.get(what).copied() {

@@ -8,14 +8,14 @@ use gpui_kit::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
     SystemNotification, Window, div,
 };
-use kernel::calls::{Machine, OpenChat, ScopeId};
+use kernel::calls::{Machine, OpenChat, Scope, ScopeId};
 use kernel::chat::{self as model, Chat, Chats, State};
 use kernel::doc::Doc;
 use kernel::inbox::Messages;
 use kernel::workspace::Workspace;
 use kit::controls::{State as Mark, mark};
 
-use super::open::{fresh_session_chat, opening, tab_session};
+use super::open::{fresh_session_chat, opening_chat, tab_session};
 use super::view;
 use crate::dock::{self, DocKind, SeenChat};
 use crate::util::first_line;
@@ -203,32 +203,17 @@ fn ext_doc_filename(title: &str, id: &str) -> String {
     format!("{stem}.md")
 }
 
-/// Attaches an external plugin document as a prompt context chip to the active or session chat.
-pub(crate) fn attach_external_doc(
+fn attach_not_sent(title: &str, cx: &mut App) {
+    let name = if title.is_empty() { "Document" } else { title };
+    kernel::activity::say(format!("{name} was not attached"), false, cx);
+}
+
+fn attach_to_chat(
+    (repo, n): (String, u32),
     doc: detached_core::ext_docs::ExternalDoc,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let w = Workspace::get(cx);
-    if !w.scope().id().is_local() && session_primary(cx).is_none() {
-        let (scope, workset) = (w.scope().clone(), w.session_id().into());
-        let open = OpenChat::New {
-            workset,
-            repo: None,
-            prompt: None,
-        };
-        let opened = opening(scope, open, None, cx);
-        let attach = async move |cx: &mut gpui_kit::AsyncWindowContext| {
-            if opened.await {
-                _ = cx.update(|window, cx| {
-                    if session_primary(cx).is_some() {
-                        attach_external_doc(doc, window, cx);
-                    }
-                });
-            }
-        };
-        return crate::spawn_window(window, cx, attach).detach();
-    }
     let mut text = String::new();
     if let Some(url) = &doc.url {
         text.push_str(&format!("<!-- Source: {} ({url}) -->\n", doc.provider_name));
@@ -238,17 +223,64 @@ pub(crate) fn attach_external_doc(
         path: PathBuf::from(ext_doc_filename(&doc.title, &doc.id)),
         text: Some(text),
     };
-    let target = match Workspace::get(cx).shown() {
-        Some(Doc::Chat { repo, n }) => Some((repo.clone(), *n)),
-        _ => ensure_session_chat(cx).map(|(repo, n, _)| (repo, n)),
-    };
-    let view = target.and_then(|(repo, n)| {
-        dock::open_doc_view(Doc::Chat { repo, n }, window, cx)?
-            .downcast::<view::ChatView>()
-            .ok()
-    });
+    let view = dock::open_doc_view(Doc::Chat { repo, n }, window, cx)
+        .and_then(|v| v.downcast::<view::ChatView>().ok());
     match view {
         Some(view) => view.update(cx, |v, cx| v.attach_part(part, window, cx)),
+        None => kernel::activity::say("Open a mission first", true, cx),
+    }
+}
+
+/// Attaches an external plugin document as a prompt context chip to the active or session chat.
+pub(crate) fn attach_external_doc(
+    scope: Scope,
+    mission: String,
+    doc: detached_core::ext_docs::ExternalDoc,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let same = {
+        let w = Workspace::get(cx);
+        w.scope().id() == scope.id() && w.session_id() == mission
+    };
+    if !same {
+        return attach_not_sent(&doc.title, cx);
+    }
+    if !scope.id().is_local() && session_primary(cx).is_none() {
+        let open = OpenChat::New {
+            workset: mission.clone(),
+            repo: None,
+            prompt: None,
+        };
+        let opened = opening_chat(scope.clone(), open, None, cx);
+        let attach = async move |cx: &mut gpui_kit::AsyncWindowContext| {
+            let Some(chat) = opened.await else {
+                return;
+            };
+            _ = cx.update(|window, cx| {
+                let same = {
+                    let w = Workspace::get(cx);
+                    w.scope().id() == scope.id() && w.session_id() == mission
+                };
+                if !same {
+                    return attach_not_sent(&doc.title, cx);
+                }
+                let target = {
+                    let c = chat.read(cx);
+                    (c.repo.clone(), c.number)
+                };
+                attach_to_chat(target, doc, window, cx);
+            });
+        };
+        return crate::spawn_window(window, cx, attach).detach();
+    }
+    let shown = match Workspace::get(cx).shown() {
+        Some(Doc::Chat { repo, n }) => Some((repo.clone(), *n)),
+        _ => None,
+    };
+    let target = shown.or_else(|| ensure_session_chat(cx).map(|(repo, n, _)| (repo, n)));
+    match target {
+        Some(target) => attach_to_chat(target, doc, window, cx),
         None => kernel::activity::say("Open a mission first", true, cx),
     }
 }

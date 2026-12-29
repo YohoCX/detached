@@ -728,3 +728,87 @@ fn switching_from_board_to_list_loads_the_marked_issue() {
     let row = look.called("Add keyboard shortcut for issue search")[0];
     assert_eq!(row.selected(), Some(true));
 }
+
+everywhere!(
+    a_board_move_handles_closing_the_view_and_switching_boards,
+    |place| {
+        let mut seed = JiraSeed::sample();
+        // Give In Progress two statuses so dropping DET-102 there asks which transition to run.
+        seed.boards[0].columns[1].status_ids = vec!["3".into(), "4".into()];
+        let mut done = seed.issues[1].clone();
+        done.key = "DET-103".into();
+        done.summary = "Already done".into();
+        done.status = "Done".into();
+        done.status_id = "5".into();
+        done.status_category = "done".into();
+        seed.issues.push(done);
+        seed.boards[0].sprints[0].issue_keys.push("DET-103".into());
+        seed.boards[0].issue_keys.push("DET-103".into());
+
+        let (me, tracker) = &mut tracked(place, |sb, tracker, _| {
+            tracker.seed_jira(seed.clone());
+            let aside = sb.state.save_workspace("Aside".into(), None).unwrap();
+            let repo = sb.clone_pair("aside").display().to_string();
+            sb.state.add_folder(Some(aside), repo).unwrap();
+        });
+        let origin = me
+            .cx
+            .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.press("Board");
+        me.sees("DET-101");
+
+        // 1. Switching boards on the same tracker while a multi-transition drop loads must not pop a menu.
+        tracker.holds(Some("/transitions"));
+        me.drags_to("DET-102", "DET-101");
+        me.press("DET Scrum");
+        me.press("OPS Kanban");
+        me.sees("OPS-7");
+        tracker.holds(None);
+        me.sees("DET-102 was not moved");
+        assert_eq!(me.stands_still().buttons("In Review"), 0);
+
+        // 2. Leaving the workspace (dropping JiraView) mid-fetch still runs a single-transition move.
+        me.press("OPS Kanban");
+        me.press("DET Scrum");
+        me.sees("DET-101");
+        tracker.holds(Some("/transitions"));
+        me.drags_to("DET-101", "DET-102");
+        me.key("secondary-o");
+        me.press_line("Aside");
+        let cx = me.cx.clone();
+        me.comes_to("switched to Aside", |_| {
+            cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().id() != &origin)
+        });
+        tracker.holds(None);
+        me.comes_to("move ran after JiraView closed", |_| {
+            !sent(tracker, "/DET-101/transitions").is_empty()
+        });
+
+        // 3. A failed transition after JiraView closes still shows its failure notice.
+        me.cx.update(|_, cx| {
+            kernel::workspace::Workspace::global(cx)
+                .update(cx, |w, cx| w.switch_scope(&origin, cx));
+        });
+        let cx = me.cx.clone();
+        me.comes_to("returned to origin workspace", |_| {
+            cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().id() == &origin)
+        });
+        me.tries("Board");
+        me.sees("DET-101");
+        seed.fail_transitions = true;
+        tracker.seed_jira(seed);
+        tracker.holds(Some("/transitions"));
+        me.drags_to("DET-101", "DET-103");
+        me.key("secondary-o");
+        me.press_line("Aside");
+        let cx = me.cx.clone();
+        me.comes_to("switched to Aside again", |_| {
+            cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().id() != &origin)
+        });
+        tracker.holds(None);
+        me.sees("Could not move DET-101");
+    }
+);

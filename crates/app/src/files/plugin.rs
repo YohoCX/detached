@@ -2,6 +2,8 @@
 
 mod ask;
 mod run;
+#[cfg(test)]
+mod tests;
 mod words;
 
 use std::path::Path;
@@ -87,8 +89,8 @@ pub(super) struct PluginFile {
     selected_env: Option<String>,
     form: Entity<Form>,
     fill: Option<(Entity<Fill>, Subscription)>,
-    /// The line of the mark to run once the text is read with what was filled in.
-    then: Option<u32>,
+    /// The mark and environment to run once the text is read with what was filled in.
+    then: Option<(MarkId, Option<String>)>,
     pane: Entity<ResultPane>,
     side: Side,
     /// The part of the whole that the pane beside the file was dragged to.
@@ -266,6 +268,7 @@ impl PluginFile {
     pub(super) fn text_changed(&mut self, cx: &mut Context<Self>) {
         self.edits += 1;
         self.fresh = false;
+        self.then = None;
         if self.chosen.is_some() {
             self.read_after(READ_DEBOUNCE, cx);
         }
@@ -388,6 +391,7 @@ impl PluginFile {
 
     fn pick_env(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.selected_env = name.clone();
+        self.then = None;
         if let Some([key, ..]) = self.env_keys(cx) {
             ui_state::set(&key, name.unwrap_or_default(), cx);
         }

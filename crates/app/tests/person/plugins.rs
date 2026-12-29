@@ -390,6 +390,52 @@ everywhere!(a_document_of_a_plugin_opens_the_first_chat, |place| {
     me.sees("File 1 · Auth Token Rotation.md");
 });
 
+everywhere!(
+    an_attached_doc_stays_in_its_mission_and_keeps_focus,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            let tree = sb.path("trees/second");
+            sb.git(
+                &topic.repos[0],
+                &["worktree", "add", "-qb", "second", tree.to_str().unwrap()],
+            );
+            detached_core::sessions::adopt(
+                &sb.state,
+                &topic.ws,
+                "Second",
+                &[tree.display().to_string()],
+            )
+            .unwrap();
+            has(sb, "ops", OPS);
+            of = Some(topic);
+        });
+        let _server = of;
+        me.press("Retry payments");
+        me.press_field("Message");
+        me.types("hello ");
+        me.finds_written("hello ");
+        me.press("Search or run a command");
+        me.types("auth token");
+        me.sees("Auth Token Rotation");
+        let held = me.work_waits();
+        me.key("alt-enter");
+        me.types("world");
+        me.finds_written("hello world");
+        me.press("Second");
+        drop(held);
+        me.sees("was not attached");
+        me.sees_no("Auth Token Rotation.md");
+        // Staying in Second attaches normally.
+        me.press("Search or run a command");
+        me.types("auth token");
+        me.sees("Auth Token Rotation");
+        me.key("alt-enter");
+        me.sees("File 1 · Auth Token Rotation.md");
+    }
+);
+
 const PREPARES: &str = r#"detached = 2
 id = "prepares"
 name = "Notes"

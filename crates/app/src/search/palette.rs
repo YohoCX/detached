@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use detached_core::ext_docs::DocHit;
 use gpui_kit::{
     App, AppContext, Context, Entity, EntityId, FocusHandle, KeyBinding, Pixels, Point,
     Subscription, Task, UniformListScrollHandle, Window,
@@ -670,15 +671,11 @@ impl Palette {
         }
     }
 
-    fn attach_doc(
-        &mut self,
-        hit: detached_core::ext_docs::DocHit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn attach_doc(&mut self, hit: DocHit, window: &mut Window, cx: &mut Context<Self>) {
         if Workspace::get(cx).scope().id() != &self.scope {
             return;
         }
+        self.restore_focus(window, cx);
         let scope = Workspace::get(cx).scope().clone();
         close(cx);
         crate::plugins::attach_ext_doc_hit(scope, hit, window, cx);
