@@ -299,6 +299,7 @@ fn agent_file_links_leave_the_new_session_preview_alone(cx: &mut TestAppContext)
     });
     cx.executor().allow_parking();
     cx.foreground_executor().block_test(ready).unwrap();
+    kernel::wait_until(cx, |cx| !kernel::invalidate::rescanning(cx));
     let preview = Doc::from(Location {
         repo: repo.display().to_string(),
         path: "preview.txt".into(),
