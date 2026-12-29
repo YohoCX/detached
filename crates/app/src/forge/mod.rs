@@ -47,7 +47,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.mergeRequests"),
         badge: None,
         view: |w, cx| cx.new(|cx| MrList::new(w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(mrs_repo),
     };
     let pipelines = ToolSpec {
@@ -59,7 +59,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.pipelines"),
         badge: None,
         view: |w, cx| cx.new(|cx| Pipelines::new(None, None, false, w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(pipelines_repo),
     };
     panel::register_tool(cx, mrs);

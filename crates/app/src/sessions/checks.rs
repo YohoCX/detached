@@ -35,7 +35,7 @@ pub(super) fn register(cx: &mut App) {
         action: Some("room.ci"),
         badge: Some(badge),
         view: |_, cx| cx.new(ChecksTool::new).into(),
-        shown: None,
+        keys: None,
         repo: None,
     };
     panel::register_tool(cx, tool);

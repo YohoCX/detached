@@ -56,7 +56,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("room.processes"),
         badge: None,
         view: |w, cx| cx.new(|cx| Processes::new(w, None, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(processes_repo),
     };
     panel::register_tool(cx, processes);

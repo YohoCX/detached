@@ -213,11 +213,11 @@ fn back_and_a_closed_tab_leave_the_keyboard_in_what_one_sees() {
     me.press("notes.txt");
     me.finds_written("As it was");
     me.key("secondary-w");
-    me.sees("Pick a file in the tree.");
+    me.sees_no("Close notes.txt");
     me.key("down");
     me.key("enter");
     me.comes_to("the tree has no keyboard", |look| {
-        !look.says("Pick a file in the tree.")
+        look.says("Close notes.txt") || look.says("Close README.md")
     });
     me.press("Wide");
     me.key("secondary-t");
@@ -245,6 +245,7 @@ fn what_lay_over_the_page_gives_the_keyboard_back() {
     me.key("secondary-shift-f");
     me.key("secondary-p");
     me.key("escape");
+    me.key("escape");
     me.types("four");
     me.finds_written("one two three four");
 }
@@ -261,6 +262,9 @@ fn a_file_that_is_only_read_takes_the_keyboard() {
         me.types(file);
         me.press_line(file);
         me.sees(&format!("Close {file}"));
+        me.comes_to("the file was not read", |look| {
+            look.says(words) || look.holds(words)
+        });
         me.key("secondary-a");
         me.key("secondary-c");
         me.has_copied(words);

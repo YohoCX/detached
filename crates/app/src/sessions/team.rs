@@ -48,7 +48,7 @@ pub(super) fn register(cx: &mut App) {
         action: Some("chat.workers"),
         badge: Some(badge),
         view: |_, cx| cx.new(Team::new).into(),
-        shown: None,
+        keys: None,
         repo: None,
     };
     panel::register_tool(cx, tool);
