@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::net::{Ipv4Addr, TcpListener};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,40 +60,41 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     let addr = EndpointAddr::new(SecretKey::generate().public());
     let host_id = addr.id.to_string();
 
-    let free = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
-    let probe_free = Rc::new(RefCell::new(false));
-    let taken = Rc::new(Cell::new(0));
+    let last = Rc::new(RefCell::new(None));
     let gate: Rc<RefCell<Option<oneshot::Receiver<()>>>> = Rc::default();
     let entered = Arc::new(AtomicBool::new(false));
-    let (probe_flag, opener_taken, opener_gate, opener_entered, opener_link, opener_addr) = (
-        probe_free.clone(),
-        taken.clone(),
-        gate.clone(),
-        entered.clone(),
-        link.clone(),
-        addr.clone(),
-    );
+    let (opener_gate, opener_entered, opener_link, opener_addr) =
+        (gate.clone(), entered.clone(), link.clone(), addr.clone());
     cx.update(|cx| {
         set_forward_opener(
             move |_host, remote, local, cx| {
-                let held = *probe_flag.borrow() && !free(local);
-                opener_taken.set(opener_taken.get() + usize::from(held));
+                let last = last.clone();
+                let first = last.borrow().is_none();
+                // The task that listens holds the sender.
+                let closed = |old: &watch::Receiver<usize>| old.has_changed().is_err();
+                assert!(
+                    last.borrow().as_ref().is_none_or(closed),
+                    "new forward started before the old one closed"
+                );
                 let wait = opener_gate.borrow_mut().take();
                 let entered = opener_entered.clone();
                 let link = opener_link.clone();
                 let target = Arc::new(SyncMutex::new(opener_addr.clone()));
-                cx.spawn(async move |cx| {
-                    while held && !free(local) {
-                        let tick = cx.background_executor().timer(Duration::from_millis(10));
-                        tick.await;
-                    }
+                cx.spawn(async move |_| {
                     if let Some(rx) = wait {
                         entered.store(true, Ordering::SeqCst);
                         _ = rx.await;
                     }
-                    link.forward(target, remote, local)
-                        .await
-                        .map_err(|e| Error::Other(e.to_string()))
+                    loop {
+                        let forward = link.forward(target.clone(), remote, local).await;
+                        let forward = forward.map_err(|e| Error::Other(e.to_string()))?;
+                        // A child that another test forks can hold the port for a moment.
+                        if first || forward.local == local {
+                            last.replace(Some(forward.active.clone()));
+                            return Ok(forward);
+                        }
+                        forward.close().await;
+                    }
                 })
             },
             cx,
@@ -131,7 +132,6 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     wait_bound(cx, first, "initial forward did not bind");
     let port = local_of(cx, first);
     let other_remote = if port == first { first ^ 1 } else { first };
-    *probe_free.borrow_mut() = true;
 
     // 1. Stopping one remote and immediately forwarding another on the same local port.
     cx.update(|cx| {
@@ -182,12 +182,6 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
             .any(|n| n.title.contains("could not be used"))
     });
     assert!(!fallback, "rebind unexpectedly fell back to another port");
-    // A child that another test forks can hold the old listener for a moment.
-    let taken = taken.get();
-    assert!(
-        taken < 3,
-        "{taken} forwards began before the old listener closed"
-    );
 
     cx.update(|cx| stop(&host_id, port, cx));
     cx.run_until_parked();
