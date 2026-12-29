@@ -272,17 +272,20 @@ impl Workspace {
         }
     }
 
-    /// The workspace of this computer that the window at hand goes back to: its last one, else the
-    /// first that no window has.
+    /// The workspace of this computer that the window at hand goes back to: its last one or the first
+    /// that no other window has.
     pub fn home(cx: &App) -> ScopeId {
-        let last = Self::get(cx).local_id().clone();
-        if !last.workspace.is_empty() {
-            return last;
-        }
+        let me = Self::global(cx);
+        let last = Some(me.read(cx).local.clone()).filter(|id| !id.workspace.is_empty());
         let all = Settings::get(cx).workspaces.iter();
-        let mut all = all.map(|w| ScopeId::local(w.id.clone()));
-        let free = |id: &ScopeId| Self::window_of(id, cx).is_none();
-        all.clone().find(free).or(all.next()).unwrap_or(last)
+        let mut all = last
+            .into_iter()
+            .chain(all.map(|w| ScopeId::local(w.id.clone())));
+        let free = |id: &ScopeId| {
+            let taken = |w: &Entity<Self>| *w != me && w.read(cx).has(id);
+            !Self::entities(cx).iter().any(taken)
+        };
+        (all.clone().find(free).or(all.next())).unwrap_or_else(|| ScopeId::local(String::new()))
     }
 
     /// The window that has `scope` on screen or is about to.

@@ -164,6 +164,7 @@ pub fn hosts(state: &AppState, repo: &Path) -> Result<ForgeHosts> {
                 remotes: vec![r.name],
                 account_id: r.account.map(|a| a.id),
                 ambiguous: r.ambiguous,
+                fits: None,
             }),
         }
     }

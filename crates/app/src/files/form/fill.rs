@@ -12,7 +12,7 @@ use kit::fmt::count;
 use kit::tokens::{TIP, height, space};
 
 use super::environments;
-use super::variables::{find, is_missing, maker, sounds_secret};
+use super::variables::{find, maker, missing_for, sounds_secret};
 
 pub(in crate::files) enum FillEvent {
     Close,
@@ -135,8 +135,9 @@ impl Fill {
             shown.value = find(read, &shown.name).and_then(|v| v.text.clone());
             cx.notify();
         }
-        if self.then.is_some() && !self.saving {
-            self.entries.retain(|entry| is_missing(read, &entry.name));
+        if let Some(line) = self.then.filter(|_| !self.saving) {
+            let missing = missing_for(read, line);
+            self.entries.retain(|entry| missing.contains(&entry.name));
             cx.notify();
         }
         self.then.is_none() || !self.entries.is_empty()

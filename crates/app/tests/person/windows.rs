@@ -549,6 +549,19 @@ fn a_window_on_another_machine_comes_back_there() {
 }
 
 #[test]
+fn settings_tell_a_workspace_of_another_window() {
+    let me = &mut two();
+    me.goes_to_the_window_of("Default");
+    me.opens_settings("Repositories", "Workspaces");
+    me.sees("In another window");
+    me.press_by("Other", "Go to window");
+    me.is_taken_to("Other");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    me.sees_no("In another window");
+}
+
+#[test]
 fn a_window_opened_on_another_machine_still_knows_this_computer() {
     let me = &mut Person::at(Place::OtherWorkspace, |sb| _ = common::pushed(sb, "web"));
     let home = Sandbox::new();

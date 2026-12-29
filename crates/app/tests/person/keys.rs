@@ -356,3 +356,61 @@ fn a_file_that_is_only_read_takes_the_keyboard() {
         me.has_copied(words);
     }
 }
+
+#[test]
+fn another_key_finds_in_a_chat_a_file_and_quick_look() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "notes.txt", "hello\n", "Add notes");
+        let keys = r#"{"find.here": "Ctrl+F12", "file.goto": "Cmd+F"}"#;
+        std::fs::write(sb.state.config_dir.join("keymap.json"), keys).unwrap();
+    });
+    let finds = |me: &mut Person| {
+        me.key("ctrl-f12");
+        common::find_opens(&mut me.cx);
+        me.key("secondary-f");
+        me.sees("Go to file");
+        me.key("escape");
+        me.sees_no("Go to file");
+    };
+    me.press("New chat");
+    me.says("Check\nfake: say Found in chat");
+    me.hears("Found in chat");
+    finds(me);
+
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("notes.txt");
+    me.finds_written("hello");
+    finds(me);
+
+    me.press_tab("Log");
+    me.press("Add notes");
+    me.key("space");
+    me.sees("Open in a tab");
+    me.sees("hello");
+    finds(me);
+}
+
+#[test]
+fn the_sheet_of_keys_finds_them_by_their_names() {
+    const FIND: &str = "Find in the chat, file or diff";
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-/");
+    me.sees("Keyboard shortcuts");
+    let looks_for = |me: &mut Person, words: &str| {
+        me.key("secondary-a");
+        me.types(words);
+    };
+    let cmd = if cfg!(target_os = "macos") {
+        "cmd p"
+    } else {
+        "ctrl p"
+    };
+    for (keys, action) in [(cmd, "Go to file"), ("double shift", "Search everywhere")] {
+        looks_for(me, keys);
+        me.comes_to(action, |look| look.buttons(action) == 1);
+    }
+    looks_for(me, FIND);
+    me.cannot_as(FIND, "Not here");
+}

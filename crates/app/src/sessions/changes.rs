@@ -6,7 +6,7 @@ mod opened;
 mod pane;
 mod turn;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui_kit::base::{
     ElementExt, TestSupportExt,
@@ -148,6 +148,8 @@ struct Changes {
     of: String,
     /// The mission in whose panel it stands: every open one has such a view.
     at: String,
+    /// The tabs of the other missions.
+    kept: HashMap<String, opened::Tabs>,
     repos: Vec<RepoChanges>,
     /// The one repository shown.
     only: Option<String>,
@@ -209,6 +211,7 @@ impl Changes {
             from: From::Base,
             of: String::new(),
             at: mission_key(cx),
+            kept: HashMap::new(),
             repos: Vec::new(),
             only: None,
             fixed: false,
@@ -237,18 +240,14 @@ impl Changes {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let of = mission_key(cx);
         if self.of != of {
-            self.of = of;
+            let picked = self.change_tabs(of);
             self.anew = true;
             self.repos.clear();
             self.only = self.only.take().filter(|_| self.fixed);
-            self.pick(None, cx);
+            self.pick(picked, cx);
         }
-        let listed: Vec<_> = (Workspace::get(cx).session_checkouts())
-            .filter(|r| !self.fixed || self.only.as_ref() == Some(&r.path))
-            .map(|r| (r.path.clone(), r.name.clone()))
-            .collect();
         let mut old = std::mem::take(&mut self.repos);
-        for (path, name) in listed {
+        for (path, name) in self.listed(cx) {
             let mut repo = match old.iter().position(|r| r.path == path) {
                 Some(at) => RepoChanges {
                     name,

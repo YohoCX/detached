@@ -59,8 +59,9 @@ pub(super) struct Field {
     /// Start was pressed before all it needs was read.
     asked: bool,
     starting: bool,
-    issues: Issues,
-    _watch: [Subscription; 7],
+    trackers: Interest<Vec<TrackerInfo>>,
+    issues: Option<Interest<SearchPage>>,
+    _watch: [Subscription; 6],
 }
 
 /// Start was pressed before the window's workspace was read.
@@ -80,12 +81,6 @@ struct Picks {
 fn under(was: &str, text: &str) -> String {
     let all = format!("{}\n\n{}", was.trim_end(), text.trim_start());
     all.trim_start().to_owned()
-}
-
-#[derive(Default)]
-struct Issues {
-    sources: Option<Interest<Vec<TrackerInfo>>>,
-    found: Option<Interest<SearchPage>>,
 }
 
 pub(super) fn key(name: &str, scope: &ScopeId) -> String {
@@ -155,7 +150,6 @@ impl Field {
                 this.follow(cx);
                 this.go_on(window, cx);
             }),
-            Settings::observe_shown(cx, Self::load_issues),
             cx.observe_in(&Settings::global(cx), window, |this, _, window, cx| {
                 this.go_on(window, cx);
             }),
@@ -170,7 +164,8 @@ impl Field {
             }),
         ];
         let here = Workspace::get(cx).scope().clone();
-        let quota = kernel::session::limits::get(cx, here);
+        let quota = kernel::session::limits::get(cx, here.clone());
+        let trackers = kernel::jira::sources(cx, here);
         let plan = Plan::saved(&scope, cx);
         let mut field = Self {
             me: cx.weak_entity(),
@@ -189,11 +184,12 @@ impl Field {
             window: window.window_handle(),
             asked,
             starting: false,
-            issues: Issues::default(),
+            trackers: Interest::observe_view(trackers, false, Self::find_issues, cx),
+            issues: None,
             _watch: watch,
         };
         field.follow(cx);
-        field.load_issues(cx);
+        field.find_issues(cx);
         field.take(window, cx);
         field.go_on(window, cx);
         field
@@ -314,28 +310,10 @@ impl Field {
         self.focus(window, cx);
     }
 
-    fn load_issues(&mut self, cx: &mut Context<Self>) {
-        if !kernel::jira::has_sources(cx, &self.scope) {
-            self.issues = Issues::default();
-            return;
-        }
-        if self.issues.sources.is_none() {
-            let scope = Workspace::get(cx).scope().clone();
-            let sources = kernel::jira::sources(cx, scope);
-            let sources =
-                Interest::observe_view(sources, false, |this, cx| this.find_issues(cx), cx);
-            self.issues.sources = Some(sources);
-            self.find_issues(cx);
-        }
-    }
-
     fn find_issues(&mut self, cx: &mut Context<Self>) {
-        let sources = self.issues.sources.as_ref();
-        let first = sources
-            .and_then(|s| s.read(cx).value.as_ref())
-            .and_then(|s| s.first())
-            .map(|s| s.source.clone());
-        self.issues.found = first.map(|source| {
+        let all = self.trackers.read(cx).value.as_ref();
+        let first = all.and_then(|all| Some(all.first()?.source.clone()));
+        self.issues = first.map(|source| {
             let scope = Workspace::get(cx).scope().clone();
             let query = source.default_query().to_owned();
             let found = kernel::jira::search(cx, scope, Some(source), query, None);
@@ -600,8 +578,13 @@ impl Field {
     }
 
     fn issue_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.issues.sources.as_ref()?;
-        let found = self.issues.found.as_ref().map(|f| f.read(cx));
+        let trackers = self.trackers.read(cx);
+        match &trackers.value {
+            Some(all) if !all.is_empty() => {}
+            None if trackers.loading() && kernel::jira::has_sources(cx, &self.scope) => {}
+            _ => return None,
+        }
+        let found = self.issues.as_ref().map(|f| f.read(cx));
         let busy = found.is_none_or(|f| f.value.is_none() && f.loading());
         let issues: Vec<Issue> = found
             .and_then(|f| f.value.as_ref())

@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use detached_core::error::{Error, Result};
@@ -359,12 +358,7 @@ pub(super) fn compare(
     let from = Side::Rev {
         rev: info.merge_base.clone(),
     };
-    // Read before the comparison, so a file added or committed meanwhile is in one of the two.
-    let mut changes = api::list_changes(core, repo, &Side::Head, &Side::Worktree)?;
-    changes.retain(|c| c.conflicted || c.index == '?');
-    let new: HashSet<String> = changes.iter().map(|c| c.path.clone()).collect();
-    let since = api::list_changes(core, repo, &from, &Side::Worktree)?;
-    changes.extend(since.into_iter().filter(|c| !new.contains(&c.path)));
+    let mut changes = api::list_changes(core, repo, &from, &Side::Worktree)?;
     changes.sort_by_cached_key(|c| (c.path.to_lowercase(), c.path.clone()));
     Ok(Reply::ComparedFiles(info, changes))
 }

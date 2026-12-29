@@ -1170,3 +1170,20 @@ fn a_workspace_with_its_own_plugin_does_not_hear_what_the_global_one_asks() {
     plugins::install(&sb.state, &from, &plugins::Scope::Workspace(ws.clone())).unwrap();
     assert_eq!(asks(), None);
 }
+
+#[gpui::test]
+fn a_plugin_that_warns_or_fails_is_told_by_the_system(cx: &mut TestAppContext) {
+    use crate::activity::ToastSignal;
+    let _dir = crate::boot(cx);
+    for (level, want) in [
+        ("info", None),
+        ("warn", Some(ToastSignal::Wait)),
+        ("Error", Some(ToastSignal::Fail)),
+    ] {
+        let said = format!(r#"{{"notice": {{"level": "{level}", "title": "Told"}}}}"#);
+        let said = plugins::parse_output(said.as_bytes());
+        cx.update(|cx| output::finish_schedule("", "", "nightly", "Nightly", Ok(said), cx));
+        let signal = cx.read(|cx| Activity::global(cx).read(cx).notices.last().unwrap().signal);
+        assert_eq!(signal, want, "{level}");
+    }
+}

@@ -170,7 +170,7 @@ path_dock crates/app/src/repos/mod.rs 6
 path_dock crates/app/src/repos/places/sheets.rs 2
 path_dock crates/app/src/search/mod.rs 3
 path_dock crates/app/src/search/palette.rs 3
-path_dock crates/app/src/search/palette/items.rs 8
+path_dock crates/app/src/search/palette/items.rs 7
 path_dock crates/app/src/sessions/api.rs 1
 path_dock crates/app/src/sessions/archive.rs 1
 path_dock crates/app/src/sessions/archive/bulk.rs 1
@@ -195,7 +195,6 @@ path_dock crates/app/src/shell/view.rs 1
 path_dock crates/app/src/terminal/api.rs 2
 path_dock crates/app/src/terminal/mod.rs 9
 path_dock crates/app/src/terminal/shared.rs 1
-path_dock crates/app/src/today/work.rs 1
 path_dock crates/app/src/usage/council.rs 1
 path_dock crates/app/src/usage/mod.rs 1
 path_dock crates/app/src/window/float.rs 1

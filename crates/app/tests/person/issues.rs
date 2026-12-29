@@ -570,6 +570,41 @@ fn the_marked_issue_stays_in_sight_with_the_keyboard() {
 }
 
 #[test]
+fn only_a_plugin_that_tracks_offers_an_issue_on_home() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        on_branch(sb, "api", "ENG-1-pty");
+        let bin = format!("fake_tracker{EXE_SUFFIX}");
+        let plain = "detached = 3\nid = \"plain\"\nname = \"Plain\"\n\n[[files]]\nextensions = [\"demo\"]\nrun = [\"true\"]\n";
+        let tracks = format!(
+            "detached = 2\nid = \"tracks\"\nname = \"Tracks\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        );
+        common::write(&sb.path("plain"), [("plugin.toml", plain)]);
+        common::write(&sb.path("tracks"), [("plugin.toml", &*tracks)]);
+        fs::copy(fake_tracker(), sb.path("tracks").join(&bin)).unwrap();
+        let p = plugins::install(&sb.state, &sb.path("plain"), &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    let look = me.stands_still();
+    assert_eq!(look.buttons("From an issue"), 0, "{}", look.describe());
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Use Plain");
+    me.press("Catalog");
+    me.press("Choose its folder");
+    me.picks_file(me.sb.path("tracks"));
+    me.sees("On, 0.1.0, works from its folder");
+    me.press("Back");
+    me.goes_to("Home");
+    me.press("From an issue");
+    me.sees("ENG-1 Fix PTY leak");
+    me.key("escape");
+    me.press("New chat");
+    me.sees("ENG-1 In Progress");
+}
+
+#[test]
 fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
     let words = r#"Close it
 fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;

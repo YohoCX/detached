@@ -425,19 +425,6 @@ pub(super) fn select_panel_id(id: PanelId, window: &mut Window, cx: &mut App) ->
     true
 }
 
-pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
-    if !focused(cx) {
-        return false;
-    }
-    let (tabs, at, _) = tabs(cx);
-    if tabs.len() < 2 {
-        return false;
-    }
-    let to = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
-    show_at(to, window, cx);
-    true
-}
-
 /// Moves the shell in sight one place along the strip; false when the strip has no keyboard.
 pub(super) fn shift(by: isize, window: &mut Window, cx: &mut App) -> bool {
     if !focused(cx) {

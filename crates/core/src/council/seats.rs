@@ -135,7 +135,7 @@ fn takes(seat: &Seat, effort: &str, preset: &Preset) -> bool {
     preset.takes_effort(p.id, model, effort)
 }
 
-pub(super) fn names(roster: &[Seat]) -> Vec<String> {
+pub fn names(roster: &[Seat]) -> Vec<String> {
     let mut names = vec![];
     for seat in roster {
         names.push(unique(&names, &seat.role));
@@ -250,6 +250,12 @@ pub fn seated(core: &AppState, s: &Start) -> Result<Mode> {
 }
 
 impl Preview {
+    /// The names of its finders.
+    pub fn finders(&self) -> Vec<String> {
+        let all = self.seats.iter().map(|s| s.role.clone());
+        all.filter(|role| !mode::is_stage(role)).collect()
+    }
+
     /// Itself, unless nothing starts with who was chosen.
     pub fn sound(self) -> std::result::Result<Self, String> {
         match self.fault {

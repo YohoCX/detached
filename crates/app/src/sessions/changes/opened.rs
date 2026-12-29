@@ -1,14 +1,19 @@
 //! The files whose changes are open, in the order of their tabs.
 
-use gpui_kit::Context;
+use gpui_kit::{App, Context};
+use kernel::doc::DiffDoc;
 use kernel::own::take_own;
 use kernel::repo::Repo;
 use kernel::ui_state;
+use kernel::workspace::Workspace;
 use kit::fmt::natural;
 
 use super::{Changes, From, Want, mission_key, place};
 use crate::files;
 use crate::sessions::changed::ChangedFile;
+
+/// The open files, the passing one of them and the picked one.
+pub(super) type Tabs = (Vec<DiffDoc>, Option<DiffDoc>, Option<DiffDoc>);
 
 impl Changes {
     /// Takes what another view asked for.
@@ -45,6 +50,30 @@ impl Changes {
         self.only = None;
         self.follow(cx);
         self.pick(Some(doc), cx);
+    }
+
+    /// Puts away what is open and brings out what was open in `of`; gives what to pick there.
+    pub(super) fn change_tabs(&mut self, of: String) -> Option<DiffDoc> {
+        let old = std::mem::replace(&mut self.of, of);
+        let (opened, passing, picked) = self.kept.remove(&self.of).unwrap_or_default();
+        let opened = std::mem::replace(&mut self.opened, opened);
+        let passing = std::mem::replace(&mut self.passing, passing);
+        self.kept.insert(old, (opened, passing, self.picked.take()));
+        picked
+    }
+
+    /// The paths and names of the repositories it is about.
+    pub(super) fn listed(&self, cx: &App) -> Vec<(String, String)> {
+        let w = Workspace::get(cx);
+        let Some(only) = self.only.as_ref().filter(|_| self.fixed) else {
+            let all = w.session_checkouts();
+            return all.map(|r| (r.path.clone(), r.name.clone())).collect();
+        };
+        let mut all = w.repos().iter().chain(w.session_repos());
+        let repo = all.find(|r| w.path_key(&r.path) == w.path_key(only));
+        repo.map(|r| (only.clone(), r.name.clone()))
+            .into_iter()
+            .collect()
     }
 
     /// Goes `by` files up or down the list, also from one that has gone from it.

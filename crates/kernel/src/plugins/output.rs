@@ -5,7 +5,7 @@ use detached_core::plugins;
 use gpui::{App, Global};
 
 use super::{ActionResult, ScheduleKey};
-use crate::activity::{Activity, Level, Notice, ToastAction};
+use crate::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 
 /// The schedules whose last run failed.
 #[derive(Default)]
@@ -26,8 +26,8 @@ pub(super) fn finish_schedule(
     match result {
         Ok(parsed) => {
             failed.remove(key);
-            if let Some(notice) = parsed.notice {
-                crate::activity::notify(plugin_notice(notice, label), cx);
+            if let Some(told) = parsed.notice {
+                crate::activity::notify(notice(told, label), cx);
             }
             if let Some(item) = parsed.inbox
                 && let Some(warn) =
@@ -88,11 +88,11 @@ pub(super) fn route_action_inbox(
     }
 }
 
-fn plugin_notice(n: plugins::PluginNotice, fallback_title: &str) -> Notice {
-    let level = match n.level {
-        plugins::NoticeLevel::Info => Level::Info,
-        plugins::NoticeLevel::Warn => Level::Warn,
-        plugins::NoticeLevel::Error => Level::Error,
+pub fn notice(n: plugins::PluginNotice, fallback_title: &str) -> Notice {
+    let (level, signal) = match n.level {
+        plugins::NoticeLevel::Info => (Level::Info, None),
+        plugins::NoticeLevel::Warn => (Level::Warn, Some(ToastSignal::Wait)),
+        plugins::NoticeLevel::Error => (Level::Error, Some(ToastSignal::Fail)),
     };
     let title = if n.title.trim().is_empty() {
         fallback_title.to_owned()
@@ -105,8 +105,9 @@ fn plugin_notice(n: plugins::PluginNotice, fallback_title: &str) -> Notice {
         .map(|u| ("Open".into(), ToastAction::Url(u)));
     Notice {
         level,
+        signal,
         title,
-        body: n.body.filter(|b| !b.is_empty()),
+        body: n.body.filter(|b| !b.trim().is_empty()),
         action,
         ..Notice::default()
     }

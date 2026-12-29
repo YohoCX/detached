@@ -216,6 +216,9 @@ pub struct HostAccount {
     pub account_id: Option<String>,
     /// Several accounts on this host and no override.
     pub ambiguous: bool,
+    /// The accounts git may use here; `None` from an older host and for merge requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -1,6 +1,6 @@
 //! The tabs of a mission: its tools, its files and its terminals.
 
-use gpui_kit::{Pixels, Point, point, px};
+use gpui_kit::{Modifiers, Pixels, Point, point, px};
 
 use crate::common;
 use crate::files::BACK;
@@ -335,4 +335,56 @@ fn tabs_open_with_enter_and_space() {
     me.walks_to("shift-tab", "trees");
     me.key("enter");
     me.sees("trees-42");
+}
+
+#[test]
+fn ctrl_tab_goes_along_the_strip_at_hand() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        for file in ["one.txt", "two.txt"] {
+            sb.commit(&tree, file, &format!("Of {file}"), "Files");
+        }
+    });
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    for file in ["one.txt", "two.txt"] {
+        me.press_by("README.md", file);
+        me.finds_written(&format!("Of {file}"));
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    }
+
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    me.holding(Modifiers::control(), |me| me.key("ctrl-tab"));
+    me.sees("Nothing needs you");
+
+    me.goes_to("api work");
+    me.press_by("README.md", "two.txt");
+    me.finds_written("Of two.txt");
+    me.holding(Modifiers::control(), |me| {
+        me.key("ctrl-tab");
+        me.sees("Switch tab");
+    });
+    me.finds_written("Of one.txt");
+
+    // Without Ctrl nothing is let go of: it waits for Enter.
+    me.orders("Switch tab");
+    me.sees("Switch tab");
+    me.holding(Modifiers::shift(), |_| {});
+    me.sees("Switch tab");
+    me.key("escape");
+
+    me.press("Terminal");
+    me.types(&says_42("first"));
+    me.key("enter");
+    me.sees("first-42");
+    me.press("New terminal");
+    me.types(&says_42("second"));
+    me.key("enter");
+    me.sees("second-42");
+    me.holding(Modifiers::control(), |me| me.key("ctrl-tab"));
+    me.sees("first-42");
 }

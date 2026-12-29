@@ -36,10 +36,12 @@ pub use found::{
     Found, found, found_group, found_line, found_separator, row_action, row_icon, row_mark,
     row_more,
 };
-pub use ground_picker::{Background, GroundPicker, GroundTiles, ground_picker, ground_tiles};
+pub use ground_picker::{
+    Background, GroundPicker, GroundTiles, ground_picker, ground_tiles, motion_toggle,
+};
 pub use list_row::{ACTS, ListRow, YIELDS, list_row};
 pub use meter::{Meter, meter};
-pub use movable::movable;
+pub use movable::{Carried, movable};
 pub use notice::{Notice, more_notices, notice, notices};
 pub use page::{Page, page, page_body};
 pub use palette::{Palette, palette};

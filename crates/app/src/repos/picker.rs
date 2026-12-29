@@ -144,7 +144,9 @@ type RepoPick = Rc<dyn Fn(RepoScope, &mut Window, &mut App)>;
 fn repo_menu_label(w: View, scope: &RepoScope, allow_all: bool, in_mission: bool) -> String {
     match scope {
         RepoScope::Workspace => "All repos".into(),
-        RepoScope::Follow if in_mission && allow_all && w.session_repos().len() >= 2 => {
+        RepoScope::Follow | RepoScope::All
+            if in_mission && allow_all && w.session_repos().len() >= 2 =>
+        {
             "Mission repos".into()
         }
         _ => match scope.resolve(w) {

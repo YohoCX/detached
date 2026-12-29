@@ -471,6 +471,7 @@ impl TabGroupRenderer for Group {
             .drop
             .get()
             .filter(|(n, _)| *n == node && cx.has_active_drag());
+        let area = self.0.clone();
         let fit = self.1.clone();
         let drop_fit = self.1.clone();
         div()
@@ -484,9 +485,12 @@ impl TabGroupRenderer for Group {
             .map(|d| {
                 let c = colors(cx);
                 d.relative()
-                    .on_drag_move::<panes::Drag>(move |e, w, _| {
+                    .on_drag_move::<panes::Drag>(move |e, w, cx| {
                         let inside = e.bounds.contains(&e.event.position);
-                        let next = inside.then(|| (node, panes::zone(e.bounds, e.event.position)));
+                        let area = area.upgrade().filter(|_| inside);
+                        let splits = area.is_some_and(|a| panes::splits(a.read(cx), node, cx));
+                        let zone = panes::zone(e.bounds, e.event.position);
+                        let next = inside.then_some((node, zone.filter(|_| splits)));
                         let clear = !inside && fit.drop.get().is_some_and(|(n, _)| n == node);
                         if (inside || clear) && fit.drop.replace(next) != next {
                             w.refresh();

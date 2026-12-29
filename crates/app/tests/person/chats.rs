@@ -16,6 +16,7 @@ fn three(place: Place) -> Person {
         begins(&mut me, repo, &format!("{name}\nfake: say {name} is done"));
         me.hears(&format!("{name} is done"));
     }
+    me.sees("Working 0");
     me
 }
 
@@ -426,6 +427,61 @@ fn what_is_written_over_an_ended_chat_goes_with_it() {
     me.sees("What should we work on");
     let look = me.stands_still();
     assert!(!look.holds("Not sent yet"), "{}", look.describe());
+}
+
+#[test]
+fn a_mission_is_dragged_only_among_those_that_stand_alike() {
+    let me = &mut three(Place::Here);
+    me.goes_to("First");
+    me.says("Look\nfake: ask Bash {\"command\":\"echo hi\"}");
+    me.sees("Allow once");
+    me.goes_to("Second");
+    me.sees("Needs you 1");
+    me.sees_over("First", "Third");
+    me.sees_over("Third", "Second");
+    me.drags_to("Third", "First");
+    me.stands_still();
+    me.sees_over("Third", "Second");
+    me.drags_to("Second", "Third");
+    me.sees_over("Second", "Third");
+    me.sees_over("First", "Second");
+}
+
+#[test]
+fn alt_and_an_arrow_go_through_missions_and_chats() {
+    let me = &mut three(Place::Here);
+    for name in ["Zebra", "Giraffe"] {
+        chats(me, &format!("{name} question\nfake: say {name} answer"));
+        me.hears(&format!("{name} answer"));
+    }
+    let is_at = |me: &mut Person, name: &str| me.comes_to(name, |l| l.said(name) == 1);
+    me.goes_to("Third");
+    is_at(me, "Third");
+    me.goes_to("Home");
+    me.key("alt-down");
+    is_at(me, "Third");
+
+    me.goes_to("First");
+    is_at(me, "First");
+    let top = |me: &mut Person, name: &str| me.place_of(&format!("{name} question")).y;
+    let last = match top(me, "Zebra") < top(me, "Giraffe") {
+        true => "Giraffe answer",
+        false => "Zebra answer",
+    };
+    me.keys_at_once(&["alt-down", "alt-down"]);
+    me.hears(last);
+
+    me.goes_to("First");
+    me.says("Look\nfake: wait gate");
+    me.press("Working 1");
+    me.sees_no("Third");
+    me.goes_to("Home");
+    // The menu goes away, and its filter with it.
+    me.key("secondary-2");
+    me.key("alt-down");
+    is_at(me, "First");
+    me.key("alt-down");
+    is_at(me, "Third");
 }
 
 everywhere!(an_empty_chat_is_there_once_and_can_be_ended, |place| {

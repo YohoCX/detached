@@ -679,3 +679,54 @@ fn a_check_stays_in_its_field_until_its_machine_has_it() {
     me.press("Use it");
     me.has_set("Check", "make check");
 }
+
+everywhere!(an_account_of_git_is_of_the_same_server, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let at = common::repo(sb, "api");
+        let url = "https://git.example/shop/api.git";
+        sb.git(&at, &["remote", "add", "origin", url]);
+        for (label, base_url) in [
+            ("Upper", "https://GIT.EXAMPLE"),
+            ("Other", "https://mygit.example"),
+        ] {
+            let account = AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                label: label.into(),
+                base_url: base_url.into(),
+                username: "dev".into(),
+                token: Some("t".into()),
+            };
+            api::save_account(&sb.state, account).unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Settings…");
+    me.has_set("Git over https, git.example", "Automatic");
+    me.press_by("Git over https, git.example", "Account");
+    me.sees("Upper");
+    me.sees_no("Other");
+    me.press("Upper");
+    me.has_set("Git over https, git.example", "Upper");
+});
+
+#[test]
+fn a_search_reaches_every_setting_with_the_keys() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.taps_shift_twice();
+    me.types("agent");
+    me.sees("Installed agents");
+    me.press_line("Repositories");
+    me.sees("Agents may work here");
+    me.key("/");
+    me.types("git");
+    me.comes_to("Updates", |look| look.buttons("Updates") == 1);
+    me.key("escape");
+    me.types("worktree");
+    me.sees("Adopt worktrees");
+    me.key("down");
+    me.key("enter");
+    me.sees("New worktree");
+    me.sees_no("Workspaces");
+}

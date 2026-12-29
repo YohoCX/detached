@@ -17,11 +17,11 @@ use kit::controls::{Button, FieldEvent, FieldState, button, keys, search};
 use kit::patterns::{ListRow, empty, list_row, said, setting, settings, settings_page};
 use kit::tokens::{height, radius, space};
 
-use super::chord::{conflict, disjoint_scopes, format_recorded, key_name, matches_chord, strokes};
+use super::chord::{conflict, disjoint_scopes, format_recorded, key_name};
 use super::terminal::{reaches_terminal, toggle_terminal_keys};
 use super::{
-    Bound, Chord, DoubleShift, Keys, MAC, Platform, bind_config, bindings_for, chord_for, format,
-    keys_for, parse,
+    Bound, Chord, DoubleShift, Keys, MAC, Platform, Query, bind_config, bindings_for, chord_for,
+    format, keys_for, parse,
 };
 use crate::actions::{self, Action};
 use crate::util::shorten_home;
@@ -343,30 +343,6 @@ fn clash(other: &str, keys: &Chord) -> String {
     format!("{title} has {}", format(keys, MAC))
 }
 
-/// What the search asks for: words, and the keys they may name.
-struct Query {
-    words: String,
-    strokes: Option<Vec<String>>,
-}
-
-impl Query {
-    fn new(words: &str) -> Self {
-        let words = words.trim().to_lowercase();
-        let strokes = parse(&words, MAC).map(|c| strokes(&c));
-        Self { words, strokes }
-    }
-
-    fn finds(&self, a: &Action, bound: Option<&Bound>) -> bool {
-        self.words.is_empty()
-            || a.title.to_lowercase().contains(&self.words)
-            || a.id.to_lowercase().contains(&self.words)
-            || bound.is_some_and(|b| {
-                (b.visible.iter().filter(|(id, _)| *id == a.id))
-                    .any(|(_, c)| matches_chord(c, &self.words, self.strokes.as_deref(), MAC))
-            })
-    }
-}
-
 fn id(part: &str, action: &str) -> SharedString {
     format!("keymap.{part}.{action}").into()
 }
@@ -514,7 +490,7 @@ impl Render for Page {
             .into_iter()
             .filter_map(|group| {
                 let rows: Vec<_> = (all.iter().map(|(a, _)| *a))
-                    .filter(|a| a.group == group && query.finds(a, cx.try_global::<Bound>()))
+                    .filter(|a| a.group == group && query.finds(a, cx))
                     .map(|a| self.row(a, cx))
                     .collect();
                 let title = match group {

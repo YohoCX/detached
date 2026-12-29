@@ -198,6 +198,8 @@ pub struct Palette {
     sel: usize,
     /// The row somebody lit; without one the first is.
     picked: Option<Chosen<String>>,
+    /// Those that Switch tab goes through.
+    tabs: Vec<Item>,
     return_focus: Option<FocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
@@ -280,8 +282,8 @@ impl Palette {
             reg("vcs.popup", Mode::Vcs),
             reg("file.recent", Mode::Recent),
             reg("session.switch", Mode::Session),
-            actions::register(cx, "tabs.switcher", |_, cx| open_tabs(1, cx)),
-            actions::register(cx, "tabs.switcherBack", |_, cx| open_tabs(-1, cx)),
+            actions::register(cx, "tabs.switcher", |w, cx| open_tabs(1, w, cx)),
+            actions::register(cx, "tabs.switcherBack", |w, cx| open_tabs(-1, w, cx)),
         ];
         Palette {
             scope: Workspace::get(cx).scope().id().clone(),
@@ -289,6 +291,7 @@ impl Palette {
             input,
             sel: 0,
             picked: None,
+            tabs: Vec::new(),
             return_focus: None,
             from_terminal: false,
             files: vec![],
@@ -351,8 +354,11 @@ impl Palette {
         }
         if mode == Some(Mode::Tabs) {
             if previous != mode {
+                let (tabs, at) = crate::dock::tabs_at_hand(window, cx);
+                let tabs = tabs.into_iter().map(|(id, title)| Item::Tab(title, id));
+                self.tabs = tabs.collect();
                 let rows = self.rows(window, cx);
-                self.pick(crate::dock::focused_tabs(cx).1, &rows, cx);
+                self.pick(at, &rows, cx);
             }
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
@@ -382,19 +388,18 @@ impl Palette {
             self.mr = None;
             self.picked = None;
         }
+        let (repos, rev) = super::source(&repo_scope, cx);
         if matches!(
             self.mode,
             Some(Mode::File | Mode::Recent | Mode::Everywhere)
         ) {
-            let repo = (self.mode == Some(Mode::File))
-                .then(|| repo_scope.resolve(Workspace::get(cx)).map(String::from))
-                .flatten();
+            let only = (self.mode == Some(Mode::File)).then(|| repos.clone());
             let recent = nav::recent(cx);
             self.recent_load = Some(cx.spawn(async move |this, cx| {
                 let recent = recent
                     .await
                     .into_iter()
-                    .filter(|l| repo.as_ref().is_none_or(|r| r == &l.repo))
+                    .filter(|l| only.as_ref().is_none_or(|all| all.contains(&l.repo)))
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
@@ -404,12 +409,12 @@ impl Palette {
             }));
         }
         let w = Workspace::get(cx);
-        let placeholder = match (self.mode, repo_scope.resolve(w)) {
-            (Some(Mode::File), Some(repo)) => {
-                let (_, rev) = super::source(&repo_scope, cx);
+        let placeholder = match (self.mode, repos.as_slice()) {
+            (Some(Mode::File), [repo]) => {
                 format!("Files in {}", at_rev(w.name_of(repo), rev.as_deref()))
             }
-            (Some(Mode::File), None) => format!("Files in {}", w.session_name()),
+            (Some(Mode::File), _) if repo_scope.is_workspace() => "Files in all repos".into(),
+            (Some(Mode::File), _) => format!("Files in {}", w.session_name()),
             (Some(Mode::Recent), _) => "Recent files".into(),
             (Some(Mode::Everywhere), _) => format!("Search in {}", w.session_name()),
             (Some(Mode::Action), _) => "Find an action".into(),

@@ -13,6 +13,7 @@ use crate::git::{
 };
 use crate::search::{find, quick};
 use crate::sessions::Workset;
+use crate::sessions::acceptance::stray;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::types::*;
@@ -453,8 +454,18 @@ pub fn commit_subjects(s: &AppState, repo: &str, shas: &[String]) -> Result<Vec<
     logs::commit_subjects(&s.env(), Path::new(repo), shas)
 }
 
-pub fn branches_containing(s: &AppState, repo: &str, sha: &str) -> Result<Vec<String>> {
-    logs::branches_containing(&s.env(), Path::new(repo), sha)
+/// None for the head of a `worktree` that never got commits of its own.
+pub fn branches_containing(
+    s: &AppState,
+    repo: &str,
+    sha: &str,
+    worktree: Option<&str>,
+) -> Result<Vec<String>> {
+    let (env, repo) = (s.env(), Path::new(repo));
+    match worktree.is_some_and(|at| !stray::has_work(&env, repo, Path::new(at))) {
+        true => Ok(vec![]),
+        false => logs::branches_containing(&env, repo, sha),
+    }
 }
 
 pub fn merge_base(s: &AppState, repo: &str, a: &str, b: &str) -> Result<String> {

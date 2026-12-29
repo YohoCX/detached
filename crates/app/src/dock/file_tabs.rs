@@ -6,6 +6,8 @@ use kernel::doc::Doc;
 use kernel::own::{own, owned};
 use kernel::workspace::Workspace;
 
+use crate::pages;
+
 use super::held::{self, Held};
 use super::{DocTab, Layouts, doc_kind, hooks, layout_key, panes, tool_doc};
 
@@ -146,18 +148,11 @@ fn strip(window: &mut Window, cx: &mut App) -> (Vec<Entity<DocTab>>, usize) {
     (tabs, at)
 }
 
-/// Goes to a file next to the one in sight; false when the files do not have the keyboard.
-pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
-    if !has_keyboard(cx) {
-        return false;
-    }
-    let (tabs, at) = strip(window, cx);
-    if tabs.len() < 2 {
-        return false;
-    }
-    let at = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
-    select_file(&tabs[at], window, cx);
-    true
+/// The files that have the keyboard; none when their page is not in front.
+pub(super) fn at_hand(window: &mut Window, cx: &mut App) -> Option<(Vec<Entity<DocTab>>, usize)> {
+    let doc = file(cx).filter(|_| has_keyboard(cx))?.read(cx).doc.clone();
+    let here = pages::is_open(pages::MISSION, window, cx) || hooks::on_file_page(&doc, window, cx);
+    here.then(|| strip(window, cx))
 }
 
 /// Moves the file in sight one place along its strip; false when the files do not have the keyboard.

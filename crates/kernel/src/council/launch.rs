@@ -95,7 +95,7 @@ fn same(
 
 /// Whether the run that began with `x` answers `w`.
 fn same_run(w: &Want<'_>, x: &Started) -> bool {
-    let seats: Vec<_> = x.seats.iter().map(|s| s.role.clone()).collect();
+    let seats = seats::names(&x.seats);
     let (how, who) = ((&*x.mode, x.depth), (&*seats, &x.who));
     same(w, how, who, x.ask.as_ref(), &x.subject)
 }
@@ -208,12 +208,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
     let core = crate::core(cx).clone();
     let codex = mode::default_secondary(&config(cx));
     let at_repo = repo.clone();
-    let made = blocking::run(cx, move || {
-        let s = run::start_of(&core, &act, &at_repo)?;
-        let roster = seats::seated(&core, &s)?.roster;
-        let seats: Vec<String> = roster.into_iter().map(|seat| seat.role).collect();
-        Ok::<_, detached_core::error::Error>((s, seats))
-    });
+    let made = blocking::run(cx, move || run::start_of(&core, &act, &at_repo));
     let rounds = super::rounds_in(
         cx,
         crate::calls::Scope::local(scope.workspace.clone()),
@@ -233,11 +228,12 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
         cx,
         || Err(CANCELLED.into()),
         async move |cx| {
-            let (mut s, seats) = made.await.map_err(|e| e.to_string())?;
+            let mut s = made.await.map_err(|e| e.to_string())?;
             s.codex = codex;
             s.session = cx.update(|cx| me.read(cx).who.workset.as_ref().map(|(_, id)| id.clone()));
             let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
             let pv = pv.await.map_err(|e| e.to_string())?.sound()?;
+            let seats = pv.finders();
             s.head = Some(pv.subject.head_sha.clone());
             let task = run::task_of(&s);
             if let Some((id, result)) = cx.update(|cx| {

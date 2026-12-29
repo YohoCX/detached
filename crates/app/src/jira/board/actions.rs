@@ -304,7 +304,7 @@ impl JiraView {
                 key.clone(),
                 OptimisticStatus {
                     status_id: tr.to_status_id.clone(),
-                    status: tr.to_status.clone(),
+                    status: tr.leads_to().to_owned(),
                     category: tr.to_category,
                     applied: false,
                 },
@@ -322,7 +322,7 @@ impl JiraView {
             },
         );
         let target_status_id = tr.to_status_id.clone();
-        let target_status = tr.to_status.clone();
+        let target_status = tr.leads_to().to_owned();
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {

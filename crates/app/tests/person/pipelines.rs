@@ -5,6 +5,7 @@ use gpui_kit::{point, px};
 use kernel::workspace::Workspace;
 use serde_json::json;
 
+use crate::common;
 use crate::hand::{Look, Person, Place, everywhere};
 use crate::reviews::{self, sent};
 
@@ -537,6 +538,31 @@ fn a_log_over_the_page_scrolls_with_the_keyboard() {
     me.key("left");
     me.sees("Current branch");
 }
+
+everywhere!(
+    a_branch_that_is_nowhere_else_runs_a_pipeline_of_main,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let (forge, _) = common::make_forge(sb, &sb.path("repos"));
+            sb.git(&sb.path("repos/gitlab"), &["switch", "-qc", "local-only"]);
+            of = Some(forge);
+        });
+        let forge = of.unwrap();
+        me.goes_to("More");
+        me.goes_to("Pipelines");
+        me.press("Run…");
+        me.press("Repository");
+        me.press("gitlab");
+        me.sees("Add variable");
+        me.press_by("Add variable", "local-only");
+        me.press_line("main");
+        me.press("Run");
+        me.sees_no("Run pipeline");
+        let run = json!({ "ref": "main", "variables": [] });
+        assert_eq!(sent(&forge, "/pipeline"), [run]);
+    }
+);
 
 everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
     let (mut me, _forge, _) = reviews::servers(place, runs);

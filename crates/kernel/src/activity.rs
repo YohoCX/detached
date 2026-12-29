@@ -259,8 +259,7 @@ impl Activity {
             .chain(self.host_ops(scope).into_iter().flat_map(|(_, ops)| ops))
     }
 
-    /// A notice of one line. An ordinary one takes the place of the last, and a failure that of the
-    /// same one.
+    /// A notice of one line. An ordinary one takes the place of the last.
     pub fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         let n = Notice {
             window: workspace::window(cx),
@@ -268,18 +267,25 @@ impl Activity {
             title: text.into(),
             ..Notice::default()
         };
-        let mut last = n.clone();
-        let before = self.notices.iter().find(|old| {
-            last.id = old.id;
-            if !error {
-                last.title.clone_from(&old.title);
-            }
-            **old == last
-        });
-        if let Some(id) = before.map(|old| old.id) {
-            self.dismiss(id, cx);
+        if !error {
+            self.take_place(&n, true, cx);
         }
         self.notify(n, cx);
+    }
+
+    /// Drops the notice that is the same as `n`, whatever its words are with `any_title`.
+    fn take_place(&mut self, n: &Notice, any_title: bool, cx: &mut Context<Self>) {
+        let old = self.notices.iter().find(|old| {
+            let mut n = n.clone();
+            n.id = old.id;
+            if any_title {
+                n.title.clone_from(&old.title);
+            }
+            **old == n
+        });
+        if let Some(id) = old.map(|old| old.id) {
+            self.dismiss(id, cx);
+        }
     }
 
     pub fn log_loaded(&self) -> bool {
@@ -392,7 +398,7 @@ impl Activity {
         }
     }
 
-    /// Adds `n` with a fresh id; info notices go away after 6 s, warnings and failures stay until dismissed.
+    /// Adds `n` with a fresh id, a failure in place of the same one; info notices go away after 6 s, warnings and failures stay until dismissed.
     pub fn notify(&mut self, n: Notice, cx: &mut Context<Self>) -> u64 {
         self.notify_with_details(n, None, cx)
     }
@@ -408,6 +414,10 @@ impl Activity {
         let id = self.last_notice;
         n.id = id;
         n.window = workspace::window(cx);
+        let failed = n.level == Level::Error || n.signal == Some(ToastSignal::Fail);
+        if failed {
+            self.take_place(&n, false, cx);
+        }
         // What can be brought back is told by its name, which may be the words of a prompt.
         let acts = |(_, action): &(String, ToastAction)| {
             use ToastAction::{BringBack, BringBackChat};
@@ -423,7 +433,7 @@ impl Activity {
                 .join("\n");
             self.record(n.level, text, cx);
         }
-        let auto_ms = if n.level == Level::Error || n.signal == Some(ToastSignal::Fail) {
+        let auto_ms = if failed {
             0
         } else {
             n.duration_ms

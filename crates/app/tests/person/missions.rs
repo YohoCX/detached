@@ -10,7 +10,7 @@ use kernel::workspace::Workspace;
 
 use crate::common;
 use crate::common::mission::{topic, workspace};
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(
@@ -383,6 +383,22 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+#[test]
+fn no_tip_comes_over_the_menu_of_a_mission() {
+    let me = &mut Person::at(Place::Here, |sb| _ = topic(sb, &["api"]));
+    let has_tip = |look: &Look| {
+        let is_tip = |words: &str| words.starts_with("Retry payments\n");
+        let mut texts = look.texts.iter();
+        texts.any(|t| t.visible() && is_tip(t.text()))
+    };
+    me.points_at("Retry payments");
+    me.comes_to("its tip", has_tip);
+    me.menu_of("Retry payments");
+    me.sees("Archive");
+    me.waits(1);
+    assert!(!has_tip(&Look::of(&mut me.cx)));
+}
 
 #[test]
 fn a_failed_check_in_add_repository_stops_checking_and_clears_when_mended() {
