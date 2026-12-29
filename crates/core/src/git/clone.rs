@@ -1,6 +1,6 @@
 //! Cloning a repository from a link into a folder.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, run};
@@ -29,7 +29,10 @@ pub(crate) fn clone(
         let folder = parent.display();
         return Err(Error::Other(format!("There is no folder {folder}")));
     }
-    let to = parent.join(name);
+    let to = parent.to_str().map_or_else(
+        || parent.join(name),
+        |p| PathBuf::from(crate::any_path::join(p, name)),
+    );
     if to.exists() {
         return Err(Error::Other(format!("{} is there already", to.display())));
     }

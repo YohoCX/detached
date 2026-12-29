@@ -1,5 +1,6 @@
 //! What other verticals call to check out.
 
+use detached_core::any_path;
 use detached_core::error::{Error, Result};
 use detached_core::git::error_summary;
 use detached_core::types::CheckoutResult;
@@ -24,8 +25,6 @@ use kernel::repo::Repo;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::controls::Button;
-
-use crate::util::in_folder;
 
 /// Moves the branch of `repo` forward to what its server has, and says how it went.
 pub(crate) fn pull(repo: String, cx: &mut App) {
@@ -213,27 +212,49 @@ pub(crate) fn workspace_then(
 
 /// Takes a repository off the list, or a whole added folder, with `Undo` in the notice.
 pub(super) fn take_off(scope: &Scope, path: String, cx: &mut App) {
-    let folder = is_added(scope, &path, cx);
+    let trimmed = any_path::trimmed(&path).to_owned();
     let w = Workspace::get(cx);
     let workspace = scope.id().workspace.clone();
     let settings = Settings::in_scope(cx, scope.id());
-    let within = |paths: Vec<String>| paths.into_iter().filter(|p| in_folder(p, &path));
+    let of = settings.and_then(|s| s.workspaces.iter().find(|w| w.id == workspace));
+    let stored = of.and_then(|w| {
+        w.folders
+            .iter()
+            .find(|f| any_path::trimmed(f) == trimmed)
+            .cloned()
+    });
+    let folder = stored.is_some();
+    let also_held = folder
+        && of.is_some_and(|w| {
+            w.folders
+                .iter()
+                .any(|f| any_path::trimmed(f) != trimmed && any_path::inside(&trimmed, f).is_some())
+        });
+    let within = |paths: Vec<String>| {
+        let root = trimmed.clone();
+        paths
+            .into_iter()
+            .filter(move |p| any_path::inside(p, &root).is_some())
+    };
     let locked = settings.map(|s| detached_core::knowledge::paths(s, &workspace));
-    let out = settings.and_then(|s| s.workspaces.iter().find(|w| w.id == workspace));
-    let out = out.filter(|_| folder).map(|w| w.excluded_repos.clone());
+    let out = of.filter(|_| folder).map(|w| w.excluded_repos.clone());
     let left = within(out.unwrap_or_default()).map(WorkspaceEdit::ExcludeRepo);
     let lock = within(locked.unwrap_or_default()).map(|path| WorkspaceEdit::SetReadOnly {
         path,
         read_only: true,
     });
-    let back = match (folder, path.clone()) {
-        (true, path) => WorkspaceEdit::AddFolder(path),
-        (false, path) => WorkspaceEdit::IncludeRepo {
+    let mut undo = Vec::new();
+    if folder {
+        undo.push(WorkspaceEdit::AddFolder(trimmed.clone()));
+    }
+    if !folder || also_held {
+        undo.push(WorkspaceEdit::IncludeRepo {
             workspace: workspace.clone(),
-            path,
-        },
-    };
-    let undo = [back].into_iter().chain(left).chain(lock).collect();
+            path: trimmed.clone(),
+        });
+    }
+    undo.extend(left);
+    undo.extend(lock);
     let undo = ToastAction::EditWorkspace {
         scope: scope.id().clone(),
         edits: undo,
@@ -244,8 +265,24 @@ pub(super) fn take_off(scope: &Scope, path: String, cx: &mut App) {
         duration_ms: Some(10_000),
         ..Notice::default()
     };
-    workspace_then(scope, off(path, folder), cx, |_, cx| {
-        kernel::activity::notify(said, cx);
+    let mut edits = Vec::new();
+    if let Some(folder_path) = stored {
+        edits.push(WorkspaceEdit::RemoveFolder(folder_path));
+    }
+    if !folder || also_held {
+        edits.push(WorkspaceEdit::ExcludeRepo(trimmed));
+    }
+    let scope = scope.clone();
+    kernel::spawn(cx, async move |cx| {
+        for edit in edits {
+            let done = cx.update(|cx| scope.edit_workspace(cx, edit));
+            if let Err(error) = done.await {
+                return cx.update(|cx| kernel::activity::say(error.to_string(), true, cx));
+            }
+        }
+        cx.update(|cx| {
+            kernel::activity::notify(said, cx);
+        });
     })
     .detach();
 }
@@ -257,20 +294,6 @@ pub(super) fn relocate(scope: &Scope, path: String, now: String, cx: &mut App) {
         to: now,
     };
     kernel::calls::edit_workspaces(scope.id(), vec![edit], cx);
-}
-
-/// Whether the folder at `path` was added itself, not found in an added one.
-fn is_added(scope: &Scope, path: &str, cx: &App) -> bool {
-    let all = Settings::in_scope(cx, scope.id()).map_or(&[][..], |s| &s.workspaces);
-    let of = all.iter().find(|w| w.id == scope.id().workspace);
-    of.is_some_and(|w| w.folders.iter().any(|f| f == path))
-}
-
-fn off(path: String, folder: bool) -> WorkspaceEdit {
-    match folder {
-        true => WorkspaceEdit::RemoveFolder(path),
-        false => WorkspaceEdit::ExcludeRepo(path),
-    }
 }
 
 pub(crate) fn cancel_selection(cx: &mut App) {

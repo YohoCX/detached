@@ -21,7 +21,7 @@ pub const MRS: Policy<Listed> = Policy {
     fresh_for: Some(FRESH),
     poll: Some((
         Duration::from_secs(60),
-        |l| matches!(l, Some(Listed::Mrs(mrs)) if !mrs.is_empty()),
+        |l| !matches!(l, Some(Listed::Mrs(mrs)) if mrs.is_empty()),
     )),
 };
 

@@ -25,13 +25,9 @@ pub fn open(scope: Scope, path: PathBuf, window: &mut Window, cx: &mut App) {
     let host = crate::remote::host_for(scope.id(), cx)
         .map(|host| host.name)
         .unwrap_or_else(|| "the connected host".into());
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |file| file.to_string_lossy().into_owned());
-    let source = Source {
-        session,
-        path: path.to_string_lossy().into_owned(),
-    };
+    let path = path.to_string_lossy().into_owned();
+    let name = detached_core::any_path::base_name(&path).to_owned();
+    let source = Source { session, path };
     let view = cx.new(|_| Sheet {
         scope,
         source,
