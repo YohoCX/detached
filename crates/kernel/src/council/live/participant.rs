@@ -33,6 +33,7 @@ impl Council {
         let (provider, model) = mode::provider(&l.model);
         let mut spec = Spec::new(provider, &l.cwd.display().to_string(), kind);
         (spec.model, spec.effort) = (model.map(String::from), Some(l.effort.clone()));
+        spec.effort.take_if(|e| e.is_empty());
         spec.council = true;
         spec.mode = match (trusted, is_scout) {
             (_, true) => debate::scout_mode(provider).as_str(),

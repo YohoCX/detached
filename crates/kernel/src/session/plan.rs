@@ -577,25 +577,58 @@ pub fn task_title(cx: &App, worker: EntityId) -> Option<String> {
     Some(runs.find(does)?.title.clone())
 }
 
-/// The lead goes on as conversation `new`.
-pub(super) fn lead_moved(
-    cx: &mut App,
-    owner: Option<Owner>,
-    old: String,
-    new: String,
-) -> Task<Result<()>> {
-    let Some(owner) = owner else {
+/// The lead goes on as the conversation of `s`.
+pub(super) fn lead_moved(cx: &mut App, s: &Session, old: String) -> Task<Result<()>> {
+    let (Some(owner), Some(new)) = (s.who.workset.clone(), lead(s)) else {
         return Task::ready(Ok(()));
     };
     let led = |c: &&mut Control| c.lead.as_ref() == Some(&old);
     for run in plans_mut(cx).runs.values_mut().filter(led) {
-        run.lead = Some(new.clone());
+        run.lead = Some(new.id.clone());
     }
     change(cx, &owner, move |list| {
         if let Some(lead) = list.lead.as_mut().filter(|l| l.id == old) {
-            lead.id = new;
+            *lead = new;
         }
     })
+}
+
+/// Tasks that start from now on take the model and the effort of `s`, when it leads them.
+pub(super) fn lead_works_on(s: &Session, cx: &mut App) {
+    let owner = (s.who.workset.clone()).filter(|_| s.spec.session_chat && !s.is_mirror());
+    let (Some(owner), Some(now)) = (owner, lead(s)) else {
+        return;
+    };
+    let (core, (ws, id)) = (crate::core(cx).clone(), owner.clone());
+    let saved = blocking::run(cx, move || {
+        let other = |l: &Lead| l.id == now.id && (&l.model, &l.effort) != (&now.model, &now.effort);
+        if !tasks::list(&core, &ws, &id)?
+            .lead
+            .as_ref()
+            .is_some_and(other)
+        {
+            return Ok(false);
+        }
+        tasks::change(&core, &ws, &id, |list| {
+            if let Some(lead) = list.lead.as_mut().filter(|l| l.id == now.id) {
+                (lead.model, lead.effort) = (now.model, now.effort);
+            }
+            Ok(true)
+        })
+        .map(|(_, saved)| saved)
+    });
+    crate::spawn(cx, async move |cx| {
+        let saved: Result<bool> = saved.await;
+        cx.update(|cx| match saved {
+            Ok(true) => changed(cx, &owner),
+            Ok(false) => {}
+            Err(e) => {
+                let text = format!("The tasks do not know the new model of their chat. {e}");
+                crate::activity::background(text, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The title of a task at work in one of `homes`, or in any of the mission's.

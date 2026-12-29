@@ -18,9 +18,9 @@ use tempfile::TempDir;
 use crate::adapters::{self, Cli, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
-    self, Account, Answer, Ask, Backend, Caps, Choice, Config, ContextPart, Event, Events, Exit,
-    Failure, Kind, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
-    SlashCommand, Spec, SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
+    self, Account, Answer, Ask, Backend, Caps, Choice, Config, Event, Events, Exit, Failure, Kind,
+    Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting, SlashCommand, Spec,
+    SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::os;
@@ -29,6 +29,7 @@ use crate::skills::{self, Skill, Source};
 use crate::state::AppState;
 
 mod asks;
+mod context;
 mod env;
 mod error;
 pub(crate) mod history;
@@ -356,10 +357,9 @@ fn start_in(
         .map(|m| m.efforts.clone())
         .unwrap_or_default();
     let mut effort = spec.effort.as_deref().unwrap_or_default();
-    if spec.validate_choices
-        && !effort.is_empty()
+    if !effort.is_empty()
         && (!efforts.iter().any(|e| e == effort)
-            || live.0.call(effort_request(effort), wait())?.is_err())
+            || spec.validate_choices && live.0.call(effort_request(effort), wait())?.is_err())
     {
         effort = "";
     }
@@ -910,6 +910,9 @@ impl backend::Session for Live {
                     return Err(format!("The agent reported mode {mode}."));
                 }
                 c.configure(id, value, seq);
+                if id == "model" && !c.lacks(Piece::Context) {
+                    c.ask_context(None, |_| {});
+                }
                 Ok(())
             });
             if let Err(e) = &result
@@ -1495,27 +1498,7 @@ impl Client {
                 late(&c, false);
             }
         });
-        self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
-            match r {
-                Ok(u) => {
-                    let parts = u["categories"].as_array().into_iter().flatten();
-                    let parts = parts
-                        .filter(|p| p["name"] != "Free space")
-                        .map(|p| ContextPart {
-                            name: text(&p["name"]),
-                            tokens: p["tokens"].as_u64().unwrap_or_default(),
-                        });
-                    c.update(Update::Usage {
-                        used: u["totalTokens"].as_u64().unwrap_or_default(),
-                        size: u["maxTokens"].as_u64().unwrap_or_default(),
-                        cost: total_cost,
-                        parts: parts.collect(),
-                    });
-                }
-                Err(e) => c.lost(&e, Piece::Context),
-            }
-            ended(c, true);
-        });
+        self.ask_context(total_cost, move |c| ended(c, true));
     }
 
     fn limits(&self, wait: Duration) {
@@ -1569,6 +1552,7 @@ fn model(m: &Value) -> Model {
             .into(),
         auto: m["supportsAutoMode"] == true,
         efforts: efforts.map(text).collect(),
+        images: None,
     }
 }
 

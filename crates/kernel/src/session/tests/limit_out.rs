@@ -9,7 +9,7 @@ use super::*;
 use crate::chat::{Chat, State as ChatState};
 
 /// A chat whose turn a limit stopped, and when that resets.
-fn limited(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Chat>, u64) {
+pub(super) fn limited(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Chat>, u64) {
     std::fs::write(
         f.dir.path().join("claude-config/fake.json"),
         r#"{"lacks":["get_usage"]}"#,
@@ -22,7 +22,7 @@ fn limited(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Chat>, u
     (chat, until * 1000)
 }
 
-fn out_until(chat: &Entity<Chat>, cx: &App) -> Option<u64> {
+pub(super) fn out_until(chat: &Entity<Chat>, cx: &App) -> Option<u64> {
     chat.read(cx).current()?.read(cx).limited_until()
 }
 
@@ -44,7 +44,7 @@ fn said(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Vec<String> {
     current(chat, cx).read_with(cx, |s, _| lines(&s.items))
 }
 
-fn waits(chat: &Entity<Chat>, cx: &mut TestAppContext) -> bool {
+pub(super) fn waits(chat: &Entity<Chat>, cx: &mut TestAppContext) -> bool {
     current(chat, cx).read_with(cx, |s, _| s.waits_for_reset())
 }
 

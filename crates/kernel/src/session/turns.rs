@@ -61,8 +61,11 @@ impl Session {
             self.queue.push_back(submission);
             return cx.notify();
         }
-        let own = submission.prompt.text.starts_with('/') && !self.renewal.leaves;
-        if !own && self.start_fresh(cx) {
+        if self.hands_over(&submission.prompt.text, cx) {
+            self.hand_over(cx);
+            return self.queue.push_front(submission);
+        }
+        if !submission.prompt.text.starts_with('/') && self.start_fresh(cx) {
             return self.queue.push_front(submission);
         }
         if let Some(id) = &self.id {

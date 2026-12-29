@@ -299,7 +299,7 @@ pub fn archived_at(
 fn entries(cx: &App) -> impl Iterator<Item = (&String, &Entry, &Home, &'static Provider)> {
     index(cx).into_iter().flatten().filter_map(|(id, e)| {
         let home = e.home.as_ref().filter(|_| !e.archived)?;
-        let p = home.provider.as_deref().or(e.owner.as_deref())?;
+        let p = e.owner.as_deref().or(home.provider.as_deref())?;
         (!e.deleted_by.iter().any(|d| d == p)).then(|| (id, e, home, provider(p)))
     })
 }
