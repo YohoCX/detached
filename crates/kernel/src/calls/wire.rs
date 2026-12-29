@@ -447,6 +447,7 @@ impl Call {
     pub(crate) fn level(&self) -> u32 {
         match self {
             Self::GateLog { .. } => 3,
+            Self::EditForge { edit, .. } => edit.level(),
             Self::FileStamps { .. }
             | Self::Docs { .. }
             | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
@@ -753,11 +754,9 @@ pub(crate) fn closed() -> Error {
 }
 
 pub(super) fn response(id: u64, response: Response) -> Result<Reply> {
-    if response.id == id {
-        Ok(response.reply)
-    } else {
-        Err(invalid())
-    }
+    (response.id == id)
+        .then_some(response.reply)
+        .ok_or_else(invalid)
 }
 
 pub(crate) fn invalid() -> Error {

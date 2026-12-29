@@ -2589,7 +2589,8 @@ fn missing_adapter_names_installed_agents_page() {
     };
     sb.state.set_block(BLOCK, config).unwrap();
     let repo = sb.dir.path().display().to_string();
-    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let mut spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    spec.trusted = true;
     let err = Acp::default()
         .start(&sb.state, &spec, None, Box::new(|_| {}))
         .err()

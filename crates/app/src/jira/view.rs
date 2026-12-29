@@ -4,9 +4,11 @@ mod avatars;
 mod detail;
 mod keys;
 mod list;
+mod query;
 
 pub(super) use detail::IssueView;
 pub(super) use list::{assignee_initials, issue_menu, status_tone};
+use query::jql_of;
 
 use detached_core::jira::DEFAULT_JQL;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
@@ -61,26 +63,6 @@ pub(super) fn stale_error(id: &'static str, error: String) -> AnyElement {
         .pb(space::XS)
         .child(said(id, error, Tone::Bad))
         .into_any_element()
-}
-
-/// What is typed as a query: words are looked for in the text, a key and a query are taken as they are.
-fn jql_of(typed: &str) -> String {
-    let lower = typed.to_lowercase();
-    if typed.contains(['=', '~', '<', '>']) || lower.contains(" in (") || lower.contains("order by")
-    {
-        return typed.into();
-    }
-    let is_key = typed.split_once('-').is_some_and(|(project, n)| {
-        project.starts_with(|c: char| c.is_ascii_uppercase())
-            && (project.chars()).all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-            && !n.is_empty()
-            && n.chars().all(|c| c.is_ascii_digit())
-    });
-    if is_key {
-        return format!("key = {typed}");
-    }
-    let words = typed.replace(['"', '\\'], " ");
-    format!("text ~ \"{}\" ORDER BY updated DESC", words.trim())
 }
 
 pub struct JiraView {
@@ -703,24 +685,5 @@ impl Render for JiraView {
             ViewMode::List => (&self.jql_input, &self.focus),
         };
         filter_keys(root, filter, back)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::jql_of;
-
-    #[test]
-    fn words_a_key_and_a_query_are_each_looked_for_their_own_way() {
-        let found = |typed| jql_of(typed);
-        assert_eq!(found("DET-101"), "key = DET-101");
-        assert_eq!(found("status = Done"), "status = Done");
-        assert_eq!(found("project in (DET, OPS)"), "project in (DET, OPS)");
-        let words = "text ~ \"slow log in\" ORDER BY updated DESC";
-        assert_eq!(
-            found("slow \"log\" in"),
-            words.replace("log in", " log  in")
-        );
-        assert_eq!(found("slow log in"), words);
     }
 }

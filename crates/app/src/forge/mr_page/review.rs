@@ -1,6 +1,6 @@
 //! The review of a pull request that waits to be sent with its line comments.
 
-use detached_core::types::{self, MergeRequest, MrAction, MrState};
+use detached_core::types::{self, MergeRequest, MrAction, MrState, ReviewVerdict};
 use gpui_kit::{Context, Window};
 use kernel::ui_state;
 use serde::{Deserialize, Serialize};
@@ -20,12 +20,18 @@ pub(super) struct PendingReview {
     pub comments: Vec<types::ReviewComment>,
     #[serde(default)]
     pub summary: String,
+    #[serde(default)]
+    pub verdict: ReviewVerdict,
     pub attempted: bool,
 }
 
 impl PendingReview {
     pub fn matches(&self, mr: &MergeRequest) -> bool {
-        self.project == mr.target_project && self.base == mr.base_sha && self.head == mr.head_sha
+        self.can_send(mr) && self.head == mr.head_sha
+    }
+
+    pub fn can_send(&self, mr: &MergeRequest) -> bool {
+        self.project == mr.target_project && self.base == mr.base_sha
     }
 }
 
@@ -65,6 +71,7 @@ impl MrPage {
             head: head_sha,
             comments: Vec::new(),
             summary: String::new(),
+            verdict: ReviewVerdict::Comment,
             attempted: false,
         });
         if !pending.matches(mr) {
@@ -81,30 +88,60 @@ impl MrPage {
         true
     }
 
-    pub(super) fn submit_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mr) = self.mr.as_ref().filter(|m| m.state == MrState::Open) else {
+    pub(super) fn send_review(
+        &mut self,
+        verdict: ReviewVerdict,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mr) = self
+            .mr
+            .as_ref()
+            .filter(|m| !is_gitlab(m) && m.state == MrState::Open)
+        else {
             return;
         };
-        self.pending_review = ui_state::get(&self.review_key, cx);
-        let Some(pending) = &mut self.pending_review else {
-            return;
-        };
-        let body = self.review.read(cx).value().trim().to_string();
-        if self.busy || !pending.matches(mr) || body.is_empty() {
+        if self.busy {
             return;
         }
-        let action = MrAction::ReviewComments {
-            base_sha: pending.base.clone(),
-            head_sha: pending.head.clone(),
-            body: body.clone(),
-            comments: pending.comments.clone(),
+        self.pending_review = ui_state::get(&self.review_key, cx);
+        let body = self.review.read(cx).value().trim().to_string();
+        if verdict != ReviewVerdict::Approve && body.is_empty() {
+            return;
+        }
+        let (base_sha, head_sha, comments, saved) = match &mut self.pending_review {
+            Some(pending) => {
+                if !pending.can_send(mr) {
+                    return;
+                }
+                pending.attempted = true;
+                pending.summary = body.clone();
+                pending.verdict = verdict;
+                let saved = pending.clone();
+                ui_state::set(&self.review_key, &saved, cx);
+                (
+                    pending.base.clone(),
+                    pending.head.clone(),
+                    pending.comments.clone(),
+                    Some(saved),
+                )
+            }
+            None => {
+                if verdict == ReviewVerdict::Comment {
+                    return;
+                }
+                (mr.base_sha.clone(), mr.head_sha.clone(), Vec::new(), None)
+            }
         };
-        pending.attempted = true;
-        pending.summary = body.clone();
-        let saved = pending.clone();
-        let key = self.review_key.clone();
-        ui_state::set(&key, &saved, cx);
-        let (done, drafts) = (self.act(action, cx), self.drafts.clone());
+        let action = MrAction::ReviewComments {
+            base_sha,
+            head_sha,
+            body: body.clone(),
+            comments,
+            verdict,
+        };
+        let (key, drafts) = (self.review_key.clone(), self.drafts.clone());
+        let done = self.act(action, cx);
         let handle = window.window_handle();
         // It outlives the window: a review that went is not to be sent again.
         kernel::spawn_entity(cx, async move |this, cx| {
@@ -112,36 +149,48 @@ impl MrPage {
                 return;
             }
             cx.update(|cx| {
-                if ui_state::get::<PendingReview>(&key, cx).as_ref() == Some(&saved) {
+                if let Some(saved) = saved
+                    && ui_state::get::<PendingReview>(&key, cx).as_ref() == Some(&saved)
+                {
                     ui_state::set(&key, None::<PendingReview>, cx);
                 }
-                drafts.sent(SUMMARY, &body, cx);
+                if !body.is_empty() {
+                    drafts.sent(SUMMARY, &body, cx);
+                }
             });
             _ = handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.pending_review = ui_state::get(&this.review_key, cx);
-                    clear_if(&this.review, &body, window, cx);
+                    if !body.is_empty() {
+                        clear_if(&this.review, &body, window, cx);
+                    }
                     cx.notify();
                 })
             });
         })
         .detach();
     }
+}
 
-    pub(super) fn request_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.review.read(cx).value().trim().to_string();
-        let sent = body.clone();
-        let done = self.act(MrAction::RequestChanges { body }, cx);
-        let drafts = self.drafts.clone();
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            if done.await {
-                _ = cx.update(|_, cx| drafts.sent(SUMMARY, &sent, cx));
-                this.update_in(cx, |this, window, cx| {
-                    clear_if(&this.review, &sent, window, cx);
-                })
-                .ok();
-            }
-        })
-        .detach();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn old_pending_review_on_disk_defaults_to_comment() {
+        let old = json!({
+            "project": {"host": "github.com", "path": "owner/app"},
+            "base": "b1",
+            "head": "h1",
+            "comments": [],
+            "attempted": false,
+        });
+        assert_eq!(
+            serde_json::from_value::<PendingReview>(old)
+                .ok()
+                .map(|r| (r.verdict, r.summary)),
+            Some((ReviewVerdict::Comment, String::new()))
+        );
     }
 }

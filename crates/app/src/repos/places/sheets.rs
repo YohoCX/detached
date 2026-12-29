@@ -14,7 +14,7 @@ use kit::patterns::sheet;
 
 use super::super::workspace_then;
 use super::{host_by_id, list, machine_name, open, remote};
-use crate::dock;
+use crate::dock::{confirm_leave, forget_workspace_in, open_terminals};
 use crate::window::{self, confirm};
 
 const NAME: &str = "places.name";
@@ -222,7 +222,7 @@ pub(crate) fn delete_workspace(
 }
 
 fn delete(target: ScopeId, window: &mut Window, cx: &mut App) {
-    let terminals = dock::open_terminals(&target, cx);
+    let terminals = open_terminals(&target, cx);
     if !terminals.is_empty() {
         kernel::activity::say(
             format!("Close its terminals first: {}", terminals.join(", ")),
@@ -231,7 +231,7 @@ fn delete(target: ScopeId, window: &mut Window, cx: &mut App) {
         );
         return;
     }
-    dock::confirm_leave(
+    confirm_leave(
         vec![target.clone()],
         Some(("Delete workspace and stop live work?", "Delete")),
         move |window, cx| {
@@ -251,7 +251,7 @@ fn delete(target: ScopeId, window: &mut Window, cx: &mut App) {
             workspace_then(&scope, WorkspaceEdit::Remove(id), cx, move |_, cx| {
                 handle
                     .update(cx, |_, window, cx| {
-                        dock::forget_workspace_in(&target, window, cx);
+                        forget_workspace_in(&target, window, cx);
                         // Its machine may have told of it already, which sent the window home.
                         let at = Workspace::get(cx).scope().id();
                         if shown && (at == &target || at.is_local()) {

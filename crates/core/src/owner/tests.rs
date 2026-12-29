@@ -211,6 +211,33 @@ fn a_path_keeps_its_entries_unexpanded_and_gets_the_folder_once() {
     assert_eq!(path_with(Some(("", false)), dir), Some((dir.into(), false)));
 }
 
+#[test]
+fn path_entries_match_case_and_trailing_backslashes_only_on_windows() {
+    let dir = r"C:\Program Files\Detached";
+    assert!(same_entry(dir, &format!("{}\\", dir.to_uppercase())));
+    assert!(same_entry(dir, &dir.to_lowercase()));
+    assert!(!same_entry(dir, r"C:\Program Files\Other"));
+
+    #[cfg(windows)]
+    {
+        let path = format!("C:\\bin;{dir}\\");
+        assert!(on_path(&path.to_uppercase(), Path::new(dir)));
+        assert!(on_path(&dir.to_lowercase(), Path::new(dir)));
+        assert!(!on_path(r"C:\bin;C:\Program Files\Other", Path::new(dir)));
+    }
+    #[cfg(unix)]
+    {
+        assert!(on_path(
+            "/usr/bin:/Users/me/.local/bin",
+            Path::new("/Users/me/.local/bin")
+        ));
+        assert!(!on_path(
+            "/usr/bin:/USERS/ME/.LOCAL/BIN",
+            Path::new("/Users/me/.local/bin")
+        ));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_socket_is_the_owner_s_alone() {
