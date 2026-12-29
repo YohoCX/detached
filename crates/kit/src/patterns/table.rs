@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::lines::Lines;
-use crate::basis::{Icon, fills, list, ring_inside, tiny};
+use crate::basis::{Icon, Press as Hit, fills, list, ring_inside, target, tiny};
 use crate::theme::colors;
 use crate::tokens::{CHEVRON, HAIR, height, radius, space, width};
 
@@ -186,8 +186,9 @@ fn head(
         Some(Sort::Down) => (Some(Icon::Down.size(CHEVRON)), ", the most first"),
         None => (None, ""),
     };
+    let label = SharedString::from(format!("Sort by {}{how}", column.name));
     let button = Base::new(("sort", ix))
-        .accessibility_label(format!("Sort by {}{how}", column.name))
+        .accessibility_label(label.clone())
         .relative()
         .min_w_0()
         .h(height::letter())
@@ -199,6 +200,7 @@ fn head(
         .text_color(c.t2)
         .hover(|s| s.text_color(c.t1))
         .focus_visible(|s| ring_inside(s, c))
+        .child(target(None, Some(label)))
         .on_click(move |_, window, cx| sort(ix, window, cx));
     // On the right the mark goes first, so that names stand over their numbers.
     place.child(match column.right {
@@ -249,6 +251,7 @@ impl RenderOnce for Table {
                 });
                 let lines = lines.clone();
                 TableRow::new(("line", ix), ix + 2)
+                    .relative()
                     .flex()
                     .w_full()
                     .items_center()
@@ -261,12 +264,15 @@ impl RenderOnce for Table {
                     })
                     .when_some(on_pick.clone(), |r, pick| {
                         let (_, hover) = fills(self.picked == Some(ix), c);
-                        (r.cursor_pointer().hover(move |s| s.bg(hover))).on_click(
-                            move |_, window, cx| {
-                                Lines::go(&lines, ix, cx);
-                                pick(ix, window, cx);
-                            },
-                        )
+                        let hit: Hit = Rc::new(move |_, window, cx| {
+                            Lines::go(&lines, ix, cx);
+                            pick(ix, window, cx);
+                        });
+                        let click = hit.clone();
+                        r.cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .child(target(Some(hit), None))
+                            .on_click(move |e, window, cx| click(e, window, cx))
                     })
                     .children(cells)
             }

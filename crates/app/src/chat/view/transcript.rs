@@ -3,7 +3,7 @@ mod said;
 mod status;
 mod work;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EntityId, FocusHandle, IntoElement,
     ParentElement, Pixels, SharedString, Styled, Window, div,
 };
-use kernel::session::{Item, Session, State};
+use kernel::session::{Answer, Item, Session, State};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::appear;
@@ -20,9 +20,16 @@ use kit::markdown::Markdown;
 use kit::tokens::{radius, space};
 
 pub(super) use item::chat_scoped_repos;
+#[cfg(test)]
+pub(super) use said::ANSWER_TEXT_CALLS;
 use said::Ended;
 pub(crate) use said::last_words;
 pub(crate) use work::doing_now;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static HELD_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 use super::outgoing::{Outgoing, Status};
 use super::{At, ChatView};
@@ -95,6 +102,7 @@ pub(super) struct RowCtx {
     pub(super) focus: HashMap<String, FocusHandle>,
     /// The row goes on right now.
     pub(super) live: bool,
+    pub(super) digits: bool,
 }
 
 pub(super) struct FocusSpec {
@@ -229,6 +237,34 @@ pub(super) struct Transcript {
     earlier: Option<usize>,
     pub(super) items: Vec<At>,
     pub(super) rows: Vec<Row>,
+    pub(super) held: HashSet<At>,
+}
+
+fn held_tools(sessions: &[Entity<Session>], cx: &App) -> HashSet<At> {
+    let mut held = HashSet::new();
+    for (si, session) in sessions.iter().enumerate() {
+        let items = &session.read(cx).items;
+        let mut asks: HashSet<&str> = HashSet::new();
+        for (ii, it) in items.iter().enumerate().rev() {
+            #[cfg(test)]
+            HELD_SCANS.with(|n| n.set(n.get() + 1));
+            match it {
+                Item::End { .. } => asks.clear(),
+                Item::Ask {
+                    tool,
+                    answer: Answer::Waiting | Answer::Rejected,
+                    ..
+                } => {
+                    asks.insert(&tool.id);
+                }
+                Item::Tool(step) if asks.contains(step.id.as_str()) => {
+                    held.insert((si, ii));
+                }
+                _ => {}
+            }
+        }
+    }
+    held
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -444,6 +480,7 @@ impl ChatView {
             earlier: self.earlier,
             items: feed.into_iter().map(|(at, _)| at).collect(),
             rows: out,
+            held: held_tools(&chat.sessions, cx),
         });
         self.transcript = Some(transcript.clone());
         transcript
@@ -585,6 +622,7 @@ impl ChatView {
             pane_h,
             focus,
             live: last && row.goes_on(feed.len()),
+            digits: self.digits_ready(window, cx),
         };
         let cx: &App = cx;
         let chat = self.session.read(cx);
@@ -629,7 +667,7 @@ impl ChatView {
             Row::Work(i, n) => {
                 let entries: Vec<_> = (i..i + n)
                     .filter_map(|j| peek(j).map(|e| (j, e)))
-                    .filter(|(_, (at, item))| !self.held_by_ask(*at, item, cx))
+                    .filter(|(_, (at, _))| !self.held_by_ask(*at))
                     .collect();
                 if entries.is_empty() {
                     return div().into_any_element();

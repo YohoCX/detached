@@ -27,6 +27,7 @@ impl Today {
         i: usize,
         need: &Need,
         named: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let open = |name: &str, label: String| {
@@ -46,7 +47,7 @@ impl Today {
                 .into_any_element()
         });
         let card = match &need.what {
-            What::Entry(entry) => self.entry(i, entry, open("open", "Open".into()), cx),
+            What::Entry(entry) => self.entry(i, entry, open("open", "Open".into()), window, cx),
             What::Stuck(Attention::Failed(chat)) => {
                 Some(failed(i, chat, open("open", "Open".into()), cx))
             }
@@ -66,7 +67,14 @@ impl Today {
         head.into_iter().chain(card).collect()
     }
 
-    fn entry(&self, i: usize, entry: &Entry, open: Button, cx: &mut Context<Self>) -> Option<Ask> {
+    fn entry(
+        &self,
+        i: usize,
+        entry: &Entry,
+        open: Button,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Ask> {
         let card_id = SharedString::from(waiting::key(entry));
         let online = chat::entry_online(entry, cx);
         match &entry.kind {
@@ -77,6 +85,7 @@ impl Today {
                     entry,
                     &self.picks,
                     |this| &mut this.picks,
+                    window,
                     cx,
                 )?;
                 Some(if online { card } else { card.answer(open) })

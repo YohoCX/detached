@@ -6,7 +6,7 @@ use std::path::Path;
 use detached_core::git::testutil::Sandbox;
 
 use crate::common;
-use crate::hand::{Person, everywhere};
+use crate::hand::{Person, Place, everywhere};
 
 fn docs(sb: &Sandbox) {
     let api = common::pushed(sb, "api");
@@ -137,3 +137,26 @@ everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
     me.press("Read only");
     me.sees("New mission here");
 });
+
+#[test]
+fn cited_places_in_a_doc_are_opened_with_the_keyboard() {
+    let me = &mut Person::at(Place::Here, docs);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Docs");
+    me.press("docs · src");
+    me.sees("src/w.rs:3");
+    let mut tabs = 0;
+    while !me
+        .stands_still_for(0)
+        .called("src/w.rs:3")
+        .first()
+        .is_some_and(|e| e.focused() == Some(true))
+    {
+        me.key("tab");
+        tabs += 1;
+        assert!(tabs < 80, "Tab does not come to the cited place");
+    }
+    me.key("enter");
+    me.finds_written("the third line");
+}

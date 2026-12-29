@@ -216,7 +216,7 @@ impl ChatView {
         let tasks = self.footer(cx);
         let message = self.message_box(window, cx);
         let standing = self.standing(cx);
-        let waiting = self.waiting_card(panel_h * 0.4, cx);
+        let waiting = self.waiting_card(panel_h * 0.4, window, cx);
         div()
             .flex()
             .flex_none()

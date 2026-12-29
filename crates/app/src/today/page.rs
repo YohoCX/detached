@@ -184,11 +184,16 @@ impl Today {
         })
     }
 
-    fn needs(&self, needs: &[Need], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn needs(
+        &self,
+        needs: &[Need],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let mut cards = Vec::new();
         for (i, need) in needs.iter().enumerate() {
             let named = i == 0 || needs[i - 1].of != need.of || need.of.is_none();
-            cards.extend(self.need(i, need, named, cx));
+            cards.extend(self.need(i, need, named, window, cx));
         }
         let head = row()
             .px(space::SM)
@@ -210,8 +215,8 @@ impl Render for Today {
             self.shown = Some(self.watch(window, cx));
         }
         let needs = needs::needs(cx);
-        self.picks.retain_waiting(cx);
-        let cards = (!needs.is_empty()).then(|| self.needs(&needs, cx));
+        self.picks.retain_waiting(window, cx);
+        let cards = (!needs.is_empty()).then(|| self.needs(&needs, window, cx));
         let ready = self.ready(cx);
         let working = work::any_working(cx).then(|| self.working.clone());
         let reviews = reviews::section_of(&self.reviews, cx);

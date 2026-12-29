@@ -6,9 +6,9 @@ use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
 use detached_core::sessions::MAIN;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item, Session};
@@ -65,8 +65,21 @@ impl AskPicks {
         }
     }
 
-    pub(crate) fn retain_waiting(&mut self, cx: &App) {
-        self.asks.retain(|id, _| Waiting::get(cx).ask(id).is_some());
+    /// Drops answers of asks that stopped waiting; true if a removed own-words field held focus.
+    pub(crate) fn retain_waiting(&mut self, window: &Window, cx: &App) -> bool {
+        let mut lost = false;
+        self.asks.retain(|id, picks| {
+            let keep = Waiting::get(cx).ask(id).is_some();
+            if !keep {
+                lost |= picks.iter().any(|p| {
+                    p.own
+                        .as_ref()
+                        .is_some_and(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window))
+                });
+            }
+            keep
+        });
+        lost
     }
 
     fn picked(&mut self, ask: &str, q: usize) -> &mut Picked {
@@ -103,13 +116,12 @@ impl AskPicks {
         let (text, _) = picked.own.get_or_insert_with(|| {
             let text = cx.new(|cx| FieldState::new(window, cx).placeholder("Your answer"));
             let typed = cx.subscribe(&text, move |this: &mut V, _, event, cx| match event {
-                FieldEvent::Change => cx.notify(),
+                FieldEvent::Change | FieldEvent::Focus | FieldEvent::Blur => cx.notify(),
                 FieldEvent::PressEnter { .. } => {
                     if let Some(entry) = Waiting::get(cx).ask(&id).cloned() {
                         get(this).send(&entry, cx);
                     }
                 }
-                _ => {}
             });
             (text, typed)
         });
@@ -126,24 +138,43 @@ impl AskPicks {
         all.iter().enumerate().map(answer).collect()
     }
 
-    /// The question that digits answer: the first without an answer, unless words are being written.
-    fn at_hand(&self, ask: &str, questions: &[Question], cx: &App) -> Option<usize> {
+    /// The question that digits answer: the first without an answer, else the first multi-select,
+    /// unless an own-words field holds focus.
+    fn at_hand(
+        &self,
+        ask: &str,
+        questions: &[Question],
+        window: &Window,
+        cx: &App,
+    ) -> Option<usize> {
         let picks = self.asks.get(ask).map_or(&[][..], Vec::as_slice);
-        if !self.digits || picks.iter().any(|p| p.own.is_some()) {
+        let typing = picks.iter().any(|p| {
+            p.own
+                .as_ref()
+                .is_some_and(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window))
+        });
+        if typing {
             return None;
         }
         let open = |&q: &usize| {
-            questions[q].multi
-                || picks
-                    .get(q)
-                    .and_then(|p| p.words(&questions[q], cx))
-                    .is_none()
+            picks
+                .get(q)
+                .and_then(|p| p.words(&questions[q], cx))
+                .is_none()
         };
-        (0..questions.len()).find(open)
+        (0..questions.len())
+            .find(open)
+            .or_else(|| (0..questions.len()).find(|&q| questions[q].multi))
     }
 
     /// Picks the option of a digit; the last pick sends the answers when each question has but one.
-    pub(crate) fn digit(&mut self, entry: &Entry, event: &KeyDownEvent, cx: &mut App) -> bool {
+    pub(crate) fn digit(
+        &mut self,
+        entry: &Entry,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut App,
+    ) -> bool {
         let Waits::Ask { id, session, .. } = &entry.kind else {
             return false;
         };
@@ -153,7 +184,9 @@ impl AskPicks {
         let Some((_, _, questions)) = ask_item(session.read(cx), id) else {
             return false;
         };
-        let at = self.at_hand(id, questions, cx).zip(super::digit(event));
+        let at = self
+            .at_hand(id, questions, window, cx)
+            .zip(super::digit(event));
         let Some((q, o)) = at.filter(|&(q, o)| o < questions[q].options.len()) else {
             return false;
         };
@@ -307,6 +340,7 @@ pub(crate) fn ask_card<V: 'static>(
     entry: &Entry,
     picks: &AskPicks,
     get: fn(&mut V) -> &mut AskPicks,
+    window: &Window,
     cx: &mut Context<V>,
 ) -> Option<Ask> {
     let Waits::Ask { id, session, .. } = &entry.kind else {
@@ -321,7 +355,7 @@ pub(crate) fn ask_card<V: 'static>(
     if !questions.is_empty() {
         let questions = questions.to_vec();
         let asked = (id.as_str(), entry, &*questions);
-        return Some(question_card(card, slot, asked, online, picks, get, cx));
+        return Some(question_card(card, slot, asked, picks, get, window, cx));
     }
     let said = Kind::of(tool, questions).answers(tool);
     let always = rule.or_else(|| run.ask_rule(id)).map(str::to_owned);
@@ -362,14 +396,17 @@ fn question_card<V: 'static>(
     mut card: Ask,
     slot: (&'static str, usize),
     asked: (&str, &Entry, &[Question]),
-    online: bool,
     picks: &AskPicks,
     get: fn(&mut V) -> &mut AskPicks,
+    window: &Window,
     cx: &mut Context<V>,
 ) -> Ask {
     let (ask_id, entry, questions) = asked;
     let (prefix, i) = slot;
-    let at_hand = picks.at_hand(ask_id, questions, cx).filter(|_| online);
+    let online = entry_online(entry, cx);
+    let at_hand = picks
+        .at_hand(ask_id, questions, window, cx)
+        .filter(|_| online && picks.digits);
     for (q, question) in questions.iter().enumerate() {
         if questions.len() > 1 {
             let words = small(question.question.clone()).strong().wraps();
@@ -498,6 +535,7 @@ impl ChatView {
     pub(in crate::chat::view) fn waiting_card(
         &mut self,
         most: Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Ask> {
         let chat = self.session.read(cx);
@@ -525,6 +563,7 @@ impl ChatView {
         self.waiting_ask = Some(id.clone());
         let who = asker(entry, session, cx);
         let slot = ("chat.waiting", 0);
+        self.waiting_picks.digits = self.digits_ready(window, cx);
         let picks = &self.waiting_picks;
         let card = ask_card(
             slot,
@@ -532,6 +571,7 @@ impl ChatView {
             entry,
             picks,
             |v| &mut v.waiting_picks,
+            window,
             cx,
         )?;
         let who = div()

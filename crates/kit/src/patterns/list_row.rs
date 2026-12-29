@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::Tone;
 use crate::basis::{
-    Icon, KEYS, On, Text, column, fills, ring_inside, row, small, target, tiny, unfocused,
+    Icon, KEYS, On, Press, Text, column, fills, ring_inside, row, small, target, tiny, unfocused,
     unselecting,
 };
 use crate::controls::{Button, Menu, Shared, context_menu, icon_button, tip};
@@ -339,12 +339,17 @@ fn arrow(branch: Branch, in_section: bool) -> AnyElement {
         return base.into_any_element();
     };
     let id = if in_section { "branch-fold" } else { "fold" };
+    let name = if open { "Collapse" } else { "Expand" };
+    let click = fold.clone();
+    let press: Press = Rc::new(move |_, window, cx| fold(!open, window, cx));
     unselecting(base.id(id))
         .test_support()
+        .relative()
         .cursor_pointer()
+        .child(target(Some(press), Some(name.into())))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            fold(!open, window, cx);
+            click(!open, window, cx);
         })
         .into_any_element()
 }

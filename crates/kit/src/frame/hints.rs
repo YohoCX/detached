@@ -195,15 +195,17 @@ pub fn next_keys(groups: Vec<KeyGroup>, cx: &App) -> Option<Deferred> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::{Cell, OnceCell, RefCell};
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, size};
+    use gpui_kit::{AppContext, Focusable, IntoElement, TestAppContext, size};
 
     use super::*;
     use crate::basis::target;
-    use crate::stage::stage;
+    use crate::controls::{AreaState, FieldState, button, field, item, menu, menu_button};
+    use crate::patterns::{col, composer, list_row, table};
+    use crate::stage::{settle, stage};
     use crate::theme::Theme;
     use crate::tokens::BODY;
 
@@ -290,5 +292,101 @@ mod tests {
             "next_keys card overflowed: {card:?} in {view:?}"
         );
         assert!(item.size.width >= px(200.), "column crushed: {item:?}");
+    }
+
+    #[gpui_kit::test]
+    fn hints_reach_fields_composer_tables_fold_arrows_and_menus(cx: &mut TestAppContext) {
+        let input_cell = Rc::new(OnceCell::new());
+        let locked_cell = Rc::new(OnceCell::new());
+        let area_cell = Rc::new(OnceCell::new());
+        let (input_out, area_out) = (input_cell.clone(), area_cell.clone());
+        let sorted = Rc::new(Cell::new(0usize));
+        let picked = Rc::new(Cell::new(0usize));
+        let folded = Rc::new(Cell::new(false));
+        let acted = Rc::new(Cell::new(false));
+        let (sort, pick, fold, act) = (
+            sorted.clone(),
+            picked.clone(),
+            folded.clone(),
+            acted.clone(),
+        );
+        let mut cx = stage(cx, move |w, cx| {
+            let input = input_cell.get_or_init(|| cx.new(|cx| FieldState::new(w, cx)));
+            let locked = locked_cell.get_or_init(|| cx.new(|cx| FieldState::new(w, cx)));
+            let area = area_cell.get_or_init(|| cx.new(|cx| AreaState::new(w, cx)));
+            let (sort, pick, fold, act) = (sort.clone(), pick.clone(), fold.clone(), act.clone());
+            column()
+                .size_full()
+                .gap(space::SM)
+                .p(space::MD)
+                .child(field("name", input, "Name"))
+                .child(field("locked", locked, "Locked").disabled(true))
+                .child(composer("compose", area, |_| div().into_any_element()))
+                .child(
+                    div().h(px(120.)).child(
+                        table("rows", "Items", [col("Item")], 1, |_, _, _| {
+                            vec![small("Row one").into_any_element()]
+                        })
+                        .on_sort(move |_, _, _| sort.set(sort.get() + 1))
+                        .on_pick(move |_, _, _| pick.set(pick.get() + 1)),
+                    ),
+                )
+                .child(
+                    list_row("folder", "src")
+                        .branch(0, Some(false))
+                        .on_fold(move |open, _, _| fold.set(open)),
+                )
+                .child(menu_button(button("more", "More"), move |_| {
+                    let act = act.clone();
+                    menu()
+                        .item(item("act", "Act").on_click(move |_, _| act.set(true)))
+                        .item(item("off", "Off").disabled(true))
+                }))
+        });
+        settle(&mut cx);
+        let input = input_out.get().unwrap().clone();
+        let area = area_out.get().unwrap().clone();
+        let by_name = |name: &str, w: &Window, cx: &App| {
+            targets(w, cx)
+                .into_iter()
+                .find(|t| t.name.as_deref() == Some(name))
+        };
+
+        cx.update(|w, cx| {
+            assert!(by_name("Locked", w, cx).is_none());
+            let hit = by_name("Name", w, cx).expect("field has no hint");
+            press(&hit, w, cx);
+            assert!(input.focus_handle(cx).is_focused(w));
+
+            let hit = by_name("Message", w, cx).expect("composer has no hint");
+            press(&hit, w, cx);
+            assert!(area.focus_handle(cx).is_focused(w));
+
+            let hit = by_name("Sort by Item", w, cx).expect("sort header has no hint");
+            press(&hit, w, cx);
+            assert_eq!(sorted.get(), 1);
+
+            let row_bounds = w.find(("line", 0_usize)).bounds();
+            let hit = targets(w, cx)
+                .into_iter()
+                .find(|t| row_bounds.contains(&t.at) && t.bounds.intersect(&row_bounds) == t.bounds)
+                .expect("table row has no hint");
+            press(&hit, w, cx);
+            assert_eq!(picked.get(), 1);
+
+            let hit = by_name("Expand", w, cx).expect("fold arrow has no hint");
+            press(&hit, w, cx);
+            assert!(folded.get());
+        });
+
+        cx.update(|w, cx| w.click("more", cx));
+        settle(&mut cx);
+        cx.update(|w, cx| {
+            assert!(by_name("Off", w, cx).is_none());
+            assert!(by_name("Name", w, cx).is_none());
+            let hit = by_name("Act", w, cx).expect("menu item has no hint");
+            press(&hit, w, cx);
+            assert!(acted.get());
+        });
     }
 }

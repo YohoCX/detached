@@ -56,6 +56,7 @@ impl Session {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         *a = answer;
+        self.structure_rev += 1;
         if answer == Answer::Always {
             match allowed.flatten() {
                 Some(allowed) => guard::allow(allowed, cx),
@@ -226,6 +227,7 @@ impl Session {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         *answer = Answer::Once;
+        self.structure_rev += 1;
         reply.send(backend::Answer::Answers(answers));
         waiting::asks_removed(cx, [id]);
         cx.notify();
@@ -332,6 +334,7 @@ impl Session {
                 && ids.contains(id)
             {
                 *answer = Answer::Gone;
+                self.structure_rev += 1;
             }
         }
     }

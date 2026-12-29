@@ -247,3 +247,36 @@ fn mission_tasks_are_walked_and_escaped_with_the_keyboard() {
     me.drags_to("Second task", "First task");
     me.sees_over("First task", "Second task");
 }
+
+#[test]
+fn letters_reach_the_mission_title_and_composer() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let t = common::mission::topic(sb, &["api"]);
+        t.add_task(sb, "First task", State::Later);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.key("secondary-2");
+    me.press("First task");
+    me.key("f");
+    let look = me.stands_still();
+    let title = letters(&look, "Retry payments").expect("mission title has no hint");
+    assert!(letters(&look, "Message").is_some(), "composer has no hint");
+    for letter in title.chars() {
+        me.key(&letter.to_string());
+    }
+    me.comes_to("mission title hint did not start renaming", |l| {
+        l.things
+            .iter()
+            .any(|e| e.label() == Some("Name of the mission") && e.focused() == Some(true))
+    });
+    me.key("escape");
+    me.key("f");
+    let look = me.stands_still();
+    let box_hint = letters(&look, "Message").expect("composer has no hint");
+    for letter in box_hint.chars() {
+        me.key(&letter.to_string());
+    }
+    me.types("hello");
+    me.finds_written("hello");
+}

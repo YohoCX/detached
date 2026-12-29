@@ -290,10 +290,10 @@ impl ChatView {
                 this.refresh_slash(cx);
                 cx.notify();
             }),
-            cx.subscribe(input, |this, _, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
-                    this.composer_changed(cx);
-                }
+            cx.subscribe(input, |this, _, e: &InputEvent, cx| match e {
+                InputEvent::Change => this.composer_changed(cx),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                _ => {}
             }),
         ];
         if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
@@ -453,7 +453,10 @@ impl Render for ChatView {
         }
         self.follow(window, cx);
         self.follow_act(cx);
-        self.waiting_picks.retain_waiting(cx);
+        let lost_waiting = self.waiting_picks.retain_waiting(window, cx);
+        if self.prune_asks(window, cx) || lost_waiting {
+            self.focus(window, cx);
+        }
         let transcript = self.transcript(cx);
         let row_count = transcript.rows.len();
         let had = self.list.item_count();

@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use super::rows::reveal;
 use super::{Make, Menu};
-use crate::basis::{KEYS, brought, divider, hold, panel};
+use crate::basis::{KEYS, brought, divider, hold, panel, target};
 use crate::controls::{FieldEvent, FieldState, cross, search};
 use crate::theme::{theme, within};
 use crate::tokens::{MENU, height, radius, space, width};
@@ -384,6 +384,9 @@ fn level(
                 let (point, press) = (this.clone(), this.clone());
                 let lit = l.lit == Some(n);
                 line.when(item.inside.is_some(), |b| b.aria_expanded(lit && deeper))
+                    .when(!item.disabled, |b| {
+                        b.child(target(None, Some(item.label.clone())))
+                    })
                     .on_mouse_move(move |_, window, cx| {
                         point.update(cx, |s, cx| s.point(depth, n, window, cx))
                     })

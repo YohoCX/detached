@@ -9,7 +9,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
-use kernel::session::{Answer, Item, Session, State};
+use kernel::session::{Item, Session, State};
 use kit::Tone;
 use kit::basis::{Icon, column, row, small, spinner, spinner_in};
 use kit::code::card;
@@ -154,15 +154,10 @@ pub(crate) fn doing_now(s: &Session) -> Option<String> {
 
 impl ChatView {
     /// Whether the step waits for the owner or was refused: its ask says so for it.
-    pub(in crate::chat::view) fn held_by_ask(&self, at: At, item: &Item, cx: &App) -> bool {
-        let Item::Tool(step) = item else { return false };
-        let items = &self.session.read(cx).sessions[at.0].read(cx).items;
-        let turn = items[at.1 + 1..].iter();
-        let mut turn = turn.take_while(|it| !matches!(it, Item::End { .. }));
-        turn.any(|it| {
-            matches!(it, Item::Ask { tool, answer: Answer::Waiting | Answer::Rejected, .. }
-                if tool.id == step.id)
-        })
+    pub(in crate::chat::view) fn held_by_ask(&self, at: At) -> bool {
+        self.transcript
+            .as_ref()
+            .is_some_and(|t| t.held.contains(&at))
     }
 
     /// What the agent does this moment and for how long; None when it is free or waits for a word.

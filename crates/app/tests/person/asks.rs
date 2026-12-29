@@ -7,7 +7,7 @@ use gpui_kit::SystemNotificationResponse;
 use serde_json::json;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::begins_over;
 
 const FIRST: &str = r#"Retry payments
@@ -312,4 +312,108 @@ fn trusted_anew(place: Place) {
     me.sees("Hook Stop: echo bye");
     me.press("Not now");
     me.sees_no("Hook Stop");
+}
+
+fn has_digit(look: &Look, label: &str, digit: &str) -> bool {
+    look.called(label).first().is_some_and(|c| {
+        look.texts
+            .iter()
+            .any(|t| t.path().starts_with(c.path()) && t.text() == digit)
+    })
+}
+
+#[test]
+fn questions_are_answered_by_keyboard_with_honest_digits_and_focus() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question two");
+    me.sees("Left");
+    me.comes_to("digit badge missing when composer is empty", |l| {
+        has_digit(l, "Left", "1")
+    });
+    me.types("draft");
+    me.comes_to("digit badge stays when composer holds draft text", |l| {
+        !has_digit(l, "Left", "1")
+    });
+    me.key("secondary-a");
+    me.key("backspace");
+    me.comes_to("digit badge did not return", |l| has_digit(l, "Left", "1"));
+    me.press("In my own words");
+    me.comes_to("digit badge stays when composer is unfocused", |l| {
+        !has_digit(l, "Left", "1")
+    });
+    me.key("secondary-.");
+    me.sees("Not answered");
+    me.types("after other");
+    me.finds_written("after other");
+    me.key("secondary-a");
+    me.key("backspace");
+
+    me.says("fake: question two");
+    me.sees("Left");
+    me.goes_to("Home");
+    me.sees("Left");
+    let mut tabs = 0;
+    while !me
+        .stands_still_for(0)
+        .called("Left")
+        .first()
+        .is_some_and(|e| e.focused() == Some(true))
+    {
+        me.key("tab");
+        tabs += 1;
+        assert!(tabs < 60, "Tab does not reach question choices on Home");
+    }
+    me.key("space");
+    me.comes_to("Space did not pick the focused choice", |l| {
+        l.called("Left")
+            .first()
+            .is_some_and(|e| e.checked() == Some(true))
+    });
+    me.key("secondary-j");
+    me.press("Skip all");
+    me.sees("answered null");
+
+    common::start_alerts(&mut me.cx, true);
+    me.says("fake: question multi-two");
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.sizes(400., 600.);
+        me.sees("Left");
+        me.sees("Up");
+        me.key("1");
+        me.comes_to("Q0 choice was not picked", |l| {
+            l.called("Left")[0].checked() == Some(true)
+        });
+        me.key("1");
+        me.comes_to("digit stayed stuck on multi-select Q0", |l| {
+            l.called("Up")[0].checked() == Some(true)
+        });
+        me.press("Send answer");
+    });
+    me.cx.update(|w, _| w.activate_window());
+    let windows = me.cx.clone();
+    me.comes_to("the small window stays", |_| windows.windows().len() == 1);
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Left"}"#);
+
+    me.says("fake: question two");
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.sizes(400., 600.);
+        me.sees("Left");
+        me.press_by("Left", "In my own words");
+        me.types("2 mine");
+        me.key("tab");
+        me.key("1");
+    });
+    me.cx.update(|w, _| w.activate_window());
+    let windows = me.cx.clone();
+    me.comes_to("the small window stays", |_| windows.windows().len() == 1);
+    me.sees(r#"answered {"And then?":"Up","Which one?":"2 mine"}"#);
+
+    me.says(FIRST);
+    me.sees("Tell it what to do");
+    me.press("Tell it what to do");
+    me.key("secondary-.");
+    me.sees("Not answered");
+    me.types("after telling");
+    me.finds_written("after telling");
 }

@@ -57,7 +57,7 @@ impl Searched for ChatView {
             .map(|session| session_stamp(session, cx));
         let texts = feed[from..]
             .iter()
-            .filter_map(|(at, item)| Some((*at, self.item_text(*at, item, cx)?)))
+            .filter_map(|(at, item)| Some((*at, self.item_text(*at, item)?)))
             .collect();
         Said {
             stamp: stamp.collect(),
@@ -90,7 +90,7 @@ impl Searched for ChatView {
         if (now.0, now.1, now.2, now.4) == (was.0, was.1, was.2, was.4)
             && prev.texts.last().is_some_and(|(a, _)| *a == at)
             && let Some(item @ (Item::Text(_) | Item::Thought(_))) = s.items.last()
-            && let Some(text) = self.item_text(at, item, cx)
+            && let Some(text) = self.item_text(at, item)
         {
             let mut stamp = prev.stamp.clone();
             stamp[last_si] = now;
@@ -154,14 +154,14 @@ impl Searched for ChatView {
 }
 
 impl ChatView {
-    fn item_text(&self, at: At, item: &Item, cx: &App) -> Option<Arc<str>> {
+    fn item_text(&self, at: At, item: &Item) -> Option<Arc<str>> {
         if let Some(line) = item.own_line() {
             return Some(Arc::from(line));
         }
         let text = match item {
             Item::User(text) | Item::Text(text) | Item::Thought(text) => text.as_str(),
             Item::Note(text) | Item::Error(text) => text.as_str(),
-            Item::Tool(_) if self.held_by_ask(at, item, cx) => return None,
+            Item::Tool(_) if self.held_by_ask(at) => return None,
             Item::Tool(tool) => return Some(format!("{} {}", kind(tool), title(tool)).into()),
             Item::Ask {
                 tool, questions, ..

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use detached_core::backend::{Chip, Tool};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, ElementId, EntityId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, SharedString, Styled, Window, canvas, div,
+    MouseButton, ParentElement, Pixels, SharedString, Styled, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder, relative,
 };
 use kernel::chat::Chat;
@@ -92,13 +92,10 @@ impl ChatView {
                 (source, None, body.into_any_element())
             }
         };
-        let folder = PathBuf::from(&self.session.read(cx).repo);
-        let scope_id = self.session.read(cx).scope().clone();
-        let part = label.to_string();
-        let answer = answer_text(self.session.read(cx).sessions[pos.at.0].read(cx), pos.at.1);
-        let (click_part, click_answer, click_md) = (part.clone(), answer.clone(), md.clone());
+        let chat = self.session.downgrade();
+        let (click_part, click_chat, click_md) = (label.clone(), chat.clone(), md.clone());
         let mut row = self
-            .row(pos.i, label)
+            .row(pos.i, label.clone())
             .text_size(prose::body())
             .line_height(relative(prose::LEADING))
             .text_color(kit::colors(cx).t1)
@@ -109,7 +106,7 @@ impl ChatView {
                 if !handled {
                     cx.stop_propagation();
                     show_menu(
-                        copy_menu(click_part.clone(), click_answer.clone()),
+                        copy_menu(click_part.clone(), click_chat.clone(), pos.at),
                         e.position,
                         window,
                         cx,
@@ -118,6 +115,8 @@ impl ChatView {
             })
             .child(body);
         if let Some(md) = md {
+            let folder = PathBuf::from(&self.session.read(cx).repo);
+            let scope_id = self.session.read(cx).scope().clone();
             let bounds = Rc::new(std::cell::Cell::new(gpui_kit::Bounds::<Pixels>::default()));
             let record = bounds.clone();
             row = row
@@ -138,7 +137,7 @@ impl ChatView {
                                     cx,
                                 )
                             })
-                            .unwrap_or_else(|| copy_menu(part.clone(), answer.clone()));
+                            .unwrap_or_else(|| copy_menu(label.clone(), chat.clone(), pos.at));
                         show_menu(menu, at, window, cx);
                         cx.stop_propagation();
                     }
@@ -221,16 +220,25 @@ impl ChatView {
     }
 }
 
-fn copy_menu(part: String, answer: String) -> Menu {
+fn copy_menu(part: SharedString, chat: WeakEntity<Chat>, at: At) -> Menu {
     menu()
         .item(
             item("chat.copyPart", "Copy this part").on_click(move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(part.clone()));
+                cx.write_to_clipboard(ClipboardItem::new_string(part.to_string()));
             }),
         )
         .item(
             item("chat.copyAnswer", "Copy the answer").on_click(move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()));
+                let Some(chat) = chat.upgrade() else { return };
+                let Some(session) = chat.read(cx).sessions.get(at.0) else {
+                    return;
+                };
+                let session = session.read(cx);
+                if at.1 >= session.items.len() {
+                    return;
+                }
+                let answer = answer_text(session, at.1);
+                cx.write_to_clipboard(ClipboardItem::new_string(answer));
             }),
         )
 }

@@ -68,7 +68,7 @@ impl ChatView {
         card: Ask,
         i: usize,
         asked: Asked<'_>,
-        online: bool,
+        (online, digits): (bool, bool),
         cx: &App,
     ) -> Ask {
         let (id, count) = (asked.id, asked.questions.len());
@@ -83,7 +83,8 @@ impl ChatView {
                 .part(small(question.question.clone()).strong().wraps()),
             false => card,
         };
-        let card = card.children(self.question_choices((i, page), asked, question, online, cx));
+        let card =
+            card.children(self.question_choices((i, page), asked, question, (online, digits), cx));
         let input = self.picked.get(id).and_then(|c| c.get(page));
         let input = input.and_then(|c| c.other.as_ref());
         let card = match input {
@@ -155,7 +156,7 @@ impl ChatView {
         (i, q): (usize, usize),
         asked: Asked<'_>,
         question: &Question,
-        online: bool,
+        (online, digits): (bool, bool),
         cx: &App,
     ) -> Vec<AnyElement> {
         let (id, count) = (asked.id, asked.questions.len());
@@ -171,7 +172,7 @@ impl ChatView {
                 false => line.note(option.description.clone()),
             };
             let line = if multi { line.many() } else { line };
-            let line = if online && o < 9 {
+            let line = if digits && o < 9 {
                 line.digit(o + 1)
             } else {
                 line
@@ -289,6 +290,7 @@ impl ChatView {
         match self.next_question(id, questions, q, cx) {
             Some(next) => {
                 self.pages.insert(id.to_owned(), next);
+                self.focus(window, cx);
                 cx.notify();
             }
             None => self.submit_questions(id, window, cx),

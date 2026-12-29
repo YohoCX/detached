@@ -1,9 +1,10 @@
 //! The small window over other apps where an agent's ask is answered.
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, size,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowKind,
+    WindowOptions, div, point, size,
 };
 use kernel::waiting::{Kind, Waiting};
 use kit::basis::{Icon, row, small, tiny};
@@ -27,7 +28,7 @@ pub(super) fn is_ask(need: &Need) -> bool {
 }
 
 /// Opens it with the ask `key`, in the corner where the system's notifications come.
-pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<AskWindow>> {
+pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
     let display = cx.primary_display();
     let bounds = display.as_ref().map(|display| {
         let screen = display.visible_bounds();
@@ -48,14 +49,11 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
         display_id: display.map(|d| d.id()),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| {
+    let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            let waiting = cx.observe(&Waiting::global(cx), |this: &mut AskWindow, _, cx| {
-                this.picks.retain_waiting(cx);
-                cx.notify();
-            });
+            let waiting = cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify());
             AskWindow {
                 picks: AskPicks::with_digits(),
                 shown: key,
@@ -63,7 +61,8 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
                 _waiting: waiting,
             }
         })
-    })
+    })?;
+    Ok(window)
 }
 
 impl AskWindow {
@@ -80,7 +79,7 @@ impl AskWindow {
         }
         let (asks, at) = self.asks(cx);
         if let Some(What::Entry(entry)) = asks.get(at).map(|need| &need.what)
-            && self.picks.digit(entry, event, cx)
+            && self.picks.digit(entry, event, window, cx)
         {
             cx.notify();
         }
@@ -131,7 +130,10 @@ impl AskWindow {
 }
 
 impl Render for AskWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.picks.retain_waiting(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         let (asks, at) = self.asks(cx);
         let body = asks.get(at).and_then(|need| {
             let What::Entry(entry) = &need.what else {
@@ -142,7 +144,15 @@ impl Render for AskWindow {
             let head = self.head(need, (at, asks.len()), next, cx);
             let id = SharedString::from(need.key.clone());
             let picks = &self.picks;
-            let card = chat::ask_card(("ask.window", 0), id, entry, picks, |v| &mut v.picks, cx)?;
+            let card = chat::ask_card(
+                ("ask.window", 0),
+                id,
+                entry,
+                picks,
+                |v| &mut v.picks,
+                window,
+                cx,
+            )?;
             Some((head, card))
         });
         let shown = body.map(|(head, card)| {

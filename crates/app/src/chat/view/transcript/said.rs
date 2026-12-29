@@ -100,8 +100,16 @@ fn clock(ms: i64) -> String {
     crate::util::at(ms / 1000, crate::util::now())
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::chat::view) static ANSWER_TEXT_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Every text part of the turn containing item `at`, joined for copying.
 pub(super) fn answer_text(s: &Session, at: usize) -> String {
+    #[cfg(test)]
+    ANSWER_TEXT_CALLS.with(|n| n.set(n.get() + 1));
     let boundary = |it: &Item| matches!(it, Item::User(_) | Item::End { .. } | Item::PastTurn(_));
     let from = s.items[..at]
         .iter()
