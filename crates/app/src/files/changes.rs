@@ -21,40 +21,36 @@ use kit::patterns::{ListRow, list_row};
 /// Around the tool; Show Diff takes the selected change while focus is inside.
 const CONTEXT: &str = "Changes";
 
-/// The change last selected in Changes and its repo; it outlives the tool.
+/// The change last selected in Changes for each mission; it outlives the tool.
 #[derive(Default)]
-struct Selected(HashMap<ScopeId, (String, FileChange)>);
+struct Selected(HashMap<(ScopeId, String), DiffDoc>);
 
 impl Global for Selected {}
 
 pub(crate) type Compared = (CompareBase, Vec<FileChange>);
 
-pub(crate) fn select_change(repo: &str, change: FileChange, cx: &mut App) {
-    let scope = Workspace::get(cx).scope().id().clone();
+pub(crate) fn select_change(doc: Option<DiffDoc>, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let key = (w.scope().id().clone(), w.session_id().to_owned());
     let selected = &mut cx.default_global::<Selected>().0;
-    selected.insert(scope, (repo.into(), change));
+    match doc {
+        Some(doc) => {
+            selected.insert(key, doc);
+        }
+        None => {
+            selected.remove(&key);
+        }
+    }
 }
 
-/// Show Diff's first case: the selected change against HEAD, when focus is in Changes or no file
-/// is shown.
+/// Show Diff's first case: the selected change, when focus is in Changes or no file is shown.
 pub(super) fn selected_diff(window: &Window, cx: &App) -> Option<(DiffDoc, bool)> {
-    let scope = Workspace::get(cx).scope().id();
-    let (repo, c) = cx.try_global::<Selected>()?.0.get(scope)?;
+    let w = Workspace::get(cx);
+    let key = (w.scope().id().clone(), w.session_id().to_owned());
+    let doc = cx.try_global::<Selected>()?.0.get(&key)?;
     let inside = window.context_stack().iter().any(|k| k.contains(CONTEXT));
-    let file = matches!(
-        Workspace::get(cx).shown(),
-        Some(Doc::File(_) | Doc::Loose(_))
-    );
-    (inside || !file).then(|| {
-        let doc = DiffDoc {
-            repo: repo.clone(),
-            path: c.path.clone(),
-            orig_path: c.orig_path.clone(),
-            left: Side::Head,
-            right: Side::Worktree,
-        };
-        (doc, inside)
-    })
+    let file = matches!(w.shown(), Some(Doc::File(_) | Doc::Loose(_)));
+    (inside || !file).then(|| (doc.clone(), inside))
 }
 
 pub(crate) fn compared(

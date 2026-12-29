@@ -80,7 +80,10 @@ impl Entry {
         };
         let page = id.clone();
         let row = row
-            .on_click(move |_, w, cx| open(&page, w, cx))
+            .on_click(move |_, w, cx| {
+                open(&page, w, cx);
+                super::super::hide_narrow_menu(w, cx);
+            })
             .right_click(move |_| {
                 let put = |name: &'static str, word: &'static str, shelf| {
                     let id = id.clone();

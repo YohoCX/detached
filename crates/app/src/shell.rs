@@ -50,7 +50,9 @@ pub(crate) use crate::window::{active_view, main_active};
 pub(crate) use controls::{
     current_view, enter_session, label_key, menu_shown, set_menu, show_overview,
 };
-use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
+use controls::{
+    hide_narrow_menu, menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel,
+};
 
 fn register_hosts(cx: &mut App) {
     actions::set_gate(cx, |w, cx| actions::GateState {

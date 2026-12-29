@@ -172,3 +172,112 @@ fn a_failed_load_shows_no_empty_state_beneath_its_error() {
 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn stale_notice_actions_say_why_instead_of_doing_nothing() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        crate::past::mission(sb, "api");
+    });
+    let remote_scope = me
+        .cx
+        .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
+    let host_id = match &remote_scope.machine {
+        kernel::calls::Machine::Host(id) => id.clone(),
+        kernel::calls::Machine::Local => unreachable!(),
+    };
+    let notify = |me: &mut Person, title: &str, label: &str, action: activity::ToastAction| {
+        let notice = activity::Notice {
+            title: title.into(),
+            action: Some((label.into(), action)),
+            duration_ms: Some(10_000),
+            ..Default::default()
+        };
+        me.cx.update(|_, cx| activity::notify(notice, cx));
+    };
+
+    me.menu_of("api work");
+    me.press("Archive");
+    me.sees("api work is in History");
+    me.loses_the_line();
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| !kernel::workspace::Workspace::get(cx).scope().is_connected())
+    });
+    me.press("Undo");
+    me.sees("The mission's machine cannot be reached");
+    me.press("Dismiss");
+
+    notify(
+        me,
+        "Chat is in History",
+        "Undo",
+        activity::ToastAction::BringBackChat {
+            scope: remote_scope.clone(),
+            owner: None,
+            edit: kernel::calls::HistoryEdit {
+                provider: "claude".into(),
+                repo: "/tmp/api".into(),
+                id: "c1".into(),
+                archived: Some(false),
+            },
+        },
+    );
+    me.press("Undo");
+    me.sees("The mission's machine cannot be reached");
+    me.press("Dismiss");
+
+    me.has_the_line_again();
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().is_connected())
+    });
+    notify(
+        me,
+        "Old mission is in History",
+        "Undo",
+        activity::ToastAction::BringBack {
+            scope: remote_scope,
+            id: "missing-mission".into(),
+        },
+    );
+    me.press("Undo");
+    me.sees("The mission is no longer in History");
+    me.press("Dismiss");
+
+    notify(
+        me,
+        "Draft kept",
+        "Open",
+        activity::ToastAction::Doc {
+            scope: kernel::calls::ScopeId::local("deleted-workspace".into()),
+            session: detached_core::sessions::MAIN.into(),
+            doc: kernel::doc::Doc::Loose("/tmp/draft.txt".into()),
+        },
+    );
+    me.press("Open");
+    me.sees("That workspace is no longer available");
+    me.press("Dismiss");
+
+    me.cx.update(|w, cx| {
+        detached_app::remote::remove_host(&host_id, w, cx);
+    });
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| {
+            kernel::workspace::Workspace::get(cx)
+                .scope()
+                .id()
+                .is_local()
+        })
+    });
+    notify(
+        me,
+        "Port 8080",
+        "Forward",
+        activity::ToastAction::ForwardPort {
+            host: host_id,
+            port: 8080,
+            open: false,
+        },
+    );
+    me.press("Forward");
+    me.sees("That machine is no longer connected");
+    me.press("Dismiss");
+}

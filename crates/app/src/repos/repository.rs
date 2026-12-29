@@ -70,12 +70,12 @@ pub(super) fn register(cx: &mut App) {
 
 /// Opens the page of the repository at `path`, which becomes the current one.
 pub fn open(path: &str, window: &mut Window, cx: &mut App) {
+    pages::open_page(Page::of(pages::REPOSITORY, path.to_owned()), window, cx);
     let current = Some(path.to_owned());
     Workspace::global(cx).update(cx, |w, cx| {
         w.switch_session(MAIN, cx);
         w.set_current(current, cx);
     });
-    pages::open_page(Page::of(pages::REPOSITORY, path.to_owned()), window, cx);
 }
 
 /// Opens the page with the tab `name` in sight, and gives what the tab shows.
