@@ -10,7 +10,7 @@ use gpui_kit::{
     ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Window, div, point, prelude::FluentBuilder, px,
 };
-use kit::basis::{code, panel, raised, row, small, tiny};
+use kit::basis::{code, column, divider, panel, raised, row, small, tiny};
 use kit::controls::{button, context_menu, dot, tag};
 use kit::frame::stretch;
 use kit::tokens::{radius, space, width};
@@ -130,14 +130,40 @@ impl JiraView {
             .px(space::XL)
             .pb(space::XL)
             .children(col_els);
-        div()
+        let board = div()
             .relative()
             .flex_1()
+            .w_full()
             .min_w_0()
             .min_h_0()
             .child(columns)
             .children(earlier)
-            .children(more)
+            .children(more);
+        if !data.more {
+            return board.into_any_element();
+        }
+        let footer = column()
+            .id("jira.board.moreIssues")
+            .test_support()
+            .aria_label("Not all issues are shown")
+            .flex_none()
+            .w_full()
+            .gap_0()
+            .child(divider(cx))
+            .child(
+                div()
+                    .px(space::XL)
+                    .py(space::SM)
+                    .child(tiny("Not all issues are shown").dim()),
+            );
+        column()
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .gap_0()
+            .child(board)
+            .child(footer)
             .into_any_element()
     }
 

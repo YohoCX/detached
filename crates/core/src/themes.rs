@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// When each user theme file last changed.
-pub type Stamp = Vec<(PathBuf, Option<SystemTime>, u64)>;
+/// When each user theme file last changed and what it held.
+pub type Stamp = Vec<(PathBuf, Option<SystemTime>, u64, Option<[u8; 32]>)>;
 
 pub struct ThemeFile {
     pub path: PathBuf,
@@ -13,7 +13,7 @@ pub struct ThemeFile {
     pub text: std::result::Result<String, String>,
 }
 
-/// Scans `dir` for `.json` theme files and records their timestamps and sizes.
+/// Scans `dir` for `.json` theme files and records their timestamps, sizes and hashes.
 pub fn stamp(dir: &Path) -> Stamp {
     let mut files: Stamp = fs::read_dir(dir)
         .into_iter()
@@ -24,7 +24,8 @@ pub fn stamp(dir: &Path) -> Stamp {
         .map(|p| {
             let m = p.metadata().ok();
             let len = m.as_ref().map_or(0, |m| m.len());
-            (p, m.and_then(|m| m.modified().ok()), len)
+            let hash = fs::read(&p).ok().map(crate::hash::sha256);
+            (p, m.and_then(|m| m.modified().ok()), len, hash)
         })
         .collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -98,5 +99,30 @@ mod tests {
         assert!(files[1].own);
         assert_eq!(files[1].path, seeded);
         assert_eq!(files[1].text.as_deref(), Ok("{}"));
+    }
+
+    #[test]
+    fn stamp_notices_same_length_edit_with_same_mtime() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let themes = dir.path().join("themes");
+        fs::create_dir_all(&themes).unwrap();
+        let path = themes.join("mine.json");
+        let first = r##"{"name": "Mine", "dark": {"primary": "#ff0000"}}"##;
+        let second = r##"{"name": "Mine", "dark": {"primary": "#00ff00"}}"##;
+        assert_eq!(first.len(), second.len());
+
+        fs::write(&path, first).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let before = stamp(&themes);
+
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all(second.as_bytes()).unwrap();
+        file.set_modified(mtime).unwrap();
+        drop(file);
+
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+        assert_ne!(stamp(&themes), before);
     }
 }

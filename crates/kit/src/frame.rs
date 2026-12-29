@@ -8,7 +8,7 @@ mod hints;
 mod split;
 mod window;
 
-pub use crate::basis::{Backdrop, Ground, Mist, Over, Zones, ground, mist};
+pub use crate::basis::{Backdrop, Ground, Mist, Over, Zones, ground, mist, retry_picture};
 pub use bar::{
     Bar, Chrome, bar, chrome, set_chrome, set_cross, top_line_center, traffic_light_position,
 };
