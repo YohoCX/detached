@@ -44,6 +44,7 @@ pub fn segmented<S: Into<SharedString>>(
 }
 
 impl Segmented {
+    /// None of them is, when `n` is past the last.
     pub fn picked(mut self, n: usize) -> Self {
         self.picked = n;
         self
@@ -77,6 +78,7 @@ impl RenderOnce for Segmented {
         let on_pick = self.on_pick.filter(|_| !off);
         let options = self.options.into_iter().enumerate().map(|(ix, option)| {
             let picked = ix == self.picked;
+            let holds = picked || ix == 0 && self.picked >= n;
             let held = focus.clone();
             let reached = (!off).then(|| target(None, Some(option.clone())));
             Radio::new(("option", ix))
@@ -91,14 +93,15 @@ impl RenderOnce for Segmented {
                 .px(space::WORDS)
                 .rounded_full()
                 .text_color(if picked { c.t1 } else { c.t2 })
-                .when(picked, |o| o.bg(c.sel).tab_stop(true).track_focus(&held))
+                .when(picked, |o| o.bg(c.sel))
+                .when(holds, |o| o.tab_stop(true).track_focus(&held))
                 // The picked one too, or its text stays bright once another is picked.
                 .when(!off, |o| {
                     let ground = if picked { c.sel } else { c.hov };
                     o.hover(|s| s.bg(ground).text_color(c.t1))
                 })
                 .when(!picked && !off, |o| o.cursor_pointer())
-                .children(picked.then(|| ring(&held, corner, window, cx)).flatten())
+                .children(holds.then(|| ring(&held, corner, window, cx)).flatten())
                 .children(reached)
                 .child(small(option).strong())
                 .when_some(on_pick.clone(), |o, f| {

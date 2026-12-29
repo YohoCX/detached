@@ -41,19 +41,21 @@ Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale
    throws it away with the buttons of its page, or opens the entry in its owning workspace and session through
    `Workspace::show_in_scope`. Fix actions go to the serving workspace, which rechecks the record.
 6. `alerts::refresh` runs on every change of the queue, the chats, the Councils and the tasks: the Dock badge is
-   the number on Home and, while Detached is inactive, new rows are told.
+   the number on Home and, while no window is in front, new rows are told. An ask that came in front is told
+   once the person leaves; other rows seen in front are not.
 7. A new chat ask posts a system notification naming host and chat; clicking opens that chat.
-   Rows without a chat post one "Needs you" notification that opens Home.
+   Rows without a chat post one "Needs you" notification that opens Home. Each is taken back when all that
+   waits behind it is answered, or when a window comes forward.
+8. Failed notices, and done ones when Settings say so, are told too; clicking leads to their window.
 
 ## Gotchas
 
 - An ask holds a weak session reference; its full input and questions live in the chat feed.
-- A remote row only alerts once that host's snapshot generation is already known, so a reconnect
-  baselines silently and later live rows alert.
+- What waits in the first snapshot of a host is not told. After a break of the line, what is new since is.
 - Remote answers re-resolve the host's current entry and check workspace and session-entry id
   before consuming the reply; one answer wins across clients.
 - An older host still sends stale-doc rows; they decode and are dropped.
-- Background alerts follow the `waiting.desktopAlerts` UI state, toggled in Appearance.
+- Background alerts follow Settings > Notifications (`settings::tell`).
 
 ## Tests
 

@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-23
+checked: 2026-12-29
 covers:
   - crates/kernel/src/autofetch.rs
   - crates/core/src/git/pull.rs
@@ -9,8 +9,8 @@ covers:
 
 ## Purpose
 
-The kernel fetches the local workspace's repositories in the background on an interval set in Git
-Settings. The repository row shows auto-fetch errors.
+The kernel fetches the repositories of the local workspaces that are looked at, in a window or from
+another computer, in the background on an interval set in Git Settings. The repository row shows auto-fetch errors.
 
 ## Public API
 
@@ -33,7 +33,8 @@ Settings. The repository row shows auto-fetch errors.
 
 ## Gotchas
 
-- Only the local workspace is fetched; a host fetches its own on its own timer.
+- Only local workspaces are fetched; a host fetches its own on its own timer, with or without a
+  window over them.
 - The timer runs without a window and shows no progress row or notice.
 - Auto-fetch only try-locks the common Git dir lock; a running fetch skips the
   repo and leaves the checkout and `FETCH_HEAD` untouched.

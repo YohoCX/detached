@@ -79,24 +79,19 @@ pub(crate) fn sync_lock(state: &AppState, repo: &Path) -> Result<Arc<Mutex<()>>>
     crate::git::common_lock(&state.sync_locks, &state.env(), repo)
 }
 
+/// The checked out branch; None when detached.
+fn current(env: &Env, repo: &Path) -> Result<Option<String>> {
+    let args = ["symbolic-ref", "-q", "HEAD"];
+    let head = run(env, repo, &args, Kind::Read, Opts::default())?;
+    Ok((head.code == 0).then(|| head.text().trim().to_owned()))
+}
+
 /// The current branch's upstream remote; None when detached or not tracking.
 fn upstream_remote(env: &Env, repo: &Path) -> Result<Option<String>> {
-    let head = run(
-        env,
-        repo,
-        &["symbolic-ref", "-q", "HEAD"],
-        Kind::Read,
-        Opts::default(),
-    )?;
-    if head.code != 0 {
+    let Some(head) = current(env, repo)? else {
         return Ok(None);
-    }
-    let head = head.text();
-    let fmt = [
-        "for-each-ref",
-        "--format=%(upstream:remotename)",
-        head.trim(),
-    ];
+    };
+    let fmt = ["for-each-ref", "--format=%(upstream:remotename)", &head];
     let remote = out(env, repo, &fmt, Kind::Read)?.trim().to_string();
     Ok((!remote.is_empty()).then_some(remote))
 }
@@ -163,6 +158,7 @@ pub fn pull(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<PullResult> {
     let env = state.env();
+    let branch = current(&env, repo)?;
     let Some(remote) = upstream_remote(&env, repo)? else {
         return Ok(PullResult::NoUpstream);
     };
@@ -173,6 +169,11 @@ pub fn pull(
         network(state, repo, &args, Some(&remote), cancel, progress)?;
     }
     locked(state, repo, || {
+        if current(&env, repo)? != branch {
+            return Err(Error::Other(
+                "The branch changed while its commits were fetched. Pull again.".into(),
+            ));
+        }
         let counts = ["rev-list", "--left-right", "--count", "HEAD...@{u}"];
         let counts = run(&env, repo, &counts, Kind::Read, Opts::default())?;
         let result = if counts.code == 0 {
@@ -312,6 +313,26 @@ mod tests {
         assert!(sb.git(&work, &["stash", "list"]).is_empty());
         sb.git(&work, &["switch", "-qc", "local-only"]);
         assert_eq!(pull_now(&sb, &work).unwrap(), PullResult::NoUpstream);
+    }
+
+    /// The server is slow, and a person switches meanwhile.
+    #[test]
+    fn a_pull_leaves_the_branch_one_switched_to_alone() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let other = sb.clone_pair("other");
+        sb.commit(&other, "f", "new", "Later");
+        sb.git(&other, &["push", "-q"]);
+        sb.git(&work, &["branch", "-q", "--track", "spike", "origin/main"]);
+        let before = sb.git(&work, &["rev-parse", "HEAD"]);
+        let at = work.display().to_string().replace('\\', "/");
+        let slow = format!("git -C '{at}' switch -q spike; git-upload-pack");
+        sb.git(&work, &["config", "remote.origin.uploadpack", &slow]);
+        let error = pull_now(&sb, &work).unwrap_err().to_string();
+        assert!(error.contains("The branch changed"), "{error}");
+        for branch in ["main", "spike"] {
+            assert_eq!(sb.git(&work, &["rev-parse", branch]), before);
+        }
     }
 
     #[test]

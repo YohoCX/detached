@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::http::Api;
 use super::log::{chunk, chunk_reply};
 use super::*;
+use crate::logger;
 use crate::os::now;
 use crate::said::Hold;
 
@@ -179,6 +180,8 @@ impl GitHub {
             .into_iter()
             .filter_map(|(ok, m)| ok.then_some(m))
             .collect(),
+            squash: false,
+            delete_source_branch: false,
             can_delete_source_branch: src["permissions"]["push"] == true
                 && src["default_branch"] != v["head"]["ref"],
             auto_merge: !v["auto_merge"].is_null(),
@@ -265,6 +268,8 @@ impl Forge for GitHub {
                     has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
+                    squash: false,
+                    delete_source_branch: false,
                     can_delete_source_branch: false,
                     auto_merge: false,
                     pipeline: rollup.as_str().map(|r| match r {
@@ -528,8 +533,8 @@ impl Forge for GitHub {
                 let head = self.0.get(&pr)?["head"].clone();
                 let body = json!({"merge_method": m, "sha": head_sha});
                 self.0.send("PUT", &format!("{pr}/merge"), Some(body))?;
-                if *delete_source_branch {
-                    self.delete_branch(&head, head_sha)?;
+                if *delete_source_branch && let Err(e) = self.delete_branch(&head, head_sha) {
+                    logger::warn("forge", format!("The branch of #{n} was not deleted: {e}"));
                 }
                 Ok(())
             }
@@ -572,7 +577,12 @@ impl Forge for GitHub {
         let v = self
             .0
             .send("POST", &format!("{}/pulls", repo(p)), Some(body))?;
-        self.mr(p, v["number"].as_u64().unwrap_or_default())
+        let number = v["number"].as_u64().unwrap_or_default();
+        let made = |_| {
+            let at = (number, &v["html_url"]);
+            made(&self.0.account, (p, source), branch, input, at)
+        };
+        Ok(self.mr(p, number).unwrap_or_else(made))
     }
 
     fn pipelines(
@@ -680,7 +690,7 @@ impl Forge for GitHub {
     }
 
     /// Dispatches the workflow and waits up to 10 s for its run to appear.
-    fn run(&self, input: &RunPipeline) -> Result<Pipeline> {
+    fn run(&self, input: &RunPipeline) -> Result<Option<Pipeline>> {
         let p = &input.project;
         let wf = input.workflow.as_deref();
         let wf = enc(wf.ok_or_else(|| Error::Other("No workflow chosen".into()))?);
@@ -708,14 +718,12 @@ impl Forge for GitHub {
         }
         let start = now();
         while now() - start < 10 {
-            let r = latest()?;
+            let Ok(r) = latest() else { break };
             if r["id"].as_u64().unwrap_or_default() > before {
-                return Ok(pipeline(p, &r));
+                return Ok(Some(pipeline(p, &r)));
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        Err(Error::Other(
-            "The workflow was dispatched; its run has not appeared yet".into(),
-        ))
+        Ok(None)
     }
 }

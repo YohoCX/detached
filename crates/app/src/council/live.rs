@@ -22,7 +22,7 @@ pub(super) fn start(
     scope: &Scope,
     start: Start,
     cx: &App,
-) -> Task<detached_core::error::Result<()>> {
+) -> Task<detached_core::error::Result<CouncilRef>> {
     let started = current_route(scope, cx).start_council(cx, start);
     let id = scope.id().clone();
     let session = Workspace::get(cx).session_id_in(&id).to_owned();
@@ -30,7 +30,8 @@ pub(super) fn start(
         cx,
         || Err(kernel::app_closed()),
         async move |cx| {
-            let CouncilRef { repo, task, run } = started.await?;
+            let started = started.await?;
+            let CouncilRef { repo, task, run } = started.clone();
             cx.update(|cx| {
                 Workspace::global(cx).update(cx, |w, cx| {
                     if w.view(cx).scope().id() == &id && w.view(cx).session_id() == session {
@@ -45,7 +46,7 @@ pub(super) fn start(
                     }
                 });
             });
-            Ok(())
+            Ok(started)
         },
     )
 }
@@ -399,7 +400,7 @@ pub(super) fn record_actions(
 pub use live::ticking;
 
 /// Runs `t` and says its error.
-pub(super) fn report(t: Task<detached_core::error::Result<()>>, cx: &mut App) {
+pub(super) fn report<T: 'static>(t: Task<detached_core::error::Result<T>>, cx: &mut App) {
     kernel::spawn(cx, async move |cx| {
         if let Err(e) = t.await {
             cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));

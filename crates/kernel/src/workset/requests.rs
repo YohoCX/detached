@@ -47,7 +47,7 @@ pub fn open_requests(
     action: Action,
 ) -> Task<Result<Vec<Opened>>> {
     let run = run(cx, scope.id(), id);
-    let before = opened(run.read(cx), &rows);
+    let before = (run.read(cx).ended, opened(run.read(cx), &rows));
     let here = scope.id().is_local();
     let (tx, mut news) = mpsc::unbounded();
     let watch = cx.observe(&run, move |_, _| _ = tx.unbounded_send(()));
@@ -59,13 +59,13 @@ pub fn open_requests(
             let _watch = watch;
             done.await?;
             loop {
-                let now = cx.update(|cx| opened(run.read(cx), &rows));
+                let now = cx.update(|cx| (run.read(cx).ended, opened(run.read(cx), &rows)));
                 if here || now != before {
-                    return Ok(now);
+                    return Ok(now.1);
                 }
                 let late = cx.background_executor().timer(LATE).fuse();
                 if let Either::Right(_) = select(news.next(), late).await {
-                    return Ok(now);
+                    return Ok(now.1);
                 }
             }
         },

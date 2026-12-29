@@ -172,46 +172,79 @@ pub fn asks_in<'a>(
     waits_in(workspace, session, cx).filter(|entry| matches!(entry.kind, Kind::Ask { .. }))
 }
 
-fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
-    let w = Workspace::get(cx);
+/// The missions it belongs to: one, or for a Council and a Fix one in each workspace with the repository.
+pub fn missions(entry: &Entry, cx: &App) -> Vec<Place> {
     if let Some(scope) = &entry.scope {
-        return w.scope().id() == scope
-            && scope.workspace == workspace
-            && entry.worksets.iter().any(|id| id == session_id);
+        let place = |id: &str| (scope.workspace.clone(), id.to_owned());
+        return match entry.worksets.is_empty() {
+            true => vec![place(MAIN)],
+            false => entry.worksets.iter().map(|id| place(id)).collect(),
+        };
     }
-    if !w.scope().id().is_local() {
-        return false;
+    let places = Waiting::get(cx).places(&entry.repo);
+    match &entry.kind {
+        Kind::Ask { session, .. } => {
+            let id = session.entity_id();
+            let run = session.upgrade();
+            let run = run.as_ref().map(|run| run.read(cx));
+            let of_chat = || {
+                let (ws, id) = owning_chat(entry, id, cx)?.read(cx).owner()?;
+                Some((ws.to_owned(), id.to_owned()))
+            };
+            let place = of_chat()
+                .or_else(|| run?.who.workset.clone())
+                .or_else(|| run_mission(id, cx));
+            match (place, run) {
+                (Some(place), _) => vec![place],
+                (None, Some(run)) => {
+                    let ws = &run.workspace().workspace;
+                    let here = places.iter().filter(|(at, _)| at == ws).cloned();
+                    let here: Vec<_> = here.collect();
+                    match here.is_empty() {
+                        true => vec![(ws.clone(), MAIN.into())],
+                        false => here,
+                    }
+                }
+                (None, None) => vec![],
+            }
+        }
+        Kind::Council { task, round, .. } | Kind::Fix { task, round, .. } => {
+            let place = |(ws, id): &Place| {
+                let scope = ScopeId::local(ws.clone());
+                let began = round_mission(&scope, &entry.repo, task, round, cx);
+                (ws.clone(), began.map_or_else(|| id.clone(), |(id, _)| id))
+            };
+            let mut all: Vec<_> = places.iter().map(place).collect();
+            all.sort();
+            all.dedup();
+            all
+        }
     }
-    let contains = |repo: &str| {
-        (w.id() == Some(workspace)
-            && w.session_id() == session_id
-            && w.session_repos().iter().any(|r| r.path == repo))
-            || Waiting::get(cx)
-                .places(repo)
-                .iter()
-                .any(|(ws, session)| ws == workspace && session == session_id)
-    };
-    if let Kind::Ask { session, .. } = &entry.kind {
-        let id = session.entity_id();
-        if let Some(chat) = owning_chat(entry, id, cx) {
-            return chat.read(cx).owned_by(workspace, session_id);
-        }
-        if let Some(run) = session.upgrade()
-            && let Some((ws, sid)) = &run.read(cx).who.workset
-        {
-            return ws == workspace && sid == session_id;
-        }
-        if let Some((ws, sid)) = run_mission(id, cx) {
-            return ws == workspace && sid == session_id;
-        }
-    }
-    if let Kind::Council { task, round, .. } = &entry.kind
-        && let scope = ScopeId::local(workspace.into())
-        && let Some((id, _)) = round_mission(&scope, &entry.repo, task, round, cx)
+}
+
+/// The missions of `scope` it belongs to.
+fn missions_in(entry: &Entry, scope: &ScopeId, cx: &App) -> Vec<String> {
+    if entry
+        .scope
+        .as_ref()
+        .map_or(!scope.is_local(), |s| s != scope)
     {
-        return id == session_id;
+        return vec![];
     }
-    contains(&entry.repo)
+    let all = missions(entry, cx).into_iter();
+    all.filter(|(ws, _)| *ws == scope.workspace)
+        .map(|(_, id)| id)
+        .collect()
+}
+
+fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
+    let scope = ScopeId {
+        machine: Workspace::get(cx).scope().id().machine.clone(),
+        workspace: workspace.to_owned(),
+    };
+    missions_in(entry, &scope, cx)
+        .iter()
+        .any(|id| id == session_id)
 }
 
 pub fn owning_chat(entry: &Entry, id: EntityId, cx: &App) -> Option<Entity<chat::Chat>> {
@@ -319,49 +352,10 @@ pub(crate) fn ask_session(
 }
 
 pub(crate) fn session_wait_counts(scope: &ScopeId, cx: &App) -> HashMap<String, usize> {
-    let waiting = Waiting::get(cx);
     let mut counts = HashMap::new();
-    if scope.is_local() {
-        for entry in waiting.asks.values() {
-            let Kind::Ask { session, .. } = &entry.kind else {
-                continue;
-            };
-            let Some(s) = session.upgrade() else { continue };
-            let run = s.read(cx);
-            if run.workspace() != scope {
-                continue;
-            }
-            let id = owning_chat(entry, session.entity_id(), cx)
-                .and_then(|c| c.read(cx).owner().map(|(_, id)| id.to_owned()))
-                .or_else(|| run.who.workset.as_ref().map(|(_, id)| id.clone()))
-                .or_else(|| run_mission(session.entity_id(), cx).map(|(_, id)| id))
-                .unwrap_or_else(|| MAIN.into());
+    for entry in Waiting::get(cx).entries() {
+        for id in missions_in(entry, scope, cx) {
             *counts.entry(id).or_default() += 1;
-        }
-        for (repo, checkout) in &waiting.repos {
-            let here = |(ws, _): &&Place| ws == &scope.workspace;
-            let places: Vec<_> = checkout.places.iter().filter(here).collect();
-            for entry in checkout.entries.iter().filter(|_| !places.is_empty()) {
-                if let Kind::Council { task, round, .. } = &entry.kind
-                    && let Some((id, _)) = round_mission(scope, repo, task, round, cx)
-                {
-                    *counts.entry(id).or_default() += 1;
-                    continue;
-                }
-                for (_, id) in &places {
-                    *counts.entry(id.clone()).or_default() += 1;
-                }
-            }
-        }
-    } else if let Some(entries) = waiting.mirrors.get(scope) {
-        for entry in entries.values() {
-            if entry.worksets.is_empty() {
-                *counts.entry(MAIN.to_owned()).or_default() += 1;
-            } else {
-                for id in &entry.worksets {
-                    *counts.entry(id.clone()).or_default() += 1;
-                }
-            }
         }
     }
     counts
@@ -446,7 +440,7 @@ pub(crate) fn capture(
             id.clone(),
             Row {
                 repo: entry.repo.clone(),
-                worksets: vec![run.who.workset.as_ref().map_or(MAIN, |(_, id)| id).into()],
+                worksets: missions_in(entry, scope, cx),
                 kind: RowKind::Ask {
                     entry: run.entry_id().into(),
                     title: title.clone(),
@@ -456,16 +450,11 @@ pub(crate) fn capture(
         );
     }
     for (repo, checkout) in &waiting.repos {
-        let worksets: Vec<_> = checkout
-            .places
-            .iter()
-            .filter(|(ws, _)| ws == &scope.workspace)
-            .map(|(_, id)| id.clone())
-            .collect();
-        if worksets.is_empty() {
-            continue;
-        }
         for entry in &checkout.entries {
+            let worksets = missions_in(entry, scope, cx);
+            if worksets.is_empty() {
+                continue;
+            }
             let (id, kind) = match &entry.kind {
                 Kind::Fix {
                     task,
@@ -503,7 +492,7 @@ pub(crate) fn capture(
                 id,
                 Row {
                     repo: repo.clone(),
-                    worksets: worksets.clone(),
+                    worksets,
                     kind,
                 },
             );

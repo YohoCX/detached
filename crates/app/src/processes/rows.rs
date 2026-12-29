@@ -183,7 +183,7 @@ impl Processes {
         };
         let name = e.name.clone();
         let act = button(SharedString::from(format!("processes.{id}.{name}")), word)
-            .disabled(self.busy)
+            .disabled(self.busy.contains(&name))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.selected = Some(name.clone());
                 this.control_op(name.clone(), op, cx);
@@ -201,7 +201,7 @@ impl Processes {
         let entity = cx.entity();
         let name = e.name.clone();
         let def = e.def.as_ref().ok().cloned();
-        let busy = self.busy;
+        let busy = self.busy.contains(&name);
         let machine = self.scope.id().machine.clone();
         move |_| {
             let mut m = menu();
@@ -321,6 +321,7 @@ impl Processes {
         cx: &Context<Self>,
     ) -> AnyElement {
         let running = run.is_some_and(Proc::running);
+        let busy = self.busy.contains(&def.name);
         let (restart, delete, edit) = (def.name.clone(), def.name.clone(), def.clone());
         let buttons = row()
             .flex_wrap()
@@ -328,7 +329,7 @@ impl Processes {
             .children(running.then(|| {
                 button("processes.restart", "Restart")
                     .icon(Icon::Refresh)
-                    .disabled(self.busy)
+                    .disabled(busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.control_op(restart.clone(), Op::Restart, cx);
                     }))
@@ -343,7 +344,7 @@ impl Processes {
             .child(
                 button("processes.delete", "Delete…")
                     .quiet()
-                    .disabled(self.busy)
+                    .disabled(busy)
                     .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         this.confirm_delete(delete.clone(), w, cx);
                     })),
@@ -393,7 +394,7 @@ impl Processes {
             Agents::Read => 1,
             Agents::Closed => 2,
         };
-        let save_def = def.clone();
+        let was = def.clone();
         let this = cx.weak_entity();
         let agents = segmented(
             "processes.agents",
@@ -401,6 +402,7 @@ impl Processes {
             ["Nothing", "Start and stop", "Everything"],
         )
         .picked(picked)
+        .disabled(self.busy.contains(&def.name))
         .on_pick(move |ix, _, cx| {
             let agents = match ix {
                 1 => Agents::Read,
@@ -409,9 +411,9 @@ impl Processes {
             };
             let def = Definition {
                 agents,
-                ..save_def.clone()
+                ..was.clone()
             };
-            this.update(cx, |this, cx| this.save(def, cx)).ok();
+            (this.update(cx, |this, cx| this.save(def, was.clone(), cx))).ok();
         });
         let open = (level == Agents::Start).then(|| warning(e, &self.profiles(cx)));
         column()

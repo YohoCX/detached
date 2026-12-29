@@ -1,13 +1,16 @@
 //! Finding files, words, branches, pages and commands.
 
+use std::fs;
+
 use detached_core::git::testutil::Sandbox;
 use gpui_kit::Role;
 use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::common::mission::topic;
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::past;
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// Two repositories with files alike, each with a branch of its own.
 fn two(sb: &Sandbox) {
@@ -211,4 +214,94 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
     me.sees("Done");
     me.types("nd");
     me.finds_written("mend");
+});
+
+#[test]
+fn late_rows_keep_the_picked_item_under_enter() {
+    let first = "First\nfake: say First ready; wait gate; ask";
+    let me = &mut begins_over(Place::Here, first, "{}", |sb, _| common::step_by_step(sb));
+    me.hears("First ready");
+    me.key("secondary-n");
+    me.types("Second\nfake: say Second ready");
+    me.key("enter");
+    me.hears("Second ready");
+    me.goes_to("Home");
+    me.key("secondary-k");
+    me.sees("Missions");
+    let lit = |look: &Look| {
+        let mut rows = look.things.iter();
+        rows.any(|e| {
+            e.role() == Some(Role::ListBoxOption)
+                && e.label() == Some("Second")
+                && e.selected() == Some(true)
+        })
+    };
+    for _ in 0..20 {
+        me.key("down");
+        if lit(&me.stands_still_for(50)) {
+            break;
+        }
+    }
+    me.comes_to("the arrows do not come to it", lit);
+    fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees("Permission requested");
+    me.stands_still();
+    me.comes_to("another row is lit", lit);
+    me.key("enter");
+    me.sees("Second ready");
+}
+
+#[test]
+fn stale_results_do_not_open_on_a_new_query() {
+    let me = &mut Person::at(Place::Here, two);
+    me.key("secondary-shift-f");
+    me.types("retry");
+    me.sees("6 matches in 4 files");
+    me.key("secondary-a");
+    me.types("later");
+    me.key("enter");
+    me.sees("2 matches in 2 files");
+    me.key("escape");
+    me.sees_no("Retry.rs");
+
+    me.taps_shift_twice();
+    me.types("retry");
+    me.sees("Retry.rs");
+    me.key("secondary-a");
+    me.types("no-such-file");
+    me.key("enter");
+    me.finds_written("no-such-file");
+}
+
+everywhere!(the_picker_says_what_is_searched_in_a_mission, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let t = topic(sb, &["api", "web"]);
+        sb.commit(&t.trees[0], "alpha.txt", "needle-alpha\n", "Alpha");
+        sb.commit(&t.trees[1], "beta.txt", "needle-beta\n", "Beta");
+        let docs = common::pushed(sb, "docs");
+        sb.commit(&docs, "gamma.txt", "needle-gamma\n", "Gamma");
+    });
+    me.press("Retry payments");
+    me.key("secondary-p");
+    me.sees("Mission repos");
+    me.types("beta");
+    me.sees("beta.txt");
+    me.key("secondary-p");
+    me.sees("Nothing found");
+    me.key("secondary-p");
+    me.press("Mission repos");
+    me.press_item("Mission repos");
+    me.sees("beta.txt");
+    me.press("Mission repos");
+    me.press("All repos");
+    me.key("secondary-a");
+    me.types("gamma");
+    me.sees("gamma.txt");
+    me.key("escape");
+    me.key("secondary-shift-f");
+    me.types("needle-");
+    me.sees("3 matches in 3 files");
+    me.press("All repos");
+    me.press("Mission repos");
+    me.sees("2 matches in 2 files");
 });

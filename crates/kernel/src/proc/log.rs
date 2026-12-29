@@ -140,9 +140,12 @@ pub(crate) fn log_tail(
         return LogReply::Full(capped_tail(run.log.iter()).0);
     };
     let revision = run.log_revision;
-    let start = revision.saturating_sub(run.log.len() as u64);
-    if since > 0 && (start..=revision).contains(&since) {
-        let skip = (since - start) as usize;
+    if since > 0
+        && since >= run.log_reset
+        && let Some(added) = revision.checked_sub(since)
+        && (added as usize) <= run.log.len()
+    {
+        let skip = run.log.len() - added as usize;
         let (lines, reset) = capped_tail(run.log.iter().skip(skip));
         LogReply::Delta {
             revision,

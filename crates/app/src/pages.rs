@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use detached_core::types::RepoInfo;
 use gpui_kit::{
-    AnyView, App, Entity, FocusHandle, Focusable, Global, SharedString, Window, WindowId,
+    AnyView, App, Entity, EntityId, FocusHandle, Focusable, Global, SharedString, Window, WindowId,
 };
 use kit::basis::Icon;
 
@@ -443,6 +443,7 @@ pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
         return false;
     };
     to.push(std::mem::replace(&mut open.now, page));
+    to_page(window, cx);
     window.refresh();
     true
 }
@@ -455,6 +456,12 @@ pub fn view_for(page: &Page, window: &mut Window, cx: &mut App) -> Option<AnyVie
     let view = (spec(&page.id, cx)?.view)(page, window, cx);
     opened(window, cx).views.insert(page.clone(), view.clone());
     Some(view)
+}
+
+/// The view of the page open in `window`.
+pub(crate) fn shown_in(window: WindowId, cx: &App) -> Option<EntityId> {
+    let open = cx.try_global::<Pages>()?.windows.get(&window)?;
+    Some(open.views.get(&open.now)?.entity_id())
 }
 
 /// The view of the open page; none for the mission, which the window draws.

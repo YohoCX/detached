@@ -45,11 +45,14 @@ are in `core::sessions::tasks`; the screens use `kernel::workset::tasks`.
    finished tasks and the owner's edits are added to its next prompt (`news`).
 6. `fresh.rs`: with `freshStart` on, a lead whose context is 80 % full closes before its next turn, its chat
    opens a new conversation, which takes over the inbox and the list and gets `memory.md` and the last messages.
+   The list keeps the lead's agent, model and effort as they are now: a task whose worker was of another agent
+   begins with a new one.
 
 ## Gotchas
 - A task without `paths` counts as touching its whole repository.
 - `Start now` passes the memory, limit and step-by-step holds, never the setting that no worker may start.
-- Work that no branch has is committed before its worktree goes, and the task's branch stays.
+- Work that no branch has is committed before its worktree goes, and the task's branch stays; the person
+  and the lead are told once on which branch it is.
 - Lists of 0.10 open as `Later` and `Done`; 0.10 hosts send bare arrays, which `calls::worksets` reads.
 
 ## Tests

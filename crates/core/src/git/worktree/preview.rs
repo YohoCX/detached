@@ -49,7 +49,7 @@ pub(crate) fn preview_at(
     let (start, new_branch, decision) = start(&env, repo, branch, base, &recipe)?;
     if let Some(tree) = all_linked(&env, repo)?
         .into_iter()
-        .find(|t| t.branch.as_deref() == Some(branch))
+        .find(|t| t.branch.as_deref() == Some(branch) && !t.is_gone())
     {
         return Err(Error::Other(format!(
             "{branch} is already checked out at {}. Pick another branch name.",

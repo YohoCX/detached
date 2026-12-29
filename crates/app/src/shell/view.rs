@@ -18,7 +18,7 @@ use kit::frame::{Over, frame, next_keys};
 use kit::tokens::{space, window as size};
 
 use super::{Shell, bar, current_view, ground, mission, remote_state};
-use crate::dock::{columns, focus_chat, hide_panel, set_on_mission, set_panel_width};
+use crate::dock::{columns, focus_chat, hide_panel, set_in_sight, set_panel_width};
 use crate::sizes;
 use crate::{actions, appearance, chat, keymap, pages, settings, window};
 
@@ -57,7 +57,6 @@ impl Shell {
             if let Some(view) = current_view(window, cx) {
                 window::set_active_view(view, cx);
             }
-            cx.defer(move |cx| set_on_mission(on, cx));
         });
     }
 
@@ -268,9 +267,9 @@ impl Shell {
         };
         let labels = self.labels.render(window, cx, label_scroll);
         let hinting = labels.is_some();
-        // Each time it would undo what the other window says.
         if std::mem::replace(&mut self.hinting, hinting) != hinting {
-            Activity::global(cx).update(cx, |a, cx| a.set_notice_hint_mode(hinting, cx));
+            let id = window.window_handle().window_id();
+            Activity::global(cx).update(cx, |a, cx| a.set_notice_hint_mode(id, hinting, cx));
         }
         // Without the menu there is no foot for what runs.
         let menu = super::menu_beside(window, cx)
@@ -327,6 +326,10 @@ impl Render for Shell {
         };
         let on_mission = !settings && pages::is_open(pages::MISSION, window, cx);
         let columns = on_mission.then(|| columns(mission::room(menu, window, cx), cx));
+        let sight = (on_mission, columns.is_some_and(|c| c.chat));
+        if std::mem::replace(&mut self.sight, sight) != sight {
+            cx.defer(move |cx| set_in_sight(sight, cx));
+        }
         let panel = columns.filter(|c| c.chat).and_then(|c| c.panel);
         let c = kit::theme(cx).colors;
         let menu = menu.then(|| sizes::menu(window, cx));

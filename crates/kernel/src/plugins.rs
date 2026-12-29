@@ -1,5 +1,6 @@
+mod dev;
 pub mod files;
-mod output;
+pub mod output;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -27,24 +28,12 @@ use crate::resource::{self, Input, On, Policy, Resource, When};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
+use dev::sync_dev_dirs;
+pub(crate) use dev::{DevDirs, dev_dirs};
+
 const LIST: &str = "plugins";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Default)]
-pub(crate) struct DevDirs(BTreeSet<String>);
-
-impl Global for DevDirs {}
-
-pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
-    cx.try_global::<DevDirs>()
-        .map_or_else(BTreeSet::new, |d| d.0.clone())
-}
-
-fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
-    if dev_dirs(cx) != dirs {
-        cx.set_global(DevDirs(dirs));
-    }
-}
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
     resource::named(
         cx,
@@ -1041,7 +1030,7 @@ fn trigger_schedule(key: &ScheduleKey, cx: &mut App) -> bool {
                     entry.running_op = None;
                 }
             }
-            if output::finish_schedule(&scope_ws, &repo_route, &key.plugin, &label, result, cx) {
+            if output::finish_schedule(&scope_ws, &repo_route, &key, &label, result, cx) {
                 sync_schedules(true, cx);
             }
         });

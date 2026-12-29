@@ -660,3 +660,36 @@ fn file_reads_and_diffs_avoid_repeated_lfs_and_conflict_checks() {
         Content::Conflicted { deleted: false, .. }
     ));
 }
+
+#[test]
+fn a_rev_against_the_worktree_includes_untracked_and_conflicted_files() {
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    let base = sb.git(&work, &["rev-parse", "HEAD"]);
+    sb.git(&work, &["switch", "-qc", "side"]);
+    sb.commit(&work, "f", "side\n", "side");
+    sb.git(&work, &["switch", "-q", "main"]);
+    sb.commit(&work, "committed.txt", "c\n", "committed");
+    sb.commit(&work, "f", "main\n", "main");
+    let env = sb.state.env();
+    run(
+        &env,
+        &work,
+        &["merge", "side"],
+        Kind::Write,
+        Opts::default(),
+    )
+    .unwrap();
+    fs::write(work.join("untracked.txt"), "new\n").unwrap();
+
+    let changes = list_changes(&env, &work, &side(&base), &Side::Worktree).unwrap();
+    let all = changes.iter().map(|c| (&*c.path, c.index, c.conflicted));
+    let mut all: Vec<_> = all.collect();
+    all.sort();
+    let want = [
+        ("committed.txt", 'A', false),
+        ("f", 'U', true),
+        ("untracked.txt", '?', false),
+    ];
+    assert_eq!(all, want);
+}

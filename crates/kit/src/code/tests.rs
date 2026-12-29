@@ -548,3 +548,37 @@ fn a_file_stands_on_the_ground_of_its_page(cx: &mut TestAppContext) {
         assert!(solid.all(|color| color != colors(cx).code));
     });
 }
+
+#[gpui_kit::test]
+fn stale_matches_are_not_shown_stepped_or_replaced_while_searching(cx: &mut TestAppContext) {
+    let mut stand = Stand::new("alpha alpha\nalphabeta\n".into(), true, cx);
+    press(FIND, &mut stand);
+    stand.write("alpha");
+    assert!(stand.says("1 of 3"));
+
+    // Enter comes before the search is over.
+    stand.cx.update(|window, cx| {
+        window.input("b", cx);
+        window.press("enter", cx);
+    });
+    stand.draw();
+    assert!(stand.says("Searching…"));
+    assert_eq!(stand.selected().0, 0..5);
+    stand.cx.run_until_parked();
+    stand.draw();
+    assert!(stand.says("1 of 1"));
+    assert_eq!(stand.selected().0, 12..18);
+
+    let state = stand.state.clone();
+    stand.cx.update(|window, cx| {
+        let text = "aa alphab bb alphab";
+        state.update(cx, |state, cx| state.set_value(text, window, cx));
+    });
+    stand.draw();
+    stand
+        .cx
+        .update(|window, cx| window.press("shift-enter", cx));
+    stand.cx.run_until_parked();
+    stand.draw();
+    assert_eq!(stand.selected().0, 13..19);
+}

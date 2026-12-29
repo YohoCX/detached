@@ -71,6 +71,17 @@ everywhere!(a_file_is_read_then_written_and_saved, |place| {
     holds(me, "notes.txt", "Now one\n");
 });
 
+everywhere!(what_is_typed_during_a_save_is_saved_by_the_next, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    writes_into(me, "notes.txt", "My ");
+    me.press_and_at_once("Save", &["x", "secondary-s"]);
+    let file = me.sb.path("repos/api/notes.txt");
+    me.comes_to("the last words are not saved", |_| {
+        std::fs::read_to_string(&file).unwrap() == "My xone\n"
+    });
+});
+
 everywhere!(one_writes_where_one_has_read_to, |place| {
     let me = &mut Person::at(place, |sb| {
         let api = seed(sb);
@@ -405,3 +416,75 @@ fn what_is_written_without_the_line_is_saved_once_it_is_back() {
     me.sees_no("not saved");
     holds(me, "notes.txt", "My own one\n");
 }
+
+everywhere!(what_is_not_saved_outlives_a_crash, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    writes_into(me, "notes.txt", "My ");
+    me.waits(2);
+    me.types("own ");
+    me.key("backspace");
+    me.waits(2);
+    me.falls_over();
+    holds(me, "notes.txt", "one\n");
+    me.goes_to("Repositories");
+    me.press("api");
+    me.sees("notes.txt, not saved");
+    me.finds_written("My ownone");
+    me.key("secondary-w");
+    me.press("Discard");
+    me.sees("Pick a file in the tree.");
+    me.waits(2);
+    me.falls_over();
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("notes.txt");
+    me.finds_written("one");
+    me.sees_no("not saved");
+});
+
+everywhere!(
+    a_file_not_looked_at_since_a_restart_is_asked_about,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        writes_into(me, "notes.txt", "My ");
+        me.press("other.txt");
+        me.finds_written("other");
+        me.restarts();
+        me.goes_to("Repositories");
+        me.press("api");
+        me.finds_written("other");
+        me.sees("notes.txt, not saved");
+        me.press("Close notes.txt");
+        me.sees("Save changes before closing?");
+        me.press_by("Cancel", "Save");
+        me.sees_no("not saved");
+        holds(me, "notes.txt", "My one\n");
+    }
+);
+
+everywhere!(
+    what_is_written_stays_when_its_repository_is_only_read,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        writes_into(me, "notes.txt", "My ");
+        me.press_tab("Settings");
+        me.press("Read only");
+        me.has_set("Read only", "on");
+        me.press_tab("Files");
+        me.press("Close notes.txt");
+        me.press_by("Cancel", "Save");
+        me.sees("notes.txt is not saved: its repository is read only.");
+        me.finds_written("My one");
+        me.press_tab("Settings");
+        me.press("Read only");
+        me.has_set("Read only", "off");
+        me.press_tab("Files");
+        me.press("Close notes.txt");
+        me.press_by("Cancel", "Save");
+        me.sees("Pick a file in the tree.");
+        holds(me, "notes.txt", "My one\n");
+    }
+);

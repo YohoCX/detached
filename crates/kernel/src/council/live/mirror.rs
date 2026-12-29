@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext};
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,8 @@ use super::{Council, Councils, Phase, Recorded, Stage, Start, State, Status};
 use crate::calls::ScopeId;
 use crate::resource::{self, Input, On};
 use crate::session::resources::Usage;
+
+static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Projection {
@@ -52,6 +55,9 @@ struct Participant {
     attempt: u32,
     status: Status,
     quiet: Duration,
+    /// The ten seconds in which it last did something, for the host to know when to tell it.
+    #[serde(skip)]
+    beat: u64,
     activity: Option<(String, Option<Usage>)>,
 }
 
@@ -92,7 +98,8 @@ impl Projection {
                         live: p
                             .live
                             .iter()
-                            .map(|l| Participant {
+                            .map(|l| (l, l.status == Status::Running && p.phase == Phase::Running))
+                            .map(|(l, runs)| Participant {
                                 name: l.name.clone(),
                                 role: l.role.clone(),
                                 stage: l.stage,
@@ -103,10 +110,13 @@ impl Projection {
                                 activity: l
                                     .activity(cx)
                                     .map(|(entry, sample)| (entry.into(), sample)),
-                                quiet: if l.status == Status::Running && p.phase == Phase::Running {
-                                    now.saturating_duration_since(l.last)
-                                } else {
-                                    Duration::ZERO
+                                quiet: match runs {
+                                    true => now.saturating_duration_since(l.last),
+                                    false => Duration::ZERO,
+                                },
+                                beat: match runs {
+                                    true => l.last.saturating_duration_since(*BEGAN).as_secs() / 10,
+                                    false => 0,
                                 },
                             })
                             .collect(),
@@ -125,7 +135,8 @@ impl Projection {
         let mut runs = BTreeMap::new();
         for (id, run) in &self.runs {
             let old = before.runs.get(id);
-            if old == Some(run) {
+            // The other side counts on by itself since the last sign of life it was told of.
+            if old.is_some_and(|old| old.events == run.events && old.told() == run.told()) {
                 continue;
             }
             let mut update = run.clone();
@@ -274,5 +285,48 @@ impl Patch {
             resource::input(cx, Input::Scoped(scope, &inputs));
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn another_machine_is_told_of_signs_of_life_and_not_of_silence(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let scope = ScopeId::local("ws".into());
+        let council = cx.update(|cx| {
+            let now = Council::now(cx);
+            let (start, none) = (Start::default(), Default::default);
+            let run = cx.new(|cx| Council::new(scope.clone(), start, none(), "run".into(), cx));
+            run.update(cx, |c, _| {
+                let brief = (None, vec![]);
+                let stage = Stage::Find;
+                let row = super::super::live("a", "", stage, "", "", "".into(), none(), brief, now);
+                (c.phase, c.live) = (Phase::Running, vec![row]);
+                c.live[0].status = Status::Running;
+            });
+            cx.global_mut::<Councils>().all.push(run.clone());
+            run
+        });
+        let told = |cx: &mut TestAppContext| cx.read(|cx| Projection::capture(&scope, cx));
+        let mut known = told(cx);
+        for _ in 0..7 {
+            cx.executor().advance_clock(Duration::from_secs(10));
+            assert!(told(cx).patch(&known).is_empty());
+        }
+        let mut heard = 0;
+        for _ in 0..30 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.update(|cx| council.update(cx, |c, cx| c.live[0].last = Council::now(cx)));
+            let now = told(cx);
+            heard += usize::from(!now.patch(&known).is_empty());
+            // Something else changed: what is known moves on without a patch of the run.
+            known = now;
+        }
+        assert!((3..=4).contains(&heard), "told {heard} times");
     }
 }

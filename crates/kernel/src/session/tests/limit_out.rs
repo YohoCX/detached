@@ -9,7 +9,7 @@ use super::*;
 use crate::chat::{Chat, State as ChatState};
 
 /// A chat whose turn a limit stopped, and when that resets.
-fn limited(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Chat>, u64) {
+pub(super) fn limited(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Chat>, u64) {
     std::fs::write(
         f.dir.path().join("claude-config/fake.json"),
         r#"{"lacks":["get_usage"]}"#,
@@ -22,7 +22,7 @@ fn limited(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Chat>, u
     (chat, until * 1000)
 }
 
-fn out_until(chat: &Entity<Chat>, cx: &App) -> Option<u64> {
+pub(super) fn out_until(chat: &Entity<Chat>, cx: &App) -> Option<u64> {
     chat.read(cx).current()?.read(cx).limited_until()
 }
 
@@ -44,7 +44,7 @@ fn said(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Vec<String> {
     current(chat, cx).read_with(cx, |s, _| lines(&s.items))
 }
 
-fn waits(chat: &Entity<Chat>, cx: &mut TestAppContext) -> bool {
+pub(super) fn waits(chat: &Entity<Chat>, cx: &mut TestAppContext) -> bool {
     current(chat, cx).read_with(cx, |s, _| s.waits_for_reset())
 }
 
@@ -217,4 +217,15 @@ fn the_time_of_an_older_host_shows_without_a_try(cx: &mut TestAppContext) {
             assert_eq!((s.waits_for_reset(), s.can_try_now()), (true, !older));
         });
     }
+}
+
+#[gpui::test]
+fn a_free_model_picked_for_a_moment_takes_no_limit_away(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, until) = limited(&f, Mode::Ask, cx);
+    full(&f, &chat, "Week Opus", &["opus"], cx);
+    chat.update(cx, |c, cx| c.set(Setting::Model("sonnet".into()), cx))
+        .unwrap();
+    pick(&chat, "opus", cx);
+    assert_eq!(cx.read(|cx| out_until(&chat, cx)), Some(until));
 }

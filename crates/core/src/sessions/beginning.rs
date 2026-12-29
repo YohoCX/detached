@@ -110,6 +110,7 @@ pub fn begin_worktrees(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<Workset> {
     let mut set = get(core, ws, id)?;
+    provision::active(&set)?;
     let has = |set: &Workset, repo: &String| set.members.iter().any(|m| m.repo == *repo);
     let new: Vec<_> = start.repos.iter().filter(|r| !has(&set, r)).collect();
     if new.is_empty() {

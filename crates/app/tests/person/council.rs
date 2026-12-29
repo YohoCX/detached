@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
+use detached_core::council;
 use detached_core::git::testutil::Sandbox;
+use gpui_kit::Role;
+use gpui_kit::test::ElementSnapshot;
 
 use crate::common;
 use crate::common::mission::{Topic, topic};
@@ -53,8 +56,13 @@ everywhere!(
             sb.git(&topic.trees[1], &["checkout", "-qb", "sums"]);
         });
         me.press("Retry payments");
+        // The sheet starts with the first repository that is known to have changes.
+        me.sees("2 repositories, 2 files");
         me.press("Start a Council");
         me.press_by("What to review", "api");
+        // The page behind has a control called "web" too.
+        let menu = |e: &ElementSnapshot| e.role() == Some(Role::Menu);
+        me.comes_to("no menu opens", |look| look.things.iter().any(menu));
         me.press_by("api", "web");
         me.comes_to("the branch stayed", |look| look.buttons("sums") == 1);
     }
@@ -146,6 +154,52 @@ pub(crate) fn finds(place: Place) -> (Person, Topic) {
     (me, of.unwrap())
 }
 
+#[test]
+fn a_council_one_began_tells_that_it_ended_wherever_one_is() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        common::live_mode(sb, &format!("wait gate; {DONE}"), DONE);
+        sb.state.save_workspace("Other".into(), None).unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("1 reviewer at work");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.sees("Add a repository");
+    common::start_alerts(&mut me.cx, false);
+    me.looks_away();
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    common::wait_until(&mut me.cx, |cx| {
+        let told = cx.shown_system_notifications();
+        told.iter().any(|n| n.title.contains("ended"))
+    });
+    me.cx.update(|w, _| w.activate_window());
+    me.press("Open Council");
+    me.sees("Nothing found in this round.");
+}
+
+#[test]
+fn findings_nobody_has_seen_wait_at_home() {
+    let (me, _topic) = &mut finds(Place::Here);
+    me.press("Start a Council");
+    me.press("Start");
+    me.looks_away();
+    me.sees("new · open");
+    me.comes_to_rest();
+    me.goes_to("Home");
+    me.sees("1 mission needs you");
+    me.press("Open");
+    me.sees("new · open");
+    me.cx.update(|w, _| w.activate_window());
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+}
+
 everywhere!(what_a_council_found_is_put_off_and_dismissed, |place| {
     let (me, _topic) = &mut finds(place);
     me.press("Start a Council");
@@ -176,6 +230,22 @@ everywhere!(what_a_council_found_is_put_off_and_dismissed, |place| {
     me.press_tab("Review · retry");
     me.press("Reopen");
     me.sees("new · open");
+});
+
+everywhere!(a_next_round_pressed_twice_begins_once, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("new · open");
+    me.press("Add a tool");
+    me.press("Council");
+    me.press("retry · 1 round");
+    me.press_again_at_once("Next round");
+    me.sees("Against the round before");
+    me.comes_to_rest();
+    let round = council::run::dir(&me.sb.state, &topic.trees[0], "retry", "any").unwrap();
+    let rounds = std::fs::read_dir(round.parent().unwrap()).unwrap();
+    assert_eq!(rounds.count(), 2);
 });
 
 everywhere!(a_finding_leads_to_its_code, |place| {
@@ -327,6 +397,8 @@ everywhere!(a_question_is_argued_by_several, |place| {
     me.sees("against it");
     me.sees("not so");
     me.sees("The cap is left to the owner");
+    me.press("Council");
+    me.sees("Should it stay? · 1 round");
 });
 
 everywhere!(ideas_for_a_question_are_ranked, |place| {
@@ -645,3 +717,142 @@ fn a_council_beyond_a_lost_line_is_told_as_old() {
     me.has_the_line_again();
     me.sees("Nothing found in this round.");
 }
+
+everywhere!(a_question_stays_when_its_council_cannot_start, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("What to review");
+    me.press("Question");
+    me.press("Brainstorm");
+    me.goes_into("Your question");
+    me.types("What next?");
+    me.goes_into("Budget");
+    me.types("50k");
+    me.sees("they only read");
+    me.sb.commit(&topic.trees[0], "late.txt", "late", "Late");
+    me.press("Start");
+    me.sees("moved since you looked");
+    me.press_tab("Mission");
+    me.press("Start a Council");
+    me.finds_written("What next?");
+    me.finds_written("50k");
+});
+
+everywhere!(a_form_left_and_opened_again_is_checked_again, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.goes_into("Budget");
+    me.types("0.5");
+    me.cannot_as("Start", "a number of tokens");
+    me.key("secondary-a");
+    me.types("50k");
+    me.press_by("What to review", "main");
+    me.press_line("origin/main");
+    me.sees("they only read");
+    me.key("escape");
+    me.sb.commit(&topic.trees[0], "late.txt", "late", "Late");
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("Six is too much");
+});
+
+everywhere!(
+    a_fix_over_a_branch_that_moved_starts_with_its_words,
+    |place| {
+        let (me, topic) = &mut finds(place);
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.press("Start");
+        me.sees("Six is too much");
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.types("\nfake: write b.txt two; commit Add two\n");
+        me.sb.commit(&topic.trees[0], "late.txt", "late", "Late");
+        me.press("Start");
+        me.sees("moved since");
+        me.press("Retry");
+        me.sees_no("moved since");
+        me.finds_written("commit Add two");
+        me.press("Start");
+        me.sees("Add two");
+    }
+);
+
+everywhere!(what_a_fix_asks_waits_under_its_mission, |place| {
+    let (me, _topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("Let agents work on this branch");
+    me.sees("you allowed this branch");
+    me.press("Start");
+    me.sees("Six is too much");
+    role(&me.sb, "f1", DONE);
+    me.press_by("Defer", "Fix it");
+    me.press("Change what it is told");
+    me.types("\nfake: question multi; write src/retry.rs mended; commit Mend it\n");
+    me.press("Start");
+    me.goes_to("Home");
+    me.sees("Which one?");
+    me.sees("Needs you 1");
+    me.sees_no("All repositories");
+    me.press("Left");
+    me.press("Send answer");
+    me.sees("Take this fix?");
+    me.sees("Needs you 1");
+    me.sees_no("All repositories");
+});
+
+everywhere!(a_council_at_work_opens_in_its_own_mission, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        of = Some(topic(sb, &["api"]));
+        looks(sb);
+        crate::past::mission(sb, "docs");
+    });
+    let _topic = of.unwrap();
+    let waits = format!("wait councilgate; {FINDING}; {DONE}");
+    role(&me.sb, "f1", &waits);
+    me.goes_to("Retry payments");
+    me.sees("api · retry");
+    me.press("Start a Council");
+    me.press("Let agents work on this branch");
+    me.sees("you allowed this branch");
+    me.press("Start");
+    me.sees("0/1 reported");
+    me.goes_to("docs work");
+    me.sees("docs · topic-docs");
+    me.goes_to("Home");
+    me.sees("Working now");
+    // The menu has a row of that name too.
+    me.key("secondary-2");
+    me.press("Retry payments");
+    me.sees("Review · retry");
+    me.sees("api · retry");
+    std::fs::write(me.sb.path("claude/councilgate"), "").unwrap();
+    me.sees("Six is too much");
+});
+
+everywhere!(
+    what_the_verifier_wrote_is_shown_and_told_to_the_fix,
+    |place| {
+        let (me, _topic) = &mut finds(place);
+        let refined = VERDICT.replace("confirmed", "refined").replace(
+            r#""same_as": "e1""#,
+            r#""body": "Only when attempt is negative""#,
+        );
+        role(&me.sb, "verifier", &format!("{refined}; {DONE}"));
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.press("Start");
+        me.sees("Six is too much");
+        me.sees("Only when attempt is negative");
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.finds_written("Only when attempt is negative");
+        me.press("Cancel");
+        me.press("Wide");
+        me.press("Flow");
+        me.sees("refined: Only when attempt is negative");
+    }
+);

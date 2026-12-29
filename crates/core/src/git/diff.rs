@@ -1,7 +1,7 @@
 //! Change lists and the content of one side of a diff.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -111,6 +111,16 @@ fn lines(path: &Path) -> Option<(usize, usize)> {
 }
 
 pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Vec<FileChange>> {
+    list_changes_with(env, repo, from, to, None)
+}
+
+pub fn list_changes_with(
+    env: &Env,
+    repo: &Path,
+    from: &Side,
+    to: &Side,
+    cached: Option<Vec<FileChange>>,
+) -> Result<Vec<FileChange>> {
     use Side::*;
     if from == to {
         return Ok(vec![]);
@@ -122,7 +132,10 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
         _ => None,
     };
     if let Some(keep) = keep {
-        let changes = status::summary(env, repo)?.changes;
+        let changes = match cached {
+            Some(changes) => changes,
+            None => status::summary(env, repo)?.changes,
+        };
         return Ok(changes.into_iter().filter(keep).collect());
     }
     let mut args = vec!["diff", "--name-status", "-z", "-M"];
@@ -144,7 +157,19 @@ pub fn list_changes(env: &Env, repo: &Path, from: &Side, to: &Side) -> Result<Ve
         (None, None) => args.push("-R"),
     }
     args.push("--");
-    Ok(parse_name_status(&out(env, repo, &args, Kind::Read)?))
+    // Read before the diff, so a file added or committed meanwhile is in one of the two.
+    let mut new = match (from, to) {
+        (Rev { .. }, Worktree) => match cached {
+            Some(changes) => changes,
+            None => status::status(env, repo)?.changes,
+        },
+        _ => vec![],
+    };
+    new.retain(|c| c.conflicted || c.index == '?');
+    let changes = parse_name_status(&out(env, repo, &args, Kind::Read)?);
+    let known: HashSet<String> = new.iter().map(|c| c.path.clone()).collect();
+    new.extend(changes.into_iter().filter(|c| !known.contains(&c.path)));
+    Ok(new)
 }
 
 /// Files changed on `head` since its merge-base with `base`.

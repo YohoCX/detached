@@ -9,8 +9,8 @@ use agent_client_protocol::v1::schema::{
     SetSessionConfigOptionRequest, TextContent, TextResourceContents,
 };
 use detached_core::backend::{
-    Answer, Cause, Chip, ChipKind, Config, Exit, Failure, Limit, Part, Prompt, Session as _,
-    Setting, StopReason, Tool, Turn, TurnConfig,
+    Answer, Cause, Chip, ChipKind, Config, Exit, Failure, Limit, Opened, Part, Prompt,
+    Session as _, Setting, StopReason, Tool, Turn, TurnConfig,
 };
 use detached_core::git::testutil::Sandbox;
 use detached_core::host::Call;
@@ -2547,4 +2547,32 @@ fn antigravity_model_switch_updates_thought_level_options_dynamically() {
     });
     assert_eq!(option(&opened2.config, "model"), "gemini-3.8-flash");
     assert_eq!(option(&opened2.config, "effort"), "high");
+}
+
+#[test]
+fn settings_told_before_a_session_is_open_do_not_undo_those_it_opened_with() {
+    let mode = |mode: &str| Event::Update("s".into(), Update::Mode(mode.into()));
+    let mut demux = Demux::new(&ANTIGRAVITY);
+    demux.got(mode("ask"));
+    demux.got(Event::Update("s".into(), Update::Text("replayed".into())));
+    let (tx, rx) = mpsc::channel();
+    let opened = Opened {
+        id: "s".into(),
+        config: vec![Config {
+            id: "mode".into(),
+            value: "full".into(),
+            values: vec![],
+        }],
+        ..Opened::default()
+    };
+    let sink = Box::new(move |e| _ = tx.send(e));
+    demux.open(Some((opened, Default::default())), None, true, sink);
+    let next = || rx.try_recv().unwrap();
+    assert!(matches!(next(), backend::Event::Opened(_)));
+    assert!(matches!(next(), backend::Event::Update(Update::Text(_))));
+    assert!(rx.try_recv().is_err());
+    demux.got(mode("ask"));
+    let now = rx.try_recv().unwrap();
+    let full = detached_core::backend::Mode::Full.as_str();
+    assert!(matches!(now, backend::Event::Update(Update::Mode(m)) if m == full));
 }

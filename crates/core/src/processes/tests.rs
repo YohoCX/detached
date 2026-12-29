@@ -75,6 +75,48 @@ fn lines_are_redacted_and_readiness_fires_once_on_the_line_as_printed() {
 }
 
 #[test]
+fn a_line_not_ended_is_shown_redacted_and_again_when_it_ends() {
+    let got = Mutex::new(vec![]);
+    let out = |o: Output| got.lock().unwrap().push(o);
+    let mut lines = Lines {
+        pending: vec![],
+        skipping: false,
+        redact: redactions(["s3cr3t-token"]),
+        ready: Some(Regex::new("proceed").unwrap()),
+    };
+    lines.feed(b"Ok to proceed? s3cr3t-", &out);
+    assert!(lines.is_open());
+    lines.show_open(&out);
+    lines.feed(b"token (y)\n", &out);
+    assert!(!lines.is_open());
+    lines.feed(&[b'a'; LINE + 32], &out);
+    assert!(!lines.is_open(), "the rest of a cut line");
+    let got = got.into_inner().unwrap();
+    assert_eq!(
+        got[..3],
+        [
+            Output::Open("Ok to proceed? [redacted]".into()),
+            Output::Ready,
+            Output::Line("Ok to proceed? [redacted] (y)".into()),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_asks_for_the_cursor_gets_no_words_typed() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let def = Definition {
+        name: "cursor".into(),
+        command: r"printf '\033[6n'; sleep 0.3; echo end".into(),
+        ..Default::default()
+    };
+    let got = printed(&sb, &repo, &def);
+    assert_eq!(got, [Output::Line("end".into()), Output::Exit(Some(0))]);
+}
+
+#[test]
 fn a_value_at_a_blank_edge_or_split_by_an_escape_is_redacted() {
     let got = lines(
         &[("A", "hunter2 "), ("B", "  lead99"), ("C", "ABCDEFGH")],
@@ -124,7 +166,8 @@ fn printed(sb: &Sandbox, repo: &Path, def: &Definition) -> Vec<Output> {
     let (tx, rx) = mpsc::channel();
     let _run = start(&sb.state, repo, def, move |o| _ = tx.send(o)).unwrap();
     let mut got = vec![];
-    for o in rx.iter().filter(|o| *o != Output::Line(String::new())) {
+    let shown = |o: &Output| !matches!(o, Output::Open(_)) && *o != Output::Line(String::new());
+    for o in rx.iter().filter(shown) {
         let exit = matches!(o, Output::Exit(_));
         got.push(o);
         if exit {
@@ -304,6 +347,26 @@ fn concurrent_creates_keep_the_winning_process_definition() {
         results => panic!("expected one creation and one name conflict: {results:?}"),
     };
     assert_eq!(get(state, &repo, "dev").unwrap(), winner);
+}
+
+#[test]
+fn a_change_is_refused_over_a_newer_definition_but_access_is_set_on_it() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let web = |command: &str, agents| Definition {
+        name: "web".into(),
+        command: command.into(),
+        agents,
+        ..Default::default()
+    };
+    let was = web("old", Agents::Start);
+    save(&sb.state, &repo, &web("new", Agents::Start)).unwrap();
+    assert!(change(&sb.state, &repo, &was, &web("mine", Agents::Start)).is_err());
+    assert!(change(&sb.state, &repo, &was, &was).is_err());
+    for agents in [Agents::Closed, Agents::Read] {
+        change(&sb.state, &repo, &was, &web("old", agents)).unwrap();
+        assert_eq!(get(&sb.state, &repo, "web").unwrap(), web("new", agents));
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! opens.
 
 use detached_core::sessions;
+use detached_forge_fake::Kind;
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere};
@@ -215,4 +216,42 @@ fn connecting_to_another_machine_does_not_fetch_council_history_until_shown() {
         !me.cx.update(|_, cx| has(cx, "web")),
         "unshown repository loaded council history"
     );
+}
+
+/// The words of a poll that finds nothing cost the server less often.
+#[test]
+fn home_asks_quiet_repositories_every_five_minutes() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (forge, mut seed) = common::make_forge(sb, &sb.path("repos"));
+        seed.projects[0].mrs[0].author = "maria".into();
+        seed.projects[1].mrs.clear();
+        forge.reset(seed);
+        forge.ask_review(Kind::Gitlab, "group/app", 1, "tester");
+        of = Some(forge);
+    });
+    let forge = of.unwrap();
+    let asked = |path: &str| {
+        let all = forge.requests();
+        all.iter().filter(|r| r.path == path).count()
+    };
+    let (busy, quiet) = ("/gitlab/api/graphql", "/ghe/api/graphql");
+    me.sees("Add feature");
+    me.comes_to("the quiet one is not asked", |_| asked(quiet) > 0);
+    me.stands_still();
+    let (first, before) = (asked(busy), asked(quiet));
+    for minute in 1..=4 {
+        me.waits(60);
+        me.comes_to("no poll in a minute", |_| asked(busy) >= first + minute);
+    }
+    me.stands_still();
+    assert_eq!(asked(quiet), before);
+    me.waits(61);
+    me.comes_to("no poll in five minutes", |_| asked(quiet) > before);
+
+    me.goes_to("History");
+    me.waits(31);
+    let before = asked(quiet);
+    me.goes_to("Home");
+    me.comes_to("Home shows what is old", |_| asked(quiet) > before);
 }

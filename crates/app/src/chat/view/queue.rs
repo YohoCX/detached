@@ -37,6 +37,8 @@ pub(super) struct Removed {
     message: session::Queued,
     /// What is kept here of one that was sent from here to another machine.
     sent: Option<Entity<Outgoing>>,
+    /// Takes the offer to bring it back away after a while.
+    goes: Task<()>,
 }
 
 /// A message that waits, by its key.
@@ -267,6 +269,7 @@ impl ChatView {
             key,
             message: queued.clone(),
             sent,
+            goes: Task::ready(()),
         };
         let done = self.change_queue(key, QueueEdit::Remove, cx);
         kernel::spawn_entity(cx, async move |this, cx| {
@@ -280,11 +283,9 @@ impl ChatView {
     }
 
     /// Offers for a while to bring the message back.
-    fn show_removed(&mut self, removed: Removed, cx: &mut Context<Self>) {
+    fn show_removed(&mut self, mut removed: Removed, cx: &mut Context<Self>) {
         let key = removed.key;
-        self.queue_removed.push(removed);
-        cx.notify();
-        kernel::spawn_entity(cx, async move |this, cx| {
+        removed.goes = kernel::spawn_entity(cx, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(10))
                 .await;
@@ -292,8 +293,9 @@ impl ChatView {
                 this.queue_removed.retain(|row| row.key != key);
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.queue_removed.push(removed);
+        cx.notify();
     }
 
     /// Brings a removed message back to the queue, or to the box when that is no longer there.

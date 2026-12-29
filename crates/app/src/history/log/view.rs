@@ -210,8 +210,9 @@ impl Log {
 
     fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
+        let lit = self.lit();
         let rows = list("log.rows", self.rows.len(), move |ix, window, cx| {
-            let row = this.update(cx, |this, cx| this.row(ix, window, cx));
+            let row = this.update(cx, |this, cx| this.row(ix, lit == Some(ix), window, cx));
             div().pr(space::SM).child(row)
         });
         let this = cx.weak_entity();
@@ -238,8 +239,8 @@ impl Log {
         let keys = &e.keystroke.modifiers;
         match e.keystroke.key.as_str() {
             "space" if !keys.control && !keys.alt && !keys.platform => self.look(window, cx),
-            "down" => self.step(true, cx),
-            "up" => self.step(false, cx),
+            "down" => self.step(true, keys.shift, cx),
+            "up" => self.step(false, keys.shift, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -263,10 +264,14 @@ impl Log {
         });
         let items = items.collect();
         let this = cx.weak_entity();
-        let step = move |next: usize, _: &mut Window, cx: &mut App| {
+        let step = move |item: &QuickLookItem, _: &mut Window, cx: &mut App| {
+            let QuickLookItem::Commit { repo, sha, .. } = item else {
+                return;
+            };
             _ = this.update(cx, |log, cx| {
-                let ix = start + next;
-                if ix < log.rows.len() {
+                if log.filters.repo.as_deref() == Some(repo.as_str())
+                    && let Some(ix) = log.rows.iter().position(|r| r.sha == *sha)
+                {
                     log.choose(ix, Pick::One, false, cx);
                 }
             });

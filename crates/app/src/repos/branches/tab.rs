@@ -65,7 +65,7 @@ impl BranchesTab {
             .child(div().flex_1().min_w_0().child(find))
             .when(!read_only, |d| {
                 d.child(new.on_click(move |_, window, cx| {
-                    let from = ("HEAD".into(), state.read(cx).head.clone());
+                    let from = state.read(cx).from(cx);
                     sheets::new_branch(state.clone(), from, "", window, cx);
                 }))
             })

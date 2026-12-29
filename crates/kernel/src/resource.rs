@@ -22,7 +22,7 @@ pub struct Policy<T> {
     /// Window activation reloads a value older than this; None leaves it to its other inputs.
     pub fresh_for: Option<Duration>,
     /// Reloads every period while an interest is held and the window shows; a value that does not
-    /// meet the condition, only every `IDLE`.
+    /// meet the condition, only every `IDLE.max(every * 5)`.
     pub poll: Option<(Duration, When<T>)>,
 }
 
@@ -114,6 +114,24 @@ impl On {
 
 type Load<T> = Box<dyn Fn(Option<&Scope>, &App) -> Task<Result<T>>>;
 
+/// What is known of a resource; a refresh takes away neither the value nor the error it had.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Known<'a, T> {
+    Reading,
+    Failed(&'a str),
+    /// The value, and why its last refresh failed.
+    Is(&'a T, Option<&'a str>),
+}
+
+impl<'a, T> Known<'a, T> {
+    pub fn error(self) -> Option<&'a str> {
+        match self {
+            Self::Failed(why) | Self::Is(_, Some(why)) => Some(why),
+            Self::Reading | Self::Is(_, None) => None,
+        }
+    }
+}
+
 pub struct Resource<T> {
     pub value: Option<T>,
     /// The last load's error; the value stays.
@@ -137,6 +155,9 @@ pub struct Resource<T> {
     /// The value was edited while a load ran, which read before the edit: its value is dropped.
     edited: bool,
     discard_load: bool,
+    /// The last load was thrown away: the next one is shown even if a change comes meanwhile, or
+    /// changes that come faster than a load would keep any from being shown.
+    thrown: bool,
     held: Rc<()>,
     polling: bool,
 }
@@ -193,6 +214,7 @@ impl<T: Send + 'static> Resource<T> {
             again: false,
             edited: false,
             discard_load: false,
+            thrown: false,
             held: Rc::default(),
             polling: false,
         }
@@ -205,6 +227,14 @@ impl<T: Send + 'static> Resource<T> {
 
     pub fn loading(&self) -> bool {
         self.loading.is_some()
+    }
+
+    pub fn known(&self) -> Known<'_, T> {
+        match (&self.value, &self.error) {
+            (Some(value), why) => Known::Is(value, why.as_deref()),
+            (None, Some(why)) => Known::Failed(why),
+            (None, None) => Known::Reading,
+        }
     }
 
     #[cfg(test)]
@@ -242,12 +272,14 @@ impl<T: Send + 'static> Resource<T> {
             this.update(cx, |this, cx| {
                 this.loading = None;
                 this.loads += 1;
-                if !std::mem::take(&mut this.discard_load) {
+                this.thrown = std::mem::take(&mut this.discard_load);
+                if !this.thrown {
                     this.applied = this.loads;
                     this.at = Some(cx.background_executor().now());
                     match r {
                         Ok(_) if this.edited => {}
                         Ok(v) => (this.value, this.error) = (Some(v), None),
+                        Err(_) if this.edited => {}
                         Err(e) => this.error = Some(e.to_string()),
                     }
                 }
@@ -280,7 +312,7 @@ impl<T: Send + 'static> Resource<T> {
                 Input::On(on) => self.on.contains(on),
                 Input::Machine(_, on) => {
                     let stale = self.on.contains(on);
-                    self.discard_load |= stale && self.loading();
+                    self.discard_load |= stale && self.loading() && !self.thrown;
                     stale
                 }
                 Input::Reset(on) => {
@@ -309,9 +341,10 @@ impl<T: Send + 'static> Resource<T> {
                         matches!(on, On::Head(_) | On::MrRemote(_)) && inputs.contains(on)
                     }) {
                         (self.value, self.error, self.at) = (None, None, None);
+                        self.thrown = false;
                         cx.notify();
                     }
-                    self.discard_load = self.loading();
+                    self.discard_load |= self.loading() && !self.thrown;
                     true
                 }
                 Input::Revoked(_) => {
@@ -346,7 +379,8 @@ impl<T: Send + 'static> Resource<T> {
                 cx.background_executor().timer(every).await;
                 let go = this.update(cx, |r, cx| {
                     r.polling = r.held();
-                    let due = when(r.value.as_ref()) || r.older(IDLE, cx);
+                    let idle = IDLE.max(every * 5);
+                    let due = when(r.value.as_ref()) || r.older(idle, cx);
                     if r.polling && due && r.loading.is_none() && invalidate::visible(cx) {
                         r.refresh(cx);
                     }
@@ -448,6 +482,11 @@ impl<T: Send + 'static> Interest<T> {
     pub fn loaded<'a>(&self, cx: &'a App) -> Option<&'a Resource<T>> {
         let r = self.read(cx);
         (r.applied >= self.due).then_some(r)
+    }
+
+    /// `Reading` until it is `loaded`.
+    pub fn known<'a>(&self, cx: &'a App) -> Known<'a, T> {
+        self.loaded(cx).map_or(Known::Reading, Resource::known)
     }
 
     /// For a Refresh button: loads now, whatever its age, or once the running load is done.

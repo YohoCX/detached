@@ -25,6 +25,23 @@ pub struct PrivateGroup {
     pub items: Vec<PrivateItem>,
 }
 
+/// A file as it was opened: a private one is shared by all checkouts of its repository, and `from`
+/// is the one it is used in.
+#[derive(Clone, Debug)]
+pub struct Opened {
+    pub path: String,
+    pub from: Option<String>,
+}
+
+impl From<&str> for Opened {
+    fn from(path: &str) -> Self {
+        Self {
+            path: path.into(),
+            from: None,
+        }
+    }
+}
+
 impl Scope {
     pub fn plugin_files_takers(&self, cx: &App, path: String) -> Task<Result<Vec<Taker>>> {
         if let Err(err) = self.check_plugin_files("") {
@@ -40,18 +57,20 @@ impl Scope {
         &self,
         cx: &App,
         plugin: String,
-        path: String,
+        file: impl Into<Opened>,
         text: String,
         environment: Option<String>,
     ) -> Task<Result<ReadResult>> {
         if let Err(err) = self.check_plugin_files(&text) {
             return Task::ready(Err(err));
         }
+        let Opened { path, from } = file.into();
         self.query(
             cx,
             Call::PluginFileRead {
                 plugin,
                 path,
+                from,
                 text,
                 environment,
             },
@@ -66,7 +85,7 @@ impl Scope {
         &self,
         cx: &App,
         plugin: String,
-        path: String,
+        file: impl Into<Opened>,
         text: String,
         mark: u32,
         environment: Option<String>,
@@ -74,11 +93,13 @@ impl Scope {
         if let Err(err) = self.check_plugin_files(&text) {
             return (QueryId::remote(0).0, Task::ready(Err(err)));
         }
+        let Opened { path, from } = file.into();
         self.query_cancellable(
             cx,
             Call::PluginFileRun {
                 plugin,
                 path,
+                from,
                 text,
                 mark,
                 environment,
@@ -95,7 +116,7 @@ impl Scope {
         &self,
         cx: &App,
         plugin: String,
-        path: String,
+        file: impl Into<Opened>,
         text: String,
         line: u32,
         column: u32,
@@ -103,11 +124,13 @@ impl Scope {
         if let Err(err) = self.check_plugin_files(&text) {
             return Task::ready(Err(err));
         }
+        let Opened { path, from } = file.into();
         self.query(
             cx,
             Call::PluginFileComplete {
                 plugin,
                 path,
+                from,
                 text,
                 line,
                 column,
@@ -119,13 +142,18 @@ impl Scope {
         )
     }
 
-    pub fn plugin_file_environments(&self, cx: &App, path: String) -> Task<Result<Vec<String>>> {
+    pub fn plugin_file_environments(
+        &self,
+        cx: &App,
+        file: impl Into<Opened>,
+    ) -> Task<Result<Vec<String>>> {
         if let Err(err) = self.check_plugin_files("") {
             return Task::ready(Err(err));
         }
+        let Opened { path, from } = file.into();
         self.query(
             cx,
-            Call::PluginFileEnvironments { path },
+            Call::PluginFileEnvironments { path, from },
             |reply| match reply {
                 Reply::PluginFileEnvironments(envs) => Ok(envs),
                 _ => Err(invalid()),
@@ -137,7 +165,7 @@ impl Scope {
     pub fn plugin_file_keep(
         &self,
         cx: &App,
-        path: String,
+        file: impl Into<Opened>,
         environment: Option<String>,
         (name, value): (String, String),
         to: Keep,
@@ -145,8 +173,10 @@ impl Scope {
         if let Err(err) = self.check_plugin_files("") {
             return Task::ready(Err(err));
         }
+        let Opened { path, from } = file.into();
         let call = Call::PluginFileKeep {
             path,
+            from,
             environment,
             name,
             value,
@@ -233,16 +263,20 @@ pub(crate) fn takers(core: &AppState, workspace: &str, path: &Path) -> Result<Re
     plugins::files::takes(core, workspace_id(workspace), path).map(Reply::PluginFilesTakers)
 }
 
+/// The workspace, and the checkout a private file was opened from.
+type At<'a> = (&'a str, Option<&'a str>);
+
 pub(crate) fn read(
     core: &AppState,
-    workspace: &str,
+    (workspace, from): At,
     plugin_id: &str,
     file: (&Path, &str),
     environment: Option<&str>,
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    let mut host = Host::reading(core, &plugin, (workspace, file.0), cancel);
+    let place = host::used_in(core, file.0, from.map(Path::new));
+    let mut host = Host::reading(core, &plugin, (workspace, place), cancel);
     let mut handle = |method: &str, params: Value| host.handle(method, params);
     plugins::files::read(core, &plugin, file, environment, cancel, Some(&mut handle))
         .map(Reply::PluginFileRead)
@@ -250,14 +284,15 @@ pub(crate) fn read(
 
 pub(crate) fn run(
     core: &AppState,
-    workspace: &str,
+    (workspace, from): At,
     plugin_id: &str,
     input: &RunInput<'_>,
     screen: bool,
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    let mut host = Host::person(core, &plugin, (workspace, input.path), cancel);
+    let place = host::used_in(core, input.path, from.map(Path::new));
+    let mut host = Host::person(core, &plugin, (workspace, place), cancel);
     let mut result = {
         let mut handle = |method: &str, params: Value| host.handle(method, params);
         plugins::files::run(core, &plugin, input, cancel, Some(&mut handle))?
@@ -270,36 +305,41 @@ pub(crate) fn run(
 
 pub(crate) fn complete(
     core: &AppState,
-    workspace: &str,
+    (workspace, from): At,
     plugin_id: &str,
     input: &CompleteInput<'_>,
     cancel: &Cancel,
 ) -> Result<Reply> {
     let plugin = plugins::active(core, workspace_id(workspace), plugin_id)?;
-    let mut host = Host::reading(core, &plugin, (workspace, input.path), cancel);
+    let place = host::used_in(core, input.path, from.map(Path::new));
+    let mut host = Host::reading(core, &plugin, (workspace, place), cancel);
     let mut handle = |method: &str, params: Value| host.handle(method, params);
     plugins::files::complete(core, &plugin, input, cancel, Some(&mut handle))
         .map(Reply::PluginFileComplete)
 }
 
-pub(crate) fn environments(core: &AppState, at: (&str, &Path)) -> Result<Reply> {
-    host::environments(core, at).map(Reply::PluginFileEnvironments)
+pub(crate) fn environments(core: &AppState, (workspace, from): At, path: &Path) -> Result<Reply> {
+    let place = host::used_in(core, path, from.map(Path::new));
+    host::environments(core, (workspace, place)).map(Reply::PluginFileEnvironments)
 }
 
 pub(crate) fn keep(
     core: &AppState,
-    at: (&str, &Path),
+    (workspace, from): At,
+    path: &Path,
     environment: Option<&str>,
     variable: (&str, &str),
     to: Keep,
 ) -> Result<Reply> {
-    host::keep_variable(core, at, environment, variable, to).map(|()| Reply::PluginFileKept)
+    let place = host::used_in(core, path, from.map(Path::new));
+    host::keep_variable(core, (workspace, place), environment, variable, to)
+        .map(|()| Reply::PluginFileKept)
 }
 
 pub(crate) fn waiting(core: &AppState, workspace: &str, plugin_id: &str) -> Reply {
-    let question = core
-        .plugin_files
-        .question(workspace_id(workspace), plugin_id);
+    // One of its own stands in the place of the global one.
+    let plugin = plugins::active(core, workspace_id(workspace), plugin_id);
+    let question = plugin.ok().and_then(|p| core.plugin_files.question(&p));
     Reply::PluginFileWaiting(question)
 }
 

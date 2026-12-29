@@ -26,7 +26,7 @@ pub(super) fn line(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> Bar {
-    let roomy = window.viewport_size().width >= size::no_middle();
+    let roomy = kit::frame::inner_width(window) >= size::no_middle();
     let named = |id, name, icon, says| match roomy {
         true => button(id, name).icon(icon).tip(says),
         false => icon_button(id, icon, says),
@@ -88,9 +88,10 @@ fn workspace(cx: &App) -> impl IntoElement + use<> {
         .child(tiny(letter).strong());
     let choose = agent("workspaces", name.to_owned(), "")
         .on_click(|_, w, cx| actions::dispatch(w, cx, "workspace.switch"));
-    row().flex_none().gap(space::XS).child(logo).child(
+    row().gap(space::XS).child(logo).child(
         div()
             .relative()
+            .flex()
             .min_w_0()
             .max_w(width::tag())
             .child(choose)

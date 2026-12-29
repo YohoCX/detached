@@ -5,10 +5,11 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use super::asks::{always_rule, canonical};
+use super::prompt::content;
 use super::*;
 use crate::adapters::testutil::Fixture;
 use crate::adapters::{BLOCK, CLAUDE, CliRule};
-use crate::backend::{self as b, Cause, Probe};
+use crate::backend::{self as b, Cause, Part, Probe};
 use crate::git::testutil::Sandbox;
 
 struct Run {
@@ -1388,21 +1389,23 @@ fn an_idle_session_a_slash_command_or_a_claude_without_replay_leaves_a_steer_to_
 }
 
 #[test]
-fn result_usage_extracts_cache_read_and_write_tokens() {
+fn a_turns_usage_is_the_sum_of_its_results() {
+    let cached = json!({
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 420,
+        "cache_creation_input_tokens": 180,
+    });
+    let plain = json!({"input_tokens": 50, "output_tokens": 5});
     assert_eq!(
-        result_usage(&json!({
-            "input_tokens": 100,
-            "output_tokens": 10,
-            "cache_read_input_tokens": 420,
-            "cache_creation_input_tokens": 180,
-        })),
-        (Some((100, 10)), Some(420), Some(180))
-    );
-    assert_eq!(
-        result_usage(&json!({"input_tokens": 50, "output_tokens": 5})),
+        result_usage(std::slice::from_ref(&plain)),
         (Some((50, 5)), None, None)
     );
-    assert_eq!(result_usage(&json!({})), (None, None, None));
+    assert_eq!(
+        result_usage(&[cached, plain]),
+        (Some((150, 15)), Some(420), Some(180))
+    );
+    assert_eq!(result_usage(&[json!({})]), (None, None, None));
 }
 
 #[test]
@@ -1631,4 +1634,36 @@ fn a_full_fable_window_holds_fable_and_not_opus() {
     ));
     assert!(!crate::limits::used_up(&windows, Some("opus"), now));
     assert!(!crate::limits::used_up(&windows, None, now));
+}
+
+#[test]
+fn a_context_usage_that_comes_after_the_next_turn_is_not_told() {
+    let run = boot();
+    let config = run.sb.dir.path().join("claude-config");
+    std::fs::write(config.join("fake.json"), r#"{"context_wait":"go"}"#).unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    turn(&s, "say one");
+    s.0.prompt(&"say two".into()).unwrap();
+    std::fs::write(config.join("go"), "").unwrap();
+    let used = |e: &Event| matches!(e, Event::Update(Update::Usage { .. }));
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(events.iter().filter(|e| used(e)).count(), 1);
+}
+
+#[test]
+fn a_steer_carried_past_a_result_adds_to_the_turns_usage() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let tokens = |events: &[Event]| {
+        events.iter().find_map(|e| match e {
+            Event::Ended(Ok(t), _) => t.tokens,
+            _ => None,
+        })
+    };
+    s.0.prompt(&"queued".into()).unwrap();
+    steer(&s, "say carried");
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(tokens(&events), Some((200, 20)));
+    let (_, events) = turn(&s, "say again");
+    assert_eq!(tokens(&events), Some((100, 10)));
 }

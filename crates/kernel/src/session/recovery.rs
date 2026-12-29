@@ -204,7 +204,7 @@ impl Session {
         self.task(cx, async move |this, cx| {
             clock::until(at, cx).await;
             this.update(cx, |s, cx| {
-                if s.resume_at == Some(at) && s.state == State::Idle {
+                if s.resume_at == Some(at) && s.can_wait() {
                     s.try_now(cx);
                 }
             })
@@ -436,6 +436,20 @@ impl Session {
         cx.notify();
     }
 
+    /// Files are being put back, or it is looked up which.
+    pub(super) fn restores(&self) -> bool {
+        let working = |i: &Item| {
+            matches!(
+                i,
+                Item::Changes {
+                    back: Back::Working,
+                    ..
+                }
+            )
+        };
+        self.items.iter().any(working)
+    }
+
     /// Lists what going back to before the turn of the `Changes` at `item` would change, or what
     /// undoing its restore would.
     pub fn restore(
@@ -448,6 +462,10 @@ impl Session {
             || Error::Other("The restore preview changed. Review the current preview.".into());
         if self.is_mirror() || self.busy() {
             return Task::ready(Err(stale()));
+        }
+        if self.restores() {
+            let why = "Files are still being put back. Try again in a moment.";
+            return Task::ready(Err(Error::Other(why.into())));
         }
         let Some(Item::Changes {
             repo,
@@ -543,6 +561,9 @@ impl Session {
                             Err(e) => restored.unwrap_or(Back::Failed(e.to_string())),
                         };
                         crate::invalidate::status_in(cx, &s.workspace, repo).detach();
+                    }
+                    if s.state == State::Idle && (!s.queue.is_empty() || s.wake_due.is_some()) {
+                        s.next_turn(cx);
                     }
                     cx.notify();
                 })

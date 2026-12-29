@@ -153,20 +153,20 @@ pub struct TrustSetting {
 }
 
 impl TrustSetting {
-    pub fn untrusted() -> Self {
-        Self::default()
+    pub fn normalized(self) -> Self {
+        let remote = (self.remote)
+            .map(|r| r.trim().to_owned())
+            .filter(|r| !r.is_empty() && r != "origin");
+        Self { remote, ..self }
     }
 
-    pub fn normalized(self) -> Self {
-        if self.trusted {
-            let remote = self
-                .remote
-                .map(|r| r.trim().to_owned())
-                .filter(|r| !r.is_empty() && r != "origin");
-            Self { remote, ..self }
-        } else {
-            Self::untrusted()
+    fn with(mut self, part: TrustPart) -> Self {
+        match part {
+            TrustPart::Trusted(on) => self.trusted = on,
+            TrustPart::Forks(on) => self.forks = on,
+            TrustPart::Remote(remote) => self.remote = remote,
         }
+        self
     }
 
     pub fn from_mark(mark: &Mark) -> Self {
@@ -402,6 +402,15 @@ impl Effective {
     }
 }
 
+/// One thing of a `TrustSetting`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustPart {
+    Trusted(bool),
+    Forks(bool),
+    Remote(Option<String>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DefaultEdit {
@@ -409,6 +418,7 @@ pub enum DefaultEdit {
     WorkGoes(Goes),
     Check(Option<CheckSpec>),
     Trust(TrustSetting),
+    TrustPart(TrustPart),
     SkillsAgents(bool),
     SkillsToggle { key: String, on: bool },
 }
@@ -420,6 +430,7 @@ pub enum ExceptionEdit {
     WorkGoes(Option<Goes>),
     Check(Option<CheckException>),
     Trust(Option<TrustSetting>),
+    TrustPart(TrustPart),
     SkillsDefault,
     SkillsAgents(bool),
     SkillsToggle { key: String, on: bool },
@@ -463,6 +474,11 @@ fn checkouts(path: &Path) -> (PathBuf, PathBuf) {
     let main = discovery::worktree_of(dir, &dir.join(".git"));
     let main = main.map_or_else(|| dir.to_owned(), |m| norm(Path::new(&m)));
     (dir.to_owned(), main)
+}
+
+/// The real path of the main checkout of the repository that `path` is in.
+pub(crate) fn main_checkout(path: &Path) -> PathBuf {
+    checkouts(path).1
 }
 
 /// The real path `at` as the workspace's list of repositories spells it.
@@ -726,6 +742,29 @@ pub(crate) fn prune_workspace(settings: &mut Settings, workspace: &str) {
     if let Some(mut block) = settings.block::<Block>(BLOCK)
         && block.workspaces.remove(workspace).is_some()
     {
+        put(settings, &block);
+    }
+}
+
+pub(crate) fn copy_repo(settings: &mut Settings, workspace: &str, from: &str, to: &str) {
+    let turn_off = |all: &mut BTreeSet<String>| {
+        let (from, to) = (norm(Path::new(from)), main_checkout(Path::new(to)));
+        all.extend(skills::keys_at(all, &from, &to));
+    };
+    if let Some(mut config) = settings.block::<skills::Config>(skills::BLOCK) {
+        turn_off(&mut config.disabled);
+        if let Ok(config) = serde_json::to_value(config) {
+            settings.other.insert(skills::BLOCK.into(), config);
+        }
+    }
+    if let Some(mut block) = settings.block::<Block>(BLOCK)
+        && let Some(ws) = block.workspaces.get_mut(workspace)
+    {
+        super::copy(&mut ws.exceptions, from, to);
+        let own = ws.exceptions.get_mut(to).and_then(|e| e.skills.as_mut());
+        for skills in own.into_iter().chain(&mut ws.defaults.skills) {
+            turn_off(&mut skills.disabled);
+        }
         put(settings, &block);
     }
 }

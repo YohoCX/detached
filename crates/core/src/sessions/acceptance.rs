@@ -17,7 +17,7 @@ pub mod draft;
 mod merge;
 mod publish;
 mod rebase;
-mod stray;
+pub mod stray;
 
 pub use merge::Merge;
 use merge::{PlanInput, plan_merge, require_clean_target};

@@ -31,15 +31,17 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     let main = main
         .iter()
         .filter(|r| r.worktree_of.is_none())
-        .map(|r| (r.path.as_str(), MemberState::Ready));
+        .map(|r| (r.path.as_str(), MemberState::Ready, false));
     let members = set
         .into_iter()
-        .flat_map(|s| s.members.iter().map(|m| (m.path.as_str(), m.state)));
+        .flat_map(|s| s.members.iter().map(|m| (m.path.as_str(), m.state, m.busy)));
     let mut seen = HashSet::new();
     let (mut checked, mut changed) = (0, 0);
     let (mut problem, mut failed) = (None, false);
-    for (path, state) in main.chain(members) {
-        if state != MemberState::Ready {
+    for (path, state, busy) in main.chain(members) {
+        if busy {
+            problem.get_or_insert(("Making the worktree".into(), Tone::Runs));
+        } else if state != MemberState::Ready {
             problem.get_or_insert((state.label().into(), Tone::Bad));
         }
         let key = Repo::get(cx, path).map_or(path, |r| r.path.as_str());

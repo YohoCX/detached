@@ -161,8 +161,15 @@ pub fn sync_repos(kind: Kind, cx: &mut App) {
 
 pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &mut App) {
     let state = State::global(cx);
-    if repos.is_empty() || state.read(cx).sync.contains_key(scope.id()) {
+    if repos.is_empty() {
         return;
+    }
+    if let Some(runs) = state.read(cx).sync.get(scope.id()) {
+        let what = match runs.kind {
+            Kind::Fetch => "Fetch all is still running",
+            Kind::Pull => "Pull all is still running",
+        };
+        return kernel::activity::say(what, false, cx);
     }
     let total = repos.len();
     if scope.id().is_local() {

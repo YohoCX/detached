@@ -431,7 +431,7 @@ pub(super) fn start(
     }
     let repo = (!spec.session_chat && Path::new(&spec.repo).join(".git").exists())
         .then_some(spec.repo.as_str());
-    spec.skills = Skills::load_in(core, ws.as_deref(), repo).map_or_else(
+    spec.skills = Skills::load_trusted(core, ws.as_deref(), repo, spec.trusted).map_or_else(
         |_| vec![],
         |s| {
             if plugin_skills {

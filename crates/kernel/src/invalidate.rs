@@ -301,6 +301,17 @@ pub(crate) fn limits_changed(cx: &mut App) {
     publish_local(cx, On::Limits);
 }
 
+/// `repo` and all other checkouts of its repository on this computer.
+pub(crate) fn checkouts_of(cx: &App, repo: &str) -> BTreeSet<String> {
+    let listed = Workspace::all(cx).flat_map(|w| {
+        let id = w.local_id();
+        let main = w.main_repo_in(id, repo);
+        let of = move |r: &&RepoInfo| w.main_repo_in(id, &r.path) == main;
+        w.repos_in(id).iter().filter(of).map(|r| r.path.clone())
+    });
+    listed.chain([repo.to_owned()]).collect()
+}
+
 pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
     let targets = {
         let w = Workspace::get(cx);

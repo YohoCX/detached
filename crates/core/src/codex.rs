@@ -43,6 +43,7 @@ impl Backend for Codex {
             limits: true,
             stop_task: true,
             steer: true,
+            hears_why: false,
             blocks: &[],
         }
     }
@@ -203,6 +204,20 @@ fn start_mode(spec: &Spec) -> Result<Mode> {
     }
 }
 
+/// What Detached adds to a chat, with the skills Codex does not find itself.
+fn instructions(spec: &Spec) -> Option<String> {
+    let skills = (spec.tools.as_ref()).map(|_| crate::skills::selected(spec));
+    let skills = skills.filter(|all| !all.is_empty()).map(|all| {
+        let how = "read one with detached_read { skills(name: \"<name>\") { body files } } before \
+                   applying it";
+        crate::skills::index(how, all.into_iter().map(|s| (s.name.clone(), s)))
+    });
+    match (spec.instructions(), skills) {
+        (Some(ours), Some(skills)) => Some(format!("{ours}\n{skills}")),
+        (ours, skills) => ours.or(skills),
+    }
+}
+
 /// Where Codex may run the chat of `spec`.
 fn folder(spec: &Spec) -> Result<PathBuf> {
     if spec.kind == Kind::Chat && !spec.trusted {
@@ -270,11 +285,6 @@ fn start(
             .or(fallback)
             .is_none_or(|m| wire::efforts(m).iter().any(|e| e == effort))
     });
-    if let (Some(effort), None, false) = (&spec.effort, effort, spec.validate_choices) {
-        return Err(Error::Other(format!(
-            "Codex offers no reasoning effort {effort} for this model."
-        )));
-    }
     let (sandbox, policy, approval, reviewer) = policy(mode, spec.kind, spec.guard.is_some());
     let mut params = json!({
         "cwd": cwd,
@@ -286,7 +296,7 @@ fn start(
         params["config"]["shell_environment_policy"] =
             json!({"set": {(crate::git::ALLOW_PROTOCOL): ""}});
     }
-    if let Some(instructions) = spec.instructions() {
+    if let Some(instructions) = instructions(spec) {
         params["developerInstructions"] = json!(instructions);
     }
     let mut dirs = spec.extra_dirs.clone();
@@ -490,17 +500,17 @@ impl backend::Session for Open {
     }
 
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), None))
+        self.send(Input::Prompt(prompt.clone(), None))
     }
 
     fn prompt_in_mode(&self, prompt: &Prompt, mode: Mode) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), Some(mode)))
+        self.send(Input::Prompt(prompt.clone(), Some(mode)))
     }
 
     fn steer(&self, prompt: &Prompt, ack: backend::SteerAck) -> Result<bool> {
         let reply = transport::SteerReply::new(ack);
         if let Err(mpsc::SendError(Input::Steer(_, mut reply))) =
-            self.send.send(Input::Steer(wire::prompt(prompt), reply))
+            self.send.send(Input::Steer(prompt.clone(), reply))
         {
             reply.disarm();
             return Err(disconnected());

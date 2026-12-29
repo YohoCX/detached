@@ -8,6 +8,7 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::jira;
 use detached_core::plugins::catalog::testutil::{Fixture, other_signer};
 use detached_core::plugins::{self, Scope};
+use detached_core::state::AppState;
 use detached_core::testutil::{fake_hook, fake_mcp, fake_pg};
 use detached_forge_fake::JiraSeed;
 use kernel::plugins::CatalogSource;
@@ -232,10 +233,20 @@ everywhere!(a_plugin_gets_the_values_one_sets, |place| {
     me.press("Strict mode");
     me.press("Output format");
     me.press("json");
+    let lock = |core: &AppState| core.config_dir.join(".settings.lock");
+    me.another_saves(|core| {
+        _ = fs::remove_file(lock(core));
+        fs::create_dir(lock(core)).unwrap();
+    });
     me.press_field("Default query");
     me.key("secondary-a");
     me.types("mine");
     me.key("enter");
+    me.sees("os error");
+    me.finds_written("mine");
+    me.another_saves(|core| fs::remove_dir(lock(core)).unwrap());
+    me.key("enter");
+    me.sees_no("os error");
     me.key("escape");
     me.press("Settings");
     me.press_tab("Plugins");
@@ -471,6 +482,34 @@ fn a_plugin_of_git_is_updated_after_a_yes() {
 }
 
 #[test]
+fn a_plugin_that_comes_once_settings_are_closed_is_told_of() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let from = sb.path("demo");
+        fs::create_dir(&from).unwrap();
+        sb.git(&from, &["init", "-q", "-b", "main"]);
+        sb.commit(&from, "plugin.toml", &demo("0.1.0", "[]"), "First");
+    });
+    let from = me.sb.path("demo");
+    for (rev, says) in [("nowhere", "nowhere"), ("main", "Demo waits for your yes")] {
+        me.opens_settings("Plugins", "Plugins");
+        me.press("Open the Catalog");
+        me.press("From Git");
+        me.press_field("Address");
+        me.types(from.to_str().unwrap());
+        me.press_field("Tag, branch or commit");
+        me.types(rev);
+        me.press_and_at_once("Continue", &["escape", "escape"]);
+        me.sees(says);
+        if rev == "nowhere" {
+            me.press("Dismiss");
+        }
+    }
+    me.press("Look");
+    me.sees("Waits for you");
+}
+
+#[test]
 fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     let catalog = Fixture::new();
     let entry = |version| {
@@ -491,13 +530,17 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     me.press("Refresh");
     me.press("Install");
     me.press("Allow");
+    me.sees_no("Not now");
     me.press("Catalog");
     catalog.publish(2, &[entry("0.2.0")]);
     me.press("Refresh");
     me.sees("0.2.0. Shows rows");
     me.press("This one");
     me.press("Install");
+    let busy = me.has_no_free_thread();
     me.press("Allow");
+    me.cannot("Not now");
+    drop(busy);
     me.sees("In Work alone");
     me.press("Update");
     me.press("Allow");
@@ -577,6 +620,43 @@ fn a_plugin_in_work_says_what_it_does() {
     me.press("Log");
     me.sees("In development");
     me.sees("fake_mcp ready");
+}
+
+#[test]
+fn the_keys_walk_past_rows_that_are_alike() {
+    let row = |name: &str| {
+        let notes = format!("# About {name}");
+        json!({"name": name, "owner": "ann", "notes": notes, "link": "https://example.com"})
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "ops", OPS);
+        rows(sb, json!([row("same"), row("same"), row("last")]));
+    });
+    let picked = |me: &mut Person, says: &str| {
+        me.sees(says);
+        let look = me.stands_still();
+        let picked = look.things.iter().filter(|e| {
+            e.label().is_some_and(|l| l.starts_with("Alert")) && e.selected() == Some(true)
+        });
+        assert_eq!(picked.count(), 1);
+    };
+    me.press("More");
+    me.press("Alerts");
+    me.sees("Alert last · Owner ann");
+    for says in ["About same", "About same", "About last"] {
+        me.key("down");
+        picked(me, says);
+    }
+    me.key("up");
+    picked(me, "About same");
+    me.key("down");
+    rows(&me.sb, json!([row("last"), row("same")]));
+    me.press("Refresh");
+    me.comes_to("the table is the old one", |look| {
+        look.called("Alert same · Owner ann").len() == 1
+    });
+    picked(me, "About last");
 }
 
 everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {

@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 pub(crate) use allow::FILE as SECRET_HOSTS;
-pub use env::names as environments;
+pub use env::{names as environments, used_in};
 pub use keep::keep as keep_variable;
 #[cfg(test)]
 pub(super) use send::Params as SendParams;
@@ -160,7 +160,12 @@ impl<'a> Host<'a> {
     /// workspace has.
     fn place_of(&self, params: &Value) -> Result<PathBuf> {
         let path = params["path"].as_str().filter(|path| !path.is_empty());
-        let Some(path) = path.map(|path| self.base.join(path)) else {
+        // An open file stands for its folder.
+        let folder = match self.base.is_dir() {
+            true => &self.base,
+            false => self.base.parent().unwrap_or(&self.base),
+        };
+        let Some(path) = path.map(|path| folder.join(path)) else {
             return Ok(self.base.clone());
         };
         if path == self.base {
@@ -297,18 +302,14 @@ impl FilesState {
         busy.contains_key(&key(plugin))
     }
 
-    /// What a call of the plugin `id` waits for the owner to answer.
-    pub fn question(&self, workspace: Option<&str>, id: &str) -> Option<String> {
+    /// What a call of `plugin` waits for the owner to answer.
+    pub fn question(&self, plugin: &Plugin) -> Option<String> {
         let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        let scopes = [
-            workspace.map(|ws| Scope::Workspace(ws.into())),
-            Some(Scope::Global),
-        ];
-        let mut all = scopes
-            .into_iter()
+        busy.get(&key(plugin))?
+            .iter()
             .flatten()
-            .filter_map(|scope| busy.get(&(scope, id.to_owned())));
-        all.find_map(|calls| calls.iter().flatten().next_back().cloned())
+            .next_back()
+            .cloned()
     }
 
     pub(super) fn remember_read(&self, plugin: &Plugin, path: &Path, read: ReadResult) {

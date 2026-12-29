@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use detached_core::backend::Past;
 use detached_core::limits::Snapshot;
-use detached_core::sessions::MAIN;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -32,7 +31,7 @@ use gpui_kit::{
 };
 use kernel::agents::Agents;
 use kernel::calls::ChatQuery;
-use kernel::chat::Chats;
+use kernel::chat::{Chats, DRAFT, forget_kept};
 use kernel::inbox::Messages;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -40,11 +39,11 @@ use kernel::workspace::Workspace;
 use kit::basis::column;
 use kit::controls::fill;
 use kit::find::{Find, findable};
-use kit::input::InputContent;
 use kit::input::{InputEvent, TextareaState};
 
 pub(crate) use ask::{AskPicks, ask_card, entry_online, entry_summary};
 pub(crate) use format::{tool_summary_in, tool_title_in};
+pub(super) use kept::{is_written, written};
 pub(super) use late::{Late, is_settled};
 pub(super) use outgoing::Outgoing;
 pub(crate) use transcript::{doing_now, last_words};
@@ -52,6 +51,7 @@ pub(crate) use transcript::{doing_now, last_words};
 use super::Chat;
 use super::state::{Attached, Composer, HostDrafts};
 use crate::files::DragFile;
+use crate::util::Chosen;
 use ask::{Choice, Telling};
 use composer::{Suggest, placeholder};
 use transcript::{CachedText, Lru, TEXT_CACHE_CAP, Transcript};
@@ -70,6 +70,8 @@ pub struct ChatView {
     transcript_height: Pixels,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
+    /// The transcript whose rows the list has.
+    placed: Option<Rc<Transcript>>,
     /// Whether the transcript follows the bottom.
     stick: bool,
     /// How many items there were when it was last on screen, and when it changed after that.
@@ -101,7 +103,7 @@ pub struct ChatView {
     picked: HashMap<String, Vec<Choice>>,
     /// The question an ask card of several shows, by ask id.
     pages: HashMap<String, usize>,
-    waiting_ask: Option<String>,
+    waiting_ask: Chosen<String>,
     waiting_picks: AskPicks,
     telling: Option<Telling>,
     changed_files: HashSet<At>,
@@ -110,10 +112,16 @@ pub struct ChatView {
     agents: Entity<Agents>,
     /// The message goes once the agent is installed, and whether past the running turn.
     unsent: Option<bool>,
+    /// Asks for the chat again when its machine began anew; one writes on meanwhile.
+    late: Option<Entity<Late>>,
+    /// The next view has what was written.
+    handed_on: bool,
     quota: Option<Interest<Snapshot>>,
     /// The provider the box's placeholder names.
     named: &'static str,
     me: WeakEntity<ChatView>,
+    /// The conversation whose words were put by from here, or looked for already.
+    left: Option<String>,
     unlisted: bool,
     /// Entries before this one were there on open and do not animate in.
     seen: usize,
@@ -135,18 +143,9 @@ impl ChatView {
     pub fn new(session: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let p = session.read(cx).provider;
         let local = !session.read(cx).is_mirror();
-        let Composer { draft, outgoing } = Self::take_up(&session, cx);
-        let kept = kept::Kept::of(&session, cx);
-        let mut draft = draft;
-        let files = match draft.is_empty() {
-            true => {
-                draft.text = InputContent::from(kept.text.clone());
-                draft.pasted = kept.pasted.clone();
-                kept.files.clone()
-            }
-            false => vec![],
-        };
-        super::session::set_has_draft(&session, !draft.is_empty() || !files.is_empty(), cx);
+        let left = Self::take_up(&session, cx);
+        let (outgoing, unsent) = (left.outgoing, left.unsent);
+        let (draft, kept, files) = kept::written_before(left.draft, &session, cx);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
@@ -164,6 +163,7 @@ impl ChatView {
         if local {
             agents.update(cx, |a, cx| a.ensure_loaded(cx));
         }
+        let keys = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
         let subscriptions = Self::subscriptions(&session, &agents, &input, local, window, cx);
         if local {
             session.update(cx, |s, cx| s.check_trust(cx));
@@ -171,18 +171,6 @@ impl ChatView {
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
-        let list = ListState::new(0, ListAlignment::Top, px(200.));
-        list.set_follow_mode(FollowMode::Tail);
-        let me = cx.weak_entity();
-        list.set_scroll_handler(move |event, _, cx| {
-            me.update(cx, |this, cx| {
-                if this.stick != event.is_following_tail {
-                    this.stick = event.is_following_tail;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
         let mut view = ChatView {
             session,
             input,
@@ -191,7 +179,8 @@ impl ChatView {
             outgoing,
             panel: Size::default(),
             transcript_height: Pixels::ZERO,
-            list,
+            list: Self::list(cx),
+            placed: None,
             stick: true,
             read: 0,
             changed: None,
@@ -212,17 +201,20 @@ impl ChatView {
             texts: Lru::new(TEXT_CACHE_CAP),
             picked: HashMap::new(),
             pages: HashMap::new(),
-            waiting_ask: None,
-            waiting_picks: AskPicks::with_digits(),
+            waiting_ask: Chosen::default(),
+            waiting_picks: AskPicks::new(keys, true),
             telling: None,
             changed_files: HashSet::new(),
             past,
             agents,
-            unsent: None,
+            unsent,
+            late: None,
+            handed_on: false,
             quota,
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,
+            left: None,
             seen: 0,
             earlier: None,
             _files: None,
@@ -245,11 +237,31 @@ impl ChatView {
         }
         view.seen = view.transcript(cx).items.len();
         view.read = view.seen;
+        view.read_on(cx);
         view.hold_again(files, cx);
+        if view.unsent.is_some() {
+            cx.notify();
+        }
         if let Some(prompt) = view.session.update(cx, |chat, cx| chat.take_returned(cx)) {
             view.put_back(prompt, window, cx);
         }
         view
+    }
+
+    fn list(cx: &Context<Self>) -> ListState {
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        list.set_follow_mode(FollowMode::Tail);
+        let me = cx.weak_entity();
+        list.set_scroll_handler(move |event, _, cx| {
+            me.update(cx, |this, cx| {
+                if this.stick != event.is_following_tail {
+                    this.stick = event.is_following_tail;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        list
     }
 
     fn subscriptions(
@@ -272,7 +284,9 @@ impl ChatView {
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
                 this.follow_edited(window, cx);
+                this.keep_telling(window, cx);
                 this.keep(cx);
+                this.take_down(window, cx);
                 if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
                     this.put_back(prompt, window, cx);
                 } else {
@@ -283,6 +297,10 @@ impl ChatView {
             }),
             cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
             cx.observe_global::<Chats>(|_, cx| cx.notify()),
+            // What was sent before it could go is tried at each change here.
+            cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
+                this.send_unsent(window, cx)
+            }),
             kernel::council::live::observe_runs(cx),
             cx.observe_in(agents, window, |this, _, window, cx| {
                 this.send_unsent(window, cx);
@@ -292,10 +310,10 @@ impl ChatView {
                 this.refresh_slash(cx);
                 cx.notify();
             }),
-            cx.subscribe(input, |this, _, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
-                    this.composer_changed(cx);
-                }
+            cx.subscribe(input, |this, _, e: &InputEvent, cx| match e {
+                InputEvent::Change => this.composer_changed(cx),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                _ => {}
             }),
         ];
         if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
@@ -305,6 +323,27 @@ impl ChatView {
             }));
         }
         subscriptions
+    }
+
+    /// What was written over the `chat` of another machine, which ended, goes with its conversation.
+    pub(super) fn leave(chat: &Entity<Chat>, said: Option<&str>, w: &mut Window, cx: &mut App) {
+        chat.update(cx, |chat, cx| match said {
+            Some(id) => chat.put_by(id, cx),
+            None => forget_kept(&chat.ui_key(DRAFT), cx),
+        });
+        let key = HostDrafts::key(chat.read(cx));
+        cx.default_global::<HostDrafts>().0.remove(&key);
+        let views = super::open_views(cx).into_iter();
+        for view in views.filter_map(|(_, view)| view.downcast::<Self>().ok()) {
+            if view.read(cx).shows(chat) {
+                view.update(cx, |view, cx| {
+                    view.left = said.map(str::to_owned);
+                    view.kept = Default::default();
+                    view.outgoing.clear();
+                    view.clear_composer(w, cx);
+                });
+            }
+        }
     }
 
     /// Takes over what was typed for `session` before, and leaves it behind on release.
@@ -317,37 +356,71 @@ impl ChatView {
                 if !closed {
                     view.leave_edited(cx);
                 } else if !chat.put_away(cx) {
-                    kernel::chat::forget_kept(&chat.ui_key(kernel::chat::DRAFT), cx);
+                    forget_kept(&chat.ui_key(DRAFT), cx);
                 }
             })
             .detach();
             return Composer::default();
         }
-        let chat = session.read(cx);
-        let mission = chat.owner().map_or(MAIN, |(_, id)| id).to_owned();
-        let key = (
-            chat.scope().clone(),
-            mission,
-            chat.repo.clone(),
-            chat.number,
-        );
+        let key = HostDrafts::key(session.read(cx));
         let saved = cx
             .default_global::<HostDrafts>()
             .0
             .remove(&key)
             .unwrap_or_default();
-        cx.on_release(move |view: &mut Self, cx| {
-            view.leave_edited(cx);
-            let draft = view.take_draft(cx);
-            if !draft.is_empty() || !view.outgoing.is_empty() {
-                let outgoing = std::mem::take(&mut view.outgoing);
-                cx.default_global::<HostDrafts>()
-                    .0
-                    .insert(key, Composer { draft, outgoing });
-            }
+        cx.on_release(|view: &mut Self, cx| view.hand_on(cx))
+            .detach();
+        saved
+    }
+
+    /// Leaves what is written to the next view of this chat of another machine, once.
+    pub(super) fn hand_on(&mut self, cx: &mut App) {
+        if std::mem::replace(&mut self.handed_on, true) {
+            return;
+        }
+        self.leave_edited(cx);
+        let draft = self.take_draft(cx);
+        if draft.is_empty() && self.outgoing.is_empty() {
+            return;
+        }
+        let composer = Composer {
+            draft,
+            outgoing: std::mem::take(&mut self.outgoing),
+            unsent: self.unsent,
+        };
+        let key = HostDrafts::key(self.session.read(cx));
+        cx.default_global::<HostDrafts>().0.insert(key, composer);
+    }
+
+    /// Whether the chat went with the app of its machine; it may have come again as another.
+    pub(super) fn is_gone(&self, cx: &App) -> bool {
+        let chat = self.session.read(cx);
+        chat.is_mirror()
+            && kernel::chat::by_id(chat.scope(), chat.id(), cx).as_ref() != Some(&self.session)
+    }
+
+    /// Asks the machine for a chat that went; one writes on meanwhile.
+    fn follow_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.late.is_some() || !self.is_gone(cx) {
+            return;
+        }
+        let chat = self.session.read(cx);
+        if chat.scope() != Workspace::get(cx).scope().id() {
+            return;
+        }
+        let (repo, n) = (chat.repo.clone(), chat.number);
+        let late = cx.new(|cx| Late::new(repo, n, cx));
+        cx.observe(&late, |_, _, cx| {
+            cx.defer(super::unmount_outdated);
         })
         .detach();
-        saved
+        self.late = Some(late);
+        // One goes on where the next view will have the keyboard.
+        cx.defer_in(window, |this, window, cx| {
+            if !super::focus_blocked(cx) {
+                this.focus(window, cx);
+            }
+        });
     }
 
     /// Follows a change of the chat's provider: the box's placeholder and the past conversations.
@@ -425,7 +498,8 @@ impl ChatView {
     }
 }
 
-/// Whether `view` stands for a chat of another machine that has gone, or that has come since.
+/// Whether another view is to stand in the place of `view`, as its chat of another machine has come
+/// or was refused.
 pub(super) fn outdated(view: &gpui_kit::AnyView, cx: &App) -> bool {
     if let Ok(late) = view.clone().downcast::<Late>() {
         return late.read(cx).has_come(cx);
@@ -433,8 +507,23 @@ pub(super) fn outdated(view: &gpui_kit::AnyView, cx: &App) -> bool {
     let Ok(view) = view.clone().downcast::<ChatView>() else {
         return false;
     };
-    let chat = view.read(cx).session.read(cx);
-    chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none()
+    let view = view.read(cx);
+    let refused = (view.late.as_ref()).is_some_and(|late| late.read(cx).is_refused());
+    let (scope, mission, repo, n) = HostDrafts::key(view.session.read(cx));
+    let come = || kernel::chat::find(&scope, &mission, &repo, n, cx).is_some();
+    view.is_gone(cx) && (refused || come())
+}
+
+/// What is written in the views that are outdated goes to the next ones, which may be made before
+/// these are released.
+pub(super) fn hand_on_outdated(cx: &mut App) {
+    for (_, view) in super::open_views(cx) {
+        if outdated(&view, cx)
+            && let Ok(view) = view.downcast::<ChatView>()
+        {
+            view.update(cx, |view, cx| view.hand_on(cx));
+        }
+    }
 }
 
 /// The local chat `view` shows when it was closed elsewhere, as archiving its session does.
@@ -452,21 +541,17 @@ pub(super) fn ended(view: &gpui_kit::AnyView, cx: &App) -> Option<Entity<Chat>> 
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chat = self.session.read(cx);
-        if chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
-            return div().into_any_element();
-        }
+        self.follow_gone(window, cx);
         self.follow(window, cx);
         self.follow_act(cx);
+        if self.lost_field(window, cx) {
+            self.focus(window, cx);
+        }
+        self.waiting_picks.digits = self.takes_digits(window, cx);
         self.waiting_picks.retain_waiting(cx);
         let transcript = self.transcript(cx);
         let row_count = transcript.rows.len();
-        let had = self.list.item_count();
-        match row_count.cmp(&had) {
-            std::cmp::Ordering::Greater => self.list.splice(had..had, row_count - had),
-            std::cmp::Ordering::Less => self.list.splice(row_count..had, 0),
-            std::cmp::Ordering::Equal => {}
-        }
+        self.place_rows(&transcript);
         self.open_at_unread(cx);
         let me = cx.entity();
         let find = window.use_keyed_state("chat.find", cx, |window, cx| Find::new(&me, window, cx));

@@ -19,6 +19,8 @@ pub(crate) struct Live {
     /// Resolved thread ids.
     pub resolved: Vec<String>,
     pub auto_merge: bool,
+    /// Its author asked GitLab to squash it and to delete its branch.
+    pub tidy: bool,
     pub labels: Vec<String>,
     pub conflicts: bool,
     pub approvals_required: Option<u32>,
@@ -56,6 +58,7 @@ static SEEDED: Live = Live {
     notes: Vec::new(),
     resolved: Vec::new(),
     auto_merge: false,
+    tidy: false,
     labels: Vec::new(),
     conflicts: false,
     approvals_required: None,
@@ -1099,7 +1102,7 @@ fn gl_mr(s: &State, p: usize, m: &Mr) -> Value {
     let reviewers: Vec<_> = reviewers.collect();
     let diff = json!({ "base_sha": m.base_sha, "start_sha": m.base_sha, "head_sha": m.head_sha });
     json!({
-        "id": (p as u64 + 1) * 1000 + m.number, "iid": m.number, "project_id": p + 1, "title": title,
+        "squash": l.tidy, "force_remove_source_branch": l.tidy, "id": (p as u64 + 1) * 1000 + m.number, "iid": m.number, "project_id": p + 1, "title": title,
         "description": m.description, "state": gl_state(m), "draft": m.draft,
         "work_in_progress": m.draft, "author": { "username": m.author },
         "source_branch": m.source_branch, "target_branch": m.target_branch,

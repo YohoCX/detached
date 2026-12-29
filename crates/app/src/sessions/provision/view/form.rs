@@ -50,8 +50,11 @@ impl Sheet {
     fn repository(&self, f: &Form, of: &Row, branch: &str, cx: &Context<Self>) -> Div {
         let i = of.i;
         let request = of.request(branch, cx);
-        let looks =
-            of.checked && !of.adopt && of.preview.is_none() && !request.branch.trim().is_empty();
+        let looks = self.loading.is_some()
+            && of.checked
+            && !of.adopt
+            && of.preview.is_none()
+            && !request.branch.trim().is_empty();
         let name = checkbox(("sessions.repository", i), of.repo.name.clone())
             .checked(of.checked)
             .disabled(self.busy)
@@ -183,13 +186,18 @@ impl Sheet {
             return;
         };
         let of = &f.rows[i];
+        let (scope, id, repo) = (f.scope.id().clone(), f.set.id.clone(), of.repo.path.clone());
         let sheet = cx.entity();
         let on_pick = move |base: String, _: &mut Window, cx: &mut App| {
             sheet.update(cx, |s, cx| {
-                if let Some(Dialog::Form(f)) = &mut s.dialog {
-                    f.rows[i].base = base;
+                // Another mission's form may be open by now.
+                if let Some(Dialog::Form(f)) = &mut s.dialog
+                    && (f.scope.id(), &f.set.id) == (&scope, &id)
+                    && let Some(row) = f.rows.iter_mut().find(|r| r.repo.path == repo)
+                {
+                    row.base = base;
+                    s.preview(cx);
                 }
-                s.preview(cx);
             });
         };
         pick_base(&f.scope, &of.repo, &of.base, on_pick, window, cx);

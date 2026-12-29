@@ -121,7 +121,7 @@ fn main() {
     app.on_open_urls(move |u| _ = urls.unbounded_send(u));
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if kernel::workspace::windows(cx).is_empty() {
             owner::show(owner::current_display(), cx).detach();
         }
     });
@@ -136,7 +136,7 @@ fn main() {
         kernel::init(core.clone(), cx);
         #[cfg(unix)]
         match terminal_broker {
-            Ok(Some(ptys)) => cx.set_global(ptys),
+            Ok(Some(ptys)) => kernel::pty::install(ptys, cx),
             Err(problem) => kernel::activity::say(
                 format!("Persistent terminal setup failed: {problem}"),
                 true,

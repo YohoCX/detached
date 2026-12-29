@@ -147,7 +147,10 @@ fn a_mission_is_named_once_and_never_over_the_owner() {
     let named = |label| name_mission(&sb.state, &ws, &set.id, label, None).map(|n| n.name);
     assert!(named(" ").is_err());
     assert_eq!(named(" Faster search ").unwrap(), "Faster search");
-    assert!(named("Again").is_err());
+    assert_eq!(
+        named("Again").unwrap_err().to_string(),
+        "You named this session; keep its name."
+    );
     let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
     rename(&sb.state, &ws, &other.id, "Owner's").unwrap();
     let refused = name_mission(&sb.state, &ws, &other.id, "Agent's", None).unwrap_err();
@@ -761,6 +764,25 @@ fn preview_uses_local_refs_and_create_tracks_a_branch_found_during_fetch() {
     request.branch = "renewal".into();
     let error = preview(&sb.state, &ws, &request).unwrap_err().to_string();
     assert!(error.contains("already checked out"), "{error}");
+}
+
+#[test]
+fn a_branch_of_a_worktree_that_is_gone_is_free_unless_a_mission_has_it() {
+    let (sb, ws, repo, path) = setup();
+    let set = adopt(&sb.state, &ws, "Renewal", std::slice::from_ref(&path)).unwrap();
+    fs::remove_dir_all(&path).unwrap();
+    let request = request(&repo, "renewal", None);
+    preview(&sb.state, &ws, &request).unwrap();
+    let made = mission(&sb.state, &ws, "Again", std::slice::from_ref(&request)).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let make = || {
+        let job = job(&ws, &made.id, &request.repo, &cancel);
+        provision(&sb.state, job, None).map(|set| set.members[0].clone())
+    };
+    let held = make().map_or_else(|e| e.to_string(), |m| m.error.unwrap());
+    assert!(held.contains("the mission Renewal"), "{held}");
+    archive(&sb.state, &ws, &set.id).unwrap();
+    assert_eq!(make().unwrap().stage, Stage::Ready);
 }
 
 #[test]
@@ -1631,12 +1653,13 @@ fn finish_session_removes_clean_worktree_refuses_dirty_until_forced_and_archives
     let cancel = crate::state::Cancel::default();
 
     fs::write(Path::new(&path).join("dirty.txt"), "wip").unwrap();
-    let err = finish_session(&sb.state, &ws, &set.id, false, &cancel, &|_| {}).unwrap_err();
+    let err = finish_session(&sb.state, &ws, &set.id, &[], &cancel, &|_| {}).unwrap_err();
     assert!(matches!(err, Error::DirtyWorktree(_)), "{err}");
     assert!(Path::new(&path).exists());
     assert!(get(&sb.state, &ws, &set.id).unwrap().archived.is_none());
 
-    let forced = finish_session(&sb.state, &ws, &set.id, true, &cancel, &|_| {}).unwrap();
+    let lose = [path.clone()];
+    let forced = finish_session(&sb.state, &ws, &set.id, &lose, &cancel, &|_| {}).unwrap();
     assert_eq!(forced.removed, vec![path.clone()]);
     assert!(!Path::new(&path).exists());
     assert!(forced.set.archived.is_some());
@@ -1650,10 +1673,45 @@ fn finish_session_removes_clean_worktree_refuses_dirty_until_forced_and_archives
     assert_eq!(preview.set.id, clean.id);
     assert_eq!(preview.set.members.len(), 1);
     assert_eq!(preview.worktrees, vec![(clean_path.clone(), true)]);
-    let outcome = finish_session(&sb.state, &ws, &clean.id, false, &cancel, &|_| {}).unwrap();
+    let outcome = finish_session(&sb.state, &ws, &clean.id, &[], &cancel, &|_| {}).unwrap();
     assert_eq!(outcome.removed, vec![clean_path.clone()]);
     assert!(!Path::new(&clean_path).exists());
     assert!(outcome.set.archived.is_some());
+}
+
+#[test]
+fn a_finish_that_stops_halfway_says_what_is_done_and_goes_on_from_there() {
+    use crate::store::{Kind, RepoStore};
+    let (sb, ws, _, api) = setup();
+    let repo = sb.clone_pair("web");
+    let folder = repo.display().to_string();
+    sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+    let web = sb.path("web tree").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "renewal", &web]);
+    // It fails until the branch is there.
+    let recipe = b"teardown = \"git rev-parse --verify ready\"\n".to_vec();
+    let store = RepoStore::open(&sb.state, &repo).unwrap();
+    let files = [(PathBuf::new(), recipe)].into();
+    store
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
+    let set = adopt(&sb.state, &ws, "Two", &[api.clone(), web.clone()]).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let finish = || finish_session(&sb.state, &ws, &set.id, &[], &cancel, &|_| {});
+
+    let why = finish().unwrap_err().to_string();
+    let told = format!("Already removed: {api}. Still there: {web}.");
+    assert!(
+        why.contains("--verify ready") && why.contains(&told),
+        "{why}"
+    );
+    assert!(!Path::new(&api).exists() && Path::new(&web).exists());
+    assert!(get(&sb.state, &ws, &set.id).unwrap().archived.is_none());
+
+    sb.git(&repo, &["branch", "ready"]);
+    let done = finish().unwrap();
+    assert_eq!(done.removed, [web.as_str()]);
+    assert!(!Path::new(&web).exists() && done.set.archived.is_some());
 }
 
 #[test]
@@ -1671,6 +1729,91 @@ fn archiving_a_session_whose_worktree_is_already_gone_releases_the_claim() {
     assert_eq!(archived.members[0].stage, Stage::Removed);
     assert_eq!(archived.members[0].state, MemberState::Removed);
     delete_record(&sb.state, &ws, &set.id).unwrap();
+}
+
+#[test]
+fn a_worktree_that_is_being_made_is_told_from_one_that_failed() {
+    let (sb, ws, repo, path) = setup();
+    let set = adopt(&sb.state, &ws, "Slow", std::slice::from_ref(&path)).unwrap();
+    let dir = root(&sb.state).join(&ws).join("sessions").join(&set.id);
+    let file = dir.join(MANIFEST);
+    let mut saved: Workset = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved.members[0].stage = Stage::Install;
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let member = || {
+        list(&sb.state, &ws)
+            .unwrap()
+            .sets
+            .remove(0)
+            .members
+            .remove(0)
+    };
+    assert_eq!(member().state, MemberState::InstallFailed);
+    assert!(!member().busy);
+    let op = sb.state.session_op_lock(&file, &repo);
+    let _held = op.lock().unwrap();
+    assert!(member().busy);
+}
+
+#[test]
+fn a_worktree_that_was_out_of_reach_comes_back_with_its_mission() {
+    let (sb, ws, repo, path) = setup();
+    let set = adopt(&sb.state, &ws, "Away", std::slice::from_ref(&path)).unwrap();
+    let away = sb.path("away");
+    fs::write(Path::new(&path).join("draft"), "mine").unwrap();
+    fs::rename(&path, &away).unwrap();
+    archive(&sb.state, &ws, &set.id).unwrap();
+    fs::rename(&away, &path).unwrap();
+    let back = resume(&sb.state, &ws, &set.id, false).unwrap();
+    assert!(back.archived.is_none());
+    assert_eq!(back.members[0].stage, Stage::Ready);
+    assert!(Path::new(&path).join("draft").exists());
+
+    // Its branch went after a merge, and the repository is no longer on the list.
+    let cancel = Default::default();
+    fs::remove_file(Path::new(&path).join("draft")).unwrap();
+    archive(&sb.state, &ws, &set.id).unwrap();
+    let path_of_repo = repo.display().to_string();
+    sb.state
+        .remove_folder(ws.clone(), path_of_repo.clone())
+        .unwrap();
+    let left = delete_checkouts(&sb.state, &ws, &set.id, &cancel).unwrap();
+    assert_eq!(left.rows[0].tree, Tree::Gone);
+    let error = resume(&sb.state, &ws, &set.id, true).err();
+    assert!(error.is_none(), "{error:?}");
+    drop_member(&sb.state, &ws, &set.id, &path_of_repo).unwrap();
+    let back = resume(&sb.state, &ws, &set.id, false).unwrap();
+    assert!(back.members.is_empty() && back.archived.is_none());
+}
+
+#[test]
+fn a_mission_in_history_goes_though_its_worktree_went_by_hand() {
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "By hand", std::slice::from_ref(&path)).unwrap();
+    archive(&sb.state, &ws, &set.id).unwrap();
+    fs::remove_dir_all(&path).unwrap();
+    let left = delete_checkouts(&sb.state, &ws, &set.id, &Default::default()).unwrap();
+    assert!(!left.keeps_record());
+    delete_record(&sb.state, &ws, &set.id).unwrap();
+}
+
+#[test]
+fn a_deletion_names_what_its_agents_wrote_and_a_branch_only_the_server_has() {
+    let (sb, ws, repo, path) = setup();
+    sb.commit(Path::new(&path), "work.txt", "x", "work");
+    sb.git(&repo, &["push", "-qu", "origin", "renewal"]);
+    let set = adopt(&sb.state, &ws, "Report", std::slice::from_ref(&path)).unwrap();
+    let chat = chat_root(&sb.state, &ws, &set.id).unwrap().join("chat");
+    fs::create_dir_all(chat.join("out")).unwrap();
+    fs::create_dir_all(chat.join(".claude")).unwrap();
+    for file in ["notes.md", "out/report.md", ".claude/settings.json"] {
+        fs::write(chat.join(file), "x").unwrap();
+    }
+    let ids = std::slice::from_ref(&set.id);
+    let plan = delete_preview(&sb.state, &ws, ids).unwrap().remove(0);
+    let report = Path::new("out").join("report.md").display().to_string();
+    assert_eq!(plan.files, ["notes.md".to_owned(), report]);
+    assert!(plan.rows[0].merged && plan.rows[0].pushed);
 }
 
 #[test]

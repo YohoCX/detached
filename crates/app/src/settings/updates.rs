@@ -105,7 +105,7 @@ impl Updates {
     }
     fn version(&self, cx: &Context<Self>) -> Setting {
         let u = Update::global(cx).read(cx);
-        let (deb, state) = (u.install == Some(Install::Deb), &u.state);
+        let (packaged, state) = (u.install.as_ref().is_some_and(Install::packaged), &u.state);
         let failed = matches!(state, State::Failed(_));
         let offered = u.release.is_some() && (failed || *state == State::Offered);
         let act = |id, label, f: fn(&mut Update, &mut Context<Update>)| {
@@ -120,7 +120,7 @@ impl Updates {
             cx.notify();
         };
         let mut acts: Vec<Button> = vec![];
-        if offered && !deb {
+        if offered && !packaged {
             acts.push(act("settings.update.download", "Download", Update::download).main());
         }
         if matches!(state, State::Downloading { .. }) {
@@ -134,7 +134,7 @@ impl Updates {
                     .on_click(cx.listener(move |this, _, w, cx| ask(this, w, cx))),
             );
         }
-        if deb {
+        if packaged {
             acts.push(
                 button("settings.update.releases", "Open releases page")
                     .on_click(|_, _, cx| crate::util::open_link(&format!("{RELEASES}/latest"), cx)),
@@ -223,7 +223,7 @@ fn status(install: Option<&Install>, state: &State, v: &str) -> String {
         (_, State::Idle) => "Not checked yet".into(),
         (_, State::Checking) => "Checking…".into(),
         (_, State::UpToDate) => "Up to date".into(),
-        (Some(Install::Deb), State::Offered) => {
+        (Some(i), State::Offered) if i.packaged() => {
             format!("Detached {v} is out. The package manager updates it.")
         }
         (_, State::Offered) => format!("Detached {v} is available."),
@@ -306,6 +306,12 @@ mod tests {
             (State::Failed("No space left".into()), "No space left"),
         ] {
             assert_eq!(status(Some(&Install::Windows), &state, "9.9.9"), says);
+        }
+        for install in [Install::Deb, Install::Rpm] {
+            assert_eq!(
+                status(Some(&install), &State::Offered, "9.9.9"),
+                "Detached 9.9.9 is out. The package manager updates it."
+            );
         }
     }
 }

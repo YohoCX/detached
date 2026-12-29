@@ -190,6 +190,34 @@ fn what_a_machine_wants_is_told_here() {
 }
 
 #[test]
+fn what_an_agent_asked_while_the_line_was_down_is_told_once() {
+    let words = "Watch it\nfake: wait go; ask Bash {\"command\":\"echo hi\"}";
+    let me = &mut begins_over(Place::OtherMachine, words, "{}", |sb, _| {
+        common::step_by_step(sb)
+    });
+    me.sees("Thinking");
+    common::start_alerts(&mut me.cx, false);
+    comes_home(me);
+    me.looks_away();
+    let line_breaks = |me: &mut Person| {
+        me.loses_the_line();
+        me.waits(60);
+        me.over_there(|me| {
+            me.goes_to("Watch it");
+            me.sees("Allow once");
+        });
+        me.has_the_line_again();
+        me.sees("Online");
+    };
+    std::fs::write(me.sb.path("claude/go"), "").unwrap();
+    line_breaks(me);
+    is_told(me, "Home — Watch it: Permission requested");
+    let told = me.cx.shown_system_notifications().len();
+    line_breaks(me);
+    assert_eq!(me.cx.shown_system_notifications().len(), told);
+}
+
+#[test]
 fn an_older_machine_says_what_it_cannot_do() {
     let me = &mut begins_to(Place::OtherMachine, "Count\nfake: say Hi; wait never", "{}");
     me.hears("Hi");
@@ -278,6 +306,47 @@ fn settings_say_that_their_machine_is_away() {
         me.has_the_line_again();
         me.sees_no(away);
     }
+}
+
+#[test]
+fn a_relay_added_as_its_form_closes_is_kept() {
+    let me = &mut Person::by_a_new_computer(|_| ());
+    let old = SecretKey::generate().public();
+    let mut last = None;
+    for id in [old, SecretKey::generate().public()] {
+        let words = remote::fingerprint_for(&id.to_string());
+        let fingerprint = words.clone();
+        me.cx.update(|_, cx| {
+            let probe = move |_| {
+                Ok(remote::RelayProbe {
+                    id,
+                    fingerprint: fingerprint.clone(),
+                    latency_ms: 18,
+                })
+            };
+            remote::set_relay_probe(probe, cx);
+            let enroll = |_, _, _, _: &mut _| Task::ready(Ok(()));
+            kernel::remote::serve_relay_enroll(enroll, cx);
+        });
+        me.opens_settings("Connections", "Network");
+        me.press("Add your own");
+        me.types(&enrollment_code("relay.example.dev", &[0x42; 32]));
+        me.key("enter");
+        me.sees(&words[0]);
+        me.press_and_at_once("Same words", &["escape", "escape"]);
+        last = Some(id);
+    }
+    // The server was made anew at the same address.
+    let kept = me.cx.update(|_, cx| kernel::core(cx).clone());
+    me.comes_to("the new relay is not kept", |_| {
+        let kept = kept.get_settings();
+        let kept = kept.block::<serde_json::Value>(remote::RELAY_BLOCK);
+        let owned = kept.unwrap_or_default()["owned"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        owned.len() == 1 && owned[0].to_string().contains(&last.unwrap().to_string())
+    });
 }
 
 #[test]

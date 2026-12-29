@@ -16,8 +16,6 @@ struct Chat {
 fn chat() -> Chat {
     let sb = Sandbox::new();
     let repo = sb.clone_pair("api");
-    #[cfg(unix)]
-    no_docker(&sb);
     let core = Arc::new(AppState::new(
         sb.state.config_dir.clone(),
         Settings::default(),
@@ -31,18 +29,6 @@ fn chat() -> Chat {
         core,
         guard,
     }
-}
-
-/// Keeps the tests from the docker of this computer: here it fails.
-#[cfg(unix)]
-fn no_docker(sb: &Sandbox) {
-    let bin = sb.path("no-docker");
-    std::fs::create_dir(&bin).unwrap();
-    for name in ["docker", "podman", "docker-compose"] {
-        std::os::unix::fs::symlink("/usr/bin/false", bin.join(name)).unwrap();
-    }
-    let mut env = sb.state.env.write().unwrap();
-    env.path = format!("{}:{}", bin.display(), env.path);
 }
 
 impl Chat {

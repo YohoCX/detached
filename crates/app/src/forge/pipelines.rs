@@ -6,8 +6,8 @@ use detached_core::types::{JobAction, Pipeline, PipelineAction, PipelineStatus, 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ListState,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::basis::{column, scroll};
@@ -15,9 +15,9 @@ use kit::controls::button;
 use kit::patterns::{banner, empty};
 use kit::tokens::{space, width};
 
-use super::{failed, framed};
+use super::framed;
 use crate::repos::{self, RepoScope};
-use kernel::calls::{ForgeEdit, PipelineHosts, Scope};
+use kernel::calls::{ForgeEdit, PipelineHosts, Scope, ScopeId};
 use kernel::forge;
 use kernel::resource::{Interest, Resource};
 use kernel::workspace::Workspace;
@@ -86,10 +86,14 @@ pub struct Pipelines {
     note: Option<String>,
     busy: bool,
     run: Option<run::RunForm>,
-    /// What a form closed without Cancel had, for its next opening.
-    left: Option<run::RunForm>,
+    /// What forms closed without Cancel had, for their next opening; in memory only, a value may
+    /// be a secret.
+    left: HashMap<(ScopeId, String), run::RunForm>,
     first_shown: bool,
-    run_seq: u64,
+    /// Counts the acts and the repositories left, so an answer knows whether it still belongs here.
+    act_seq: u64,
+    /// Reads what a run needs, for the form.
+    asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -131,9 +135,10 @@ impl Pipelines {
             note: None,
             busy: false,
             run: None,
-            left: None,
+            left: HashMap::new(),
             first_shown: false,
-            run_seq: 0,
+            act_seq: 0,
+            asking: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -164,8 +169,8 @@ impl Pipelines {
             return;
         }
         self.repo_scope = scope;
-        self.run = None;
-        self.run_seq += 1;
+        self.leave_run();
+        self.asking = None;
         self.sync(cx);
     }
 
@@ -220,14 +225,15 @@ impl Pipelines {
 
         if scope_changed {
             self.subjects.clear();
-            (self.run, self.left) = (None, None);
-            self.run_seq += 1;
+            self.leave_run();
+            self.asking = None;
         }
         if scope_changed || repos_changed {
             self.expanded.clear();
             self.jobs.clear();
             self.note = None;
             self.busy = false;
+            self.act_seq += 1;
         } else if all_changed {
             self.expanded.clear();
             self.jobs.clear();
@@ -388,6 +394,9 @@ impl Pipelines {
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.note = None;
+        for hosts in self.hosts.values() {
+            hosts.refresh(cx);
+        }
         for (list, _) in self.lists.values() {
             list.refresh(cx);
         }
@@ -427,7 +436,8 @@ impl Pipelines {
         }
         (self.busy, self.note) = (true, None);
         cx.notify();
-        let scope = self.scope.id().clone();
+        self.act_seq += 1;
+        let (scope, seq) = (self.scope.id().clone(), self.act_seq);
         let start = matches!(edit, ForgeEdit::Run(_));
         let failure = match &edit {
             ForgeEdit::Run(_) => "Could not start pipeline",
@@ -437,33 +447,36 @@ impl Pipelines {
         };
         let done = self.scope.edit_forge(cx, repo.clone(), edit);
         kernel::spawn_entity(cx, async move |this, cx| {
-            let r = done.await;
-            let error = r.as_ref().err().map(|e| e.to_string());
-            let shown = this.update(cx, |this, cx| {
-                if this.scope.id() != &scope {
-                    return;
-                }
-                this.busy = false;
-                match error {
-                    None => {
-                        if start {
-                            this.run = None;
-                            // The form may have been closed meanwhile.
-                            this.left.take_if(|left| left.repo == repo);
-                        }
-                        if let Some(pid) = refresh_pipeline
-                            && let Some((_, _, jobs)) = this.jobs.get(&(repo.clone(), pid))
-                        {
-                            jobs.refresh(cx);
-                        }
+            let Err(e) = done.await else {
+                _ = this.update(cx, |this, cx| {
+                    if start {
+                        // The form may have been left meanwhile.
+                        this.left.remove(&(scope, repo.clone()));
                     }
-                    error => this.note = error,
+                    if this.act_seq != seq {
+                        return;
+                    }
+                    this.busy = false;
+                    if start {
+                        this.run.take_if(|run| run.repo == repo);
+                    }
+                    if let Some(pid) = refresh_pipeline
+                        && let Some((_, _, jobs)) = this.jobs.get(&(repo, pid))
+                    {
+                        jobs.refresh(cx);
+                    }
+                    cx.notify();
+                });
+                return;
+            };
+            crate::tell(&this, cx, format!("{failure}: {e}"), |this, _, cx| {
+                let here = this.act_seq == seq;
+                if here {
+                    (this.busy, this.note) = (false, Some(e.to_string()));
+                    cx.notify();
                 }
-                cx.notify();
+                here
             });
-            if let (Err(_), Err(e)) = (shown, r) {
-                cx.update(|cx| failed(failure, &e, cx));
-            }
         })
         .detach();
     }
@@ -481,14 +494,6 @@ impl Pipelines {
             .get(repo)
             .and_then(|h| h.read(cx).value.as_ref())
             .is_some_and(|h| h.setup.is_some())
-    }
-
-    fn setup_note_text(&self, repo: &str, cx: &App) -> String {
-        self.hosts
-            .get(repo)
-            .and_then(|h| h.read(cx).value.as_ref()?.setup.as_ref())
-            .map(ToString::to_string)
-            .unwrap_or_default()
     }
 
     fn pipeline_action(
@@ -545,10 +550,8 @@ impl Render for Pipelines {
                 None,
                 true,
             )
-        } else if self.is_all() {
-            self.render_all(ringed, cx)
         } else {
-            self.render_single(ringed, cx)
+            self.render_repos(ringed, cx)
         };
 
         let show_controls = self.mr.is_none() && !self.active_repos.is_empty() && !setup_off;

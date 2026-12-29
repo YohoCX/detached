@@ -76,20 +76,22 @@ pub fn add_linked_trees(
 ) -> HashMap<PathBuf, Vec<Linked>> {
     let mut found = HashMap::new();
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    let env = state.env();
     let mut mains = vec![];
     for r in repos.iter().filter(|r| r.worktree_of.is_none()) {
         let p = Path::new(&r.path);
-        if p.join(".git/worktrees").is_dir() {
-            mains.push(r.clone());
-        } else if p.join(".git").is_dir() {
-            found.insert(crate::os::real(p), vec![]);
+        if let Some(git) = super::resolve_git_dir(&env, p) {
+            if git.join("worktrees").is_dir() {
+                mains.push(r.clone());
+            } else {
+                found.insert(crate::os::real(p), vec![]);
+            }
         }
     }
     if mains.is_empty() {
         return found;
     }
     let known: Vec<_> = repos.iter().map(|r| canon(Path::new(&r.path))).collect();
-    let env = state.env();
     for main in mains {
         let Ok(trees) = linked(&env, Path::new(&main.path)) else {
             continue;
@@ -144,6 +146,13 @@ fn walk(
     }
     let dot_git = dir.join(".git");
     if dot_git.exists() {
+        let worktree_of = worktree_of(dir, &dot_git);
+        let real = |path: &str| crate::os::real(Path::new(path));
+        if let Some(main) = worktree_of.as_deref().map(real)
+            && excluded.iter().any(|path| real(path) == main)
+        {
+            return;
+        }
         let name = dir
             .strip_prefix(folder)
             .ok()
@@ -156,7 +165,7 @@ fn walk(
             path,
             name,
             folder: folder.into(),
-            worktree_of: worktree_of(dir, &dot_git),
+            worktree_of,
             read_only: false,
             held: false,
         });
@@ -316,6 +325,47 @@ mod tests {
                 ("sub".into(), None),
             ]
         );
+    }
+
+    #[test]
+    fn worktrees_leave_the_list_with_their_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("api/.git/worktrees/wt")).unwrap();
+        for (tree, main) in [("near", root.join("api")), ("far", "/elsewhere/web".into())] {
+            fs::create_dir_all(root.join(tree)).unwrap();
+            let git = format!("gitdir: {}/.git/worktrees/wt\n", main.display());
+            fs::write(root.join(tree).join(".git"), git).unwrap();
+        }
+        let folder = [root.to_string_lossy().into_owned()];
+        let found = |excluded: &[String]| {
+            let found = discover(&folder, excluded).into_iter();
+            found.map(|r| r.name).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&[]), ["api", "far", "near"]);
+        let api = root.join("api").to_string_lossy().into_owned();
+        assert_eq!(found(&[api]), ["far"]);
+    }
+
+    #[test]
+    fn worktrees_of_a_repository_whose_git_is_a_file_are_listed() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let [main, tree] = ["work/api", "trees/side"].map(|p| sb.path(p));
+        fs::create_dir_all(&main).unwrap();
+        fs::create_dir_all(sb.path("kept")).unwrap();
+        let git = sb.path("kept/api.git").display().to_string();
+        sb.git(&main, &["init", "-q", "--separate-git-dir", &git]);
+        sb.commit(&main, "a.txt", "a", "a");
+        let at = tree.display().to_string();
+        sb.git(&main, &["worktree", "add", "-qb", "side", &at]);
+        let work = sb.path("work").display().to_string();
+        let (_, repos) = sb.state.add_folder_in(None, work, false).unwrap();
+        let listed: Vec<_> = (repos.iter())
+            .map(|r| (crate::os::real(Path::new(&r.path)), r.worktree_of.clone()))
+            .collect();
+        let real = crate::os::real(&tree);
+        let of = Some(main.display().to_string());
+        assert_eq!(listed, [(crate::os::real(&main), None), (real, of)]);
     }
 
     #[test]

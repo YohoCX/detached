@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::git::discovery;
 pub(crate) use crate::os::real as norm;
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -18,26 +19,12 @@ fn covers(entry: &Path, target: &Path) -> bool {
     target == entry || target.starts_with(entry)
 }
 
-fn worktree_main(dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dir.join(".git")).ok()?;
-    let raw = text.strip_prefix("gitdir:")?.trim();
-    let gitdir = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        dir.join(raw)
-    };
-    let worktrees = gitdir.parent()?;
-    if worktrees.file_name()?.to_str()? != "worktrees" {
-        return None;
-    }
-    worktrees.parent()?.parent().map(Path::to_path_buf)
-}
-
 fn repo_main(path: &Path) -> Option<PathBuf> {
     for dir in path.ancestors() {
         let dot = dir.join(".git");
         if let Ok(meta) = std::fs::symlink_metadata(&dot) {
-            return meta.is_file().then(|| worktree_main(dir)).flatten();
+            let main = discovery::worktree_of(dir, &dot);
+            return main.filter(|_| meta.is_file()).map(PathBuf::from);
         }
     }
     None
@@ -143,20 +130,6 @@ pub(crate) fn prune_folder(settings: &mut Settings, workspace: &str, removed: &s
     });
 }
 
-pub(crate) fn prune_excluded(settings: &mut Settings, workspace: &str) {
-    let Some(w) = (settings.workspaces.iter().find(|w| w.id == workspace)).cloned() else {
-        return;
-    };
-    update_map(settings, |map| {
-        if let Some(entries) = map.get_mut(workspace) {
-            entries.retain(|e| !excluded(&w, &norm(Path::new(e))));
-            if entries.is_empty() {
-                map.remove(workspace);
-            }
-        }
-    });
-}
-
 pub(crate) fn prune_workspace(settings: &mut Settings, workspace: &str) {
     update_map(settings, |map| {
         map.remove(workspace);
@@ -222,13 +195,11 @@ pub fn set_read_only(
                 }
                 if covers(&entry_norm, &target) {
                     // Making one repo writable inside a read-only folder keeps its siblings read-only.
-                    for repo in &repos {
-                        if repo.worktree_of.is_some() {
-                            continue;
-                        }
-                        let rn = norm(Path::new(&repo.path));
-                        if covers(&entry_norm, &rn) && !covers(&target, &rn) {
-                            next.push(repo.path.clone());
+                    let mains = repos.iter().filter(|r| r.worktree_of.is_none());
+                    for path in mains.map(|r| &r.path).chain(&ws.excluded_repos) {
+                        let at = norm(Path::new(path));
+                        if covers(&entry_norm, &at) && !covers(&target, &at) {
+                            next.push(path.clone());
                         }
                     }
                 } else {
@@ -395,7 +366,7 @@ mod tests {
         check_ro(branches::set_upstream(&sb.state, &work, "main", None).unwrap_err());
         check_ro(branches::delete(&sb.state, &work, "topic", false).unwrap_err());
         check_ro(
-            branches::delete_remote(&sb.state, &work, "origin", "main", &cancel, &noop)
+            branches::delete_remote(&sb.state, &work, ("origin", "main"), true, &cancel, &noop)
                 .unwrap_err(),
         );
         check_ro(branches::prune(&sb.state, &work, &cancel, &noop).unwrap_err());
@@ -620,5 +591,19 @@ mod tests {
         assert!(!is_read_only_in(&settings, &work, &api, None));
         assert!(!is_read_only(&sb.state, &api));
         snapshot::snapshot(&sb.state, &api).unwrap();
+    }
+
+    #[test]
+    fn the_folder_of_a_bare_repository_is_no_checkout_of_its_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |git: &str| {
+            let tree = dir.path().join("tree");
+            std::fs::create_dir_all(&tree).unwrap();
+            let git = dir.path().join(git).join("worktrees/tree");
+            std::fs::write(tree.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+            repo_main(&tree)
+        };
+        assert_eq!(of("shop/bare.git"), None);
+        assert_eq!(of("shop/.git"), Some(dir.path().join("shop")));
     }
 }

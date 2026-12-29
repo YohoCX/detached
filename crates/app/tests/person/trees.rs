@@ -7,7 +7,7 @@ use detached_core::store::{Kind, RepoStore};
 use detached_core::{api, sessions};
 
 use crate::common::{self, mission::topic};
-use crate::hand::{Person, everywhere, own};
+use crate::hand::{HOME, Person, everywhere, own};
 use crate::work::{WORK, begins_to};
 
 everywhere!(only_worktrees_that_can_go_are_counted, |place| {
@@ -18,6 +18,10 @@ everywhere!(only_worktrees_that_can_go_are_counted, |place| {
             sb.git(&api, &["worktree", "add", "-qb", name, &at]);
             at
         });
+        for name in ["free", "locked", "theirs"] {
+            sb.commit(&sb.path(name), name, "done\n", name);
+            sb.git(&api, &["merge", "-q", "--no-edit", name]);
+        }
         sb.git(&api, &["worktree", "lock", &trees[1]]);
         // Another workspace over the same repository has a mission in the third.
         let other = api::save_workspace(&sb.state, "Another".into(), None).unwrap();
@@ -43,6 +47,82 @@ everywhere!(a_worktree_that_is_gone_is_made_again_at_once, |place| {
     me.sees_no("api: worktree removed");
     me.sees("1 file");
 });
+
+everywhere!(
+    a_worktree_is_made_again_over_what_was_left_in_its_folder,
+    |place| {
+        let me = &mut begins_to(place, WORK, "{}");
+        me.sees("1 file");
+        me.comes_to_rest();
+        let tree = me.tree("feature/mission");
+        fs::remove_dir_all(&tree).unwrap();
+        me.sees("api: worktree removed");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("draft.txt"), "wip").unwrap();
+        me.press("Make it again");
+        me.comes_to("the worktree is not made", |_| tree.join(".git").exists());
+        let mut left = tree.clone().into_os_string();
+        left.push(".left");
+        let left = std::path::PathBuf::from(left);
+        assert_eq!(fs::read_to_string(left.join("draft.txt")).unwrap(), "wip");
+        assert!(!tree.join("draft.txt").exists());
+    }
+);
+
+everywhere!(
+    a_mission_goes_on_without_what_is_gone_and_keeps_the_rest,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            fs::remove_dir_all(&topic.trees[0]).unwrap();
+            let kept = sb.state.data_dir.join("workspaces").join(&topic.ws);
+            let kept = kept.join("sessions").join(&topic.set.id);
+            let mut set = serde_json::to_value(&topic.set).unwrap();
+            set["members"][1]["stage"] = "install".into();
+            fs::write(kept.join("manifest.json"), set.to_string()).unwrap();
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.sees("api: worktree removed");
+        me.sees("web: install incomplete");
+        me.sees("Repair…");
+        me.press("Go on without it");
+        me.sees_no("api: worktree removed");
+        me.sees("web: install incomplete");
+        assert!(of.unwrap().trees[1].exists());
+    }
+);
+
+everywhere!(
+    a_worktree_that_could_not_be_made_says_so_and_offers_only_what_helps,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            let kept = sb.state.data_dir.join("workspaces").join(&topic.ws);
+            let kept = kept.join("sessions").join(&topic.set.id);
+            let mut set = serde_json::to_value(&topic.set).unwrap();
+            set["members"][1]["stage"] = "pending".into();
+            set["members"][1]["state"] = "provisioning".into();
+            set["members"][1]["error"] = "The branch is taken".into();
+            fs::write(kept.join("manifest.json"), set.to_string()).unwrap();
+            let api = topic.repos[0].display().to_string();
+            sb.state.exclude_repo(topic.ws.clone(), api).unwrap();
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.sees("api: unavailable; web: worktree not created");
+        me.press("Repair…");
+        me.sees("The branch is taken");
+        me.comes_to("web cannot be made", |look| look.buttons("Create") == 1);
+        me.comes_to("api is offered again", |look| {
+            look.buttons("Create it again") == 0
+        });
+    }
+);
 
 everywhere!(
     a_worktree_is_made_and_removed_on_the_page_of_its_repository,
@@ -80,6 +160,24 @@ everywhere!(
         me.sees_no("This cannot be undone.");
         me.sees_no("feat");
         assert!(!tree.exists());
+    }
+);
+
+everywhere!(
+    a_worktree_that_is_not_made_is_told_on_another_page,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::repo(sb, "api"));
+        me.press("Repositories");
+        me.press("api");
+        me.press_tab("Worktrees");
+        me.press_field("Branch");
+        me.types("no good");
+        me.press_and_at_once("New worktree", HOME);
+        me.sees("no good");
+        me.press("Dismiss");
+        me.press("Repositories");
+        me.press("api");
+        me.sees("no good");
     }
 );
 

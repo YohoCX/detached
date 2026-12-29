@@ -7,14 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::council::run;
 use crate::error::{Error, Result};
 use crate::git::worktree;
 use crate::paths::directories;
 use crate::said::Step;
 use crate::settings::FileProblem;
 use crate::state::AppState;
-use crate::types::RepoInfo;
 
 const MANIFEST: &str = "manifest.json";
 pub const MAIN: &str = "main";
@@ -44,6 +42,9 @@ pub struct Workset {
     /// Its name is its first prompt's, until the agent or the owner names it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prompted: bool,
+    /// Its agent named it, not the owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_agent: bool,
     /// Unix milliseconds.
     #[serde(deserialize_with = "in_ms")]
     created: i64,
@@ -78,6 +79,9 @@ pub struct Member {
     generation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<crate::plugins::Provider>,
+    /// It is being made right now, so its state is not a failure; only in a listing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +132,7 @@ impl Workset {
             draft: false,
             awaiting_repos: false,
             prompted: false,
+            by_agent: false,
             created: crate::council::record::now(),
         }
     }
@@ -236,6 +241,7 @@ impl Candidate {
             registration: None,
             generation: None,
             provider: None,
+            busy: false,
         };
         member.comparison_base = Some(member.base_here(&core.env()));
         member.bind(registration)?;
@@ -350,261 +356,6 @@ fn segment(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-pub type LinkedTrees = HashMap<PathBuf, Vec<worktree::Linked>>;
-
-type RepoCache = HashMap<PathBuf, Result<(PathBuf, Vec<worktree::Linked>)>>;
-
-pub fn list(core: &AppState, workspace: &str) -> Result<Listing> {
-    let (repos, linked) = core.list_repos_with_linked(workspace);
-    list_all(core, &[(workspace, &repos)], &linked)?
-        .pop()
-        .unwrap()
-}
-
-pub fn list_for(core: &AppState, workspace: &str, attached: &[RepoInfo]) -> Result<Listing> {
-    list_all(core, &[(workspace, attached)], &HashMap::new())?
-        .pop()
-        .unwrap()
-}
-
-/// Lists worksets for every workspace in one manifest pass, reusing discovered worktrees.
-pub fn list_all(
-    core: &AppState,
-    workspaces: &[(&str, &[RepoInfo])],
-    known_trees: &LinkedTrees,
-) -> Result<Vec<Result<Listing>>> {
-    let lock = lock_file(core).ok().filter(|file| file.try_lock().is_ok());
-    let mut base_problems = vec![];
-    let manifests = collect_manifests(core, &mut base_problems)?;
-    let mut out: Vec<Result<Listing>> = workspaces
-        .iter()
-        .map(|(id, _)| match segment(id) {
-            true => Ok(Listing {
-                sets: vec![],
-                problems: base_problems.clone(),
-            }),
-            false => Err(Error::Other("Invalid workspace id".into())),
-        })
-        .collect();
-    let attached: Vec<HashSet<PathBuf>> = workspaces
-        .iter()
-        .map(|(_, list)| attached_set(list))
-        .collect();
-    let mut resolver = Resolver::new(core, known_trees, lock.is_some());
-    for (dir, set) in manifests {
-        let idx = workspaces
-            .iter()
-            .position(|(id, _)| dir.file_name().is_some_and(|n| n == *id))
-            .filter(|&i| out[i].is_ok());
-        let target = idx.and_then(|i| out[i].as_mut().ok().map(|l| (&attached[i], l)));
-        resolver.visit(&dir, set, target);
-    }
-    Ok(out)
-}
-
-fn attached_set(repos: &[RepoInfo]) -> HashSet<PathBuf> {
-    repos
-        .iter()
-        .filter(|r| r.worktree_of.is_none())
-        .map(|r| real(Path::new(&r.path)))
-        .collect()
-}
-
-fn push_problem(problems: &mut Vec<FileProblem>, file: PathBuf, error: Error) {
-    problems.push(FileProblem {
-        file,
-        error: error.to_string(),
-        backup: None,
-    });
-}
-
-fn collect_manifests(
-    core: &AppState,
-    problems: &mut Vec<FileProblem>,
-) -> Result<Vec<(PathBuf, Workset)>> {
-    let mut manifests = vec![];
-    for dir in workspace_dirs(core)? {
-        let parent = dir.join("sessions");
-        match directories(&parent) {
-            Ok(dirs) => {
-                for path in dirs.into_iter().map(|p| p.join(MANIFEST)) {
-                    match manifest(&path) {
-                        Ok(Some(set)) => manifests.push((dir.clone(), set)),
-                        Ok(None) => {}
-                        Err(error) => push_problem(problems, path, error),
-                    }
-                }
-            }
-            Err(error) => push_problem(problems, parent, error),
-        }
-    }
-    manifests.sort_by(|(x, a), (y, b)| (a.created, &a.id, x).cmp(&(b.created, &b.id, y)));
-    Ok(manifests)
-}
-
-fn persist_migrations(
-    file: &Path,
-    set: &mut Workset,
-    migrations: Vec<(usize, PathBuf)>,
-) -> Result<()> {
-    if let Some(mut saved) = manifest(file)? {
-        for (i, registration) in migrations {
-            saved.members[i].bind(registration)?;
-            set.members[i]
-                .generation
-                .clone_from(&saved.members[i].generation);
-        }
-        crate::store::atomic(file, &serde_json::to_vec_pretty(&saved)?)?;
-    }
-    Ok(())
-}
-
-struct Resolver<'a> {
-    core: &'a AppState,
-    env: crate::env::Env,
-    known_trees: &'a LinkedTrees,
-    repos: RepoCache,
-    claimed: HashSet<PathBuf>,
-    migrate: bool,
-}
-
-impl<'a> Resolver<'a> {
-    fn new(core: &'a AppState, known_trees: &'a LinkedTrees, migrate: bool) -> Self {
-        Self {
-            core,
-            env: core.env(),
-            known_trees,
-            repos: HashMap::new(),
-            claimed: HashSet::new(),
-            migrate,
-        }
-    }
-
-    fn visit(
-        &mut self,
-        dir: &Path,
-        mut set: Workset,
-        target: Option<(&HashSet<PathBuf>, &mut Listing)>,
-    ) {
-        let manifest_path = dir.join("sessions").join(&set.id).join(MANIFEST);
-        let mut migrations = vec![];
-        for (i, member) in set.members.iter_mut().enumerate() {
-            let path = real(Path::new(&member.path));
-            if !holds_claim(self.core, &manifest_path, member) {
-                if member.stage == Stage::Adding {
-                    member.stage = Stage::Pending;
-                    member.state = MemberState::Provisioning;
-                }
-                continue;
-            }
-            let first = self.claimed.insert(path.clone());
-            let Some((attached, _)) = &target else {
-                continue;
-            };
-            if member.stage == Stage::Adding && !present(&path) {
-                member.state = if first {
-                    MemberState::Provisioning
-                } else {
-                    MemberState::Conflict
-                };
-                continue;
-            }
-            if !first {
-                member.state = MemberState::Conflict;
-                continue;
-            }
-            if let Some(reg) = self.resolve_member(attached, member) {
-                migrations.push((i, reg));
-            }
-        }
-        if let Some((_, listing)) = target {
-            if self.migrate
-                && !migrations.is_empty()
-                && let Err(error) = persist_migrations(&manifest_path, &mut set, migrations)
-            {
-                push_problem(&mut listing.problems, manifest_path, error);
-            }
-            if set.draft && set.members.iter().any(|m| m.state.usable()) {
-                set.draft = false;
-            }
-            if !set.draft {
-                listing.sets.push(set);
-            }
-        }
-    }
-
-    fn resolve_member(
-        &mut self,
-        attached: &HashSet<PathBuf>,
-        member: &mut Member,
-    ) -> Option<PathBuf> {
-        let path = real(Path::new(&member.path));
-        let mut migrate = None;
-        let repo_key = real(Path::new(&member.repo));
-        member.state = if !attached.contains(&repo_key) {
-            MemberState::Unavailable
-        } else if !present(&path) {
-            MemberState::Missing
-        } else {
-            match self.repos.entry(repo_key.clone()).or_insert_with(|| {
-                let repo = Path::new(&member.repo);
-                let common = real(&run::common(self.core, repo)?);
-                let trees = match self.known_trees.get(&repo_key) {
-                    Some(trees) => trees.clone(),
-                    None => worktree::linked(&self.env, repo)?,
-                };
-                Ok((common, trees))
-            }) {
-                Err(_) => MemberState::Unavailable,
-                Ok((common, trees)) => match trees
-                    .iter()
-                    .find(|t| t.prunable.is_none() && real(&t.path) == path)
-                {
-                    Some(tree) => {
-                        if let Some(registration) =
-                            member_registration(&self.env, common, &path, member, tree)
-                        {
-                            if member.generation.is_none() && member.stage != Stage::Adding {
-                                migrate = Some(registration.clone());
-                            }
-                            member.registration = Some(registration);
-                            member.branch.clone_from(&tree.branch);
-                            match member.stage {
-                                Stage::Adding | Stage::Copy => MemberState::CopyFailed,
-                                Stage::Install => MemberState::InstallFailed,
-                                _ => MemberState::Ready,
-                            }
-                        } else {
-                            MemberState::Unavailable
-                        }
-                    }
-                    None => MemberState::Missing,
-                },
-            }
-        };
-        if member.stage == Stage::Removing && member.state == MemberState::Missing {
-            member.stage = Stage::Removed;
-            member.state = MemberState::Removed;
-        }
-        migrate
-    }
-}
-
-fn read_worksets(core: &AppState, attached: HashSet<PathBuf>) -> Result<Listing> {
-    let mut listing = Listing {
-        sets: vec![],
-        problems: vec![],
-    };
-    let manifests = collect_manifests(core, &mut listing.problems)?;
-    let empty = HashMap::new();
-    let mut resolver = Resolver::new(core, &empty, false);
-    for (dir, set) in manifests {
-        let target = set.archived.is_none().then_some((&attached, &mut listing));
-        resolver.visit(&dir, set, target);
-    }
-    Ok(listing)
-}
-
 fn workspace_dirs(core: &AppState) -> Result<impl Iterator<Item = PathBuf>> {
     Ok(core
         .saved_workspaces()?
@@ -692,6 +443,24 @@ pub(crate) fn require_free(core: &AppState, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Lets git forget the gone worktree that still holds `branch`, unless a mission but `except` claims it.
+pub(crate) fn free_branch(
+    core: &AppState,
+    except: Option<&str>,
+    repo: &Path,
+    branch: &str,
+) -> Result<()> {
+    let Some(gone) = worktree::gone_holder(&core.env(), repo, branch)? else {
+        return Ok(());
+    };
+    if let Some(owner) = owned(core, except)?.get(&real(&gone)) {
+        return Err(Error::Other(format!(
+            "{branch} is in the worktree of the mission {owner}, whose folder is not there now."
+        )));
+    }
+    worktree::forget(core, repo, &gone)
+}
+
 fn require_workspace(core: &AppState, workspace: &str) -> Result<crate::settings::Workspace> {
     if segment(workspace)
         && let Some(workspace) = core
@@ -758,6 +527,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         draft: false,
         awaiting_repos: false,
         prompted: false,
+        by_agent: false,
         created: crate::council::record::now(),
     };
     let parent = root(core).join(workspace).join("sessions");
@@ -780,6 +550,7 @@ mod candidates;
 mod delete;
 pub mod finish;
 pub mod ledger;
+mod listing;
 mod naming;
 mod overlap;
 mod provision;
@@ -790,6 +561,8 @@ pub use beginning::{Beginning, Planned, begin_worktrees, plan_beginning};
 use candidates::candidates_for;
 pub use candidates::{candidates, repo_candidates};
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record};
+pub use listing::{LinkedTrees, list, list_all, list_for};
+use listing::{Placed, collect_manifests, read_worksets};
 use naming::name;
 pub use naming::{Named, name_by_prompt, name_mission, rename, waits_for_name};
 pub use overlap::{Conflict, Overlap, overlaps, suggest_merge_order};

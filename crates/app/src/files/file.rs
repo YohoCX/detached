@@ -77,7 +77,8 @@ impl FileView {
             // Until the next file is read, the text is that of the last one.
             if matches!(this.body, Body::Text { .. }) && !this.reveal {
                 let editable = this.can_edit(cx);
-                let file = editable.then(|| (this.scope.clone(), this.source()));
+                let held = editable || this.unsaved(cx);
+                let file = held.then(|| (this.scope.clone(), this.source()));
                 this.code.update(cx, |c, cx| {
                     c.set_editable(editable, cx);
                     c.set_file(file);
@@ -236,24 +237,30 @@ impl FileView {
         self.code.read(cx).unsaved()
     }
 
+    pub(super) fn runs(&self, cx: &App) -> bool {
+        self.code.read(cx).runs(cx)
+    }
+
     pub(super) fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
-        if !self.editable(cx) {
-            return None;
-        }
         let draft = self.code.read(cx).draft(cx)?;
         Some((self.source().draft_path()?, draft))
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        if !self.editable(cx) {
-            return Task::ready(());
-        }
         self.code.update(cx, |c, cx| c.discard(cx))
     }
 
     pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
-        if !self.editable(cx) {
+        if !self.unsaved(cx) {
             return Task::ready(true);
+        }
+        if !self.editable(cx) {
+            let why = format!(
+                "{} is not saved: its repository is read only.",
+                self.loc.path
+            );
+            kernel::activity::say(why, true, cx);
+            return Task::ready(false);
         }
         let Some((load, _)) = &self._load else {
             return Task::ready(false);
@@ -263,7 +270,9 @@ impl FileView {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
-        (self.can_edit(cx) && self.preview.is_none()).then(|| self.code.read(cx).input_focus(cx))
+        let code =
+            || matches!(self.body, Body::Text { .. }).then(|| self.code.read(cx).input_focus(cx));
+        (self.preview.as_ref().map(|p| p.read(cx).focus_handle(cx))).or_else(code)
     }
 
     pub(super) fn position(&self, cx: &App) -> Option<crate::dock::ViewPosition> {
@@ -358,7 +367,7 @@ impl FileView {
         let left = self.keys.take().is_some_and(|at| at != window.focused(cx));
         let shown = reveal && !left && crate::dock::can_focus_doc_view(self.viewer, cx);
         let restored = self.restored.take();
-        let file = editable.then(|| (self.scope.clone(), self.source()));
+        let file = (editable || unsaved).then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());
         self.code.update(cx, |c, cx| {
             c.set_editable(editable, cx);

@@ -163,7 +163,8 @@ pub(super) fn read(core: &AppState, workspace: &str, read: JiraRead) -> Result<R
             JiraView::Search(provider.search(&query, cursor.as_deref(), limit)?)
         }
         JiraRead::IssueDetail { source, key } => {
-            let (_, detail) = tracker::get_issue(core, ws, source.as_ref(), &key)?;
+            let (info, mut detail) = tracker::get_issue(core, ws, source.as_ref(), &key)?;
+            detail.source = Some(info.source);
             JiraView::IssueDetail(Box::new(detail))
         }
         JiraRead::Transitions { source, key } => {

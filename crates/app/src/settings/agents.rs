@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use detached_core::adapters::{self, Cli, Config, LoginStatus, PROVIDERS, Provider};
+use detached_core::adapters::{self, Cli, Config, LoginStatus, PROVIDERS};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Task, Window, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
+    SharedString, Styled, Task, Window, prelude::FluentBuilder,
 };
 use kernel::agents::{Agents, Edit, Row, State};
 use kernel::calls::Scope;
@@ -45,24 +45,33 @@ pub(super) fn agent_page(
     let agents = Agents::in_scope(cx, scope.id());
     let config = config(&scope, cx);
     cx.new(|cx| {
-        let paths = PROVIDERS.map(|p| {
+        let paths = std::array::from_fn(|n| {
+            let p = PROVIDERS[n];
             let saved = config.cli.get(p.id).cloned().unwrap_or_default();
             let path = cx.new(|cx| {
                 FieldState::new(window, cx)
                     .placeholder(format!("Path to {}, empty to find it", p.cli))
                     .default_value(saved)
             });
-            cx.subscribe(&path, move |page: &mut Page, path, e: &FieldEvent, cx| {
+            cx.subscribe_in(&path, window, move |page: &mut Page, _, e, window, cx| {
                 if matches!(e, FieldEvent::PressEnter { .. } | FieldEvent::Blur) {
-                    page.set_path(p, path.read(cx).value().to_string(), cx);
+                    page.set_path(n, cx);
+                    page.fill_paths(window, cx);
                 }
             })
             .detach();
             path
         });
+        let filled = paths
+            .each_ref()
+            .map(|path| path.read(cx).value().to_string());
         cx.observe(&agents, Page::follow).detach();
         if let Some(settings) = Settings::entity_in(cx, scope.id()) {
-            cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+            cx.observe_in(&settings, window, |page: &mut Page, _, window, cx| {
+                page.fill_paths(window, cx);
+                cx.notify();
+            })
+            .detach();
         }
         let login = (agents.read(cx).rows.iter())
             .find(|r| log_in && Some(r.provider.id) == open)
@@ -72,6 +81,7 @@ pub(super) fn agent_page(
             scope,
             open: open.filter(|_| !log_in),
             paths,
+            filled,
             at_work: None,
             loaded: false,
         };
@@ -102,6 +112,8 @@ struct Page {
     agents: Entity<Agents>,
     open: Option<&'static str>,
     paths: [Entity<FieldState>; PROVIDERS.len()],
+    /// The saved path each of `paths` was filled with.
+    filled: [String; PROVIDERS.len()],
     at_work: Option<AtWork>,
     loaded: bool,
 }
@@ -125,11 +137,29 @@ impl Page {
         button(id, label).on_click(cx.listener(move |page, _, _, cx| page.send(edit(), cx)))
     }
 
-    fn set_path(&self, p: &'static Provider, path: String, cx: &mut Context<Self>) {
-        let config = config(&self.scope, cx);
-        let saved = config.cli.get(p.id).map_or("", String::as_str);
-        if path.trim() != saved {
-            self.send(Edit::Cli(p.id.into(), path), cx);
+    /// Saves the path the person typed; one that was only looked at may be old.
+    fn set_path(&self, n: usize, cx: &mut Context<Self>) {
+        let path = self.paths[n].read(cx).value().trim().to_owned();
+        let id = PROVIDERS[n].id;
+        let saved = config(&self.scope, cx).cli.remove(id).unwrap_or_default();
+        if path != self.filled[n] && path != saved {
+            self.send(Edit::Cli(id.into(), path), cx);
+        }
+    }
+
+    /// Fills the fields nobody types in with what is saved now.
+    fn fill_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut config = config(&self.scope, cx);
+        for (n, path) in self.paths.iter().enumerate() {
+            let saved = config.cli.remove(PROVIDERS[n].id).unwrap_or_default();
+            let field = path.read(cx);
+            let (text, used) = (field.value(), path.focus_handle(cx).is_focused(window));
+            if text.trim() == saved {
+                self.filled[n] = saved;
+            } else if text.trim() == self.filled[n] && !used {
+                self.filled[n] = saved.clone();
+                path.update(cx, |field, cx| field.set_value(saved, window, cx));
+            }
         }
     }
 
@@ -301,7 +331,19 @@ impl Page {
             None => missing.then(|| ("installer", "Install", adapters::installer(p).to_owned())),
         };
         buttons.extend(line.map(|(what, label, line)| {
-            let run = button(at(id, what), label).tip(format!("Runs {line}"));
+            let other = self.at_work.as_ref().map(|w| {
+                let name = PROVIDERS
+                    .iter()
+                    .find(|p| p.id == w.agent)
+                    .map_or(w.agent, |p| p.name);
+                match w.installs {
+                    true => format!("Finish installing {name} first"),
+                    false => format!("Finish the login of {name} first"),
+                }
+            });
+            let run = button(at(id, what), label)
+                .disabled(other.is_some())
+                .tip(other.unwrap_or_else(|| format!("Runs {line}")));
             run.on_click(cx.listener(move |page, _, window, cx| {
                 page.run(id, what == "installer", &line, window, cx);
             }))

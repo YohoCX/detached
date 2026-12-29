@@ -21,7 +21,8 @@ use super::mr_page::MrPage;
 pub struct MergeWidget {
     open: bool,
     picked: Option<MergeMethod>,
-    delete: bool,
+    /// Unticked or ticked by the person; till then as the request asks itself.
+    delete: Option<bool>,
     auto: bool,
 }
 
@@ -54,12 +55,10 @@ pub(crate) fn held(why: &Hold) -> &str {
 }
 
 impl MergeWidget {
-    /// The picked method while the MR allows it, else its first.
+    /// The picked method while the MR allows it, else its own.
     fn method(&self, mr: &MergeRequest) -> MergeMethod {
         let picked = self.picked.clone().filter(|m| mr.merge_methods.contains(m));
-        picked
-            .or_else(|| mr.merge_methods.first().cloned())
-            .unwrap_or(MergeMethod::Merge)
+        picked.unwrap_or_else(|| mr.method())
     }
 
     fn auto(&self, mr: &MergeRequest) -> bool {
@@ -72,7 +71,7 @@ impl MergeWidget {
     }
 
     fn deletes(&self, mr: &MergeRequest) -> bool {
-        self.can_delete(mr) && self.delete
+        self.can_delete(mr) && self.delete.unwrap_or(mr.delete_source_branch)
     }
 
     fn action(&self, mr: &MergeRequest) -> MrAction {
@@ -196,8 +195,8 @@ impl MergeWidget {
             check(
                 "merge.delete",
                 "Delete source branch",
-                self.delete,
-                |m, on| m.delete = on,
+                self.deletes(mr),
+                |m, on| m.delete = Some(on),
             )
         });
         let auto = running(mr).then(|| {

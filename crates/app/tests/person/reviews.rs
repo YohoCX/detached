@@ -24,6 +24,10 @@ pub fn servers(place: Place, change: impl FnOnce(&mut Seed)) -> (Person, Forge, 
 /// Goes to the requests of both repositories; they have the same number and title.
 fn lists(me: &mut Person) {
     me.goes_to("More");
+    shows_all(me);
+}
+
+fn shows_all(me: &mut Person) {
     me.goes_to("Merge requests");
     me.press("github");
     me.press("All repos");
@@ -70,6 +74,19 @@ everywhere!(a_request_is_merged_the_way_one_chooses, |place| {
     assert_eq!(how[1]["merge_method"], "merge");
 });
 
+everywhere!(a_request_is_merged_as_its_author_asked, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    forge.ask_tidy("group/app", 1, true);
+    lists(me);
+    me.press("gitlab · !1");
+    me.press("Merge…");
+    me.press("Merge");
+    me.sees("Merged");
+    let how = &sent(forge, "/merge")[0];
+    assert_eq!(how["squash"], true);
+    assert_eq!(how["should_remove_source_branch"], true);
+});
+
 everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);
@@ -106,6 +123,63 @@ everywhere!(words_under_a_line_are_answered_and_settled, |place| {
     assert_eq!(line, [&json!("README.md"), &json!(5), &json!(5)]);
     let last = &sent(forge, "/notes")[1];
     assert_eq!(last, &json!({ "body": "All in all, good" }));
+});
+
+everywhere!(words_on_a_request_wait_until_they_are_sent, |place| {
+    let (me, _forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("github · #1");
+    me.goes_into("The comment");
+    me.types("All in all");
+    me.goes_into("Review summary");
+    me.types("Not yet");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.types("Why this");
+    me.finds_written("Why this");
+    me.press("new.ts");
+    me.sees_no("Why this");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.finds_written("Why this");
+    me.restarts();
+    shows_all(me);
+    me.press("github · #1");
+    me.finds_written("All in all");
+    me.finds_written("Not yet");
+    me.press("Changes");
+    me.press("README.md");
+    me.press("Select old line 3");
+    me.finds_written("Why this");
+    me.press("Comment");
+    me.press("Reply");
+    me.press("Overview");
+    me.goes_into("The comment");
+    me.press("Comment");
+    me.comes_to("the comment stands", |look| look.answers("All in all"));
+    me.restarts();
+    shows_all(me);
+    me.press("github · #1");
+    me.finds_written("Not yet");
+    let look = me.stands_still();
+    assert!(!look.holds("All in all"), "{}", look.describe());
+});
+
+everywhere!(words_wait_while_a_request_is_changed, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.goes_into("The comment");
+    me.types("All in all, good");
+    forge.delay(700);
+    me.press("Approve");
+    me.cannot("Comment");
+    forge.delay(0);
+    me.press("Comment");
+    me.comes_to("the comment does not stand", |look| {
+        look.answers("All in all, good")
+    });
 });
 
 everywhere!(words_on_a_whole_file_name_the_file_alone, |place| {
@@ -179,6 +253,36 @@ everywhere!(comments_on_lines_wait_to_go_as_one_review, |place| {
     );
     assert_eq!(on(0), (json!("Name it well"), json!(3), json!("RIGHT")));
     assert_eq!(on(1), (json!("And this"), json!(6), json!("LEFT")));
+});
+
+everywhere!(a_review_that_did_not_go_is_sent_again, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("github · #1");
+    let comments = |me: &mut Person, line: &str, words: &str| {
+        me.press("Changes");
+        me.press("README.md");
+        me.press(&format!("Select {line}"));
+        me.types(words);
+        me.press("Add to review");
+        me.press("Overview");
+    };
+    comments(me, "new line 3", "Name it well");
+    me.goes_into("Review summary");
+    me.types("Two things");
+    forge.breaks(true);
+    me.press("Submit review");
+    me.sees("502");
+    me.sees("It may have arrived");
+    forge.breaks(false);
+    comments(me, "old line 6", "And this");
+    me.sees("Inline comments in this review (2)");
+    me.press("Send again");
+    me.sees_no("Inline comments in this review");
+    let reviews = sent(forge, "/reviews");
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0]["body"], "Two things");
+    assert_eq!(reviews[0]["comments"].as_array().unwrap().len(), 2);
 });
 
 everywhere!(a_request_closed_by_another_is_opened_again, |place| {
@@ -392,4 +496,48 @@ everywhere!(an_account_is_connected_where_it_is_missed, |place| {
     me.press("Second");
     me.goes_to("Merge requests");
     me.sees("!1");
+});
+
+everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    lists(me);
+    me.press("gitlab · !1");
+    me.sees("Ready to merge");
+    me.goes_into("The comment");
+    me.types("Still reading");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert_eq!(me.stands_still().buttons("Approve"), 1);
+    me.finds_written("Still reading");
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.press("Changes");
+    me.sees("README.md");
+    forge.fail("/merge_requests/1");
+    me.press("Refresh");
+    me.sees("500");
+    assert!(me.stands_still().times("README.md") > 0);
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.sees("README.md");
+});
+
+everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
+    let (me, forge, _) = &mut servers(place, |_| ());
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.press("github");
+    me.press("gitlab");
+    me.press("Create");
+    me.sees("!1 is open already for this branch");
+    me.sees_no("New merge request");
+    let repo = me.sb.path("repos/gitlab");
+    me.sb.commit(&repo, "late.txt", "late\n", "late work");
+    me.press("Create");
+    me.sees("1 commit is not pushed");
+    me.sees_no("New merge request");
+    assert!(forge.writes().is_empty());
 });

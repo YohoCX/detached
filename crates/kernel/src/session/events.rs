@@ -161,12 +161,13 @@ impl Session {
                 self.runtime_generation = Some(backend::random());
                 self.id = Some(o.id);
                 (self.version, self.images) = (Some(o.version), o.images);
-                self.config = o.config;
+                self.reconfigured(o.config, cx);
                 (self.models, self.commands, self.account) = (o.models, o.commands, o.account);
                 let (core, id) = (crate::core(cx).clone(), self.spec.provider.id);
                 let (models, account) = (self.models.clone(), self.account.clone());
                 let efforts = self.config.iter().find(|c| c.id == "effort");
                 let efforts = efforts.map(|c| c.values.clone());
+                self.tell_left_out();
                 let saved = blocking::run(cx, move || {
                     Preset::remember(&core, id, models, efforts, account)
                 });
@@ -309,7 +310,7 @@ impl Session {
                 self.refused = true;
             }
             Update::Note(text) => self.note(text),
-            Update::Config(c) => self.config = c,
+            Update::Config(c) => self.reconfigured(c, cx),
             Update::Mode(m) => {
                 if let Some(c) = self.config.iter_mut().find(|c| c.id == "mode") {
                     c.value = m;
@@ -631,7 +632,7 @@ impl Session {
     }
 
     pub(crate) fn next_turn(&mut self, cx: &mut Context<Self>) {
-        if self.steering.is_some() || self.renew_if_free(cx) {
+        if self.steering.is_some() || self.restores() || self.renew_if_free(cx) {
             return;
         }
         if let Some(p) = self.queue.pop_front() {

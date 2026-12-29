@@ -168,8 +168,7 @@ fn issue(
 fn new_branch(label: String, name: &str, state: &Entity<BranchState>) -> Line {
     let (state, name) = (state.clone(), name.to_owned());
     line(label).icon(Icon::Plus).on_pick(move |window, cx| {
-        let head = state.read(cx).head.clone();
-        let from = ("HEAD".into(), head);
+        let from = state.read(cx).from(cx);
         sheets::new_branch(state.clone(), from, &name, window, cx);
     })
 }

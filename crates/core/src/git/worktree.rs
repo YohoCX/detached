@@ -21,10 +21,12 @@ use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
 use crate::{os, plugins, secrets};
 
+mod gone;
 mod hookless;
 mod place;
 mod preview;
 mod remove;
+pub(crate) use gone::{forget, gone_holder, put_aside};
 pub(crate) use hookless::{hookless, hookless_checkout};
 pub use place::{place, root};
 use preview::NEW;
@@ -59,6 +61,13 @@ pub struct Linked {
     pub branch: Option<String>,
     pub locked: Option<String>,
     pub prunable: Option<String>,
+}
+
+impl Linked {
+    /// Its folder is not there, and nobody locked it against that.
+    fn is_gone(&self) -> bool {
+        self.prunable.is_some() && self.locked.is_none()
+    }
 }
 
 pub fn linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
@@ -393,7 +402,7 @@ pub(crate) struct Steps<'a> {
 }
 
 impl Steps<'_> {
-    fn report(&self, line: &str) -> Result<()> {
+    pub fn report(&self, line: &str) -> Result<()> {
         (self.record)(line)?;
         (self.progress)(line);
         Ok(())
@@ -605,7 +614,7 @@ pub(crate) fn finish(
                 output.success()?;
             }
         } else {
-            shell(&state.env(), path, script, steps.cancel, steps.progress)?;
+            shell(state, path, script, steps.cancel, steps.progress)?;
         }
     }
     Ok(())
@@ -694,7 +703,19 @@ fn publish_copy(input: &mut impl Read, dir: &Path, dest: &Path, cancel: &Cancel)
 
 /// Runs `script` in `dir` with the login PATH, each output line to `progress`; the last lines make
 /// the error.
-fn shell(env: &Env, dir: &Path, script: &str, cancel: &Cancel, progress: Progress) -> Result<()> {
+fn shell(
+    state: &AppState,
+    dir: &Path,
+    script: &str,
+    cancel: &Cancel,
+    progress: Progress,
+) -> Result<()> {
+    let _runs = state.scripts.read().unwrap_or_else(|e| e.into_inner());
+    let stopped = || cancel.load(Ordering::SeqCst) || state.closing.load(Ordering::SeqCst);
+    if stopped() {
+        return Err(Error::Cancelled);
+    }
+    let env = state.env();
     let (read, write) = std::io::pipe()?;
     let mut cmd = os::shell(script);
     cmd.current_dir(dir)
@@ -738,7 +759,7 @@ fn shell(env: &Env, dir: &Path, script: &str, cancel: &Cancel, progress: Progres
             Some(_) => continue,
             None => {}
         }
-        if cancel.load(Ordering::SeqCst) {
+        if stopped() {
             os::kill(child.id(), false);
             let _ = child.wait();
             return Err(Error::Cancelled);

@@ -78,6 +78,7 @@ impl Rounds {
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
+        let w = Workspace::get(cx);
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -91,7 +92,8 @@ impl Rounds {
                                 let state = self.records.get(&(task.clone(), round.clone()))?;
                                 let fix = state.fixes.get(finding)?;
                                 let subject = &state.started.as_ref()?.subject;
-                                if fix.merged || fix.discarded || subject.repo != repo {
+                                let here = w.path_key(&subject.repo) == w.path_key(repo);
+                                if fix.merged || fix.discarded || !here {
                                     return None;
                                 }
                                 let status = entry.fixing.get(&(round.clone(), finding.into()))?;
@@ -263,7 +265,7 @@ pub(crate) fn loaded_rounds_in<'a>(cx: &'a App, scope: &ScopeId, repo: &str) -> 
     value.value.as_ref().filter(|_| value.error.is_none())
 }
 
-pub(crate) fn rounds_in(
+pub fn rounds_in(
     cx: &mut App,
     scope: Scope,
     repo: &str,

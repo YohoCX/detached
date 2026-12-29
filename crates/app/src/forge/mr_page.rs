@@ -7,7 +7,6 @@ mod overview;
 mod review;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
 
@@ -20,7 +19,7 @@ use gpui_kit::{
     Styled, Subscription, Task, Window, div, relative,
 };
 use kernel::activity::{Activity, Level};
-use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope};
+use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope, ScopeId};
 use kernel::forge;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -35,15 +34,15 @@ use kit::markdown::Markdown;
 use kit::patterns::{ListRow, banner, empty};
 use kit::tokens::{space, width};
 
+use super::Pipelines;
 use super::merge::MergeWidget;
 use super::mr::{bare_title, links, number};
-use super::thread::{DraftKey, Thread};
-use super::{Pipelines, failed};
+use super::thread::{Drafts, Thread};
 use crate::files::{DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
 use crate::sizes;
 use crate::util::first_line;
-use review::PendingReview;
+use review::{PendingReview, SUMMARY};
 
 /// How wide the list of files or commits was left.
 const LIST: &str = "size.mr.list";
@@ -97,6 +96,8 @@ pub struct MrPage {
     pub(super) merge: MergeWidget,
     pipelines: Option<Entity<Pipelines>>,
     refs: Refs,
+    /// They are asked for again once the request was read again.
+    stale: bool,
     commit: Option<(String, Entity<CommitDetails>)>,
     file: Option<FileChange>,
     /// On GitHub the PR diff's hunks of the file, which take line comments.
@@ -106,7 +107,7 @@ pub struct MrPage {
     /// The file's threads under their lines.
     zones: Vec<Entity<Thread>>,
     draft: Option<(Line, Entity<Thread>)>,
-    pub(super) discussion_drafts: HashMap<DraftKey, String>,
+    drafts: Drafts,
     jira: crate::jira::JiraKeyCache,
     /// Narrows the list of files.
     find: Entity<FieldState>,
@@ -122,10 +123,15 @@ pub struct MrPage {
 /// Picks a row by its place.
 type Go = fn(&mut MrPage, usize, &mut Context<MrPage>);
 
+/// The remote chosen for the requests of `repo`.
+fn remote_of<'a>(scope: &ScopeId, repo: &str, cx: &'a App) -> Option<&'a String> {
+    let settings = Settings::in_scope(cx, scope)?;
+    crate::settings::kept_for(&settings.mr_remotes, (scope, repo), cx).next()
+}
+
 impl MrPage {
     pub(super) fn matches_remote(&self, cx: &App) -> bool {
-        let remote =
-            Settings::in_scope(cx, self.scope.id()).and_then(|s| s.mr_remotes.get(&self.repo));
+        let remote = remote_of(self.scope.id(), &self.repo, cx);
         remote == self.remote.as_ref()
     }
 
@@ -149,8 +155,9 @@ impl MrPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let page = cx.weak_entity();
-        let comment = cx.new(|cx| Thread::comment(page, window, cx));
         let scope = Workspace::get(cx).scope().clone();
+        let drafts = Drafts::of(scope.id(), &repo, number);
+        let comment = cx.new(|cx| Thread::comment(page, drafts.clone(), window, cx));
         let review_key = scope
             .id()
             .ui_key("forge.review", &[&repo, &number.to_string()]);
@@ -159,21 +166,27 @@ impl MrPage {
         } else {
             ui_state::get(&review_key, cx)
         };
+        let summary = drafts.get(SUMMARY, cx);
+        let summary = summary.or_else(|| Some(pending_review.as_ref()?.summary.clone()));
         let review = cx.new(|cx| {
             let mut text = AreaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("Review summary");
-            if let Some(pending) = &pending_review {
-                fill(&mut text, &pending.summary, window, cx);
+            if let Some(summary) = summary {
+                fill(&mut text, summary, window, cx);
             }
             text
         });
-        let typed = cx.subscribe(&review, |_, _, _: &FieldEvent, cx| cx.notify());
+        let typed = cx.subscribe(&review, |this, review, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Change) {
+                let words = review.read(cx).value();
+                this.drafts.put(SUMMARY, &words, cx);
+            }
+            cx.notify();
+        });
         let find = cx.new(|cx| FieldState::new(window, cx).placeholder(crate::files::FIND));
         let found = cx.subscribe(&find, |_, _, _: &FieldEvent, cx| cx.notify());
-        let remote = Settings::in_scope(cx, scope.id())
-            .and_then(|s| s.mr_remotes.get(&repo))
-            .cloned();
+        let remote = remote_of(scope.id(), &repo, cx).cloned();
         let detail = forge::mr(cx, scope.clone(), &repo, number);
         let subscription = cx.observe(&detail, |this, entity, cx| {
             let detail = entity.read(cx);
@@ -192,7 +205,7 @@ impl MrPage {
                     this.set(mr, threads, cx);
                 } else if error.is_some() && (this.mr.is_none() || this.scope.is_connected()) {
                     this.error = error;
-                    this.merge = MergeWidget::default();
+                    this.resolve(cx);
                 }
             }
             cx.notify();
@@ -219,13 +232,14 @@ impl MrPage {
             merge: MergeWidget::default(),
             pipelines: None,
             refs: Refs::Unresolved,
+            stale: false,
             commit: None,
             file: None,
             hunks: Rc::default(),
             diff: None,
             zones: vec![],
             draft: None,
-            discussion_drafts: HashMap::new(),
+            drafts,
             jira: crate::jira::JiraKeyCache::default(),
             find,
             list: cx.focus_handle().tab_stop(true),
@@ -241,11 +255,11 @@ impl MrPage {
             (&old.base_sha, &old.start_sha, &old.head_sha)
                 != (&m.base_sha, &m.start_sha, &m.head_sha)
         });
-        if changed {
+        if mem::take(&mut self.stale) || changed {
             self.refs = Refs::Unresolved;
         }
         let old = mem::take(&mut self.threads);
-        self.threads = views(old, threads, false, &links(&m), cx);
+        self.threads = views(old, threads, false, &links(&m), &self.drafts, cx);
         self.set_mr(m, cx);
         self.error = None;
         self.annotate(cx);
@@ -267,7 +281,10 @@ impl MrPage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.refs = Refs::Unresolved;
+        self.stale = true;
+        if !matches!(self.refs, Refs::Ready(_)) {
+            self.refs = Refs::Unresolved;
+        }
         if let Some(runs) = &self.pipelines {
             runs.update(cx, |runs, cx| runs.refresh(cx));
         }
@@ -352,6 +369,10 @@ impl MrPage {
         }
     }
 
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub(super) fn act(&mut self, a: MrAction, cx: &mut Context<Self>) -> Task<bool> {
         if self.read_only || self.busy {
             return Task::ready(false);
@@ -372,16 +393,19 @@ impl MrPage {
             || false,
             async move |this, cx| {
                 let r = done.await;
-                let ok = r.is_ok();
-                let failure = r.as_ref().err().map(|e| e.to_string());
-                let shown = this.update(cx, |this, cx| {
-                    (this.busy, this.failure) = (false, failure);
+                _ = this.update(cx, |this, cx| {
+                    (this.busy, this.failure) = (false, None);
                     cx.notify();
                 });
-                if let (Err(_), Err(e)) = (shown, r) {
-                    cx.update(|cx| failed("Could not update merge request", &e, cx));
+                if let Err(e) = &r {
+                    let why = format!("Could not update merge request: {e}");
+                    crate::tell(&this, cx, why, |this, _, cx| {
+                        this.failure = Some(e.to_string());
+                        cx.notify();
+                        crate::window::in_sight(cx.entity_id(), cx)
+                    });
                 }
-                ok
+                r.is_ok()
             },
         )
     }
@@ -408,6 +432,10 @@ impl MrPage {
 }
 
 impl MrPage {
+    pub(super) fn focus_list(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.list, cx);
+    }
+
     /// A list with what is picked in it: at its right when there is room, else under it.
     /// The arrows go from the row `at` to the next one.
     fn beside(
@@ -441,7 +469,7 @@ impl MrPage {
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         match (&self.error, &self.mr, self.tab, &self.refs) {
-            (Some(e), ..) => words("mr.error", e.clone()),
+            (Some(e), None, ..) => words("mr.error", e.clone()),
             (_, None, ..) => words("mr.loading", "Loading…"),
             (_, Some(m), Tab::Overview, _) => self.overview(m, cx).into_any_element(),
             (_, Some(_), Tab::Pipelines, _) => div()
@@ -458,6 +486,11 @@ impl MrPage {
 
 impl Render for MrPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stale = self.mr.as_ref().and(self.error.clone()).map(|why| {
+            let again = button("mr.again", "Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            banner("mr.stale", why).tone(Tone::Bad).button(again)
+        });
         let moved = matches!(&self.refs, Refs::Ready(r) if r.moved) && self.tab != Tab::Overview;
         let moved = moved.then(|| {
             let again = button("mr.moved_refresh", "Refresh")
@@ -494,6 +527,7 @@ impl Render for MrPage {
                 }
             })
             .child(self.header(window, cx))
+            .children(stale)
             .children(failure)
             .children(moved)
             .child(
@@ -526,6 +560,7 @@ fn views(
     threads: Vec<types::Thread>,
     zone: bool,
     links: &Links,
+    drafts: &Drafts,
     cx: &mut Context<MrPage>,
 ) -> Vec<Entity<Thread>> {
     let page = cx.weak_entity();
@@ -539,7 +574,7 @@ fn views(
                 v.update(cx, |v, cx| v.set(t, links, cx));
                 v
             }
-            None => cx.new(|cx| Thread::new(page.clone(), t, zone, links, cx)),
+            None => cx.new(|cx| Thread::new(page.clone(), t, zone, links, drafts.clone(), cx)),
         }
     };
     threads.into_iter().map(&mut view).collect()

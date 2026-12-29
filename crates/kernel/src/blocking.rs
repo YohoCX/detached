@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use detached_core::state::AppState;
 use futures::channel::{mpsc as chan, oneshot};
@@ -46,7 +46,7 @@ impl Global for Saves {}
 struct Saved(mpsc::Receiver<()>);
 
 /// Of a disk that does not answer.
-const SAVES: Duration = Duration::from_secs(5);
+const SAVES: Duration = Duration::from_secs(20);
 
 impl Drop for Saved {
     fn drop(&mut self) {
@@ -209,6 +209,14 @@ pub(crate) fn run_as<R: Send + 'static>(
     let (job, done) = job(cx, f);
     submit_as(cx, job, ask);
     done
+}
+
+/// How long to wait before what is typed is written: until the typing rests for `rest`, but no
+/// longer than eight such after the `first` change that is not written yet.
+pub fn until_rest(first: &mut Option<Instant>, rest: Duration, cx: &App) -> Duration {
+    let now = cx.background_executor().now();
+    let latest = *first.get_or_insert(now) + rest * 8;
+    rest.min(latest.saturating_duration_since(now))
 }
 
 /// `run` for what the app keeps on disk: one at a time, in order, and the quit waits for all of it.

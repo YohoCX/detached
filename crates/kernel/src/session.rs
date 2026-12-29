@@ -400,6 +400,8 @@ pub struct Session {
     _watch: Option<trust::Watch>,
     _held: Option<gpui::Subscription>,
     _tasks: Vec<Task<()>>,
+    /// Looks whether the model picked last is free of the limit.
+    _model_check: Option<Task<()>>,
     hidden: bool,
     hibernation: Option<Task<()>>,
     wake_retry: Option<Task<()>>,

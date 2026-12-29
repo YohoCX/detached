@@ -144,14 +144,13 @@ impl HostRecord {
         }
     }
 
-    /// Links each workspace the machine has and lets go of those it no longer has, but for the
-    /// one that is open.
+    /// Links each workspace the machine has and lets go of those it no longer has. An open one
+    /// that it never told of stays.
     fn link_workspaces(&mut self, id: &str, cx: &mut Context<Hosts>) {
         let scope = self.remote.read(cx).scope().clone();
-        if let Some(workspaces) = host_workspaces(scope.id(), cx) {
-            self.workspaces = workspaces;
-        }
-        if self.workspaces.is_empty() {
+        let now = host_workspaces(scope.id(), cx).unwrap_or_else(|| self.workspaces.clone());
+        let before = std::mem::replace(&mut self.workspaces, now);
+        if self.workspaces.is_empty() && before.is_empty() {
             return;
         }
         for (workspace, _) in self.workspaces.clone() {
@@ -159,23 +158,31 @@ impl HostRecord {
             self.hold(id, link, cx);
         }
         let open: Vec<_> = Workspace::all(cx).map(|w| w.scope_id().clone()).collect();
+        let has = |list: &[(String, String)], scope: &ScopeId| {
+            list.iter().any(|(id, _)| *id == scope.workspace)
+        };
         let mut gone = Vec::new();
         self.links.retain(|(link, _)| {
             let scope = link.read(cx).scope().id();
-            let stays = open.contains(scope)
-                || self.workspaces.iter().any(|(id, _)| *id == scope.workspace);
+            let stays =
+                has(&self.workspaces, scope) || open.contains(scope) && !has(&before, scope);
             if !stays {
                 gone.push(scope.clone());
             }
-            stays
+            // The machine itself is still reached over one link when it has no workspace left.
+            stays || self.workspaces.is_empty() && *link == self.remote
         });
-        if gone.contains(scope.id()) {
-            self.remote = self.links[0].0.clone();
+        if gone.contains(scope.id())
+            && let Some((link, _)) = self.links.first()
+        {
+            self.remote = link.clone();
             self.last_state = self.remote.read(cx).state().clone();
         }
         for scope in gone {
-            Remote::forget(&scope, cx);
-            Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&scope, cx));
+            if self.remote.read(cx).scope().id() != &scope {
+                Remote::forget(&scope, cx);
+            }
+            Workspace::remove_scope(&scope, cx);
         }
     }
 

@@ -482,6 +482,7 @@ impl Session {
             _watch: None,
             _held: None,
             _tasks: vec![],
+            _model_check: None,
             hidden: false,
             hibernation: None,
             wake_retry: None,

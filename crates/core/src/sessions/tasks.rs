@@ -100,6 +100,9 @@ pub struct Task {
     pub at_once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// Of the call that made it, so a repeated one finds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 impl Task {
@@ -155,6 +158,9 @@ pub struct Run {
     pub base: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
+    /// The agent of `worker`; none before 0.11.4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub attempts: u32,
     /// The worker's commit, until it is in the mission's branch.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -168,6 +174,11 @@ pub struct Run {
 }
 
 impl Run {
+    /// Whether `provider` can go on with the conversation of its worker.
+    pub fn worker_is_of(&self, provider: &str) -> bool {
+        self.provider.as_deref().is_none_or(|p| p == provider)
+    }
+
     /// Takes out the notes that its worker has.
     pub fn told(&mut self, notes: &[String]) {
         for note in notes {
@@ -253,7 +264,7 @@ impl List {
     /// The list as its lead reads it, without what only the runner needs.
     pub fn for_lead(mut self) -> Self {
         for task in &mut self.tasks {
-            (task.run, task.at_once) = (None, false);
+            (task.run, task.at_once, task.receipt) = (None, false, None);
         }
         (self.lead, self.told_idle) = (None, false);
         self.news.clear();
@@ -306,7 +317,9 @@ pub fn all(core: &AppState, workspace: &str) -> Result<BTreeMap<String, List>> {
             continue;
         };
         match read(&dir.join(FILE)) {
-            Ok(list) if !list.tasks.is_empty() || !list.decided.is_empty() => {
+            Ok(list)
+                if !(list.tasks.is_empty() && list.decided.is_empty() && list.over.is_empty()) =>
+            {
                 all.insert(id.to_owned(), list);
             }
             Ok(_) => {}
@@ -339,7 +352,12 @@ pub fn change<T>(
     let out = f(&mut list)?;
     if list != before {
         crate::store::atomic(&path, &serde_json::to_vec_pretty(&list)?)?;
-        memory::save(&path, &list)?;
+        if let Err(e) = memory::save(&path, &list) {
+            crate::logger::warn(
+                "mission",
+                format!("The notes of {session} were not written: {e}"),
+            );
+        }
     }
     Ok((list, out))
 }

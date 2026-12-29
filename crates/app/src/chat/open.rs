@@ -17,11 +17,13 @@ use kernel::workspace::Workspace;
 
 use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
-use crate::dock::{self, add_chat, panel_alone};
+use super::view;
+use crate::dock::{self, add_chat, has_chat, panel_alone};
 use crate::pages;
 pub(super) use control::active_stoppable;
 pub(crate) use control::{
-    answer, ask_command, command, confirm_stop, connected, route, stop, try_command,
+    answer, answer_once, ask_command, command, confirm_stop, connected, is_answered, route, stop,
+    try_command,
 };
 pub(super) use ended::bring_back;
 
@@ -250,6 +252,11 @@ fn place(cx: &App) -> At {
     (w.scope().id().clone(), w.session_id().into(), page)
 }
 
+/// Whether something stands over the page.
+fn is_over(cx: &App) -> bool {
+    crate::window::main_window(cx).is_some_and(|w| pages::is_floating_in(w.window_id(), cx))
+}
+
 pub(super) fn opening(
     scope: Scope,
     open: OpenChat,
@@ -267,7 +274,7 @@ pub(super) fn opening(
         OpenChat::GoOn(_) | OpenChat::Start(_) => "The mission",
         _ => "The chat",
     };
-    let from = place(cx);
+    let (from, was_over) = (place(cx), is_over(cx));
     let done = scope.open_chat(cx, open);
     let open = async move |cx: &mut gpui_kit::AsyncApp| {
         let done = done.await;
@@ -301,7 +308,8 @@ pub(super) fn opening(
                     let now = place(cx);
                     let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
                     let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
-                    come(&chat, now.2.as_ref().is_none_or(shows), &from, &now, cx);
+                    let shows = now.2.as_ref().is_none_or(shows) && (was_over || !is_over(cx));
+                    come(&chat, shows, &from, &now, cx);
                 }
             });
             return true;
@@ -316,7 +324,8 @@ pub(super) fn opening(
                 super::session::seed_draft(&chat, draft, cx);
             }
             let now = place(cx);
-            come(&chat, now == from, &from, &now, cx);
+            let shows = now == from && (was_over || !is_over(cx));
+            come(&chat, shows, &from, &now, cx);
         };
         match select(coming, late).await {
             Either::Left((chat, _)) => cx.update(|cx| shows(chat, cx)),
@@ -427,17 +436,39 @@ pub(crate) fn open_there(repo: Option<String>, prompt: Option<String>, cx: &mut 
     opening(w.scope().clone(), open, None, cx)
 }
 
-/// The chat with nothing in it that the machine of the mission has on `repo`, or on all.
+/// The chat in one of the folders that `fits`, not begun yet, whose tab was closed with something in
+/// its box.
+fn written(session: &str, fits: impl Fn(&str) -> bool, cx: &App) -> Option<(String, u32)> {
+    let scope = Workspace::get(cx).local_id().clone();
+    let tabs = tabs(cx);
+    let placed = model::placed(&scope.workspace, session, cx);
+    let all = view::written(&scope, session, cx).into_iter();
+    all.filter(|(repo, _)| fits(repo)).find(|(repo, n)| {
+        let chat = model::find(&scope, session, repo, *n, cx);
+        !tabs.iter().any(|t| t.repo == *repo && t.n == *n)
+            && !(placed.iter()).any(|(_, _, cwd, home)| cwd == repo && home.tab == Some(*n))
+            && chat.is_none_or(|chat| chat.read(cx).is_new(cx))
+    })
+}
+
+/// The chat not begun yet that the machine of the mission has on `repo`, or on all: one whose tab
+/// was closed with something in its box, else one with nothing in it.
 fn empty_there(repo: Option<&str>, cx: &App) -> Option<Entity<Chat>> {
-    let mut all = registered(cx).map(|(.., chat)| chat);
-    let found = all.find(|chat| {
+    let all = || {
+        registered(cx).map(|(.., chat)| chat).filter(|chat| {
+            let c = chat.read(cx);
+            let fits = repo.map_or(c.all_repos, |repo| c.repo == repo);
+            owned_here(c, cx) && fits && c.untouched(cx)
+        })
+    };
+    let closed = all().find(|chat| {
         let c = chat.read(cx);
-        owned_here(c, cx)
-            && repo.map_or(c.all_repos, |repo| c.repo == repo)
-            && c.untouched(cx)
-            && !super::session::has_draft(chat, cx)
+        view::is_written(c, cx) && !has_chat(&c.repo, c.number, cx)
     });
-    found.cloned()
+    let empty = |chat: &&Entity<Chat>| {
+        !view::is_written(chat.read(cx), cx) && !super::session::has_draft(chat, cx)
+    };
+    closed.or_else(|| all().find(empty)).cloned()
 }
 
 pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {
@@ -446,7 +477,8 @@ pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Ch
     }
     if Workspace::get(cx).session_id() == MAIN {
         let repo = main_chat_folder(cx)?;
-        let n = fresh_for(&repo, Some(true), cx);
+        let left = written(MAIN, |at| at == repo, cx).map(|(_, n)| n);
+        let n = left.unwrap_or_else(|| fresh_for(&repo, Some(true), cx));
         let chat = session(&repo, n, cx);
         chat.update(cx, |s, cx| {
             s.all_repos = true;
@@ -455,6 +487,12 @@ pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Ch
         return Some((repo, n, chat));
     }
     let root = session_chat_root(cx)?;
+    let mission = Workspace::get(cx).session_id().to_owned();
+    let inside = |at: &str| Path::new(at).parent() == Some(root.as_path());
+    if let Some((repo, n)) = written(&mission, inside, cx) {
+        let chat = session(&repo, n, cx);
+        return Some((repo, n, chat));
+    }
     if let Some(blank) = session_tabs(cx).into_iter().find_map(|tab| {
         let chat = tab.chat?;
         let state = chat.read(cx);
@@ -512,7 +550,9 @@ pub fn new_chat(repo: String, cx: &mut App) {
     if !can_open_here(&repo, cx) || !can_start(cx) {
         return;
     }
-    let n = fresh(&repo, cx);
+    let (_, mission) = owner_of(&repo, cx);
+    let left = written(&mission, |at| at == repo, cx).map(|(_, n)| n);
+    let n = left.unwrap_or_else(|| fresh(&repo, cx));
     let chat = session(&repo, n, cx);
     chat.update(cx, |s, cx| s.refresh_defaults(cx));
     reveal(&chat, cx);

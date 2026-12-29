@@ -22,6 +22,7 @@ pub(super) struct RunForm {
     pub(super) repo: String,
     project: Project,
     github: bool,
+    /// The one picked by hand.
     branch: Option<String>,
     workflows: Vec<Workflow>,
     workflow: Option<usize>,
@@ -31,12 +32,18 @@ pub(super) struct RunForm {
 struct RunVariable {
     key: Entity<FieldState>,
     value: Entity<FieldState>,
+    /// Put back from the last run: while empty it is not sent.
+    kept: bool,
     _changes: [Subscription; 2],
 }
 
 impl RunVariable {
+    fn name(&self, cx: &App) -> String {
+        self.key.read(cx).value().trim().to_owned()
+    }
+
     fn missing_key(&self, cx: &App) -> bool {
-        self.key.read(cx).value().trim().is_empty() && !self.value.read(cx).value().is_empty()
+        self.name(cx).is_empty() && !self.value.read(cx).value().is_empty()
     }
 }
 
@@ -89,14 +96,23 @@ impl Pipelines {
         })
     }
 
+    pub(super) fn cant_run(&self) -> Option<&'static str> {
+        match () {
+            _ if self.read_only => Some("This view is read-only"),
+            _ if self.mr.is_some() => Some("Open Pipelines to run a pipeline"),
+            _ if self.busy => Some("Another action is running"),
+            _ => None,
+        }
+    }
+
     pub(in super::super) fn open_run_for(
         &mut self,
         repo: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only || self.busy || self.mr.is_some() {
-            return;
+        if let Some(why) = self.cant_run() {
+            return kernel::activity::say(why, false, cx);
         }
         let candidates = match repo.or_else(|| self.picked_repo(cx)) {
             Some(repo) => vec![repo],
@@ -111,20 +127,10 @@ impl Pipelines {
         if candidates.is_empty() {
             return;
         }
-        let scope = self.scope.id().clone();
-        self.run_seq += 1;
-        let seq = self.run_seq;
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        self.asking = Some(crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut outcome = None;
             for repo in candidates {
-                let task = this
-                    .update(cx, |this, cx| {
-                        (this.scope.id() == &scope && this.run_seq == seq)
-                            .then(|| this.read_run_options(&repo, cx))
-                    })
-                    .ok()
-                    .flatten();
-                let Some(form) = task else {
+                let Ok(form) = this.update(cx, |this, cx| this.read_run_options(&repo, cx)) else {
                     return;
                 };
                 match form.await {
@@ -139,26 +145,32 @@ impl Pipelines {
             }
             let Some((repo, form)) = outcome else { return };
             _ = this.update_in(cx, |this, window, cx| {
-                if this.scope.id() != &scope || this.run_seq != seq {
-                    return;
-                }
+                this.asking = None;
                 match form {
                     Ok(None) => {
                         this.run = None;
-                        this.note = Some(this.setup_note_text(&repo, cx));
+                        let hosts = this
+                            .hosts
+                            .get(&repo)
+                            .and_then(|h| h.read(cx).value.as_ref());
+                        let setup = hosts
+                            .and_then(|h| h.setup.as_ref())
+                            .map(ToString::to_string);
+                        this.note = Some(setup.unwrap_or_else(|| {
+                            let name = Workspace::get(cx).name_of_in(this.scope.id(), &repo);
+                            format!("{name} has no account or no remote to run pipelines with")
+                        }));
                     }
                     Ok(Some(form)) => {
-                        let branch =
-                            Repo::get_in(cx, this.scope.id(), &repo).and_then(Repo::branch);
                         this.note = None;
-                        this.mount_run_form(repo, form, branch, window, cx);
+                        this.mount_run_form(repo, form, window, cx);
                     }
                     Err(e) => this.note = Some(e.to_string()),
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
+        cx.notify();
     }
 
     fn make_var(
@@ -166,6 +178,11 @@ impl Pipelines {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RunVariable {
+        let kept = default_key.is_some();
+        let hint = match kept {
+            true => "Not sent while empty",
+            false => "Value",
+        };
         let key = cx.new(|cx| {
             let f = FieldState::new(window, cx).placeholder("Key");
             match default_key {
@@ -173,13 +190,21 @@ impl Pipelines {
                 None => f,
             }
         });
-        let value = cx.new(|cx| FieldState::new(window, cx).placeholder("Value"));
+        let value = cx.new(|cx| FieldState::new(window, cx).placeholder(hint));
         let changes =
             [&key, &value].map(|input| cx.subscribe(input, |_, _, _: &FieldEvent, cx| cx.notify()));
         RunVariable {
             key,
             value,
+            kept,
             _changes: changes,
+        }
+    }
+
+    pub(super) fn leave_run(&mut self) {
+        if let Some(form) = self.run.take() {
+            let of = (self.scope.id().clone(), form.repo.clone());
+            self.left.insert(of, form);
         }
     }
 
@@ -187,28 +212,35 @@ impl Pipelines {
         &mut self,
         repo: String,
         form: PipelineRunOptions,
-        branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(left) = self.left.take_if(|left| left.repo == repo) {
-            self.run = Some(left);
-            return;
-        }
+        self.leave_run();
+        let of = (self.scope.id().clone(), repo.clone());
+        let left = self.left.remove(&of);
+        let chosen = left.as_ref().and_then(|left| {
+            let workflow = left.workflows.get(left.workflow?)?;
+            Some(workflow.id.clone())
+        });
         let saved_keys: Vec<String> =
             ui_state::get(&var_keys_key(&form.project), cx).unwrap_or_default();
-        let vars = saved_keys
-            .into_iter()
-            .filter(|k| !k.trim().is_empty())
-            .map(|k| Self::make_var(Some(k), window, cx))
-            .collect();
+        let (branch, vars) = match left {
+            Some(left) => (left.branch, left.vars),
+            None => {
+                let keys = saved_keys.into_iter().filter(|k| !k.trim().is_empty());
+                let vars = keys.map(|k| Self::make_var(Some(k), window, cx));
+                (None, vars.collect())
+            }
+        };
         // One that was started by hand before; another may not take it.
         let by_hand = || {
             let runs = self.lists.get(&repo)?.0.read(cx).value.as_ref()?;
             let run = runs.iter().find(|run| run.source == "workflow_dispatch")?;
             Some(run.workflow_id?.to_string())
         };
-        let last = ui_state::get(&workflow_key(&form.project), cx).or_else(by_hand);
+        let last = chosen
+            .or_else(|| ui_state::get(&workflow_key(&form.project), cx))
+            .or_else(by_hand);
         let workflow = match &form.workflows[..] {
             [_] => Some(0),
             all => all.iter().position(|w| Some(&w.id) == last.as_ref()),
@@ -248,22 +280,14 @@ impl Pipelines {
             .and_then(|ix| f.workflows.get(ix))
             .filter(|_| f.github)
             .map(|w| w.id.clone());
-        let variables: Vec<(String, String)> = f
-            .vars
-            .iter()
-            .map(|var| {
-                (
-                    var.key.read(cx).value().to_string(),
-                    var.value.read(cx).value().to_string(),
-                )
-            })
-            .filter(|(k, _)| !k.trim().is_empty())
+        let named = || f.vars.iter().filter(|var| !var.name(cx).is_empty());
+        let variables = named()
+            .map(|var| (var, var.value.read(cx).value().to_string()))
+            .filter(|(var, value)| !(var.kept && value.is_empty()))
+            .map(|(var, value)| (var.name(cx), value))
             .collect();
         // Persist variable keys only; never persist values as they may be secrets.
-        let keys: Vec<String> = variables
-            .iter()
-            .map(|(k, _)| k.trim().to_string())
-            .collect();
+        let keys: Vec<String> = named().map(|var| var.name(cx)).collect();
         ui_state::set(&var_keys_key(&project), keys, cx);
         if let Some(workflow) = &workflow {
             ui_state::set(&workflow_key(&project), workflow, cx);
@@ -279,14 +303,18 @@ impl Pipelines {
 
     pub(super) fn run_sheet(&self, f: &RunForm, cx: &mut Context<Self>) -> AnyElement {
         let blank = self.run_branch(f, cx).is_empty();
-        let can_submit = !self.busy && !blank && (!f.github || f.workflow.is_some());
-        let unchosen = f.workflow.is_none() && !f.workflows.is_empty();
+        let why = match f.workflow {
+            _ if blank => Some("Choose a branch"),
+            None if f.github && f.workflows.is_empty() => Some("This repository has no workflow"),
+            None if f.github => Some("Choose a workflow first"),
+            _ => None,
+        };
         let close_this = cx.weak_entity();
         let close = move |_: &mut Window, cx: &mut App| {
             close_this
                 .update(cx, |this, cx| {
-                    this.left = this.run.take();
-                    this.note = None;
+                    this.leave_run();
+                    (this.note, this.asking) = (None, None);
                     cx.notify();
                 })
                 .ok();
@@ -295,14 +323,13 @@ impl Pipelines {
             button("run.cancel", "Cancel")
                 .quiet()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    (this.run, this.note) = (None, None);
+                    (this.run, this.note, this.asking) = (None, None, None);
                     cx.notify();
                 }));
         let start = button("run.start", "Run")
             .main()
-            .busy(self.busy)
-            .disabled(!can_submit)
-            .grey(unchosen.then_some("Choose a workflow first"))
+            .busy(self.busy || self.asking.is_some())
+            .grey(why)
             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)));
         let error = self.note.clone().map(|e| said("run.error", e, Tone::Bad));
         sheet("run.form", "Run pipeline", close)
