@@ -1,6 +1,9 @@
 //! What opens a chat: a new mission, a worker's, one more on a checkout, a past conversation.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::ui_state;
 
 /// What an agent reads of the conversation its mission goes on with, in the mission's own folder.
 pub const EARLIER: &str = "earlier-chat.md";
@@ -171,6 +174,17 @@ fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Resul
     )
 }
 
+/// The last missions that `Start` began: its receipt, their workspace and id.
+const BEGUN: &str = "missions.begun";
+const BEGUNS: usize = 32;
+type Begun = (String, String, String);
+
+/// One start at a time: the same one may come again before the first has made its mission.
+#[derive(Default)]
+struct OneStart(Arc<futures::lock::Mutex<()>>);
+
+impl gpui::Global for OneStart {}
+
 fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
     let agent = match provider(&start.provider) {
         Ok(p) if chat::provider_config(cx).shows(p) => p,
@@ -179,18 +193,34 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
     if let Err(e) = whole(&start.prompt) {
         return Task::ready(Err(e));
     }
-    if let Some(receipt) = &start.receipt
-        && let Some(chat) =
-            chat::all(&scope, cx).find(|c| c.read(cx).prompt_state(receipt, cx).is_some())
-    {
-        let mission = chat.read(cx).owner().map_or(MAIN, |(_, id)| id).to_owned();
-        return Task::ready(Ok(opened(chat, &scope, mission, cx)));
-    }
-    let made = mission(scope, None, cx);
+    let core = crate::core(cx).clone();
+    let one = cx.default_global::<OneStart>().0.clone();
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
+            let _one = one.lock().await;
+            let begun = cx.update(|cx| {
+                let all: Vec<Begun> = ui_state::get(BEGUN, cx).unwrap_or_default();
+                all.into_iter()
+                    .rfind(|b| Some(&b.0) == start.receipt.as_ref())
+            });
+            if let Some((_, ws, id)) = begun {
+                let at = ScopeId::local(ws.clone());
+                let open = OpenChat::New {
+                    workset: id.clone(),
+                    repo: None,
+                    prompt: None,
+                };
+                let live = move || {
+                    let set = sessions::get(&core, &ws, &id);
+                    set.is_ok_and(|set| set.archived.is_none())
+                };
+                if cx.update(|cx| crate::blocking::run(cx, live)).await {
+                    return cx.update(|cx| self::open(open, &at, cx)).await;
+                }
+            }
+            let made = cx.update(|cx| mission(scope, None, cx));
             let Reply::ChatOpened(at) = made.await? else {
                 return Err(invalid());
             };
@@ -205,14 +235,17 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
                     if let Some(effort) = start.effort {
                         chat.set(Setting::Effort(effort), cx)?;
                     }
-                    // Not on the message: no window holds its words to give them back.
-                    chat.hear(start.receipt.into_iter().collect(), cx);
                     let mut first = Submission::from(start.prompt);
                     first.prompt.chips.clear();
                     check(chat, &first.prompt, cx)?;
                     chat.begin(start.begin, first, cx);
                     Ok::<_, Error>(())
                 })?;
+                if let Some(receipt) = start.receipt {
+                    let mut all: Vec<Begun> = ui_state::get(BEGUN, cx).unwrap_or_default();
+                    all.push((receipt, at.workspace.clone(), at.workset.clone()));
+                    ui_state::set(BEGUN, &all[all.len().saturating_sub(BEGUNS)..], cx);
+                }
                 Ok(Reply::ChatOpened(at))
             })
         },
