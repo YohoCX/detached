@@ -242,7 +242,14 @@ pub(in crate::dock) fn close_panels(ids: Vec<PanelId>, w: &mut Window, cx: &mut 
 }
 
 pub(super) fn close(w: &mut Window, cx: &mut App) {
-    if let Some(tab) = dock::focused_tab(cx) {
+    let tab = if crate::pages::is_open(crate::pages::MISSION, w, cx) {
+        dock::focused_tab(cx)
+    } else if crate::actions::on_file_tabs(w, cx) {
+        super::super::file_tabs::shown_in(w, cx)
+    } else {
+        None
+    };
+    if let Some(tab) = tab {
         dock::close_doc(tab, w, cx);
     }
 }

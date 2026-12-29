@@ -12,7 +12,7 @@ pub(crate) use super::branches::{
 };
 pub(crate) use super::list::{behind, open_add};
 pub use super::picker::{RepoScope, apply_repo_scope, repo_controls, repo_menu};
-pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
+pub use super::repository::{RepoTab, open, open_tab, register_tab, showing, shown};
 
 use super::sync::{Kind, pull_button, sync_one};
 use super::{Selection, State, places};

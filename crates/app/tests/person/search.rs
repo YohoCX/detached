@@ -305,3 +305,43 @@ everywhere!(the_picker_says_what_is_searched_in_a_mission, |place| {
     me.press("Mission repos");
     me.sees("2 matches in 2 files");
 });
+
+#[test]
+fn opening_one_search_closes_the_other() {
+    let me = &mut Person::at(Place::Here, two);
+    me.key("secondary-shift-f");
+    me.sees("Find in files");
+    me.key("secondary-p");
+    me.sees("Go to file");
+    let look = me.stands_still();
+    assert!(
+        !look.says("Find in files"),
+        "Find in files stayed open over Go to file{}",
+        look.describe()
+    );
+    me.types("notes");
+    me.finds_written("notes");
+    me.key("escape");
+    me.sees_no("Go to file");
+
+    me.key("secondary-p");
+    me.sees("Go to file");
+    me.key("secondary-shift-f");
+    me.sees("Find in files");
+    let look = me.stands_still();
+    assert!(
+        !look.says("Go to file"),
+        "Go to file stayed open under Find in files{}",
+        look.describe()
+    );
+    me.types("retry");
+    me.sees("6 matches in 4 files");
+    me.key("escape");
+    me.sees_no("Find in files");
+    let look = me.stands_still();
+    assert!(
+        !look.says("Go to file"),
+        "Go to file remained after closing Find in files{}",
+        look.describe()
+    );
+}

@@ -53,6 +53,13 @@ pub(crate) use controls::{
 use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
 fn register_hosts(cx: &mut App) {
+    actions::set_gate(cx, |w, cx| actions::GateState {
+        covered: window::covered(w, cx),
+        tour: crate::tour::runs(w, cx),
+        mission: pages::is_open(pages::MISSION, w, cx),
+        file_tabs: pages::is_open(pages::FILE, w, cx)
+            || repos::showing(w, cx).is_some_and(|(_, tab)| tab == "files"),
+    });
     window::register_controls(cx, window::Controls { enter_session });
     dock::register_shell_host(
         cx,

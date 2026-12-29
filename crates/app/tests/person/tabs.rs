@@ -187,6 +187,56 @@ everywhere!(the_page_of_a_repository_shows_its_own_files, |place| {
 });
 
 #[test]
+fn a_repository_tab_strip_keeps_dragged_tabs_and_leaves_other_repositories_alone() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        for (repo, files) in [
+            ("api", ["one.txt", "two.txt"]),
+            ("web", ["old.txt", "new.txt"]),
+        ] {
+            let at = common::pushed(sb, repo);
+            for file in files {
+                sb.commit(&at, file, &format!("Of {file}"), "Files");
+            }
+        }
+    });
+    me.sizes(1600., 1000.);
+    let looks_at = |me: &mut Person, repo: &str| {
+        me.goes_to("Repositories");
+        me.press(repo);
+        me.press_tab("Files");
+    };
+    let keeps = |me: &mut Person, file: &str| {
+        me.press(file);
+        me.finds_written(&format!("Of {file}"));
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    };
+    looks_at(me, "api");
+    keeps(me, "one.txt");
+    me.press("two.txt");
+    me.finds_written("Of two.txt");
+    looks_at(me, "web");
+    keeps(me, "new.txt");
+    me.press("old.txt");
+    me.finds_written("Of old.txt");
+    looks_at(me, "api");
+    stand(me, &["one.txt", "two.txt"]);
+    let [from, to] = ["two.txt", "one.txt"].map(|file| tab(me, file));
+    me.drags(from, to);
+    me.press("README.md");
+    me.finds_written("hello");
+    stand(me, &["two.txt", "one.txt", "README.md"]);
+    me.press("Close README.md");
+    stand(me, &["two.txt", "one.txt"]);
+    me.finds_written("Of one.txt");
+    me.menu_of("Close two.txt");
+    me.press("Close the others");
+    stand(me, &["two.txt"]);
+    looks_at(me, "web");
+    stand(me, &["new.txt", "old.txt"]);
+}
+
+#[test]
 fn the_keys_step_through_the_changes_one_looks_at() {
     let lines = |word: &str| -> String {
         let line = |n| match n {

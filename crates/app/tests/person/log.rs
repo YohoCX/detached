@@ -446,3 +446,68 @@ fn commits_are_ranged_with_the_keyboard() {
         });
     }
 }
+
+#[test]
+fn a_diff_in_the_log_keeps_its_keys_after_visiting_files() {
+    let lines = |a: &str, b: &str| -> String {
+        (1..=200)
+            .map(|n| match n {
+                5 => format!("{a}\n"),
+                180 => format!("{b}\n"),
+                _ => format!("line {n}\n"),
+            })
+            .collect()
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "work.txt", &lines("old 5", "old 180"), "Begin");
+        sb.commit(&api, "work.txt", &lines("new 5", "new 180"), "Change two");
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("work.txt");
+    me.finds_written("new 5");
+    me.press_tab("Log");
+    me.press("Change two");
+    me.press("work.txt");
+    me.sees("1 of 2");
+
+    // Returning to Files: Cmd+L goes to Files, not the hidden Log diff.
+    me.press_tab("Files");
+    me.finds_written("new 5");
+    me.key("secondary-l");
+    me.types("180");
+    assert!(
+        me.stands_still().holds("180"),
+        "Go to line did not open in Files"
+    );
+    me.key("enter");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("new 180");
+
+    // Another file raises Viewer's handlers; returning to Log must still run diff keys.
+    me.press("README.md");
+    me.finds_written("hello");
+    me.press_tab("Log");
+    me.sees("1 of 2");
+    me.key("f7");
+    assert!(
+        me.stands_still().says("2 of 2"),
+        "F7 did not step the Log diff"
+    );
+    me.key("shift-f7");
+    me.sees("1 of 2");
+    me.key("secondary-l");
+    me.types("178");
+    assert!(
+        me.stands_still().holds("178"),
+        "Go to line did not open in Log diff"
+    );
+    me.key("enter");
+    me.sees("new 180");
+    me.key("n");
+    me.sees("2 of 2");
+    me.key("p");
+    me.sees("1 of 2");
+}
