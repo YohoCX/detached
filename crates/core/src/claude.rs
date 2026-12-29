@@ -814,7 +814,7 @@ impl backend::Session for Live {
             ..TurnConfig::default()
         };
         if !st.lacks.contains(&Piece::Limits) {
-            st.before_limits = Some(self.0.request(json!({"subtype": "get_usage"}), |c, r| {
+            st.before_limits = self.0.request(json!({"subtype": "get_usage"}), |c, r| {
                 // A sample returned after inference starts can include this turn.
                 let before_model = {
                     let st = c.state.lock().unwrap();
@@ -828,7 +828,7 @@ impl backend::Session for Live {
                         before_turn: true,
                     });
                 }
-            }));
+            });
         }
         let message = json!({"role": "user", "content": content(prompt)});
         let sent = self
@@ -869,59 +869,56 @@ impl backend::Session for Live {
 
     fn kill(&self) {
         self.0.closing.store(true, Ordering::SeqCst);
+        self.0.out.lock().unwrap().take();
         self.0.proc.kill();
     }
 
     fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {
         let mut st = self.0.state.lock().unwrap();
+        let p = &adapters::CLAUDE;
         let (id, value, body) = match setting {
+            Setting::Model(m) if Model::find(&st.models, &m).is_none() => {
+                return Err(Error::Other(format!("This claude offers no model {m}")));
+            }
             Setting::Model(m) => {
-                if Model::find(&st.models, &m).is_none() {
-                    return Err(Error::Other(format!("This claude offers no model {m}")));
-                }
                 let body = json!({"subtype": "set_model", "model": m});
                 ("model", m, body)
             }
-            Setting::Effort(e) => {
-                let body = effort_request(&e);
-                ("effort", e, body)
-            }
+            Setting::Effort(e) => ("effort", e.clone(), effort_request(&e)),
             Setting::Mode(m) => {
-                let full = adapters::CLAUDE.parse_mode(&m) == Some(backend::Mode::Full);
-                let Some(wire) = adapters::CLAUDE
-                    .wire_mode(&m)
-                    .filter(|_| !full || self.0.full)
-                else {
+                let full = p.parse_mode(&m) == Some(backend::Mode::Full);
+                let Some(wire) = p.wire_mode(&m).filter(|_| !full || self.0.full) else {
                     return Err(Error::Other(format!("This claude offers no mode {m}")));
                 };
                 let body = json!({"subtype": "set_permission_mode", "mode": wire});
-                ("mode", adapters::CLAUDE.canonical_mode(wire), body)
+                ("mode", p.canonical_mode(wire), body)
             }
         };
         st.setting_seq += 1;
         let seq = st.setting_seq;
-        self.0.request(body, move |c, r| {
+        let sent = self.0.request(body, move |c, r| {
             let result = r.and_then(|response| {
                 if ack.is_some()
                     && id == "mode"
                     && let Some(mode) = response["mode"].as_str()
-                    && adapters::CLAUDE.canonical_mode(mode) != value
+                    && p.canonical_mode(mode) != value
                 {
                     return Err(format!("The agent reported mode {mode}."));
                 }
                 c.configure(id, value, seq);
                 Ok(())
             });
-            if let Err(e) = &result
-                && id == "effort"
-            {
+            if let (Err(e), "effort") = (&result, id) {
                 c.lost(e, Piece::Effort);
             }
-            if let Some(ack) = ack {
-                ack(result);
+            match (ack, result) {
+                (Some(ack), result) => ack(result),
+                (None, Err(e)) => c.update(Update::Refused(e)),
+                (None, Ok(())) => {}
             }
         });
-        Ok(())
+        sent.map(drop)
+            .ok_or_else(|| Error::Other("The session is closing".into()))
     }
 
     fn stop_task(&self, id: &str) {
@@ -981,7 +978,7 @@ impl Client {
         &self,
         body: Value,
         then: impl FnOnce(&Arc<Client>, std::result::Result<Value, String>) + Send + 'static,
-    ) -> String {
+    ) -> Option<String> {
         let id = format!("host-{}", self.next.fetch_add(1, Ordering::SeqCst));
         self.pending
             .lock()
@@ -990,14 +987,16 @@ impl Client {
         let frame = json!({"type": "control_request", "request_id": id, "request": body});
         if !self.send(frame) {
             self.pending.lock().unwrap().remove(&id);
+            return None;
         }
-        id
+        Some(id)
     }
 
     // Call off the reader thread, which must dispatch the response.
     fn call(&self, body: Value, timeout: Duration) -> Result<std::result::Result<Value, String>> {
         let (tx, rx) = mpsc::channel();
-        let id = self.request(body, move |_, r| _ = tx.send(r));
+        let sent = self.request(body, move |_, r| _ = tx.send(r));
+        let id = sent.ok_or_else(|| Error::Other("The session is closing".into()))?;
         rx.recv_timeout(timeout).map_err(|_| {
             self.pending.lock().unwrap().remove(&id);
             let error = self.state.lock().unwrap().exit_error.clone();
@@ -1157,9 +1156,9 @@ impl Client {
         }
         drop(stdout);
         self.ended.store(true, Ordering::SeqCst);
+        self.out.lock().unwrap().take();
         if let Some(error) = &line_error {
             self.state.lock().unwrap().exit_error = Some(error.clone());
-            self.out.lock().unwrap().take();
             self.proc.kill();
         }
         self.pending.lock().unwrap().clear();

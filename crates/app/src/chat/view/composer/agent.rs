@@ -116,14 +116,14 @@ impl ChatView {
     pub(super) fn attach_button(&self, cx: &gpui_kit::Context<Self>) -> impl IntoElement + use<> {
         icon_button("chat.attach", kit::basis::Icon::Plus, "Add files").on_click(cx.listener(
             |_, _, window, cx| {
-                let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                let options = gpui_kit::PathPromptOptions {
                     files: true,
                     directories: false,
                     multiple: true,
                     prompt: None,
-                });
+                };
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(paths))) = paths.await {
+                    if let Some(paths) = crate::util::ask_paths(options, cx).await {
                         this.update_in(cx, |this, window, cx| {
                             this.attach(paths, false, cx);
                             this.focus(window, cx);

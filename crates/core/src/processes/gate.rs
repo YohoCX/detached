@@ -210,6 +210,14 @@ fn changed_error(state: &AppState, repo: &Path, review: bool) -> Error {
     Error::Other("The stage worktree or check definition changed.".into())
 }
 
+fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn run_check(
     state: &AppState,
     at: At,
@@ -268,11 +276,6 @@ fn run_check(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-    }
-    match fs::remove_file(&latest) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
     }
     let file = tempfile::Builder::new()
         .prefix(".gate-")
@@ -351,8 +354,11 @@ fn run_check(
             store::atomic(&path, &bytes)?;
         }
         store::atomic(&latest, &bytes)?;
-    } else if expected.is_some() {
-        return Err(changed_error(state, repo, !agent));
+    } else {
+        remove_if_present(&latest)?;
+        if expected.is_some() {
+            return Err(changed_error(state, repo, !agent));
+        }
     }
     Ok(Report {
         exit_code,

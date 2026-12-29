@@ -88,15 +88,10 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
         return None;
     }
     let update = Update::global(cx).read(cx);
-    let version = &update.release.as_ref()?.version;
+    let version = update.release.as_ref()?.version.to_string();
     let deb = update.install == Some(Install::Deb);
     let ready = !deb && update.state == UpdateState::Ready;
-    let label = match update.state.percent() {
-        _ if deb => format!("Version {version} is out"),
-        _ if ready => format!("Version {version} is ready"),
-        Some(percent) => format!("Updating {percent}%"),
-        None => format!("Update to {version}"),
-    };
+    let label = update_label(deb, &update.state, &version);
     let line = action_row("update", label, Icon::Refresh, |_, cx| {
         settings::open(cx, "updates");
     });
@@ -106,4 +101,58 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
         true => line.action(restart),
         false => line,
     })
+}
+
+fn update_label(deb: bool, state: &UpdateState, version: &str) -> String {
+    if deb {
+        return format!("Version {version} is out");
+    }
+    match state {
+        UpdateState::Ready => format!("Version {version} is ready"),
+        UpdateState::Downloading { .. } => match state.percent() {
+            Some(percent) => format!("Updating {percent}%"),
+            None => format!("Updating {version}…"),
+        },
+        UpdateState::Verifying => format!("Verifying {version}…"),
+        UpdateState::Installing => format!("Installing {version}…"),
+        UpdateState::Failed(_) => format!("Update to {version} failed"),
+        UpdateState::Idle
+        | UpdateState::Checking
+        | UpdateState::UpToDate
+        | UpdateState::Offered => format!("Update to {version}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_label_covers_every_state() {
+        let loading = |received, total| UpdateState::Downloading { received, total };
+        for (deb, state, want) in [
+            (true, UpdateState::Offered, "Version 9.9.9 is out"),
+            (
+                true,
+                UpdateState::Failed("x".into()),
+                "Version 9.9.9 is out",
+            ),
+            (false, UpdateState::Idle, "Update to 9.9.9"),
+            (false, UpdateState::Checking, "Update to 9.9.9"),
+            (false, UpdateState::UpToDate, "Update to 9.9.9"),
+            (false, UpdateState::Offered, "Update to 9.9.9"),
+            (false, loading(50, Some(200)), "Updating 25%"),
+            (false, loading(50, None), "Updating 9.9.9…"),
+            (false, UpdateState::Verifying, "Verifying 9.9.9…"),
+            (false, UpdateState::Ready, "Version 9.9.9 is ready"),
+            (false, UpdateState::Installing, "Installing 9.9.9…"),
+            (
+                false,
+                UpdateState::Failed("bad zip".into()),
+                "Update to 9.9.9 failed",
+            ),
+        ] {
+            assert_eq!(update_label(deb, &state, "9.9.9"), want);
+        }
+    }
 }

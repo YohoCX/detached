@@ -5,10 +5,11 @@ use detached_core::adapters::{self, PROVIDERS};
 use detached_core::backend::{Kind, Spec};
 use detached_core::chat_settings::Preset;
 use detached_core::error::{Error, Result};
+use detached_core::processes::gate;
 use detached_core::sessions::acceptance::draft::{self, Staged};
 use detached_core::sessions::acceptance::{self, Action, Outcome, Row, Selection};
 use detached_core::sessions::{Job, Workset, chat_owner};
-use gpui::{App, AppContext, Entity, Global, Task};
+use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 
 use crate::activity::{Activity, Level, Notice};
 use crate::calls::{Scope, ScopeId};
@@ -74,6 +75,61 @@ pub struct Run {
     pub drafts: HashMap<String, Draft>,
 }
 
+fn applies(sel: &Selection, action: &Action, row: &Row) -> bool {
+    match action {
+        Action::Check => {
+            matches!(row.gate, Ok(gate::Status::Needed))
+                && row.commit.as_ref().is_ok_and(|c| c.sha == sel.commit.sha)
+        }
+        Action::Merge => row.can_merge() && row.selection().as_ref() == Some(sel),
+        Action::Rebase => row.can_rebase() && row.selection().as_ref() == Some(sel),
+        Action::Push | Action::Publish { .. } => false,
+    }
+}
+
+impl Run {
+    /// Last failed `Action::Check` error for `row`, if it still applies.
+    pub fn check_failure(&self, row: &Row) -> Option<&str> {
+        self.results.iter().rev().find_map(|(sel, action, out)| {
+            let Outcome::Failed(why) = out else {
+                return None;
+            };
+            (matches!(action, Action::Check)
+                && sel.checkout == row.checkout
+                && applies(sel, action, row))
+            .then_some(why.as_str())
+        })
+    }
+
+    /// Last failure in `results` that still applies to the current preview `rows`.
+    pub fn failure(&self, rows: Option<&[Row]>) -> Option<&str> {
+        let rows = rows?;
+        self.results.iter().rev().find_map(|(sel, action, out)| {
+            let Outcome::Failed(why) = out else {
+                return None;
+            };
+            let row = rows.iter().find(|r| r.checkout == sel.checkout)?;
+            applies(sel, action, row).then_some(why.as_str())
+        })
+    }
+
+    fn record(&mut self, row: Selection, action: Action, outcome: Outcome) {
+        let ok = !matches!(
+            outcome,
+            Outcome::Failed(_)
+                | Outcome::Checked { passed: false, .. }
+                | Outcome::Published(Err(_))
+        );
+        self.results.retain(|(old, kind, prev)| {
+            old.checkout != row.checkout
+                || (std::mem::discriminant(kind) != std::mem::discriminant(&action)
+                    && old.commit.sha == row.commit.sha
+                    && !(ok && matches!(prev, Outcome::Failed(_))))
+        });
+        self.results.push((row, action, outcome));
+    }
+}
+
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Draft {
     Running(u64),
@@ -85,13 +141,20 @@ pub(crate) struct Runs(HashMap<(ScopeId, String), Entity<Run>>);
 
 impl Global for Runs {}
 
+pub fn observe_all<T: 'static>(
+    cx: &mut Context<T>,
+    mut on_change: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<Runs>(move |this, cx| on_change(this, cx))
+}
+
 pub fn run(cx: &mut App, scope: &ScopeId, id: &str) -> Entity<Run> {
     let key = (scope.clone(), id.to_owned());
-    if let Some(run) = cx.default_global::<Runs>().0.get(&key) {
+    if let Some(run) = cx.try_global::<Runs>().and_then(|runs| runs.0.get(&key)) {
         return run.clone();
     }
     let run = cx.new(|_| Run::default());
-    cx.global_mut::<Runs>().0.insert(key, run.clone());
+    cx.default_global::<Runs>().0.insert(key, run.clone());
     run
 }
 
@@ -117,13 +180,18 @@ pub(crate) fn project(scope: &ScopeId, mut snapshot: Snapshot, cx: &mut App) {
     for id in capture(scope, cx).into_keys() {
         snapshot.entry(id).or_default();
     }
+    let mut changed = false;
     for (id, state) in snapshot {
         run(cx, scope, &id).update(cx, |run, cx| {
             if *run != state {
                 *run = state;
+                changed = true;
                 cx.notify();
             }
         });
+    }
+    if changed {
+        cx.global_mut::<Runs>();
     }
 }
 
@@ -264,6 +332,7 @@ pub(crate) fn start(
         r.running = true;
         cx.notify();
     });
+    cx.global_mut::<Runs>();
     let (label, failed) = match action {
         Action::Check => ("Run check", Some("Could not run the check of")),
         Action::Merge => ("Merge", Some("Could not merge")),
@@ -290,7 +359,11 @@ pub(crate) fn start(
                                 cancel,
                                 progress,
                             };
-                            let outcome = acceptance::apply(core, job, &row, &action);
+                            let outcome = match acceptance::apply_row(core, job, &row, &action) {
+                                Ok(out) => Some(out),
+                                Err(Error::Cancelled) => None,
+                                Err(e) => Some(Outcome::Failed(e.to_string())),
+                            };
                             (row, action.clone(), outcome)
                         })
                         .collect::<Vec<_>>()
@@ -306,45 +379,13 @@ pub(crate) fn start(
             let results = done.await;
             cx.update(|cx| {
                 for (row, action, outcome) in &results {
-                    invalidate::status_in(cx, &scope, &row.checkout).detach();
-                    if matches!(action, Action::Check) {
-                        invalidate::checked(cx, &scope, &row.checkout);
-                    }
-                    if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
-                        invalidate::status_in(cx, &scope, &row.repo).detach();
-                        if let Some(target) =
-                            row.target_checkout().filter(|p| *p != row.repo.as_str())
-                        {
-                            invalidate::status_in(cx, &scope, target).detach();
-                        }
-                    }
-                    if matches!(outcome, Outcome::Published(_)) {
-                        invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());
-                    }
-                    if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
-                        let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
-                        let title = format!("{failed} {name}");
-                        Activity::global(cx).update(cx, |a, cx| {
-                            a.notify_with_details(
-                                Notice {
-                                    level: Level::Error,
-                                    title,
-                                    body: Some(detached_core::git::error_summary(e)),
-                                    ..Notice::default()
-                                },
-                                Some(e.clone()),
-                                cx,
-                            )
-                        });
-                    }
+                    after_row(cx, &scope, failed, row, action, outcome.as_ref());
                 }
                 run.update(cx, |r, cx| {
                     for (row, action, outcome) in results {
-                        r.results.retain(|(old, kind, _)| {
-                            old.checkout != row.checkout
-                                || std::mem::discriminant(kind) != std::mem::discriminant(&action)
-                        });
-                        r.results.push((row, action, outcome));
+                        if let Some(outcome) = outcome {
+                            r.record(row, action, outcome);
+                        }
                     }
                     r.running = false;
                     cx.notify();
@@ -354,6 +395,45 @@ pub(crate) fn start(
             Ok(())
         },
     )
+}
+
+fn after_row(
+    cx: &mut App,
+    scope: &ScopeId,
+    failed: Option<&str>,
+    row: &Selection,
+    action: &Action,
+    outcome: Option<&Outcome>,
+) {
+    invalidate::status_in(cx, scope, &row.checkout).detach();
+    if matches!(action, Action::Check) {
+        invalidate::checked(cx, scope, &row.checkout);
+    }
+    if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
+        invalidate::status_in(cx, scope, &row.repo).detach();
+        if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str()) {
+            invalidate::status_in(cx, scope, target).detach();
+        }
+    }
+    if matches!(outcome, Some(Outcome::Published(_))) {
+        invalidate::publish(cx, scope, [On::Mrs(row.checkout.clone())].into());
+    }
+    if let (Some(failed), Some(Outcome::Failed(e))) = (failed, outcome) {
+        let name = Workspace::get(cx).name_of_in(scope, &row.repo);
+        let title = format!("{failed} {name}");
+        Activity::global(cx).update(cx, |a, cx| {
+            a.notify_with_details(
+                Notice {
+                    level: Level::Error,
+                    title,
+                    body: Some(detached_core::git::error_summary(e)),
+                    ..Notice::default()
+                },
+                Some(e.clone()),
+                cx,
+            )
+        });
+    }
 }
 
 #[cfg(test)]
@@ -401,12 +481,29 @@ mod tests {
         });
     }
 
+    fn drain_watch(cx: &mut TestAppContext, dir: &std::path::Path) {
+        use std::sync::atomic::AtomicUsize;
+
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        let hit = move |_: &mut App| _ = count.fetch_add(1, Ordering::SeqCst);
+        cx.update(|cx| invalidate::watch_dir(dir, hit, cx));
+        wait_until(cx, |cx| {
+            invalidate::watching(cx) && seen.load(Ordering::SeqCst) >= 1
+        });
+        let before = seen.load(Ordering::SeqCst);
+        fs::write(dir.join("ready"), "").unwrap();
+        crate::wait_watched(cx, |_| seen.load(Ordering::SeqCst) > before);
+    }
+
     #[gpui::test]
     fn the_preview_reloads_on_base_head_and_check_events_and_never_polls(cx: &mut TestAppContext) {
         use detached_core::processes::{self, Agents, Definition, gate};
         use detached_core::state::Cancel;
 
         let sb = Sandbox::new();
+        let sentinel = sb.path("sentinel");
+        fs::create_dir_all(&sentinel).unwrap();
         let ws = sb.state.save_workspace("Office".into(), None).unwrap();
         let repo = sb.clone_pair("api").canonicalize().unwrap();
         sb.state
@@ -456,6 +553,8 @@ mod tests {
                 && !invalidate::status_loading(cx, repo.to_str().unwrap())
                 && row(cx).is_some()
         };
+        wait_until(cx, settled);
+        drain_watch(cx, &sentinel);
         wait_until(cx, settled);
         cx.run_until_parked();
         wait_until(cx, settled);
@@ -629,5 +728,62 @@ mod tests {
             })
         });
         assert_eq!(cx.foreground_executor().block_test(task), (1, 0));
+    }
+
+    #[test]
+    fn run_failures_clear_when_state_moves_or_action_succeeds() {
+        use detached_core::processes::Unusable;
+        use detached_core::sessions::ComparisonBase;
+        use detached_core::sessions::acceptance::{Commit, Merge};
+
+        let make = |sha: &str, gate| Row {
+            repo: "/r/api".into(),
+            checkout: "/wt/api".into(),
+            base: ComparisonBase::Selected {
+                reference: "main".into(),
+                sha: Ok("base".into()),
+            },
+            commit: Ok(Commit {
+                branch: "topic".into(),
+                sha: sha.into(),
+                ahead: Ok(1),
+                clean: true,
+            }),
+            gate,
+            target: Ok("main".into()),
+            behind: Some(Ok(0)),
+            merge: Ok(Merge::Rebase {
+                head: "main1".into(),
+                tree: None,
+            }),
+            staged: Ok(None),
+            merged: false,
+            loose: false,
+        };
+        let failed = |s: &str| Outcome::Failed(s.into());
+        let mut run = Run::default();
+        let row = make("a1", Ok(gate::Status::Passed));
+        let sel = row.selection().unwrap();
+        run.record(sel.clone(), Action::Rebase, failed("conflict"));
+        assert_eq!(run.failure(Some(&[row])), Some("conflict"));
+        let failed_on = |run: &Run, sha, gate| run.failure(Some(&[make(sha, gate)])).is_some();
+        assert!(!failed_on(&run, "a1", Err(Unusable::NotAccepted)));
+        assert!(!failed_on(&run, "a2", Ok(gate::Status::Passed)));
+        run.record(sel.clone(), Action::Merge, Outcome::Merged);
+        assert!(!failed_on(&run, "a1", Ok(gate::Status::Passed)));
+
+        let need = make("a1", Ok(gate::Status::Needed));
+        run.record(sel.clone(), Action::Check, failed("dirty"));
+        assert_eq!(run.check_failure(&need), Some("dirty"));
+        assert_eq!(run.failure(Some(&[need])), Some("dirty"));
+        let same = make("a1", Ok(gate::Status::Passed));
+        assert_eq!(run.check_failure(&same), None);
+        let publish = Action::Publish {
+            title: "t".into(),
+            text: String::new(),
+            draft: false,
+        };
+        run.record(sel, publish, failed("mr failed"));
+        assert_eq!(run.failure(Some(&[same])), None);
     }
 }

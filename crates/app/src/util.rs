@@ -15,6 +15,7 @@ pub use links::{
     REVEAL_LABEL, open_link, open_link_as, open_link_of, register_forwarded, set_reveal_runner,
 };
 pub(crate) use links::{notice_failure, open_folder, outside, reveal};
+pub(crate) use paths::ask_paths;
 pub use paths::{base_name, checkout_path, copy_path, dir_name};
 pub(crate) use repos::{GroupedRepo, group_repos, names_in, repo_folders};
 pub use status::{Status, letter, status_of, tone, word};

@@ -1,12 +1,14 @@
 //! What is done to a branch from the list of them.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use detached_core::error::Result;
 use detached_core::sessions::acceptance::{Action, Outcome, Row, Selection};
 use detached_core::types::{DeleteResult, RemoteBranch};
-use futures::StreamExt;
 use futures::channel::mpsc;
+use futures::future::{Either, select};
+use futures::{FutureExt, StreamExt};
 use gpui_kit::{App, Entity, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
@@ -80,17 +82,25 @@ pub(crate) fn land(scope: &Scope, id: &str, work: Vec<(Selection, Action)>, cx: 
                 })
             });
             // From another machine the results come after the answer.
+            let here = scope.id().is_local();
             loop {
-                let ended = run.read_with(cx, |run, _| {
+                let (ended, running) = run.read_with(cx, |run, _| {
                     let all = run.results.iter();
                     let ended = all.filter(|(of, how, _)| rows.contains(of) && *how == action);
-                    ended.cloned().collect::<Vec<_>>()
+                    (ended.cloned().collect::<Vec<_>>(), run.running)
                 });
-                if ended.len() >= rows.len() {
+                if ended.len() >= rows.len() || (here && !running) {
                     said.extend(ended.iter().filter_map(|(of, _, out)| landed(of, out)));
                     break;
                 }
-                comes.next().await;
+                let late = cx
+                    .background_executor()
+                    .timer(Duration::from_secs(10))
+                    .fuse();
+                if matches!(select(comes.next(), late).await, Either::Right(_)) {
+                    said.extend(ended.iter().filter_map(|(of, _, out)| landed(of, out)));
+                    break;
+                }
             }
         }
         cx.update(|cx| {

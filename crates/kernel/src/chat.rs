@@ -678,8 +678,9 @@ impl Chat {
             }
             if let Some([mode, model, effort]) = kept {
                 self.mode = mode.or(self.mode.take());
-                (self.model, self.effort) =
-                    (model.or(self.model.take()), effort.or(self.effort.take()));
+                self.model = model.or(self.model.take());
+                self.effort =
+                    effort.map_or_else(|| self.effort.take(), |e| (!e.is_empty()).then_some(e));
             }
             if !self.is_mirror()
                 && let Some(commands) = commands

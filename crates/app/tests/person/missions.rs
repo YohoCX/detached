@@ -277,3 +277,62 @@ everywhere!(a_check_that_dirties_the_worktree_says_so, |place| {
     me.sees("changed files in the worktree");
     me.sees("made.txt");
 });
+
+everywhere!(
+    stopping_a_check_keeps_its_earlier_verdict_without_an_error,
+    |place| {
+        let mut hold = std::path::PathBuf::new();
+        let mut started = std::path::PathBuf::new();
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            common::mark_trusted(sb, &topic.repos[0]);
+            hold = sb.path("hold");
+            started = sb.path("started");
+            let command = if cfg!(windows) {
+                format!(
+                    "if exist \"{}\" (echo 1>\"{}\" & ping -n 60 127.0.0.1 >NUL)",
+                    hold.display(),
+                    started.display()
+                )
+            } else {
+                format!(
+                    "if [ -f '{}' ]; then : > '{}' && sleep 60; fi",
+                    hold.display(),
+                    started.display()
+                )
+            };
+            let def = detached_core::processes::Definition {
+                name: detached_core::processes::gate::NAME.into(),
+                command,
+                agents: detached_core::processes::Agents::Start,
+                ..Default::default()
+            };
+            detached_core::processes::save(&sb.state, &topic.repos[0], &def).unwrap();
+            of = Some(topic);
+        });
+        let _topic = of;
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.press("Run all");
+        me.sees("1 passed");
+        fs::write(&hold, "").unwrap();
+        me.press("Checks");
+        me.points_at("Repository's check");
+        me.press("Run it");
+        let running = started.clone();
+        me.comes_to("the check did not start", |_| running.exists());
+        me.press_by("Run check api", "Stop");
+        me.sees_no("Run check api");
+        let look = me.stands_still();
+        assert_eq!(
+            look.times("Could not run the check"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(look.times("cancelled"), 0, "{}", look.describe());
+        assert_eq!(look.times("not run"), 0, "{}", look.describe());
+        me.sees("1 passed");
+    }
+);

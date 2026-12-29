@@ -126,17 +126,16 @@ impl Add {
     }
 
     fn choose(&mut self, to: Entity<FieldState>, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let options = PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: None,
-        });
+        };
         crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                _ => None,
-            };
+            let path = crate::util::ask_paths(options, cx)
+                .await
+                .and_then(|paths| paths.into_iter().next());
             let Some(path) = path else { return };
             _ = this.update_in(cx, |this, window, cx| {
                 let path = path.to_string_lossy().into_owned();

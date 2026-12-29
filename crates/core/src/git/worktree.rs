@@ -621,12 +621,14 @@ pub fn cancelled(cancel: &Cancel) -> Result<()> {
 
 /// Runs git with `core.hooksPath` at an empty folder, so no hook of the repo or a branch runs.
 pub(crate) fn hookless(env: &Env, repo: &Path, args: &[&str]) -> Result<()> {
+    hookless_with(env, repo, args, Opts::default())
+}
+
+pub(crate) fn hookless_with(env: &Env, repo: &Path, args: &[&str], opts: Opts) -> Result<()> {
     let none = tempfile::tempdir()?;
     let hooks = format!("core.hooksPath={}", none.path().display());
     let args = [&["-c", &hooks][..], args].concat();
-    run(env, repo, &args, Kind::Write, Opts::default())?
-        .ok()
-        .map(drop)
+    run(env, repo, &args, Kind::Write, opts)?.ok().map(drop)
 }
 
 /// Copies each of `copies` that `from` has into `to`, readable by the owner only; a file the new

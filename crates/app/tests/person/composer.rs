@@ -254,3 +254,43 @@ everywhere!(
         me.sees("5-hour, 69% left");
     }
 );
+
+everywhere!(a_refused_setting_switch_is_told_and_reverts, |place| {
+    let me = &mut begins_to(
+        place,
+        WORDS,
+        r#"{"lacks":["set_model","apply_flag_settings","set_permission_mode"]}"#,
+    );
+    me.sees("Payments wait");
+    for (i, (of, one, why)) in [
+        ("Default model", "opus", "set_model"),
+        ("Effort", "High", "apply_flag_settings"),
+        ("On its own", "Plans first", "set_permission_mode"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        me.press(of);
+        me.press(one);
+        me.key("escape");
+        me.comes_to(why, |look| {
+            look.times("The agent kept its setting:") == i + 1 && look.times(why) > 0
+        });
+    }
+    me.says("Check\nfake: model; effort; say Kept live");
+    me.hears("Kept live");
+    me.hears("default auto");
+    me.sees_no("effort high");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("Default model");
+    me.sees("Effort");
+    me.sees_no("High");
+    me.sees("On its own");
+    me.says("Again\nfake: model; effort; say Kept after");
+    me.hears("Kept after");
+    me.sees_no("effort high");
+    me.comes_to("kept model and mode", |look| {
+        look.times("default auto") == 2 || look.answers("fallback-opus auto")
+    });
+});

@@ -81,14 +81,14 @@ pub(crate) fn set_background(to: Background, cx: &mut App) {
 }
 
 fn choose_picture(cx: &mut App) {
-    let picked = cx.prompt_for_paths(PathPromptOptions {
+    let options = PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
         prompt: Some("Choose".into()),
-    });
+    };
     kernel::spawn(cx, async move |cx| {
-        let Ok(Ok(Some(paths))) = picked.await else {
+        let Some(paths) = crate::util::ask_paths(options, cx).await else {
             return;
         };
         if let Some(path) = paths.into_iter().next() {

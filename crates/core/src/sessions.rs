@@ -717,7 +717,7 @@ mod provision;
 pub mod tasks;
 pub use base::ComparisonBase;
 use base::comparison_base;
-pub use beginning::{Beginning, Planned, begin_worktrees, plan_beginning};
+pub use beginning::{Beginning, Planned, begin_worktrees, fetch_warnings, plan_beginning};
 pub use candidates::candidates;
 use candidates::candidates_for;
 pub use delete::{Plan, Row, Tree, delete_checkouts, delete_preview, delete_record};

@@ -390,14 +390,14 @@ impl UsageView {
             self.period.slug(),
             group.as_str()
         );
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let options = PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Choose folder for usage CSV".into()),
-        });
+        };
         kernel::spawn(cx, async move |cx| {
-            let folder = picked.await.ok().and_then(Result::ok).flatten();
+            let folder = crate::util::ask_paths(options, cx).await;
             let Some(folder) = folder.into_iter().flatten().next() else {
                 return;
             };

@@ -3,7 +3,7 @@ use std::path::Path;
 use super::ancestor;
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::runner::{Kind, out};
+use crate::git::runner::{Kind, Opts, out};
 use crate::git::worktree;
 use crate::state::Cancel;
 
@@ -27,7 +27,7 @@ pub(super) fn prepare(
     )?;
     let result = (|| {
         worktree::cancelled(cancel)?;
-        if let Err(error) = worktree::hookless(
+        if let Err(error) = worktree::hookless_with(
             env,
             tmp.path(),
             &[
@@ -46,7 +46,12 @@ pub(super) fn prepare(
                 "--no-fork-point",
                 head,
             ],
+            Opts {
+                cancel: Some(cancel),
+                ..Opts::default()
+            },
         ) {
+            worktree::cancelled(cancel)?;
             let conflicts = out(
                 env,
                 tmp.path(),
@@ -69,6 +74,111 @@ pub(super) fn prepare(
         }
         Ok(sha)
     })();
-    worktree::hookless(env, repo, &["worktree", "remove", "--force", "--", path])?;
+    if let Err(cleanup) =
+        worktree::hookless(env, repo, &["worktree", "remove", "--force", "--", path])
+    {
+        crate::logger::again(
+            "acceptance",
+            format!("Could not remove temporary rebase worktree {path}: {cleanup}"),
+        );
+    }
     result
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering;
+    use std::thread;
+
+    use super::*;
+    use crate::git::testutil::Sandbox;
+
+    fn fake_git(sb: &Sandbox, name: &str, body: &str) -> Env {
+        let mut env = sb.state.env();
+        let wrapper = sb.path(name);
+        let script = format!(
+            "#!/bin/sh\nREAL='{}'\n{body}\nexec \"$REAL\" \"$@\"\n",
+            env.git.display()
+        );
+        std::fs::write(&wrapper, script).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.git = wrapper;
+        env
+    }
+
+    #[test]
+    fn prepare_honours_cancel_and_never_masks_its_result_with_cleanup() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let base = sb.git(&repo, &["rev-parse", "HEAD"]);
+        let main_sha = sb.commit(&repo, "main.txt", "main\n", "main");
+        sb.git(&repo, &["checkout", "-qb", "topic", &base]);
+        let topic_sha = sb.commit(&repo, "topic.txt", "topic\n", "topic");
+        sb.git(&repo, &["checkout", "-qb", "conflict", &base]);
+        let conflict_sha = sb.commit(&repo, "main.txt", "conflict\n", "conflict");
+        sb.git(&repo, &["checkout", "-q", "main"]);
+
+        let started = sb.path("rebase-started");
+        let finished = sb.path("rebase-finished");
+        let slow = fake_git(
+            &sb,
+            "slow-git",
+            &format!(
+                "case \" $* \" in\n\
+                 *\" rebase \"*)\n\
+                   trap 'exit 143' TERM\n\
+                   : > '{0}.tmp' && mv '{0}.tmp' '{0}'\n\
+                   sleep 5 &\n\
+                   wait $!\n\
+                   : > '{1}'\n\
+                   ;;\n\
+                 esac",
+                started.display(),
+                finished.display()
+            ),
+        );
+        let cancel = Cancel::default();
+        let (c, s) = (cancel.clone(), started.clone());
+        let stopper = thread::spawn(move || {
+            crate::testutil::eventually("rebase started", || s.exists());
+            c.store(true, Ordering::SeqCst);
+        });
+        let cancelled = prepare(&slow, &repo, &topic_sha, &main_sha, &cancel);
+        stopper.join().unwrap();
+        assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+        assert!(
+            !finished.exists(),
+            "git rebase ran to completion despite cancel"
+        );
+
+        let broken_cleanup = fake_git(
+            &sb,
+            "broken-cleanup-git",
+            "case \" $* \" in\n\
+             *\" worktree remove \"*) echo 'fake cleanup failure' >&2; exit 1 ;;\n\
+             esac",
+        );
+        let sha = prepare(
+            &broken_cleanup,
+            &repo,
+            &topic_sha,
+            &main_sha,
+            &Cancel::default(),
+        )
+        .expect("cleanup error must not hide a good rebase");
+        assert!(ancestor(&sb.state.env(), &repo, &main_sha, &sha).unwrap());
+
+        let err = prepare(
+            &broken_cleanup,
+            &repo,
+            &conflict_sha,
+            &main_sha,
+            &Cancel::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Rebase conflict in main.txt."), "{err}");
+        sb.git(&repo, &["worktree", "prune"]);
+    }
 }

@@ -10,7 +10,7 @@ use crate::git::runner::{Kind, Opts, run};
 use crate::git::{self, compare, status, worktree};
 use crate::processes::{Unusable, gate};
 use crate::state::AppState;
-use crate::types::{CreateMr, MergeRequest, RepoStatus};
+use crate::types::{MergeRequest, RepoStatus};
 
 pub mod draft;
 mod merge;
@@ -289,7 +289,7 @@ pub fn apply(
     apply_row(core, job, selection, action).unwrap_or_else(|e| Outcome::Failed(e.to_string()))
 }
 
-fn apply_row(
+pub fn apply_row(
     core: &AppState,
     job: super::Job<'_>,
     expected: &Selection,
@@ -315,7 +315,7 @@ fn apply_row(
     if repo == checkout {
         return Err(Error::Other("The session has no separate worktree.".into()));
     }
-    git::locked_pair(core, repo, checkout, || {
+    let done = git::locked_pair(core, repo, checkout, || {
         worktree::cancelled(job.cancel)?;
         let row = row(core, job.ws, member);
         let current = row
@@ -335,10 +335,10 @@ fn apply_row(
             Action::Check if row.can_check() => {
                 drop(sessions);
                 let report = gate::run_for_review(core, (job.ws, checkout).into(), job.cancel)?;
-                Ok(Outcome::Checked {
+                Ok(Ok(Outcome::Checked {
                     passed: report.exit_code == Some(0),
                     summary: report.summary,
-                })
+                }))
             }
             Action::Merge | Action::Rebase if row.gated() => {
                 let merge = row.merge.map_err(Error::Other)?;
@@ -348,24 +348,20 @@ fn apply_row(
                     ));
                 }
                 drop(sessions);
-                accept(core, member, expected, action, merge, &job)
+                accept(core, member, expected, action, merge, &job).map(Ok)
             }
             Action::Publish { title, text, draft } if row.can_publish() => {
                 drop(sessions);
-                let mr = CreateMr {
-                    title: title.clone(),
-                    description: text.clone(),
-                    target_branch: (expected.target.clone())
-                        .ok_or_else(|| Error::Other("No MR target.".into()))?,
-                    draft: *draft,
-                };
-                publish::publish(core, &member.path, &current.commit, &mr, &job)
+                let target = expected.target.as_deref();
+                let mr = publish::request(target, title, text, *draft)?;
+                // Git locks drop before the forge HTTP calls.
+                publish::push_mr(core, checkout, &current.commit, mr, &job)
             }
             Action::Push if row.merge == Ok(Merge::AlreadyMerged) => {
                 drop(sessions);
                 let target = (current.target.as_deref())
                     .ok_or_else(|| Error::Other("No target branch.".into()))?;
-                publish::push(core, Path::new(&member.repo), target, &job)
+                publish::push(core, repo, target, &job).map(Ok)
             }
             _ => Err(Error::Other(
                 row.gate.err().map(String::from).unwrap_or_else(|| {
@@ -373,7 +369,11 @@ fn apply_row(
                 }),
             )),
         }
-    })
+    })?;
+    match done {
+        Ok(outcome) => Ok(outcome),
+        Err(mr) => Ok(publish::open_mr(core, &member.path, &mr, &job)),
+    }
 }
 
 fn accept(

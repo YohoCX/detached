@@ -510,3 +510,60 @@ fn remove_enforces_trust_and_deletes_folder_definitions() {
     assert!(!folder.exists());
     assert!(list(&sb.state, &repo).unwrap().is_empty());
 }
+
+#[test]
+fn a_cancelled_check_keeps_the_earlier_verdict() {
+    use std::sync::atomic::Ordering;
+
+    let sb = Sandbox::new();
+    let repo = crate::os::canonical(&sb.clone_pair("repo")).unwrap();
+    crate::council::marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+    let hold = sb.path("hold");
+    let started = sb.path("started");
+    let command = if cfg!(windows) {
+        format!(
+            "if exist \"{}\" (echo 1>\"{}\" & ping -n 60 127.0.0.1 >NUL)",
+            hold.display(),
+            started.display()
+        )
+    } else {
+        format!(
+            "if [ -f '{}' ]; then : > '{}' && sleep 60; fi",
+            hold.display(),
+            started.display()
+        )
+    };
+    let def = Definition {
+        name: gate::NAME.into(),
+        command,
+        agents: Agents::Start,
+        ..Default::default()
+    };
+    save(&sb.state, &repo, &def).unwrap();
+    let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        gate::run_for_review(&sb.state, (&repo).into(), &Cancel::default())
+            .unwrap()
+            .exit_code,
+        Some(0)
+    );
+    assert_eq!(
+        gate::status(&sb.state, &repo, "main", &head),
+        Ok(gate::Status::Passed)
+    );
+
+    std::fs::write(&hold, "").unwrap();
+    let cancel = Cancel::default();
+    let (c, s) = (cancel.clone(), started.clone());
+    let stopper = std::thread::spawn(move || {
+        crate::testutil::eventually("the check started", || s.exists());
+        c.store(true, Ordering::SeqCst);
+    });
+    let ran = gate::run_for_review(&sb.state, (&repo).into(), &cancel);
+    stopper.join().unwrap();
+    assert!(matches!(ran, Err(Error::Cancelled)), "{ran:?}");
+    assert_eq!(
+        gate::status(&sb.state, &repo, "main", &head),
+        Ok(gate::Status::Passed)
+    );
+}
