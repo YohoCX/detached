@@ -15,6 +15,7 @@ use detached_core::owner::{
     ControlError, EVENTS_PER_PAGE, EventCursor, EventPage, Recovery, ShellMessage,
 };
 use detached_core::plugins::check::{self as plugin_check, Template, TestOptions};
+use detached_core::proc;
 #[cfg(unix)]
 use detached_core::remote::{Devices, Invitation, InviteStatus, Reply};
 use detached_core::state::Cancel;
@@ -398,7 +399,7 @@ fn run(profile: &str, cmd: &str, args: &[&str]) -> Result<ExitCode> {
         v => (k, v.to_string()),
     });
     let status = Command::new(cmd).args(args).envs(vars).status()?;
-    Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+    Ok(ExitCode::from(proc::exit_byte(status.code().unwrap_or(1))))
 }
 
 fn plugin_cmd(args: &[&str]) -> ExitCode {

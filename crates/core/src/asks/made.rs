@@ -49,13 +49,18 @@ impl Record {
         )?))
     }
 
-    /// A worktree at `path` made for the mission with its branch.
-    pub fn checkout(&self, core: &AppState, repo: &Path, branch: &str, path: &str) -> Result<()> {
-        self.add(Kind::Worktree, path)?;
+    /// A branch in `repo` made for the mission.
+    pub fn branch(&self, core: &AppState, repo: &Path, branch: &str) -> Result<()> {
         match super::git::branch_name(&core.env(), repo, branch) {
             Some(name) => self.add(Kind::Branch, name),
             None => Ok(()),
         }
+    }
+
+    /// A worktree at `path` made for the mission with its branch.
+    pub fn checkout(&self, core: &AppState, repo: &Path, branch: &str, path: &str) -> Result<()> {
+        self.add(Kind::Worktree, path)?;
+        self.branch(core, repo, branch)
     }
 
     pub fn read(&self) -> Result<Made> {

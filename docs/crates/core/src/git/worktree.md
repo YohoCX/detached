@@ -43,7 +43,8 @@ pinned trees and acceptance. A plugin provider's recipe, its consent and `profil
    lets git forget the gone worktree that still holds the branch, unless another mission claims it. A
    session retry (`existing`) removes a prunable registration at the same path first; a locked
    one refuses.
-6. `hookless`: `git -c core.hooksPath=<empty temp dir> worktree add -q … -- <path> <start>`.
+6. `hookless_checkout`: `git -c core.hooksPath=<empty temp dir> worktree add -q … -- <path> <start>`,
+   with the account's token when `<start>` keeps files in LFS.
 7. `finish` copies each listed file that exists: a regular file inside the checkout, staged in the
    worktree's git dir and published with `persist_noclobber`, so a file already there is kept.
 8. Install: a provider's through `plugins::execute`, else the recipe's script through `os::shell`

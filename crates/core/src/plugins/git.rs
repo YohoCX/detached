@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MAX, Plugin, Scope, Source, State, entry, home, inside, install_from, manifest, other, plugin,
-    replace_from, root,
+    MAX, Plugin, Scope, Source, State, entry, home, inside, install_from, manifest_to_install,
+    other, plugin, replace_from, root,
 };
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Cred, Kind, Opts};
@@ -156,7 +156,7 @@ pub fn check_git_update(
     }
     let src = resolve_subdir(&checkout.dir, sub.as_ref().map(|(p, _)| p.as_path()))?;
     let (new_files, new_links) = store::read_capped(&src, MAX)?;
-    if manifest(&new_files, &new_links)?.id != p.manifest.id {
+    if manifest_to_install(&new_files, &new_links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
     let files_changed = store::hash(&new_files, &new_links) != p.hash;

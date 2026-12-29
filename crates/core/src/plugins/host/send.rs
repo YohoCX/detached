@@ -73,13 +73,18 @@ impl Host<'_> {
     pub(super) fn send(&mut self, params: Value) -> Result<Value> {
         let params: Params =
             serde_json::from_value(params).map_err(|e| Error::Other(format!("host/send: {e}")))?;
-        let envs = env::load_all(self.state, self.at())?;
+        let is_agent = matches!(self.caller, Caller::Agent { .. });
         let name = params.environment.as_deref().unwrap_or_default();
+        let (envs, unread) = match env::load_all(self.state, self.at()) {
+            // What cannot be read cannot be hidden from an agent.
+            Err(e) if !is_agent && name.is_empty() => (Vec::new(), Some(e)),
+            envs => (envs?, None),
+        };
         let env = envs.iter().find(|env| env.name == name);
         if env.is_none() && !name.is_empty() {
             return Err(Error::Other(format!("There is no environment `{name}`")));
         }
-        let request = prepare(&params, env, matches!(self.caller, Caller::Agent { .. }))?;
+        let request = prepare(&params, env, is_agent).map_err(|e| unread.unwrap_or(e))?;
         let origin = Origin::parse(&request.url)?;
         self.authorize(&request, &origin)?;
 

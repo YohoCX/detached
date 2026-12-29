@@ -348,16 +348,18 @@ pub fn pipeline_project(state: &AppState, repo: &Path) -> Result<Project> {
     }
 }
 
+pub(crate) const BLOCK: &str = "forge";
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct ForgeSettings {
+pub(crate) struct Settings {
     delete_source_branch: bool,
 }
 
 /// Whether the user's settings opt into deleting the source branch when an agent merges an MR.
 pub fn delete_source_branch_on_merge(settings: &crate::settings::Settings) -> bool {
     settings
-        .block::<ForgeSettings>("forge")
+        .block::<Settings>(BLOCK)
         .is_some_and(|f| f.delete_source_branch)
 }
 
@@ -391,7 +393,7 @@ pub fn strip_ansi(raw: &str) -> String {
             }
             out.push_str(&line[at..i]);
             i += match bytes[i] {
-                0x1b => escape_len(&line[i..]),
+                0x1b => crate::ansi::escape_len(&line[i..]),
                 b'\r' => {
                     out.clear();
                     1
@@ -428,41 +430,6 @@ fn gitlab_section_len(s: &str) -> Option<usize> {
     let r = r.strip_prefix('\r').filter(|_| name > 0)?;
     let r = r.strip_prefix("\x1b[0K").unwrap_or(r);
     Some(s.len() - r.len())
-}
-
-fn escape_len(s: &str) -> usize {
-    let b = s.as_bytes();
-    let next_char = |tail: &str| tail.chars().next().map_or(0, char::len_utf8);
-    match b.get(1) {
-        Some(b'[') => {
-            let params = b[2..]
-                .iter()
-                .take_while(|&&c| (0x30..=0x3f).contains(&c))
-                .count();
-            let mid = b[2 + params..]
-                .iter()
-                .take_while(|&&c| (0x20..=0x2f).contains(&c))
-                .count();
-            let end = 2 + params + mid;
-            if b.get(end).is_some_and(|&f| (0x40..=0x7e).contains(&f)) {
-                return end + 1;
-            }
-        }
-        Some(b']') => {
-            let k = 2 + b[2..]
-                .iter()
-                .take_while(|&&c| c != 0x07 && c != 0x1b)
-                .count();
-            match b.get(k) {
-                Some(0x07) => return k + 1,
-                Some(0x1b) if b.get(k + 1) == Some(&b'\\') => return k + 2,
-                _ => return b.len(),
-            }
-        }
-        Some(b'(' | b')' | b'*' | b'+') => return 2 + next_char(&s[2..]),
-        _ => {}
-    }
-    1 + next_char(&s[1..])
 }
 
 /// The ref holding MR `number`'s head on its forge.
@@ -567,7 +534,7 @@ pub(crate) fn push_source(
         .find(|r| r.name == at.0)
         .ok_or_else(|| Error::Other("The push remote is not on a forge.".into()))?;
     let p = src.project()?;
-    if p.host != project.host || at.1 == target {
+    if p.host != project.host || (p == project && at.1 == target) {
         return Err(Error::Other(
             "Choose a source branch on the MR forge, distinct from its target.".into(),
         ));

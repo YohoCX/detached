@@ -385,7 +385,9 @@ fn notify_plugin_error(plugin: &Plugin, error: String, tx: &mpsc::UnboundedSende
 }
 
 fn role(who: &Identity) -> tools::Role {
-    if who.can.contains(&"report_step") {
+    if who.can.is_empty() {
+        tools::Role::Draft
+    } else if who.can.contains(&"report_step") {
         tools::Role::Step
     } else if who.subject.is_some() || who.council.is_some() {
         tools::Role::Participant
@@ -409,6 +411,7 @@ pub(super) fn host_tools(
     plugin_host: Option<Arc<dyn tools::PluginHost>>,
 ) -> backend::Tools {
     let role = role(&who);
+    let can = who.can;
     let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
@@ -441,5 +444,5 @@ pub(super) fn host_tools(
             }
         }
     };
-    tools::server_with(role, plugin_host, answer)
+    tools::server_for(role, Some(can), plugin_host, answer)
 }

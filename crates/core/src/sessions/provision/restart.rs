@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::git::arg;
-use crate::git::runner::{Kind, out};
+use crate::git::remotes::lfs_cred;
+use crate::git::runner::{Kind, Opts, out, run};
 
 /// The member as it is while its worktree moves to `base`: provisioning goes on from there.
 pub(super) fn plan(
@@ -62,5 +63,11 @@ pub(super) fn switch(core: &AppState, member: &Member) -> Result<()> {
     let env = core.env();
     let to = worktree::sha(&env, Path::new(&member.repo), base)?;
     let args = ["switch", "--no-track", "-C", branch, to.trim()];
-    out(&env, Path::new(&member.path), &args, Kind::Write).map(drop)
+    let tree = Path::new(&member.path);
+    let cred = lfs_cred(core, tree, to.trim())?;
+    let opts = Opts {
+        cred: cred.as_ref(),
+        ..Default::default()
+    };
+    run(&env, tree, &args, Kind::Write, opts)?.ok().map(drop)
 }

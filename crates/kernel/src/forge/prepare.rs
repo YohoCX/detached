@@ -5,7 +5,7 @@ use detached_core::backend::{self, Tool};
 use detached_core::forge as core_forge;
 use detached_core::host::{ForgeAct, ForgeOp};
 use detached_core::state::AppState;
-use detached_core::types::{CreateMr, MergeMethod, MrState, Project, RunPipeline};
+use detached_core::types::{CreateMr, MergeMethod, MrAction, MrState, Project, RunPipeline};
 use serde_json::{Value, json};
 
 use super::{ACT_KIND, Prepared};
@@ -420,4 +420,43 @@ pub(super) fn merge(
         head_sha: m.head_sha,
         card,
     })
+}
+
+/// A draft or ready, closed or open again: each is undone as easily, so nobody is asked.
+pub(super) fn change(
+    core: &AppState,
+    path: &Path,
+    repo_path: &str,
+    act: &ForgeAct,
+) -> Result<Prepared, String> {
+    let mr = need_mr(act)?;
+    let (verb, action, from) = match (act.op, act.draft) {
+        (ForgeOp::CloseMr, _) => ("close", MrAction::Close, MrState::Open),
+        (ForgeOp::ReopenMr, _) => ("reopen", MrAction::Reopen, MrState::Closed),
+        (_, Some(true)) => (
+            "mark as draft",
+            MrAction::SetDraft { draft: true },
+            MrState::Open,
+        ),
+        (_, Some(false)) => (
+            "mark as ready",
+            MrAction::SetDraft { draft: false },
+            MrState::Open,
+        ),
+        _ => return Err("set_draft needs `draft`.".into()),
+    };
+    let m = core_forge::get_mr(core, path, mr).map_err(|e| e.to_string())?;
+    if m.state != from {
+        let is = if from == MrState::Open {
+            "open"
+        } else {
+            "closed"
+        };
+        return Err(format!("MR #{mr} is not {is}."));
+    }
+    let card = forge_card(
+        format!("{verb} MR #{mr}"),
+        json!({"op": act.op.as_str(), "repo": repo_path, "mr": format!("#{mr}"), "title": m.title}),
+    );
+    Ok(Prepared::Change { mr, action, card })
 }

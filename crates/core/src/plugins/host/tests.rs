@@ -873,3 +873,201 @@ fn private_files_are_written_and_listed() {
         json!({"files": [{"name": "health.demo", "path": path}]})
     );
 }
+
+#[test]
+fn shared_only_environments_work_without_named_environments() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let file = repo.join("a.http");
+    fs::write(
+        repo.join("http-client.env.json"),
+        r#"{"$shared":{"host":"https://shared.test"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.join("http-client.private.env.json"),
+        r#"{"$shared":{"TOKEN":"shared-secret-99"}}"#,
+    )
+    .unwrap();
+
+    assert!(environments(&sb.state, &file).unwrap().is_empty());
+
+    let server = Server::start(|seen| reply("200 OK", "", seen.header("x-token")));
+    let plugin = dummy_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut host = Host::person(&sb.state, &plugin, &file, &cancel);
+    let all = host.handle("host/environments", json!({})).unwrap();
+    assert_eq!(
+        all,
+        json!({"environments": [{
+            "name": "",
+            "values": {"host": "https://shared.test"},
+            "secrets": ["TOKEN"],
+            "places": {
+                "host": "http-client.env.json",
+                "TOKEN": "http-client.private.env.json",
+            },
+        }]})
+    );
+    let answer = host
+        .handle(
+            "host/send",
+            json!({"method": "GET", "url": server.url, "headers": [["X-Token", "{{TOKEN}}"]]}),
+        )
+        .unwrap();
+    assert_eq!(
+        server.seen.lock().unwrap()[0].header("x-token"),
+        "shared-secret-99"
+    );
+    assert_eq!(answer["body"], "⟦TOKEN⟧");
+
+    fs::write(
+        repo.join("http-client.env.json"),
+        r#"{"dev":{"x":"1"},"$shared":{"host":"https://shared.test"}}"#,
+    )
+    .unwrap();
+    keep_variable(&sb.state, &file, None, ("once", "tmp"), Keep::Once).unwrap();
+    let all = host.handle("host/environments", json!({})).unwrap();
+    let nameless = &all["environments"][0];
+    assert_eq!(nameless["name"], "");
+    assert_eq!(nameless["values"]["host"], "https://shared.test");
+    assert_eq!(nameless["secrets"], json!(["TOKEN", "once"]));
+}
+
+#[test]
+fn http_body_file_path_fills_variables_and_refuses_secrets_and_escapes() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    fs::write(sb.path("outside.txt"), "outside").unwrap();
+    fs::create_dir_all(repo.join("data")).unwrap();
+    fs::write(repo.join("data/body.json"), r#"{"name":"{{file}}"}"#).unwrap();
+    fs::write(repo.join("data/{{SECRET}}.json"), "literal").unwrap();
+    fs::write(repo.join("data/secret-file-name.json"), "resolved").unwrap();
+    fs::write(
+        repo.join("http-client.env.json"),
+        r#"{"dev":{"file":"body","escape":"../outside.txt"}}"#,
+    )
+    .unwrap();
+    save(&sb, "dev", &[("SECRET", "secret-file-name")]);
+
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let plugin = http_plugin(&sb);
+    let file = repo.join("a.http");
+    let cancel = Cancel::default();
+    let text = format!(
+        "### Prep\nGET {0}/prep\n\n> {{% client.global.set('dyn', 'body') %}}\n\n\
+         ### Send\nPOST {0}/send\n\n< ./data/{{{{file}}}}.json\n\n\
+         ### Dyn\nPOST {0}/dyn\n\n< ./data/{{{{dyn}}}}.json\n",
+        server.url
+    );
+    let mut reading = Host::reading(&sb.state, &plugin, &file, &cancel);
+    let mut serve = |method: &str, params: Value| reading.handle(method, params);
+    let read = files::read(
+        &sb.state,
+        &plugin,
+        (&file, &text),
+        Some("dev"),
+        &cancel,
+        Some(&mut serve),
+    )
+    .unwrap();
+    assert!(read.problems.is_empty(), "{:?}", read.problems);
+    assert_eq!(read.cards[2].first, [2]);
+
+    let run = |body: &str, mark: u32| {
+        let mut person = Host::person(&sb.state, &plugin, &file, &cancel);
+        let input = files::RunInput {
+            path: &file,
+            text: body,
+            mark,
+            environment: Some("dev"),
+        };
+        let mut serve = |method: &str, params: Value| person.handle(method, params);
+        files::run(&sb.state, &plugin, &input, &cancel, Some(&mut serve))
+    };
+    let sent = run(&text, read.marks[1].line).unwrap();
+    assert_eq!(sent.state, files::RunState::Good);
+    assert_eq!(
+        server.seen.lock().unwrap().last().unwrap().body,
+        r#"{"name":"body"}"#
+    );
+
+    for (req, why) in [
+        (
+            format!("POST {}/send\n\n< ./data/{{{{SECRET}}}}.json\n", server.url),
+            "secret",
+        ),
+        (
+            format!(
+                "@p = ./data/{{{{SECRET}}}}.json\nPOST {}/send\n\n< {{{{p}}}}\n",
+                server.url
+            ),
+            "secret",
+        ),
+        (
+            format!("POST {}/send\n\n< {{{{escape}}}}\n", server.url),
+            "outside the repository's folder",
+        ),
+    ] {
+        let mark = if req.starts_with('@') { 2 } else { 1 };
+        let err = run(&req, mark).unwrap_err().to_string();
+        assert!(
+            err.to_ascii_lowercase().contains(why) && !err.contains("secret-file-name"),
+            "{req}: {err}"
+        );
+    }
+    assert_eq!(server.count(), 1);
+}
+
+#[test]
+fn plain_http_request_sends_despite_broken_env_file_for_person_only() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    fs::write(repo.join("http-client.env.json"), r#"{"dev":"#).unwrap();
+    let server = Server::start(|_| reply("200 OK", "", "ok"));
+    let plugin = http_plugin(&sb);
+    let file = repo.join("a.http");
+    let cancel = Cancel::default();
+    let run = |text: &str, mark: u32, env: Option<&str>| {
+        let mut person = Host::person(&sb.state, &plugin, &file, &cancel);
+        let input = files::RunInput {
+            path: &file,
+            text,
+            mark,
+            environment: env,
+        };
+        let mut serve = |method: &str, params: Value| person.handle(method, params);
+        files::run(&sb.state, &plugin, &input, &cancel, Some(&mut serve))
+    };
+
+    let plain = format!("GET {}/ok\n", server.url);
+    let res = run(&plain, 1, None).unwrap();
+    assert_eq!(res.state, files::RunState::Good);
+    assert!(res.title.starts_with("200 OK"), "{}", res.title);
+
+    let local = format!("@url = {}/local\nGET {{{{url}}}}\n", server.url);
+    let res = run(&local, 2, None).unwrap();
+    assert_eq!(res.state, files::RunState::Good);
+    assert_eq!(server.count(), 2);
+
+    for (text, env) in [
+        ("GET http://{{host}}/x\n", None),
+        (plain.as_str(), Some("dev")),
+    ] {
+        let err = run(text, 1, env).unwrap_err().to_string();
+        assert!(err.contains("http-client.env.json"), "{text}: {err}");
+    }
+
+    let mut ask = never;
+    let mut agent = Host::agent(&sb.state, &plugin, &repo, None, &cancel, &mut ask);
+    let refused = call_send(&mut agent, json!({"text": plain, "path": repo}), &cancel).unwrap();
+    assert!(refused.contains("http-client.env.json"), "{refused}");
+
+    let err = agent
+        .handle("host/send", json!({"method": "GET", "url": server.url}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("http-client.env.json"), "{err}");
+
+    assert_eq!(server.count(), 2);
+}

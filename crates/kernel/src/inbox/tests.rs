@@ -803,7 +803,7 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
     let w = |process: Option<&str>| WatchAct {
         repo: Some(f.repo.clone()),
         process: process.map(String::from),
-        pipeline: None,
+        ..WatchAct::default()
     };
     let refused = cx.update(|cx| watch(cx, &watcher, &Identity::owner(), &w(Some("dev"))));
     assert!(refused.unwrap_err().to_string().contains("does not run"));
@@ -915,8 +915,7 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     wait_until(cx, |cx| held.loaded(cx).is_some_and(|r| r.value.is_some()));
     let w = WatchAct {
         repo: Some(a.clone()),
-        process: None,
-        pipeline: None,
+        ..WatchAct::default()
     };
     let tick = |cx: &mut TestAppContext| {
         cx.executor().advance_clock(Duration::from_secs(10));
@@ -1897,4 +1896,21 @@ fn the_quit_puts_no_older_list_over_a_newer_one(cx: &mut TestAppContext) {
     drop(gates);
     let saved = Store::open(&f.core).unwrap().load().unwrap();
     assert!(saved.wake.contains("first") && saved.wake.contains("second"));
+}
+
+#[gpui::test]
+fn watch_refuses_both_process_and_pipeline(cx: &mut TestAppContext) {
+    let (_dir, _forge, a, _) = crate::host::tests::boot(cx);
+    let both = WatchAct {
+        repo: Some(a),
+        process: Some("dev".into()),
+        pipeline: Some("7".into()),
+        ..WatchAct::default()
+    };
+    let err = cx
+        .update(|cx| watch(cx, "w", &Identity::owner(), &both))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("process") && err.contains("pipeline"), "{err}");
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
 }

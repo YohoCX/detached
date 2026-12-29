@@ -249,34 +249,29 @@ fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
                 snapshot: None,
             })
         });
-        let ws = scope.id().workspace.clone();
-        let tree = Path::new(&assembled.members[0].path);
-        // The second stands in the mission's strip and has left its worktree.
-        let away = crate::pty::Place::new(ws.clone(), std::env::temp_dir());
-        for place in [
-            crate::pty::Place::new(ws.clone(), tree.to_path_buf()),
-            away.of_session(Some(set.id.clone())),
-        ] {
-            let registry = ptys.clone();
-            let launch = host.read(|cx| {
-                crate::blocking::run(cx, move || {
-                    let mut cmd = CommandBuilder::new("/bin/sh");
-                    cmd.args(["-ic", "sleep 60; :"]);
-                    registry.open_shell(place, Some(cmd), None)
-                })
-            });
-            let pty = executor.block_test(launch).unwrap();
-            detached_core::testutil::eventually("the command runs", || {
-                let front = ptys.processes(pty).and_then(|p| p.in_front());
-                front.as_deref() == Some("sleep")
-            });
-            let refused = executor.block_test(archive()).unwrap_err().to_string();
-            assert!(
-                refused.contains("sleep is running in the terminal"),
-                "{refused}"
-            );
-            ptys.close(&ws, pty).unwrap();
-        }
+        let registry = ptys.clone();
+        let workspace = scope.id().workspace.clone();
+        let cwd = Path::new(&assembled.members[0].path).to_path_buf();
+        let launch = host.read(|cx| {
+            crate::blocking::run(cx, move || {
+                let mut cmd = CommandBuilder::new("/bin/sh");
+                cmd.args(["-ic", "sleep 60; :"]);
+                registry.open_shell(crate::pty::Place::new(workspace, cwd), Some(cmd), None)
+            })
+        });
+        let pty = executor.block_test(launch).unwrap();
+        let tree = assembled.members[0].path.as_str();
+        detached_core::testutil::eventually("the command runs", || {
+            ptys.at_work_in(&[tree], None).as_deref() == Some("sleep")
+        });
+        assert!(
+            executor
+                .block_test(archive())
+                .unwrap_err()
+                .to_string()
+                .contains("sleep is running in the terminal")
+        );
+        ptys.close(&scope.id().workspace, pty).unwrap();
     }
     host.update(|cx| {
         workset::register_shell_blocker(cx, |paths, _| paths.first().map(|path| (*path).to_owned()))

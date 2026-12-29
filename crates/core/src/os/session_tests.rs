@@ -97,3 +97,14 @@ fn session_holds_its_child_and_grandchild_but_not_outside_processes() {
     finish(child, child_out);
     finish(sibling, sibling_out);
 }
+
+#[test]
+fn a_script_keeps_its_quotes_and_all_its_lines() {
+    let dir = tempfile::Builder::new().prefix("a b").tempdir().unwrap();
+    let bat = dir.path().join("say.cmd");
+    std::fs::write(&bat, "@echo %1\r\n").unwrap();
+    let script = format!("\"{0}\" \"one\"\n\n\"{0}\" \"two\"\n", bat.display());
+    let out = super::shell(&script).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["\"one\"", "\"two\""]);
+}

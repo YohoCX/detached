@@ -32,6 +32,9 @@ pub(super) fn card_at(read: &ReadResult, line: u32) -> Option<&Card> {
 
 /// `Made by “Get a token”`.
 pub(super) fn maker(read: &ReadResult, variable: &Variable) -> Option<String> {
+    if variable.state != VariableState::Made {
+        return None;
+    }
     let card = card_at(read, variable.from?)?;
     Some(format!("Made by “{}”", card.title))
 }
@@ -131,6 +134,9 @@ mod tests {
             name: name.into(),
             state,
             text: text.map(Into::into),
+            source: text
+                .filter(|_| state == VariableState::Value)
+                .map(Into::into),
             place: "shared.json, dev".into(),
             from: (state == VariableState::Made).then_some(1),
         }

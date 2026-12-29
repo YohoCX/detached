@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -12,9 +13,11 @@ use futures::channel::mpsc;
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
-use super::{Id, Ptys, missing};
+use super::{Id, Ptys, State, missing};
 use crate::blocking;
 use crate::calls::{HostedPty, ScopeId};
+
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 /// Where a shell was opened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,11 +51,40 @@ impl Place {
     }
 }
 
+/// What runs in a shell, as its machine sees it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Work {
+    Idle,
+    /// The program in front, by name where the system tells it.
+    Front(Option<String>),
+    /// A job in the background or paused.
+    Behind(String),
+}
+
+impl Work {
+    pub fn of(shell: &os::Session) -> Self {
+        match shell.busy() {
+            true => Self::Front(shell.in_front()),
+            false => shell.job().map_or(Self::Idle, Self::Behind),
+        }
+    }
+}
+
+/// What was seen to run in the shells, and whether someone looks.
+#[derive(Default)]
+pub(super) struct Seen {
+    work: HashMap<Id, Work>,
+    watched: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shell {
     pub id: Id,
     #[serde(flatten)]
     pub place: Place,
+    /// None from a machine that does not tell, or did not look yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
 }
 
 /// The shells of other machines, with the run of the app there. Rings for those of this one too.
@@ -84,15 +116,21 @@ pub(crate) fn project(scope: &ScopeId, boot: String, shells: Vec<Shell>, cx: &mu
     all.insert(scope.clone(), (boot, shells));
 }
 
-/// Ends the shells that are `gone` with their mission or their folder.
-pub(crate) fn close_where(cx: &App, gone: impl Fn(&Place) -> bool + Send + 'static) {
+/// Ends the shells that are `gone` with their mission or their folder, side by side: each may take
+/// its time.
+pub(crate) fn close_where(cx: &App, gone: impl Fn(&Place) -> bool) {
     let ptys = Ptys::get(cx);
-    blocking::run(cx, move || {
-        for shell in ptys.shells().iter().filter(|s| gone(&s.place)) {
-            _ = ptys.close(&shell.place.workspace, shell.id);
-        }
-    })
-    .detach();
+    for shell in ptys.shells().into_iter().filter(|s| gone(&s.place)) {
+        let ptys = ptys.clone();
+        blocking::run(cx, move || ptys.close(&shell.place.workspace, shell.id)).detach();
+    }
+}
+
+/// What `scope` tells of its `shell`.
+pub fn told(scope: &ScopeId, shell: &HostedPty, cx: &App) -> Option<Work> {
+    let shells = shells(scope, cx)?.into_iter();
+    let mut shells = shells.filter(|(pty, _)| pty.same(shell));
+    shells.next()?.1.work
 }
 
 /// Makes `ptys` those of the app; every change of its shells rings `Shells`.
@@ -106,27 +144,69 @@ pub fn install(ptys: Ptys, cx: &mut App) {
     cx.set_global(ptys);
     crate::spawn(cx, async move |cx| {
         while changed.next().await.is_some() {
-            cx.update(|cx| _ = cx.default_global::<Shells>());
+            cx.update(|cx| {
+                cx.default_global::<Shells>();
+                watch(cx);
+            });
         }
     })
     .detach();
 }
 
-impl Ptys {
+/// Looks what runs in the shells for as long as there are any.
+fn watch(cx: &App) {
+    let ptys = Ptys::get(cx);
+    if std::mem::replace(&mut ptys.0.lock().unwrap().seen.watched, true) {
+        return;
+    }
+    let state = Arc::downgrade(&ptys.0);
+    crate::spawn(cx, async move |cx| {
+        while let Some(ptys) = state.upgrade().map(Ptys) {
+            let looked = cx.update(|cx| blocking::run(cx, move || ptys.look()));
+            if !looked.await {
+                return;
+            }
+            cx.background_executor().timer(LOOK_EVERY).await;
+        }
+    })
+    .detach();
+}
+
+impl State {
     fn shells(&self) -> Vec<Shell> {
-        let state = self.0.lock().unwrap();
-        let runs = state.runs.iter();
+        let runs = self.runs.iter();
         let kept = runs.filter(|(_, r)| r.journal.is_some() && !r.ended.load(Ordering::Acquire));
         let places = kept.map(|(id, r)| (id, &r.place));
         #[cfg(unix)]
-        let places = places.chain(state.durable.iter().map(|(id, r)| (id, &r.place)));
+        let places = places.chain(self.durable.iter().map(|(id, r)| (id, &r.place)));
         let shell = |(id, place): (&Id, &Place)| Shell {
             id: *id,
             place: place.clone(),
+            work: self.seen.work.get(id).cloned(),
         };
         let mut shells: Vec<_> = places.map(shell).collect();
         shells.sort_by_key(|s| (s.place.opened, s.id.0));
         shells
+    }
+}
+
+impl Ptys {
+    /// Learns what runs in each shell; whether there are any.
+    pub(super) fn look(&self) -> bool {
+        let shells = self.shells().into_iter();
+        let work = shells.filter_map(|s| Some((s.id, Work::of(&*self.processes(s.id)?))));
+        let work = work.collect();
+        let mut state = self.0.lock().unwrap();
+        if state.seen.work != work {
+            state.seen.work = work;
+            state.tell();
+        }
+        state.seen.watched = !state.shells().is_empty();
+        state.seen.watched
+    }
+
+    pub(super) fn shells(&self) -> Vec<Shell> {
+        self.0.lock().unwrap().shells()
     }
 
     /// Ends every shell in `folder`: an open one keeps Windows from removing it.
@@ -160,24 +240,26 @@ impl Ptys {
         shells.any(|s| s.id == id && s.place.workspace == workspace)
     }
 
-    /// The program in front of a shell in the folders `paths` or of the `mission` of a workspace, or
-    /// its folder without its name.
-    pub(crate) fn at_work_in(
-        &self,
-        paths: &[&str],
-        mission: Option<(&str, &str)>,
-    ) -> Option<String> {
-        let inside = |cwd: &Path| paths.iter().any(|path| cwd.starts_with(path));
-        let of = |p: &Place| {
-            mission.is_some_and(|(ws, id)| p.workspace == ws && p.session.as_deref() == Some(id))
-        };
-        let shells = self.shells().into_iter();
-        let mut shells = shells.filter(|s| inside(&s.place.cwd) || of(&s.place));
-        shells.find_map(|s| {
-            let running = self.processes(s.id).filter(|p| p.busy())?;
-            let name = running.in_front();
-            Some(name.unwrap_or_else(|| format!("a command in {}", s.place.cwd.display())))
-        })
+    /// The program in a shell that is in the folders `paths` now, or that ends with them or with
+    /// `mission` wherever it went since; its folder where it has no name.
+    pub(crate) fn at_work_in(&self, paths: &[&str], mission: Option<&str>) -> Option<String> {
+        let paths: Vec<_> = paths.iter().map(|p| os::real(Path::new(p))).collect();
+        let inside = |cwd: &Path| paths.iter().any(|path| os::real(cwd).starts_with(path));
+        self.shells()
+            .into_iter()
+            .find_map(|Shell { id, place, .. }| {
+                let shell = self.processes(id)?;
+                let cwd = shell.cwd().unwrap_or_else(|| place.cwd.clone());
+                let of = mission.is_some() && place.session.as_deref() == mission;
+                if !of && !inside(&place.cwd) && !inside(&cwd) {
+                    return None;
+                }
+                match Work::of(&shell) {
+                    Work::Idle => None,
+                    Work::Front(Some(name)) | Work::Behind(name) => Some(name),
+                    Work::Front(None) => Some(format!("a command in {}", cwd.display())),
+                }
+            })
     }
 
     pub(crate) fn rename(&self, workspace: &str, id: Id, name: Option<String>) -> Result<()> {

@@ -137,7 +137,10 @@ impl Page {
     fn follow(&mut self, agents: Entity<Agents>, cx: &mut Context<Self>) {
         let done = self.at_work.as_ref().is_some_and(|work| {
             let cli = agents.read(cx).row(work.agent).and_then(|r| r.cli.as_ref());
-            cli.is_some_and(|c| work.installs || c.login == LoginStatus::LoggedIn)
+            cli.is_some_and(|c| match work.installs {
+                true => c.version.is_some() && !work.console.read(cx).running(cx),
+                false => c.login == LoginStatus::LoggedIn,
+            })
         });
         if done {
             self.at_work = None;

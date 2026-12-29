@@ -219,6 +219,7 @@ fn check_unknown_keys(table: &mut toml::Table, problems: &mut Vec<Problem>) {
         "detail",
         "url",
         "poll_secs",
+        "icon",
     ];
     const ACTION: &[&str] = &["id", "title", "run", "confirm"];
     const GLOBAL_ACTION: &[&str] = &["id", "title", "run", "confirm", "output"];

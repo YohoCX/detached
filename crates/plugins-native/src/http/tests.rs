@@ -564,6 +564,34 @@ fn reads_marks_colors_and_problems() {
 }
 
 #[test]
+fn reads_json_body_with_after_response_lines_without_panicking() {
+    let text = "POST https://a.test\n\n{\n  \"a\": 1,\n>> ./out.json\n  \"longer_key_name\": \"longer_value\",\n> {% client.global.set('tok', response.status) %}\n  \"after_script_key\": 42\n}";
+    let got = read_in(&State::default(), text, Value::Null);
+    let colors = got["colors"].as_array().unwrap();
+    let on = |line: u64| -> Vec<_> {
+        colors
+            .iter()
+            .filter(|c| c["line"] == line)
+            .map(|c| {
+                (
+                    c["start"].as_u64().unwrap(),
+                    c["end"].as_u64().unwrap(),
+                    c["kind"].as_str().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(on(4), [(2, 5, "string"), (7, 8, "number")]);
+    assert_eq!(on(5), [(0, 13, "comment")]);
+    assert_eq!(on(6), [(2, 19, "string"), (21, 35, "string")]);
+    assert_eq!(
+        on(7),
+        [(0, 4, "comment"), (23, 28, "string"), (47, 49, "comment")]
+    );
+    assert_eq!(on(8), [(2, 20, "string"), (22, 24, "number")]);
+}
+
+#[test]
 fn completes_names_headers_and_methods() {
     let text = "@local = 1\n\nPO\n###\nGET https://a.test\nauth\n\nbo\n###\nGET https://{{h\n###\nGET {{}}\n\n> {% client.global.set('later', response.status) %}\n";
     let mut host = Fake::new([]);
@@ -809,7 +837,7 @@ fn a_broken_or_huge_line_stops_nothing() {
     assert_eq!(said[0]["result"]["marks"][0]["title"], "GET /");
     assert_eq!(said[1]["id"], 9);
 
-    let send = json!({"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {"text": "GET a.test"}}});
+    let send = json!({"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {"text": "GET a.test", "environment": "dev"}}});
     let send = send.to_string();
     let said = served(&[send.as_bytes(), b"{\"id\": 1, \xff", ping]);
     let text = said[1]["result"]["content"][0]["text"].as_str().unwrap();
@@ -1034,13 +1062,13 @@ fn tells_where_each_variable_has_its_value() {
     assert_eq!(
         got["variables"],
         json!([
-            {"name": "base", "state": "value", "text": "https://dev.test/v1", "place": "http-client.env.json, dev"},
-            {"name": "api", "state": "value", "text": "https://dev.test/v1/a", "place": "In this file"},
+            {"name": "base", "state": "value", "text": "https://dev.test/v1", "source": "https://{{host}}/v1", "place": "http-client.env.json, dev"},
+            {"name": "api", "state": "value", "text": "https://dev.test/v1/a", "source": "{{base}}/a", "place": "In this file", "from": 1},
             {"name": "key", "state": "secret", "place": "Kept in Detached, dev"},
-            {"name": "secret_api", "state": "value", "text": "https://dev.test/v1/a/{{key}}", "place": "In this file"},
+            {"name": "secret_api", "state": "value", "text": "https://dev.test/v1/a/{{key}}", "source": "{{api}}/{{key}}", "place": "In this file", "from": 2},
             {"name": "auth", "state": "made", "text": "7", "place": by, "from": 8},
             {"name": "gone", "state": "missing", "place": ""},
-            {"name": "own", "state": "made", "place": by, "from": 8},
+            {"name": "own", "state": "missing", "place": ""},
             {"name": "late", "state": "made", "text": null, "place": by, "from": 8},
             {"name": "later", "state": "made", "text": "8", "place": "Set by another file", "from": null},
         ])
@@ -1093,4 +1121,30 @@ fn a_value_for_no_environment_is_used_without_one() {
     run(&mut state, &mut host, &params).unwrap();
     assert_eq!(host.0.sent[0]["url"], "http://a.test/{{id}}");
     assert!(host.0.sent[0].get("environment").is_none());
+}
+
+#[test]
+fn request_variables_stay_scoped_to_their_own_request() {
+    let state_of = |got: &Value, name: &str| {
+        got["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let cross = "GET {{host}}/{{id}}\n\n###\n< {% request.variables.set('id', '1') %}\nGET {{host}}/{{id}}\n";
+    let got = read_in(&State::default(), cross, json!("dev"));
+    assert_eq!(state_of(&got, "id"), "missing");
+
+    let after = "GET {{host}}/{{late}}\n\n> {% request.variables.set('late', '1') %}\n";
+    let got = read_in(&State::default(), after, json!("dev"));
+    assert_eq!(state_of(&got, "late"), "missing");
+
+    let own = "< {% request.variables.set('local', '1') %}\nGET {{host}}/{{local}}\n";
+    let got = read_in(&State::default(), own, json!("dev"));
+    assert_eq!(state_of(&got, "local"), "made");
 }
