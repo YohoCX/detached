@@ -24,11 +24,13 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::ui_state;
 use kernel::workset;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, column, scroll};
+use kit::controls::button;
 use kit::fmt::count;
 use kit::patterns::{Section, empty, list_row, section};
 use kit::tokens::space;
@@ -203,33 +205,55 @@ impl Mission {
     }
 
     /// What other missions change in the same places.
-    fn elsewhere(&self, cx: &App) -> Option<Section> {
-        let overlaps = self.overlaps.as_ref()?.loaded(cx)?.value.as_ref()?;
+    fn elsewhere(&self, cx: &Context<Self>) -> Option<Section> {
+        let (overlaps, error) = match self.overlaps.as_ref()?.known(cx) {
+            Known::Reading => return None,
+            Known::Failed(why) => (&[][..], Some(why)),
+            Known::Is(overlaps, why) => (overlaps.as_slice(), why),
+        };
         let w = Workspace::get(cx);
-        let rows = overlaps.iter().enumerate().map(|(i, o)| {
-            let what = match o.conflicts.len() {
-                0 => count(o.paths.len(), "file", "files"),
-                n => count(n, "conflict", "conflicts"),
-            };
-            let of = w
-                .sessions()
-                .iter()
-                .find(|s| s.name == o.session || s.id == o.session);
-            let id = of.map(|s| s.id.clone());
-            let order = (o.merge_order.len() > 1)
-                .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
-            let said: Vec<_> = order.into_iter().chain(places(o)).collect();
-            let row = list_row(("mission.overlap", i), o.session.clone())
-                .leading(Icon::Warning.size(kit::tokens::ICON_SMALL))
-                .aside(format!("{what} in {}", w.name_of(&o.repo)))
-                .under(said.join(" · "))
-                .tip(said.join("\n"));
-            match id {
-                Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
-                None => row,
-            }
-        });
-        let rows: Vec<_> = rows.collect();
+        let mut rows: Vec<_> = overlaps
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let what = match o.conflicts.len() {
+                    0 => count(o.paths.len(), "file", "files"),
+                    n => count(n, "conflict", "conflicts"),
+                };
+                let of = w
+                    .sessions()
+                    .iter()
+                    .find(|s| s.name == o.session || s.id == o.session);
+                let id = of.map(|s| s.id.clone());
+                let order = (o.merge_order.len() > 1)
+                    .then(|| format!("Merge in this order: {}", o.merge_order.join(", ")));
+                let said: Vec<_> = order.into_iter().chain(places(o)).collect();
+                let row = list_row(("mission.overlap", i), o.session.clone())
+                    .leading(Icon::Warning.size(kit::tokens::ICON_SMALL))
+                    .aside(format!("{what} in {}", w.name_of(&o.repo)))
+                    .under(said.join(" · "))
+                    .tip(said.join("\n"));
+                match id {
+                    Some(id) => row.on_click(move |_, w, cx| super::api::resume(&id, w, cx)),
+                    None => row,
+                }
+            })
+            .collect();
+        if let Some(why) = error {
+            let again = button("mission.overlaps.retry", "Try again")
+                .quiet()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(overlaps) = &this.overlaps {
+                        overlaps.refresh(cx);
+                    }
+                }));
+            rows.push(
+                list_row("mission.overlaps.error", "Could not be compared")
+                    .tone(Tone::Dim)
+                    .under(why.to_owned())
+                    .offers(again),
+            );
+        }
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
 }

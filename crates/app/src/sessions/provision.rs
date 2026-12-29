@@ -342,6 +342,7 @@ impl Sheet {
         if self.busy {
             return;
         }
+        self.error = None;
         let branch = self.branch.read(cx).value();
         for row in form.rows.iter_mut().filter(|r| r.adopt) {
             let request = row.request(&branch, cx);

@@ -205,7 +205,7 @@ fn finished(set: &Workset, cx: &App) -> bool {
         let status = Repo::get(cx, &m.path).and_then(Repo::status);
         m.state == MemberState::Ready
             && status.is_some_and(|s| s.in_progress.is_none() && s.changes.is_empty())
-            && pipeline::of(&m.path, cx) == Pipe::Calm
+            && matches!(pipeline::of(&m.path, cx), Pipe::Calm | Pipe::Unknown)
     };
     set.visible()
         && !set.worktrees_gone()

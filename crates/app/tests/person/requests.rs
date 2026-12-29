@@ -385,3 +385,65 @@ everywhere!(a_new_request_form_says_what_holds_it_back, |place| {
     me.sees("Session is no longer open");
     assert_eq!(me.stands_still().times("Push this branch first"), 0);
 });
+
+everywhere!(
+    pushed_work_stays_on_home_when_the_forge_cannot_be_read,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            sb.git(&topic.trees[0], &["push", "-q", "-u", "origin", "retry"]);
+            topic.forge.fail("/merge_requests");
+            of = Some(topic);
+        });
+        let mut topic = of.unwrap();
+        me.sees("Ready to ship");
+        me.sees("Merge requests could not be read");
+        assert_eq!(me.stands_still().buttons("Merge"), 0);
+
+        topic.forge.fail("");
+        me.waits(31);
+        me.comes_back();
+        me.sees("1 file changed");
+        topic.forge.fail("/merge_requests");
+        me.waits(31);
+        me.comes_back();
+        me.sees("Merge requests could not be read");
+        assert_eq!(me.stands_still().times("1 file changed"), 0);
+
+        topic.forge.fail("");
+        me.sb.commit(&topic.trees[0], "more.txt", "more\n", "More");
+        topic.open_mr(&me.sb, 0, 142, &[("lint", Status::Success)]);
+        topic.forge.fail("/pipelines");
+        me.waits(31);
+        me.comes_back();
+        me.sees("The checks could not be read");
+        me.sees("Ready to ship");
+        assert_eq!(me.stands_still().buttons("Merge"), 0);
+
+        topic.forge.fail("");
+        me.waits(31);
+        me.comes_back();
+        me.sees("Checks passed, ready to merge");
+        assert_eq!(me.stands_still().buttons("Merge"), 1);
+
+        topic.forge.fail("/merge_requests");
+        me.waits(31);
+        me.comes_back();
+        me.sees("Merge requests could not be read");
+        me.sees("Ready to ship");
+        assert_eq!(me.stands_still().buttons("Merge"), 0);
+
+        topic.forge.fail("");
+        me.goes_to("Retry payments");
+        me.shows_the_panel();
+        me.sees("Checks passed, ready to merge");
+        topic.forge.fail("/merge_requests");
+        me.press("What else can be done");
+        me.press("Look again");
+        me.sees("Merge requests could not be read");
+        assert_eq!(me.stands_still().times("Checks passed, ready to merge"), 0);
+        me.press("What to do with the changes");
+        me.cannot("Open merge request…");
+    }
+);

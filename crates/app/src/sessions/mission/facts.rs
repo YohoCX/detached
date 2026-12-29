@@ -357,8 +357,9 @@ impl RepoFacts {
             self.before = None;
             return;
         }
-        let looked = (self.branch.as_ref())
-            .is_none_or(|branch| matches!(branch.mr.known(cx), Known::Is(_, None)));
+        let looked = self.hosts.known(cx).error().is_none()
+            && (self.branch.as_ref())
+                .is_none_or(|branch| matches!(branch.mr.known(cx), Known::Is(_, None)));
         let number = seen.get(&self.path).copied();
         if self.hosted(cx) && looked && self.before.as_ref().map(|(n, _)| *n) != number {
             let scope = Workspace::get(cx).scope().clone();
@@ -375,9 +376,9 @@ impl RepoFacts {
         matches!(self.hosts.known(cx), Known::Is(h, _) if h.setup.is_none())
     }
 
-    /// Whether its server was asked for the merge request and never answered.
+    /// Whether its server could not be read for the merge request.
     fn unread(&self, cx: &App) -> bool {
-        matches!(self.hosts.known(cx), Known::Failed(_))
+        self.hosts.known(cx).error().is_some()
             || self
                 .branch
                 .as_ref()
@@ -386,7 +387,10 @@ impl RepoFacts {
 
     /// Its open merge request.
     pub fn mr<'a>(&self, cx: &'a App) -> Option<&'a MergeRequest> {
-        let Known::Is(mr, _) = self.branch.as_ref()?.mr.known(cx) else {
+        if self.hosts.known(cx).error().is_some() {
+            return None;
+        }
+        let Known::Is(mr, None) = self.branch.as_ref()?.mr.known(cx) else {
             return None;
         };
         mr.as_ref().filter(|mr| mr.state == MrState::Open)
@@ -421,15 +425,15 @@ impl RepoFacts {
         }
         match self.hosts.known(cx) {
             Known::Reading => Some(Known::Reading),
-            Known::Failed(err) => Some(Known::Failed(err)),
-            Known::Is(h, _) if h.setup.is_none() => {
+            Known::Failed(err) | Known::Is(_, Some(err)) => Some(Known::Failed(err)),
+            Known::Is(h, None) if h.setup.is_none() => {
                 match Repo::get(cx, &self.path).and_then(|r| r.status.as_ref()) {
                     None => Some(Known::Reading),
                     Some(Err(err)) => Some(Known::Failed(err)),
                     Some(Ok(_)) => None,
                 }
             }
-            Known::Is(..) => None,
+            Known::Is(_, None) => None,
         }
     }
 
@@ -443,22 +447,28 @@ impl RepoFacts {
 
     /// What the pipeline of its merge request is at; None until that is read.
     fn pipeline(&self, cx: &App) -> Option<Pipe> {
-        let Known::Is(..) = self.hosts.known(cx) else {
-            return None;
-        };
+        match self.hosts.known(cx) {
+            Known::Reading => return None,
+            Known::Failed(_) | Known::Is(_, Some(_)) => return Some(Pipe::Unknown),
+            Known::Is(_, None) => {}
+        }
         let Some(branch) = &self.branch else {
             return Some(Pipe::Calm);
         };
-        let Known::Is(_, None) = branch.mr.known(cx) else {
-            return None;
-        };
+        match branch.mr.known(cx) {
+            Known::Reading => return None,
+            Known::Failed(_) | Known::Is(_, Some(_)) => return Some(Pipe::Unknown),
+            Known::Is(_, None) => {}
+        }
         let Some(mr) = self.mr(cx) else {
             return Some(Pipe::Calm);
         };
         let runs = self.runs.as_ref().filter(|r| r.mr == Some(mr.number))?;
-        let Known::Is(_, None) = runs.list.known(cx) else {
-            return None;
-        };
+        match runs.list.known(cx) {
+            Known::Reading => return None,
+            Known::Failed(_) | Known::Is(_, Some(_)) => return Some(Pipe::Unknown),
+            Known::Is(_, None) => {}
+        }
         Some(
             match kforge::worst(&self.last_runs(cx)).map(|r| &r.status) {
                 Some(PipelineStatus::Failed) => Pipe::Failed,

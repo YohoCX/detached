@@ -12,6 +12,8 @@ use kernel::workspace::Workspace;
 pub(super) enum Pipe {
     /// Not read at this commit, so nobody can say that it passed.
     Unread,
+    /// The forge could not be read at this commit.
+    Unknown,
     Failed,
     /// That of the merge request with this number.
     Runs(u64),

@@ -191,6 +191,7 @@ impl Pipelines {
             empty("No pipelines").button(all)
         } else if self.mr.is_none() && !self.read_only {
             let run = button("pipelines.empty.run", "Run…")
+                .grey(self.cant_run())
                 .on_click(cx.listener(|this, _, window, cx| this.open_run_for(None, window, cx)));
             empty("No pipelines").button(run)
         } else {

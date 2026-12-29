@@ -361,3 +361,49 @@ everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
     me.sees("Run pipeline");
     me.cannot_as("Run", "Choose a branch");
 });
+
+#[test]
+fn run_shows_when_reading_options_and_says_why_it_cannot_when_busy() {
+    let (me, _forge) = &mut servers(Place::Here);
+    let hold = me.has_no_free_thread();
+    me.press("Run…");
+    me.sees("Run pipeline");
+    me.sees("Reading…");
+    me.cannot_as("Run", "Reading…");
+    me.key("escape");
+    me.sees_no("Run pipeline");
+    drop(hold);
+    assert_eq!(me.stands_still().times("Run pipeline"), 0);
+
+    let hold = me.has_no_free_thread();
+    me.press("Run…");
+    me.sees("Reading…");
+    drop(hold);
+    me.sees_no("Reading…");
+    me.sees("Workflow");
+    me.key("escape");
+    me.sees_no("Run pipeline");
+
+    me.goes_to("Home");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    let hold = me.has_no_free_thread();
+    me.press("Cancel");
+    me.cannot_as("Run…", "Another action is running");
+    assert_eq!(me.stands_still().times("Another action is running"), 0);
+    me.key("n");
+    me.comes_to("shortcut says why", |l| {
+        l.times("Another action is running") == 1
+    });
+    me.press("Dismiss");
+    me.comes_to("notice goes away", |l| {
+        l.times("Another action is running") == 0
+    });
+    me.orders("Run pipeline…");
+    me.comes_to("palette says why", |l| {
+        l.times("Another action is running") == 1
+    });
+    me.press("Dismiss");
+    drop(hold);
+    me.sees("Cancelled");
+}

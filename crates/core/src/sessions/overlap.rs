@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::env::Env;
-use crate::error::Result;
+use crate::error::{Error, Result};
 pub use crate::git::merge_tree::Conflict;
 use crate::git::{diff, log, merge_tree, status};
 use crate::state::AppState;
@@ -89,20 +89,37 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
     }
     let env = core.env();
     let mut warnings = vec![];
+    let mut unreadable = vec![];
     for members in by_repo.values() {
         if members.len() >= 2 {
-            repo_overlaps(&env, members, &mut warnings);
+            repo_overlaps(&env, members, &mut warnings, &mut unreadable);
         }
+    }
+    if !unreadable.is_empty() {
+        unreadable.sort();
+        unreadable.dedup();
+        return Err(Error::Other(unreadable.join("; ")));
     }
     warnings.sort();
     Ok(warnings)
 }
 
-fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Overlap>) {
+fn repo_overlaps(
+    env: &Env,
+    members: &[(&str, &Member)],
+    warnings: &mut Vec<Overlap>,
+    unreadable: &mut Vec<String>,
+) {
     let Some((current_name, current_member)) = members.first().copied() else {
         return;
     };
-    let current_info = inspect_member(env, current_member);
+    let current_info = match inspect_member(env, current_member) {
+        Ok(info) => info,
+        Err(e) => {
+            unreadable.push(format!("{current_name}: {e}"));
+            return;
+        }
+    };
     if current_info.paths.is_empty() {
         return;
     }
@@ -115,7 +132,13 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
         rev: None,
     }];
     for &(name, member) in &members[1..] {
-        let info = inspect_member(env, member);
+        let info = match inspect_member(env, member) {
+            Ok(info) => info,
+            Err(e) => {
+                unreadable.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
         if !info.paths.is_empty() {
             active.push(Entry {
                 session_name: name,
@@ -127,7 +150,7 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
             });
         }
     }
-    if active.len() < 2 {
+    if active.len() < 2 || !unreadable.is_empty() {
         return;
     }
 
@@ -265,19 +288,9 @@ pub fn suggest_merge_order(names: &[&str], hunks: &[Vec<usize>]) -> Vec<String> 
     ordered.into_iter().map(|i| names[i].to_owned()).collect()
 }
 
-fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
+fn inspect_member(env: &Env, member: &Member) -> Result<MemberInfo> {
     let path = Path::new(&member.path);
-    let empty = || MemberInfo {
-        head: None,
-        dirty: false,
-        paths: HashSet::new(),
-    };
-    if !path.is_dir() {
-        return empty();
-    }
-    let Ok(mut status) = status::status(env, path) else {
-        return empty();
-    };
+    let mut status = status::status(env, path)?;
     let dirty = !status.changes.is_empty();
     let head = status.head.clone();
     if let Some(head) = status.head {
@@ -288,11 +301,13 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
         let rev = base
             .and_then(|base| log::merge_base(env, path, &base, &head).ok())
             .or_else(|| log::merge_base(env, path, &member.base_sha, &head).ok());
-        if let Some(rev) = rev
-            && let Ok(committed) =
-                diff::list_changes(env, path, &Side::Rev { rev }, &Side::Rev { rev: head })
-        {
-            status.changes.extend(committed);
+        if let Some(rev) = rev {
+            status.changes.extend(diff::list_changes(
+                env,
+                path,
+                &Side::Rev { rev },
+                &Side::Rev { rev: head },
+            )?);
         }
     }
     let paths = status
@@ -300,7 +315,7 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
         .into_iter()
         .flat_map(|c| c.orig_path.into_iter().chain([c.path]))
         .collect();
-    MemberInfo { head, dirty, paths }
+    Ok(MemberInfo { head, dirty, paths })
 }
 
 #[cfg(test)]
@@ -566,5 +581,44 @@ mod tests {
         let right = make("web");
         let repos = [left.members[0].repo.clone(), right.members[0].repo.clone()];
         assert!(overlaps(&sb.state, &left.id, &repos).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unreadable_peer_reports_an_error_naming_it() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        sb.commit(&repo, "shared.txt", &file_with_edits(&[]), "base");
+        sb.git(&repo, &["push", "-q", "origin", "main"]);
+        let repos = [repo.display().to_string()];
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repos[0].clone())
+            .unwrap();
+        let make = |name: &str, line: usize| {
+            let path = sb.path(name);
+            sb.git(
+                &repo,
+                &["worktree", "add", "-qb", name, path.to_str().unwrap()],
+            );
+            sb.commit(&path, "shared.txt", &file_with_edits(&[(line, name)]), name);
+            let set = adopt(&sb.state, &ws, name, &[path.display().to_string()]).unwrap();
+            (path, set)
+        };
+        let (_alpha_dir, alpha) = make("Alpha", 2);
+        let (gamma_dir, _gamma) = make("Gamma", 2);
+        let index = sb.git(
+            &gamma_dir,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        );
+        let whole = fs::read(&index).unwrap();
+        fs::write(&index, "no index").unwrap();
+
+        let err = overlaps(&sb.state, &alpha.id, &repos).unwrap_err();
+        assert!(err.to_string().contains("Gamma"), "{err}");
+
+        fs::write(&index, whole).unwrap();
+        let rows = overlaps(&sb.state, &alpha.id, &repos).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session, "Gamma");
     }
 }

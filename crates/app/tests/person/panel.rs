@@ -318,26 +318,28 @@ everywhere!(what_the_main_branches_have_since_is_brought_in, |place| {
     });
 });
 
+fn conflict_missions(sb: &Sandbox) {
+    let lines = |line: usize, words: &str| {
+        let rows = (1..=20).map(|n| match n == line {
+            true => format!("{words}\n"),
+            false => format!("line {n}\n"),
+        });
+        rows.collect::<String>()
+    };
+    let api = common::repo(sb, "api");
+    sb.commit(&api, "shared.txt", &lines(0, ""), "base");
+    let ws = common::mission::workspace(sb);
+    for (name, line) in [("Alpha", 2), ("Beta", 19), ("Gamma", 2)] {
+        let tree = sb.path(name);
+        let at = tree.display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", name, &at]);
+        sb.commit(&tree, "shared.txt", &lines(line, name), name);
+        sessions::adopt(&sb.state, &ws, name, &[at]).unwrap();
+    }
+}
+
 everywhere!(a_mission_says_which_other_conflicts_with_it, |place| {
-    let me = &mut Person::at(place, |sb| {
-        let lines = |line: usize, words: &str| {
-            let rows = (1..=20).map(|n| match n == line {
-                true => format!("{words}\n"),
-                false => format!("line {n}\n"),
-            });
-            rows.collect::<String>()
-        };
-        let api = common::repo(sb, "api");
-        sb.commit(&api, "shared.txt", &lines(0, ""), "base");
-        let ws = common::mission::workspace(sb);
-        for (name, line) in [("Alpha", 2), ("Beta", 19), ("Gamma", 2)] {
-            let tree = sb.path(name);
-            let at = tree.display().to_string();
-            sb.git(&api, &["worktree", "add", "-qb", name, &at]);
-            sb.commit(&tree, "shared.txt", &lines(line, name), name);
-            sessions::adopt(&sb.state, &ws, name, &[at]).unwrap();
-        }
-    });
+    let me = &mut Person::at(place, conflict_missions);
     me.press("Alpha");
     me.sees("Beta, Alpha, Gamma");
     me.sees("1 conflict in api");
@@ -532,3 +534,42 @@ everywhere!(
         me.sees_no("The checks could not be read");
     }
 );
+
+everywhere!(conflicts_that_could_not_be_compared_say_so, |place| {
+    let me = &mut Person::at(place, conflict_missions);
+    let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    let index = me.sb.git(&me.sb.path("Gamma"), &at);
+    let whole = fs::read(&index).unwrap();
+    fs::write(&index, "no index").unwrap();
+
+    me.press("Alpha");
+    me.shows_the_panel();
+    me.sees("Changed elsewhere too");
+    me.sees("Could not be compared");
+    me.sees("Gamma:");
+    me.press_by("Could not be compared", "Try again");
+    me.sees("Could not be compared");
+
+    fs::write(&index, &whole).unwrap();
+    me.tries("Try again");
+    me.sees("1 conflict in api");
+    me.sees_no("Could not be compared");
+
+    if place == Place::OtherMachine {
+        me.goes_to("Beta");
+        me.shows_the_panel();
+        me.sees("api · Beta");
+        me.comes_to_rest();
+        me.sees_no("Changed elsewhere too");
+        me.loses_the_line();
+        me.waits(31);
+        me.press("Read saved chats");
+        me.comes_back();
+        me.sees("Changed elsewhere too");
+        me.sees("Could not be compared");
+        me.sees("Try again");
+        me.has_the_line_again();
+        me.sees_no("Could not be compared");
+        me.sees_no("Changed elsewhere too");
+    }
+});

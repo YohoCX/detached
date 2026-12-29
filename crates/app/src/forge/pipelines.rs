@@ -85,7 +85,7 @@ pub struct Pipelines {
     /// The last action's error.
     note: Option<String>,
     busy: bool,
-    run: Option<run::RunForm>,
+    run: Option<run::RunSheet>,
     /// What a form closed without Cancel had, for its next opening.
     left: Option<run::RunForm>,
     first_shown: bool,
