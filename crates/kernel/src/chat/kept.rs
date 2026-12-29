@@ -196,6 +196,8 @@ pub(super) struct Keeping {
     /// What the last run left was read, and is on its way into the queue.
     taken: bool,
     reading: bool,
+    /// A shelved draft was moved down by `open_past` for the box to pick up.
+    draft_taken: bool,
     /// Tells the copies of its files apart; a removed message gives its numbers away again.
     pub(super) copied: usize,
 }
@@ -418,12 +420,20 @@ impl Chat {
             let (own, shelf) = (self.ui_key(prefix), self.shelf(prefix, id));
             if let Some(mut value) = ui_state::value(&own, cx).cloned() {
                 // It does not go on by itself there.
-                value.as_object_mut().map(|kept| kept.remove("goes_on"));
+                if let Some(kept) = value.as_object_mut() {
+                    kept.remove("goes_on");
+                    kept.remove("cut");
+                }
                 forget(&shelf, cx);
                 ui_state::remove(&own, cx);
                 ui_state::set(&shelf, value, cx);
             }
         }
+    }
+
+    /// Whether a shelved draft was taken down for the box to load.
+    pub fn take_kept_draft(&mut self) -> bool {
+        std::mem::take(&mut self.kept.draft_taken)
     }
 
     /// Takes back what `put_by` left under `prefix`, unless something is there already.
@@ -433,12 +443,23 @@ impl Chat {
         let Some(shelf) = shelf.filter(|_| ui_state::value(&own, cx).is_none()) else {
             return false;
         };
-        let Some(value) = ui_state::value(&shelf, cx).cloned() else {
+        let Some(mut value) = ui_state::value(&shelf, cx).cloned() else {
             return false;
         };
+        if let Some(kept) = value.as_object_mut() {
+            kept.remove("cut");
+        }
         ui_state::remove(&shelf, cx);
         ui_state::set(&own, value, cx);
         true
+    }
+
+    pub(super) fn take_draft(&mut self, cx: &mut App) -> bool {
+        if self.take_down(DRAFT, cx) {
+            self.kept.draft_taken = true;
+            return true;
+        }
+        false
     }
 
     /// Puts by the queue under `from` for its conversation `id`, whose chat has another number now.
@@ -456,6 +477,9 @@ impl Chat {
     /// Brings back what waited when the app closed or the conversation went to History; a chat that
     /// was to go on by itself opens.
     pub(super) fn take_back(&mut self, cx: &mut Context<Self>) {
+        if self.take_draft(cx) {
+            cx.notify();
+        }
         if !self.is_mirror() && !self.kept.taken {
             let own = self.ui_key(QUEUE);
             let of = ui_state::value(&own, cx).and_then(|kept| kept["conversation"].as_str());

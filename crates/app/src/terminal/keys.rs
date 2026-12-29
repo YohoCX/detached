@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use gpui_kit::Keystroke;
 
 use super::ghostty::Mode;
+use crate::keymap::Platform;
 
 pub const KITTY_DISAMBIGUATE: u8 = 1 << 0;
 pub const KITTY_REPORT_EVENTS: u8 = 1 << 1;
@@ -20,7 +21,7 @@ enum EventKind {
 
 /// None for keys a terminal has no bytes for (Cmd chords, lone modifiers).
 pub fn bytes(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
-    encode(k, mode, EventKind::Press)
+    encode(k, mode, EventKind::Press, Platform::CURRENT)
 }
 
 /// Key-release bytes when the program asked for Kitty event reporting.
@@ -28,23 +29,39 @@ pub(super) fn release_bytes(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
     if mode.kitty_flags & KITTY_REPORT_EVENTS == 0 {
         return None;
     }
-    encode(k, mode, EventKind::Release)
+    encode(k, mode, EventKind::Release, Platform::CURRENT)
 }
 
-fn encode(k: &Keystroke, mode: Mode, ev: EventKind) -> Option<Vec<u8>> {
+fn encode(k: &Keystroke, mode: Mode, ev: EventKind, platform: Platform) -> Option<Vec<u8>> {
     if k.modifiers.platform {
         return None;
     }
     if mode.kitty_flags != 0 {
-        return encode_kitty(k, mode, ev);
+        return encode_kitty(k, mode, ev, platform);
     }
     if ev == EventKind::Release {
         return None;
     }
-    encode_legacy(k, mode)
+    encode_legacy(k, mode, platform)
 }
 
-fn encode_legacy(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
+/// On Windows AltGr arrives as Ctrl+Alt with printable text; emit it directly.
+fn windows_altgr(k: &Keystroke, platform: Platform) -> Option<&str> {
+    let m = &k.modifiers;
+    (platform == Platform::Windows && m.control && m.alt)
+        .then_some(k.key_char.as_deref())
+        .flatten()
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+}
+
+fn alt_text(k: &Keystroke) -> Option<&str> {
+    k.key_char
+        .as_deref()
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .or_else(|| single_char(&k.key).map(|_| k.key.as_str()))
+}
+
+fn encode_legacy(k: &Keystroke, mode: Mode, platform: Platform) -> Option<Vec<u8>> {
     let m = &k.modifiers;
     // xterm's modifier parameter: 1 + Shift 1, Alt 2, Ctrl 4.
     let p = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.control as u8;
@@ -69,6 +86,7 @@ fn encode_legacy(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
         "backspace" if m.control => alt(b"\x08"),
         "backspace" => alt(b"\x7f"),
         "space" if m.control => b"\0".to_vec(),
+        "space" if m.alt && !platform.is_mac() => b"\x1b ".to_vec(),
         "up" => letter('A', app),
         "down" => letter('B', app),
         "right" => letter('C', app),
@@ -84,14 +102,17 @@ fn encode_legacy(k: &Keystroke, mode: Mode) -> Option<Vec<u8>> {
         "pageup" => tilde(5),
         "pagedown" => tilde(6),
         f if f.len() > 1 && f.starts_with('f') => tilde(fkey_tilde(f)?),
-        key if m.control => alt(&[ctrl_byte(physical_ctrl(key)?)?]),
+        key if m.control => match windows_altgr(k, platform) {
+            Some(text) => text.as_bytes().to_vec(),
+            None => alt(&[ctrl_byte(physical_ctrl(key)?)?]),
+        },
         // Option composes characters on macOS, as in Terminal.app; Alt is Meta elsewhere.
-        _ if m.alt && !cfg!(target_os = "macos") => alt(k.key.as_bytes()),
+        _ if m.alt && !platform.is_mac() => alt(alt_text(k)?.as_bytes()),
         _ => k.key_char.as_ref()?.as_bytes().to_vec(),
     })
 }
 
-fn encode_kitty(k: &Keystroke, mode: Mode, ev: EventKind) -> Option<Vec<u8>> {
+fn encode_kitty(k: &Keystroke, mode: Mode, ev: EventKind, platform: Platform) -> Option<Vec<u8>> {
     let m = &k.modifiers;
     let flags = mode.kitty_flags;
     let disambiguate = flags & KITTY_DISAMBIGUATE != 0;
@@ -165,7 +186,7 @@ fn encode_kitty(k: &Keystroke, mode: Mode, ev: EventKind) -> Option<Vec<u8>> {
         "pageup" => tilde(5),
         "pagedown" => tilde(6),
         f if f.len() > 1 && f.starts_with('f') => tilde(fkey_tilde(f)?),
-        "space" => encode_kitty_space(m, mods, release, flags),
+        "space" => encode_kitty_space(m, mods, release, flags, platform),
         "shift" | "control" | "alt" => {
             if !report_all {
                 return None;
@@ -177,7 +198,7 @@ fn encode_kitty(k: &Keystroke, mode: Mode, ev: EventKind) -> Option<Vec<u8>> {
             };
             Some(csi_u(code, None, mods, release, flags, None))
         }
-        _ => encode_kitty_char(k, mods, release, flags),
+        _ => encode_kitty_char(k, mods, release, flags, platform),
     }
 }
 
@@ -186,6 +207,7 @@ fn encode_kitty_space(
     mods: u8,
     release: bool,
     flags: u8,
+    platform: Platform,
 ) -> Option<Vec<u8>> {
     let disambiguate = flags & KITTY_DISAMBIGUATE != 0;
     let report_all = flags & KITTY_REPORT_ALL != 0;
@@ -196,15 +218,26 @@ fn encode_kitty_space(
         None
     } else if m.control {
         Some(b"\0".to_vec())
+    } else if m.alt && !platform.is_mac() {
+        Some(b"\x1b ".to_vec())
     } else {
         Some(b" ".to_vec())
     }
 }
 
-fn encode_kitty_char(k: &Keystroke, mods: u8, release: bool, flags: u8) -> Option<Vec<u8>> {
+fn encode_kitty_char(
+    k: &Keystroke,
+    mods: u8,
+    release: bool,
+    flags: u8,
+    platform: Platform,
+) -> Option<Vec<u8>> {
     let m = &k.modifiers;
     let disambiguate = flags & KITTY_DISAMBIGUATE != 0;
     let report_all = flags & KITTY_REPORT_ALL != 0;
+    if let Some(text) = windows_altgr(k, platform) {
+        return (!release).then(|| text.as_bytes().to_vec());
+    }
     if m.control {
         let base = physical_ctrl(&k.key)?;
         if disambiguate || report_all {
@@ -233,8 +266,8 @@ fn encode_kitty_char(k: &Keystroke, mods: u8, release: bool, flags: u8) -> Optio
         if release {
             return None;
         }
-        if !cfg!(target_os = "macos") {
-            return Some([&b"\x1b"[..], k.key.as_bytes()].concat());
+        if !platform.is_mac() {
+            return Some([&b"\x1b"[..], alt_text(k)?.as_bytes()].concat());
         }
         return Some(k.key_char.as_ref()?.as_bytes().to_vec());
     }
@@ -632,6 +665,85 @@ mod tests {
     fn cmd_chords_have_no_bytes() {
         assert_eq!(key("cmd-c"), b"");
         assert_eq!(key_in("cmd-c", kitty(KITTY_DISAMBIGUATE)), b"");
+    }
+
+    #[test]
+    fn alt_and_windows_altgr_encode_across_platforms() {
+        let press = |k: &Keystroke, mode: Mode, p: Platform| encode(k, mode, EventKind::Press, p);
+        let rel = |k: &Keystroke, mode: Mode, p: Platform| encode(k, mode, EventKind::Release, p);
+        let stroke = |modifiers, key: &str, key_char: Option<&str>| Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: key_char.map(Into::into),
+        };
+        let (ev, dis) = (kitty(KITTY_REPORT_EVENTS), kitty(KITTY_DISAMBIGUATE));
+        let alt = Modifiers::alt();
+        let alt_shift = Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::none()
+        };
+        let ctrl_alt = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::none()
+        };
+        let alt_space = stroke(alt, "space", Some(" "));
+        let alt_shift_key = stroke(alt_shift, "shift", None);
+        let alt_shift_a = stroke(alt_shift, "a", Some("A"));
+        let alt_gt = stroke(alt_shift, ".", Some(">"));
+        let alt_a = stroke(alt, "a", None);
+        for p in [Platform::Linux, Platform::Windows] {
+            for mode in [Mode::default(), ev] {
+                assert_eq!(press(&alt_space, mode, p), Some(b"\x1b ".to_vec()));
+                assert_eq!(press(&alt_shift_key, mode, p), None);
+                assert_eq!(press(&alt_shift_a, mode, p), Some(b"\x1bA".to_vec()));
+                assert_eq!(press(&alt_gt, mode, p), Some(b"\x1b>".to_vec()));
+                assert_eq!(press(&alt_a, mode, p), Some(b"\x1ba".to_vec()));
+            }
+            assert_eq!(press(&alt_space, dis, p), Some(b"\x1b[32;3u".to_vec()));
+            assert_eq!(rel(&alt_space, ev, p), None);
+        }
+        assert_eq!(
+            press(
+                &stroke(alt, "space", Some("\u{00a0}")),
+                Mode::default(),
+                Platform::Mac
+            ),
+            Some("\u{00a0}".as_bytes().to_vec())
+        );
+        assert_eq!(
+            press(&stroke(alt, "a", Some("å")), ev, Platform::Mac),
+            Some("å".as_bytes().to_vec())
+        );
+        for (key, ch) in [
+            ("q", "@"),
+            ("7", "{"),
+            ("8", "["),
+            ("9", "]"),
+            ("0", "}"),
+            ("ß", "\\"),
+            ("<", "|"),
+            ("+", "~"),
+        ] {
+            let k = stroke(ctrl_alt, key, Some(ch));
+            for mode in [Mode::default(), dis, kitty(KITTY_REPORT_ALL)] {
+                assert_eq!(
+                    press(&k, mode, Platform::Windows),
+                    Some(ch.as_bytes().to_vec())
+                );
+            }
+            assert_eq!(rel(&k, ev, Platform::Windows), None);
+        }
+        let ctrl_alt_c = stroke(ctrl_alt, "c", Some("\x03"));
+        assert_eq!(
+            press(&ctrl_alt_c, Mode::default(), Platform::Windows),
+            Some(b"\x1b\x03".to_vec())
+        );
+        assert_eq!(
+            press(&ctrl_alt_c, dis, Platform::Windows),
+            Some(b"\x1b[99;7u".to_vec())
+        );
     }
 
     #[test]

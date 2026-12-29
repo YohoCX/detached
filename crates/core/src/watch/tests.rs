@@ -580,3 +580,49 @@ fn folders_renamed_moved_and_deleted_under_live_watches() {
     let b = t.after(|| t.commit("cur"));
     assert!(b.refs.contains_key(&t.path("cur")) && !b.repos.contains(&t.path("cur-wt")));
 }
+
+#[test]
+fn setting_the_same_watches_again_restores_a_dropped_watch() {
+    let t = T::new(&[]);
+    let other = t.sb.path("other");
+    let repo = other.join("a");
+    fs::create_dir_all(&repo).unwrap();
+    t.sb.git(&repo, &["init", "-q"]);
+    t.sb.commit(&repo, "f", "0\n", "c");
+    let repos = discover(
+        &[
+            t.sb.path("ws").display().to_string(),
+            other.display().to_string(),
+        ],
+        &[],
+    );
+    let a = repo.display().to_string();
+    let trees = [a.clone()];
+    t.w.set(&repos, &trees);
+    t.after(|| {});
+    let write = |text: &str| fs::write(repo.join("f"), text).unwrap();
+    assert_eq!(t.after(|| write("1\n")).repos, [a.clone()].into());
+
+    let prefix = canon(&other).unwrap();
+    let dropped: Vec<_> =
+        t.w.0
+            .state
+            .lock()
+            .unwrap()
+            .watched
+            .keys()
+            .filter(|p| p.starts_with(&prefix))
+            .cloned()
+            .collect();
+    assert!(!dropped.is_empty());
+    let mut notify = t.w.0.notify.lock().unwrap();
+    notify
+        .update_paths(dropped.iter().map(PathOp::unwatch).collect())
+        .unwrap();
+    drop(notify);
+    assert!(t.after(|| write("2\n")).repos.is_empty());
+
+    t.w.rearm(&repos, &trees, &BTreeSet::new(), &BTreeSet::new());
+    t.after(|| {});
+    assert_eq!(t.after(|| write("3\n")).repos, [a].into());
+}

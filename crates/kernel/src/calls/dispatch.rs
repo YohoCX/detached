@@ -73,8 +73,8 @@ pub(super) fn dispatch_write(
             crate::agents::open_terminal(cwd, id, install, scope, cx)
         }
         Call::EditFinish(edit) => {
-            let core = crate::core(cx).clone();
-            let workspace = scope.workspace.clone();
+            let (core, workspace) = (crate::core(cx).clone(), scope.workspace.clone());
+            let notify = !matches!(edit, detached_core::sessions::finish::Edit::Begin { .. });
             let done = blocking::run(cx, move || {
                 detached_core::sessions::finish::edit(&core, &workspace, edit)
             });
@@ -84,8 +84,8 @@ pub(super) fn dispatch_write(
                 || Err(crate::app_closed()),
                 async move |cx| {
                     let record = done.await?;
-                    if record.completed.is_some() {
-                        cx.update(|cx| crate::hooks::finish_completed(&ws, &record, cx));
+                    if notify || record.completed.is_some() {
+                        cx.update(|cx| finish_saved(&ws, &record, cx));
                     }
                     Ok(Reply::FinishRecord(record))
                 },
@@ -102,23 +102,7 @@ pub(super) fn dispatch_write(
             let done = proc::edit(cx, scope, repo, edit);
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
         }
-        Call::EditSharing(edit) => {
-            let repo = edit.repo().map(str::to_owned);
-            let core = crate::core(cx).clone();
-            let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
-            let scope = scope.clone();
-            crate::spawn_or(
-                cx,
-                || Err(crate::app_closed()),
-                async move |cx| {
-                    let result = done.await;
-                    if let Some(repo) = repo {
-                        cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo).detach());
-                    }
-                    result.map(|()| Reply::Written)
-                },
-            )
-        }
+        Call::EditSharing(edit) => edit_sharing(edit, scope, cx),
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
@@ -182,6 +166,43 @@ pub(super) fn dispatch_write(
         }
         _ => unreachable!("a write call was checked before dispatch"),
     }
+}
+
+fn finish_saved(ws: &str, record: &detached_core::sessions::finish::Record, cx: &mut App) {
+    if record.completed.is_some() {
+        crate::hooks::finish_completed(ws, record, cx);
+    }
+    crate::session::history_changed(cx);
+}
+
+fn edit_sharing(
+    edit: crate::sharing::SharingEdit,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let repo = edit.repo().map(str::to_owned);
+    let revoke = matches!(edit, crate::sharing::SharingEdit::Revoke(_));
+    let core = crate::core(cx).clone();
+    let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
+    let scope = scope.clone();
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let result = done.await;
+            cx.update(|cx| {
+                if let Some(repo) = repo {
+                    crate::invalidate::status_in(cx, &scope, &repo).detach();
+                    if result.is_ok() {
+                        crate::invalidate::process_definitions_changed(cx, &scope, &repo);
+                    }
+                } else if revoke && result.is_ok() {
+                    crate::invalidate::checks_changed(cx);
+                }
+            });
+            result.map(|()| Reply::Written)
+        },
+    )
 }
 
 fn stop_finish_agent(scope: &ScopeId, workset: &str, entry: &str, cx: &mut App) {
@@ -438,12 +459,15 @@ fn dispatch_repo_read(
         Call::CompareFiles { repo, base, target } => {
             files::compare(core, &repo, &base, target.as_deref())
         }
-        Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
-            paths
-                .iter()
-                .filter_map(|path| files::resolve(path, &places))
-                .collect(),
-        )),
+        Call::ResolveFiles { paths, places } => {
+            let home = core.home_dir();
+            Ok(Reply::OpenedFiles(
+                paths
+                    .iter()
+                    .filter_map(|path| files::resolve(path, &places, home.as_deref()))
+                    .collect(),
+            ))
+        }
         Call::AvailableFiles(mut files) => {
             files.retain(crate::nav::file_available);
             Ok(Reply::AvailableFiles(files))
@@ -625,7 +649,7 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
         Call::PreviewAcceptance(id) => review::preview(core, workspace, &id),
         Call::ReadLimits => detached_core::limits::Snapshot::load(core).map(Reply::Limits),
         Call::WorksetQuery(query) => worksets::query(core, workspace, query),
-        Call::ChatQuery(query) => chat::query(core, workspace, query),
+        Call::ChatQuery(query) => chat::query(core, workspace, query, &ctx.cancel),
         Call::CouncilHistory { repo, read_only } => crate::council::history(core, &repo, read_only)
             .map(|rounds| Reply::CouncilHistory(Box::new(rounds))),
         _ => unreachable!("a query call was checked before dispatch"),

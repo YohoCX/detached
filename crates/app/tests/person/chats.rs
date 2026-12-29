@@ -281,7 +281,7 @@ everywhere!(
         std::fs::remove_file(never).unwrap();
         me.goes_to("Retry payments");
         me.hears("From Claude");
-        me.key("enter");
+        me.press("Send now");
         me.hears("Both");
         me.hears("From Claude");
         me.sees_no("The transcript is unavailable.");
