@@ -37,11 +37,15 @@ impl DocKind for TaskDocs {
         };
         format!("doc.council-task.{repo}.{task}").into()
     }
-    fn title(&self, doc: &Doc, _: Option<&AnyView>, _: &App) -> SharedString {
+    fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString {
         let Doc::CouncilTask { task, .. } = doc else {
             unreachable!()
         };
-        task.clone().into()
+        let view = view.and_then(|v| v.clone().downcast::<TaskView>().ok());
+        let rounds = view.and_then(|v| v.read(cx).rounds.read(cx).value.as_ref());
+        rounds
+            .map_or_else(|| task.clone(), |r| finding::name_of(r, task))
+            .into()
     }
 }
 
@@ -278,6 +282,7 @@ impl TaskView {
             .track
             .as_ref()
             .filter(|_| rounds.next(&self.task).is_some());
+        let name = finding::name_of(rounds, &self.task);
         column()
             .flex_none()
             .min_w_0()
@@ -287,10 +292,10 @@ impl TaskView {
                 column()
                     .id("council.task.header")
                     .test_support()
-                    .aria_label(format!("{} · {facts}", self.task))
+                    .aria_label(format!("{name} · {facts}"))
                     .min_w_0()
                     .gap_0()
-                    .child(heading(self.task.clone()))
+                    .child(heading(name))
                     .child(tiny(facts).faint()),
             )
             .children(track.map(|track| self.looping(track, rounds, cx)))

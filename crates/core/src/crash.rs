@@ -25,11 +25,16 @@ pub fn save(config_dir: &Path, info: &PanicHookInfo) {
     let message = (payload.downcast_ref::<&str>().copied())
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
     let message = message.unwrap_or("(no message)");
-    // A panic unwinding into GPUI's `extern "C"` frames panics again there, with nothing to tell.
+    // The abort that follows has nothing to add, nor has a second panic on the way out: one
+    // unwinding into GPUI's `extern "C"` frames, say.
     if message.starts_with("panic in a function that cannot unwind")
-        && SAVED.load(Ordering::Relaxed)
+        || message.starts_with("panic in a destructor during cleanup")
     {
-        return;
+        #[cfg(unix)]
+        native::leave_abort();
+        if SAVED.load(Ordering::Relaxed) {
+            return;
+        }
     }
     SAVED.store(true, Ordering::Relaxed);
     let at = info.location().map_or("unknown".into(), |l| l.to_string());

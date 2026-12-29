@@ -730,3 +730,21 @@ fn a_change_is_told_as_saved_though_the_notes_of_it_are_not() {
     edit(&sb.state, &ws, &set.id, &items(vec![add("Parse")])).unwrap();
     assert_eq!(list(&sb.state, &ws, &set.id).unwrap().tasks.len(), 1);
 }
+
+#[test]
+fn a_call_made_again_links_to_the_task_it_made_before() {
+    let sb = Sandbox::new();
+    let (ws, set) = new_mission(&sb.state, None).unwrap();
+    let new = |title, receipt: &str, after: &[i64]| Item {
+        receipt: Some(receipt.into()),
+        after: Some(after.to_vec()),
+        ..add(title)
+    };
+    let first = new("Parse", "r1", &[]);
+    edit(&sb.state, &ws, &set.id, &items(vec![first.clone()])).unwrap();
+    let again = items(vec![first, new("Test", "r2", &[-1])]);
+    let list = edit(&sb.state, &ws, &set.id, &again).unwrap();
+    assert_eq!(ids(&list.tasks), [1, 2]);
+    assert_eq!(list.task(2).unwrap().after, [1]);
+    assert!(list.for_lead().tasks.iter().all(|t| t.receipt.is_none()));
+}

@@ -323,9 +323,9 @@ pub fn binary_path(data: &Path, sha256: &str) -> Result<PathBuf> {
 }
 
 mod binary;
-pub(super) use binary::PendingBinary;
 #[cfg(test)]
 use binary::ensure_binary;
+pub(super) use binary::{PendingBinary, ensure_binary_at};
 
 /// Removes cached `data/plugin-bins/*` entries that no installed plugin references.
 pub fn prune_binaries(state: &AppState) -> Result<()> {

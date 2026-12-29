@@ -195,6 +195,7 @@ impl AppState {
         // A failed move is retried at the next boot.
         let _ = crate::council::migrate::run(self);
         let _ = crate::settings::upgrade(self);
+        let _ = self.assign_ids();
         let _ = crate::settings::repo_defaults::upgrade(self);
         let _ = crate::secrets::adopt(self);
         let keymap_changed = crate::settings::move_chords(self).unwrap_or(false);
