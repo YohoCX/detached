@@ -1083,7 +1083,9 @@ fn dropping_app_during_manage_resolves_to_unknown(cx: &mut TestAppContext) {
     let foreground = cx.foreground_executor();
     let pipe = foreground.block_test(pipes.next()).unwrap();
     let _feed = host.update(|cx| crate::calls::serve_local(cx, pipe));
-    client.run_until_parked();
+    crate::wait_until(&mut client, |cx| {
+        remote.read(cx).state() == &LinkState::Online
+    });
     let task = client.read(|cx| remote.read(cx).manage(Command::Invite, cx));
     client.run_until_parked();
     drop(remote);

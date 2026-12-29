@@ -64,7 +64,7 @@ fn two() -> Person {
 /// Begins a mission in the repository `web` with `words`.
 fn begins(me: &mut Person, words: &str) {
     me.key("secondary-n");
-    me.press("web");
+    me.press_by("New branch", "web");
     me.key("secondary-n");
     me.types(words);
     me.key("enter");
@@ -500,7 +500,7 @@ fn a_branch_names_its_issue_in_each_window() {
             me.is_taken_to("Other");
         }
         me.key("secondary-n");
-        me.press(repo);
+        me.press_by("New branch", repo);
         me.key("secondary-n");
         me.types("Mend it\nfake: say Done");
         me.key("enter");
@@ -909,7 +909,7 @@ fn machines_actions_for_this_computer_act_locally_from_a_remote_window() {
 fn closing_a_window_while_a_chat_opens_does_not_hijack_another_window() {
     let me = &mut two();
     me.key("secondary-n");
-    me.press("web");
+    me.press_by("New branch", "web");
     me.key("secondary-n");
     me.types("Late mission\nfake: say Late");
     let busy = me.has_no_free_thread();

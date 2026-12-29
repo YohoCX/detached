@@ -2150,7 +2150,7 @@ fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended_or_lost_its_fo
 
     cx.update(|cx| chat::close(&back, cx));
     let away = format!("{repo}-away");
-    std::fs::rename(&repo, &away).unwrap();
+    wait_until(cx, |_| std::fs::rename(&repo, &away).is_ok());
     let gone = cx.read(|cx| scope.open_tab(cx, mission.workset.clone(), repo.clone(), n));
     cx.run_until_parked();
     let gone = executor.block_test(gone);

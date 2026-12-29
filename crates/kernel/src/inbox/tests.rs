@@ -2499,7 +2499,9 @@ fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut 
         )
         .unwrap();
 
-    let groups = cx.read(|cx| shell_peers(cx, tab.as_u64(), None).unwrap());
+    let of_tab = |cx: &App| shell_peers(cx, tab.as_u64(), None).unwrap();
+    crate::wait_until(cx, |cx| !of_tab(cx).is_empty());
+    let groups = cx.read(of_tab);
     assert_eq!(groups.len(), 1, "{groups:?}");
     assert_eq!(groups[0].from, lead_id);
     assert_eq!(groups[0].peers.len(), 1);
