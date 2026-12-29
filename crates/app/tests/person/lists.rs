@@ -171,6 +171,7 @@ fn the_list_of_workspaces_says_what_works_and_what_is_away() {
 everywhere!(a_mission_keeps_the_name_one_typed_and_left, |place| {
     let me = &mut begins_to(place, "Retry payments\nfake: say Payments wait", "{}");
     me.sees("Payments wait");
+    me.comes_back();
     me.menu_of("Retry payments");
     me.press("Rename");
     me.types("Pay again");

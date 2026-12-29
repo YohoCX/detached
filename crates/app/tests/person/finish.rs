@@ -3,8 +3,9 @@
 use std::fs;
 
 use detached_core::api;
-use detached_core::sessions;
 use detached_forge_fake::Status;
+use kernel::calls::EditSession;
+use kernel::workspace::Workspace;
 
 use crate::common::{self, mission::topic};
 use crate::hand::{Person, everywhere};
@@ -106,10 +107,13 @@ everywhere!(
         me.press("Edit");
         me.types("Wait longer. ");
         me.finds_written("Wait longer. ");
+        me.press_tab("Changes");
         me.goes_to("Home");
         me.restarts();
-        let topic = of.as_ref().unwrap();
-        sessions::archive(&me.sb.state, &topic.ws, &topic.set.id).unwrap();
+        me.stands_still();
+        let ends = EditSession::Archive(of.as_ref().unwrap().set.id.clone());
+        let ended = (me.cx).update(|_, cx| Workspace::get(cx).scope().edit_session(cx, ends));
+        me.cx.foreground_executor().block_test(ended).unwrap();
         me.sees("notes.txt is kept as a draft");
         me.press("Open");
         me.finds_written("Wait longer. ");

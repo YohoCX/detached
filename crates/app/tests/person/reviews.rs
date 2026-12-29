@@ -24,6 +24,10 @@ pub fn servers(place: Place, change: impl FnOnce(&mut Seed)) -> (Person, Forge, 
 /// Goes to the requests of both repositories; they have the same number and title.
 fn lists(me: &mut Person) {
     me.goes_to("More");
+    shows_all(me);
+}
+
+fn shows_all(me: &mut Person) {
     me.goes_to("Merge requests");
     me.press("github");
     me.press("All repos");
@@ -109,7 +113,7 @@ everywhere!(words_under_a_line_are_answered_and_settled, |place| {
 });
 
 everywhere!(words_on_a_request_wait_until_they_are_sent, |place| {
-    let (me, forge, _) = &mut servers(place, |_| ());
+    let (me, _forge, _) = &mut servers(place, |_| ());
     lists(me);
     me.press("github · #1");
     me.goes_into("The comment");
@@ -127,7 +131,7 @@ everywhere!(words_on_a_request_wait_until_they_are_sent, |place| {
     me.press("Select old line 3");
     me.finds_written("Why this");
     me.restarts();
-    me.goes_to("Merge requests");
+    shows_all(me);
     me.press("github · #1");
     me.finds_written("All in all");
     me.finds_written("Not yet");
@@ -142,12 +146,11 @@ everywhere!(words_on_a_request_wait_until_they_are_sent, |place| {
     me.press("Comment");
     me.comes_to("the comment stands", |look| look.answers("All in all"));
     me.restarts();
-    me.goes_to("Merge requests");
+    shows_all(me);
     me.press("github · #1");
     me.finds_written("Not yet");
     let look = me.stands_still();
     assert!(!look.holds("All in all"), "{}", look.describe());
-    drop(forge);
 });
 
 everywhere!(words_wait_while_a_request_is_changed, |place| {
