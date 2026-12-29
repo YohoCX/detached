@@ -641,6 +641,31 @@ impl Session {
             .store(true, Ordering::SeqCst);
     }
 
+    /// Why the last turn failed, never leaking an earlier turn's error.
+    pub fn failure_reason(&self) -> Option<String> {
+        if let Some(f) = &self.failure {
+            return Some(match f.cause {
+                Some(backend::Cause::OutOfExtraUsage) => self.spec.provider.out_of_extra_usage(),
+                _ => f.text.clone(),
+            });
+        }
+        let mut ends = 0;
+        for item in self.items.iter().rev() {
+            match item {
+                Item::End { .. } => {
+                    ends += 1;
+                    if ends > 1 {
+                        break;
+                    }
+                }
+                Item::User(_) => break,
+                Item::Error(said) => return Some(said.clone()),
+                _ => {}
+            }
+        }
+        None
+    }
+
     pub(crate) fn end_reason(&self) -> Option<String> {
         self.failure
             .as_ref()

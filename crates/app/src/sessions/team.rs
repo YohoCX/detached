@@ -54,9 +54,29 @@ pub(super) fn register(cx: &mut App) {
     panel::register_tool(cx, tool);
 }
 
+/// Workers and fixers at work in the mission, shared by the Agents tab badge and Mission panel.
+fn at_work(cards: &[Card], fixes: usize) -> usize {
+    cards
+        .iter()
+        .filter(|c| c.kind == CardKind::Worker && c.lane == Lane::Working)
+        .count()
+        + fixes
+}
+
+fn active_fix_count(cx: &App) -> usize {
+    let w = Workspace::get(cx);
+    let (scope, session) = (w.scope().id(), w.session_id());
+    fixes::all_in(scope, cx)
+        .filter(|fix| {
+            let f = fix.read(cx);
+            f.phase.active() && kernel::council::owner::fix_mission(scope, f, cx).0 == session
+        })
+        .count()
+}
+
 /// How many work now.
 fn badge(cx: &App) -> Option<Badge> {
-    let n = cards(cx).iter().filter(|c| c.lane == Lane::Working).count();
+    let n = at_work(&cards(cx), active_fix_count(cx));
     (n > 0).then_some(Badge::Count(n))
 }
 
@@ -78,7 +98,7 @@ fn leads(cx: &App) -> Vec<Card> {
 
 /// Whether anyone works or worked for the mission.
 pub(super) fn any(cx: &App) -> bool {
-    !cards(cx).is_empty()
+    !cards(cx).is_empty() || active_fix_count(cx) > 0
 }
 
 /// Follows everyone who works for the mission.
@@ -147,7 +167,7 @@ impl Members {
         let working_cards: Vec<_> = all.iter().filter(|c| c.lane == Lane::Working).collect();
         let waiting_cards: Vec<_> = all.iter().filter(|c| c.lane == Lane::NeedsYou).collect();
         let done_count = all.iter().filter(|c| c.lane == Lane::Done).count();
-        let working = working_cards.len() + fix_rows.len();
+        let working = at_work(&all, fix_rows.len());
         let waiting = waiting_cards.len();
         if working == 0 && waiting == 0 && done_count == 0 {
             return None;
@@ -520,5 +540,51 @@ impl Render for Team {
                     );
                 d.child(scroll("team.all", groups))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(kind: CardKind, lane: Lane) -> Card {
+        Card {
+            key: String::new(),
+            kind,
+            lane,
+            title: String::new(),
+            status: String::new(),
+            ended: None,
+            repo: None,
+            step: None,
+            ask: None,
+            detail_shown: None,
+            started: None,
+            tokens: 0,
+            usage: None,
+            report: None,
+            conversation: None,
+            conductor: None,
+        }
+    }
+
+    #[test]
+    fn at_work_counts_workers_and_fixers_and_excludes_councils() {
+        let council = CardKind::Council {
+            repo: String::new(),
+            task: String::new(),
+            run: String::new(),
+            active: 1,
+            total: 2,
+        };
+        let cards = [
+            card(CardKind::Worker, Lane::Working),
+            card(CardKind::Worker, Lane::NeedsYou),
+            card(CardKind::Worker, Lane::Done),
+            card(council, Lane::Working),
+            card(CardKind::Lead, Lane::Working),
+        ];
+        assert_eq!(at_work(&cards, 0), 1);
+        assert_eq!(at_work(&cards, 2), 3);
     }
 }

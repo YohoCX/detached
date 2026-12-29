@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::adapters::{self, CODEX, Cli};
+use crate::adapters::{self, CODEX};
 use crate::backend::{
     self, Account, Backend, Caps, Events, History, Kind, Mode, Opened, Past, Prompt, Setting, Spec,
     Update,
@@ -104,7 +104,7 @@ impl Backend for Codex {
             return Ok(());
         }
         let deadline = deadline(spec);
-        let (mut client, _, _) = connect(core, spec, None, deadline)?;
+        let (mut client, _, _, _) = connect(core, spec, None, deadline)?;
         client.call("thread/archive", json!({"threadId": id}), deadline)?;
         Ok(())
     }
@@ -120,14 +120,12 @@ fn connect(
     spec: &Spec,
     project: Option<(&Path, bool)>,
     deadline: Instant,
-) -> Result<(Transport, String, Option<String>)> {
+) -> Result<(Transport, String, Option<String>, Option<String>)> {
     let (cli, env) = adapters::installed_cli(core, &CODEX)?;
     let version = core.cli_version(&CODEX, &cli, &env, Some(deadline), false)?;
-    if let Cli::Old(need) = adapters::check_own_cli(&CODEX, None, &version) {
-        return Err(Error::Other(format!(
-            "Codex needs codex {need} or newer; this one is {version}"
-        )));
-    }
+    let catalog = adapters::stored(&core.data_dir);
+    let verdict = adapters::check_own_cli(&CODEX, catalog.as_ref(), &version);
+    let note = adapters::check_launch(&CODEX, verdict, &version, spec.kind)?;
     let mut vars = proc::env(CODEX.env, proc::parent(&env));
     spec.mark(&mut vars);
     if spec.local_git {
@@ -187,7 +185,7 @@ fn connect(
         deadline,
     )?;
     client.write(json!({"method": "initialized"}))?;
-    Ok((client, version.to_string(), gradle))
+    Ok((client, version.to_string(), gradle, note))
 }
 
 fn parse_mode(raw: &str, kind: Kind) -> Option<Mode> {
@@ -255,7 +253,7 @@ fn start(
             .ok_or_else(|| Error::Other("An untrusted Codex needs a sandbox.".into()))?;
         isolation::isolate(&cwd, &sandbox.deny_read)?;
     }
-    let (mut client, version, gradle) = connect(
+    let (mut client, version, gradle, note) = connect(
         core,
         spec,
         Some((&cwd, matches!(spec.kind, Kind::Chat | Kind::Untrusted))),
@@ -377,6 +375,7 @@ fn start(
         models: available,
         commands: Some(vec![]),
         account,
+        note,
         unread: replay.as_ref().is_some_and(Result::is_err),
         images: settings.images(&models),
         ..Opened::default()

@@ -4,12 +4,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use detached_core::adapters::{self, Cli, Config, LoginStatus, PROVIDERS};
+use detached_core::adapters::{self, Config, LoginStatus, PROVIDERS};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
     SharedString, Styled, Task, Window, prelude::FluentBuilder,
 };
-use kernel::agents::{Agents, Edit, Row, State};
+use kernel::agents::{Agents, Edit, Hindrance, Row};
 use kernel::calls::Scope;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -248,50 +248,38 @@ impl Page {
 /// What the row says of an agent that is on.
 fn state(r: &Row, a: &Agents, config: &Config) -> (String, Tone) {
     let p = r.provider;
-    if let State::Failed(e) = &r.state {
-        return (e.clone(), Tone::Bad);
-    }
-    let part = p.adapter().unwrap_or_default();
-    match r.state {
-        State::Downloading { received, total } => {
+    let version = r.cli.as_ref().and_then(|c| c.version.as_ref());
+    match a.hindrance(p, config) {
+        Some(Hindrance::Failed(e)) => (e, Tone::Bad),
+        Some(Hindrance::Downloading { received, total }) => {
+            let part = p.adapter().unwrap_or_default();
             let done = match total {
                 Some(t) if t > 0 => format!("{}%", received * 100 / t),
                 _ => human_bytes(received),
             };
-            return (format!("Downloading {part}: {done}"), Tone::Dim);
+            (format!("Downloading {part}: {done}"), Tone::Dim)
         }
-        State::Verifying => return (format!("Verifying {part}…"), Tone::Dim),
-        _ => {}
-    }
-    let Some(cli) = &r.cli else {
-        return match (a.loaded(), config.cli.get(p.id)) {
-            (false, _) => ("Looking for it…".into(), Tone::Dim),
-            (_, Some(path)) => (format!("Nothing at {path}"), Tone::Waits),
-            _ => ("Not installed".into(), Tone::Waits),
-        };
-    };
-    let Some(version) = &cli.version else {
-        let line = format!("{} printed no version", cli.path.display());
-        return (line, Tone::Waits);
-    };
-    match r.verdict(config, a.catalog.as_ref()) {
-        Some(Cli::Old(need)) => {
-            let line = format!("{version} is older than {need}: update {}", p.cli);
-            return (line, Tone::Waits);
+        Some(Hindrance::Verifying) => {
+            let part = p.adapter().unwrap_or_default();
+            (format!("Verifying {part}…"), Tone::Dim)
         }
-        Some(Cli::Blocked) => {
-            let line = format!("{version} does not work well here: update {}", p.cli);
-            return (line, Tone::Waits);
+        Some(Hindrance::Checking) => ("Looking for it…".into(), Tone::Dim),
+        Some(Hindrance::NoAdapter(part)) => match version {
+            Some(v) => (format!("{v} · needs {part}"), Tone::Waits),
+            None => (format!("Needs {part}"), Tone::Waits),
+        },
+        Some(Hindrance::LoggedOut) => match version {
+            Some(v) => (format!("{v} · Not logged in"), Tone::Waits),
+            None => ("Not logged in".into(), Tone::Waits),
+        },
+        Some(h) => (h.why(p), Tone::Waits),
+        None => {
+            let v = version.map_or_else(String::new, ToString::to_string);
+            match r.cli.as_ref().map(|c| c.login) {
+                Some(LoginStatus::LoggedIn) => (format!("{v} · Logged in"), Tone::Dim),
+                _ => (v, Tone::Dim),
+            }
         }
-        _ => {}
-    }
-    if config.adapter(p).is_some() && r.installed.current.is_none() {
-        return (format!("{version} · needs {part}"), Tone::Waits);
-    }
-    match cli.login {
-        LoginStatus::LoggedIn => (format!("{version} · Logged in"), Tone::Dim),
-        LoginStatus::LoggedOut => (format!("{version} · Not logged in"), Tone::Waits),
-        LoginStatus::Unknown => (version.to_string(), Tone::Dim),
     }
 }
 

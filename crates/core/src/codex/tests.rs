@@ -1450,3 +1450,54 @@ fn codex_is_told_of_the_skills_it_does_not_find_itself() {
     );
     assert!(!said.contains("silent"), "{said}");
 }
+
+#[test]
+fn a_codex_below_the_floor_or_blocked_warns_a_chat_and_refuses_a_participant() {
+    use crate::adapters::CliRule;
+    use crate::adapters::testutil::Fixture;
+
+    let (sb, _, spec) = setup();
+    let catalog = Fixture::new();
+    let rule = |min: &str, blocked: &[&str]| CliRule {
+        name: CODEX.cli.into(),
+        min_cli: Some(min.parse().unwrap()),
+        blocked_cli: blocked.iter().map(|v| v.parse().unwrap()).collect(),
+    };
+    let fetch = || adapters::fetch(&catalog.url(), &catalog.key, &sb.state.data_dir).unwrap();
+
+    catalog.publish_cli(1, &[rule("0.200.0", &[])]);
+    fetch();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    let note = opened.note.unwrap();
+    assert!(
+        note.contains("0.200.0 or newer")
+            && note.contains("0.166.0")
+            && note.contains("Installed agents"),
+        "{note}"
+    );
+    close(session, &rx);
+    let verifier = Spec::new(&CODEX, &spec.repo, Kind::Verifier);
+    let e = backend()
+        .open(&sb.state, &verifier, Box::new(|_| {}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("0.200.0 or newer"), "{e}");
+
+    catalog.publish_cli(2, &[rule("0.100.0", &["0.166.0"])]);
+    fetch();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    assert!(opened.note.is_some_and(|n| n.contains("0.166.0")));
+    close(session, &rx);
+    let mut participant = Spec::new(&CODEX, &spec.repo, Kind::Untrusted);
+    participant.sandbox = Some(seam::Sandbox {
+        tmp: Some(sb.path("isolated-blocked")),
+        ..seam::Sandbox::default()
+    });
+    let e = backend()
+        .open(&sb.state, &participant, Box::new(|_| {}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("blocked"), "{e}");
+}
