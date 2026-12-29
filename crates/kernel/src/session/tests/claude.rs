@@ -2259,3 +2259,28 @@ fn failing_plugin_server_raises_one_activity_notice(cx: &mut TestAppContext) {
     assert_eq!(cx.read(matches_broken), 1);
     core.stop_plugins();
 }
+
+#[gpui::test]
+fn agents_read_the_names_of_chats_and_first_words_where_there_is_none(cx: &mut TestAppContext) {
+    let f = boot(cx, &[]);
+    let (named, other) = (open(&f, Kind::Chat, cx), open(&f, Kind::Chat, cx));
+    turn(&named, "say hi", cx);
+    turn(&other, "say ho", cx);
+    let id = named.read_with(cx, |s, _| s.id.clone().unwrap());
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let done = cx.read(|cx| scope.retitle_chat(cx, id.clone(), "Payments".into()));
+    cx.foreground_executor().block_test(done).unwrap();
+    wait_until(cx, |cx| crate::chat::entry_title(&id, cx).is_some());
+    let said = call(
+        &other,
+        "detached_read",
+        json!({"query": "{ sessions { title } }"}),
+        cx,
+    );
+    let said = said["content"][0]["text"].as_str().unwrap();
+    assert!(
+        said.contains("Payments") && said.contains("say ho"),
+        "{said}"
+    );
+    assert!(!said.contains("say hi"), "{said}");
+}
