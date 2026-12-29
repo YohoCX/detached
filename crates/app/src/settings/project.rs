@@ -104,6 +104,17 @@ fn env_summary(envs: &Profiles) -> String {
 }
 
 impl Page {
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if let Some(env) = &self.default_env {
+            crate::seen::tell(env, seen, cx);
+        }
+        for views in self.exception_views.values() {
+            if let Some(env) = &views.env {
+                crate::seen::tell(env, seen, cx);
+            }
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
         if scope.id() != self.scope.id() {

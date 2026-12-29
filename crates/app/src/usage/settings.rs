@@ -46,15 +46,13 @@ const RATES: [(&str, &str); 4] = [
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let scope = Workspace::get(cx).scope().clone();
-        if let Some(settings) = Settings::entity_in(cx, scope.id()) {
-            cx.observe(&settings, |page: &mut Page, _, cx| {
-                if page.written || page.pending.as_ref() == Some(&page.saved_pricing(cx)) {
-                    page.pending = None;
-                }
-                cx.notify();
-            })
-            .detach();
-        }
+        Settings::observe_shown(cx, |page: &mut Page, cx| {
+            if page.written || page.pending.as_ref() == Some(&page.saved_pricing(cx)) {
+                page.pending = None;
+            }
+            cx.notify();
+        })
+        .detach();
         let seen = resource::named_for_view(
             cx,
             scope.clone(),

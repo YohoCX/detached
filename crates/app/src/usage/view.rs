@@ -59,7 +59,7 @@ pub enum Picked {
 #[derive(Clone, PartialEq, Eq)]
 enum Target {
     All,
-    One(ScopeId),
+    One(CallMachine),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,9 +233,28 @@ impl UsageView {
 
     /// The machines now; the one that is shown stays if it is there.
     pub fn set_machines(&mut self, machines: Vec<Machine>, cx: &mut Context<Self>) {
+        let same = self.machines.len() == machines.len()
+            && self
+                .machines
+                .iter()
+                .zip(&machines)
+                .all(|(old, new)| old.scope.id().machine == new.scope.id().machine);
+        if same {
+            let renamed = self
+                .machines
+                .iter()
+                .zip(&machines)
+                .any(|(old, new)| old.name != new.name);
+            self.machines = machines;
+            self.sync_links(cx);
+            if renamed {
+                cx.notify();
+            }
+            return;
+        }
         let reload = match &self.target {
             Target::All => true,
-            Target::One(id) => !machines.iter().any(|m| m.scope.id() == id),
+            Target::One(machine) => !machines.iter().any(|m| m.scope.id().machine == *machine),
         };
         if reload && matches!(self.target, Target::One(_)) {
             self.target = Target::All;
@@ -269,10 +288,10 @@ impl UsageView {
     fn selected_machines(&self) -> Vec<Machine> {
         match &self.target {
             Target::All => self.machines.clone(),
-            Target::One(id) => self
+            Target::One(machine) => self
                 .machines
                 .iter()
-                .find(|m| m.scope.id() == id)
+                .find(|m| m.scope.id().machine == *machine)
                 .or_else(|| self.machines.first())
                 .cloned()
                 .into_iter()
@@ -282,10 +301,10 @@ impl UsageView {
 
     fn fallback_scope(&self) -> Option<&Scope> {
         match &self.target {
-            Target::One(id) => self
+            Target::One(machine) => self
                 .machines
                 .iter()
-                .find(|m| m.scope.id() == id)
+                .find(|m| m.scope.id().machine == *machine)
                 .or_else(|| self.machines.first())
                 .map(|m| &m.scope),
             Target::All => self.machines.first().map(|m| &m.scope),
@@ -467,10 +486,10 @@ impl UsageView {
                 .chain(self.machines.iter().map(|m| m.name.clone()));
             let picked = match &self.target {
                 Target::All => 0,
-                Target::One(id) => self
+                Target::One(machine) => self
                     .machines
                     .iter()
-                    .position(|m| m.scope.id() == id)
+                    .position(|m| m.scope.id().machine == *machine)
                     .map_or(0, |i| i + 1),
             };
             select("usage.machine", "Machine", options)
@@ -483,7 +502,7 @@ impl UsageView {
                             n => v
                                 .machines
                                 .get(n - 1)
-                                .map_or(Target::All, |m| Target::One(m.scope.id().clone())),
+                                .map_or(Target::All, |m| Target::One(m.scope.id().machine.clone())),
                         };
                         v.report = None;
                         v.reload(cx);
@@ -543,7 +562,7 @@ impl UsageView {
         let (_, reviews, _) = self.reviews.as_ref()?;
         let here = match &self.target {
             Target::All => true,
-            Target::One(id) => Workspace::get(cx).scope().id().machine == id.machine,
+            Target::One(machine) => Workspace::get(cx).scope().id().machine == *machine,
         };
         if !here || !(self.asked || reviews.read(cx).any(cx)) {
             return None;
@@ -731,3 +750,6 @@ fn combine_reports(
     let report = merge_reports(&reports, prices);
     Ok((report, notes, session_idx, mission_idx))
 }
+
+#[cfg(test)]
+mod tests;

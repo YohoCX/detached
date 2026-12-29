@@ -102,8 +102,9 @@ pub(super) struct Archive {
     words: Entity<FieldState>,
     filter: missions::Filter,
     open: Option<reader::Open>,
-    /// The missions of the active workspace as last seen; a change reads the lines again.
-    seen: Vec<(String, String, Option<i64>)>,
+    /// The missions of the active workspace as last seen; a change in the same workspace reads the
+    /// lines again.
+    seen: Option<(ScopeId, Vec<(String, String, Option<i64>)>)>,
     shown: bool,
     _subs: [Subscription; 5],
 }
@@ -128,7 +129,7 @@ impl Archive {
             words,
             filter: missions::Filter::default(),
             open: None,
-            seen: vec![],
+            seen: None,
             shown: true,
         };
         view.sync(cx);
@@ -153,62 +154,66 @@ impl Archive {
             return;
         }
         let machines = machines(cx);
-        let ids = |machines: &[Machine]| {
-            machines
-                .iter()
-                .map(|m| m.scope.id().clone())
-                .collect::<Vec<_>>()
-        };
-        if ids(&machines) != ids(&self.machines()) {
-            self.shelves = machines
-                .iter()
-                .map(|machine| {
-                    let record = resource::named_for_view(
-                        cx,
-                        machine.scope.clone(),
-                        "ledger".into(),
-                        kernel::session::history_policy(),
-                        vec![On::ChatHistory, On::Turns],
-                        kernel::session::missions_of,
-                    );
-                    Shelf {
-                        machine: machine.clone(),
-                        record: Interest::observe_view(record, true, Self::prune_filter, cx),
+        let mut old = std::mem::take(&mut self.shelves);
+        self.shelves = machines
+            .into_iter()
+            .map(|machine| {
+                let id = machine.scope.id();
+                if let Some(at) = old
+                    .iter()
+                    .position(|s| s.machine.scope.id().machine == id.machine)
+                {
+                    let mut shelf = old.remove(at);
+                    let keep = id.is_local()
+                        || shelf.machine.scope.id() == id
+                        || Remote::get(shelf.machine.scope.id(), cx).is_some();
+                    if keep {
+                        shelf.machine = machine;
+                        return shelf;
                     }
-                })
-                .collect();
-        } else {
-            for (shelf, machine) in self.shelves.iter_mut().zip(machines) {
-                shelf.machine.name = machine.name;
-            }
-        }
-        let sets = Workspace::get(cx).sessions().iter();
-        let seen: Vec<_> = sets
+                }
+                let record = resource::named_for_view(
+                    cx,
+                    machine.scope.clone(),
+                    "ledger".into(),
+                    kernel::session::history_policy(),
+                    vec![On::ChatHistory, On::Turns],
+                    kernel::session::missions_of,
+                );
+                Shelf {
+                    machine,
+                    record: Interest::observe_view(record, false, Self::prune_filter, cx),
+                }
+            })
+            .collect();
+        let w = Workspace::get(cx);
+        let seen: Vec<_> = w
+            .sessions()
+            .iter()
             .map(|s| (s.id.clone(), s.name.clone(), s.archived))
             .collect();
-        if self.seen != seen {
-            if !self.seen.is_empty() {
+        let next = (w.scope().id().clone(), seen);
+        if self.seen.as_ref() != Some(&next) {
+            if let Some((was_scope, was_seen)) = &self.seen
+                && *was_scope == next.0
+            {
                 self.reload(cx);
+                let stands = |all: &[(String, String, Option<i64>)], id: &str, archived| {
+                    all.iter()
+                        .any(|(at, _, when)| at == id && when.is_some() == archived)
+                };
+                // A mission brought back is worked in, not read.
+                self.open.take_if(|open| {
+                    open.mission
+                        .as_ref()
+                        .is_some_and(|id| stands(was_seen, id, true) && stands(&next.1, id, false))
+                });
             }
-            let stands = |all: &[(String, String, Option<i64>)], id: &str, archived| {
-                all.iter()
-                    .any(|(at, _, when)| at == id && when.is_some() == archived)
-            };
-            // A mission brought back is worked in, not read.
-            self.open.take_if(|open| {
-                open.mission
-                    .as_ref()
-                    .is_some_and(|id| stands(&self.seen, id, true) && stands(&seen, id, false))
-            });
-            self.seen = seen;
+            self.seen = Some(next);
         }
         self.sync_open(cx);
         self.prune_filter(cx);
         cx.notify();
-    }
-
-    fn machines(&self) -> Vec<Machine> {
-        self.shelves.iter().map(|s| s.machine.clone()).collect()
     }
 
     fn reload(&self, cx: &mut App) {
@@ -254,7 +259,6 @@ fn reach(id: &ScopeId, cx: &App) -> Option<Scope> {
 /// Standalone Usage page (and float), keeping machine sync and chat/mission drill-in.
 pub(super) struct UsagePage {
     usage: Entity<UsageView>,
-    machine_ids: Vec<ScopeId>,
     seen: bool,
     _subs: [Subscription; 4],
 }
@@ -262,7 +266,6 @@ pub(super) struct UsagePage {
 impl UsagePage {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let list = machines(cx);
-        let machine_ids: Vec<_> = list.iter().map(|m| m.scope.id().clone()).collect();
         let usage = cx.new(|cx| UsageView::new(list, window, cx));
         let hosts = crate::remote::Hosts::global(cx);
         let subs = [
@@ -276,7 +279,6 @@ impl UsagePage {
         ];
         Self {
             usage,
-            machine_ids,
             seen: true,
             _subs: subs,
         }
@@ -298,13 +300,7 @@ impl UsagePage {
             return;
         }
         let list = machines(cx);
-        let ids: Vec<_> = list.iter().map(|m| m.scope.id().clone()).collect();
-        if ids != self.machine_ids {
-            self.machine_ids = ids;
-            self.usage.update(cx, |u, cx| u.set_machines(list, cx));
-        } else {
-            self.usage.update(cx, |u, cx| u.sync_links(cx));
-        }
+        self.usage.update(cx, |u, cx| u.set_machines(list, cx));
     }
 }
 
@@ -412,5 +408,98 @@ impl Render for Archive {
                 .min_h_0()
                 .child(list.child(self.missions(window, cx))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use detached_core::git::testutil::Sandbox;
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    fn wait(cx: &mut gpui_kit::VisualTestContext, mut ready: impl FnMut(&App) -> bool) {
+        let started = Instant::now();
+        while !cx.read(&mut ready) {
+            assert!(
+                started.elapsed() < detached_core::testutil::scaled(Duration::from_secs(15)),
+                "timed out waiting for archive"
+            );
+            let tick = cx.executor().timer(Duration::from_millis(10));
+            cx.foreground_executor().block_test(tick);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn switching_local_workspaces_keeps_ledger_shelves(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let ws1 = sb.state.save_workspace("First".into(), None).unwrap();
+        let ws2 = sb.state.save_workspace("Second".into(), None).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::actions::init(cx);
+            kernel::ui_state::install(Default::default(), cx);
+            cx.set_global(kernel::plugins::CatalogSource {
+                url: String::new(),
+                key: String::new(),
+            });
+            kernel::init(Arc::new(state), cx);
+            crate::register(cx);
+        });
+        kernel::wait_until(cx, |cx| {
+            Settings::global(cx).read(cx).revision().is_some()
+                && !kernel::invalidate::rescanning(cx)
+                && Workspace::get(cx).id().is_some()
+        });
+
+        let (base, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Archive::new(window, cx));
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let archive =
+            cx.update(|_, cx| base.read(cx).view().clone().downcast::<Archive>().unwrap());
+        wait(cx, |cx| {
+            archive
+                .read(cx)
+                .shelves
+                .first()
+                .and_then(|s| s.record.read(cx).at)
+                .is_some()
+        });
+        let (record_id, at_before, other) = cx.read(|cx| {
+            let shelf = &archive.read(cx).shelves[0];
+            let next = if Workspace::get(cx).id() == Some(ws1.as_str()) {
+                ws2.clone()
+            } else {
+                ws1.clone()
+            };
+            (
+                shelf.record.resource().entity_id(),
+                shelf.record.read(cx).at,
+                next,
+            )
+        });
+
+        cx.update(|_, cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx));
+        });
+        wait(cx, |cx| {
+            Workspace::get(cx).id() == Some(other.as_str()) && !kernel::invalidate::rescanning(cx)
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let shelf = &archive.read(cx).shelves[0];
+            assert_eq!(shelf.record.resource().entity_id(), record_id);
+            assert_eq!(shelf.record.read(cx).at, at_before);
+            assert_eq!(shelf.machine.scope.id().workspace, other);
+        });
+        cx.update(|_, cx| kernel::end(cx));
     }
 }
