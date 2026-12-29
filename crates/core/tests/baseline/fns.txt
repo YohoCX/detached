@@ -4,7 +4,7 @@ crates/app/src/council/timeline.rs layout 137
 crates/app/src/remote.rs install_inner 141
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/terminal/view.rs render 135
-crates/core/src/claude.rs start_in 154
+crates/core/src/claude.rs start_in 134
 crates/core/src/codex.rs start 160
 crates/core/src/council.rs import 139
 crates/core/src/council/graphs.rs read_graphs 137
