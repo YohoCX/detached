@@ -201,6 +201,34 @@ fn a_shortcut_for_council_survives_startup_migration() {
 }
 
 #[test]
+fn back_and_a_closed_tab_leave_the_keyboard_in_what_one_sees() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.goes_to("Repositories");
+    me.key(BACK);
+    me.types("half ");
+    me.finds_written("half ");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.key("secondary-w");
+    me.sees("Pick a file in the tree.");
+    me.key("down");
+    me.key("enter");
+    me.comes_to("the tree has no keyboard", |look| {
+        !look.says("Pick a file in the tree.")
+    });
+    me.press("Wide");
+    me.key("secondary-t");
+    me.key("secondary-t");
+    me.key("secondary-w");
+    me.sees("Pick a file in the tree.");
+    me.press("Back to the chat");
+    me.finds_written("half ");
+}
+
+#[test]
 fn what_lay_over_the_page_gives_the_keyboard_back() {
     let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
     me.goes_to("api work");

@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
-use kit::basis::{Icon, column, row, small};
+use kit::basis::{Icon, column, on_escape, row, small};
 use kit::controls::{AreaState, FieldEvent, button, field, go_on, icon_button, tip};
 use kit::diff::{Line, Side, diff};
 use kit::patterns::empty;
@@ -35,6 +35,8 @@ pub(super) struct Pane {
     at: Option<Line>,
     hovered: Option<Line>,
     draft: Option<Draft>,
+    /// What was written where Escape closed the field.
+    left: Option<(Anchor, String)>,
     _patch: [Subscription; 2],
 }
 
@@ -51,6 +53,7 @@ impl Pane {
             at: None,
             hovered: None,
             draft: None,
+            left: None,
         }
     }
 
@@ -121,12 +124,15 @@ impl Pane {
             return;
         };
         self.keep(cx);
-        let before = notes::on(&anchor, cx).map_or_else(String::new, |note| note.body);
+        let left = self.left.take().filter(|(at, _)| *at == anchor);
+        let before = left
+            .map(|(_, words)| words)
+            .or_else(|| Some(notes::on(&anchor, cx)?.body));
         let words = cx.new(|cx| {
             AreaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("What should change here?")
-                .default_value(before)
+                .default_value(before.unwrap_or_default())
         });
         go_on(&words, window, cx);
         let _events = cx.subscribe_in(&words, window, |this, _, e: &FieldEvent, window, cx| {
@@ -135,8 +141,7 @@ impl Pane {
             } = e
             {
                 this.keep(cx);
-                let lines = this.patch.read(cx).state.focus_handle(cx);
-                window.focus(&lines, cx);
+                this.focus_lines(window, cx);
             }
         });
         self.draft = Some(Draft {
@@ -145,6 +150,19 @@ impl Pane {
             words,
             _events,
         });
+        cx.notify();
+    }
+
+    fn focus_lines(&self, window: &mut Window, cx: &mut App) {
+        let lines = self.patch.read(cx).state.focus_handle(cx);
+        window.focus(&lines, cx);
+    }
+
+    /// Closes the field; what is written waits there for the next time.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = |draft: Draft| (draft.anchor, draft.words.read(cx).value().to_string());
+        self.left = self.draft.take().map(words);
+        self.focus_lines(window, cx);
         cx.notify();
     }
 
@@ -282,28 +300,35 @@ impl Pane {
 
 /// The field of a note with its acts.
 fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement + use<> {
-    let (keep, leave) = (pane.clone(), pane.clone());
-    column()
+    let (keep, drop, leave) = (pane.clone(), pane.clone(), pane.clone());
+    let place = on_escape(column(), move |window, cx| {
+        leave.update(cx, |pane, cx| pane.leave(window, cx));
+        true
+    });
+    place
         .p(space::SM)
         .gap(space::SM)
         .child(field("changes.note", words, "A note on this line"))
         .child(
             row()
                 .justify_end()
-                .child(
-                    button("changes.note.cancel", "Cancel")
-                        .quiet()
-                        .on_click(move |_, _, cx| {
-                            leave.update(cx, |pane, cx| {
-                                pane.draft = None;
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
-                    button("changes.note.keep", "Add the note")
-                        .on_click(move |_, _, cx| keep.update(cx, Pane::keep)),
-                ),
+                .child(button("changes.note.cancel", "Cancel").quiet().on_click(
+                    move |_, window, cx| {
+                        drop.update(cx, |pane, cx| {
+                            pane.draft = None;
+                            pane.focus_lines(window, cx);
+                            cx.notify();
+                        });
+                    },
+                ))
+                .child(button("changes.note.keep", "Add the note").on_click(
+                    move |_, window, cx| {
+                        keep.update(cx, |pane, cx| {
+                            pane.keep(cx);
+                            pane.focus_lines(window, cx);
+                        });
+                    },
+                )),
         )
 }
 

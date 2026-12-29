@@ -1,9 +1,9 @@
 use detached_core::types::{self, MrAction};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    div, prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
@@ -132,7 +132,7 @@ impl Thread {
         })
     }
 
-    fn saved_draft(&self, cx: &gpui_kit::App) -> Option<String> {
+    fn saved_draft(&self, cx: &App) -> Option<String> {
         let key = self.draft_key()?;
         self.page
             .upgrade()?
@@ -197,6 +197,12 @@ impl Thread {
         } else {
             self.cancel(window, cx);
         }
+        self.focus_page(window, cx);
+    }
+
+    fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        let page = |page: &mut MrPage, cx: &mut Context<MrPage>| page.focus_list(window, cx);
+        self.page.update(cx, page).ok();
     }
 
     /// Closes a reply or a draft; the general box only empties.
@@ -253,6 +259,7 @@ impl Thread {
             .unwrap_or(false)
         {
             self.cancel(window, cx);
+            self.focus_page(window, cx);
         }
     }
 
@@ -262,6 +269,12 @@ impl Thread {
             return;
         };
         self.busy = true;
+        // The button is grey while it is busy, and would lose the keyboard.
+        let text = (self.text.as_ref()).filter(|_| close && self.closes());
+        let text = text.map(|(text, _)| text.read(cx).focus_handle(cx));
+        if let Some(text) = &text {
+            window.focus(text, cx);
+        }
         cx.notify();
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let ok = done.await;
@@ -269,6 +282,9 @@ impl Thread {
                 this.busy = false;
                 if ok && close {
                     this.cancel(window, cx);
+                    if text.is_some_and(|text| text.is_focused(window)) {
+                        this.focus_page(window, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -302,7 +318,10 @@ impl Thread {
             )
             .quiet()
             .disabled(self.busy)
-            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.cancel(window, cx);
+                this.focus_page(window, cx);
+            }))
         });
         let queue = self.queueable.then(|| {
             button("thread.queue", "Add to review")

@@ -408,6 +408,10 @@ impl MrPage {
 }
 
 impl MrPage {
+    pub(super) fn focus_list(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.list, cx);
+    }
+
     /// A list with what is picked in it: at its right when there is room, else under it.
     /// The arrows go from the row `at` to the next one.
     fn beside(

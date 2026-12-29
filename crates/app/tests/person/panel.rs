@@ -64,6 +64,10 @@ everywhere!(a_task_waits_until_agents_may_work_there, |place| {
     let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
     me.press("Retry payments");
     me.press("Add a task");
+    me.key("escape");
+    me.types("By hand");
+    me.finds_written("By hand");
+    me.press("Add a task");
     me.types("Parse");
     me.key("enter");
     me.sees("Agents may not work here");
@@ -145,7 +149,12 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.press_by("api", "retry.rs");
     me.moves_over("1 added, 1 removed", "Write a note");
     me.press("Write a note");
-    me.types("Cap it at");
+    me.types("Cap it");
+    me.key("escape");
+    me.comes_to("the field stayed", |l| l.buttons("Add the note") == 0);
+    me.moves_over("1 added, 1 removed", "Write a note");
+    me.press("Write a note");
+    me.types(" at");
     me.press("Add the note");
     me.press_by("Remove", "Edit");
     me.types(" a minute");

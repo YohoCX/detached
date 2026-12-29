@@ -308,9 +308,7 @@ pub(crate) fn hide(window: &mut Window, cx: &mut App) {
     }
     super::save_current(cx);
     super::sync_chat_visibility(cx);
-    if !super::focus_chat(window, cx) {
-        panes::focus_half(0, window, cx);
-    }
+    super::focus_seen(window, cx);
     window.refresh();
 }
 
@@ -503,8 +501,8 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
         if was_focused {
             if is_open(cx) {
                 focus(window, cx);
-            } else if !super::focus_chat(window, cx) {
-                panes::focus_half(0, window, cx);
+            } else {
+                super::focus_seen(window, cx);
             }
         }
         super::sync_chat_visibility(cx);

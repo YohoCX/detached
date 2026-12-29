@@ -13,7 +13,7 @@ use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, brings, row, small, spinner_in};
+use kit::basis::{Icon, brings, on_escape, row, small, spinner_in};
 use kit::controls::{
     Button, FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
     icon_button, item, mark, menu,
@@ -21,8 +21,8 @@ use kit::controls::{
 use kit::patterns::{ListRow, Section, list_row, movable, section};
 use kit::tokens::{ICON_SMALL, space};
 
-use super::Mission;
 use super::facts::set;
+use super::{Mission, focus_seen};
 use crate::{chat, settings, util, waiting};
 
 /// What the field is for.
@@ -152,6 +152,7 @@ impl Tasks {
         let words = state.read(cx).value().trim().to_owned();
         if words.is_empty() {
             self.field = None;
+            focus_seen(window, cx);
             cx.notify();
             return;
         }
@@ -162,6 +163,7 @@ impl Tasks {
             }
             Writes::Tell(id) => {
                 self.field = None;
+                focus_seen(window, cx);
                 edit(Edit::tell(id, words), cx);
             }
         }
@@ -189,7 +191,12 @@ impl Tasks {
     fn line(&mut self, scroll: &ScrollHandle) -> Option<AnyElement> {
         let opened = std::mem::take(&mut self.opened);
         let (_, state, _) = self.field.as_ref()?;
-        let line = div()
+        // An empty field goes once the keyboard has left it.
+        let line = on_escape(div(), |window, cx| {
+            focus_seen(window, cx);
+            true
+        });
+        let line = line
             .relative()
             .px(space::SM)
             .py(space::XS)

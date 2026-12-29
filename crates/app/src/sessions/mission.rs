@@ -36,7 +36,7 @@ use kit::tokens::space;
 use super::state::agents_work;
 use super::team::councils::Councils;
 use super::{checks, team};
-use crate::dock::{self, DocKind, chat_comes, chat_in_sight};
+use crate::dock::{self, DocKind, chat_comes, chat_in_sight, focus_seen};
 use crate::pages::Badge;
 use facts::{Facts, set};
 use next::{Act, Next};

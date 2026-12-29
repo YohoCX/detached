@@ -154,8 +154,8 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
     let focused = held::closed(tab, window, cx);
     super::persist_key(&key, cx);
     if key == layout_key(cx) {
-        if focused {
-            focus(window, cx);
+        if focused && !focus(window, cx) {
+            super::focus_seen(window, cx);
         }
         super::sync_chat_visibility(cx);
         window.refresh();
