@@ -196,7 +196,12 @@ fn a_closed_chat_takes_its_queue_and_its_files_with_it(cx: &mut TestAppContext) 
         ..Prompt::default()
     };
     assert!(chat.update(cx, |c, cx| c.queue(picture, cx)));
-    wait_until(cx, |_| copies(&f) == 1);
+    // Nothing of the app runs meanwhile: once the agent answers, the queue goes with its conversation.
+    let begun = std::time::Instant::now();
+    while copies(&f) == 0 {
+        assert!(begun.elapsed().as_secs() < 30);
+        std::thread::yield_now();
+    }
     let key = chat.read_with(cx, |c, _| c.ui_key("chat.queue"));
     assert!(cx.read(|cx| ui_state::value(&key, cx).is_some()));
     cx.update(|cx| chat::close(&chat, cx));

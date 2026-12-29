@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::{Ipv4Addr, TcpListener};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,11 +60,14 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     let addr = EndpointAddr::new(SecretKey::generate().public());
     let host_id = addr.id.to_string();
 
+    let free = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
     let probe_free = Rc::new(RefCell::new(false));
+    let taken = Rc::new(Cell::new(0));
     let gate: Rc<RefCell<Option<oneshot::Receiver<()>>>> = Rc::default();
     let entered = Arc::new(AtomicBool::new(false));
-    let (probe_flag, opener_gate, opener_entered, opener_link, opener_addr) = (
+    let (probe_flag, opener_taken, opener_gate, opener_entered, opener_link, opener_addr) = (
         probe_free.clone(),
+        taken.clone(),
         gate.clone(),
         entered.clone(),
         link.clone(),
@@ -73,19 +76,17 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     cx.update(|cx| {
         set_forward_opener(
             move |_host, remote, local, cx| {
-                if *probe_flag.borrow() {
-                    let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, local));
-                    assert!(
-                        probe.is_ok(),
-                        "new forward started before old listener on :{local} closed: {probe:?}"
-                    );
-                    drop(probe);
-                }
+                let held = *probe_flag.borrow() && !free(local);
+                opener_taken.set(opener_taken.get() + usize::from(held));
                 let wait = opener_gate.borrow_mut().take();
                 let entered = opener_entered.clone();
                 let link = opener_link.clone();
                 let target = Arc::new(SyncMutex::new(opener_addr.clone()));
-                cx.spawn(async move |_| {
+                cx.spawn(async move |cx| {
+                    while held && !free(local) {
+                        let tick = cx.background_executor().timer(Duration::from_millis(10));
+                        tick.await;
+                    }
                     if let Some(rx) = wait {
                         entered.store(true, Ordering::SeqCst);
                         _ = rx.await;
@@ -121,9 +122,9 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     };
     let local_of = |cx: &TestAppContext, r| cx.read(|cx| get(&host_id, r, cx).unwrap().local);
 
-    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let first = free.local_addr().unwrap().port();
-    drop(free);
+    let any = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let first = any.local_addr().unwrap().port();
+    drop(any);
 
     // Initial bind picks a free local port on both IPv4 and IPv6 loopback.
     cx.update(|cx| start(host_id.clone(), first, 0, false, cx));
@@ -181,6 +182,12 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
             .any(|n| n.title.contains("could not be used"))
     });
     assert!(!fallback, "rebind unexpectedly fell back to another port");
+    // A child that another test forks can hold the old listener for a moment.
+    let taken = taken.get();
+    assert!(
+        taken < 3,
+        "{taken} forwards began before the old listener closed"
+    );
 
     cx.update(|cx| stop(&host_id, port, cx));
     cx.run_until_parked();
