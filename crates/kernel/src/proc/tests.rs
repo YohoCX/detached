@@ -90,6 +90,7 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
         Edit::Save {
             name: def.name.clone(),
             def: def.clone(),
+            was: None,
         },
     )
     .unwrap();

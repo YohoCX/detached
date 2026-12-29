@@ -13,11 +13,23 @@ use crate::calls::ScopeId;
 
 #[derive(Serialize, Deserialize)]
 pub enum Edit {
-    Create { name: String, def: Definition },
-    Save { name: String, def: Definition },
+    Create {
+        name: String,
+        def: Definition,
+    },
+    Save {
+        name: String,
+        def: Definition,
+        /// The definition `def` was made from; a computer on 0.11.3 sends none.
+        #[serde(default)]
+        was: Option<Definition>,
+    },
     CreateCheck(Candidate),
     Delete(String),
-    Control { name: String, op: Op },
+    Control {
+        name: String,
+        op: Op,
+    },
 }
 
 pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> Task<Result<()>> {
@@ -37,10 +49,19 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
             let repo = repo.clone();
             blocking::run(cx, move || processes::create(&core, (&*ws, &repo), &def))
         }
-        Edit::Save { name, mut def } => {
+        Edit::Save {
+            name,
+            mut def,
+            mut was,
+        } => {
+            // Names do not travel in a definition.
+            was.iter_mut().for_each(|was| was.name = name.clone());
             def.name = name;
             let repo = repo.clone();
-            blocking::run(cx, move || processes::save(&core, (&*ws, &repo), &def))
+            blocking::run(cx, move || match was {
+                Some(was) => processes::change(&core, (&*ws, &repo), &was, &def),
+                None => processes::save(&core, (&*ws, &repo), &def),
+            })
         }
         Edit::CreateCheck(candidate) => {
             let repo = repo.clone();

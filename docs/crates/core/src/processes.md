@@ -22,7 +22,8 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
   unchosen default of 0.11.3, but `off` on the wire, the word a computer on 0.11.3 knows.
 - `Entry { name, item, def }`: a listed definition; `def` is `Unusable` when it does not load:
   not accepted yet, or broken and why, in one line.
-- `list(state, repo)`, `get(state, repo, name)`, `save(state, repo, def)`, `remove(state, repo, name)`.
+- `list(state, repo)`, `get(state, repo, name)`, `save(state, repo, def)`, `remove(state, repo, name)`;
+  `change(state, repo, was, def)` is a `save` refused when the definition is no longer `was`.
 - `check(def)`: name of letters, digits, `.`, `_`, `-` not starting with `.`; a command; a folder
   inside the repo; a valid `ready`.
 - `start(state, repo, def, out)` runs it; `start_local` is a task's run: no Git transports, a
@@ -36,7 +37,7 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
 1. `list` takes the repo store's non-overridden `processes` items ending in `.toml`; one not yet
    accepted, changed while read, or a folder reports why instead of loading.
 2. `save` checks; an existing item must be accepted and is overwritten in place, its hash
-   remembered; a new one goes to the kind's default scope through `RepoStore::write`.
+   remembered; a new one goes to the kind's default scope; the store's lock is held from the reading on.
 3. `start_run` (`processes.rs:217`) checks again, loads the profile's values, needs the folder,
    and runs `sh -c <command>` there.
 4. The env, later wins: the login shell's env, `PATH`, the display env (unset where empty), core's

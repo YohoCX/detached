@@ -223,11 +223,38 @@ pub fn create<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -
 
 /// Writes `def` over the one of its name, or as a new item where the repo's Sharing page puts them.
 pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> Result<()> {
-    let repo = repo.into();
+    put(state, repo.into(), None, def)
+}
+
+/// Writes `def`, made from `was`, unless somebody changed the definition since.
+pub fn change<'a>(
+    state: &AppState,
+    repo: impl Into<At<'a>>,
+    was: &Definition,
+    def: &Definition,
+) -> Result<()> {
+    put(state, repo.into(), Some(was), def)
+}
+
+fn put(state: &AppState, repo: At, was: Option<&Definition>, def: &Definition) -> Result<()> {
     crate::knowledge::require_writable(state, repo.path)?;
     let files = definition_file(def)?;
     let store = RepoStore::open(state, repo.path)?;
     let name = format!("{}{EXT}", def.name);
+    let lock = state.locks.get(&store.local);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(was) = was {
+        match entry(state, repo, &def.name)?.map(|e| e.def) {
+            Some(Err(Unusable::NotAccepted)) => {}
+            Some(Ok(now)) if now == *was => {}
+            _ => {
+                return Err(Error::Other(format!(
+                    "{} changed meanwhile, so nothing was saved.",
+                    def.name
+                )));
+            }
+        }
+    }
     match find(state, &store, &def.name)? {
         Some(item) if !item.trusted => Err(Error::Other(format!(
             "Accept {} on the Sharing page before changing it.",
@@ -238,7 +265,7 @@ pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> 
             store::remember(state, &item.path, &store::hash(&files, &Default::default()))
         }
         None if repo_defaults::own_check(state, repo, &store, def)? => Ok(()),
-        None => store.write(state, Kind::Processes, &name, &files),
+        None => store.write_locked(state, Kind::Processes, &name, &files),
     }
 }
 

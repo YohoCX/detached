@@ -393,7 +393,7 @@ impl Processes {
             Agents::Read => 1,
             Agents::Closed => 2,
         };
-        let save_def = def.clone();
+        let was = def.clone();
         let this = cx.weak_entity();
         let agents = segmented(
             "processes.agents",
@@ -409,9 +409,9 @@ impl Processes {
             };
             let def = Definition {
                 agents,
-                ..save_def.clone()
+                ..was.clone()
             };
-            this.update(cx, |this, cx| this.save(def, cx)).ok();
+            (this.update(cx, |this, cx| this.save(def, was.clone(), cx))).ok();
         });
         let open = (level == Agents::Start).then(|| warning(e, &self.profiles(cx)));
         column()

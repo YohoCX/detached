@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use detached_core::processes::{self, Definition};
+use detached_core::processes::{self, Agents, Definition};
 use detached_core::secrets;
 use detached_core::store::{Kind, RepoStore, Scope};
 
@@ -66,6 +66,43 @@ everywhere!(a_process_is_defined_run_and_deleted, |place| {
     me.press("Delete…");
     me.press("Delete");
     me.sees("A process is a command this repository runs");
+});
+
+everywhere!(a_process_changed_meanwhile_is_not_written_over, |place| {
+    let web = |command: &str, agents| Definition {
+        name: "web".into(),
+        command: command.into(),
+        agents,
+        ..Default::default()
+    };
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        processes::save(&sb.state, &api, &web("echo first", Agents::Start)).unwrap();
+    });
+    let api = me.sb.path("repos/api");
+    opens(me);
+    me.press("web");
+    me.press("Edit");
+    me.finds_written("echo first");
+    let newer = web("echo newer", Agents::Closed);
+    me.another_saves(|core| processes::save(core, &api, &newer).unwrap());
+    me.goes_into("Command");
+    me.key("secondary-a");
+    me.types("echo mine");
+    me.press("Save");
+    me.sees("web changed meanwhile, so nothing was saved.");
+    me.finds_written("echo mine");
+    me.another_saves(|core| assert_eq!(processes::get(core, &api, "web").unwrap(), newer));
+    me.press("Cancel");
+    me.press("Edit");
+    me.finds_written("echo newer");
+    me.goes_into("Command");
+    me.key("secondary-a");
+    me.types("echo mine");
+    me.press("Save");
+    me.sees_no("Cancel");
+    let mine = web("echo mine", Agents::Closed);
+    me.another_saves(|core| assert_eq!(processes::get(core, &api, "web").unwrap(), mine));
 });
 
 /// A repository whose processes are shared with everyone who has it.
