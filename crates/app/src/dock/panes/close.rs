@@ -11,7 +11,7 @@ use crate::dock::{
     self, DocTab, chat,
     hooks::{Question, ask},
 };
-use crate::util::names_in;
+use crate::util::names_of;
 
 pub(in crate::dock) fn confirm_close(
     area: gpui_kit::Entity<DockArea>,
@@ -161,20 +161,25 @@ pub(in crate::dock) fn confirm_unsaved(
                 _ => "",
             };
             let repo = tab.doc.repo().unwrap_or_default();
-            (tab.title(cx), path, repo)
+            (tab.scope(), tab.title(cx), path, repo)
         })
         .collect();
-    let scope = Workspace::get(cx).scope().id();
-    let repos = names_in(scope, destinations.iter().map(|(.., repo)| *repo), cx);
+    let repos = names_of(
+        destinations
+            .iter()
+            .filter(|(_, _, _, repo)| !repo.is_empty())
+            .map(|(scope, _, _, repo)| (scope, *repo)),
+        cx,
+    );
     let names: Vec<_> = destinations
         .iter()
         .enumerate()
-        .map(|(i, (name, path, repo))| {
+        .map(|(i, (scope, name, path, repo))| {
             let similar: Vec<_> = destinations
                 .iter()
                 .enumerate()
-                .filter(|(j, (other, _, _))| *j != i && other == name)
-                .map(|(_, (_, path, repo))| (*path, *repo))
+                .filter(|(j, (_, other, _, _))| *j != i && other == name)
+                .map(|(_, (scope, _, path, repo))| (scope, *path, *repo))
                 .collect();
             if similar.is_empty() || path.is_empty() {
                 return name.to_string();
@@ -189,8 +194,9 @@ pub(in crate::dock) fn confirm_unsaved(
                 .rev()
                 .find(|&i| {
                     let tail = &parts[i..];
-                    similar.iter().all(|(other, same_repo)| {
-                        repo != same_repo || !path_segments(other).ends_with(tail)
+                    similar.iter().all(|(other_scope, other, same_repo)| {
+                        (scope, repo) != (*other_scope, same_repo)
+                            || !path_segments(other).ends_with(tail)
                     })
                 })
                 .map(|i| parts[i..].join(sep))
@@ -198,7 +204,7 @@ pub(in crate::dock) fn confirm_unsaved(
             if repo.is_empty() {
                 suffix
             } else {
-                format!("{} · {suffix}", repos[*repo])
+                format!("{} · {suffix}", repos[&(scope.clone(), (*repo).into())])
             }
         })
         .collect();

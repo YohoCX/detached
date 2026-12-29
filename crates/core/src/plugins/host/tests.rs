@@ -1356,3 +1356,119 @@ fn a_private_file_is_used_in_the_checkout_it_was_opened_from() {
     assert_eq!(names(&private, Some(&other)), ["main"]);
     assert_eq!(names(&repo.join("x.http"), Some(&tree)), ["main"]);
 }
+
+#[test]
+fn private_files_follow_the_requested_repository() {
+    let sb = Sandbox::new();
+    let api = sb.clone_pair("api");
+    let web = sb.clone_pair("web");
+    let outside = sb.clone_pair("outside");
+    let ws = sb.state.save_workspace("ws".into(), None).unwrap();
+    let folders: Vec<_> = [&api, &web]
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    sb.state
+        .update(|s| {
+            let own = s.workspaces.iter_mut().find(|w| w.id == ws).unwrap();
+            own.folders.extend(folders);
+            Ok(())
+        })
+        .unwrap();
+
+    let server = Server::start(|seen| reply("200 OK", "", seen.path().as_bytes()));
+    let api_private = RepoStore::open(&sb.state, &api)
+        .unwrap()
+        .write_private(
+            &sb.state,
+            "Requests",
+            "api-only.http",
+            &format!("GET {}/api\n", server.url),
+        )
+        .unwrap();
+    let web_private = RepoStore::open(&sb.state, &web)
+        .unwrap()
+        .write_private(
+            &sb.state,
+            "Requests",
+            "web-only.http",
+            &format!("GET {}/web\n", server.url),
+        )
+        .unwrap();
+    let web_public = web.join("public.http");
+    fs::write(&web_public, format!("GET {}/public\n", server.url)).unwrap();
+
+    let plugin = http_plugin(&sb);
+    let cancel = Cancel::default();
+    let mut ask = never;
+    let mut host = Host::agent(&sb.state, &plugin, &api, Some(&ws), &cancel, &mut ask);
+    assert_eq!(
+        host.handle("host/private/list", json!({})).unwrap(),
+        json!({"files": [{"name": "api-only.http", "path": api_private}]})
+    );
+    assert_eq!(
+        host.handle("host/private/list", json!({"path": &web}))
+            .unwrap(),
+        json!({"files": [{"name": "web-only.http", "path": web_private}]})
+    );
+    assert_eq!(
+        host.handle("host/private/list", json!({"path": &web_public}))
+            .unwrap(),
+        json!({"files": [{"name": "web-only.http", "path": web_private}]})
+    );
+    assert!(
+        host.handle("host/private/list", json!({"path": &outside}))
+            .is_err()
+    );
+    assert!(
+        host.handle(
+            "host/private/write",
+            json!({"name": "bad.http", "text": "GET a.test\n", "path": &outside})
+        )
+        .is_err()
+    );
+
+    let call = |tool: &str, args: Value| -> Result<String> {
+        let mut ask = never;
+        let mut agent = Host::agent(&sb.state, &plugin, &api, Some(&ws), &cancel, &mut ask);
+        let mut serve = |method: &str, params: Value| agent.handle(method, params);
+        mcp::call_tool_with_host(&sb.state, &plugin, tool, args, &cancel, Some(&mut serve))
+            .map(|out| out.to_string())
+    };
+    let listed = call("requests", json!({"path": &web})).unwrap();
+    assert!(
+        listed.contains("public.http") && listed.contains("web-only.http"),
+        "{listed}"
+    );
+    assert!(!listed.contains("api-only.http"), "{listed}");
+
+    let saved = call(
+        "save",
+        json!({
+            "name": "saved-web",
+            "text": format!("GET {}/saved\n", server.url),
+            "path": &web,
+        }),
+    )
+    .unwrap();
+    assert!(saved.contains("saved-web.http"), "{saved}");
+    assert!(
+        RepoStore::open(&sb.state, &web)
+            .unwrap()
+            .list_private("Requests")
+            .unwrap()
+            .iter()
+            .any(|f| f.name == "saved-web.http")
+    );
+    assert!(
+        RepoStore::open(&sb.state, &api)
+            .unwrap()
+            .list_private("Requests")
+            .unwrap()
+            .iter()
+            .all(|f| f.name != "saved-web.http")
+    );
+
+    let sent = call("send", json!({"file": "saved-web", "path": &web})).unwrap();
+    assert!(sent.contains("200 OK") && sent.contains("/saved"), "{sent}");
+}

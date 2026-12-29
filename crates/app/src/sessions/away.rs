@@ -78,6 +78,6 @@ pub(crate) fn bring_back(id: &ScopeId, mission: &str, window: &mut Window, cx: &
     let Some(set) = w.sessions_in(id).iter().find(|s| s.id == mission).cloned() else {
         return kernel::activity::say("The mission is no longer in History", true, cx);
     };
-    crate::settings::close(cx);
+    crate::settings::close_in(window, cx);
     provision::resume(scope, set, window, cx);
 }

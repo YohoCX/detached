@@ -50,7 +50,7 @@ pub fn list() -> Value {
                     "file": text("An absolute path from `requests`, or the name of a private file."),
                     "name": text("The request's title in the file."),
                     "text": text("A request in the .http format, in place of a file."),
-                    "path": text("With text: the repository's folder, absolute."),
+                    "path": text("With text or a private file name: the repository's folder, absolute."),
                     "environment": text("The environment that fills the names."),
                 },
             },
@@ -64,6 +64,7 @@ pub fn list() -> Value {
                 "properties": {
                     "name": text("The file's name, as login.http."),
                     "text": text("Its text in the .http format."),
+                    "path": text("The repository's folder, absolute."),
                 },
                 "required": ["name", "text"],
             },
@@ -83,7 +84,8 @@ pub fn call(state: &mut State, host: &mut dyn Host, params: &Value) -> Value {
 
 fn requests(host: &mut dyn Host, args: &Value) -> Result<String, String> {
     let mut notes = Vec::new();
-    let mut files = match name_of(&args["path"]).map(PathBuf::from) {
+    let target = name_of(&args["path"]);
+    let mut files = match target.map(PathBuf::from) {
         Some(path) if path.is_file() => vec![requests_file(path)?],
         Some(path) => tracked(&path)?,
         None => {
@@ -93,7 +95,7 @@ fn requests(host: &mut dyn Host, args: &Value) -> Result<String, String> {
             Vec::new()
         }
     };
-    match private(host) {
+    match private(host, target) {
         Ok(private) => files.extend(private.into_iter().map(|(_, path)| path)),
         Err(why) => notes.push(format!("Private requests cannot be listed: {why}")),
     }
@@ -170,8 +172,12 @@ fn tracked(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-fn private(host: &mut dyn Host) -> Result<Vec<(String, PathBuf)>, String> {
-    let answer = host.call("host/private/list", json!({}))?;
+fn private(host: &mut dyn Host, path: Option<&str>) -> Result<Vec<(String, PathBuf)>, String> {
+    let params = match path {
+        Some(path) => json!({"path": path}),
+        None => json!({}),
+    };
+    let answer = host.call("host/private/list", params)?;
     let files = answer["files"].as_array().into_iter().flatten();
     Ok(files
         .filter_map(|f| Some((f["name"].as_str()?.to_owned(), f["path"].as_str()?.into())))
@@ -181,7 +187,7 @@ fn private(host: &mut dyn Host) -> Result<Vec<(String, PathBuf)>, String> {
 fn send_one(state: &mut State, host: &mut dyn Host, args: &Value) -> Result<String, String> {
     let (path, text) = match (name_of(&args["file"]), name_of(&args["text"])) {
         (Some(file), None) => {
-            let path = find(host, file)?;
+            let path = find(host, file, name_of(&args["path"]))?;
             let text = fs::read_to_string(&path);
             (
                 path,
@@ -233,12 +239,12 @@ fn send_one(state: &mut State, host: &mut dyn Host, args: &Value) -> Result<Stri
     Ok(format!("{text}\n\n{}", answer.body(MAX_BODY)))
 }
 
-fn find(host: &mut dyn Host, file: &str) -> Result<PathBuf, String> {
+fn find(host: &mut dyn Host, file: &str, dir: Option<&str>) -> Result<PathBuf, String> {
     let path = PathBuf::from(file);
     if path.is_absolute() {
         return requests_file(path);
     }
-    private(host)?
+    private(host, dir)?
         .into_iter()
         .find(|(name, _)| *name == file || Path::new(name).file_stem() == Some(file.as_ref()))
         .map(|(_, path)| path)
@@ -258,6 +264,10 @@ fn save(host: &mut dyn Host, args: &Value) -> Result<String, String> {
         true => name.to_owned(),
         false => format!("{name}.http"),
     };
-    let saved = host.call("host/private/write", json!({"name": name, "text": text}))?;
+    let mut params = json!({"name": name, "text": text});
+    if let Some(path) = name_of(&args["path"]) {
+        params["path"] = json!(path);
+    }
+    let saved = host.call("host/private/write", params)?;
     Ok(format!("Saved {}", saved["path"].as_str().unwrap_or(&name)))
 }

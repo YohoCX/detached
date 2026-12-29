@@ -48,7 +48,7 @@ use kit::frame::Labels;
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
 pub(crate) use crate::window::{active_view, main_active};
 pub(crate) use controls::{
-    current_view, enter_session, label_key, menu_shown, set_menu, show_overview,
+    current_view, enter_session, label_key, menu_shown, set_menu, set_menu_temporary, show_overview,
 };
 use controls::{
     hide_narrow_menu, menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel,

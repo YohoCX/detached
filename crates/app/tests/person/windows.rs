@@ -1042,3 +1042,43 @@ fn switching_between_two_windows_does_not_fire_app_activation() {
         "returning from another app did not trigger app activation"
     );
 }
+
+#[test]
+fn quit_unsaved_prompt_names_each_window_s_repository_in_its_own_workspace() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "plan.txt", "api plan\n", "Plan");
+        sb.git(&api, &["push", "-q"]);
+
+        let other = sb.path("other");
+        let web = other.join("shop/web");
+        std::fs::create_dir_all(&web).unwrap();
+        sb.git(&web, &["init", "-q"]);
+        sb.commit(&web, "plan.txt", "web plan\n", "Plan");
+        let id = sb.state.save_workspace("Other".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(id), other.display().to_string())
+            .unwrap();
+    });
+    let edits = |me: &mut Person| {
+        me.key("secondary-p");
+        me.types("plan");
+        me.press_line("plan.txt");
+        me.press("Edit");
+        me.key("secondary-up");
+        me.types("X");
+    };
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    edits(me);
+
+    me.goes_to_the_window_of("Default");
+    edits(me);
+
+    me.cx.update(|_, cx| detached_app::dock::quit(cx));
+    me.sees("Save changes before closing?");
+    me.sees("api · plan.txt");
+    me.sees("shop/web · plan.txt");
+    me.press("Cancel");
+    me.sees_no("Save changes before closing?");
+}

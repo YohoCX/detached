@@ -407,7 +407,7 @@ impl Palette {
             Item::Action(a, _) if matches!(a.id, "app.settings" | "settings.project")
         );
         if !stays_in_settings {
-            settings::close(cx);
+            settings::close_in(window, cx);
         }
         match item {
             Item::Checkout { path, .. } => match checkout {
@@ -430,7 +430,7 @@ impl Palette {
             } => actions::dispatch(window, cx, id),
             Item::DockApp { name, .. } => dock::open(name, window, cx),
             Item::Page { id, .. } => crate::pages::open(&id, window, cx),
-            Item::Settings { id, .. } => settings::open(cx, id),
+            Item::Settings { id, .. } => settings::open_in(window, cx, id),
             Item::Session(id, _) => crate::sessions::resume(&id, window, cx),
             Item::Archived(id, _) => {
                 let w = Workspace::get(cx);

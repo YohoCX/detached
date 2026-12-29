@@ -38,13 +38,13 @@ pub(crate) struct OpenPlace(pub fn(ScopeId, Option<String>, &mut Window, &mut Ap
 impl Global for OpenPlace {}
 
 /// Leaves Settings when a notice takes the person elsewhere; `settings` fills it in.
-pub(crate) struct LeaveSettings(pub fn(&mut App));
+pub(crate) struct LeaveSettings(pub fn(&Window, &mut App));
 
 impl Global for LeaveSettings {}
 
-fn leave_settings(cx: &mut App) {
+fn leave_settings(window: &Window, cx: &mut App) {
     if let Some(leave) = cx.try_global::<LeaveSettings>() {
-        (leave.0)(cx);
+        (leave.0)(window, cx);
     }
 }
 
@@ -219,7 +219,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
     match action {
         ToastAction::Command(cmd) => {
             if !matches!(cmd.as_str(), "app.settings" | "settings.project") {
-                leave_settings(cx);
+                leave_settings(window, cx);
             }
             actions::dispatch(window, cx, &cmd);
         }
@@ -246,7 +246,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             } else if Workspace::get(cx).scope_in(&scope).is_none() {
                 return kernel::activity::say("Host workspace is unavailable", true, cx);
             }
-            leave_settings(cx);
+            leave_settings(window, cx);
             Workspace::global(cx).update(cx, |w, cx| {
                 w.show_in_scope(scope, session, doc, true, cx);
             });

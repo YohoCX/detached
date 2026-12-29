@@ -267,7 +267,7 @@ fn finish_remote(remote: Entity<Remote>, target: &ScopeId, landing: &Landing, cx
 
 fn apply_landing(landing: &Landing, window: &mut Window, cx: &mut App) {
     if !matches!(landing, Landing::Stay) {
-        crate::settings::close(cx);
+        crate::settings::close_in(window, cx);
     }
     match landing {
         Landing::Stay => {}

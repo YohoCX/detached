@@ -32,13 +32,13 @@ pub(super) fn hide_narrow_menu(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
-    crate::settings::close(cx);
+    crate::settings::close_in(window, cx);
     pages::open(pages::TODAY, window, cx);
     hide_narrow_menu(window, cx);
 }
 
 pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
-    crate::settings::close(cx);
+    crate::settings::close_in(window, cx);
     pages::open(pages::MISSION, window, cx);
     hide_narrow_menu(window, cx);
 }
@@ -59,7 +59,9 @@ fn menu_covered(window: &Window, cx: &App) -> bool {
 
 /// Until the person says otherwise, it leaves the first start alone in the window.
 fn menu_hidden(window: &Window, cx: &App) -> bool {
-    workspace::kept(MENU_HIDDEN, cx).unwrap_or_else(|| pages::is_open(pages::FIRST, window, cx))
+    !crate::tour::runs(window, cx)
+        && workspace::kept(MENU_HIDDEN, cx)
+            .unwrap_or_else(|| pages::is_open(pages::FIRST, window, cx))
 }
 
 /// Whether the menu is on screen: beside the page, or over it in a narrow window.
@@ -80,17 +82,26 @@ pub(super) fn menu_beside(window: &Window, cx: &App) -> bool {
 }
 
 pub(crate) fn set_menu(shown: bool, window: &mut Window, cx: &mut App) {
+    apply_menu(shown, true, window, cx);
+}
+
+/// Shows or hides the menu for a temporary overlay without changing the saved wide-menu setting.
+pub(crate) fn set_menu_temporary(shown: bool, window: &mut Window, cx: &mut App) {
+    apply_menu(shown, false, window, cx);
+}
+
+fn apply_menu(shown: bool, keep: bool, window: &mut Window, cx: &mut App) {
     if shown && menu_covered(window, cx) {
         set_place(|place| place.fill = Fill::Page, window, cx);
     }
     let narrow = kit::frame::narrow(window);
-    if !narrow {
+    if keep && !narrow {
         workspace::keep(MENU_HIDDEN, !shown, cx);
     }
     if let Some(shell) = shell(window, cx) {
-        let over = shown.then(|| pages::current(window, cx));
+        let over = (narrow && shown).then(|| pages::current(window, cx));
         shell.update(cx, |shell, cx| {
-            if narrow {
+            if narrow || !keep {
                 shell.menu_over = over;
             }
             if !shown {

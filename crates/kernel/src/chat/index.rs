@@ -605,11 +605,21 @@ impl Chat {
         }
         self.resumed = true;
         for (p, id) in earlier(&id, cx) {
-            let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
+            let s = Session::past(
+                self.scope.clone(),
+                Spec::new(p, &self.repo, Kind::Chat),
+                id,
+                cx,
+            );
             self.track(s, cx);
             self.earlier += 1;
         }
-        let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
+        let s = Session::past(
+            self.scope.clone(),
+            Spec::new(p, &self.repo, Kind::Chat),
+            id,
+            cx,
+        );
         self.track(s, cx);
         self.place(cx);
         self.take_back(cx);

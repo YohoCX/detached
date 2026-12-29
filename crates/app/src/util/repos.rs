@@ -1,7 +1,7 @@
 //! Grouping repositories by product folder and naming collisions without repeating unique folders.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use detached_core::any_path;
 use detached_core::git::discovery::tell_apart;
@@ -175,21 +175,42 @@ pub fn repo_folders(repos: &[RepoInfo]) -> HashMap<String, String> {
     out
 }
 
+/// The names of `(scope, path)` pairs, told apart across scopes.
+pub fn names_of<'a>(
+    repos: impl Iterator<Item = (&'a ScopeId, &'a str)>,
+    cx: &App,
+) -> HashMap<(ScopeId, String), String> {
+    let w = Workspace::get(cx);
+    let mut seen = HashSet::new();
+    let mut scopes = Vec::new();
+    let mut infos = Vec::new();
+    for (scope, path) in repos {
+        if seen.insert((scope, path)) {
+            scopes.push(scope.clone());
+            infos.push(RepoInfo {
+                name: w.name_of_in(scope, path).into(),
+                ..RepoInfo::at(path)
+            });
+        }
+    }
+    tell_apart(&mut infos);
+    scopes
+        .into_iter()
+        .zip(infos)
+        .map(|(scope, r)| ((scope, r.path), r.name))
+        .collect()
+}
+
 /// The names of `repos` by their paths; those of a workspace that is not open are told apart here.
 pub fn names_in<'a>(
     scope: &ScopeId,
     repos: impl Iterator<Item = &'a str>,
     cx: &App,
 ) -> HashMap<String, String> {
-    let w = Workspace::get(cx);
-    let info = |path| RepoInfo {
-        name: w.name_of_in(scope, path).into(),
-        ..RepoInfo::at(path)
-    };
-    let paths: BTreeSet<_> = repos.collect();
-    let mut infos: Vec<_> = paths.into_iter().map(info).collect();
-    tell_apart(&mut infos);
-    infos.into_iter().map(|r| (r.path, r.name)).collect()
+    names_of(repos.map(|path| (scope, path)), cx)
+        .into_iter()
+        .map(|((_, path), name)| (path, name))
+        .collect()
 }
 
 fn grouped_item(repo: &RepoInfo, logical: &str) -> GroupedRepo {

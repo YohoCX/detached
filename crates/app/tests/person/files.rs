@@ -742,3 +742,76 @@ fn a_slow_file_load_does_not_steal_focus_from_home_settings_or_chat() {
     me.key("escape");
     me.finds_written("outside body");
 }
+
+#[test]
+fn a_delayed_show_diff_does_not_open_in_another_workspace() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = seed(sb);
+        let id = sb.state.save_workspace("Other".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(id), api.display().to_string())
+            .unwrap();
+    });
+    me.key("secondary-o");
+    me.press_line("Other");
+    opens(me);
+    me.press("src");
+    me.press("part_1.ts");
+    me.finds_written("one more");
+    let other_scope = me
+        .cx
+        .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
+
+    me.key("secondary-o");
+    me.press_line("Default");
+    opens(me);
+    me.press("src");
+    me.press("part_1.ts");
+    me.finds_written("one more");
+    let api_path = me.cx.read(|cx| {
+        kernel::workspace::Workspace::get(cx).repos()[0]
+            .path
+            .clone()
+    });
+
+    me.cx.update(|_, cx| {
+        assert!(kernel::repo::Repo::update(cx, &api_path, |r, _| r.status = None).is_some());
+    });
+    let held = me.work_waits();
+    me.key("secondary-d");
+    me.cx.update(|_, cx| {
+        kernel::workspace::Workspace::global(cx)
+            .update(cx, |w, cx| w.switch_scope(&other_scope, cx));
+    });
+    common::settle(&me.cx);
+    drop(held);
+    me.stands_still();
+
+    me.cx.read(|cx| {
+        let w = kernel::workspace::Workspace::get(cx);
+        assert_eq!(w.scope().id(), &other_scope);
+        assert!(
+            matches!(w.shown(), Some(kernel::doc::Doc::File(loc)) if loc.path == "src/part_1.ts"),
+            "delayed Show Diff replaced the file in Other: {:?}",
+            w.shown()
+        );
+    });
+
+    me.key("secondary-o");
+    me.press_line("Default");
+    me.goes_to("Repositories");
+    me.press("api");
+    me.finds_written("one more");
+    me.cx.update(|_, cx| {
+        assert!(kernel::repo::Repo::update(cx, &api_path, |r, _| r.status = None).is_some());
+    });
+    me.key("secondary-d");
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| {
+            matches!(
+                kernel::workspace::Workspace::get(cx).shown(),
+                Some(kernel::doc::Doc::Diff(diff)) if diff.path == "src/part_1.ts"
+            )
+        })
+    });
+}
