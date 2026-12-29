@@ -1399,3 +1399,124 @@ run = ["pg-dev", "list", "--json"]
             .any(|n| n.title == "Daily three")
     });
 }
+
+#[gpui::test]
+fn updating_a_hosted_plugin_keeps_its_tui_in_consent_until_approved_or_disabled(
+    cx: &mut TestAppContext,
+) {
+    use std::env::consts::EXE_SUFFIX;
+
+    use crate::remote::{LinkState, Remote};
+    use crate::workspace::Workspace;
+
+    let _client = crate::boot(cx);
+    let host = cx.new_app();
+    let sandbox = Sandbox::new();
+    let cwd = sandbox.dir.path().to_path_buf();
+    let bin = sandbox.path("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        detached_core::testutil::fake_pg(),
+        bin.join(format!("pg-dev{EXE_SUFFIX}")),
+    )
+    .unwrap();
+    let old = sandbox.state.env().path.clone();
+    sandbox.state.env.write().unwrap().path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
+    let write_plugin = |dir: &std::path::Path, title: &str| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!(
+                "detached = 1\nid = \"sample\"\nname = \"Sample\"\n\n\
+                 [[tabs]]\nid = \"tui\"\ntitle = \"{title}\"\ntui = [\"pg-dev\", \"sleep\"]\n"
+            ),
+        )
+        .unwrap();
+    };
+    let v1 = sandbox.path("v1");
+    let v2 = sandbox.path("v2");
+    let v3 = sandbox.path("v3");
+    write_plugin(&v1, "TUI v1");
+    write_plugin(&v2, "TUI v2");
+    write_plugin(&v3, "TUI v3");
+
+    let Sandbox { dir: _dir, state } = sandbox;
+    host.update(|cx| {
+        crate::init(Arc::new(state), cx);
+        Ptys::get(cx).set_emulator(|_| {
+            Ok(crate::pty::Emulator {
+                change: Box::new(|_| {}),
+                snapshot: None,
+            })
+        });
+    });
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx)));
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let foreground = cx.foreground_executor().clone();
+    let edit = |cx: &mut TestAppContext, edit| {
+        let task = cx.update(|cx| scope.edit_plugin(cx, edit));
+        foreground.block_test(task).unwrap()
+    };
+    let open = |cx: &mut TestAppContext, install: InstallRef| {
+        let tui = TabRef {
+            install,
+            tab: "tui".into(),
+            cwd: cwd.to_string_lossy().into_owned(),
+        };
+        let task = cx.update(|cx| scope.open_plugin_tui(cx, tui));
+        let WriteOutcome::Confirmed(pty) = foreground.block_test(task) else {
+            panic!("the plugin did not start on the host");
+        };
+        pty
+    };
+
+    let p1 = edit(cx, Edit::Add(plugins::Scope::Global, v1)).unwrap();
+    let install1: InstallRef = (&p1).into();
+    edit(cx, Edit::Approve(install1.clone()));
+    let pty1 = open(cx, install1.clone());
+    assert_eq!(
+        host.read(|cx| Ptys::get(cx).cwd(pty1.id.as_u64())).as_ref(),
+        Some(&cwd)
+    );
+
+    // Updating moves the plugin to State::Consent and must keep the running TUI alive.
+    let p2 = edit(cx, Edit::Update(install1, v2)).unwrap();
+    assert_eq!(p2.state, plugins::State::Consent);
+    assert_eq!(
+        host.read(|cx| Ptys::get(cx).cwd(pty1.id.as_u64())).as_ref(),
+        Some(&cwd)
+    );
+
+    // Approving the updated hash replaces the old version and closes the old TUI run.
+    let install2: InstallRef = (&p2).into();
+    edit(cx, Edit::Approve(install2.clone()));
+    assert!(
+        host.read(|cx| Ptys::get(cx).cwd(pty1.id.as_u64()))
+            .is_none()
+    );
+
+    // Disabling while in State::Consent closes the running TUI.
+    let pty2 = open(cx, install2.clone());
+    assert_eq!(
+        host.read(|cx| Ptys::get(cx).cwd(pty2.id.as_u64())).as_ref(),
+        Some(&cwd)
+    );
+    let p3 = edit(cx, Edit::Update(install2, v3)).unwrap();
+    assert_eq!(p3.state, plugins::State::Consent);
+    assert_eq!(
+        host.read(|cx| Ptys::get(cx).cwd(pty2.id.as_u64())).as_ref(),
+        Some(&cwd)
+    );
+    edit(cx, Edit::Enable((&p3).into(), false));
+    assert!(
+        host.read(|cx| Ptys::get(cx).cwd(pty2.id.as_u64()))
+            .is_none()
+    );
+}

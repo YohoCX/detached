@@ -697,3 +697,30 @@ fn n_p_and_find_action_walk_changes_in_changes_view() {
     me.orders("Previous change");
     me.sees("number 5 changed");
 }
+
+everywhere!(
+    changes_filter_clears_on_escape_and_enter_picks_first_match,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = seed(sb);
+            for n in 1..=10 {
+                fs::write(api.join(format!("a_{n:02}.txt")), "x\n").unwrap();
+            }
+            fs::write(api.join("z_last.txt"), "z\n").unwrap();
+        });
+        me.sizes(1600., 1000.);
+        opens(me);
+        me.press("z_last.txt");
+        me.sees("api / z_last.txt");
+        me.press_field("Find a file");
+        me.types("a_0");
+        me.sees("a_01.txt");
+        me.sees_no("z_last.txt");
+        me.key("enter");
+        me.sees("api / a_01.txt");
+        me.press_field("Find a file");
+        me.key("escape");
+        me.sees("z_last.txt");
+        me.sees("api / a_01.txt");
+    }
+);

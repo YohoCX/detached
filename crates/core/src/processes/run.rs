@@ -123,6 +123,7 @@ pub(super) fn drive(
     };
     Ok(Run {
         given: None,
+        ready_pattern: false,
         pty,
         stopper,
         #[cfg(windows)]

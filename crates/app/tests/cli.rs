@@ -754,3 +754,25 @@ fn plugin_new_check_and_test_work_headlessly() {
         "{tracker_stdout}"
     );
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn msg_accepts_unquoted_multi_word_messages(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    cli_in_tab(
+        &mut app,
+        "msg sender peer -- hello world from cli || echo code-$?",
+    );
+    wait_for_row(&mut app, |r| r.contains("not active in this terminal"));
+    wait_for_row(&mut app, |r| r == "code-1");
+    cli_in_tab(
+        &mut app,
+        "msg sender peer --generation g1 -- two more words || echo gen-$?",
+    );
+    wait_for_row(&mut app, |r| r == "gen-1");
+    assert!(
+        rows(&mut app).iter().all(|r| !r.contains("usage:")),
+        "{:?}",
+        rows(&mut app)
+    );
+}

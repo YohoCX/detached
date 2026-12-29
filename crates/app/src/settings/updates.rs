@@ -7,7 +7,13 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription,
     WeakEntity, Window, prelude::FluentBuilder,
 };
+use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::chat::Chats;
+use kernel::council::live;
+use kernel::inbox::Messages;
+use kernel::proc;
+use kernel::pty::Shells;
 use kernel::update::{self, State, Update};
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -44,12 +50,20 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
         })
         .detach();
         Updates {
-            warning: None,
+            asking: false,
             cli: cli(cx),
             git: None,
             log: None,
             log_file: None,
-            _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
+            _watch: vec![
+                cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
+                cx.observe_global::<Chats>(|_, cx| cx.notify()),
+                proc::observe_runs(cx),
+                cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+                live::observe_runs(cx),
+                cx.observe_global::<Shells>(|_, cx| cx.notify()),
+                cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
+            ],
         }
     })
     .into()
@@ -75,14 +89,14 @@ fn restart(w: &mut Window, cx: &mut App) {
 }
 
 struct Updates {
-    /// What a restart would end, once it was asked for.
-    warning: Option<Vec<String>>,
+    /// Whether the restart warning banner is shown.
+    asking: bool,
     cli: Entity<Cli>,
     git: Option<EnvInfo>,
     log: Option<Entity<super::log::LogSheet>>,
     /// The path of the file, and whether it is on this machine.
     log_file: Option<(String, bool)>,
-    _update: Subscription,
+    _watch: Vec<Subscription>,
 }
 
 impl Updates {
@@ -113,10 +127,9 @@ impl Updates {
             button(id, label).on_click(move |_, _, cx| Update::global(cx).update(cx, f))
         };
         let ask = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            let live = running(cx);
-            match live.is_empty() {
+            match running(cx).is_empty() {
                 true => restart(w, cx),
-                false => this.warning = Some(live),
+                false => this.asking = true,
             }
             cx.notify();
         };
@@ -131,7 +144,7 @@ impl Updates {
             acts.push(
                 button("settings.update.restart", "Restart now")
                     .main()
-                    .disabled(self.warning.is_some())
+                    .disabled(self.asking)
                     .on_click(cx.listener(move |this, _, w, cx| ask(this, w, cx))),
             );
         }
@@ -163,15 +176,14 @@ impl Updates {
         acts.into_iter().fold(row, Setting::control)
     }
 
-    fn warning(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let u = Update::global(cx).read(cx);
-        let ready = u.state == State::Ready
-            || u.installed.is_some() && u.install.as_ref().is_some_and(Install::packaged);
-        let live = self.warning.as_ref().filter(|_| ready)?;
+    fn warning(&self, live: Vec<String>, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if live.is_empty() {
+            return None;
+        }
         let text = format!("Restarting ends {}.", live.join(", "));
         let answer = |id: &'static str, label: &'static str, go: bool| {
             button(id, label).on_click(cx.listener(move |this, _, w, cx| {
-                this.warning = None;
+                this.asking = false;
                 if go {
                     restart(w, cx);
                 }
@@ -286,10 +298,21 @@ impl Render for Updates {
                 button("settings.log.open", "Open the log")
                     .on_click(cx.listener(|this, _, _, cx| this.open_log(cx))),
             );
+        let u = Update::global(cx).read(cx);
+        let ready = u.state == State::Ready
+            || u.installed.is_some() && u.install.as_ref().is_some_and(Install::packaged);
+        let live = if self.asking && ready {
+            running(cx)
+        } else {
+            vec![]
+        };
+        if self.asking && (!ready || live.is_empty()) {
+            self.asking = false;
+        }
         settings_page("settings.updates", "Updates", [])
             .child(match update::serving_host(cx) {
                 true => settings().child(machines()),
-                false => (settings().child(self.version(cx))).children(self.warning(cx)),
+                false => (settings().child(self.version(cx))).children(self.warning(live, cx)),
             })
             .child(
                 settings()

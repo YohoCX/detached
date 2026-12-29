@@ -1,18 +1,18 @@
 //! What is done to a branch from the list of them.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use detached_core::error::Result;
 use detached_core::sessions::acceptance::{Action, Outcome, Row, Selection};
 use detached_core::types::{DeleteResult, RemoteBranch};
 use futures::channel::mpsc;
-use futures::future::{Either, select};
+use futures::future::select;
 use futures::{FutureExt, StreamExt};
 use gpui_kit::{App, AsyncApp, Entity, EntityId, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
+use kernel::remote::{LinkState, Remote, SILENCE};
 use kernel::workset::acceptance;
 
 use super::sheets;
@@ -97,37 +97,21 @@ pub(crate) fn land(scope: &Scope, id: &str, work: Vec<(Selection, Action)>, cx: 
             if rows.is_empty() {
                 continue;
             }
+            let run = cx.update(|cx| acceptance::run(cx, scope.id(), &id));
+            let (before_ended, before) =
+                run.read_with(cx, |run, _| (run.ended, run.results.clone()));
             let done =
                 cx.update(|cx| scope.accept_session(cx, id.clone(), rows.clone(), action.clone()));
             if let Err(e) = done.await {
                 cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
                 break;
             }
-            let run = cx.update(|cx| acceptance::run(cx, scope.id(), &id));
-            let (came, mut comes) = mpsc::unbounded();
-            let _watch = cx.update(|cx| {
-                cx.observe(&run, move |_, _| {
-                    came.unbounded_send(()).ok();
-                })
-            });
-            // From another machine the results come after the answer.
-            let here = scope.id().is_local();
-            loop {
-                let (ended, running) = run.read_with(cx, |run, _| {
-                    let all = run.results.iter();
-                    let ended = all.filter(|(of, how, _)| rows.contains(of) && *how == action);
-                    (ended.cloned().collect::<Vec<_>>(), run.running)
-                });
-                if ended.len() >= rows.len() || (here && !running) {
+            match wait_land(&scope, &run, (&rows, &action), (before_ended, &before), cx).await {
+                Ok(ended) => {
                     said.extend(ended.iter().filter_map(|(of, _, out)| landed(of, out)));
-                    break;
                 }
-                let late = cx
-                    .background_executor()
-                    .timer(Duration::from_secs(10))
-                    .fuse();
-                if matches!(select(comes.next(), late).await, Either::Right(_)) {
-                    said.extend(ended.iter().filter_map(|(of, _, out)| landed(of, out)));
+                Err(why) => {
+                    cx.update(|cx| kernel::activity::say(why, true, cx));
                     break;
                 }
             }
@@ -139,6 +123,94 @@ pub(crate) fn land(scope: &Scope, id: &str, work: Vec<(Selection, Action)>, cx: 
         });
     })
     .detach();
+}
+
+/// Waits for a batch's results, ignoring entries that stood before it started. Ends with an error
+/// if the other machine stays disconnected or silent for `SILENCE`.
+async fn wait_land(
+    scope: &Scope,
+    run: &Entity<acceptance::Run>,
+    (rows, action): (&[Selection], &Action),
+    (before_ended, before): (u64, &[(Selection, Action, Outcome)]),
+    cx: &mut AsyncApp,
+) -> std::result::Result<Vec<(Selection, Action, Outcome)>, String> {
+    let here = scope.id().is_local();
+    let (came, mut comes) = mpsc::unbounded();
+    let wake = came.clone();
+    let remote = cx.update(|cx| Remote::get(scope.id(), cx));
+    let _watch = cx.update(|cx| {
+        let mut subs = vec![cx.observe(run, move |_, _| {
+            came.unbounded_send(()).ok();
+        })];
+        if let Some(remote) = &remote {
+            subs.push(cx.observe(remote, move |_, _| {
+                wake.unbounded_send(()).ok();
+            }));
+        }
+        subs
+    });
+    let mut disconnected = None;
+    let mut quiet = None;
+    loop {
+        let (done, results, online, gone) = cx.update(|cx| {
+            let run = run.read(cx);
+            let matching = |entry: &&(Selection, Action, Outcome)| {
+                rows.contains(&entry.0) && entry.1 == *action
+            };
+            let fresh: Vec<_> = run
+                .results
+                .iter()
+                .filter(matching)
+                .filter(|entry| !before.contains(entry))
+                .cloned()
+                .collect();
+            let finished =
+                run.ended > before_ended || fresh.len() >= rows.len() || (here && !run.running);
+            let picked = if run.ended > before_ended {
+                run.results.iter().filter(matching).cloned().collect()
+            } else {
+                fresh
+            };
+            let (online, gone) = if here {
+                (true, false)
+            } else {
+                match Remote::get(scope.id(), cx) {
+                    Some(r) => match r.read(cx).state() {
+                        LinkState::Online => (true, false),
+                        LinkState::Refused(_) | LinkState::Incompatible { .. } => (false, true),
+                        _ => (false, false),
+                    },
+                    None => (false, true),
+                }
+            };
+            (finished, picked, online, gone)
+        });
+        if done {
+            return Ok(results);
+        }
+        let now = cx.background_executor().now();
+        let since = if online {
+            disconnected = None;
+            *quiet.get_or_insert(now)
+        } else {
+            *disconnected.get_or_insert(now)
+        };
+        if gone || now.saturating_duration_since(since) >= SILENCE {
+            let what = match action {
+                Action::Merge => "merge",
+                Action::Rebase => "rebase",
+                _ => "landing",
+            };
+            let why = match online {
+                false => format!("The other machine disconnected before the {what} finished."),
+                true => format!("The other machine did not confirm the {what} in time."),
+            };
+            return Err(why);
+        }
+        let left = SILENCE.saturating_sub(now.saturating_duration_since(since));
+        let late = cx.background_executor().timer(left).fuse();
+        select(comes.next(), late).await;
+    }
 }
 
 fn landed(picked: &Selection, out: &Outcome) -> Option<String> {
@@ -340,4 +412,165 @@ pub(super) fn delete_remote(
         })
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::processes::gate::Status;
+    use detached_core::sessions::ComparisonBase;
+    use detached_core::sessions::acceptance::{Commit, Merge};
+    use gpui_kit::{Task, TestAppContext};
+    use kernel::calls::Pipe;
+    use kernel::workspace::Workspace;
+
+    use super::*;
+
+    fn selection(repo: &str, branch: &str) -> Selection {
+        Row {
+            repo: repo.into(),
+            checkout: format!("{repo}-wt"),
+            base: ComparisonBase::Unavailable("none".into()),
+            commit: Ok(Commit {
+                branch: branch.into(),
+                sha: "abc1234".into(),
+                ahead: Ok(1),
+                clean: true,
+            }),
+            gate: Ok(Status::Unconfigured),
+            gate_log: None,
+            target: Ok("main".into()),
+            behind: None,
+            merge: Ok(Merge::FastForward {
+                head: "0000000".into(),
+                tree: None,
+            }),
+            staged: Ok(None),
+            merged: false,
+            loose: false,
+            barred: None,
+        }
+        .selection()
+        .unwrap()
+    }
+
+    fn wait_for(cx: &mut TestAppContext, done: impl Fn(&App) -> bool) {
+        cx.executor().allow_parking();
+        let limit = Instant::now() + detached_core::testutil::scaled(Duration::from_secs(10));
+        while !cx.read(&done) {
+            assert!(Instant::now() < limit, "timed out waiting for remote state");
+            cx.run_until_parked();
+            let tick = cx.executor().timer(Duration::from_millis(5));
+            cx.foreground_executor().block_test(tick);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn wait_land_ignores_stale_failure_on_retry_and_stops_on_disconnect(cx: &mut TestAppContext) {
+        let Sandbox {
+            dir: _client_dir,
+            state: client_state,
+        } = Sandbox::new();
+        let Sandbox {
+            dir: _host_dir,
+            state: host_state,
+        } = Sandbox::new();
+        let mut host = cx.new_app();
+        host.update(|cx| kernel::init(Arc::new(host_state), cx));
+        cx.update(|cx| kernel::init(Arc::new(client_state), cx));
+        let ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+
+        let up = Rc::new(Cell::new(true));
+        let (tx, mut rx) = mpsc::unbounded::<Pipe>();
+        let served: Rc<RefCell<Vec<Task<Result<()>>>>> = Rc::default();
+        let served_ref = served.clone();
+        host.update(|cx| {
+            kernel::spawn(cx, async move |cx| {
+                while let Some(pipe) = rx.next().await {
+                    let task = cx.update(|cx| kernel::calls::serve_local(cx, pipe));
+                    served_ref.borrow_mut().push(task);
+                }
+            })
+            .detach();
+        });
+        let up_dial = up.clone();
+        let remote = cx.update(|cx| {
+            let tx = tx.clone();
+            Remote::connect(
+                "home".into(),
+                ws,
+                move || {
+                    let res = if up_dial.get() {
+                        let (client, server) = Pipe::pair();
+                        tx.unbounded_send(server)
+                            .map(|_| client)
+                            .map_err(|_| detached_core::error::Error::Other("closed".into()))
+                    } else {
+                        Err(detached_core::error::Error::Other("line cut".into()))
+                    };
+                    std::future::ready(res)
+                },
+                cx,
+            )
+        });
+        wait_for(cx, |cx| *remote.read(cx).state() == LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let run = cx.update(|cx| acceptance::run(cx, scope.id(), "m1"));
+        let sel = selection("/r/api", "feat");
+        let stale = (sel.clone(), Action::Merge, Outcome::Failed("dirty".into()));
+
+        // Stale failure on an older host (`ended == 0`) must not resolve the retry early.
+        run.update(cx, |r, cx| {
+            r.results.push(stale.clone());
+            cx.notify();
+        });
+        let before = vec![stale];
+        let (scope1, run1, sel1) = (scope.clone(), run.clone(), sel.clone());
+        let wait = cx.update(|cx| {
+            kernel::spawn_or(
+                cx,
+                || Err("closed".into()),
+                async move |cx| {
+                    wait_land(&scope1, &run1, (&[sel1], &Action::Merge), (0, &before), cx).await
+                },
+            )
+        });
+        cx.run_until_parked();
+        assert!(!wait.is_ready(), "stale failure must not resolve retry");
+
+        run.update(cx, |r, cx| {
+            r.results = vec![(sel.clone(), Action::Merge, Outcome::Merged)];
+            cx.notify();
+        });
+        let got = cx.foreground_executor().block_test(wait).unwrap();
+        assert_eq!(got, vec![(sel.clone(), Action::Merge, Outcome::Merged)]);
+
+        // Disconnect stops the wait with a notice after SILENCE instead of hanging.
+        let before2 = got;
+        let (scope2, run2, sel2) = (scope.clone(), run.clone(), selection("/r/web", "feat"));
+        let wait = cx.update(|cx| {
+            kernel::spawn_or(
+                cx,
+                || Err("closed".into()),
+                async move |cx| {
+                    wait_land(&scope2, &run2, (&[sel2], &Action::Merge), (0, &before2), cx).await
+                },
+            )
+        });
+        cx.run_until_parked();
+        assert!(!wait.is_ready());
+        up.set(false);
+        served.borrow_mut().clear();
+        wait_for(cx, |cx| *remote.read(cx).state() != LinkState::Online);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SILENCE);
+        cx.run_until_parked();
+        let err = cx.foreground_executor().block_test(wait).unwrap_err();
+        assert!(err.contains("disconnected"), "{err}");
+    }
 }

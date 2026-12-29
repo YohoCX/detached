@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use detached_core::error::Error;
 use detached_core::git::worktree::Preview;
 use detached_core::said::Refusal;
-use detached_core::sessions::{Candidate, Request, Stage, Workset};
+use detached_core::sessions::{Candidate, Member, Request, Stage, Workset};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, Render, Task, WeakEntity, Window,
@@ -185,14 +185,7 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn manage(
-    at: &ScopeId,
-    scope: Scope,
-    set: Workset,
-    mode: Manage,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn manage(at: &ScopeId, scope: Scope, mode: Manage, window: &mut Window, cx: &mut App) {
     if let Some(sheet) = sheet(at, window, cx) {
         sheet.update(cx, |s, cx| {
             if s.busy {
@@ -201,7 +194,7 @@ fn manage(
             s.loading = None;
             s.candidates = None;
             s.error = None;
-            s.dialog = Some(Dialog::Manage(Management { scope, set, mode }));
+            s.dialog = Some(Dialog::Manage(Management { scope, mode }));
             cx.refresh_windows();
         });
     }
@@ -216,7 +209,7 @@ pub(super) fn ask_to_stop(
     cx: &mut App,
 ) {
     let of = scope.id().clone();
-    manage(&of, scope, set, Manage::Archive, window, cx);
+    manage(&of, scope, Manage::Archive(set), window, cx);
     if let Some(sheet) = sheet(&of, window, cx) {
         sheet.update(cx, |s, _| s.error = Some(why));
     }
@@ -251,9 +244,42 @@ pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
         .members
         .iter()
         .any(|m| m.stage != Stage::Pending && !m.state.usable());
+    let mode = Manage::Resume {
+        id: set.id,
+        name: set.name,
+        members: set.members,
+        recreate,
+    };
+    resume_mode(scope, mode, window, cx);
+}
+
+pub(super) fn resume_recreate(
+    scope: Scope,
+    id: String,
+    name: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mode = Manage::Resume {
+        id,
+        name,
+        members: vec![],
+        recreate: true,
+    };
+    resume_mode(scope, mode, window, cx);
+}
+
+fn resume_mode(scope: Scope, mode: Manage, window: &mut Window, cx: &mut App) {
+    let auto = matches!(
+        mode,
+        Manage::Resume {
+            recreate: false,
+            ..
+        }
+    );
     let at = Workspace::get(cx).scope().id().clone();
-    manage(&at, scope, set, Manage::Resume(recreate), window, cx);
-    if !recreate && let Some(sheet) = sheet(&at, window, cx) {
+    manage(&at, scope, mode, window, cx);
+    if auto && let Some(sheet) = sheet(&at, window, cx) {
         sheet.update(cx, |s, cx| s.commit_manage(window, cx));
     }
 }
@@ -361,13 +387,17 @@ impl Row {
 
 #[derive(Clone)]
 enum Manage {
-    Archive,
-    Resume(bool),
+    Archive(Workset),
+    Resume {
+        id: String,
+        name: String,
+        members: Vec<Member>,
+        recreate: bool,
+    },
 }
 
 struct Management {
     scope: Scope,
-    set: Workset,
     mode: Manage,
 }
 
@@ -521,11 +551,17 @@ impl Sheet {
             return;
         }
         self.stop = false;
-        let (scope, set, mode) = (m.scope.clone(), m.set.clone(), m.mode.clone());
+        let (scope, mode) = (m.scope.clone(), m.mode.clone());
         match mode {
-            Manage::Resume(true) => self.run(scope, RunWorkset::Resume(set.id), window, cx),
-            Manage::Resume(false) => self.commit(scope, EditSession::Resume(set.id), window, cx),
-            Manage::Archive => match at_work(&scope, &set, cx) {
+            Manage::Resume {
+                id, recreate: true, ..
+            } => self.run(scope, RunWorkset::Resume(id), window, cx),
+            Manage::Resume {
+                id,
+                recreate: false,
+                ..
+            } => self.commit(scope, EditSession::Resume(id), window, cx),
+            Manage::Archive(set) => match at_work(&scope, &set, cx) {
                 Some(why) => {
                     self.error = Some(why);
                     cx.notify();
@@ -567,9 +603,10 @@ impl Sheet {
                     Err(e) => {
                         if matches!(e, Error::Refused(Refusal::Recreate(_)))
                             && let Some(Dialog::Manage(m)) = &mut s.dialog
-                            && matches!(m.mode, Manage::Resume(false))
+                            && let Manage::Resume { recreate, .. } = &mut m.mode
+                            && !*recreate
                         {
-                            m.mode = Manage::Resume(true);
+                            *recreate = true;
                         }
                         s.fail(e, cx);
                     }
@@ -611,7 +648,7 @@ impl Sheet {
                         return;
                     }
                 };
-                let resumes = |m: &Management| matches!(m.mode, Manage::Resume(_));
+                let resumes = |m: &Management| matches!(m.mode, Manage::Resume { .. });
                 if matches!(&s.dialog, Some(Dialog::Form(_)))
                     || matches!(&s.dialog, Some(Dialog::Manage(m)) if resumes(m))
                 {
@@ -672,7 +709,16 @@ impl Sheet {
     fn replace(&mut self, value: Workset) {
         match &mut self.dialog {
             Some(Dialog::Result(_, set)) => *set = value,
-            Some(Dialog::Manage(m)) => m.set = value,
+            Some(Dialog::Manage(m)) => match &mut m.mode {
+                Manage::Archive(set) => *set = value,
+                Manage::Resume {
+                    id, name, members, ..
+                } => {
+                    *id = value.id;
+                    *name = value.name;
+                    *members = value.members;
+                }
+            },
             _ => {}
         }
     }
@@ -724,7 +770,7 @@ fn valid(f: &Form) -> bool {
             .all(|r| r.adopt || matches!(r.preview, Some(Ok(_))))
 }
 
-fn finish_resume(scope: &Scope, set: &Workset, cx: &mut App) {
+pub(super) fn finish_resume(scope: &Scope, set: &Workset, cx: &mut App) {
     if Workspace::get(cx).scope().id() == scope.id() {
         select(scope, &set.id, cx);
     } else {

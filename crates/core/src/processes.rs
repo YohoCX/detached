@@ -376,6 +376,7 @@ pub struct Run {
     pty: Arc<Mutex<Option<Pty>>>,
     stopper: Stopper,
     given: Option<Given>,
+    ready_pattern: bool,
     /// The batch file cmd reads the command from while it runs.
     #[cfg(windows)]
     _script: tempfile::TempPath,
@@ -510,6 +511,7 @@ fn start_run(
     }
     let spawned = pty::spawn(cmd, size)?;
     let out: Arc<dyn Fn(Output) + Send + Sync> = Arc::new(out);
+    let has_ready = ready.is_some();
     let lines = Lines {
         pending: vec![],
         skipping: false,
@@ -523,6 +525,7 @@ fn start_run(
         #[cfg(windows)]
         script,
     )?;
+    run.ready_pattern = has_ready;
     run.given = def.profile.clone().map(|profile| Given {
         profile,
         values: Arc::new(values),
@@ -539,6 +542,10 @@ impl Run {
 
     pub fn given(&self) -> Option<Given> {
         self.given.clone()
+    }
+
+    pub fn has_ready(&self) -> bool {
+        self.ready_pattern
     }
 }
 

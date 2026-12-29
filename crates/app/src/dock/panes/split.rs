@@ -8,11 +8,12 @@ use gpui_kit::{App, Axis, Context, Entity, Window, px};
 use kernel::doc::Doc;
 
 use super::{Open, focused, groups, room, select, show_doc, tree};
-use crate::dock::{self, DocTab, hooks};
+use crate::dock::{self, DocTab, hooks, place};
 
 /// A second tool under the first; the lower half gets the keys when there is one already.
 pub(super) fn split(w: &mut Window, cx: &mut App) {
     hooks::enter_session(w, cx);
+    place::uncover(w, cx);
     dock::with(cx, |a, cx| {
         let all = groups(a);
         if let [_, (node, tabs, ix)] = all.as_slice() {
@@ -61,6 +62,7 @@ fn put_below(
 /// Opens it in the other half and makes one when there is room, so that its list stays in sight.
 pub(crate) fn open_companion(doc: Doc, focus: bool, w: &mut Window, cx: &mut App) {
     hooks::enter_session(w, cx);
+    place::uncover(w, cx);
     let area = dock::area(w, cx);
     let alone = groups(area.read(cx)).len() == 1;
     let kind = dock::doc_kind(doc.kind(), cx).filter(|_| alone);

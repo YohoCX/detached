@@ -1364,6 +1364,7 @@ fn github_submits_one_pinned_review_with_inline_comments() {
                 head_sha: "head".into(),
                 body: "Review summary".into(),
                 comments: vec![comment(DiffSide::Old, 2), comment(DiffSide::New, 3)],
+                verdict: ReviewVerdict::Comment,
             },
         )
     };
@@ -1384,6 +1385,83 @@ fn github_submits_one_pinned_review_with_inline_comments() {
             })
         )]
     );
+}
+
+#[test]
+fn github_reviews_carry_their_verdict_and_earlier_head_commit() {
+    let pr = format!("{GH}/pulls/1");
+    let reviews = format!("{pr}/reviews");
+    let t = github(vec![
+        get(
+            &pr,
+            json!({"base": {"sha": "base"}, "head": {"sha": "newer"}}),
+        ),
+        route(
+            &format!("POST {reviews}"),
+            200,
+            json!({"id": 43, "state": "CHANGES_REQUESTED", "commit_id": "earlier"}),
+        ),
+        route(
+            &format!("POST {reviews}"),
+            200,
+            json!({"id": 44, "state": "APPROVED", "commit_id": "newer"}),
+        ),
+    ]);
+    let note = ReviewComment {
+        body: "Fix this".into(),
+        path: "README.md".into(),
+        side: DiffSide::New,
+        line: 3,
+    };
+    mr_action(
+        &t.sb.state,
+        &t.repo,
+        1,
+        &MrAction::ReviewComments {
+            base_sha: "base".into(),
+            head_sha: "earlier".into(),
+            body: "Needs work".into(),
+            comments: vec![note],
+            verdict: ReviewVerdict::RequestChanges,
+        },
+    )
+    .unwrap();
+    mr_action(
+        &t.sb.state,
+        &t.repo,
+        1,
+        &MrAction::ReviewComments {
+            base_sha: "base".into(),
+            head_sha: "newer".into(),
+            body: String::new(),
+            comments: vec![],
+            verdict: ReviewVerdict::Approve,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        t.fake.writes(),
+        [
+            (
+                "POST".into(),
+                reviews.clone(),
+                json!({
+                    "commit_id": "earlier", "event": "REQUEST_CHANGES", "body": "Needs work",
+                    "comments": [{"body": "Fix this", "path": "README.md", "line": 3, "side": "RIGHT"}],
+                })
+            ),
+            (
+                "POST".into(),
+                reviews,
+                json!({"commit_id": "newer", "event": "APPROVE"})
+            ),
+        ]
+    );
+    let legacy = json!({
+        "kind": "reviewComments", "baseSha": "b", "headSha": "h", "body": "ok", "comments": [],
+    });
+    let parsed: MrAction = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(to_value(&parsed).unwrap(), legacy);
 }
 
 #[test]

@@ -303,14 +303,18 @@ impl CommitDetails {
         d.files.iter().position(|c| c.path == *path)
     }
 
-    /// The selected range: its count, then the oldest's first parent to the newest.
+    /// The selected range: the oldest to the newest, then the oldest's first parent to the newest.
     fn range(&self, c: &types::CommitDetails) -> Div {
         let (base, title) = if self.comparison == CommitComparison::Between {
             (c.sha.as_str(), "Compare revisions".into())
         } else {
             (
                 c.parents.first().map_or(EMPTY_TREE, String::as_str),
-                count(self.shas.len(), "commit", "commits"),
+                format!(
+                    "From {} to {}",
+                    short_sha(&c.sha, 8),
+                    short_sha(&self.shas[0], 8)
+                ),
             )
         };
         let range = format!("{} → {}", short_sha(base, 10), short_sha(&self.shas[0], 10));

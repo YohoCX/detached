@@ -234,6 +234,15 @@ impl Ptys {
         self.0.lock().unwrap().shells()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn tab_place(&self, id: u64) -> Option<Place> {
+        let state = self.0.lock().unwrap();
+        if let Some(run) = state.durable.get(&Id(id)) {
+            return Some(run.place.clone());
+        }
+        state.runs.get(&Id(id)).map(|run| run.place.clone())
+    }
+
     /// Ends every shell in `folder`: an open one keeps Windows from removing it.
     fn close_under(&self, folder: &Path) {
         let real = os::real(folder);

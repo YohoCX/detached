@@ -108,7 +108,12 @@ pub(in crate::chat) fn bring_back(
                 if e.to_string() != UNARCHIVE_GONE {
                     activity::say(e.to_string(), true, cx);
                 } else if Workspace::get(cx).scope().id() == scope.id() {
+                    let session = owner.as_ref().map_or_else(
+                        || Workspace::get(cx).session_id_in(scope.id()).to_owned(),
+                        |(_, id)| id.clone(),
+                    );
                     super::open_gone_in_archive(
+                        (scope.id().clone(), session),
                         edit.repo,
                         provider(&edit.provider),
                         edit.id,
