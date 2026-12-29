@@ -626,7 +626,8 @@ mod tests {
         let checkout = tree.display().to_string();
         sb.git(&repo, &["worktree", "add", "-qb", "retry", &checkout]);
         sb.commit(&tree, "work.txt", "done\n", "Work");
-        let set = sessions::adopt(&sb.state, &ws, "Retry", &[checkout.clone()]).unwrap();
+        let set =
+            sessions::adopt(&sb.state, &ws, "Retry", std::slice::from_ref(&checkout)).unwrap();
         let clean = api::repo_status(&sb.state, &checkout).unwrap();
         let main_status = api::repo_status(&sb.state, &repo.display().to_string()).unwrap();
 

@@ -299,8 +299,13 @@ mod tests {
         let tree = sb.path("retry");
         let checkout = tree.display().to_string();
         sb.git(&repo, &["worktree", "add", "-qb", "retry", &checkout]);
-        let set =
-            detached_core::sessions::adopt(&sb.state, &ws, "Retry", &[checkout.clone()]).unwrap();
+        let set = detached_core::sessions::adopt(
+            &sb.state,
+            &ws,
+            "Retry",
+            std::slice::from_ref(&checkout),
+        )
+        .unwrap();
         cx.update(|cx| {
             kernel::init(Arc::new(sb.state), cx);
             let scope = Scope::remote("host".into(), ws, std::future::pending);
