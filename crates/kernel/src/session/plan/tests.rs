@@ -1762,19 +1762,20 @@ fn a_disk_error_frees_other_missions_and_retries_later(cx: &mut TestAppContext) 
     assert_eq!(m.task(1).state, TaskState::Now);
     assert!(cx.read(|cx| plans(cx).held.contains(&m.owner)));
 
-    let list_stopped = |cx: &App| -> u32 {
+    let task_stopped = |cx: &App| -> u32 {
         crate::activity::Activity::global(cx)
             .read(cx)
             .log
             .iter()
-            .filter(|e| e.text.contains("The task list stopped."))
+            .filter(|e| e.text.contains("A task stopped."))
             .map(|e| e.count)
             .sum()
     };
-    let before = cx.read(list_stopped);
+    let before = cx.read(task_stopped);
+    assert!(before > 0);
     cx.executor().advance_clock(LOOK);
     wait_until(cx, |cx| {
-        list_stopped(cx) > before && plans(cx).passes.is_empty()
+        task_stopped(cx) > before && !any(cx) && plans(cx).passes.is_empty()
     });
     assert!(cx.read(|cx| plans(cx).held.contains(&m.owner)));
 
