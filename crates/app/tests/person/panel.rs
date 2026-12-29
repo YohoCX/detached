@@ -1176,7 +1176,7 @@ everywhere!(
         me.press("!142");
         me.sees("Approve");
         me.press("Add a tool");
-        me.press("Pipelines");
+        me.press_item("Pipelines");
         me.press("Open the log of lint");
         me.sees("$ lint");
 

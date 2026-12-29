@@ -806,12 +806,12 @@ everywhere!(
         me.sees("number 1");
         me.sees_no("number 150");
         me.key("secondary-l");
-        me.sees("Line and column");
+        me.stands_at("Line and column");
         me.types("150");
         me.key("enter");
         me.sees("number 150");
         me.key("secondary-l");
-        me.sees("Line and column");
+        me.stands_at("Line and column");
         me.types("999");
         me.key("enter");
         me.sees("Line 999 is not in this diff");
