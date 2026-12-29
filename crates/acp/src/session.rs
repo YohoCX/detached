@@ -202,7 +202,7 @@ impl Live {
 }
 
 #[derive(Default)]
-struct SessionConfig {
+pub(super) struct SessionConfig {
     options: Vec<Config>,
     wire_ids: HashMap<String, String>,
     full_by_flag: bool,
@@ -255,7 +255,7 @@ pub(super) struct Demux {
     /// Programmatic tool names by session and call id for providers that omit `name` in asks.
     names: HashMap<String, HashMap<String, String>>,
     /// Each session's config options as last reported, which a switch is checked against.
-    configs: HashMap<String, SessionConfig>,
+    pub(super) configs: HashMap<String, SessionConfig>,
     /// The adapter's exit, and whether the host asked for it.
     exit: Option<(Exit, bool)>,
 }
