@@ -110,9 +110,15 @@ everywhere!(an_issue_goes_from_the_list_into_work, |place| {
     me.press_line("github");
     me.sees("What should we work on in github?");
     me.finds_written("Allow jumping straight");
+    me.goes_to("Home");
+    me.press_field("Message");
+    me.types("Half a task");
+    me.finds_written("Half a task");
     me.goes_to("Issues");
     me.press_by("Branch", "Start a mission");
     me.sees("From an issue");
+    me.finds_written("Half a task");
+    me.finds_written("DET-102");
 });
 
 everywhere!(a_card_is_moved_on_its_board, |place| {

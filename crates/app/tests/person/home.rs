@@ -488,3 +488,34 @@ everywhere!(
         me.cannot_as("Start", "no commits to start from");
     }
 );
+
+everywhere!(half_a_task_waits_with_its_repositories, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.press("web");
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.finds_written("Look around");
+    me.restarts();
+    me.goes_to("Home");
+    me.finds_written("Look around");
+    me.sees("New branch from main");
+    me.press("Start");
+    me.comes_to("the agent works", |look| look.answers("Looked"));
+    me.goes_to("Home");
+    me.sees("Choose a repository first");
+});
+
+#[test]
+fn half_a_task_goes_along_to_another_machine() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    common::pushed(me.own.as_ref().unwrap(), "web");
+    me.press_field("Message");
+    me.types("Half a task");
+    me.finds_written("Half a task");
+    me.press_by("New branch from main", "Home");
+    me.press_item(common::HERE);
+    me.finds_written("Half a task");
+}

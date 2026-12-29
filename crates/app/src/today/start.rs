@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use detached_core::adapters::Provider;
+use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::chat_settings::Preset;
 use detached_core::limits::Snapshot;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
@@ -24,6 +24,7 @@ use kit::basis::{Icon, column, row};
 use kit::controls::{AreaState, FieldEvent, button, fill, item, menu, menu_button};
 use kit::patterns::{Pick, composer, said};
 use kit::tokens::space;
+use serde::{Deserialize, Serialize};
 
 use super::branch::Plan;
 use super::first;
@@ -58,10 +59,26 @@ pub(super) struct Field {
     _watch: [Subscription; 7],
 }
 
-/// What was typed before the window's workspace was read.
+/// What was typed before the window's workspace was read, or for another machine.
 struct Early {
     text: String,
     asked: bool,
+}
+
+/// What is picked for the words that are not sent yet.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Picks {
+    repos: Vec<String>,
+    agent: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+/// `text` under what is written already.
+fn under(was: &str, text: &str) -> String {
+    let all = format!("{}\n\n{}", was.trim_end(), text.trim_start());
+    all.trim_start().to_owned()
 }
 
 #[derive(Default)]
@@ -96,15 +113,21 @@ impl Field {
         let scope = Workspace::get(cx).scope().id().clone();
         let mut draft: String = ui_state::get(&key("draft", &scope), cx).unwrap_or_default();
         let mut asked = false;
-        if let Some(early) = take_own::<Early>(cx) {
+        let early = take_own::<Early>(cx);
+        let came = early.is_some();
+        if let Some(early) = early {
             asked = early.asked && draft.is_empty();
-            draft = format!("{draft}\n{}", early.text).trim_start().to_owned();
+            draft = under(&draft, &early.text);
         }
+        let picks: Option<Picks> = ui_state::get(&key("picks", &scope), cx);
+        let picks = picks.filter(|_| !draft.is_empty()).unwrap_or_default();
+        let agent = picks.agent.as_deref();
+        let agent = PROVIDERS.into_iter().find(|p| Some(p.id) == agent);
         let text = cx.new(|cx| {
             let mut text = AreaState::new(window, cx)
                 .auto_grow(2, 10)
                 .submit_on_enter(true);
-            fill(&mut text, draft, window, cx);
+            fill(&mut text, draft.clone(), window, cx);
             text
         });
         let agents = Agents::in_scope(cx, &scope);
@@ -143,9 +166,13 @@ impl Field {
             me: cx.weak_entity(),
             text,
             scope,
-            picked: vec![],
+            picked: picks.repos,
             plan,
-            chosen: None,
+            chosen: agent.map(|provider| Chosen {
+                provider,
+                model: picks.model,
+                effort: picks.effort,
+            }),
             agents,
             quota: Interest::shared_view(quota, cx),
             looked: false,
@@ -154,6 +181,9 @@ impl Field {
             issues: Issues::default(),
             _watch: watch,
         };
+        if came {
+            field.keep(draft, asked, cx);
+        }
         field.follow(cx);
         field.load_issues(cx);
         field.take(window, cx);
@@ -164,7 +194,34 @@ impl Field {
     fn keep(&self, text: String, asked: bool, cx: &mut App) {
         match self.scope.workspace.is_empty() {
             true => set_own(Early { text, asked }, cx),
+            false if text.is_empty() => ui_state::remove(&key("draft", &self.scope), cx),
             false => ui_state::set(&key("draft", &self.scope), text, cx),
+        }
+    }
+
+    fn put(&self, text: String, window: &mut Window, cx: &mut App) {
+        self.keep(text.clone(), false, cx);
+        self.text
+            .update(cx, |field, cx| fill(field, text, window, cx));
+    }
+
+    fn keep_picks(&self, cx: &mut App) {
+        let agent = self.chosen.clone();
+        let picks = Picks {
+            repos: self.picked.clone(),
+            agent: agent.as_ref().map(|a| a.provider.id.into()),
+            model: agent.as_ref().and_then(|a| a.model.clone()),
+            effort: agent.and_then(|a| a.effort),
+        };
+        ui_state::set(&key("picks", &self.scope), picks, cx);
+    }
+
+    /// Takes the words along to the machine one goes to.
+    fn leave(&self, cx: &mut App) {
+        let text = self.text.read(cx).value().to_string();
+        if !text.trim().is_empty() {
+            ui_state::remove(&key("draft", &self.scope), cx);
+            set_own(Early { text, asked: false }, cx);
         }
     }
 
@@ -175,7 +232,9 @@ impl Field {
     /// Drops picks that are gone; the only repository is picked by itself.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let takes = takes(&self.scope, cx);
-        self.picked.retain(|p| takes.iter().any(|r| r.path == *p));
+        if Workspace::get(cx).loaded_in(&self.scope) {
+            self.picked.retain(|p| takes.iter().any(|r| r.path == *p));
+        }
         if let [only] = &takes[..] {
             self.picked = vec![only.path.clone()];
         }
@@ -227,11 +286,12 @@ impl Field {
             return;
         };
         if !text.is_empty() {
-            self.text
-                .update(cx, |field, cx| fill(field, text, window, cx));
+            let text = under(&self.text.read(cx).value(), &text);
+            self.put(text, window, cx);
         }
         if !repos.is_empty() {
             self.picked = repos;
+            self.keep_picks(cx);
         }
         if branch.is_some() {
             self.name_branch(branch, cx);
@@ -274,6 +334,7 @@ impl Field {
             Some(at) => _ = self.picked.remove(at),
             None => self.picked.push(repo.to_owned()),
         }
+        self.keep_picks(cx);
         self.replan(cx);
     }
 
@@ -340,7 +401,7 @@ impl Field {
         };
         self.starting = true;
         cx.notify();
-        let draft = key("draft", &self.scope);
+        let (draft, picks) = (key("draft", &self.scope), key("picks", &self.scope));
         let scope = Workspace::get(cx).scope().clone();
         let begun = chat::begin(scope, start, cx);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
@@ -349,17 +410,21 @@ impl Field {
             cx.update(|_, cx| {
                 if begun && ui_state::get(&draft, cx).is_some_and(|d: String| d.trim() == text) {
                     ui_state::remove(&draft, cx);
+                    ui_state::remove(&picks, cx);
                 }
             })
             .ok();
             this.update_in(cx, |this, window, cx| {
                 this.starting = false;
-                if begun {
-                    this.forget_branch(cx);
-                    this.picked.clear();
-                    this.text
-                        .update(cx, |text, cx| text.set_value("", window, cx));
-                    this.follow(cx);
+                // An issue may have come under it for the next one.
+                let now = this.text.read(cx).value().trim().to_owned();
+                if let Some(rest) = now.strip_prefix(&text).filter(|_| begun) {
+                    if rest.is_empty() {
+                        this.forget_branch(cx);
+                        this.picked.clear();
+                        this.follow(cx);
+                    }
+                    this.put(rest.trim().to_owned(), window, cx);
                 }
                 cx.notify();
             })
@@ -441,20 +506,36 @@ impl Field {
         }
         let here = remote::machine_name(&self.scope.machine, cx).to_owned();
         let at = self.scope.machine.clone();
+        let this = self.me.clone();
         let face = button("today.machine", here).quiet().icon(Icon::Machine);
         Some(menu_button(face, move |cx| {
+            let leave = |here: bool| {
+                let this = this.clone();
+                move |cx: &mut App| {
+                    if !here {
+                        _ = this.update(cx, |this, cx| this.leave(cx));
+                    }
+                }
+            };
+            let here = at == kernel::calls::Machine::Local;
+            let leaves = leave(here);
             let local = item("today.machine.local", util::LOCAL_NAME)
-                .checked(at == kernel::calls::Machine::Local)
-                .on_click(|_, cx| remote::switch_to_local(cx));
+                .checked(here)
+                .on_click(move |_, cx| {
+                    leaves(cx);
+                    remote::switch_to_local(cx);
+                });
             let hosts = remote::hosts(cx).into_iter();
             hosts.fold(menu().item(local), |menu, host| {
                 let id = SharedString::from(format!("today.machine.{}", host.id));
                 let to = host.remote.clone();
-                menu.item(
-                    item(id, host.name.clone())
-                        .checked(at == host.scope.machine)
-                        .on_click(move |_, cx| remote::switch_to_host(to.clone(), cx)),
-                )
+                let here = at == host.scope.machine;
+                let leaves = leave(here);
+                let item = item(id, host.name.clone()).checked(here);
+                menu.item(item.on_click(move |_, cx| {
+                    leaves(cx);
+                    remote::switch_to_host(to.clone(), cx);
+                }))
             })
         }))
     }
@@ -524,6 +605,7 @@ impl Field {
                 ..who
             }),
         };
+        self.keep_picks(cx);
         self.focus(window, cx);
         cx.notify();
     }
