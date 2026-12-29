@@ -675,7 +675,10 @@ fn a_notice_opens_in_the_workspace_where_its_work_began() {
         action: Some((
             "Open".into(),
             ToastAction::Doc {
-                scope: ScopeId::remote("gone".into(), "ws".into()),
+                scope: ScopeId {
+                    machine: Machine::Remote("gone".into()),
+                    workspace: "ws".into(),
+                },
                 session: MAIN.into(),
                 doc: Doc::NewTab,
             },

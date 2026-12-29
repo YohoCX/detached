@@ -10,7 +10,7 @@ use kernel::calls::EditSession;
 use kernel::workspace::Workspace;
 
 use crate::common::{self, mission::topic};
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Person, everywhere};
 use crate::past::mission;
 use crate::terminals::says_42;
 

@@ -143,7 +143,7 @@ path_dock crates/app/src/files/code.rs 1
 path_dock crates/app/src/files/diff.rs 1
 path_dock crates/app/src/files/file.rs 4
 path_dock crates/app/src/files/loose.rs 2
-path_dock crates/app/src/files/mod.rs 6
+path_dock crates/app/src/files/mod.rs 4
 path_dock crates/app/src/files/tree.rs 1
 path_dock crates/app/src/files/view.rs 5
 path_dock crates/app/src/files/viewer.rs 1
