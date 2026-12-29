@@ -155,3 +155,24 @@ everywhere!(
         assert_eq!(trees.lines().count(), 1, "{trees}");
     }
 );
+
+everywhere!(
+    a_message_is_not_copied_once_something_else_is_staged,
+    |place| {
+        let me = &mut begins(place);
+        me.sees("1 file");
+        me.says("fake: in api; write more.rs fn more() {}; stage; say Staged");
+        me.hears("Staged");
+        me.press("What to do with the changes");
+        me.press("Write a commit message");
+        me.press("Copy");
+        me.has_copied("fn more() {}");
+        let tree = me.tree("feature/mission");
+        std::fs::write(tree.join("less.rs"), "fn less() {}").unwrap();
+        me.sb.git(&tree, &["add", "less.rs"]);
+        me.sees("The staged files have changed since.");
+        me.comes_to("the old one can be copied", |look| {
+            look.buttons("Copy") == 0
+        });
+    }
+);
