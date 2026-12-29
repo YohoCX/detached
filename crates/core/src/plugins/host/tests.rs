@@ -1188,3 +1188,36 @@ fn plain_http_request_sends_despite_broken_env_file_for_person_only() {
 
     assert_eq!(server.count(), 2);
 }
+
+#[test]
+fn a_value_kept_as_a_secret_leaves_the_files_that_are_committed() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let sub = repo.join("a");
+    fs::create_dir_all(&sub).unwrap();
+    let env = |dir: &Path| dir.join("http-client.env.json");
+    let root = "{\n  \"dev\": {\n    \"token\": \"old\",\n    \"host\": 1.10\n  },\n  \"stage\": {\"token\": \"other\"}\n}\n";
+    fs::write(env(&repo), root).unwrap();
+    fs::write(
+        env(&sub),
+        "{\"dev\": {\"a\": 1, \"token\": \"old\", \"token\": \"older\"}, \"x\": 1}",
+    )
+    .unwrap();
+    let keep = |name: &str| {
+        let file = sub.join("x.http");
+        keep_variable(
+            &sb.state,
+            &file,
+            Some("dev"),
+            (name, "s3cret"),
+            Keep::Secret,
+        )
+        .unwrap();
+    };
+    keep("token");
+    let text = |dir: &Path| fs::read_to_string(env(dir)).unwrap();
+    assert_eq!(text(&repo), root.replace("\"token\": \"old\",\n    ", ""));
+    assert_eq!(text(&sub), "{\"dev\": {\"a\": 1}, \"x\": 1}");
+    keep("a");
+    assert_eq!(text(&sub), "{\"dev\": {}, \"x\": 1}");
+}

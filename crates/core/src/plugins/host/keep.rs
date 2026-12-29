@@ -1,6 +1,7 @@
 //! Gives a variable its value: in an env file, in the env store or in memory.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
@@ -43,6 +44,7 @@ pub fn keep<'a>(
                 (Some((ws, repo)), _) => Place::Repository(ws, repo),
             };
             secrets::change(state, &place, environment, &set, &[])?;
+            take_from_files(state, at.path, environment, name)?;
         }
         Keep::Once => {}
     }
@@ -53,6 +55,39 @@ pub fn keep<'a>(
     Ok(())
 }
 
+/// Takes the plain value of what is a secret from now on out of the files that go into commits.
+fn take_from_files(state: &AppState, path: &Path, environment: &str, name: &str) -> Result<()> {
+    for dir in dirs_of(path) {
+        let file = dir.join(PUBLIC_FILE);
+        let stays = |why: String| {
+            let file = file.display();
+            Error::Other(format!(
+                "`{name}` is kept in Detached, but {file} still has its old value: {why}"
+            ))
+        };
+        let Some((text, _)) = env::read_file(&file).map_err(|e| stays(e.to_string()))? else {
+            continue;
+        };
+        let Some(left) = without_variable(&text, environment, name) else {
+            continue;
+        };
+        match save_text_in(state, &file, &left, Some(Some(text_version(&text)))) {
+            Ok(TextWrite::Saved(_)) => {}
+            Ok(TextWrite::Conflict(_)) => return Err(stays("it has just changed".into())),
+            Err(e) => return Err(stays(e.to_string())),
+        }
+    }
+    Ok(())
+}
+
+/// The folders whose env files `path` reads, from the root of its repository down.
+fn dirs_of(path: &Path) -> Vec<PathBuf> {
+    env::env_dirs(
+        env::repo_root(path).as_deref(),
+        env::existing_dir(path).as_deref(),
+    )
+}
+
 fn save_to_file(state: &AppState, at: At, environment: &str, variable: (&str, &str)) -> Result<()> {
     let path = at.path;
     let envs = env::load_all(state, at)?;
@@ -61,10 +96,7 @@ fn save_to_file(state: &AppState, at: At, environment: &str, variable: (&str, &s
         let why = format!("`{}` is a secret already: {place}", variable.0);
         return Err(Error::Other(why));
     }
-    let dirs = env::env_dirs(
-        env::repo_root(path).as_deref(),
-        env::existing_dir(path).as_deref(),
-    );
+    let dirs = dirs_of(path);
     let nearest = dirs
         .last()
         .ok_or_else(|| Error::Other(format!("{} has no folder", path.display())))?;
@@ -125,6 +157,36 @@ fn with_member(text: &str, at: usize, (key, value): (&str, &str), indent: &str) 
         (start..end, format!("\n{indent}  {new}\n{indent}"))
     };
     Some(format!("{}{new}{}", &text[..span.start], &text[span.end..]))
+}
+
+/// `text` without the variable, however often it is written; `None` when it has none.
+fn without_variable(text: &str, environment: &str, name: &str) -> Option<String> {
+    let mut left = None;
+    loop {
+        let text = left.as_deref().unwrap_or(text);
+        let next = members(text, 0)?
+            .iter()
+            .filter(|env| env.key == environment)
+            .find_map(|env| without_member(text, env.value.start, name));
+        match next {
+            Some(next) => left = Some(next),
+            None => return left,
+        }
+    }
+}
+
+fn without_member(text: &str, at: usize, key: &str) -> Option<String> {
+    let members = members(text, at)?;
+    let n = members.iter().position(|member| member.key == key)?;
+    let span = match (n.checked_sub(1), members.get(n + 1)) {
+        (Some(before), _) => members[before].value.end..members[n].value.end,
+        (None, Some(next)) => members[n].start..next.start,
+        (None, None) => {
+            let end = members[n].value.end;
+            at + 1..end + text[end..].find('}')?
+        }
+    };
+    Some(format!("{}{}", &text[..span.start], &text[span.end..]))
 }
 
 struct Member {
