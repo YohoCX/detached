@@ -52,7 +52,7 @@ pub fn open_for(intent: Intent, repo: Option<String>, window: &mut Window, cx: &
     }
     let state = cx.new(|cx| BranchState::new(intent, repo, cx));
     if intent == Intent::New {
-        let from = ("HEAD".into(), state.read(cx).head.clone());
+        let from = state.read(cx).from(cx);
         sheets::new_branch(state, from, "", window, cx);
     } else {
         list::open(state, window, cx);

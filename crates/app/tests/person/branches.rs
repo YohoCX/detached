@@ -153,3 +153,17 @@ everywhere!(what_is_in_the_way_of_a_checkout_is_put_aside, |place| {
     me.has_copied("Stash kept: detached: main -> spike");
     assert!(git(me, &["stash", "list"]).contains("detached: main -> spike"));
 });
+
+everywhere!(a_new_branch_goes_from_where_its_sheet_was_opened, |place| {
+    let me = &mut Person::at(place, seed);
+    opens(me);
+    me.press_tab("Branches");
+    me.press("New branch");
+    me.sees("New branch from main");
+    git(me, &["switch", "-q", "spike"]);
+    me.types("later");
+    me.press("Create");
+    me.sees("Checked out later");
+    let at = |of: &str| git(me, &["rev-parse", of]);
+    assert_eq!(at("later"), at("main"));
+});
