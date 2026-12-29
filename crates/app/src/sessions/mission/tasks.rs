@@ -310,7 +310,7 @@ impl Tasks {
         }
         let s = s
             .folded(self.field.is_none() && super::folded("tasks", all_done, cx))
-            .on_fold(|to, w, cx| super::set_folded("tasks", to, w, cx))
+            .on_fold(|to, _, cx| super::set_folded("tasks", to, cx))
             .children(stopped)
             .children(rows)
             .children(more)

@@ -215,7 +215,7 @@ impl Councils {
         Some(
             head.summary(said.join(", "))
                 .folded(folded("councils", false, cx))
-                .on_fold(|to, w, cx| set_folded("councils", to, w, cx))
+                .on_fold(|to, _, cx| set_folded("councils", to, cx))
                 .rows(rows.chain(more)),
         )
     }

@@ -190,7 +190,7 @@ impl Members {
                 .tip("Agents the lead started")
                 .summary(parts.join(", "))
                 .folded(super::mission::folded("agents", all_done, cx))
-                .on_fold(|to, w, cx| super::mission::set_folded("agents", to, w, cx))
+                .on_fold(|to, _, cx| super::mission::set_folded("agents", to, cx))
                 .rows(rows),
         )
     }

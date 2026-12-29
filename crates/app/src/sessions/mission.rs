@@ -64,7 +64,7 @@ pub(super) fn folded(name: &str, all_done: bool, cx: &App) -> bool {
         || all_done && !cx.try_global::<Opened>().is_some_and(opened)
 }
 
-pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut App) {
+pub(super) fn set_folded(name: &str, folded: bool, cx: &mut App) {
     let key = format!("mission.fold.{name}");
     let slot = fold_slot(name, cx);
     if folded {
@@ -74,7 +74,7 @@ pub(super) fn set_folded(name: &str, folded: bool, window: &mut Window, cx: &mut
         ui_state::remove(&key, cx);
         cx.default_global::<Opened>().0.insert(slot);
     }
-    window.refresh();
+    cx.refresh_windows();
 }
 
 /// The panel's first tab.

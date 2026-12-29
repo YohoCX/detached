@@ -485,9 +485,9 @@ fn tab_context_menu(
     if let Some(tool) = tool {
         let kept = panel::is_kept(tool, cx);
         let keep = item("tab.keep", "Keep in every mission").checked(kept);
-        all = all.item(keep.on_click(move |w, cx| {
+        all = all.item(keep.on_click(move |_, cx| {
             panel::keep(tool, !kept, cx);
-            w.refresh();
+            cx.refresh_windows();
         }));
     }
     let Some(path) = copy_path else {
