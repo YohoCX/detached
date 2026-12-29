@@ -14,7 +14,7 @@ use gpui_kit::{
     App, Bounds, DisplayId, Point, SystemNotificationResponse, VisualTestContext, point, px, size,
 };
 use kernel::activity::{self, Level, Notice, ToastAction, ToastSignal};
-use kernel::calls::{EditSession, ScopeId};
+use kernel::calls::{EditSession, Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::remote::Remote;
 use kernel::ui_state;
@@ -676,7 +676,7 @@ fn a_notice_opens_in_the_workspace_where_its_work_began() {
             "Open".into(),
             ToastAction::Doc {
                 scope: ScopeId {
-                    machine: Machine::Remote("gone".into()),
+                    machine: Machine::Host("gone".into()),
                     workspace: "ws".into(),
                 },
                 session: MAIN.into(),
