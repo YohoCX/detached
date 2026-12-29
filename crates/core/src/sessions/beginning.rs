@@ -162,36 +162,30 @@ pub fn begin_worktrees(
 /// `name`, or with a number behind it, such as none of `repos` has yet.
 pub(super) fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> {
     let env = core.env();
-    // the branch and any under it
+    // The branch `branch` and those under `branch/`.
     let found = |branch: &str| -> Result<Vec<String>> {
         let refs = [
             "for-each-ref",
             "--format=%(refname)",
             &format!("refs/heads/{branch}"),
             &format!("refs/remotes/*/{branch}"),
-            &format!("refs/remotes/*/{branch}/*"),
+            &format!("refs/remotes/*/{branch}/**"),
         ];
         let read = |repo: &String| out(&env, Path::new(repo), &refs, Kind::Read);
         repos.iter().map(read).collect()
     };
-    // git keeps no a/b beside a branch a
+    // Git keeps no `fix/…` beside a branch `fix`.
     let mut name = name.to_owned();
-    let mut from = 0;
-    while let Some(offset) = name[from..].find('/') {
-        let i = from + offset;
-        let prefix = &name[..i];
-        let head = format!("refs/heads/{prefix}");
-        let exact = |r: &str| {
-            r == head
-                || r.strip_prefix("refs/remotes/")
-                    .and_then(|s| s.split_once('/'))
-                    .is_some_and(|(_, b)| b == prefix)
-        };
-        let taken = found(prefix)?.iter().flat_map(|s| s.lines()).any(exact);
-        if taken {
-            name.replace_range(i..i + 1, "-");
+    for (at, _) in name.clone().match_indices('/') {
+        let (end, under) = (format!("/{}", &name[..at]), format!("/{}/", &name[..at]));
+        let alone = |r: &str| r.ends_with(&end) && !r.contains(&under);
+        if found(&name[..at])?
+            .iter()
+            .flat_map(|refs| refs.lines())
+            .any(alone)
+        {
+            name.replace_range(at..=at, "-");
         }
-        from = i + 1;
     }
     let mut branch = name.clone();
     let mut n = 2;

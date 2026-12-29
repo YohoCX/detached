@@ -59,8 +59,7 @@ pub fn name_mission(
     branch: Option<&str>,
 ) -> Result<Named> {
     name(label)?;
-    let words = branch.or(label.is_ascii().then_some(label));
-    let named = name_branch(core, ws, id, words, branch.is_some())?;
+    let named = name_branch(core, ws, id, label, branch)?;
     let retitled = retitle(core, ws, id, label, By::Agent);
     let set = provision::get(core, ws, id)?;
     match retitled {
@@ -77,11 +76,8 @@ fn waiting(core: &AppState, set: &Workset) -> Result<Option<(String, Vec<String>
     let Some(branch) = set.unnamed_branch() else {
         return Ok(None);
     };
-    if set
-        .members
-        .iter()
-        .any(|m| !matches!(m.stage, Stage::Ready | Stage::Removed))
-    {
+    let making = |m: &super::Member| !matches!(m.stage, Stage::Ready | Stage::Removed);
+    if set.members.iter().any(making) {
         return Ok(None);
     }
     let on = (set.members.iter())
@@ -105,13 +101,13 @@ pub fn waits_for_name(core: &AppState, ws: &str, id: &str) -> bool {
         .is_ok_and(|w| w.is_some())
 }
 
-/// Whether the branch was waiting for a name and got the one of `words`.
+/// Whether the branch was waiting for a name and got `branch`, or one from the words of `label`.
 fn name_branch(
     core: &AppState,
     ws: &str,
     id: &str,
-    words: Option<&str>,
-    explicit: bool,
+    label: &str,
+    branch: Option<&str>,
 ) -> Result<bool> {
     let _lock = lock(core)?;
     let path = provision::path(core, ws, id)?;
@@ -119,14 +115,13 @@ fn name_branch(
     let Some((old, repos)) = waiting(core, &set)? else {
         return Ok(false);
     };
-    let Some(words) = words.map(str::trim) else {
-        let why = "Name the branch too, in two to four English words";
-        return Err(Error::Other(why.into()));
-    };
-    let keep = explicit && words.contains('/') && !words.chars().any(char::is_whitespace);
-    let name = match keep {
-        true => words.into(),
-        false => branch_for(words),
+    let name = match branch.map(str::trim) {
+        Some(whole) if whole.contains('/') && !whole.contains(char::is_whitespace) => whole.into(),
+        None if !label.is_ascii() => {
+            let why = "Name the branch too, in two to four English words";
+            return Err(Error::Other(why.into()));
+        }
+        words => branch_for(words.unwrap_or(label)),
     };
     if name.is_empty() || !name.is_ascii() {
         let why = "Name the branch in two to four English words, such as faster-search";
@@ -136,6 +131,10 @@ fn name_branch(
         worktree::check_branch(core, Path::new(repo), &name)?;
     }
     let new = free_branch(core, &repos, &name)?;
+    let record = crate::asks::Record::of(core, ws, id)?;
+    for repo in &repos {
+        record.branch(core, Path::new(repo), &new)?;
+    }
     let call = |repo: &String, from: &str, to: &str| {
         let repo = Path::new(repo);
         let args = ["branch", "-m", from, to];
@@ -154,13 +153,8 @@ fn name_branch(
             m.branch = Some(new.clone());
         }
     }
-    set.branch = Some(new.clone());
+    set.branch = Some(new);
     provision::save(&path, &set)?;
-    drop(_lock);
-    let record = crate::asks::Record::of(core, ws, id)?;
-    for repo in &repos {
-        record.branch(core, Path::new(repo), &new)?;
-    }
     Ok(true)
 }
 
