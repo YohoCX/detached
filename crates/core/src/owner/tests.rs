@@ -367,3 +367,109 @@ fn control_error_formats_each_variant() {
         "The owner did not confirm the request: eof"
     );
 }
+
+#[test]
+fn ask_timeout_is_bounded_and_longer_only_for_interactive_env() {
+    assert_eq!(ask_timeout(&Ask::Show(DisplayEnv::default())), ASK_TIMEOUT);
+    assert_eq!(ask_timeout(&Ask::Q("x".into())), ASK_TIMEOUT);
+    assert_eq!(ask_timeout(&Ask::Open(vec![])), ASK_TIMEOUT);
+    assert_eq!(
+        ask_timeout(&Ask::PluginDev(PathBuf::from("p"))),
+        ASK_TIMEOUT
+    );
+    assert!(ask_timeout(&Ask::Env("dev".into())) > ASK_TIMEOUT);
+}
+
+#[cfg(unix)]
+#[test]
+fn ask_times_out_on_a_silent_server_and_caps_oversized_replies() {
+    use std::os::unix::net::UnixListener;
+
+    let dir = crate::testutil::socket_dir();
+    let path = dir.path().join("ask.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (_silent, _) = listener.accept().unwrap();
+        let _ = wait_release.recv();
+        drop(_silent);
+
+        let (mut huge, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&huge).read_line(&mut line).unwrap();
+        let mut payload = vec![b'a'; (MAX_FRAME as usize) + 64];
+        payload.push(b'\n');
+        let _ = huge.write_all(&payload);
+    });
+
+    let req = Ask::Show(DisplayEnv::default());
+    let short = Duration::from_millis(100);
+    let err = ask_with(&path, &req, short, short).unwrap_err();
+    assert!(
+        matches!(&err, Error::Io(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
+        "{err:?}"
+    );
+    drop(release);
+
+    let err = ask_with(&path, &req, ASK_TIMEOUT, ASK_TIMEOUT)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Incomplete owner reply"), "{err}");
+    server.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn server_times_out_silent_clients_and_caps_concurrent_connections() {
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+
+    let dir = crate::testutil::socket_dir();
+    let path = dir.path().join("capped.sock");
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let timeout = Duration::from_millis(150);
+    let _server = bind(&path)
+        .unwrap()
+        .serve_with(
+            Arc::default(),
+            Box::new(move |_, _| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                Ok(Value::Null)
+            }),
+            2,
+            timeout,
+        )
+        .unwrap();
+
+    let req = Ask::Show(DisplayEnv::default());
+    let limit = crate::testutil::scaled(Duration::from_secs(2));
+    let (p1, p2, r1, r2) = (path.clone(), path.clone(), req.clone(), req.clone());
+    let c1 = std::thread::spawn(move || ask_with(&p1, &r1, limit, limit));
+    let c2 = std::thread::spawn(move || ask_with(&p2, &r2, limit, limit));
+    entered_rx.recv_timeout(limit).unwrap();
+    entered_rx.recv_timeout(limit).unwrap();
+
+    // Third connection exceeds max_conns = 2 and is dropped immediately instead of blocking.
+    assert!(ask_with(&path, &req, limit, limit).is_err());
+
+    drop(release_tx);
+    assert_eq!(c1.join().unwrap().unwrap(), Value::Null);
+    assert_eq!(c2.join().unwrap().unwrap(), Value::Null);
+
+    // Silent peer that never sends a line is closed by the server's read timeout and frees its slot.
+    let path2 = dir.path().join("silent.sock");
+    let _server2 = bind(&path2)
+        .unwrap()
+        .serve_with(Arc::default(), Box::new(|_, _| Ok(Value::Null)), 1, timeout)
+        .unwrap();
+    let mut silent = UnixStream::connect(&path2).unwrap();
+    silent.set_read_timeout(Some(limit)).unwrap();
+    let mut buf = [0u8; 1];
+    assert_eq!(silent.read(&mut buf).unwrap(), 0);
+    crate::testutil::eventually("timed-out slot freed", || {
+        ask_with(&path2, &req, limit, limit).is_ok()
+    });
+}

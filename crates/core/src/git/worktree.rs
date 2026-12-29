@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{DRAIN, Kind, Opts, out, run};
-use crate::git::{arg, locked, pull};
+use crate::git::{arg, locked_common, pull};
 use crate::said::{FETCH_FAILED, Refusal};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
@@ -27,7 +27,7 @@ mod place;
 mod preview;
 mod remove;
 pub(crate) use gone::{forget, gone_holder, put_aside};
-pub(crate) use hookless::{hookless, hookless_checkout, hookless_with};
+pub(crate) use hookless::{hookless, hookless_cancel, hookless_checkout, hookless_with};
 pub use place::{place, root};
 use preview::NEW;
 pub(crate) use preview::preview_at;
@@ -497,7 +497,7 @@ pub(crate) fn add(
     let plan = plan_add(&env, repo, path, branch, base, recipe, existing)?;
     steps.report(&plan.report)?;
     before_add(&plan.head)?;
-    locked(state, repo, || {
+    locked_common(state, repo, || {
         cancelled(steps.cancel)?;
         let current = plan_add(&env, repo, path, branch, base, recipe, existing)?;
         if current != plan {
@@ -520,14 +520,19 @@ pub(crate) fn add(
             }
             check_destination(path)?;
             let gone = tree.path.to_string_lossy();
-            hookless(&env, repo, &["worktree", "remove", "--", &gone])?;
+            hookless_cancel(
+                &env,
+                repo,
+                &["worktree", "remove", "--", &gone],
+                steps.cancel,
+            )?;
         }
         if let Some(flag) = attempted {
             flag.set(true);
         }
         let from = plan.args(&to, branch);
         let args = [&["worktree", "add", "-q"][..], &from].concat();
-        hookless_checkout(state, repo, &args, &plan.head)?;
+        hookless_checkout(state, repo, &args, &plan.head, steps.cancel)?;
         Ok(plan.head)
     })
 }

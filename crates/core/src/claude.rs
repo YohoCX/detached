@@ -8,7 +8,7 @@ use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -823,10 +823,11 @@ impl backend::Session for Live {
             return;
         }
         st.cancelled = true;
-        let tasks = st.turn.clone();
+        let (tasks, held) = (st.turn.clone(), st.held.as_ref().map(|(h, _)| *h));
         drop(st);
         self.0.request(json!({"subtype": "interrupt"}), |_, _| {});
         tasks.iter().for_each(|t| self.0.stop(t));
+        held.into_iter().for_each(|h| self.0.release(h));
     }
 
     fn kill(&self) {
@@ -1134,12 +1135,10 @@ impl Client {
             self.state.lock().unwrap().exit_error = Some(error.clone());
             self.proc.kill();
         }
-        self.out.lock().unwrap().take();
         self.pending.lock().unwrap().clear();
-        let steers = std::mem::take(&mut self.state.lock().unwrap().steers);
-        steers
-            .into_iter()
-            .for_each(|(_, ack)| ack(SteerOutcome::Unknown));
+        for (_, ack) in std::mem::take(&mut self.state.lock().unwrap().steers) {
+            ack(SteerOutcome::Unknown);
+        }
         let status = loop {
             if let Some(s) = self.proc.wait(GRACE) {
                 break s;
@@ -1357,26 +1356,20 @@ impl Client {
         }
     }
 
-    /// Ends the held result once `WAIT` passed without the replay that would continue it.
+    /// Ends the held result once WAIT passed or the turn was cancelled.
     fn release(self: &Arc<Self>, hold: u64) {
         let mut st = self.state.lock().unwrap();
-        let Some((_, v)) = st.held.take_if(|(h, _)| *h == hold) else {
-            return;
-        };
-        let steers = std::mem::take(&mut st.steers);
-        st.spent.pop();
-        drop(st);
-        steers
-            .into_iter()
-            .for_each(|(_, ack)| ack(SteerOutcome::Unknown));
-        self.ended(&v);
+        if let Some((_, v)) = st.held.take_if(|(h, _)| *h == hold) {
+            self.finish_ended(st, &v);
+        }
     }
 
     fn ended(self: &Arc<Self>, v: &Value) {
+        let failed = v["is_error"] == true && v["subtype"] != "error_max_turns";
         let mut st = self.state.lock().unwrap();
         st.spent.push(v["usage"].clone());
         // The CLI runs a message it has not replayed as a turn of its own after this result.
-        if !st.steers.is_empty() {
+        if !st.steers.is_empty() && (!failed || st.cancelled) {
             st.holds += 1;
             st.held = Some((st.holds, v.clone()));
             let (hold, me) = (st.holds, Arc::downgrade(self));
@@ -1388,6 +1381,11 @@ impl Client {
             });
             return;
         }
+        self.finish_ended(st, v);
+    }
+
+    fn finish_ended(self: &Arc<Self>, mut st: MutexGuard<'_, State>, v: &Value) {
+        let steers = std::mem::take(&mut st.steers);
         st.busy = false;
         st.ends += 1;
         let end_id = st.ends;
@@ -1406,9 +1404,11 @@ impl Client {
         if model.is_some_and(|m| m.efforts.is_empty()) {
             config.effort = None;
         }
-        let before_limits = st.before_limits.take();
-        let limit_reset = st.limit_reset.take();
+        let (before_limits, limit_reset) = (st.before_limits.take(), st.limit_reset.take());
         drop(st);
+        for (_, ack) in steers {
+            ack(SteerOutcome::Unknown);
+        }
         if let Some(id) = before_limits {
             self.pending.lock().unwrap().remove(&id);
         }

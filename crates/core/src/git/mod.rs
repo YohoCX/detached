@@ -85,6 +85,20 @@ pub(crate) fn common_lock(locks: &RepoLocks, env: &Env, repo: &Path) -> Result<A
     Ok(locks.get(&dir))
 }
 
+/// Serializes worktree metadata writes on the shared common git dir after the checkout lock.
+pub(crate) fn locked_common<T>(
+    state: &AppState,
+    repo: &Path,
+    f: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let checkout = state.locks.get(repo);
+    let _checkout = checkout.lock().unwrap_or_else(|e| e.into_inner());
+    let common = common_lock(&state.locks, &state.env(), repo)?;
+    let _common = (!Arc::ptr_eq(&checkout, &common))
+        .then(|| common.lock().unwrap_or_else(|e| e.into_inner()));
+    f()
+}
+
 fn overrides_git_dir(env: &Env) -> bool {
     env.vars
         .iter()

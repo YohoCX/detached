@@ -200,9 +200,7 @@ pub fn delete_remote(
     if let Some(lease) = &lease {
         args.insert(1, lease);
     }
-    let gone = locked(state, repo, || {
-        network(state, repo, &args, Some(remote), cancel, progress)
-    });
+    let gone = network(state, repo, &args, Some(remote), cancel, progress);
     match gone {
         Err(Error::Git { stderr, .. }) if stderr.contains("stale info") => Err(Error::Other(
             format!("{name} has moved on {remote}. Fetch and look again."),
@@ -220,10 +218,14 @@ pub fn prune(
     crate::knowledge::require_writable(state, repo)?;
     let sync = crate::git::pull::sync_lock(state, repo)?;
     let _sync = sync.lock().unwrap_or_else(|e| e.into_inner());
-    let args = ["fetch", "--prune", "--all"];
-    locked(state, repo, || {
-        network(state, repo, &args, None, cancel, progress)
-    })?;
+    network(
+        state,
+        repo,
+        &["fetch", "--prune", "--all"],
+        None,
+        cancel,
+        progress,
+    )?;
     Ok(())
 }
 
@@ -461,8 +463,40 @@ mod tests {
                     .try_lock()
                     .is_err()
             );
+            assert!(sb.state.locks.get(&work).try_lock().is_ok());
             drop(release);
             pruning.join().unwrap();
+        });
+
+        sb.git(&other, &["push", "-q", "origin", "main:gone"]);
+        sb.git(&work, &["fetch", "-q"]);
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, release_rx) = (
+            std::sync::Mutex::new(started_tx),
+            std::sync::Mutex::new(release_rx),
+        );
+        std::thread::scope(|s| {
+            let deleting = s.spawn(|| {
+                let held = |_: &str| {
+                    if started_tx.lock().unwrap().send(()).is_ok() {
+                        release_rx.lock().unwrap().recv().ok();
+                    }
+                };
+                delete_remote(
+                    &sb.state,
+                    &work,
+                    ("origin", "gone"),
+                    true,
+                    &Cancel::default(),
+                    &held,
+                )
+                .unwrap()
+            });
+            started.recv().unwrap();
+            assert!(sb.state.locks.get(&work).try_lock().is_ok());
+            drop(release);
+            assert_eq!(deleting.join().unwrap(), DeleteResult::Deleted);
         });
     }
 }
