@@ -71,6 +71,8 @@ pub struct ChatView {
     transcript_height: Pixels,
     /// Lays out only the rows on screen, so a long chat costs a keystroke no more than a short one.
     list: ListState,
+    /// The transcript whose rows the list has.
+    placed: Option<Rc<Transcript>>,
     /// Whether the transcript follows the bottom.
     stick: bool,
     /// How many items there were when it was last on screen, and when it changed after that.
@@ -181,6 +183,7 @@ impl ChatView {
             panel: Size::default(),
             transcript_height: Pixels::ZERO,
             list: Self::list(cx),
+            placed: None,
             stick: true,
             read: 0,
             changed: None,
@@ -468,12 +471,7 @@ impl Render for ChatView {
         self.waiting_picks.retain_waiting(cx);
         let transcript = self.transcript(cx);
         let row_count = transcript.rows.len();
-        let had = self.list.item_count();
-        match row_count.cmp(&had) {
-            std::cmp::Ordering::Greater => self.list.splice(had..had, row_count - had),
-            std::cmp::Ordering::Less => self.list.splice(row_count..had, 0),
-            std::cmp::Ordering::Equal => {}
-        }
+        self.place_rows(&transcript);
         self.open_at_unread(cx);
         let me = cx.entity();
         let find = window.use_keyed_state("chat.find", cx, |window, cx| Find::new(&me, window, cx));
