@@ -541,3 +541,18 @@ everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     me.press("Settings…");
     me.has_set("Merge requests, git.example", "Choose an account");
 });
+
+#[test]
+fn a_check_stays_in_its_field_until_its_machine_has_it() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Set up");
+    me.types("make check");
+    me.loses_the_line_at("enter");
+    me.waits(60);
+    me.has_the_line_again();
+    me.finds_written("make check");
+    me.press("Use it");
+    me.has_set("Check", "make check");
+}

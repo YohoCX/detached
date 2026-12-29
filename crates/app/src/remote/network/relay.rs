@@ -67,6 +67,9 @@ fn parse(raw: &str) -> Result<(RelayUrl, String)> {
 
 impl Adding {
     fn check(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let (url, code) = match parse(&self.code.read(cx).value()) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -97,7 +100,8 @@ impl Adding {
         self.busy = true;
         let scope = self.scope.clone();
         let enrolled = scope.enroll_relay(cx, url.to_string(), probe.id.to_string(), code);
-        self.task = Some(cx.spawn(async move |this, cx| {
+        // The code serves once, so the relay is saved also after the page is closed.
+        kernel::spawn_entity(cx, async move |this, cx| {
             let added = match enrolled.await {
                 Ok(_) => {
                     let saved = cx.update(|cx| {
@@ -111,15 +115,20 @@ impl Adding {
                 }
                 Err(e) => Err(e),
             };
-            _ = this.update(cx, |this, cx| {
+            let fault = added.err().map(|e| e.to_string());
+            let shown = this.update(cx, |this, cx| {
                 this.busy = false;
-                match added {
-                    Ok(()) => cx.emit(Closed),
-                    Err(e) => this.fault = Some(e.to_string()),
+                match fault.clone() {
+                    None => cx.emit(Closed),
+                    fault => this.fault = fault,
                 }
                 cx.notify();
             });
-        }));
+            if let (Err(_), Some(why)) = (shown, fault) {
+                cx.update(|cx| kernel::activity::say(why, true, cx));
+            }
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -128,6 +137,7 @@ impl Render for Adding {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = button("network.relay.cancel", "Cancel")
             .quiet()
+            .disabled(self.busy)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)));
         let go = match self.found {
             Some(_) => button("network.relay.enroll", "Same words")
@@ -153,7 +163,7 @@ impl Render for Adding {
             .under(
                 column()
                     .w_full()
-                    .child(field("network.relay.code", &self.code, "Code"))
+                    .child(field("network.relay.code", &self.code, "Code").disabled(self.busy))
                     .children(words)
                     .children(
                         (self.fault.clone()).map(|e| said("network.relay.fault", e, Tone::Bad)),

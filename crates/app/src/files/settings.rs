@@ -15,6 +15,7 @@ use kit::controls::{FieldEvent, FieldState, button, field};
 use kit::patterns::{said, setting, settings, settings_page};
 
 use crate::settings::on_host;
+use crate::util::clear_if;
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -112,6 +113,7 @@ impl Page {
         if self.busy || scope.id() != &self.scope {
             return;
         }
+        let sent = pattern.clone();
         let done = scope.edit_file_settings(cx, FileSettingsEdit::Hidden { pattern, add });
         self.busy = true;
         crate::spawn_entity_in(window, cx, async move |this, cx| {
@@ -119,7 +121,7 @@ impl Page {
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if add && fault.is_none() {
-                    this.name.update(cx, |f, cx| f.set_value("", window, cx));
+                    clear_if(&this.name, &sent, window, cx);
                 }
                 this.fault = fault.map(Into::into);
                 cx.notify();

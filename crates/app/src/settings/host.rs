@@ -162,7 +162,12 @@ impl Host {
             let pages = screen
                 .pages
                 .iter()
-                .filter(|(p, _)| matches!(p.id, "accounts" | "chat" | "agents" | "env" | "files"))
+                .filter(|(p, _)| {
+                    matches!(
+                        p.id,
+                        "accounts" | "chat" | "agents" | "env" | "files" | "repositories"
+                    )
+                })
                 .map(|(p, view)| (p.id, view.clone()))
                 .collect();
             (

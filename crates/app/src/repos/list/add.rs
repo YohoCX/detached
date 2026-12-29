@@ -210,7 +210,7 @@ impl Add {
             false => WorkspaceEdit::AddFolder(folder),
         };
         let mut scope = self.scope.clone();
-        let left = std::mem::take(&mut self.left);
+        let left = self.left.clone();
         let added = scope.edit_workspace(cx, edit);
         self.busy = true;
         let this = cx.weak_entity();
