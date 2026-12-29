@@ -13,7 +13,7 @@ use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::dock::{DocTab, remove_doc, tabs_in};
+use crate::dock::{DocTab, forget_session, remove_doc, tabs_in};
 use crate::util::base_name;
 
 pub(in crate::sessions) use crate::dock::{Unseen, unseen};
@@ -110,6 +110,9 @@ pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
                     let e = format!("Could not keep what is not saved in a finished mission: {e}");
                     kernel::activity::say(e, true, cx);
                 }
+            }
+            for id in &ended {
+                forget_session(&scope, id, cx);
             }
             unseen
                 .into_iter()

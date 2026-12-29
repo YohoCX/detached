@@ -170,8 +170,16 @@ pub const ACTIONS: &[Action] = &[
         "Open selected Jira card",
         Group::Navigate,
     ),
-    a("jira.board.moveLeft", "Move Jira card left", Group::Vcs),
-    a("jira.board.moveRight", "Move Jira card right", Group::Vcs),
+    a(
+        "jira.board.moveLeft",
+        "Move Jira card left",
+        Group::Navigate,
+    ),
+    a(
+        "jira.board.moveRight",
+        "Move Jira card right",
+        Group::Navigate,
+    ),
     a("settings.project", "Repository settings…", Group::View),
     a("panel.usage", "Usage", Group::View),
     a("extDoc.attach", "Attach document to chat", Group::View),
@@ -261,6 +269,7 @@ struct Entry {
     drawn: Option<bool>,
     handler: Handler,
     disabled: Available,
+    silent: bool,
 }
 
 #[derive(Default)]
@@ -332,11 +341,26 @@ pub(crate) fn register_with_context(
     add(cx, action, disabled, handler)
 }
 
+pub(crate) fn register_silent(cx: &mut App, id: &str) -> Registration {
+    let action = *find(id).unwrap_or_else(|| panic!("unknown action {id}"));
+    add_entry(cx, action, |_, _| Some(UNAVAILABLE), |_, _| {}, true)
+}
+
 fn add(
     cx: &mut App,
     action: Action,
     disabled: impl Fn(Option<&Window>, &App) -> Option<&'static str> + 'static,
     handler: impl Fn(&mut Window, &mut App) + 'static,
+) -> Registration {
+    add_entry(cx, action, disabled, handler, false)
+}
+
+fn add_entry(
+    cx: &mut App,
+    action: Action,
+    disabled: impl Fn(Option<&Window>, &App) -> Option<&'static str> + 'static,
+    handler: impl Fn(&mut Window, &mut App) + 'static,
+    silent: bool,
 ) -> Registration {
     let handlers = cx.default_global::<Registry>().0.clone();
     let mut h = handlers.borrow_mut();
@@ -349,6 +373,7 @@ fn add(
         drawn: None,
         handler: Rc::new(handler),
         disabled: Rc::new(disabled),
+        silent,
     });
     if action.group == Group::Plugins {
         h.notify_plugins();
@@ -434,10 +459,10 @@ pub fn observe_plugins(cx: &mut App, mut changed: impl FnMut(&mut App) + 'static
     })
 }
 
-fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available)> {
+fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available, bool)> {
     let h = cx.try_global::<Registry>()?.0.borrow();
     let e = here(&h, cx).find(|e| e.action.id == id)?;
-    Some((e.action, e.handler.clone(), e.disabled.clone()))
+    Some((e.action, e.handler.clone(), e.disabled.clone(), e.silent))
 }
 
 /// Those that the window at hand can run, drawn views first, then the rest, latest first.
@@ -554,7 +579,7 @@ pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, Option<&
         if !allowed(a.id) {
             return (*a, Some(UNAVAILABLE));
         }
-        registered(cx, a.id).map_or((*a, Some(UNAVAILABLE)), |(r, _, disabled)| {
+        registered(cx, a.id).map_or((*a, Some(UNAVAILABLE)), |(r, _, disabled, _)| {
             (r, disabled(window, cx))
         })
     };
@@ -578,14 +603,26 @@ pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, Option<&
 
 /// Whether a handler ran.
 pub fn run(window: &mut Window, cx: &mut App, id: &str) -> bool {
-    registered(cx, id).map(|(_, f, _)| f(window, cx)).is_some()
+    let Some((_, f, disabled, _)) = registered(cx, id) else {
+        return false;
+    };
+    if disabled(Some(window), cx).is_some() {
+        return false;
+    }
+    f(window, cx);
+    true
 }
 
-/// Runs `id`, or says that it is not available.
+/// Runs `id`, or says why it is unavailable; silent stand-ins stay quiet.
 pub fn dispatch(window: &mut Window, cx: &mut App, id: &str) {
-    if !run(window, cx, id) {
+    let Some((action, f, disabled, silent)) = registered(cx, id) else {
         let title = find(id).map_or(id, |a| a.title);
-        kernel::activity::say(format!("{title} is not available yet"), false, cx);
+        return kernel::activity::say(format!("{title} is not available yet"), false, cx);
+    };
+    match disabled(Some(window), cx) {
+        None => f(window, cx),
+        Some(_) if silent => {}
+        Some(why) => kernel::activity::say(format!("{}: {why}", action.title), false, cx),
     }
 }
 
@@ -626,6 +663,29 @@ mod tests {
         drop(off);
         assert!(!cx.update(|w, cx| run(w, cx, "file.goto")));
         assert_eq!(ran.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn run_skips_disabled_actions(cx: &mut TestAppContext) {
+        let ran = Rc::new(Cell::new(0));
+        let cx = cx.add_empty_window();
+        let _off = cx.update(|_, cx| register_when(cx, "file.edit", |_| false, counter(&ran)));
+        let _ctx = cx.update(|_, cx| {
+            register_with_context(cx, "file.run", |w, _| w.is_none(), counter(&ran))
+        });
+        let _plugin = cx.update(|_, cx| {
+            register_plugin_when(
+                cx,
+                "plugin.demo.blocked",
+                "Demo · Blocked",
+                |_| Some("Blocked"),
+                counter(&ran),
+            )
+        });
+        for id in ["file.edit", "file.run", "plugin.demo.blocked"] {
+            assert!(!cx.update(|w, cx| run(w, cx, id)), "{id}");
+        }
+        assert_eq!(ran.get(), 0);
     }
 
     #[gpui_kit::test]

@@ -26,7 +26,7 @@ use kit::basis::{column, row, small};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, DocKind, register_show_mr};
+use crate::dock::{self, DocKind, active_repo, register_show_mr};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::util::now;
@@ -79,6 +79,10 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
     pages::focuses(cx, pages::MERGE_REQUESTS, pages::focus_for::<MrList>);
     pages::focuses(cx, pages::PIPELINES, pages::focus_for::<Pipelines>);
+    crate::seen::on::<MrList>(MrList::set_seen, cx);
+    crate::seen::on::<Pipelines>(Pipelines::set_seen, cx);
+    crate::seen::on::<MrPage>(MrPage::set_seen, cx);
+    crate::seen::on::<JobLog>(JobLog::set_seen, cx);
     pages::on_shown(cx, pages::MERGE_REQUEST, |view, _, cx| {
         if let Ok(mr) = view.clone().downcast::<MrPage>() {
             mr.update(cx, |mr, cx| mr.shown(cx));
@@ -97,9 +101,12 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(cx, "panel.pipelines", |w, cx| {
             pages::over(pages::Page::new(pages::PIPELINES), w, cx)
         }),
-        actions::register(cx, "pipeline.run", |w, cx| {
-            dock::with_active_repo("Run Pipeline", run_pipeline, w, cx)
-        }),
+        actions::register_when(
+            cx,
+            "pipeline.run",
+            |cx| active_repo(cx).is_some() || !Workspace::get(cx).session_repos().is_empty(),
+            |w, cx| dock::with_active_repo("Run Pipeline", run_pipeline, w, cx),
+        ),
     ]
 }
 
@@ -168,6 +175,10 @@ impl DocKind for MrDocs {
         }
     }
 
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
+    }
+
     fn replace(&self, view: &AnyView, old: &Doc, new: &Doc, _: &mut Window, cx: &mut App) -> bool {
         old == new
             && view
@@ -189,6 +200,10 @@ impl DocKind for JobDocs {
         if let Some(focus) = self.input_focus(view, cx) {
             window.focus(&focus, cx);
         }
+    }
+
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
     }
 
     fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {

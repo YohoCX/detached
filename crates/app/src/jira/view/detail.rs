@@ -102,6 +102,10 @@ impl IssueView {
         }
     }
 
+    pub(in super::super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        self.detail.hold(seen, cx);
+    }
+
     pub(in super::super) fn shows(
         &self,
         scope: &Scope,

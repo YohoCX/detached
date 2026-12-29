@@ -645,36 +645,43 @@ impl Code {
 
 impl Render for Code {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(at) = self.restored
-            && self.editor.read(cx).line_height().is_some()
-        {
-            self.restored = None;
-            self.editor.update(cx, |e, cx| {
-                let i = e
-                    .text()
-                    .position_to_offset(&Position::new(at.line, at.column));
-                e.set_selected_range(i..i, cx);
-                e.set_scroll_offset(point(px(at.x), px(at.y)), cx);
-            });
-        } else if self.restored.is_some() {
-            window.request_animation_frame();
-        }
-        if let Some(line) = self.center {
-            let e = self.editor.read(cx);
-            // The kit scrolls the cursor just into view; Monaco centered it.
-            match e.line_height() {
-                Some(h) => {
-                    let view = e.input_bounds().size.height;
-                    let row = line as usize - 1;
-                    let rows = e.display_map().buffer_line_to_display_row_range(row);
-                    let row = rows.map_or(row, |rows| rows.start);
-                    let top = (h * row as f32 - (view - h) / 2.).max(px(0.));
-                    let x = e.scroll_offset().x;
-                    self.editor
-                        .update(cx, |e, cx| e.set_scroll_offset(point(x, -top), cx));
-                    self.center = None;
+        let form = self
+            .compare
+            .is_none()
+            .then(|| self.form(cx).cloned())
+            .flatten();
+        if self.compare.is_none() && form.is_none() {
+            if let Some(at) = self.restored
+                && self.editor.read(cx).line_height().is_some()
+            {
+                self.restored = None;
+                self.editor.update(cx, |e, cx| {
+                    let i = e
+                        .text()
+                        .position_to_offset(&Position::new(at.line, at.column));
+                    e.set_selected_range(i..i, cx);
+                    e.set_scroll_offset(point(px(at.x), px(at.y)), cx);
+                });
+            } else if self.restored.is_some() {
+                window.request_animation_frame();
+            }
+            if let Some(line) = self.center {
+                let e = self.editor.read(cx);
+                // The kit scrolls the cursor just into view; Monaco centered it.
+                match e.line_height() {
+                    Some(h) => {
+                        let view = e.input_bounds().size.height;
+                        let row = line as usize - 1;
+                        let rows = e.display_map().buffer_line_to_display_row_range(row);
+                        let row = rows.map_or(row, |rows| rows.start);
+                        let top = (h * row as f32 - (view - h) / 2.).max(px(0.));
+                        let x = e.scroll_offset().x;
+                        self.editor
+                            .update(cx, |e, cx| e.set_scroll_offset(point(x, -top), cx));
+                        self.center = None;
+                    }
+                    None => window.request_animation_frame(),
                 }
-                None => window.request_animation_frame(),
             }
         }
         let shown = match &self.compare {
@@ -687,7 +694,6 @@ impl Render for Code {
                 .child(diff("On disk and yours", state))
                 .into_any_element(),
             None => {
-                let form = self.form(cx).cloned();
                 let view = match form {
                     Some(form) => {
                         // It came in the place of the text that had the keyboard.
@@ -709,3 +715,6 @@ impl Render for Code {
             .child(shown)
     }
 }
+
+#[cfg(test)]
+mod tests;

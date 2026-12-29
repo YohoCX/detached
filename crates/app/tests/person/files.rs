@@ -344,6 +344,145 @@ everywhere!(non_utf8_and_symlinks_open_read_only_without_edit, |place| {
     }
 });
 
+#[test]
+fn historical_files_and_other_pages_do_not_reveal_on_disk() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        let api = sb.path("repos/api");
+        sb.git(&api, &["checkout", "-qb", "cap"]);
+        sb.commit(&api, "src/cap.ts", "capped\n", "Cap");
+        sb.git(&api, &["checkout", "-q", "main"]);
+        common::write(
+            &topic.trees[0],
+            [("notes.txt", "notes\n"), ("later.txt", "later\n")],
+        );
+    });
+    let no_reveal = |me: &mut Person| {
+        me.key("secondary-shift-p");
+        me.types(REVEAL_LABEL);
+        me.cannot_as(REVEAL_LABEL, "Unavailable in this view");
+        me.key("escape");
+        me.key("secondary-shift-r");
+        me.stands_still();
+        assert!(!me.sb.path("shown").exists(), "unexpected reveal");
+    };
+
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("notes");
+    me.key("secondary-shift-r");
+    me.finder_shows("notes.txt");
+
+    me.goes_to("Home");
+    me.sees("New chat");
+    no_reveal(me);
+    me.goes_to("Repositories");
+    me.sees("api");
+    no_reveal(me);
+    me.goes_to("History");
+    me.sees("Missions show up here once you start one.");
+    no_reveal(me);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Log");
+    no_reveal(me);
+
+    me.goes_to("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.tries("Show the tree");
+    me.press("Working tree");
+    me.types("cap");
+    me.key("enter");
+    me.press("src");
+    me.sees("cap.ts");
+
+    me.menu_of("cap.ts");
+    me.sees("Copy path");
+    me.sees_no(REVEAL_LABEL);
+    me.key("escape");
+
+    let (from, to) = (me.place_of("cap.ts"), me.place_of("Message"));
+    me.drags(from, to);
+    me.stands_still();
+    me.sees_no("File 1");
+
+    me.press("cap.ts");
+    me.finds_written("capped");
+    me.tries("Hide the tree");
+    me.menu_of("cap.ts");
+    me.sees("Close");
+    me.sees_no(REVEAL_LABEL);
+    me.key("escape");
+    no_reveal(me);
+
+    me.tries("Show the tree");
+    me.press("Back to the working tree");
+    me.sees("later.txt");
+    let (from, to) = (me.place_of("later.txt"), me.place_of("Message"));
+    me.drags(from, to);
+    me.sees("File 1 · later.txt");
+}
+
+#[test]
+fn file_actions_match_what_is_open_and_goto_line_works_on_loose_files() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = seed(sb);
+        sb.commit(&api, "part.bin", "\0\x01", "Bin");
+        std::fs::write(api.join("part.bin"), b"\0\x02").unwrap();
+        let numbers: String = (1..=60).map(|n| format!("number {n}\n")).collect();
+        std::fs::write(sb.path("outside.txt"), numbers).unwrap();
+        std::fs::write(sb.path("dot.ppm"), b"P6\n1 1\n255\n\xff\x00\x00").unwrap();
+    });
+    let unavailable = |me: &mut Person, action: &str| {
+        me.key("secondary-shift-p");
+        me.types(action);
+        me.cannot_as(action, "Unavailable in this view");
+        me.key("escape");
+    };
+    let image = |look: &Look| look.things.iter().any(|e| e.role() == Some(Role::Image));
+
+    unavailable(me, "Show diff");
+
+    me.is_handed(&[me.sb.path("dot.ppm"), me.sb.path("outside.txt")]);
+    me.finds_written("number 60");
+    unavailable(me, "Show diff");
+    me.key("secondary-l");
+    me.types("40:8");
+    me.key("enter");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("40");
+
+    me.press_tab("dot.ppm");
+    me.comes_to("no picture", image);
+    for action in ["Go to line", "Save", "Show diff"] {
+        unavailable(me, action);
+    }
+
+    opens(me);
+    me.press("docs");
+    me.press("logo.svg");
+    me.comes_to("no picture", image);
+    for action in ["Go to line", "Save"] {
+        unavailable(me, action);
+    }
+
+    me.press("part.bin");
+    me.sees("Binary file");
+    for action in ["Go to line", "Save"] {
+        unavailable(me, action);
+    }
+    me.key("secondary-d");
+    me.sees("part.bin (diff)");
+    me.sees("Binary file");
+    for action in ["Next change", "Previous change", "Go to line"] {
+        unavailable(me, action);
+    }
+}
+
 everywhere!(
     a_file_opens_as_the_tree_shows_it_until_another_is_read,
     |place| {

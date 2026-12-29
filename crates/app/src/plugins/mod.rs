@@ -30,6 +30,7 @@ const LOG_WORKSPACE: &str = "__log_workspace";
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "plugin", tab::Docs);
+    crate::seen::on::<log_tab::LogView>(log_tab::LogView::set_seen, cx);
     dock::register_new_tab(cx, "plugins", 30, tab_items);
     dock::register_doc(cx, "external-doc", ext_doc::Docs);
     crate::settings::register_page(

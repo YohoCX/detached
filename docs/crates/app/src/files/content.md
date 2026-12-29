@@ -27,9 +27,10 @@ and loose tabs and Markdown preview, all read in the workspace scope the tab cap
    **Copy full path** uses the row under the pointer, even if a file in another checkout is
    selected. It works for files, folders and checkout roots. The client writes the full path
    to its clipboard using the host's path separators (`crates/app/src/files/tree.rs`).
-3. Tabs capture their scope when created. Working-tree files reload on status and file watches,
-   diffs on status and refs, loose tabs on file watches and window activation, revisions on refs.
-   Held views reload after reconnect.
+3. Tabs capture their scope when created. Working-tree files reload on head and file watches,
+   diffs on head, refs (for revision sides), status changes (for index sides) and file watches
+   (for worktree sides), loose tabs on file watches and window activation, revisions on refs and
+   head. Held views reload after reconnect.
 4. Images decode on the client. Markdown renders through `kit::markdown` with app-specific
    link and inline-image callbacks (`crates/app/src/files/markdown.rs`) and follows the
    `viewer.mdPreview` preference; the preview reads the editor buffer, watches relative images in

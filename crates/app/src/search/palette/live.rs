@@ -129,3 +129,63 @@ impl Palette {
         rows
     }
 }
+
+/// Normalizes a pasted file query: strips a trailing line place, turns `\` into `/`, and trims a
+/// matching repository folder (narrowing `repos` to it).
+pub(super) fn file_query(
+    raw: &str,
+    repos: Vec<String>,
+) -> Option<(String, Option<u32>, Vec<String>)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (path, line) = detached_core::links::split_place(raw);
+    let inside = repos
+        .iter()
+        .filter_map(|repo| {
+            let rel = detached_core::any_path::inside_slashed(path, repo)?;
+            (!rel.is_empty()).then(|| (repo.len(), repo.clone(), rel))
+        })
+        .max_by_key(|(len, _, _)| *len);
+    let (query, repos) = match inside {
+        Some((_, repo, rel)) => (rel, vec![repo]),
+        None => {
+            let slashed = path.replace('\\', "/");
+            let mut clean = slashed.as_str();
+            while let Some(rest) = clean.strip_prefix("./") {
+                clean = rest;
+            }
+            (clean.to_owned(), repos)
+        }
+    };
+    (!query.is_empty()).then_some((query, line, repos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_query;
+
+    #[test]
+    fn file_query_splits_place_normalizes_slashes_and_strips_repo_root() {
+        let unix = vec!["/work/api".into(), "/work/web".into()];
+        assert_eq!(
+            file_query("src/main.rs:42:7", unix.clone()),
+            Some(("src/main.rs".into(), Some(42), unix.clone()))
+        );
+        assert_eq!(
+            file_query(r".\sub\leaf.txt#L12-L20", unix.clone()),
+            Some(("sub/leaf.txt".into(), Some(12), unix.clone()))
+        );
+        assert_eq!(
+            file_query("/work/web/notes.txt:2", unix),
+            Some(("notes.txt".into(), Some(2), vec!["/work/web".into()]))
+        );
+        let win = vec![r"C:\work\api".into(), r"C:\work\web".into()];
+        assert_eq!(
+            file_query(r"C:\work\web\src\main.rs:10", win),
+            Some(("src/main.rs".into(), Some(10), vec![r"C:\work\web".into()]))
+        );
+        assert_eq!(file_query("  #L42 ", vec!["/work/api".into()]), None);
+    }
+}

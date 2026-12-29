@@ -31,7 +31,9 @@ views never schedule reloads themselves.
   brings, a value or an error, is dropped.
   The caller refreshes once the write is done.
 - `Interest::new(resource, cx)` holds and refreshes it and starts its poll; `Interest::view` also
-  redraws the view; `Interest::shared_view` joins without a refresh unless stale or unheld.
+  redraws the view; `Interest::shared_view` joins without a refresh unless stale or unheld;
+  `Interest::hold(seen, cx)` lets go of the watch and poll when hidden while keeping the entity and
+  its last value, and takes them again when seen.
 - `Interest::resource`, `read`, `loaded` (`Some` only after a load started after the interest was
   taken), `known`, `refresh(cx)` for a Refresh button.
 

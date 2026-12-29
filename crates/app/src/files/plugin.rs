@@ -18,6 +18,8 @@ use gpui_kit::{
 };
 use kernel::calls::Scope;
 use kernel::plugins::files::Opened;
+use kernel::resource::{self, Interest, On, Policy};
+use kernel::settings::Settings;
 use kernel::ui_state;
 use kit::Tone;
 use kit::basis::Icon;
@@ -101,10 +103,10 @@ pub(super) struct PluginFile {
     asked: Option<MarkId>,
     takers_task: Task<()>,
     read_task: Task<()>,
-    env_task: Task<()>,
+    envs: Option<Interest<Vec<String>>>,
     run_task: Task<()>,
     wait_task: Task<()>,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 impl EventEmitter<super::code::EditLine> for PluginFile {}
@@ -132,7 +134,13 @@ impl PluginFile {
             }),
             cx.observe_global::<OpenedAnew>(|this, cx| {
                 this.selected_env = this.remembered_env(cx);
+                this.envs = None;
                 this.read(cx);
+            }),
+            Settings::observe_shown(cx, |this: &mut Self, cx| {
+                if let Some(envs) = &this.envs {
+                    envs.refresh(cx);
+                }
             }),
         ];
         Self {
@@ -160,7 +168,7 @@ impl PluginFile {
             asked: None,
             takers_task: Task::ready(()),
             read_task: Task::ready(()),
-            env_task: Task::ready(()),
+            envs: None,
             run_task: Task::ready(()),
             wait_task: Task::ready(()),
             _subs,
@@ -262,7 +270,7 @@ impl PluginFile {
         self.wants_env = false;
         self.environments = Ok(Vec::new());
         self.read_task = Task::ready(());
-        self.env_task = Task::ready(());
+        self.envs = None;
     }
 
     pub(super) fn text_changed(&mut self, cx: &mut Context<Self>) {
@@ -333,8 +341,8 @@ impl PluginFile {
                 self.notes = Some(Rc::new(notes_of(&read)));
                 self.fresh = !read.late && edits == self.edits;
                 self.wants_env = read.environments;
-                if self.wants_env {
-                    self.refresh_envs(cx);
+                if self.wants_env && self.envs.is_none() {
+                    self.watch_envs(cx);
                 }
                 if read.late {
                     self.read_after(LATE, cx);
@@ -350,27 +358,57 @@ impl PluginFile {
         cx.notify();
     }
 
-    fn refresh_envs(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_envs(&self, cx: &mut App) {
+        if let Some(envs) = &self.envs {
+            envs.refresh(cx);
+        }
+    }
+
+    fn watch_envs(&mut self, cx: &mut Context<Self>) {
         let Some(file) = &self.file else {
             return;
         };
-        let query = file.scope.plugin_file_environments(cx, file.opened(cx));
-        self.env_task = cx.spawn(async move |this, cx| {
-            let all = query.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Ok(all) = &all {
-                    let before = this.selected_env.clone();
-                    let picked = before.clone().or_else(|| this.remembered_env(cx));
-                    this.selected_env = picked.filter(|name| all.contains(name));
-                    if this.selected_env != before {
-                        this.read(cx);
-                    }
-                }
-                this.environments = all.map_err(|e| e.to_string());
-                this.show_environments(cx);
-                cx.notify();
-            });
-        });
+        let opened = file.opened(cx);
+        let key = format!("plugin.envs\0{}\0{:?}", opened.path, opened.from);
+        let on = env_inputs(file, cx);
+        let res = resource::named_for_view(
+            cx,
+            file.scope.clone(),
+            key,
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            on,
+            move |scope, cx| scope.plugin_file_environments(cx, opened.clone()),
+        );
+        self.envs = Some(Interest::observe_view(res, true, Self::envs_landed, cx));
+        self.envs_landed(cx);
+    }
+
+    fn envs_landed(&mut self, cx: &mut Context<Self>) {
+        let Some(res) = self.envs.as_ref().map(|e| e.read(cx)) else {
+            return;
+        };
+        if res.loading() {
+            return;
+        }
+        let all = match (&res.value, &res.error) {
+            (Some(all), None) => Ok(all.clone()),
+            (_, Some(err)) => Err(err.clone()),
+            (None, None) => return,
+        };
+        if let Ok(all) = &all {
+            let before = self.selected_env.clone();
+            let picked = before.clone().or_else(|| self.remembered_env(cx));
+            self.selected_env = picked.filter(|name| all.contains(name));
+            if self.selected_env != before {
+                self.read(cx);
+            }
+        }
+        self.environments = all;
+        self.show_environments(cx);
+        cx.notify();
     }
 
     /// Where the environment picked for the file is kept, then where earlier versions had it: with
@@ -580,6 +618,32 @@ impl PluginFile {
         }
         out
     }
+}
+
+fn env_inputs(file: &File, cx: &App) -> Vec<On> {
+    let from = file.opened(cx).from;
+    let base = match &from {
+        Some(dir) => Some(Path::new(dir.as_str())),
+        None => Path::new(&file.path).parent(),
+    };
+    let Some(mut cur) = base else {
+        return vec![];
+    };
+    let root = file.repo.as_deref().map(Path::new);
+    let mut out = vec![On::Environments];
+    loop {
+        for name in ["http-client.env.json", "http-client.private.env.json"] {
+            out.push(On::File(cur.join(name).to_string_lossy().into_owned()));
+        }
+        if root.is_none_or(|root| cur == root || !cur.starts_with(root)) {
+            break;
+        }
+        match cur.parent() {
+            Some(parent) => cur = parent,
+            None => break,
+        }
+    }
+    out
 }
 
 fn marks_of(read: &ReadResult) -> Vec<Mark> {

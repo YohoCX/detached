@@ -21,7 +21,8 @@ pub(crate) use chats::{
     focus as focus_chat, has_chat, show_first,
 };
 pub(crate) use closing::{
-    close_chat, close_chat_later, close_chat_there, close_docs_where, remove_doc, running,
+    close_chat, close_chat_later, close_chat_there, close_docs_where, close_window, confirm_leave,
+    remove_doc, running,
 };
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
@@ -31,8 +32,8 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, chat_in_sight, columns, find_in_chat, focus_seen, hide_panel, panel_alone,
-    place, set_panel_width, set_place, show_panel, to_chat, toggle_fill,
+    Fill, bring_panel, chat_in_sight, columns, doc_visible, find_in_chat, focus_seen, hide_panel,
+    panel_alone, place, set_panel_width, set_place, show_panel, to_chat, toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;
@@ -41,8 +42,8 @@ pub(crate) use saved::{Unseen, session_chats, unseen};
 pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_rename};
 pub use tabs::tabs_of;
 pub(crate) use tabs::{
-    RecentTab, archived_tabs, close_terminal, open_archived, recent_tabs, switchable_tabs, tabs_in,
-    unmount_where,
+    RecentTab, archived_tabs, close_terminal, focused_tabs, forget_session, open_archived,
+    recent_tabs, switchable_tabs, tabs_at_hand, tabs_in, unmount_where,
 };
 pub(crate) use terminals::{
     active as terminal_active, add as add_terminal, click as click_terminal,
@@ -57,10 +58,8 @@ pub(crate) use terminals::{
 };
 use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
-};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::base::dock::{
     DockArea, DockEvent, DockPlacement, NodeId, PaneNode, PaneRef, Panel, PanelId, PanelState,
@@ -72,7 +71,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{self, Registration};
-use crate::{pages, panel};
+use crate::panel;
 use detached_core::sessions::MAIN;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
@@ -116,6 +115,7 @@ pub(crate) fn forget_workspace_in(id: &ScopeId, window: &mut Window, cx: &mut Ap
         for tab in tabs_in(id, cx) {
             remove_doc(tab, window, cx);
         }
+        crate::files::forget_results(id, cx);
     }
 }
 
@@ -186,31 +186,9 @@ pub(super) fn new_window(window: &mut Window, cx: &mut App) {
     kit::frame::set_cross(closing::close_window, cx);
 }
 
-/// The window at hand is gone.
 pub(crate) fn window_closed(cx: &mut App) {
     set_visible(false, cx);
-    let_go(None, cx);
-}
-
-/// The window at hand forgets `scope`, which another one opens; all it has without one.
-fn let_go(scope: Option<&ScopeId>, cx: &mut App) {
-    let areas = owned::<Layouts>(cx).into_iter().flat_map(|l| &l.areas);
-    let keys: Vec<_> = areas
-        .filter(|(_, (of, _))| scope.is_none_or(|scope| of == scope))
-        .map(|(key, _)| key.clone())
-        .collect();
-    if !keys.is_empty() {
-        save_drafts(cx);
-    }
-    for key in keys {
-        persist_key(&key, cx);
-        terminals::let_go(&key, cx);
-        let l = own::<Layouts>(cx);
-        l.areas.remove(&key);
-        l.chats.remove(&key);
-        l.files.remove(&key);
-        l.places.remove(&key);
-    }
+    tabs::let_go(None, cx);
 }
 
 pub fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
@@ -233,7 +211,7 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     let here = kernel::workspace::window(cx);
     each::<Layouts>(cx, |cx| {
         if kernel::workspace::window(cx) != here {
-            let_go(Some(&scope), cx);
+            tabs::let_go(Some(&scope), cx);
         }
     });
     let saved = ui_state::get::<SavedLayout>(&key, cx)
@@ -748,9 +726,33 @@ pub(crate) fn with_active_repo(
     window: &mut Window,
     cx: &mut App,
 ) {
-    match (!repo_ambiguous(cx)).then(|| active_repo(cx)).flatten() {
+    with_repo(title, false, f, window, cx);
+}
+
+/// Like `with_active_repo`, skipping read-only repositories.
+pub(crate) fn with_active_writable_repo(
+    title: &'static str,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    with_repo(title, true, f, window, cx);
+}
+
+fn with_repo(
+    title: &'static str,
+    writes: bool,
+    f: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let picked = (!repo_ambiguous(cx))
+        .then(|| active_repo(cx))
+        .flatten()
+        .filter(|repo| !(writes && Workspace::get(cx).is_read_only(repo)));
+    match picked {
         Some(repo) => f(repo, window, cx),
-        None => hooks::choose_checkout(title, Box::new(f), window, cx),
+        None => hooks::choose_checkout(title, writes, Box::new(f), window, cx),
     }
 }
 
@@ -769,31 +771,4 @@ pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
     }
     hooks::enter_session(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
-}
-
-/// The strip that the keys for the next tab go along, and which of its tabs is in sight.
-pub(crate) fn tabs_at_hand(window: &mut Window, cx: &mut App) -> (Vec<(PanelId, String)>, usize) {
-    let on_mission = pages::is_open(pages::MISSION, window, cx);
-    if pages::is_floating(window, cx) {
-        return Default::default();
-    }
-    let shells = (on_mission && terminals::focused(cx)).then(|| terminals::tabs(cx));
-    let strip = shells
-        .map(|(tabs, at, _)| (tabs, at))
-        .filter(|s| s.0.len() > 1);
-    let strip = strip.or_else(|| file_tabs::at_hand(window, cx).filter(|s| s.0.len() > 1));
-    match strip {
-        Some((tabs, at)) => {
-            let named = |t: &Entity<DocTab>| (t.panel_id(cx), t.read(cx).title(cx).to_string());
-            (tabs.iter().map(named).collect(), at)
-        }
-        None if on_mission => focused_tabs(cx),
-        None => Default::default(),
-    }
-}
-
-pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
-    current_area(cx).map_or_else(Default::default, |area| {
-        panes::focused_tabs(area.read(cx), cx)
-    })
 }

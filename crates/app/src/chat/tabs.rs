@@ -394,12 +394,22 @@ pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
 
 /// The open chats with something in them, each as "place · title".
 pub fn live(cx: &App) -> Vec<String> {
-    let live = model::locals(cx)
+    live_names(model::locals(cx).filter(|s| !s.read(cx).is_new(cx)), cx)
+}
+
+pub(super) fn live_in(scope: Option<&ScopeId>, cx: &App) -> Vec<String> {
+    match scope {
+        None => live(cx),
+        Some(scope) => live_names(model::all(scope, cx).filter(|s| s.read(cx).busy(cx)), cx),
+    }
+}
+
+fn live_names<'a>(chats: impl Iterator<Item = &'a Entity<Chat>>, cx: &App) -> Vec<String> {
+    let mut list: Vec<_> = chats
         .map(|chat| (&chat.read(cx).repo, chat.read(cx).number, chat))
-        .filter(|(.., s)| !s.read(cx).is_new(cx));
-    let mut live: Vec<_> = live.collect();
-    live.sort_by_cached_key(|(_, n, chat)| (chat_place(chat.read(cx), cx), *n));
-    live.into_iter()
+        .collect();
+    list.sort_by_cached_key(|(_, n, chat)| (chat_place(chat.read(cx), cx), *n));
+    list.into_iter()
         .map(|(repo, n, chat)| named(repo.clone(), n, chat, cx))
         .collect()
 }

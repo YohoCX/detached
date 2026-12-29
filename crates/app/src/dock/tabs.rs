@@ -2,6 +2,7 @@ use gpui_kit::{AnyView, App, Entity, Window};
 
 use super::{DocTab, PanelId, PanelView};
 use crate::actions::{self, Registration};
+use crate::pages;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -67,7 +68,60 @@ pub fn forget(id: &str, window: &mut Window, cx: &mut App) {
     for tab in tabs {
         super::remove_doc(tab, window, cx);
     }
+    crate::files::forget_results(&ScopeId::local(id.into()), cx);
     ui_state::forget_archived_tabs(id, cx);
+}
+
+/// The window at hand forgets `scope`, which another one opens; all it has without one.
+pub(super) fn let_go(scope: Option<&ScopeId>, cx: &mut App) {
+    let areas = super::owned::<super::Layouts>(cx)
+        .into_iter()
+        .flat_map(|l| &l.areas);
+    let keys: Vec<_> = areas
+        .filter(|(_, (of, _))| scope.is_none_or(|scope| of == scope))
+        .map(|(key, _)| key.clone())
+        .collect();
+    let_go_keys(keys, cx);
+}
+
+fn let_go_keys(keys: Vec<String>, cx: &mut App) {
+    if !keys.is_empty() {
+        super::save_drafts(cx);
+    }
+    for key in keys {
+        super::persist_key(&key, cx);
+        super::terminals::let_go(&key, cx);
+        let mounted: Vec<_> = super::owned::<super::Layouts>(cx)
+            .and_then(|l| l.areas.get(&key))
+            .map(|(_, area)| super::docs(area.read(cx)))
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, tab)| {
+                let t = tab.read(cx);
+                Some((t.kind(), t.view.clone()?))
+            })
+            .collect();
+        for (kind, view) in mounted {
+            kind.set_visible(&view, false, cx);
+        }
+        let l = super::own::<super::Layouts>(cx);
+        l.areas.remove(&key);
+        l.chats.remove(&key);
+        l.files.remove(&key);
+        l.places.remove(&key);
+    }
+}
+
+/// Drops the mounted layout of an archived or deleted mission; its saved layout stays in `ui_state`.
+pub(crate) fn forget_session(scope: &ScopeId, session: &str, cx: &mut App) {
+    let key = scope.ui_key("session", &[session, "layout"]);
+    super::each::<super::Layouts>(cx, |cx| {
+        if super::owned::<super::Layouts>(cx).is_some_and(|l| {
+            l.areas.contains_key(&key) || l.chats.contains_key(&key) || l.files.contains_key(&key)
+        }) {
+            let_go_keys(vec![key.clone()], cx);
+        }
+    });
 }
 
 pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {
@@ -168,4 +222,31 @@ pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
         .collect();
     tabs.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     tabs.into_iter().map(|(_, tab)| tab).collect()
+}
+
+/// The strip that the keys for the next tab go along, and which of its tabs is in sight.
+pub(crate) fn tabs_at_hand(window: &mut Window, cx: &mut App) -> (Vec<(PanelId, String)>, usize) {
+    let on_mission = pages::is_open(pages::MISSION, window, cx);
+    if pages::is_floating(window, cx) {
+        return Default::default();
+    }
+    let shells = (on_mission && super::terminals::focused(cx)).then(|| super::terminals::tabs(cx));
+    let strip = shells
+        .map(|(tabs, at, _)| (tabs, at))
+        .filter(|s| s.0.len() > 1);
+    let strip = strip.or_else(|| super::file_tabs::at_hand(window, cx).filter(|s| s.0.len() > 1));
+    match strip {
+        Some((tabs, at)) => {
+            let named = |t: &Entity<DocTab>| (t.panel_id(cx), t.read(cx).title(cx).to_string());
+            (tabs.iter().map(named).collect(), at)
+        }
+        None if on_mission => focused_tabs(cx),
+        None => Default::default(),
+    }
+}
+
+pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
+    super::current_area(cx).map_or_else(Default::default, |area| {
+        super::panes::focused_tabs(area.read(cx), cx)
+    })
 }

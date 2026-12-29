@@ -13,7 +13,7 @@ pub(crate) use super::branches::{
 };
 pub(crate) use super::list::{behind, open_add};
 pub use super::picker::{RepoScope, apply_repo_scope, repo_controls, repo_menu};
-pub use super::repository::{RepoTab, open, open_tab, register_tab, showing, shown};
+pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
 
 use super::sync::{Kind, pull_button, sync_one};
 use super::{Selection, State, places};
@@ -62,6 +62,9 @@ pub(crate) fn checkout_in(
     repo: &str,
     target: CheckoutTarget,
 ) -> Task<()> {
+    if !super::writable_in(scope.id(), repo, cx) {
+        return Task::ready(());
+    }
     let from = Repo::get_in(cx, scope.id(), repo).and_then(Repo::branch);
     let (name, rev) = match &target {
         CheckoutTarget::Rev { sha } => (kit::fmt::short_sha(sha, 10).to_string(), true),

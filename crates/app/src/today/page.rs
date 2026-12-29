@@ -48,6 +48,7 @@ pub(super) struct Today {
     )>,
     /// Runs while the page is on screen.
     shown: Option<Task<()>>,
+    seen: bool,
     _watch: Vec<Subscription>,
 }
 
@@ -78,12 +79,44 @@ impl Today {
             bases: HashMap::new(),
             tasks: None,
             shown: None,
+            seen: true,
             _watch: watch,
         }
     }
 
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if !seen {
+            self.shown = None;
+            self.runs.clear();
+        } else {
+            self.follow(cx);
+        }
+        for r in self.reviews.values_mut() {
+            r.hold(seen, cx);
+        }
+        for p in self.previews.values_mut() {
+            p.hold(seen, cx);
+        }
+        for b in self.bases.values_mut() {
+            b.hold(seen, cx);
+        }
+        for s in self.steps.values() {
+            s.set_seen(seen, cx);
+        }
+        if let Some((_, tasks)) = &mut self.tasks {
+            tasks.hold(seen, cx);
+        }
+        if seen {
+            cx.notify();
+        }
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.shown.is_some() {
+        if self.seen {
             self.follow(cx);
         }
         cx.notify();
@@ -158,19 +191,13 @@ impl Today {
         self.runs.retain(|key, _| runs.contains(key));
     }
 
-    /// Keeps the page fresh, and lets go of all it holds once another one is open.
+    /// Keeps the page fresh while it is on screen.
     fn watch(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut due = cx.background_executor().now();
             loop {
                 let pause = this.update_in(cx, |this, window, cx| {
-                    if !pages::is_open(pages::TODAY, window, cx) {
-                        this.reviews.clear();
-                        this.previews.clear();
-                        this.steps.clear();
-                        this.runs.clear();
-                        this.bases.clear();
-                        this.tasks = None;
+                    if !this.seen || !pages::is_open(pages::TODAY, window, cx) {
                         this.shown = None;
                         return None;
                     }
@@ -213,7 +240,7 @@ impl Focusable for Today {
 
 impl Render for Today {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.shown.is_none() {
+        if self.seen && self.shown.is_none() {
             self.shown = Some(self.watch(window, cx));
         }
         let needs = needs::needs(cx);

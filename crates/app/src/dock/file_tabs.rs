@@ -272,7 +272,7 @@ pub(super) fn replace_file(old: Doc, new: Doc, window: &mut Window, cx: &mut App
     let wrote = kernel::blocking::run(cx, move || {
         for (old_key, new_key, draft) in moved {
             let _ = new_key.save(&data_dir, &draft);
-            old_key.remove(&data_dir, &draft);
+            old_key.remove(&data_dir);
         }
     });
     crate::spawn_window(window, cx, async move |cx| {

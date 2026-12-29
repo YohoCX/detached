@@ -131,13 +131,15 @@ pub(super) enum From {
 
 const FROM: [From; 3] = [From::Base, From::Commit, From::Turn];
 
+type Stamps = Interest<HashMap<String, Option<FileStamp>>>;
+
 pub(super) struct RepoChanges {
     pub(super) path: String,
     name: String,
     since_base: Changed,
     since_commit: Changed,
     main: Interest<Option<String>>,
-    pub(super) stamps: Option<(Vec<String>, Interest<HashMap<String, Option<FileStamp>>>)>,
+    pub(super) stamps: Option<(Vec<String>, Stamps)>,
 }
 
 struct Changes {
@@ -665,7 +667,8 @@ fn acts(doc: &DiffDoc, text: Option<FocusHandle>, cx: &App) -> Menu {
     let all = find.into_iter().fold(menu().item(edit), Menu::item);
     let all = all.item(files::history_item(&doc.repo, &doc.path)).line();
     let full = crate::util::checkout_path(&doc.repo, &doc.path);
-    files::path_items(all, Some(&doc.path), &full, cx)
+    let reveal = doc.right == files::Side::Worktree;
+    files::path_items(all, Some(&doc.path), &full, reveal, cx)
 }
 
 impl Render for Changes {

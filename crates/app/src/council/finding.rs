@@ -1,7 +1,7 @@
 //! The row of a finding, the same wherever findings are listed.
 
 use detached_core::council::record::{Ending, Of, State};
-use detached_core::council::track::{Fate, Thread};
+use detached_core::council::track::{Fate, Thread, Track};
 use detached_core::council::{Counts, Run};
 use detached_core::said::Warning;
 use gpui_kit::{ElementId, SharedString};
@@ -83,21 +83,67 @@ pub(super) fn ended(ending: Ending) -> (&'static str, Tone) {
 }
 
 /// What a round found, after how it ended when that says more.
-pub(super) fn result(counts: Counts, ending: Option<Ending>) -> String {
+pub(super) fn result(counts: Counts, record: Option<&State>, ending: Option<Ending>) -> String {
     let word = ending.filter(|e| cut(*e)).map(|e| e.word().to_lowercase());
-    let said: Vec<_> = word.into_iter().chain(found(counts, ending)).collect();
+    let said: Vec<_> = word
+        .into_iter()
+        .chain(found(counts, record, ending))
+        .collect();
     said.join(", ")
 }
 
 /// The same with the word of a gate, which has its own way to end.
-pub(crate) fn told(run: &Run, ending: Option<Ending>) -> String {
+pub(crate) fn told(run: &Run, record: Option<&State>, ending: Option<Ending>) -> String {
     let word = ending.filter(|e| matches!(e, Ending::Ship | Ending::Block));
     let word = word.map(|e| e.word().to_owned());
-    let found = result(run.counts(), ending);
+    let found = result(run.counts(), record, ending);
     word.into_iter()
         .chain([found])
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// How a round stands, in a word and a tone.
+pub(crate) fn stands(
+    run: &Run,
+    record: Option<&State>,
+    track: Option<&Track>,
+    ending: Option<Ending>,
+) -> (&'static str, Tone) {
+    let seeks = record.is_none_or(State::seeks_findings);
+    let open = open_major(run, track);
+    match ending {
+        None => ("Running", Tone::Runs),
+        Some(Ending::Done | Ending::Incomplete) if troubled(run) => {
+            ("An agent failed or gave a warning", Tone::Waits)
+        }
+        Some(Ending::Done | Ending::Incomplete) if seeks && open > 0 => {
+            ("Critical or major findings", Tone::Bad)
+        }
+        Some(Ending::Done) if !seeks => ("Done", Tone::Good),
+        Some(Ending::Done) => ("No critical or major findings", Tone::Good),
+        Some(ending) => ended(ending),
+    }
+}
+
+fn open_major(run: &Run, track: Option<&Track>) -> usize {
+    match track {
+        Some(track) => run
+            .findings
+            .iter()
+            .filter(|f| matches!(f.severity.as_str(), "critical" | "major"))
+            .filter(|f| {
+                !matches!(
+                    track.of(&run.round, &f.id),
+                    Some((t, _)) if matches!(t.fate, Fate::Dismissed(_) | Fate::Deferred)
+                )
+            })
+            .count(),
+        None => {
+            let c = run.counts();
+            c.critical + c.major
+        }
+    }
 }
 
 /// Whether an agent of the round failed or it has a warning.
@@ -111,8 +157,53 @@ fn cut(ending: Ending) -> bool {
     !matches!(ending, Ending::Done | Ending::Ship | Ending::Block)
 }
 
-/// "1 critical, 3 major", or that there is nothing; None for nothing in a round that was cut short.
-pub(super) fn found(counts: Counts, ending: Option<Ending>) -> Option<String> {
+/// What a non-review round came to, or None for a review.
+fn answer(record: &State, ending: Option<Ending>) -> Option<Option<String>> {
+    if record.seeks_findings() {
+        return None;
+    }
+    let mode = record.started.as_ref().map_or("", |s| s.mode.as_str());
+    if mode == "brainstorm" || !record.ideas.is_empty() {
+        let n = record.clusters().len();
+        return Some(if n > 0 {
+            Some(kit::fmt::count(n, "idea", "ideas"))
+        } else {
+            match ending {
+                None => Some("no ideas yet".into()),
+                Some(e) if !cut(e) => Some("no ideas".into()),
+                Some(_) => None,
+            }
+        });
+    }
+    if let Some(s) = &record.synthesis {
+        let rec = s
+            .recommendation
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !rec.is_empty() {
+            return Some(Some(format!("Recommended: {rec}")));
+        }
+    }
+    if let Some(o) = &record.outcome {
+        return Some(Some(format!("Recommended: {}", o.recommend.text())));
+    }
+    Some(match ending {
+        None => Some("working on it".into()),
+        Some(e) if !cut(e) => Some("no recommendation".into()),
+        Some(_) => None,
+    })
+}
+
+/// "1 critical, 3 major", or what a non-review mode came to; None for nothing in a cut round.
+pub(super) fn found(
+    counts: Counts,
+    record: Option<&State>,
+    ending: Option<Ending>,
+) -> Option<String> {
+    if let Some(said) = record.and_then(|s| answer(s, ending)) {
+        return said;
+    }
     let all = [
         (counts.critical, "critical"),
         (counts.major, "major"),
@@ -134,11 +225,11 @@ mod tests {
     #[test]
     fn only_a_finished_round_found_nothing() {
         let none = Counts::default();
-        assert_eq!(result(none, None), "nothing found yet");
-        assert_eq!(result(none, Some(Ending::Done)), "nothing found");
-        assert_eq!(result(none, Some(Ending::Failed)), "failed");
+        assert_eq!(result(none, None, None), "nothing found yet");
+        assert_eq!(result(none, None, Some(Ending::Done)), "nothing found");
+        assert_eq!(result(none, None, Some(Ending::Failed)), "failed");
         let one = Counts { major: 1, ..none };
-        assert_eq!(result(one, Some(Ending::Failed)), "failed, 1 major");
+        assert_eq!(result(one, None, Some(Ending::Failed)), "failed, 1 major");
     }
 
     #[test]

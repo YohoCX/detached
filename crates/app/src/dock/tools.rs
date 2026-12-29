@@ -106,6 +106,13 @@ impl DocKind for ToolDocs {
             w.focus(&keys, cx);
         }
     }
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        if let Ok(tab) = view.clone().downcast::<Tab>()
+            && let Some(inner) = tab.read(cx).view.clone()
+        {
+            crate::seen::tell(&inner, visible, cx);
+        }
+    }
     fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
         let tab = view.clone().downcast::<Tab>().ok()?;
         let tab = tab.read(cx);

@@ -70,6 +70,7 @@ pub(super) fn register(cx: &mut App) {
             floats: false,
         },
     );
+    crate::seen::on::<Repositories>(Repositories::set_seen, cx);
 }
 
 pub(crate) fn open_add(window: &mut Window, cx: &mut App) {
@@ -104,6 +105,7 @@ struct Repositories {
     merged: HashMap<String, (MergedKey, Option<bool>)>,
     checking: HashMap<String, MergedKey>,
     tasks: Option<Interest<Tasks>>,
+    seen: bool,
     _subs: [Subscription; 4],
 }
 
@@ -125,6 +127,7 @@ impl Repositories {
             merged: HashMap::new(),
             checking: HashMap::new(),
             tasks: None,
+            seen: true,
             _subs: [
                 Workspace::observe(cx, |this: &mut Self, cx| {
                     this.sync_worktrees(cx);
@@ -183,7 +186,23 @@ impl Repositories {
         cx.notify();
     }
 
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.sync_worktrees(cx);
+        }
+        if let Some(tasks) = &mut self.tasks {
+            tasks.hold(seen, cx);
+        }
+    }
+
     fn sync_worktrees(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let scope_id = scope.id().clone();
@@ -655,10 +674,13 @@ impl Repositories {
     fn sync_actions(&self, cx: &mut App) -> (kit::controls::Button, kit::controls::Button) {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let mains: Vec<String> = w
-            .repos()
-            .iter()
-            .filter(|r| r.worktree_of.is_none())
+        let (mains, linked): (Vec<_>, Vec<_>) =
+            w.repos().iter().partition(|r| r.worktree_of.is_none());
+        let mut seen = BTreeSet::new();
+        let targets: Vec<String> = mains
+            .into_iter()
+            .chain(linked)
+            .filter(|r| seen.insert(w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path))))
             .map(|r| r.path.clone())
             .collect();
         let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
@@ -674,9 +696,9 @@ impl Repositories {
         .icon(Icon::Fetch)
         .busy(fetching.is_some())
         .disabled(running.is_some())
-        .grey(mains.is_empty().then_some("There are no repositories"))
+        .grey(targets.is_empty().then_some("There are no repositories"))
         .on_click(move |_, _, cx| {
-            sync_repos_in(scope.clone(), Sync::Fetch, mains.clone(), cx);
+            sync_repos_in(scope.clone(), Sync::Fetch, targets.clone(), cx);
         });
 
         (fetch, pull_button("pull-all", "Pull", behind(cx), cx))

@@ -702,7 +702,16 @@ impl Activity {
         if scope.id().is_local() {
             Self::cancel_op(id, cx);
         } else if let Some((boot, _)) = Activity::global(cx).read(cx).host_ops(scope.id()) {
-            Self::cancel_host_op(scope, boot, id, cx).detach();
+            let done = Self::cancel_host_op(scope, boot, id, cx);
+            crate::spawn(cx, async move |cx| {
+                let error = match done.await {
+                    WriteOutcome::Confirmed(()) => return,
+                    WriteOutcome::Refused(error) => error.to_string(),
+                    WriteOutcome::Unknown => "The machine did not confirm the stop".into(),
+                };
+                cx.update(|cx| say(error, true, cx));
+            })
+            .detach();
         }
     }
 }

@@ -145,8 +145,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     window::overlay(cx, palette);
     window::overlay(cx, find);
     dock::register_focus_blocker(cx, "search.overlay", overlay_open);
-    dock::register_checkout_picker(cx, |title, f, w, cx| {
-        choose_checkout(title, false, f, w, cx)
+    dock::register_checkout_picker(cx, |title, writes, f, w, cx| {
+        choose_checkout(title, writes, f, w, cx)
     });
     vec![actions::register(cx, "keymap.sheet", shortcuts::toggle)]
 }

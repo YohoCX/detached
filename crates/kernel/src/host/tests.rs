@@ -1826,6 +1826,154 @@ fn tracker_queries_resolve_plugin_and_jira_sources(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn restricted_identities_cannot_read_trackers_usage_or_unscoped_forge(cx: &mut TestAppContext) {
+    use std::env::consts::EXE_SUFFIX;
+
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+    use detached_core::plugins;
+    use detached_forge_fake::{
+        Comment as FakeComment, Issue as FakeIssue, Pipeline as FakePipeline, Status as FakeStatus,
+    };
+
+    let (dir, forge, a, _) = boot(cx);
+    let pipeline = FakePipeline {
+        id: 50,
+        r#ref: "main".into(),
+        sha: "0".repeat(40),
+        status: FakeStatus::Failed,
+        jobs: vec![],
+        source: Some("push".into()),
+    };
+    let issue = FakeIssue {
+        number: 9,
+        title: "Fix panic".into(),
+        description: "Repro".into(),
+        author: "carol".into(),
+        comments: vec![FakeComment {
+            author: "dave".into(),
+            body: "Confirmed".into(),
+        }],
+    };
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: ForgeKind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![],
+            pipelines: vec![pipeline],
+            issues: vec![issue],
+            git: None,
+        }],
+    });
+    cx.read(|cx| {
+        let core = crate::core(cx);
+        jira::save_account(
+            core,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: forge.jira_cloud(),
+                email: "dev@example.com".into(),
+                label: "Work".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+        let src = dir.path().join("linear-src");
+        let bin = format!("fake_tracker{EXE_SUFFIX}");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::copy(detached_core::testutil::fake_tracker(), src.join(&bin)).unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            format!("detached = 2\nid = \"linear\"\nname = \"Linear\"\nversion = \"0.1.0\"\n[tracker]\nrun = [\"./{bin}\", \"--prefix\", \"ENG\"]\n"),
+        )
+        .unwrap();
+        let p = plugins::install(core, &src, &plugins::Scope::Global).unwrap();
+        plugins::set_on(core, &p, true).unwrap();
+        plugins::accept(core, &p).unwrap();
+    });
+
+    let tracker_q = r#"{
+        trackerIssue(key: "ENG-1") { key summary }
+        trackerSearch(query: "PTY", tracker: "linear", limit: 5) { key summary }
+        trackerProjects { key }
+        jiraIssue(key: "DET-101") { key summary }
+        jiraSearch(jql: "project = DET", limit: 5) { key summary }
+        jiraProjects { key }
+        usage { totals { turns } }
+    }"#;
+    let forge_q = format!(
+        r#"{{ repo(path: {a:?}) {{ issue(number: 9) {{ number title }} pipelines(all: true) {{ id }} }} }}"#
+    );
+    let chat = Identity::of(Kind::Chat, &a);
+    let ok = ask(
+        cx,
+        &chat,
+        r#"{ trackerIssue(key: "ENG-1") { summary } jiraProjects { key } usage { totals { turns } } }"#,
+    );
+    assert!(
+        ok.get("errors").is_none() && ok["data"]["trackerIssue"]["summary"] == "Fix PTY leak",
+        "{ok}"
+    );
+    let ok = ask(cx, &chat, &forge_q);
+    assert!(
+        ok.get("errors").is_none() && ok["data"]["repo"]["issue"]["title"] == "Fix panic",
+        "{ok}"
+    );
+    assert_eq!(ok["data"]["repo"]["pipelines"][0]["id"], "50");
+
+    let council = Identity::participant(
+        &a,
+        Scope {
+            run: "r1".into(),
+            participant: "p1".into(),
+            finding: None,
+        },
+        &["report_finding", "done"],
+    );
+    let fields = [
+        "trackerIssue",
+        "trackerSearch",
+        "trackerProjects",
+        "jiraIssue",
+        "jiraSearch",
+        "jiraProjects",
+        "usage",
+    ];
+    for (label, who, has_repo) in [
+        ("subject", Identity::subject(&a, Some(2)), true),
+        ("untrusted", Identity::of(Kind::Untrusted, &a), true),
+        ("verifier", Identity::of(Kind::Verifier, &a), true),
+        ("draft", Identity::of(Kind::Draft, &a), false),
+        ("council", council, true),
+    ] {
+        let out = ask(cx, &who, tracker_q);
+        assert!(!out.to_string().contains("Fix PTY leak"), "{label}: {out}");
+        let errs = out["errors"].as_array().cloned().unwrap_or_default();
+        for field in fields {
+            assert!(out["data"][field].is_null(), "{label}.{field}: {out}");
+            assert!(
+                errs.iter().any(|e| e["path"] == json!([field])),
+                "{label}.{field}: {out}"
+            );
+        }
+        if has_repo {
+            let out = ask(cx, &who, &forge_q);
+            assert!(
+                out.get("errors").is_none() && out["data"]["repo"]["issue"].is_null(),
+                "{label}: {out}"
+            );
+            assert_eq!(
+                out["data"]["repo"]["pipelines"],
+                json!([]),
+                "{label}: {out}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn plugin_skills_are_searchable_through_detached_read_and_mcp_prompts(cx: &mut TestAppContext) {
     use detached_core::plugins;
     let (dir, _forge, _a, _) = boot(cx);

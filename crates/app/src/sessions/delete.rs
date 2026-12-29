@@ -22,7 +22,7 @@ use kit::tokens::space;
 
 use super::away::{at_work, close_shells};
 use super::finish::drafts;
-use crate::dock::DocTab;
+use crate::dock::{DocTab, forget_session};
 use crate::settings;
 use crate::util::names_in;
 
@@ -49,7 +49,8 @@ fn delete(scope: Scope, id: String, window: &mut Window, cx: &mut App) -> Task<R
         let left = cx.update(|_, cx| scope.preview_delete(cx, vec![id.clone()]));
         let gone = left.map_err(|_| Error::Cancelled)?.await.is_err();
         // What was typed while the mission went.
-        let late = cx.update(|_, cx| drafts::keep(&unsaved(&scope, &[id.clone()], cx), cx));
+        let late =
+            cx.update(|_, cx| drafts::keep(&unsaved(&scope, std::slice::from_ref(&id), cx), cx));
         files.extend(late.map_err(|_| Error::Cancelled)?.await?);
         let _ = cx.update(|window, cx| {
             close_shells(&scope, &trees, window, cx);
@@ -59,9 +60,10 @@ fn delete(scope: Scope, id: String, window: &mut Window, cx: &mut App) -> Task<R
                     kernel::chat::forget_mission(scope.id(), &id, cx);
                 }
             }
+            forget_session(scope.id(), &id, cx);
             files
                 .into_iter()
-                .for_each(|file| drafts::say_kept(file, cx));
+                .for_each(|file| drafts::say_kept(scope.id(), file, cx));
         });
         Ok(())
     })

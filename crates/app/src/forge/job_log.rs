@@ -54,6 +54,7 @@ pub struct JobLog {
     /// The scroll offset last rendered: a scroll since then pins or unpins.
     offset: Pixels,
     focus: FocusHandle,
+    seen: bool,
     _fetch: Task<()>,
 }
 
@@ -92,10 +93,23 @@ impl JobLog {
             stick: true,
             offset: Pixels::ZERO,
             focus: cx.focus_handle().tab_stop(true),
+            seen: true,
             _fetch: Task::ready(()),
         };
         this.start(cx);
         this
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if !seen {
+            self._fetch = Task::ready(());
+        } else if (self.following || self.retrying) && !self.cut {
+            self.fetch(false, cx);
+        }
     }
 
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {

@@ -178,6 +178,7 @@ impl Palette {
         };
         let off = match item {
             Item::Action(_, off) => *off,
+            Item::DockApp { disabled, .. } => *disabled,
             _ => None,
         };
         let line = match item {

@@ -25,7 +25,7 @@ pub(crate) use mission::{await_first, open as open_mission};
 use gpui_kit::{App, Window};
 
 use crate::actions::{self, Registration};
-use crate::dock;
+use crate::dock::{self, forget_session};
 use crate::pages::{self, PageSpec, Place};
 use crate::window;
 use kernel::workspace::Workspace;
@@ -59,6 +59,8 @@ fn register_dock(cx: &mut App) {
         },
     );
     pages::focuses(cx, pages::USAGE, pages::focus_for::<archive::UsagePage>);
+    crate::seen::on::<archive::Archive>(archive::Archive::set_seen, cx);
+    crate::seen::on::<archive::UsagePage>(archive::UsagePage::set_seen, cx);
     window::overlay(cx, sheet::overlay);
     window::overlay(cx, provision::overlay);
     window::overlay(cx, finish::overlay);

@@ -116,6 +116,57 @@ everywhere!(what_a_council_found_waits_at_home, |place| {
     me.sees("It never ends");
 });
 
+everywhere!(
+    open_findings_stay_after_a_cancelled_round_while_debate_facts_do_not_wait,
+    |place| {
+        let (me, _topic) = &mut finds(place);
+        me.looks_away();
+        me.press("Start a Council");
+        me.press("Start");
+        me.sees("new · open");
+
+        role(&me.sb, "f1", &format!("wait never; {DONE}"));
+        me.press("Add a tool");
+        me.press("Council");
+        me.press("retry · 1 round");
+        me.press("Next round");
+        me.sees("0/1 reported");
+        me.press("Cancel");
+        me.sees("Cancelled");
+
+        me.press_tab("Mission");
+        me.sees("It never ends");
+        me.goes_to("Home");
+        me.sees("Council found 1 finding");
+
+        me.press("Open");
+        me.sees("It never ends");
+        me.cx.update(|w, _| w.activate_window());
+        me.goes_to("Home");
+        me.sees("Nothing needs you");
+
+        me.looks_away();
+        role(&me.sb, "thesis", &format!("{FINDING}; {DONE}"));
+        for name in ["antithesis", "rebuttal"] {
+            role(&me.sb, name, DONE);
+        }
+        let synth = r#"act {"action": "report_synthesis", "args": {"recommendation": "Keep it", "why": "Works."}}"#;
+        role(&me.sb, "judge", &format!("{synth}; {DONE}"));
+        me.goes_to("Retry payments");
+        me.press_tab("Mission");
+        me.press("Start a Council");
+        me.press("What to review");
+        me.press("Question");
+        me.goes_into("Your question");
+        me.types("Should it stay?");
+        me.press_by("Cancel", "Start");
+        me.sees("Recommended: Keep it");
+        me.goes_to("Home");
+        me.sees("Nothing needs you");
+        assert_eq!(me.stands_still().times("Council found"), 0);
+    }
+);
+
 const FINDING: &str = r#"act {"action": "report_finding", "args": {"severity": "major", "class": "correctness", "title": "It never ends", "body": "Six is too much", "file": "src/retry.rs", "line": 2, "quote": "100 << attempt.min(6)", "lenses": ["bugs"]}}"#;
 const VERDICT: &str = r#"act {"action": "report_verdict", "args": {"finding": "f1-1", "verdict": "confirmed", "quote": "100 << attempt.min(6)", "same_as": "e1"}}"#;
 const DONE: &str = r#"act {"action": "done", "args": {"nothing_found": false}}"#;
@@ -880,3 +931,147 @@ everywhere!(
         me.sees("refined: Only when attempt is negative");
     }
 );
+
+#[test]
+fn a_dismissed_finding_does_not_block_a_gate_or_mark_the_list_bad() {
+    let (me, _topic) = &mut finds(Place::Here);
+    let gate = "+++\ngraph = [\"find\", \"verify\", \"gate\"]\nverifiers = [\"sonnet\"]\nblock = [\"critical\", \"major\"]\n[[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n+++\nCheck it.\n";
+    common::write(&me.sb.state.config_dir.join("modes"), [("gate.md", gate)]);
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("new · open");
+    me.press_by("Defer", "Dismiss");
+    me.types("Intended");
+    me.press_by("Cancel", "Dismiss");
+    me.sees("new · dismissed: Intended");
+
+    me.press("Add a tool");
+    me.press("Council");
+    me.sees("retry · 1 round");
+    me.sees("No critical or major findings");
+    me.sees_no("Critical or major findings");
+    me.press("Start");
+    me.press("Gate");
+    me.press_by("Cancel", "Start");
+    me.sees("Ship");
+    me.sees_no("Do not ship");
+}
+
+everywhere!(
+    non_review_councils_show_their_answer_instead_of_nothing_found,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            of = Some(asked(sb));
+        });
+        let idea = |title| {
+            format!(
+                r#"act {{"action": "report_idea", "args": {{"title": "{title}", "body": "How"}}}}; {DONE}"#
+            )
+        };
+        for (name, title) in [
+            ("smallest", "Do less"),
+            ("user", "Ask the user"),
+            ("bold", "Rewrite"),
+            ("prior-art", "Copy it"),
+        ] {
+            role(&me.sb, name, &idea(title));
+        }
+        let group = r#"act {"action": "report_group", "args": {"ids": ["user-1", "smallest-1"]}}"#;
+        role(&me.sb, "cluster", &format!("{group}; {DONE}"));
+        let rank = |id, value, cost| {
+            format!(
+                r#"act {{"action": "report_rank", "args": {{"idea": "{id}", "value": {value}, "cost": {cost}, "reason": "Because"}}}}"#
+            )
+        };
+        let ranks = [
+            rank("bold-1", 3, 5),
+            rank("user-1", 4, 1),
+            rank("prior-art-1", 1, 5),
+        ];
+        role(&me.sb, "ranker", &format!("{}; {DONE}", ranks.join("; ")));
+        for name in ["facts", "thesis", "antithesis", "rebuttal", "cost"] {
+            role(&me.sb, name, DONE);
+        }
+        let synth = r#"act {"action": "report_synthesis", "args": {"recommendation": "Keep it", "why": "The case holds."}}"#;
+        role(&me.sb, "judge", &format!("{synth}; {DONE}"));
+        let outcome = r#"act {"action": "report_outcome", "args": {"recommend": "ask_author", "accept": "It works", "decline": "It is late", "defer": "It can wait", "ask_author": "Why six", "split": "It is small", "duplicate": "None"}}"#;
+        role(&me.sb, "synthesizer", &format!("{outcome}; {DONE}"));
+
+        me.goes_to("Retry payments");
+        me.press("Start a Council");
+        me.press("What to review");
+        me.press("Question");
+        me.press("Brainstorm");
+        me.goes_into("Your question");
+        me.types("What next?");
+        me.press("Start");
+        me.sees("3 of 3 ideas ranked");
+        me.sees_no("nothing found");
+        me.press_tab("Mission");
+        me.sees("3 ideas");
+        me.sees_no("nothing found");
+        me.sees_no("No critical or major findings");
+        me.press("Add a tool");
+        me.press("Council");
+        me.sees("What next? · 1 round · 3 ideas");
+        me.sees_no("nothing found");
+        me.sees_no("No critical or major findings");
+        me.press("What next? · 1 round");
+        me.sees("3 ideas");
+        me.sees_no("nothing found");
+
+        me.press_tab("Council");
+        me.press("Start");
+        me.press("What to review");
+        me.press("Question");
+        me.goes_into("Your question");
+        me.types("Should it stay?");
+        me.press_by("Cancel", "Start");
+        me.sees("Recommended: Keep it");
+        me.sees_no("nothing found");
+        me.press_tab("Mission");
+        me.sees("Recommended: Keep it");
+        me.sees_no("nothing found");
+        me.sees_no("No critical or major findings");
+        me.press_tab("Council");
+        me.sees("Should it stay? · 1 round · Recommended: Keep it");
+        me.sees_no("nothing found");
+        me.sees_no("No critical or major findings");
+        me.press("Should it stay? · 1 round");
+        me.sees("Recommended: Keep it");
+        me.sees_no("nothing found");
+
+        me.goes_to("More");
+        me.goes_to("Merge requests");
+        me.sees("!7");
+        me.press_by("Create", "Retry payments");
+        me.press("Council");
+        me.press("Triage");
+        me.press("Start");
+        me.sees("Recommended: Ask the author");
+        me.sees_no("nothing found");
+        me.goes_to("Retry payments");
+        me.press_tab("Council");
+        me.press("Refresh rounds");
+        me.sees("Recommended: Ask the author");
+        me.sees_no("nothing found");
+        me.sees_no("No critical or major findings");
+        me.press("Recommended: Ask the author");
+        me.sees("Recommended: Ask the author");
+        me.sees_no("nothing found");
+    }
+);
+
+#[test]
+fn a_council_can_be_cancelled_while_preparing() {
+    let (me, _topic) = &mut finds(Place::Here);
+    let root = council::root::root(&me.sb.state);
+    let held = council::root::lock(&root, &|| false).unwrap();
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("Preparing…");
+    me.press("Cancel");
+    me.sees("Cancelled before it started");
+    drop(held);
+}

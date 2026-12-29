@@ -23,19 +23,20 @@ impl ChatView {
     pub(super) fn standing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.session.read(cx);
         let provider = chat.agent();
-        if chat.agent_missing(cx) {
+        if let Some(why) = chat.agent_hindrance(cx) {
             let scope = crate::chat::route(chat.scope(), cx)?;
             let install = button("chat.install", "Install").on_click(move |_, window, cx| {
                 crate::settings::open_agent(scope.clone(), provider.id, window, cx)
             });
+            let text = match why {
+                "no adapter" => format!("{} has no adapter installed", provider.short_name),
+                _ => format!("{} is not installed", provider.short_name),
+            };
             return Some(
-                banner(
-                    "chat.missing",
-                    format!("{} is not installed", provider.short_name),
-                )
-                .tone(Tone::Waits)
-                .button(install)
-                .into_any_element(),
+                banner("chat.missing", text)
+                    .tone(Tone::Waits)
+                    .button(install)
+                    .into_any_element(),
             );
         }
         if self.agents.read(cx).logged_out(provider) {

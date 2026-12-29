@@ -235,6 +235,7 @@ fn find_unfolds_refused_first_work_and_resolved_asks_and_keeps_reveal_focus(
                 header: "Way".into(),
                 multi: false,
                 options: vec![],
+                kind: Default::default(),
             }],
             danger: None,
         },
