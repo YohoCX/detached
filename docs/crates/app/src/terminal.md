@@ -22,8 +22,9 @@ view keeps its emulator and scrollback across link drops.
    workspace's main ones on Home (`terminal/place.rs`). Cmd+Shift+T starts a local shell there, from
    a host workspace in the last local workspace's folder or home.
 2. The strip's `+` is a menu of that folder and each repository, on a host workspace with the local
-   terminal too; one repository opens at once. A local tab shows the shell's basename until the
-   shell sets a title.
+   terminal too; one repository opens at once. A tab says the program in front, or its folder: by the
+   shell's marks, else by what its machine tells (`Shell::work`), also before it is first opened.
+   Closing it asks about a program in front and about a job in the background.
 3. The host's own Ghostty instance applies output and resizes as they happen and answers VT
    queries to the PTY, window or not.
 4. The viewer attaches at an offset, applies events in order and keeps the next offset. Input is

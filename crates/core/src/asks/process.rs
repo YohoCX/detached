@@ -74,9 +74,10 @@ fn marked(pid: u32, mark: &str) -> bool {
     })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn marked(_: u32, _: &str) -> bool {
-    false
+#[cfg(windows)]
+fn marked(pid: u32, mark: &str) -> bool {
+    let mark = format!("{MARK}={mark}");
+    crate::os::environment(pid).is_some_and(|env| env.split('\0').any(|var| var == mark))
 }
 
 /// The programs that `cmd` would stop, as far as it can be told without running it.
@@ -92,7 +93,9 @@ pub(super) fn stopped(env: &Env, cmd: &Cmd) -> Vec<u32> {
             .collect()
     };
     match cmd.words[0].as_str() {
-        "kill" if cmd.has(&["-0", "-l", "-L"]) => vec![],
+        // Git's shell on Windows counts its programs by numbers of its own.
+        "kill" if cfg!(windows) || cmd.has(&["-0", "-l", "-L"]) => vec![],
+        "taskkill" => args().flat_map(pids).collect(),
         "kill" => {
             let mut args = args().peekable();
             let mut found = vec![];

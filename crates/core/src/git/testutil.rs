@@ -69,9 +69,10 @@ impl Sandbox {
         std::fs::create_dir(&home).unwrap();
         let global = home.join(".gitconfig");
         // No template: without the sample hooks a repo is a third of the files to write and delete.
+        // No upkeep: a commit leaves it running, and its lock comes and goes among the objects.
         std::fs::write(
             &global,
-            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n\ttemplateDir =\n",
+            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n\ttemplateDir =\n[maintenance]\n\tauto = false\n",
         )
         .unwrap();
         let path = std::env::var("PATH").unwrap();

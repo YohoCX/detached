@@ -520,6 +520,24 @@ fn a_direct_turn_streams_resumes_and_archives() {
 }
 
 #[test]
+fn a_chat_whose_replay_ends_codex_shows_its_file_and_goes_on() {
+    let (sb, home, spec) = setup();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    session.prompt(&"say earlier".into()).unwrap();
+    turn(&rx);
+    close(session, &rx);
+    std::fs::write(home.join("crash-replay"), "").unwrap();
+    let (session, rx, resumed) = open(&sb, &spec, Some(&opened.id));
+    assert!(!resumed.unread);
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::Text(t)) if t == "earlier").then_some(())
+    });
+    session.prompt(&"say continuing".into()).unwrap();
+    assert_eq!(turn(&rx).0, "continuing");
+    close(session, &rx);
+}
+
+#[test]
 fn steering_adds_user_input_to_the_running_turn_without_interrupting_it() {
     let (sb, home, spec) = setup();
     let (session, rx, opened) = open(&sb, &spec, None);
