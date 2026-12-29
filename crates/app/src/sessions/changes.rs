@@ -49,8 +49,6 @@ pub(super) const NAME: &str = "changes";
 
 const LIST_HIDDEN: &str = "changes.list.hidden";
 const LIST_WIDTH: &str = "size.changes.tree";
-/// From this width of its own a diff has two sides.
-const SPLIT: Pixels = px(800.);
 /// Letters of the first choice, with a branch in it, that three words side by side have room for.
 const SEGMENT_MOST: usize = 22;
 
@@ -721,8 +719,9 @@ impl Render for Changes {
             true => self.width - list_w,
             false => self.width,
         };
-        self.pane
-            .update(cx, |pane, cx| pane.split(own >= SPLIT, cx));
+        self.pane.update(cx, |pane, cx| {
+            pane.split(own >= file_size::diff_split(), cx)
+        });
         let strip = has_diff.then(|| self.strip(list_shown, cx));
         let body = self.body(list_pane, has_diff, narrow, list_shown, list_w);
         let view = cx.entity();

@@ -172,7 +172,7 @@ impl ChatView {
                 false => line.note(option.description.clone()),
             };
             let line = if multi { line.many() } else { line };
-            let line = if online && o < 9 {
+            let line = if online && self.waiting_picks.digits && o < 9 {
                 line.digit(o + 1)
             } else {
                 line

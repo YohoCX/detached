@@ -5,7 +5,7 @@ use gpui_kit::{point, px};
 use kernel::workspace::Workspace;
 use serde_json::json;
 
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::reviews::{self, sent};
 
 const GITLAB: (Kind, &str) = (Kind::Gitlab, "group/app");
@@ -494,6 +494,50 @@ fn run_again_retries_only_failed_workflows_and_all_when_all_passed() {
             .any(|w| w.path.ends_with("/runs/200/rerun"))
     });
 }
+
+#[test]
+fn a_log_over_the_page_scrolls_with_the_keyboard() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = crate::common::mission::topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+        let log = (0..120).map(|n| format!("line {n:03} {}\n", "x".repeat(400)));
+        topic.seed.projects[0].pipelines[0].jobs[0].log = log.collect();
+        topic.forge.reset(topic.seed.clone());
+        of = Some(topic);
+    });
+    let left = |look: &Look| {
+        let mut lines = look.things.iter();
+        let line = lines.find(|e| e.label().is_some_and(|l| l.starts_with("line 119 ")))?;
+        Some(line.bounds().left())
+    };
+    me.goes_to("Retry payments");
+    me.orders("Pipelines");
+    me.sees("Current branch");
+    me.key("enter");
+    me.sees("lint");
+    me.key("down");
+    me.key("enter");
+    me.sees("line 119");
+    for (key, seen, gone) in [
+        ("home", "line 000", "line 119"),
+        ("pagedown", "line 040", "line 000"),
+        ("pageup", "line 000", "line 119"),
+        ("end", "line 119", "line 000"),
+    ] {
+        me.key(key);
+        me.sees(seen);
+        me.sees_no(gone);
+    }
+    let start = me.until("no last line", left);
+    me.key("right");
+    me.comes_to("Right shows no more of a line", |l| left(l) < Some(start));
+    me.key("left");
+    me.comes_to("Left does not go back", |l| left(l) == Some(start));
+    me.key("left");
+    me.sees("Current branch");
+}
+
 everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
     let (mut me, _forge, _) = reviews::servers(place, runs);
     let gitlab = me.sb.path("repos/gitlab");

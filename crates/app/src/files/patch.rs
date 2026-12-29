@@ -9,11 +9,14 @@ use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::doc::DiffDoc;
 use kernel::resource::Interest;
+use kit::Tone;
+use kit::controls::button;
 use kit::diff::{File, Line, Mode, State};
 use kit::highlight::Language;
+use kit::patterns::{Banner, banner};
 
 use super::content::describe;
-use super::lines::{LineChange, line_changes, order, starts};
+use super::lines::{LineChange, count, line_changes, order, starts};
 
 pub(crate) enum Shown {
     Reading,
@@ -32,6 +35,8 @@ pub(crate) struct Patch {
     /// What `state` shows, by the patch it came from.
     pub(crate) of: Option<FilePatch>,
     pub(crate) shown: Shown,
+    /// Why the last reading failed, while an earlier one shows.
+    error: Option<SharedString>,
     pub(crate) state: Entity<State>,
     pub(crate) changes: Rc<Vec<LineChange>>,
     /// A new file or a deleted one, which has nothing for the other column.
@@ -102,6 +107,7 @@ impl Patch {
             patch: None,
             of: None,
             shown: Shown::Reading,
+            error: None,
             state: cx.new(|cx| State::new(Mode::Unified, cx)),
             changes: Rc::default(),
             whole: false,
@@ -123,6 +129,7 @@ impl Patch {
         self.doc = doc;
         self.at = at;
         self.of = None;
+        self.error = None;
         self.changes = Rc::default();
         self._read = Task::ready(());
         self.landed(cx);
@@ -143,6 +150,21 @@ impl Patch {
         if self.state.read(cx).mode() != mode {
             self.state.update(cx, |state, cx| state.set_mode(mode, cx));
         }
+    }
+
+    /// Lines added and removed.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let all = self.changes.iter();
+        all.fold((0, 0), |(new, old), c| {
+            (new + count(c.new), old + count(c.old))
+        })
+    }
+
+    pub(crate) fn failed(&self) -> Option<Banner> {
+        let (error, patch) = (self.error.clone()?, self.patch.as_ref()?.resource().clone());
+        let again = button("diff.again", "Read it again")
+            .on_click(move |_, _, cx| patch.update(cx, |patch, cx| patch.refresh(cx)));
+        Some(banner("diff.failed", error).tone(Tone::Bad).button(again))
     }
 
     /// The first line that differs.
@@ -188,7 +210,9 @@ impl Patch {
             }
             return;
         };
+        self.error = loaded.error.clone().map(Into::into);
         if self.of.as_ref() == Some(&patch) {
+            self._read = Task::ready(());
             return;
         }
         let path = doc.path.clone();

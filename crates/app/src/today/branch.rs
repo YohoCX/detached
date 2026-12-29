@@ -217,9 +217,13 @@ impl Sheet {
                 .placeholder("The agent names it")
                 .default_value(now)
         });
-        let typed = cx.subscribe(&name, move |this, name, event: &FieldEvent, cx| {
-            if !matches!(event, FieldEvent::Change) {
-                return;
+        let typed = cx.subscribe_in(&name, window, |this, name, event, window, cx| {
+            match event {
+                FieldEvent::Change => {}
+                FieldEvent::PressEnter { .. } if this.field.read(cx).wrong(cx).is_none() => {
+                    return window::sink(window, cx);
+                }
+                _ => return,
             }
             let name = name.read(cx).value().trim().to_owned();
             this.field.update(cx, |field, cx| {

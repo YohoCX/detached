@@ -55,7 +55,7 @@ pub(crate) struct AskPicks {
     /// Has the keyboard after an answer.
     focus: FocusHandle,
     /// One card at a time shows here, and digits pick its options.
-    digits: bool,
+    pub(crate) digits: bool,
 }
 
 impl AskPicks {
@@ -138,20 +138,20 @@ impl AskPicks {
         all.iter().enumerate().map(answer).collect()
     }
 
-    /// The question that digits answer: the first without an answer, unless words are being written.
+    /// The question that digits answer: the first without an answer, else the first that takes
+    /// several, unless words are being written.
     fn at_hand(&self, ask: &str, questions: &[Question], cx: &App) -> Option<usize> {
         let picks = self.asks.get(ask).map_or(&[][..], Vec::as_slice);
         if !self.digits || picks.iter().any(|p| p.own.is_some()) {
             return None;
         }
         let open = |&q: &usize| {
-            questions[q].multi
-                || picks
-                    .get(q)
-                    .and_then(|p| p.words(&questions[q], cx))
-                    .is_none()
+            let picked = picks.get(q);
+            picked.and_then(|p| p.words(&questions[q], cx)).is_none()
         };
-        (0..questions.len()).find(open)
+        let mut all = 0..questions.len();
+        let several = questions.iter().position(|q| q.multi);
+        all.find(open).or(several)
     }
 
     /// Picks the option of a digit; the last pick sends the answers when each question has but one.

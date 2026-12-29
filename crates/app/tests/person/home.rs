@@ -554,6 +554,23 @@ fn next_waiting_goes_on_after_the_shown_ask_is_answered() {
     me.hears(&format!("Done {second}"));
     goes_on(me, &[first, second]);
 }
+
+everywhere!(enter_closes_the_sheet_of_a_branch_that_can_be, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.press("New branch from main");
+    me.types("two words");
+    me.sees("Git takes no spaces");
+    me.key("enter");
+    me.stands_still();
+    me.sees("Branch of the new mission");
+    me.key("secondary-a");
+    me.types("fix/search");
+    me.sees_no("Git takes no spaces");
+    me.key("enter");
+    me.sees_no("Branch of the new mission");
+    me.sees("fix/search from main");
+});
+
 everywhere!(
     a_mission_with_an_unreadable_repository_is_not_ready,
     |place| {

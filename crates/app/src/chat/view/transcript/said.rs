@@ -128,6 +128,8 @@ fn message_before(items: &[Item], at: usize) -> Option<(String, Vec<Chip>)> {
 pub(super) fn answer_text(s: &Session, at: usize) -> String {
     let boundary =
         |it: &Item| it.is_user_turn() || matches!(it, Item::End { .. } | Item::PastTurn(_));
+    // A menu may ask for a place that is gone since.
+    let at = at.min(s.items.len());
     let from = s.items[..at]
         .iter()
         .rposition(boundary)

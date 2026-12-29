@@ -49,11 +49,14 @@ impl Skin {
     }
 }
 
+/// All that the width of a tab hangs on: its marks, the number it shows and the size of its text.
+type TabKey = (PanelId, SharedString, [bool; 3], Option<usize>, u32);
+
 /// What the strips measured when last painted: each one's room for tabs, each tab's width.
 #[derive(Default)]
 struct Fit {
     room: RefCell<HashMap<NodeId, Pixels>>,
-    tabs: RefCell<HashMap<(PanelId, SharedString, bool, bool), Pixels>>,
+    tabs: RefCell<HashMap<TabKey, Pixels>>,
     drop: Cell<Option<(NodeId, Option<gpui_kit::base::Placement>)>>,
 }
 
@@ -101,8 +104,8 @@ fn cap_for(widths: &[f32], indices: &[usize], room: f32, floor: f32) -> f32 {
     floor
 }
 
-/// Fits tabs in `room`: standing tabs never leave the strip; the unpicked `tools`, which they are
-/// among, become icons first, then opened tabs shrink to `min_open`, then opened tabs go to `…`
+/// Fits tabs in `room`: the unpicked `tools`, which the standing ones are among, become icons first,
+/// then opened tabs shrink to `min_open`, then the opened and at last the standing ones go to `…`
 /// (keeping the active one).
 fn fit(
     widths: &[f32],
@@ -140,16 +143,9 @@ fn fit(
         .map(|&i| slot(widths[i]))
         .sum();
     let opened: Vec<usize> = all.iter().copied().filter(|&i| !standing[i]).collect();
-    if opened.is_empty() {
-        return Fitted {
-            kept: all,
-            icons: true,
-            open_max: None,
-        };
-    }
     let open_min = |i: usize| slot(widths[i].min(min_open));
     let opened_min: f32 = opened.iter().map(|&i| open_min(i)).sum();
-    if standing_used + opened_min <= room {
+    if !opened.is_empty() && standing_used + opened_min <= room {
         let cap = cap_for(&widths, &opened, room - standing_used, min_open);
         return Fitted {
             kept: all,
@@ -157,40 +153,32 @@ fn fit(
             open_max: Some(cap),
         };
     }
-    let avail = (room - more - standing_used).max(0.);
-    let mut used = 0.;
-    let mut kept_open: Vec<usize> = opened
-        .iter()
-        .copied()
-        .take_while(|&i| {
-            let w = open_min(i);
-            if used + w <= avail {
-                used += w;
-                true
-            } else {
-                false
-            }
-        })
-        .collect();
-    if let Some(a) = active.filter(|&a| !standing[a] && !kept_open.contains(&a)) {
-        let mut used: f32 = kept_open.iter().map(|&i| open_min(i)).sum::<f32>() + open_min(a);
-        while used > avail
-            && let Some(i) = kept_open.pop()
-        {
-            used -= open_min(i);
+    // The picked one, then what stands, then what was opened, while there is room beside `…`.
+    let room = room - more;
+    let need = |i: usize| match standing[i] {
+        true => slot(widths[i]),
+        false => open_min(i),
+    };
+    let standing_ones = all.iter().filter(|&&i| standing[i]);
+    let mut kept: Vec<usize> = active.into_iter().collect();
+    let mut used: f32 = kept.iter().map(|&i| need(i)).sum();
+    for &i in standing_ones.chain(&opened) {
+        if active == Some(i) {
+            continue;
         }
-        kept_open.push(a);
+        used += need(i);
+        if used > room {
+            break;
+        }
+        kept.push(i);
     }
-    let cap = (!kept_open.is_empty()).then(|| cap_for(&widths, &kept_open, avail, min_open));
-    let mut kept: Vec<usize> = all
-        .into_iter()
-        .filter(|&i| standing[i] || kept_open.contains(&i))
-        .collect();
     kept.sort_unstable();
+    let (stay, open): (Vec<_>, Vec<_>) = kept.iter().partition(|&&i| standing[i]);
+    let room = room - stay.iter().map(|&i| slot(widths[i])).sum::<f32>();
     Fitted {
         kept,
         icons: true,
-        open_max: cap,
+        open_max: (!open.is_empty()).then(|| cap_for(&widths, &open, room, min_open)),
     }
 }
 
@@ -669,5 +657,25 @@ mod tests {
         assert!(narrow.kept.contains(&0) && narrow.kept.contains(&1) && narrow.kept.contains(&2));
         assert!(narrow.kept.contains(&6), "active opened tab stays");
         assert!(narrow.kept.len() < 7, "some opened tabs go to overflow");
+    }
+
+    #[test]
+    fn standing_tabs_without_room_go_to_the_menu() {
+        let kept = |standing: [bool; 5], active, room| {
+            fit(
+                &[80.; 5],
+                (&standing, &standing),
+                Some(active),
+                room,
+                28.,
+                64.,
+                32.,
+            )
+            .kept
+        };
+        assert_eq!(kept([true; 5], 0, 160.), [0, 1]);
+        assert_eq!(kept([true; 5], 4, 160.), [0, 4]);
+        assert_eq!(kept([true; 5], 4, 100.), [4]);
+        assert_eq!(kept([true, true, true, true, false], 4, 170.), [0, 1, 4]);
     }
 }

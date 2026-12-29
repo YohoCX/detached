@@ -22,7 +22,7 @@ pub struct Policy<T> {
     /// Window activation reloads a value older than this; None leaves it to its other inputs.
     pub fresh_for: Option<Duration>,
     /// Reloads every period while an interest is held and the window shows; a value that does not
-    /// meet the condition, only every `IDLE`.
+    /// meet the condition, only every `IDLE.max(every * 5)`.
     pub poll: Option<(Duration, When<T>)>,
 }
 
@@ -361,7 +361,8 @@ impl<T: Send + 'static> Resource<T> {
                 cx.background_executor().timer(every).await;
                 let go = this.update(cx, |r, cx| {
                     r.polling = r.held();
-                    let due = when(r.value.as_ref()) || r.older(IDLE, cx);
+                    let idle = IDLE.max(every * 5);
+                    let due = when(r.value.as_ref()) || r.older(idle, cx);
                     if r.polling && due && r.loading.is_none() && invalidate::visible(cx) {
                         r.refresh(cx);
                     }

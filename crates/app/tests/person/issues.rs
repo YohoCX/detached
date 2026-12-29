@@ -8,7 +8,7 @@ use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::plugins::{self, Plugin, Scope};
 use detached_core::testutil::fake_tracker;
 use detached_forge_fake::{Forge, JiraSeed, Seed};
-use gpui_kit::{point, px};
+use gpui_kit::{ElementId, SharedString, point, px};
 use serde_json::json;
 
 use crate::common;
@@ -529,6 +529,47 @@ fn hidden_selection_is_not_moved_or_opened_on_the_board() {
 
 #[test]
 
+fn the_marked_issue_stays_in_sight_with_the_keyboard() {
+    let (me, _tracker) = &mut issues(Place::Here, |seed| {
+        let mut far = seed.boards[0].columns[0].clone();
+        (far.name, far.status_ids) = ("Far".into(), vec!["94".into()]);
+        seed.boards[0].columns.push(far);
+        for n in 200..=230 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{n}"), format!("Small thing {n}"));
+            if n == 230 {
+                (more.status, more.status_id) = ("Far".into(), "94".into());
+            }
+            seed.boards[0].sprints[0].issue_keys.push(more.key.clone());
+            seed.boards[0].issue_keys.push(more.key.clone());
+            seed.issues.push(more);
+        }
+    });
+    let mut marked = |keys: &[(&str, usize)], within: &str, key: &str| {
+        for (key, times) in keys {
+            (0..*times).for_each(|_| me.key(key));
+        }
+        me.comes_to(&format!("{key} is marked out of sight"), |look| {
+            let place = ElementId::from(SharedString::from(within.to_owned()));
+            let place = look.things.iter().find(|e| e.path().last() == Some(&place));
+            let mut marked = look.things.iter().filter(|e| {
+                let is_key = e.label().is_some_and(|label| label.contains(key));
+                e.selected() == Some(true) && is_key
+            });
+            let place = place.map(|e| e.bounds().dilate(px(1.)));
+            marked.any(|e| place.is_some_and(|place| e.bounds().is_contained_within(&place)))
+        });
+        me.press(if within == "jira.list" {
+            "Board"
+        } else {
+            "List"
+        });
+    };
+    marked(&[("down", 25)], "jira.list", "Small thing 2");
+    marked(&[("down", 25)], "jira.board.columns", "DET-2");
+}
+
+#[test]
 fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
     let words = r#"Close it
 fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;

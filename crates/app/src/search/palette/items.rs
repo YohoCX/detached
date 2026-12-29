@@ -1,11 +1,12 @@
 //! What each mode of the palette lists, the way through it, and what a picked row does.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use detached_core::sessions::{MAIN, MAIN_NAME};
 use detached_core::types::RepoInfo;
-use gpui_kit::{App, Context, Focusable, ScrollStrategy, Window};
+use gpui_kit::{App, Context, Entity, Focusable, ScrollStrategy, Window};
 use kernel::calls::ScopeId;
+use kernel::chat::Chat;
 use kernel::doc::{Doc, Location};
 use kernel::own::own;
 use kernel::waiting::{Entry, Waiting};
@@ -14,7 +15,7 @@ use kit::basis::{Icon, give_back};
 use kit::fuzzy;
 use kit::patterns::walk;
 
-use super::{Item, Mode, Palette, Row, Search, close, hits};
+use super::{Item, Mode, Palette, Row, Search, Seen, close, hits};
 use crate::actions::{self, Action};
 use crate::dock::RecentTab;
 use crate::util::Chosen;
@@ -263,7 +264,7 @@ impl Palette {
             ("Tabs", hits(&tabs, query)),
             (
                 "Chats",
-                session_hits(&other_chats(query, &recent, cx), query, cx),
+                self.session_hits(&other_chats(query, &recent, cx), query, cx),
             ),
             ("Archived", hits(&archived, query)),
         ];
@@ -598,45 +599,68 @@ fn other_chats(query: &str, recent: &[RecentTab], cx: &App) -> Vec<Item> {
         .collect()
 }
 
-fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
-    let mut rows = hits(items, query);
-    if query.is_empty() {
-        return rows;
-    }
-    let found: HashSet<_> = rows
-        .iter()
-        .filter_map(|r| match &r.item {
-            Item::Chat(_, _, c) => Some(std::rc::Rc::as_ptr(c)),
-            _ => None,
-        })
-        .collect();
-    // What was said is long: only the words as they are typed are looked for in it.
-    let lower = query.to_lowercase();
-    let contains = |s: &str| s.to_lowercase().contains(&lower);
-    for item in items {
-        let Item::Chat(_, owner, chat) = item else {
-            continue;
-        };
-        if found.contains(&std::rc::Rc::as_ptr(chat)) {
-            continue;
+fn seen(chat: &Chat, cx: &App) -> Vec<Seen> {
+    let sessions = chat.sessions.iter();
+    let seen = sessions.map(|s| (s.entity_id(), s.read(cx).items.writes()));
+    seen.collect()
+}
+
+impl Palette {
+    fn session_hits(&self, items: &[Item], query: &str, cx: &App) -> Vec<Row> {
+        let mut rows = hits(items, query);
+        if query.is_empty() {
+            return rows;
         }
-        let matches = fuzzy::among(query, &[owner, &chat.tab.place])
-            || chat.tab.chat.as_ref().is_some_and(|entity| {
-                let c = entity.read(cx);
-                c.queued(cx).iter().any(|text| contains(text))
-                    || c.feed(cx).any(|(_, item)| match item {
-                        kernel::session::Item::Text(text) => contains(text),
-                        _ => item.asked().is_some_and(contains),
-                    })
-            });
-        if matches {
-            rows.push(Row {
-                item: item.clone(),
-                indices: vec![],
-            });
+        let found: HashSet<_> = rows
+            .iter()
+            .filter_map(|r| match &r.item {
+                Item::Chat(_, _, c) => Some(std::rc::Rc::as_ptr(c)),
+                _ => None,
+            })
+            .collect();
+        for item in items {
+            let Item::Chat(_, owner, chat) = item else {
+                continue;
+            };
+            if found.contains(&std::rc::Rc::as_ptr(chat)) {
+                continue;
+            }
+            let matches = fuzzy::among(query, &[owner, &chat.tab.place])
+                || (chat.tab.chat.as_ref()).is_some_and(|chat| self.said(chat, query, cx));
+            if matches {
+                rows.push(Row {
+                    item: item.clone(),
+                    indices: vec![],
+                });
+            }
         }
+        rows
     }
-    rows
+
+    /// Whether the words as they are typed stand in the chat. What was said is long: it is read
+    /// again only for other words, or once more was said.
+    fn said(&self, chat: &Entity<Chat>, query: &str, cx: &App) -> bool {
+        let lower = query.to_lowercase();
+        let contains = |s: &str| s.to_lowercase().contains(&lower);
+        let c = chat.read(cx);
+        if c.queued(cx).iter().any(|text| contains(text)) {
+            return true;
+        }
+        let mut said = self.said.borrow_mut();
+        if said.0 != lower {
+            *said = (lower.clone(), HashMap::new());
+        }
+        let now = seen(c, cx);
+        if let Some((_, has)) = said.1.get(&chat.entity_id()).filter(|(at, _)| *at == now) {
+            return *has;
+        }
+        let has = c.feed(cx).any(|(_, item)| match item {
+            kernel::session::Item::Text(text) => contains(text),
+            _ => item.asked().is_some_and(contains),
+        });
+        said.1.insert(chat.entity_id(), (now, has));
+        has
+    }
 }
 
 pub(super) fn session_name<'a>(id: &str, w: View<'a>) -> &'a str {

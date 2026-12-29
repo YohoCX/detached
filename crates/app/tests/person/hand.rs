@@ -222,6 +222,11 @@ impl Look {
         self.called_among(name, |_| true)
     }
 
+    pub fn has_keyboard(&self, name: &str) -> bool {
+        let mut called = self.called(name).into_iter();
+        called.any(|e| e.focused() == Some(true))
+    }
+
     fn called_among(
         &self,
         name: &str,
@@ -1028,6 +1033,23 @@ impl Person {
     pub fn sizes(&mut self, width: f32, height: f32) {
         self.cx.simulate_resize(size(px(width), px(height)));
         common::settle(&self.cx);
+    }
+
+    /// The keyboard is at `name`.
+    pub fn stands_at(&mut self, name: &str) {
+        let what = format!("the keyboard is not at {name:?}");
+        self.comes_to(&what, |look| look.has_keyboard(name));
+    }
+
+    /// Presses `key` until the keyboard is at `name`.
+    pub fn walks_to(&mut self, key: &str, name: &str) {
+        for _ in 0..80 {
+            if self.look().has_keyboard(name) {
+                return;
+            }
+            self.key(key);
+        }
+        panic!("{key} does not come to {name:?}");
     }
 
     /// Types where the keyboard is.

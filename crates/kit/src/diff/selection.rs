@@ -56,7 +56,10 @@ impl Run {
     }
 
     fn key(&self, shown: usize) -> u64 {
-        key(self.side, self.line().bytes.start + self.line().byte(shown))
+        let line = self.line();
+        let is_past = line.drawn().1.is_some_and(|cut| shown > cut);
+        let at = if is_past { line.shown.len() } else { shown };
+        key(self.side, line.bytes.start + line.byte(at))
     }
 
     fn index(&self, point: Point<Pixels>) -> usize {
@@ -101,10 +104,10 @@ impl Runs {
             return Some(run.key(run.index(point)));
         };
         let run = self.nearest(clicks.at, None)?;
-        let shown = &run.line().shown;
+        let line = run.line();
         let range = match clicks.count {
-            2 => word(shown, run.index(clicks.at))?,
-            _ => 0..shown.len(),
+            2 => word(line.drawn().0, run.index(clicks.at))?,
+            _ => 0..line.shown.len(),
         };
         let next = Clicks {
             has_start: true,
@@ -221,6 +224,7 @@ pub(super) struct LineText {
 impl LineText {
     fn styled(&self, cx: &App) -> StyledText {
         let line = self.file.line(self.side, self.ix);
+        let (shown, cut) = line.drawn();
         let mut styles = self.styles.clone();
         if let Some((side, bytes)) = selected_bytes(&self.text, cx)
             && side == self.side
@@ -232,11 +236,20 @@ impl LineText {
                     background_color: Some(self.selected),
                     ..Default::default()
                 };
-                let shown = line.shown(start - line.bytes.start..end - line.bytes.start);
-                styles.push((shown, style));
+                let range = line.shown(start - line.bytes.start..end - line.bytes.start);
+                styles.push((range, style));
             }
         }
-        StyledText::new(line.shown.clone()).with_highlights(flatten(0..line.shown.len(), styles))
+        if let Some(cut) = cut {
+            // What lies past the cut is lit on the "…".
+            let past = styles.extract_if(.., |(run, _)| run.start >= cut);
+            let past = past.map(|(_, style)| style).reduce(|a, b| a.highlight(b));
+            for (run, _) in &mut styles {
+                run.end = if run.end > cut { shown.len() } else { run.end };
+            }
+            styles.extend(past.map(|style| (cut..shown.len(), style)));
+        }
+        StyledText::new(shown.clone()).with_highlights(flatten(0..shown.len(), styles))
     }
 }
 
@@ -384,7 +397,7 @@ impl Element for Selectable {
     ) {
         let runs = self.runs.borrow();
         let runs = runs.runs.iter().map(|run| {
-            let text = run.line().shown.clone();
+            let text = run.line().drawn().0.clone();
             TextSelectionRun::new(text, run.layout.clone(), run.bounds)
                 .with_document_order(run.key(0))
         });

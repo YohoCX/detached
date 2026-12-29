@@ -35,6 +35,7 @@ mod error;
 pub(crate) mod history;
 mod limits;
 mod probe;
+mod prompt;
 pub(crate) mod responder;
 pub(crate) mod tool;
 mod wsl;
@@ -647,12 +648,14 @@ fn rule_path(p: &Path) -> String {
 /// A session's CLI; dropped, it closes as `close` says, on a thread of its own.
 struct Live(Arc<Client>, Option<proc::ExitGuard>);
 
+/// A line for the CLI, made on the writer thread: pictures are long to encode.
+type Frame = Box<dyn FnOnce() -> Value + Send>;
 type Then = Box<dyn FnOnce(&Arc<Client>, std::result::Result<Value, String>) + Send>;
 
 struct Client {
     proc: Proc,
     /// To the writer thread; taken at close, which closes stdin once what was sent is written.
-    out: Mutex<Option<mpsc::Sender<String>>>,
+    out: Mutex<Option<mpsc::Sender<Frame>>>,
     /// The host's control requests waiting for their answer.
     pending: Mutex<HashMap<String, Then>>,
     next: AtomicU64,
@@ -724,9 +727,10 @@ impl Live {
         let (Some(mut stdin), Some(stdout)) = (proc.stdin.take(), proc.stdout.take()) else {
             return Err(Error::Other("claude has no pipes".into()));
         };
-        let (out, lines) = mpsc::channel::<String>();
+        let (out, lines) = mpsc::channel::<Frame>();
         thread::spawn(move || {
-            for line in lines {
+            for frame in lines {
+                let line = frame().to_string();
                 wire('>', &line);
                 if stdin.write_all(format!("{line}\n").as_bytes()).is_err() {
                     return;
@@ -781,25 +785,6 @@ impl Drop for Live {
     }
 }
 
-/// A prompt's content: its text alone as a string, else blocks.
-fn content(prompt: &Prompt) -> Value {
-    if prompt.parts.is_empty() {
-        return json!(prompt.text);
-    }
-    let text = |t: &str| json!({"type": "text", "text": t});
-    let mut blocks = vec![text(&prompt.text)];
-    blocks.retain(|_| !prompt.text.is_empty());
-    for (i, part) in prompt.parts.iter().enumerate() {
-        blocks.extend(prompt.label(i).map(|l| text(&l)));
-        blocks.push(match part {
-            Part::Image { mime, data } => json!({"type": "image", "source": {
-                "type": "base64", "media_type": mime, "data": backend::base64(data)}}),
-            file => text(&file.as_text().unwrap_or_default()),
-        });
-    }
-    json!(blocks)
-}
-
 impl backend::Session for Live {
     fn process_tree(&self) -> Option<os::ProcessTree> {
         self.0.proc.process_tree()
@@ -833,10 +818,7 @@ impl backend::Session for Live {
                 }
             }));
         }
-        let message = json!({"role": "user", "content": content(prompt)});
-        let sent = self
-            .0
-            .send(json!({"type": "user", "message": message, "parent_tool_use_id": null}));
+        let sent = self.0.say(prompt, None);
         sent.then_some(())
             .ok_or(Error::Other("The session is closing".into()))
     }
@@ -848,10 +830,7 @@ impl backend::Session for Live {
             return Ok(false);
         }
         let id = uuid();
-        let message = json!({"role": "user", "content": content(prompt)});
-        let frame =
-            json!({"type": "user", "uuid": id, "message": message, "parent_tool_use_id": null});
-        if !self.0.send(frame) {
+        if !self.0.say(prompt, Some(id.clone())) {
             return Err(Error::Other("The session is closing".into()));
         }
         st.steers.push((id, ack));
@@ -979,8 +958,17 @@ fn assistant_model(v: &Value) -> Option<&str> {
 impl Client {
     /// Writes a frame; false once closing.
     fn send(&self, v: Value) -> bool {
+        self.write(Box::new(|| v))
+    }
+
+    fn say(&self, prompt: &Prompt, id: Option<String>) -> bool {
+        let prompt = prompt.clone();
+        self.write(Box::new(move || prompt::frame(&prompt, id)))
+    }
+
+    fn write(&self, frame: Frame) -> bool {
         let out = self.out.lock().unwrap();
-        out.as_ref().is_some_and(|o| o.send(v.to_string()).is_ok())
+        out.as_ref().is_some_and(|o| o.send(frame).is_ok())
     }
 
     fn request(

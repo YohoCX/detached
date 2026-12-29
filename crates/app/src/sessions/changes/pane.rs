@@ -346,17 +346,6 @@ fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement +
         )
 }
 
-/// What a reader of the screen hears of a diff.
-fn counted(patch: &str) -> String {
-    let body = patch.lines().skip_while(|line| !line.starts_with("@@"));
-    let (mut added, mut removed) = (0, 0);
-    for line in body {
-        added += usize::from(line.starts_with('+'));
-        removed += usize::from(line.starts_with('-'));
-    }
-    format!(", {added} added, {removed} removed")
-}
-
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = column().id("changes.diff").size_full().gap_0();
@@ -365,14 +354,18 @@ impl Render for Pane {
             return pane.test_support();
         };
         let doc = patch.shown_of.as_ref().unwrap_or(next).clone();
-        let lines = match &self.patch.read(cx).of {
-            Some(FilePatch::Patch(text)) => counted(text),
+        let lines = match &patch.of {
+            Some(FilePatch::Patch(_)) => {
+                let (added, removed) = patch.counts();
+                format!(", {added} added, {removed} removed")
+            }
             _ => String::new(),
         };
         pane.role(Role::Group)
             .aria_label(SharedString::from(format!("{}{lines}", doc.path)))
             .test_support()
             .child(self.head(&doc, cx))
+            .children(self.patch.read(cx).failed())
             .child(div().flex_1().min_h_0().child(self.body(&doc, cx)))
     }
 }

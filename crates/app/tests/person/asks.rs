@@ -7,7 +7,7 @@ use gpui_kit::SystemNotificationResponse;
 use serde_json::json;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::begins_over;
 
 const FIRST: &str = r#"Retry payments
@@ -244,7 +244,8 @@ fn an_ask_is_answered_over_the_other_apps() {
     me.looks_away();
     me.in_the_small_window(|me| {
         me.key("1");
-        me.press("Allow once");
+        me.walks_to("tab", "Allow once");
+        me.key("enter");
     });
     me.sees("picked allow");
     me.says("fake: question");
@@ -473,6 +474,43 @@ fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
     me.press_twice("Left");
     unsent(me);
 }
+
+/// What stands over the message box and its digits, by the keyboard alone.
+#[test]
+fn a_question_is_answered_with_the_keyboard() {
+    let digit = |look: &Look| {
+        let left = look.called("Left");
+        let mut texts = look.texts.iter().filter(|t| t.text() == "1");
+        texts.any(|t| {
+            left.iter()
+                .any(|choice| t.path().starts_with(choice.path()))
+        })
+    };
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question two");
+    me.comes_to("no digit at the choice", digit);
+    me.types("draft");
+    me.comes_to("a digit that would only be written", |l| !digit(l));
+    me.key("secondary-a");
+    me.key("backspace");
+    me.comes_to("the digit is not back", digit);
+    me.press("In my own words");
+    me.key("secondary-.");
+    me.sees("Not answered");
+    me.types("goes on");
+    me.finds_written("goes on");
+    me.key("secondary-a");
+    me.key("backspace");
+
+    me.says("fake: question multi-two");
+    me.goes_to("Home");
+    me.sees("Left");
+    me.walks_to("tab", "Left");
+    me.key("space");
+    me.comes_to("Space does not pick a choice", |l| {
+        l.called("Left").iter().any(|e| e.checked() == Some(true))
+    });
+}
+
 everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
     let words = "Retry payments\nfake: say Payments wait";
     let me = &mut begins_over(place, words, "{}", common::mark_trusted);

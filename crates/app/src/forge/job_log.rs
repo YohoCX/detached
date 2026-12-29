@@ -3,9 +3,10 @@ use std::time::Duration;
 use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb,
+    AnyElement, App, Context, Div, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder, rgb,
 };
 use kernel::calls::Scope;
 use kernel::doc::Doc;
@@ -52,6 +53,7 @@ pub struct JobLog {
     stick: bool,
     /// The scroll offset last rendered: a scroll since then pins or unpins.
     offset: Pixels,
+    focus: FocusHandle,
     _fetch: Task<()>,
 }
 
@@ -89,6 +91,7 @@ impl JobLog {
             scroll: UniformListScrollHandle::new(),
             stick: true,
             offset: Pixels::ZERO,
+            focus: cx.focus_handle().tab_stop(true),
             _fetch: Task::ready(()),
         };
         this.start(cx);
@@ -392,6 +395,37 @@ impl JobLog {
         log("job.lines", size, &self.scroll, line, cx).into_any_element()
     }
 
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() || !self.focus.is_focused(window) {
+            return;
+        }
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let (mut at, max) = (scroll.offset(), scroll.max_offset());
+        let (max_x, max_y) = (max.x.max(Pixels::ZERO), max.y.max(Pixels::ZERO));
+        let step = height::line();
+        let page = (scroll.bounds().size.height * 0.9).max(step);
+        let side = step * 3.;
+        let key = e.keystroke.key.as_str();
+        match key {
+            "up" => at.y = (at.y + step).min(Pixels::ZERO),
+            "down" => at.y = (at.y - step).max(-max_y),
+            "pageup" => at.y = (at.y + page).min(Pixels::ZERO),
+            "pagedown" => at.y = (at.y - page).max(-max_y),
+            "home" => at.y = Pixels::ZERO,
+            "end" => at.y = -max_y,
+            "left" if at.x < Pixels::ZERO => at.x = (at.x + side).min(Pixels::ZERO),
+            "right" => at.x = (at.x - side).max(-max_x),
+            _ => return,
+        }
+        if !matches!(key, "left" | "right") {
+            self.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+            (self.offset, self.stick) = (at.y, -at.y >= max_y - space::XS);
+        }
+        scroll.set_offset(at);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn steps(&self, steps: &[Step], cx: &App) -> AnyElement {
         let note = "GitHub serves the log once the job has finished.";
         let step = |(i, s): (usize, &Step)| {
@@ -410,6 +444,12 @@ impl JobLog {
             .child(small(note).dim().wraps())
             .children(steps.iter().enumerate().map(step));
         scroll("job.body", steps).into_any_element()
+    }
+}
+
+impl Focusable for JobLog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -444,6 +484,8 @@ impl Render for JobLog {
         column()
             .size_full()
             .gap_0()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .child(self.header(cx))
             .children(error)
             .children(body)

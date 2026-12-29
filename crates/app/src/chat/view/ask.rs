@@ -108,6 +108,29 @@ impl ChatView {
         out
     }
 
+    pub(super) fn takes_digits(&self, window: &Window, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        input.value().is_empty() && input.focus_handle(cx).is_focused(window)
+    }
+
+    /// Whether the keyboard was left in the field of an ask that waits no more.
+    pub(super) fn lost_field(&self, window: &Window, cx: &App) -> bool {
+        let focused = |of: &Entity<InputState>| of.read(cx).focus_handle(cx).is_focused(window);
+        let telling = self.telling.iter().filter(|t| focused(&t.input));
+        let own = self.picked.iter().filter(|(_, choices)| {
+            let mut fields = choices.iter().filter_map(|c| c.other.as_ref());
+            fields.any(|(input, _)| focused(input))
+        });
+        let mut asks = telling.map(|t| &t.ask).chain(own.map(|(id, _)| id));
+        asks.next().is_some_and(|id| {
+            let chat = self.session.read(cx);
+            !self.waiting(cx).into_iter().any(|(session, item)| {
+                let items = &chat.sessions[session].read(cx).items;
+                Asked::of(&items[item]).is_some_and(|asked| asked.id == id)
+            })
+        })
+    }
+
     /// A digit in the empty message box answers the question on screen.
     pub(super) fn digit(
         &mut self,
@@ -115,8 +138,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = self.input.read(cx);
-        if !input.value().is_empty() || !input.focus_handle(cx).is_focused(window) {
+        if !self.takes_digits(window, cx) {
             return;
         }
         let taken = match self.waiting(cx).first() {

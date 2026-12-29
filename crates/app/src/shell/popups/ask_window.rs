@@ -76,8 +76,11 @@ impl AskWindow {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" {
-            return window.remove_window();
+        match event.keystroke.key.as_str() {
+            "escape" => return window.remove_window(),
+            "tab" if event.keystroke.modifiers.shift => return window.focus_prev(cx),
+            "tab" => return window.focus_next(cx),
+            _ => {}
         }
         let (asks, at) = self.asks(cx);
         if let Some(What::Entry(entry)) = asks.get(at).map(|need| &need.what)

@@ -1,5 +1,7 @@
 //! What the keyboard does, and how its keys are changed.
 
+use detached_core::sessions::tasks::State;
+
 use crate::common;
 use crate::common::mission::topic;
 use crate::files::BACK;
@@ -172,6 +174,85 @@ fn a_letter_of_ones_own_stays_a_letter_where_one_writes() {
     me.key("secondary-shift-space");
     me.key("a");
     me.sees("Missions show up here once you start one.");
+}
+
+#[test]
+fn a_shortcut_is_saved_and_cleared_with_the_keyboard() {
+    let keys = |look: &Look, is: fn(&str) -> bool| {
+        let mut rows = look.things.iter();
+        rows.any(|e| e.label() == Some("Go to file") && e.description().is_some_and(is))
+    };
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("General", "Keys");
+    me.press("Go to file");
+    me.key("ctrl-f12");
+    me.key("tab");
+    me.key("enter");
+    me.sees("Reset");
+    me.comes_to("the new keys are not kept", |l| {
+        keys(l, |k| k.contains("f12"))
+    });
+    me.press("Go to file");
+    me.key("tab");
+    me.key("escape");
+    me.sees_no("No keys");
+    me.comes_to("Escape changed the keys", |l| {
+        keys(l, |k| k.contains("f12"))
+    });
+    me.press("Go to file");
+    me.press("No keys");
+    me.comes_to("the keys are still there", |l| keys(l, str::is_empty));
+}
+
+#[test]
+fn tasks_are_moved_and_a_new_one_is_left_with_the_keyboard() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        topic.add_task(sb, "First task", State::Later);
+        topic.add_task(sb, "Second task", State::Later);
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press("Add a task");
+    me.types("Draft task");
+    me.key("escape");
+    me.stands_still();
+    me.finds_written("Draft task");
+    me.press("First task");
+    me.key("down");
+    me.key("shift-f10");
+    me.press_item("Move up");
+    me.sees_over("Second task", "First task");
+    me.press("Second task");
+    me.walks_to("tab", "Start now");
+    me.drags_to("Second task", "First task");
+    me.sees_over("First task", "Second task");
+}
+
+#[test]
+fn letters_reach_the_name_of_the_mission_and_the_message() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        topic(sb, &["api"]).add_task(sb, "First task", State::Later);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    for (name, field) in [
+        ("Retry payments", "Name of the mission"),
+        ("Message", "Message"),
+    ] {
+        me.press("First task");
+        me.key("f");
+        let look = me.stands_still();
+        let code = letters(&look, name).unwrap_or_else(|| panic!("no letters at {name}"));
+        code.chars().for_each(|c| me.key(&c.to_string()));
+        me.comes_to(field, |l| {
+            let mut fields = l.things.iter().filter(|e| e.label() == Some(field));
+            fields.any(|e| e.focused() == Some(true))
+        });
+        me.key("escape");
+    }
 }
 
 #[test]

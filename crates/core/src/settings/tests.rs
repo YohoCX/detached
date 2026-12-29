@@ -513,3 +513,14 @@ fn a_repository_found_elsewhere_keeps_what_is_set_for_it() {
     let kept = secrets::values_for(core, "dev", (&*ws, Path::new(&new))).unwrap();
     assert_eq!(kept, vars);
 }
+
+#[test]
+fn settings_are_read_while_a_change_goes_to_the_disk() {
+    let sb = crate::git::testutil::Sandbox::new();
+    sb.state
+        .update(|_| {
+            assert!(sb.state.settings.try_lock().is_ok());
+            Ok(())
+        })
+        .unwrap();
+}

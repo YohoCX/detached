@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::host::http::Route;
 
 use super::transport::{Input, LIMITS, SteerReply, TURN_START, Transport, WAIT, response};
-use super::wire::{self, array, policy, text};
+use super::wire::{self, array, policy, prompt, text};
 
 pub(super) fn wait(method: &str) -> Duration {
     match method {
@@ -260,7 +260,7 @@ impl Live {
                 Ok(Input::Error(why)) => return Err(Error::Other(why)),
                 Ok(Input::Frame(frame)) => self.frame(&frame)?,
                 Ok(Input::Cancel) => self.cancel()?,
-                Ok(Input::Steer(input, ack)) if self.turn.is_some() => self.steer(input, ack)?,
+                Ok(Input::Steer(p, ack)) if self.turn.is_some() => self.steer(prompt(&p), ack)?,
                 Ok(Input::Steer(input, ack)) => {
                     if self
                         .waiting
@@ -327,8 +327,8 @@ impl Live {
                 break;
             }
             match self.waiting.pop_front() {
-                Some(Input::Prompt(input, need)) => self.prompt(input, need)?,
-                Some(Input::Steer(input, ack)) => self.steer(input, ack)?,
+                Some(Input::Prompt(input, need)) => self.prompt(prompt(&input), need)?,
+                Some(Input::Steer(input, ack)) => self.steer(prompt(&input), ack)?,
                 Some(Input::Set(setting, ack)) => {
                     let mut next = self.settings.clone();
                     match next.change(setting, self.kind, &self.models) {

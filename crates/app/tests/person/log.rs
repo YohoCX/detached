@@ -414,3 +414,35 @@ fn commits_that_a_filter_hides_are_no_longer_picked() {
     me.sees("1 commit");
     assert_eq!(me.stands_still().buttons("Close commit details"), 0);
 }
+
+#[test]
+fn commits_are_ranged_with_the_keyboard() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        for n in 1..=3 {
+            sb.commit(&api, "a.txt", &n.to_string(), &format!("Step {n}"));
+        }
+    });
+    let picked = |look: &Look| {
+        let some = look.things.iter().filter(|e| e.selected() == Some(true));
+        let some = some
+            .filter_map(|e| e.label())
+            .filter(|l| l.starts_with("Step"));
+        some.map(String::from).collect::<Vec<_>>()
+    };
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Log");
+    me.press("Step 3");
+    for (key, all) in [
+        ("shift-down", &["Step 3", "Step 2"][..]),
+        ("shift-down", &["Step 3", "Step 2", "Step 1"]),
+        ("shift-up", &["Step 3", "Step 2"]),
+        ("down", &["Step 1"]),
+    ] {
+        me.key(key);
+        me.comes_to(&format!("{key} does not pick {all:?}"), |l| {
+            picked(l) == all
+        });
+    }
+}

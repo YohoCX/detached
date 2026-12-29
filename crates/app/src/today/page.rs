@@ -151,6 +151,7 @@ impl Today {
     /// Keeps the page fresh, and lets go of all it holds once another one is open.
     fn watch(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let mut due = cx.background_executor().now();
             loop {
                 let pause = this.update_in(cx, |this, window, cx| {
                     if !pages::is_open(pages::TODAY, window, cx) {
@@ -162,7 +163,12 @@ impl Today {
                         this.shown = None;
                         return None;
                     }
-                    this.follow(cx);
+                    // The seconds of what works only draw; what changes is followed by itself.
+                    let now = cx.background_executor().now();
+                    if now >= due {
+                        this.follow(cx);
+                        due = now + CALM;
+                    }
                     cx.notify();
                     let works = work::any_working(cx);
                     Some(if works { SECOND } else { CALM })

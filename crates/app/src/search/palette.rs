@@ -4,12 +4,13 @@ mod items;
 mod render;
 mod row;
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, KeyBinding, Pixels, Point, Subscription, Task,
-    UniformListScrollHandle, Window,
+    App, AppContext, Context, Entity, EntityId, FocusHandle, KeyBinding, Pixels, Point,
+    Subscription, Task, UniformListScrollHandle, Window,
 };
 use kit::input::{InputEvent, InputState};
 
@@ -174,6 +175,11 @@ fn hits(items: &[Item], query: &str) -> Vec<Row> {
         .collect()
 }
 
+/// The words last looked for in open chats, and by chat how far it was read and whether it has them.
+type Said = (String, HashMap<EntityId, (Vec<Seen>, bool)>);
+/// A session and the writes to its rows until they were read.
+type Seen = (EntityId, u64);
+
 /// The query, repos, rev and limit quick open was last asked; None when it was not asked.
 type Ask = Option<(String, Vec<String>, Option<String>, u32)>;
 
@@ -211,6 +217,7 @@ pub struct Palette {
     ext_docs_load: Option<Task<()>>,
     ext_docs_notified: HashSet<String>,
     mr: Option<MrSearch>,
+    said: RefCell<Said>,
     scroll: UniformListScrollHandle,
     /// Where the lit row stands.
     spot: Spot,
@@ -299,6 +306,7 @@ impl Palette {
             ext_docs_load: None,
             ext_docs_notified: HashSet::new(),
             mr: None,
+            said: RefCell::default(),
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
             mouse: None,

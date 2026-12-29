@@ -91,8 +91,10 @@ pub struct Log {
     /// The selected rows by SHA, so a reload keeps them.
     sel: HashSet<String>,
     jump: Option<String>,
-    /// Where Shift ranges and the arrows start: its row, and its SHA, which a reload may move.
+    /// Where Shift ranges start: its row, and its SHA, which a reload may move.
     anchor: (usize, String),
+    /// The moving end of the selection, where arrows step from.
+    cursor: (usize, String),
     focus: FocusHandle,
     comparison: CommitComparison,
     /// The side panel's commits, newest first, its comparison and the view.
@@ -196,6 +198,7 @@ impl Log {
             sel: HashSet::new(),
             jump: None,
             anchor: Default::default(),
+            cursor: Default::default(),
             focus: cx.focus_handle().tab_stop(true),
             comparison: CommitComparison::Range,
             details: None,
@@ -423,6 +426,7 @@ impl Log {
 
     fn set_anchor(&mut self, i: usize) {
         self.anchor = (i, self.rows[i].sha.clone());
+        self.cursor = self.anchor.clone();
     }
 
     fn anchor(&self) -> usize {
@@ -480,6 +484,8 @@ impl Log {
         self.sel = pick(&self.rows, &self.sel, self.anchor(), i, how);
         if how != Pick::Range {
             self.set_anchor(i);
+        } else {
+            self.cursor = (i, self.rows[i].sha.clone());
         }
         self.comparison = if worktree {
             CommitComparison::Worktree
@@ -491,18 +497,23 @@ impl Log {
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
-    /// Up or down from the anchor, or row 0 when nothing is selected.
-    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+    /// Up or down from the cursor, or row 0 when nothing is selected.
+    fn step(&mut self, down: bool, extends: bool, cx: &mut Context<Self>) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
+        let at = self.index(&self.cursor.1).unwrap_or(self.cursor.0);
         let i = match (self.sel.is_empty(), down) {
             (true, _) => 0,
-            (false, true) => self.anchor() + 1,
-            (false, false) => self.anchor().saturating_sub(1),
+            (false, true) => at + 1,
+            (false, false) => at.saturating_sub(1),
         }
         .min(last);
-        self.choose(i, Pick::One, false, cx);
+        let how = match extends && !self.sel.is_empty() {
+            true => Pick::Range,
+            false => Pick::One,
+        };
+        self.choose(i, how, false, cx);
     }
 
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {

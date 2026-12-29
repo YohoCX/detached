@@ -15,7 +15,6 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
-use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::basis::{
@@ -285,28 +284,17 @@ impl DocsApp {
 
     fn doc_detail(&self, repo: &str, d: &Doc, cx: &App) -> AnyElement {
         let c = colors(cx);
-        let link = |id: String, label: String, loc: Location| {
-            div()
-                .id(SharedString::from(id))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .cursor_pointer()
-                .min_w_0()
-                .rounded(radius::ROW)
-                .pl(space::XL)
-                .pr(space::SM)
-                .py(space::XS)
-                .hover(move |s| s.bg(c.hov))
-                .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
-                .child(code(label).dim())
-        };
         let sections = d.sections.iter().map(|s| {
             let place = format!("{}:{}", d.path, s.line);
             let cites = s.cites.iter().map(|(p, l)| {
                 let cite = format!("{p}:{l}");
-                let id = format!("docs.cite.{}:{}.{cite}", d.path, s.line);
-                link(id, cite, at(repo, p, Some(*l)))
+                let id = SharedString::from(format!("docs.cite.{}:{}.{cite}", d.path, s.line));
+                let loc = at(repo, p, Some(*l));
+                div().pl(space::LG).child(
+                    list_row(id, cite)
+                        .tone(Tone::Dim)
+                        .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone())),
+                )
             });
             let loc = at(repo, &d.path, Some(s.line as u32));
             let id = SharedString::from(format!("docs.section.{place}"));

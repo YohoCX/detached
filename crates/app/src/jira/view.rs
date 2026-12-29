@@ -13,7 +13,7 @@ use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, Stateful,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
@@ -87,6 +87,7 @@ pub struct JiraView {
     pub(super) search: Option<(Interest<SearchPage>, Subscription)>,
     pub(super) selected_key: Option<String>,
     pub(super) detail: Option<Entity<IssueView>>,
+    pub(super) list_scroll: ScrollHandle,
     pub(super) board: BoardState,
     pub(super) width: Pixels,
     pub(super) focus: FocusHandle,
@@ -136,6 +137,7 @@ impl JiraView {
             search: None,
             selected_key: None,
             detail: None,
+            list_scroll: ScrollHandle::new(),
             board,
             width: Pixels::ZERO,
             focus,
@@ -598,6 +600,7 @@ impl Render for JiraView {
             let go = cx.processor(move |this, to: usize, window, cx| {
                 if let Some(key) = go_keys.get(to) {
                     this.watch_detail(key.clone(), cx);
+                    this.list_scroll.scroll_to_item(to);
                     window.focus(&this.focus, cx);
                 }
             });

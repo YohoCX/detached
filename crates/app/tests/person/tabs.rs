@@ -306,3 +306,33 @@ fn a_tool_follows_the_repository_until_one_picks_its_own() {
     me.press_tab("Docs");
     me.sees("web has no index of its docs.");
 }
+
+#[test]
+fn tabs_open_with_enter_and_space() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        of = Some(common::mission::topic(sb, &["api", "web"]));
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.sees("Tasks");
+    me.walks_to("tab", "Files");
+    me.key("enter");
+    me.sees_no("Tasks");
+    me.walks_to("shift-tab", "Changes");
+    me.key("space");
+    me.sees("Uncommitted");
+    me.press("Terminal");
+    me.types(&says_42("trees"));
+    me.key("enter");
+    me.sees("trees-42");
+    me.press("New terminal");
+    me.press_item("web");
+    me.sees_no("trees-42");
+    me.press_tab("Mission");
+    me.walks_to("shift-tab", "trees");
+    me.key("enter");
+    me.sees("trees-42");
+}

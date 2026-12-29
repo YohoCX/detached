@@ -1,14 +1,14 @@
 //! Board keyboard navigation and optimistic status transitions.
 
 use detached_core::tracker::{BoardData, Transition};
-use gpui_kit::{Context, Window, point};
+use gpui_kit::{App, Context, ScrollHandle, Window, point};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView};
 use kit::controls::{Menu, item, menu, show_menu};
 use kit::tokens::space;
 
 use super::format::{column_for_issue, matching_transitions};
-use super::state::OptimisticStatus;
+use super::state::{OptimisticStatus, VisibleColumn};
 use crate::jira::transition_target;
 use crate::jira::view::{JiraView, ViewMode};
 use detached_core::tracker::TrackerSource;
@@ -22,6 +22,15 @@ struct Card {
     key: String,
 }
 
+fn card_pos(cols: &[VisibleColumn<'_>], key: &str) -> Option<(usize, usize)> {
+    cols.iter().enumerate().find_map(|(ci, col)| {
+        col.issues
+            .iter()
+            .position(|i| i.key == key)
+            .map(|ri| (ci, ri))
+    })
+}
+
 impl JiraView {
     fn shows(&self, card: &Card) -> bool {
         (self.scope.id(), &self.source) == (card.scope.id(), &card.source)
@@ -32,14 +41,10 @@ impl JiraView {
             return;
         };
         let cols = self.visible_columns(&data, cx);
-        let current = self.selected_key.as_deref().and_then(|k| {
-            cols.iter().enumerate().find_map(|(ci, col)| {
-                col.issues
-                    .iter()
-                    .position(|i| i.key == k)
-                    .map(|ri| (ci, ri))
-            })
-        });
+        let current = self
+            .selected_key
+            .as_deref()
+            .and_then(|k| card_pos(&cols, k));
         let next_key = match current {
             Some((ci, ri)) => {
                 let len = cols[ci].issues.len();
@@ -62,14 +67,10 @@ impl JiraView {
             return;
         };
         let cols = self.visible_columns(&data, cx);
-        let current = self.selected_key.as_deref().and_then(|k| {
-            cols.iter().enumerate().find_map(|(ci, col)| {
-                col.issues
-                    .iter()
-                    .position(|i| i.key == k)
-                    .map(|ri| (ci, ri))
-            })
-        });
+        let current = self
+            .selected_key
+            .as_deref()
+            .and_then(|k| card_pos(&cols, k));
         let next_key = match current {
             Some((ci, ri)) => {
                 let mut idx = ci as isize + delta;
@@ -148,7 +149,25 @@ impl JiraView {
         self.move_card_to_column(&key, target as usize, window, cx);
     }
 
+    pub(super) fn reveal_board_card(&mut self, key: &str, cx: &App) {
+        let Some(data) = self.board_data(cx) else {
+            return;
+        };
+        let cols = self.visible_columns(&data, cx);
+        let Some((ci, ri)) = card_pos(&cols, key) else {
+            return;
+        };
+        if self.board.col_scrolls.len() < cols.len() {
+            self.board
+                .col_scrolls
+                .resize_with(cols.len(), ScrollHandle::new);
+        }
+        self.board.columns.scroll_to_item(ci);
+        self.board.col_scrolls[ci].scroll_to_item(ri);
+    }
+
     pub(super) fn select_board_card(&mut self, key: String, cx: &mut Context<Self>) {
+        self.reveal_board_card(&key, cx);
         self.selected_key = Some(key);
         cx.notify();
     }
@@ -290,6 +309,7 @@ impl JiraView {
                     applied: false,
                 },
             );
+            self.reveal_board_card(&key, cx);
             cx.notify();
         }
         let to = transition_target(card.source.as_ref(), &tr);

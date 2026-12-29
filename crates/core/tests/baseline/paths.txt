@@ -90,7 +90,6 @@ path_base crates/app/src/sessions/mission.rs 1
 path_base crates/app/src/sessions/mission/card.rs 1
 path_base crates/app/src/sessions/provision/view.rs 1
 path_base crates/app/src/sessions/team.rs 1
-path_base crates/app/src/settings/appearance.rs 1
 path_base crates/app/src/settings/nav.rs 1
 path_base crates/app/src/settings/project.rs 1
 path_base crates/app/src/settings/screen.rs 1

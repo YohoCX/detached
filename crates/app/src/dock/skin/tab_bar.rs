@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::super::{DocTab, hooks, panes};
-use super::{Group, Label, Preview, estimate, measured};
+use super::{Group, Label, Preview, TabKey, estimate, measured};
 use crate::actions;
 use crate::keymap::act_item;
 use crate::pages::Badge;
@@ -16,7 +16,7 @@ use gpui_kit::{
 use kit::basis::{Icon, ring_inside, row, small, target};
 use kit::colors;
 use kit::controls::{Menu, context_menu, cross, dot, icon_button, item, menu, menu_button, tip};
-use kit::tokens::{DOT, ICON_SMALL, height, space, width};
+use kit::tokens::{DOT, ICON_SMALL, height, space, text, width};
 
 type TabAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -96,6 +96,21 @@ pub(super) fn collect_meta(group: &TabGroupContext, labels: &[Label], cx: &App) 
     }
 }
 
+fn tab_key(
+    id: PanelId,
+    l: &Label,
+    inline_close: bool,
+    (badge, says): (bool, Option<&Badge>),
+) -> TabKey {
+    let count = says.map(|says| match says {
+        Badge::Count(n) => *n,
+        Badge::State(..) => 0,
+    });
+    let marks = [inline_close, l.unsaved, badge];
+    let text = text::small().as_f32().to_bits();
+    (id, l.title.clone(), marks, count, text)
+}
+
 impl Group {
     pub(super) fn tab_widths(
         &self,
@@ -108,11 +123,12 @@ impl Group {
         (0..labels.len())
             .map(|ix| {
                 let inline_close = meta.can_close[ix] && (active == ix || labels[ix].unsaved);
-                let key = (
+                let badge = meta.badges[ix].is_some();
+                let key = tab_key(
                     meta.ids[ix],
-                    labels[ix].title.clone(),
+                    &labels[ix],
                     inline_close,
-                    labels[ix].unsaved,
+                    (badge, meta.says[ix].as_ref()),
                 );
                 match self.1.tabs.borrow().get(&key) {
                     Some(w) => w.as_f32(),
@@ -156,7 +172,7 @@ impl Group {
         let fit = self.1.clone();
         let drag_fit = fit.clone();
         let drag_title = l.title.clone();
-        let cache_key = (id, l.title.clone(), inline_close, l.unsaved);
+        let cache_key = tab_key(id, l, inline_close, (badge.is_some(), says.as_ref()));
         let (pressed, menu_select, menu_closed) = (select.clone(), select.clone(), closed.clone());
         let kept = l.doc.clone();
         let tool = l

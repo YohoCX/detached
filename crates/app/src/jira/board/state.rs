@@ -46,6 +46,7 @@ pub(in super::super) struct BoardState {
     pub(super) moving: HashMap<String, BoardColumn>,
     pub focus: FocusHandle,
     pub(super) columns: ScrollHandle,
+    pub(super) col_scrolls: Vec<ScrollHandle>,
     _filter_sub: Subscription,
 }
 
@@ -81,6 +82,7 @@ impl BoardState {
             optimistic: HashMap::new(),
             moving: HashMap::new(),
             columns: ScrollHandle::new(),
+            col_scrolls: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             _filter_sub,
         }
@@ -455,6 +457,9 @@ impl JiraView {
         match mode {
             ViewMode::Board => {
                 self.ensure_board_loaded(cx);
+                if let Some(key) = self.selected_key.clone() {
+                    self.reveal_board_card(&key, cx);
+                }
                 self.board.focus.focus(window, cx);
             }
             ViewMode::List => {
@@ -464,6 +469,10 @@ impl JiraView {
                 let marked = self.selected_key.clone().filter(here);
                 if let Some(key) = marked.or_else(|| Some(rows.first()?.key.clone())) {
                     self.watch_detail(key, cx);
+                }
+                let marked = |i: &Issue| Some(&i.key) == self.selected_key.as_ref();
+                if let Some(at) = self.issues(cx).iter().position(marked) {
+                    self.list_scroll.scroll_to_item(at);
                 }
                 self.focus.focus(window, cx);
             }

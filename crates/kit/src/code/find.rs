@@ -28,8 +28,8 @@ impl Searched for EditorState {
         self.text().clone()
     }
 
-    fn is_same(a: &Rope, b: &Rope) -> bool {
-        ropes_are_instances(a, b)
+    fn is_current(&self, text: &Rope, _: &App) -> bool {
+        ropes_are_instances(text, self.text())
     }
 
     fn places(text: &Rope, words: &Regex) -> Vec<Range<usize>> {
@@ -149,7 +149,7 @@ impl Finder {
             let new = new.await;
             let _ = finder.update_in(cx, |finder, window, cx| {
                 finder.state.update(cx, |state, cx| {
-                    if EditorState::is_same(&old, state.text()) {
+                    if state.is_current(&old, cx) {
                         let scroll = state.scroll_offset();
                         state.replace_all(new, window, cx);
                         state.set_scroll_offset(scroll, cx);

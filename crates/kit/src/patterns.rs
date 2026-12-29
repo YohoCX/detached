@@ -53,6 +53,6 @@ pub use step::{Step, step};
 pub use table::{Column, Sort, Table, col, table};
 pub use tabs::{Tab, Tabs, follow, tab, tabs};
 pub use talk::{Bubble, Happened, Held, bubble, happened, held};
-pub use theme_tile::{ThemeTile, theme_tile};
+pub use theme_tile::{ThemeTile, ThemeTiles, theme_tile, theme_tiles};
 pub use tree::{Node, Tree, node, tree};
 pub use work::{Work, work};

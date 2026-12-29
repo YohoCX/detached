@@ -5,15 +5,14 @@ use std::path::Path;
 use detached_core::os;
 use detached_core::owner::DisplayEnv;
 use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE};
-use gpui_kit::base::RadioGroup;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
 use kit::Tone;
 use kit::controls::{button, segmented, toggle};
-use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
+use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile, theme_tiles};
 use kit::theme::file::File;
 use kit::tokens::space;
 
@@ -71,12 +70,7 @@ impl Page {
                 .picked(name == current)
                 .on_click(move |_, _, cx| appearance::choose(&name, cx))
         });
-        RadioGroup::new("settings.theme")
-            .aria_label("Theme")
-            .grid()
-            .grid_cols(4)
-            .gap(space::LG)
-            .children(tiles)
+        theme_tiles(4, tiles)
     }
 }
 

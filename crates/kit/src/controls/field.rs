@@ -20,7 +20,7 @@ pub use gpui_kit::base::input::{
 
 use super::menu::ContextMenu;
 use super::{Menu, context_menu, icon_button, item, menu};
-use crate::basis::{Icon, column, edged, small};
+use crate::basis::{Icon, Press, column, edged, small, target};
 use crate::caret::{GLIDE, around};
 use crate::theme::{Colors, Tone, colors};
 use crate::tokens::{HAIR, height, radius, space, text};
@@ -275,6 +275,7 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
         let place = div()
             .id(self.id)
             .test_support()
+            .relative()
             .flex()
             .w_full()
             .min_w_0()
@@ -293,7 +294,12 @@ impl<M: InputModeKind> RenderOnce for Field<M> {
                     .rounded(corner)
             })
             .when(!self.disabled, |d| {
+                let focus = typed.clone();
+                let press: Press = Rc::new(move |_, window, cx| {
+                    focus.update(cx, |s, cx| s.focus(window, cx));
+                });
                 d.cursor_text()
+                    .child(target(Some(press), Some(self.name)))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         typed.update(cx, |s, cx| s.focus(window, cx));
                     })

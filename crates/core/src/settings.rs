@@ -327,11 +327,11 @@ impl AppState {
         saved: impl FnOnce(),
     ) -> Result<Settings> {
         let core = guard.core;
-        let mut s = core.settings.lock().unwrap();
-        let mut next = Settings::load_or(&core.config_dir, || s.clone());
+        // Who only reads the settings does not wait for the disk.
+        let mut next = Settings::load_or(&core.config_dir, || core.get_settings());
         f(&mut next)?;
         next.save(&core.config_dir)?;
-        *s = next.clone();
+        *core.settings.lock().unwrap() = next.clone();
         saved();
         core.settings_changed();
         Ok(next)
