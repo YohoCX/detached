@@ -1,4 +1,4 @@
-.PHONY: check structure check-linux-docker linux-stand app kit ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign plugins-sign clean-build clean-runs
+.PHONY: check check-screens structure check-linux-docker linux-stand app kit ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign plugins-sign clean-build clean-runs
 
 # The tests' sandboxes go on the RAM disk when `make ramdisk` made one: a quarter faster. The build
 # runs first without it, so the linker's temp files stay off it.
@@ -6,6 +6,7 @@ TESTS = cargo test --no-run $(1) && $(if $(wildcard /Volumes/DetachedTests),TMPD
 # The relay is Linux's alone.
 WORKSPACE = --workspace $(if $(filter Windows_NT,$(OS)),--exclude detached-server)
 
+# All but the screens; what GitHub runs.
 check:
 	cargo fmt --all --check
 	bash ./scripts/ratchet.sh
@@ -13,7 +14,11 @@ check:
 	cargo clippy $(WORKSPACE) --all-targets -- -D warnings
 # The product as shipped: no tests, no test-only features.
 	cargo clippy $(WORKSPACE) -- -D warnings
-	$(call TESTS,$(WORKSPACE) $(TARGETS) --no-fail-fast)
+	$(call TESTS,$(WORKSPACE) --lib --bins --test '[!p]*' --no-fail-fast)
+
+# The screens as a person uses them, on our own computers before a release.
+check-screens:
+	$(call TESTS,$(WORKSPACE) --test person --no-fail-fast)
 
 structure:
 	bash ./scripts/ratchet.sh
