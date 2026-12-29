@@ -388,6 +388,13 @@ pub fn deliver(
     let summary = report.summary.trim().to_owned();
     loop {
         worktree::cancelled(cancel)?;
+        let home = Path::new(&run.home);
+        if status::status(&core.env(), home)?.in_progress.is_some() {
+            let name = home.file_name().unwrap_or_default().to_string_lossy();
+            return Ok(Delivery::Blocked(format!(
+                "Waits for the Git operation in {name} to end"
+            )));
+        }
         let sha = match join(core, run, &task.title, report) {
             Ok(Joined::Nothing) => return Ok(Delivery::Done(summary)),
             Ok(Joined::At(sha)) => sha,
@@ -397,7 +404,7 @@ pub fn deliver(
             Err(Stuck::Error(e)) if !matches!(e, Error::Other(_)) => return Err(e),
             Err(why) => return Ok(Delivery::Again(why)),
         };
-        let attempt = format!("t{}a{}s{sha}", task.id, run.attempts);
+        let attempt = format!("t{}r{}a{}s{sha}", task.id, run.tries, run.attempts);
         let checked = check(core, run, &sha, &attempt, cancel)?;
         if let Check::Failed { summary, log } = checked {
             return Ok(Delivery::Again(Stuck::Check { summary, log }));

@@ -212,6 +212,9 @@ pub(crate) fn recover(cx: &mut App) {
 
 /// Starts what can start in the mission's list and stops what no longer should run.
 pub(crate) fn look(cx: &mut App, owner: Owner) {
+    if cx.try_global::<Sessions>().is_none() {
+        return;
+    }
     if let Some(again) = plans_mut(cx).passes.get_mut(&owner) {
         *again = true;
         return;
