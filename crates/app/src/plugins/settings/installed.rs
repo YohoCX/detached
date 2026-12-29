@@ -187,6 +187,9 @@ impl Page {
         let open = self.open.contains(&of);
         let here = |scope: &Scope, id: &str| scope == &p.scope && id == p.manifest.id;
         let update = update.filter(|_| !matches!(p.state, State::Broken(_)));
+        let warning = (!matches!(p.state, State::Broken(_)))
+            .then(|| p.manifest.tracker_warning())
+            .flatten();
         let (line, tone) = state(p, update);
         let title = plugin_title(p);
         let look = (p.state == State::Consent).then(|| {
@@ -231,6 +234,9 @@ impl Page {
             .when_some(look, Setting::control)
             .control(more)
             .when_some(switch, Setting::control)
+            .when_some(warning, |r, msg| {
+                r.under(said(id("warning"), msg, Tone::Waits))
+            })
             .when(open, |r| r.under(self.details(p, &id, cx)))
             .when_some(self.update.as_ref(), |r, (scope, of, view)| {
                 match here(scope, of) {

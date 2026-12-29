@@ -2,6 +2,8 @@
 
 use std::env::{consts::EXE_SUFFIX, join_paths, split_paths};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
@@ -354,3 +356,91 @@ fn a_table_is_walked_with_the_keys() {
     }
     me.sees("Copy selected row: Database db-59");
 }
+
+everywhere!(
+    fill_keeps_long_and_referenced_values_intact_and_does_not_save_file_vars_to_env,
+    |place| {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tell, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && lines.read_line(&mut head).unwrap() > 0 {}
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            stream.write_all(answer).unwrap();
+            tell.send(head).unwrap();
+        });
+        let token = "t".repeat(900);
+        let env = serde_json::json!({
+            "dev": {
+                "host": format!("http://{}", addr),
+                "endpoint": "{{host}}/check",
+                "payload": token,
+            }
+        });
+        let http = "@tag = from-file\n\n### Check\nGET {{endpoint}}\nX-Payload: {{payload}}\nX-Tag: {{tag}}\n";
+        let toml = "[[files]]\nextensions = [\"http\"]\n\n[mcp]\nrun = [\"detached-http\"]\ntools = [\"requests\", \"send\", \"save\"]\n";
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            common::write(
+                &api,
+                [
+                    ("flow.http", http),
+                    ("http-client.env.json", &env.to_string()),
+                ],
+            );
+            let bin = testutil::bin("detached-plugins-native", "detached-http");
+            installs(sb, "HTTP", ("detached-http", bin), toml);
+        });
+        me.sizes(1400., 1400.);
+        me.goes_to("Repositories");
+        me.press("api");
+        me.press("flow.http");
+        me.press_by(
+            "Choose an environment to fill in 2 variables",
+            "Environment",
+        );
+        me.press("dev");
+        me.sees("/check");
+        me.press("Variables and result");
+
+        me.press_page("payload");
+        me.finds_written(&token);
+        me.press("Save to dev");
+        me.sees_no("Save to dev");
+
+        me.press_page("endpoint");
+        me.finds_written("{{host}}/check");
+        me.press("Save to dev");
+        me.sees_no("Save to dev");
+
+        me.press_by("Check", "Send");
+        me.sees("200 OK");
+
+        let received = heard.recv().unwrap().to_ascii_lowercase();
+        assert!(
+            received.contains(&format!("x-payload: {token}")),
+            "server received truncated payload: {received}"
+        );
+        let saved: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(me.sb.path("repos/api/http-client.env.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["dev"]["payload"], token);
+        assert_eq!(saved["dev"]["endpoint"], "{{host}}/check");
+
+        me.press_tab("Variables");
+        me.press_page("tag");
+        let look = me.stands_still();
+        assert_eq!(
+            look.buttons("Save to dev"),
+            0,
+            "file variable @tag must not offer saving into the environment{}",
+            look.describe()
+        );
+        me.press("Edit in file");
+        me.finds_written("@tag = from-file");
+    }
+);

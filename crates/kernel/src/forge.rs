@@ -62,6 +62,11 @@ enum Prepared {
         source: NewMr,
         card: Tool,
     },
+    Change {
+        mr: u64,
+        action: MrAction,
+        card: Tool,
+    },
     CommentMr {
         mr: u64,
         body: String,
@@ -120,6 +125,7 @@ impl Prepared {
     fn card(&self) -> Tool {
         match self {
             Prepared::OpenMr { card, .. }
+            | Prepared::Change { card, .. }
             | Prepared::CommentMr { card, .. }
             | Prepared::CommentIssue { card, .. }
             | Prepared::Reply { card, .. }
@@ -147,6 +153,7 @@ impl Prepared {
     fn invalidation(&self, repo: String) -> Option<On> {
         match self {
             Prepared::OpenMr { .. }
+            | Prepared::Change { .. }
             | Prepared::CommentMr { .. }
             | Prepared::Reply { .. }
             | Prepared::Resolve { .. }
@@ -169,6 +176,9 @@ fn prepare_act(
     let path = Path::new(repo_path);
     match act.op {
         ForgeOp::OpenMr => prepare::open_mr(core, path, repo_path, repo_name, act),
+        ForgeOp::SetDraft | ForgeOp::CloseMr | ForgeOp::ReopenMr => {
+            prepare::change(core, path, repo_path, act)
+        }
         ForgeOp::Comment => prepare::comment(repo_path, act),
         ForgeOp::Reply => prepare::reply(core, path, repo_path, act),
         ForgeOp::Resolve | ForgeOp::Unresolve => prepare::resolve(repo_path, act),
@@ -186,6 +196,8 @@ fn run_prepared(
     prep: Prepared,
 ) -> std::result::Result<Value, String> {
     let path = Path::new(repo_path);
+    let mr_act =
+        |mr, action| core_forge::mr_action(core, path, mr, &action).map_err(|e| e.to_string());
     match prep {
         Prepared::OpenMr { input, source, .. } => {
             core_forge::check_pushed(core, path).map_err(|e| e.to_string())?;
@@ -200,9 +212,12 @@ fn run_prepared(
                 "draft": mr.draft,
             }))
         }
+        Prepared::Change { mr, action, .. } => {
+            mr_act(mr, action)?;
+            Ok(json!({"ok": true, "mr": mr}))
+        }
         Prepared::CommentMr { mr, body, .. } => {
-            core_forge::mr_action(core, path, mr, &MrAction::Comment { body })
-                .map_err(|e| e.to_string())?;
+            mr_act(mr, MrAction::Comment { body })?;
             Ok(json!({"ok": true, "mr": mr}))
         }
         Prepared::CommentIssue { issue, body, .. } => {
@@ -212,8 +227,7 @@ fn run_prepared(
         Prepared::Reply {
             mr, reply_to, body, ..
         } => {
-            core_forge::mr_action(core, path, mr, &MrAction::Reply { reply_to, body })
-                .map_err(|e| e.to_string())?;
+            mr_act(mr, MrAction::Reply { reply_to, body })?;
             Ok(json!({"ok": true, "mr": mr}))
         }
         Prepared::Resolve {
@@ -222,16 +236,13 @@ fn run_prepared(
             resolved,
             ..
         } => {
-            core_forge::mr_action(
-                core,
-                path,
+            mr_act(
                 mr,
-                &MrAction::Resolve {
+                MrAction::Resolve {
                     thread_id,
                     resolved,
                 },
-            )
-            .map_err(|e| e.to_string())?;
+            )?;
             Ok(json!({"ok": true, "mr": mr, "resolved": resolved}))
         }
         Prepared::RetryJob { project, job, .. } => {
@@ -256,8 +267,7 @@ fn run_prepared(
             }))
         }
         Prepared::Approve { mr, head_sha, .. } => {
-            core_forge::mr_action(core, path, mr, &MrAction::Approve { head_sha })
-                .map_err(|e| e.to_string())?;
+            mr_act(mr, MrAction::Approve { head_sha })?;
             Ok(json!({"ok": true, "mr": mr, "approved": true}))
         }
         Prepared::Merge {
@@ -267,18 +277,15 @@ fn run_prepared(
             head_sha,
             ..
         } => {
-            core_forge::mr_action(
-                core,
-                path,
+            mr_act(
                 mr,
-                &MrAction::Merge {
+                MrAction::Merge {
                     method,
                     delete_source_branch,
                     auto_merge: false,
                     head_sha,
                 },
-            )
-            .map_err(|e| e.to_string())?;
+            )?;
             Ok(json!({
                 "ok": true,
                 "mr": mr,
@@ -326,6 +333,8 @@ pub(crate) fn act(
             let prep = prepared.await?;
             let card = prep.card();
             let danger = prep.danger();
+            // The row in the chat goes to other computers, and 0.11.3 cannot read these: the card stays.
+            let told = !matches!(prep, Prepared::Change { .. });
             let on = prep.invalidation(repo_path.clone());
             let (said, answer) = oneshot::channel();
             let reply = Reply::new(move |a| _ = said.send(a));
@@ -358,7 +367,9 @@ pub(crate) fn act(
                     if let Some(on) = on {
                         invalidate::publish(cx, &scope, [on].into());
                     }
-                    me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    if told {
+                        me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    }
                 });
             }
             result

@@ -198,6 +198,7 @@ pub(super) fn describe(c: &Content) -> String {
         Content::Submodule { commit } => {
             format!("Submodule at {}", kit::fmt::short_sha(commit, 10))
         }
+        Content::Text { fixed: Some(_), .. } => "Not UTF-8".into(),
         _ => "Text".into(),
     }
 }

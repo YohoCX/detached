@@ -41,6 +41,17 @@ fn a_line_loses_its_escapes_and_what_a_carriage_return_overwrote() {
 }
 
 #[test]
+fn strip_removes_osc_st_hyperlinks_and_charset_escapes() {
+    let plain = |s: &str| tidy(&strip(s));
+    assert_eq!(
+        plain("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"),
+        "link"
+    );
+    assert_eq!(plain("a\x1b(Bb\x1b)0c"), "abc");
+    assert_eq!(plain("left\x1b]0;unterminated"), "left");
+}
+
+#[test]
 fn lines_are_redacted_and_readiness_fires_once_on_the_line_as_printed() {
     let got = lines(
         &[("T", "s3cr3t-value"), ("P", "42"), ("PORT", "3000")],

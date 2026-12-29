@@ -11,8 +11,8 @@ use std::time::Duration;
 use detached_core::error::{Error, Result};
 use detached_core::plugins::files::{ColorKind, ProblemLevel, ReadResult, RunResult, Taker};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, Pixels, SharedString, Subscription,
-    Task, Window,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, Pixels, SharedString,
+    Subscription, Task, Window,
 };
 use kernel::calls::Scope;
 use kernel::ui_state;
@@ -75,6 +75,8 @@ pub(super) struct PluginFile {
     wait_task: Task<()>,
     _subs: [Subscription; 2],
 }
+
+impl EventEmitter<super::code::EditLine> for PluginFile {}
 
 impl PluginFile {
     pub(super) fn new(

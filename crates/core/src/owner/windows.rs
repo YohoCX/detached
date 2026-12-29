@@ -56,11 +56,22 @@ fn win(r: u32) -> io::Result<()> {
 pub fn listen(path: &Path) -> io::Result<Listener> {
     let name = wide(path.as_os_str());
     let sd = owner_only()?;
-    let pipe = match create(&name, sd, true) {
-        Ok(pipe) => pipe,
-        Err(e) => {
-            unsafe { LocalFree(sd) };
-            return Err(e);
+    // A former owner that ends holds the pipe a moment and answers nobody.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let pipe = loop {
+        match create(&name, sd, true) {
+            Ok(pipe) => break pipe,
+            Err(e)
+                if e.kind() == io::ErrorKind::PermissionDenied
+                    && unsafe { WaitNamedPipeW(name.as_ptr(), 1) } == 0
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => {
+                unsafe { LocalFree(sd) };
+                return Err(e);
+            }
         }
     };
     Ok(Listener { name, sd, pipe })

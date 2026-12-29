@@ -11,7 +11,7 @@ use super::fill::{BUILTINS, Env, Scope, placeholders};
 use super::form::{Form, is_json};
 use super::parse::{Body, HttpFile, Kind, Problem, Request};
 use super::parse::{SEPARATOR, comment, is_method, lines, parse, without_version};
-use super::run::{body_path, environments, name_of};
+use super::run::{body_name, body_path, environments, name_of};
 use super::script::{Kind as Word, lex};
 use super::server::Host;
 
@@ -129,24 +129,29 @@ fn unfilled(scope: Scope, path: &Path, doc: &HttpFile) -> Vec<Problem> {
     kept.extend(notes.flat_map(|notes| &notes.sets).map(blank));
     let mut problems = Vec::new();
     for request in &doc.requests {
-        let own = request.notes().flat_map(|notes| &notes.own);
-        let scope = Scope {
-            own: &own.map(blank).collect(),
+        let made = Scope {
+            own: &request.own().map(blank).collect(),
             kept: &kept,
             ..scope
         };
-        if let Err(found) = scope.request(request) {
+        if let Err(found) = made.request(request) {
             problems.extend(found);
         }
-        if let Body::File(line, file) = &request.body
-            && let Err(text) = body_path(path, file)
-        {
-            problems.push(Problem {
-                line: *line,
-                error: true,
-                text,
-                name: None,
-            });
+        if let Body::File(line, file) = &request.body {
+            let of_scripts = body_name(made, *line, file);
+            match (of_scripts, body_name(scope, *line, file)) {
+                (Err(found), _) => problems.extend(found),
+                (_, Ok(file)) => {
+                    problems.extend(body_path(path, &file).err().map(|text| Problem {
+                        line: *line,
+                        error: true,
+                        text,
+                        name: None,
+                    }))
+                }
+                // A script has yet to make its name.
+                _ => {}
+            }
         }
     }
     problems
