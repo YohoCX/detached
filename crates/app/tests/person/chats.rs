@@ -561,31 +561,12 @@ fn end_chat_is_disabled_while_offline() {
     me.sees("Zebra question is in History");
 }
 
-#[cfg(unix)]
 #[test]
 fn end_chat_is_disabled_while_in_a_terminal() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let me = &mut begins_to(Place::Here, "Mend it\nfake: say Done", "{}");
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    chats(me, "Mend it\nfake: say Done");
     me.hears("Done");
-    let hold = me.sb.path("hold-cli");
-    std::fs::write(&hold, "#!/bin/sh\nsleep 60\n").unwrap();
-    std::fs::set_permissions(&hold, std::fs::Permissions::from_mode(0o755)).unwrap();
-    me.sb
-        .state
-        .set_block(
-            detached_core::adapters::BLOCK,
-            detached_core::adapters::Config {
-                cli: [(
-                    detached_core::adapters::CLAUDE.id.into(),
-                    hold.display().to_string(),
-                )]
-                .into(),
-                codex: false,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    me.sees_no("Working 1");
     me.press_by("/", "More");
     me.press("Continue in a terminal");
     me.sees("Opened in a terminal");
@@ -593,9 +574,12 @@ fn end_chat_is_disabled_while_in_a_terminal() {
     me.cannot("End chat");
     me.sees("The conversation is in a terminal now");
     me.key("escape");
-    me.press("Close hold-cli");
+    me.press("Close fake_claude");
     me.press_by("Cancel", "Close");
     me.sees_no("Opened in a terminal");
+    me.menu_of("Mend it");
+    me.press("End chat");
+    me.sees("Mend it is in History");
 }
 
 #[test]

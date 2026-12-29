@@ -1031,8 +1031,8 @@ fn a_context_menu_on_the_board_blocks_board_shortcuts() {
 }
 
 everywhere!(paging_keeps_prev_and_updates_detail, |place| {
-    let (me, tracker) = &mut issues(place, |seed| {
-        for n in 1..=105 {
+    let add = |seed: &mut JiraSeed, count: usize| {
+        for n in 1..=count {
             let mut more = seed.issues[1].clone();
             (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Small thing {n}."));
             more.updated = "2026-11-15T14:00:00.000+0000".into();
@@ -1048,13 +1048,16 @@ everywhere!(paging_keeps_prev_and_updates_detail, |place| {
             }
             seed.issues.push(more);
         }
-    });
+    };
+    let (me, tracker) = &mut issues(place, |seed| add(seed, 105));
     me.sees("Raise timeout");
     me.press("Next");
     me.sees("On the second page.");
     me.sees_no("Raise timeout");
 
-    tracker.seed_jira(JiraSeed::sample());
+    let mut two_pages = JiraSeed::sample();
+    add(&mut two_pages, 55);
+    tracker.seed_jira(two_pages);
     me.press("Next");
     me.sees("No issues found");
     me.sees_no("On the second page.");
