@@ -341,9 +341,25 @@ impl Render for Loose {
                         WorkspaceEdit::AddFolder(root.clone()),
                         cx,
                         move |id, cx| {
-                            let id = id.filter(|_| target.id().is_local());
-                            let scope = id.map_or(target, Scope::local);
-                            open_in(cx, vec![path], OpenFrom::AddedRepo(scope, repo));
+                            let Some(id) = id else {
+                                return open_in(cx, vec![path], OpenFrom::AddedRepo(target, repo));
+                            };
+                            let old = target.id().clone();
+                            let ready = crate::repos::ready_workspace(&target, id.clone(), cx);
+                            kernel::spawn(cx, async move |cx| match ready.await {
+                                Ok(next) => cx.update(|cx| {
+                                    if Workspace::get(cx).scope().id() == &old {
+                                        crate::repos::select_workspace(&next, id, cx);
+                                    }
+                                    open_in(cx, vec![path], OpenFrom::AddedRepo(next, repo));
+                                }),
+                                Err(error) => {
+                                    cx.update(|cx| {
+                                        kernel::activity::say(error.to_string(), true, cx)
+                                    });
+                                }
+                            })
+                            .detach();
                         },
                     )
                     .detach();

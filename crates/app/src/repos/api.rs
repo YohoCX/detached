@@ -13,6 +13,7 @@ pub(crate) use super::branches::{
 };
 pub(crate) use super::list::{behind, open_add};
 pub use super::picker::{RepoScope, apply_repo_scope, repo_controls, repo_menu};
+pub(crate) use super::places::ready_workspace;
 pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
 
 use super::sync::{Kind, pull_button, sync_one};
@@ -325,6 +326,15 @@ pub(crate) fn open_place(
     cx: &mut App,
 ) {
     places::open(target, session, window, cx);
+}
+
+/// Switches to `workspace` on `scope`'s machine without leaving the active view.
+pub(crate) fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
+    let target = ScopeId {
+        machine: scope.id().machine.clone(),
+        workspace,
+    };
+    places::switch_only(target, cx);
 }
 
 struct WorkspaceActivity(fn(&App) -> (usize, usize));

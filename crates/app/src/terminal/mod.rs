@@ -367,6 +367,10 @@ impl DocKind for TerminalDocs {
         }
     }
 
+    fn close_blocked(&self, doc: &Doc, scope: &ScopeId, cx: &App) -> Option<String> {
+        shared::cant_close(doc, scope, cx)
+    }
+
     fn closing_unseen(&self, doc: &Doc, scope: &ScopeId, cx: &mut App) {
         let w = Workspace::get(cx);
         if let Some(shell) = shared::shell_of(doc)

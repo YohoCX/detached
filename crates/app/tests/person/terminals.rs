@@ -390,6 +390,33 @@ fn a_command_that_fails_keeps_its_tab_open_while_a_clean_exit_closes_it() {
     me.sees_no("Close good-cli");
 }
 
+#[test]
+fn closing_a_remote_terminal_offline_says_so_and_keeps_the_tab() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types(&says_42("alive"));
+    me.key("enter");
+    me.sees("alive-42");
+    me.orders("Rename terminal tab");
+    me.types("server");
+    me.key("enter");
+    me.sees("server");
+
+    me.loses_the_line();
+    me.waits(15);
+    me.cannot_as("Close server", "Home is not connected");
+    me.menu_of("server");
+    me.cannot_as("Close", "Home is not connected");
+    me.key("escape");
+    me.orders("Close tab");
+    me.sees("Cannot close tab: Home is not connected");
+    me.sees("alive-42");
+
+    me.has_the_line_again();
+    me.press("Close server");
+    me.sees_no("alive-42");
+}
+
 #[cfg(unix)]
 everywhere!(a_large_paste_arrives_whole_and_in_order, |place| {
     let body = "0123456789abcdef".repeat(19 * 1024);

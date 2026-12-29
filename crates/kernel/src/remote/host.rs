@@ -388,7 +388,10 @@ pub(crate) async fn subscribe(
     };
     let run = async {
         within(cx, DIAL, async {
-            while !cx.update(|cx| Settings::ready(cx)) {
+            while !cx.update(|cx| {
+                crate::settings::refresh(cx);
+                Settings::global(cx).read(cx).revision() == Some(crate::core(cx).revision())
+            }) {
                 dirty.next().await.ok_or_else(closed)?;
             }
             Ok(())

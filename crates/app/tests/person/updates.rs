@@ -380,3 +380,21 @@ fn work_and_edits_begun_during_an_update_are_asked_about() {
     std::fs::write(me.sb.path("claude/gate"), "").unwrap();
     me.sees("Done");
 }
+
+#[test]
+fn an_update_in_an_unwritable_folder_offers_releases_instead_of_download() {
+    let me = &mut Person::at(Place::Here, |_| {});
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", NOT_A_ZIP, &sign(NOT_A_ZIP));
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("missing/Detached.app");
+    from(me, &server, key, Install::Mac(app), &dir);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.sees("Move Detached to Applications, or ask an administrator.");
+    me.sees("Open releases page");
+    me.sees_no("Download");
+    me.press("Back");
+    me.sees("Version 9.9.9 is out");
+    me.sees_no("Update to 9.9.9");
+}

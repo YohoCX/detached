@@ -62,11 +62,11 @@ impl Archive {
 
     pub(super) fn ask_clear(
         &mut self,
+        scope: Scope,
         chats: Vec<Past>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = Workspace::get(cx).scope().clone();
         let title = format!("Delete {}?", kit::fmt::count(chats.len(), "chat", "chats"));
         let says =
             "Chats that Detached started and nothing uses go for good, with what was said in them.";
