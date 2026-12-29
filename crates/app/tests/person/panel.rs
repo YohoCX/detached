@@ -152,6 +152,12 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.types("Cap it");
     me.key("escape");
     me.comes_to("the field stayed", |l| l.buttons("Add the note") == 0);
+    me.press("new_10.rs");
+    me.moves_over("1 added, 0 removed", "Write a note");
+    me.press("Write a note");
+    me.types("Say why");
+    me.key("escape");
+    me.press_by("api", "retry.rs");
     me.moves_over("1 added, 1 removed", "Write a note");
     me.press("Write a note");
     me.types(" at");
@@ -163,7 +169,6 @@ everywhere!(changes_of_two_repositories_are_read_and_noted, |place| {
     me.press("new_10.rs");
     me.moves_over("1 added, 0 removed", "Write a note");
     me.press("Write a note");
-    me.types("Say why");
     me.press("Add the note");
     me.press("The notes");
     me.press("Cap it at a minute");

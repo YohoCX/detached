@@ -35,8 +35,8 @@ pub(super) struct Pane {
     at: Option<Line>,
     hovered: Option<Line>,
     draft: Option<Draft>,
-    /// What was written where Escape closed the field.
-    left: Option<(Anchor, String)>,
+    /// What was written where Escape closed a field.
+    left: Vec<(Anchor, String)>,
     _patch: [Subscription; 2],
 }
 
@@ -53,7 +53,7 @@ impl Pane {
             at: None,
             hovered: None,
             draft: None,
-            left: None,
+            left: vec![],
         }
     }
 
@@ -124,9 +124,9 @@ impl Pane {
             return;
         };
         self.keep(cx);
-        let left = self.left.take().filter(|(at, _)| *at == anchor);
+        let left = self.left.iter().position(|(at, _)| *at == anchor);
         let before = left
-            .map(|(_, words)| words)
+            .map(|n| self.left.swap_remove(n).1)
             .or_else(|| Some(notes::on(&anchor, cx)?.body));
         let words = cx.new(|cx| {
             AreaState::new(window, cx)
@@ -161,7 +161,7 @@ impl Pane {
     /// Closes the field; what is written waits there for the next time.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = |draft: Draft| (draft.anchor, draft.words.read(cx).value().to_string());
-        self.left = self.draft.take().map(words);
+        self.left.extend(self.draft.take().map(words));
         self.focus_lines(window, cx);
         cx.notify();
     }
