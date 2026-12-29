@@ -206,6 +206,17 @@ impl Forge {
         s.merge_method.insert(p, method.into());
     }
 
+    /// Sets the GitHub project's `allow_rebase_merge` flag.
+    pub fn set_allow_rebase_merge(&self, path: &str, allow: bool) {
+        let mut s = lock(&self.state);
+        let p = s
+            .projects
+            .iter()
+            .position(|p| p.forge == Kind::Ghe && p.path == path)
+            .expect("project exists");
+        s.allow_rebase_merge.insert(p, allow);
+    }
+
     /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
     pub fn set_mr_meta(
         &self,
@@ -298,6 +309,8 @@ pub(crate) struct State {
     pub allow_failure: BTreeSet<(usize, u64)>,
     /// GitLab project `merge_method` overrides by project index.
     pub merge_method: BTreeMap<usize, String>,
+    /// GitHub project `allow_rebase_merge` overrides by project index.
+    pub allow_rebase_merge: BTreeMap<usize, bool>,
     pub jira: JiraSeed,
     /// When true, GitLab `/trace` ignores `Range` headers and replies 200.
     pub ignore_range: bool,

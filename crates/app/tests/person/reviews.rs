@@ -853,6 +853,7 @@ everywhere!(
     |place| {
         let (me, forge, _) = &mut servers(place, |_| ());
         forge.set_merge_method("group/app", "ff");
+        forge.set_allow_rebase_merge("owner/app", true);
         lists(me);
         me.press("gitlab · !1");
         me.press("Merge…");

@@ -33,8 +33,8 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 ## Commands
 
 ```sh
-make check    # the merge gate: fmt, structure, clippy -D warnings and cargo test over the whole
-              # workspace (core, unit tests, UI tests)
+make check    # the merge gate: fmt, structure, clippy -D warnings and all tests but the screens
+make check-screens # the screens as a person uses them (`--test person`); also green before a merge and a release
 make structure # the baseline ratchet, structure checks and crate layer tests alone
 make check-linux-docker # Linux merge gate and smoke in Docker, with logs in target/linux-qa
 make linux-stand # report the active Linux graphics and input setup
@@ -189,7 +189,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Tests and agents never touch the real config directory: `Sandbox` has a temp one and `make smoke`
   sets a temp `DETACHED_CONFIG_DIR`; run the app yourself only that way, never through `make app`.
 - No sleeps for timing; wait on state with the fixtures' `settle`/`wait_until`.
-- Tests run on macOS, Linux and Windows CI. A test that can only work on Unix is `#[cfg(unix)]` and
+- Tests run on macOS, Linux and Windows: the screens (`make check-screens`) on our own computers, the rest in CI too. A test that can only work on Unix is `#[cfg(unix)]` and
   listed in docs/TECHDEBT.md.
 - Windows fix loop: a push to `win/<name>` runs win.yml, `make check` and `make smoke` on Windows; a
   `WIN_TESTS` file narrows it (format in win.yml) and goes before merge.
@@ -208,7 +208,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Contracts ([decision](docs/decisions/2026-12-07-vertical-contracts.md)): changing an existing
   signature takes the owner's agreement; adding a missing piece is your own small commit on main
   (stub in the provider's `api.rs` or the kernel).
-- Before merge: rebase on main, `make check` green, a revmux round (claude-only profile, opus high)
+- Before merge: rebase on main, `make check` and `make check-screens` green, a revmux round (claude-only profile, opus high)
   without blocking findings, the owner's check on macOS.
 
 ## Docs

@@ -984,9 +984,8 @@ fn remote_repository_and_workspace_settings_lock_when_offline() {
 #[test]
 fn environments_page_waits_for_settings_and_blocks_new_on_invalid_block() {
     let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
-    let next = me.closes();
-    let mut held = None;
-    me.opens_and(next, |cx| held = Some(crate::hand::no_free_thread(cx)));
+    let held = me.has_no_free_thread();
+    me.cx.update(|_, cx| kernel::settings::reload_from_disk(cx));
     me.opens_settings("Connections", "Environments");
     me.sees("Reading…");
     let look = me.stands_still();

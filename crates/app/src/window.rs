@@ -160,9 +160,10 @@ pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     let (all, id) = (mains(cx), workspace::window(cx));
     let here = all.iter().find(|w| Some(w.window_id()) == id);
     let bare = || {
+        let ask = crate::shell::popups::alerts::window_id(cx);
         cx.windows()
             .into_iter()
-            .find(|w| w.downcast::<Root>().is_some())
+            .find(|w| Some(w.window_id()) != ask && w.downcast::<Root>().is_some())
     };
     here.or(all.first()).copied().or_else(bare)
 }

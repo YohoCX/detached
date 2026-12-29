@@ -71,7 +71,7 @@ docker run "$@" "$image" bash -euc '
 {
     printf '\n=== check-linux-docker summary ===\n'
     if [[ "$status" -eq 0 ]]; then
-        printf 'pass: linux make check (fmt, structure, clippy, workspace tests)\n'
+        printf 'pass: linux make check check-screens (fmt, structure, clippy, workspace tests, screens)\n'
         printf 'pass: linux make smoke under Xvfb\n'
     else
         printf 'fail: linux container check exited %s\n' "$status"

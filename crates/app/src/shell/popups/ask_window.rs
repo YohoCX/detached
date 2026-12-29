@@ -1,9 +1,10 @@
 //! The small window over other apps where an agent's ask is answered.
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, size,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowKind,
+    WindowOptions, div, point, size,
 };
 use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
@@ -30,7 +31,7 @@ pub(super) fn is_ask(need: &Need) -> bool {
 }
 
 /// Opens it with the ask `key`, in the corner where the system's notifications come.
-pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<AskWindow>> {
+pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
     let display = cx.primary_display();
     let bounds = display.as_ref().map(|display| {
         let screen = display.visible_bounds();
@@ -51,7 +52,7 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
         display_id: display.map(|d| d.id()),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| {
+    let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -72,7 +73,8 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
                 _subs: subs,
             }
         })
-    })
+    })?;
+    Ok(window)
 }
 
 impl AskWindow {
@@ -191,7 +193,7 @@ impl Render for AskWindow {
 }
 
 /// Makes the window as high as what it shows; its top edge stays.
-fn fit(height: Pixels, window: &mut Window, cx: &App) {
+fn fit(height: Pixels, window: &mut Window, cx: &mut App) {
     let now = window.viewport_size();
     if now.height == height {
         return;
@@ -200,8 +202,15 @@ fn fit(height: Pixels, window: &mut Window, cx: &App) {
     if mac::fit(height, window, cx) {
         return;
     }
-    let _ = cx;
-    window.resize(size(now.width, height));
+    window.defer(cx, move |window, cx| {
+        let now = window.viewport_size();
+        if now.height != height {
+            window.resize(size(now.width, height));
+            if window.bounds().size.height == height && window.viewport_size().height != height {
+                window.bounds_changed(cx);
+            }
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -268,7 +277,12 @@ mod tests {
         let Ok(window) = cx.update(|cx| open("k".into(), cx)) else {
             panic!("AskWindow did not open");
         };
-        let Ok(entity) = cx.update(|cx| window.update(cx, |_, _, cx| cx.entity())) else {
+        let Ok(Some(entity)) = cx.update(|cx| {
+            window.update(cx, |_, window, cx| {
+                let root = window.root::<gpui_kit::base::Root>()??;
+                root.read(cx).view().clone().downcast::<AskWindow>().ok()
+            })
+        }) else {
             panic!("AskWindow entity missing");
         };
         let notified = Rc::new(Cell::new(false));
