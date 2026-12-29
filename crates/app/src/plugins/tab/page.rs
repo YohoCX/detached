@@ -49,7 +49,14 @@ impl View {
             .into_any_element()
     }
 
-    fn reload(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn reload(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(_, tab)| tab.tui.is_some())
+        {
+            return self.restart_tui(window, cx);
+        }
         if let Some(rows) = &self.rows_res {
             rows.update(cx, |rows, cx| rows.refresh(cx));
         }
@@ -152,6 +159,15 @@ impl View {
                 .into_any_element()
         };
         let (Some((_, tab)), Some(rows)) = (&self.current, &self.rows_res) else {
+            if self.ended
+                && let Some((_, tab)) = &self.current
+            {
+                let again = button("plugin.restart", "Start again")
+                    .on_click(cx.listener(|v, _, window, cx| v.restart_tui(window, cx)));
+                return empty(format!("{} has ended", tab.title))
+                    .button(again)
+                    .into_any_element();
+            }
             let starting = || empty("Starting…").into_any_element();
             return self.error.as_ref().map_or_else(starting, failed);
         };

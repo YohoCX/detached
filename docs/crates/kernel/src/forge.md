@@ -26,14 +26,16 @@ calls for failed jobs and their logs.
 
 1. A view holds an `Interest` in a resource; the call runs on the scope's serving kernel, which
    resolves the forge and account.
-2. Policies: the MR list polls every 60 s, the branch MR every 5 min and on `Fetched`; pipelines
-   every 5 s while one is pending or running, else every 60 s; details and jobs reload on refresh or their `On` events
-   (`MrRemote`, `Mrs`, `Pipelines`, `Head`). Polls pause while the window is hidden.
+2. Policies: the MR list polls every 60 s, the branch MR every 5 min and on `Fetched`; MR details
+   and pipelines poll every 5 s while checking or while a pipeline is pending or running, else
+   every 60 s; jobs reload on refresh or their `On` events (`MrRemote`, `Mrs`, `Pipelines`, `Head`).
+   Reopening a kept MR page refreshes its detail. Polls pause while the window is hidden.
 3. A job log polls with the last accepted byte offset, drains pages marked `more`, and resumes
    that offset after a reconnect. GitHub serves the log only after the job ends; steps show meanwhile.
 4. `mr_comparison` asks `NeedsMrFetch`; if objects are missing, `Call::FetchMr` runs a `Fetch !<n>`
    Activity op on the serving kernel, then `Comparison` reads that checkout's history.
-5. Create and review writes publish `On::Mrs`, other edits `On::Pipelines`, to the scope.
+5. Create and review writes publish `On::Mrs`, other edits `On::Pipelines`, across interested
+   checkouts of the repo family.
 6. Approve uses the head SHA shown to the reviewer. GitLab line comments carry the base, start
    and head of the displayed diff. GitHub lets the reviewer queue inline comments for that head
    and submit them together. Queued comments survive closing and reopening the MR page.

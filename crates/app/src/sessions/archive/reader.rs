@@ -35,6 +35,42 @@ pub(super) struct Open {
 }
 
 impl Archive {
+    pub(super) fn sync_open(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(scope) = reach(&open.scope, cx) else {
+            return;
+        };
+        let has_mission = open.mission.is_some();
+        if open.notes.is_none() && has_mission {
+            open.notes = Some(notes(&scope, cx));
+        }
+        if open.chats.is_some() {
+            let changed: fn(&mut Self, &mut Context<Self>) = match has_mission {
+                true => Self::settle,
+                false => |_, _| {},
+            };
+            let synced = open
+                .chats
+                .as_mut()
+                .is_some_and(|chats| chats.sync(&scope, changed, cx));
+            if synced && has_mission {
+                self.settle(cx);
+            }
+            return;
+        }
+        let Some(id) = open.mission.clone() else {
+            return;
+        };
+        let machine = open.scope.machine.clone();
+        let deleted = self
+            .entries(cx)
+            .into_iter()
+            .any(|e| e.scope.machine == machine && e.line.id == id && e.state() == State::Deleted);
+        if !deleted {
+            self.read_mission(scope, &id, cx);
+        }
+    }
+
     pub(super) fn read(&mut self, entry: Entry, cx: &mut Context<Self>) {
         match reach(&entry.scope, cx) {
             Some(scope) if entry.state() != State::Deleted => {
@@ -202,6 +238,22 @@ impl Archive {
             parts.push(empty("It was deleted. This is all that is left.").into_any_element());
             return parts;
         }
+        let away = match reach(&entry.scope, cx) {
+            Some(scope) => !scope.is_connected(),
+            None => {
+                !entry.scope.is_local()
+                    && !self.shelves.iter().any(|s| {
+                        s.machine.scope.id().machine == entry.scope.machine
+                            && s.machine.scope.is_connected()
+                    })
+            }
+        };
+        if away && open.past.is_none() {
+            let machine = &entry.machine;
+            let words = format!("{machine} is not connected, so its chats cannot be read now.");
+            parts.push(empty(words).id("history.away").into_any_element());
+            return parts;
+        }
         let Some(chats) = &open.chats else {
             let place = entry.scope.clone();
             parts.push(
@@ -215,13 +267,6 @@ impl Archive {
             );
             return parts;
         };
-        let away = reach(&entry.scope, cx).is_some_and(|scope| !scope.is_connected());
-        if away && open.past.is_none() {
-            let machine = &entry.machine;
-            let words = format!("{machine} is not connected, so its chats cannot be read now.");
-            parts.push(empty(words).id("history.away").into_any_element());
-            return parts;
-        }
         let all = chats.all(cx);
         if all.len() > 1 {
             parts.push(pick_chat(all.clone(), open, cx));

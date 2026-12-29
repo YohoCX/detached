@@ -7,7 +7,7 @@ use detached_core::remote::shared_words;
 use detached_remote::{EndpointId, OwnedRelay, RelayGrant, RelayUrl};
 use futures::channel::oneshot;
 use gpui_kit::{AppContext, AsyncApp, Context, Entity, Subscription, Task, Window};
-use kernel::calls::Pipe;
+use kernel::calls::{Machine, Pipe};
 use kernel::remote::{LinkState, Remote, knock};
 use kit::input::{InputEvent, InputState};
 
@@ -333,6 +333,15 @@ impl ConnectSheet {
         };
         remember_host(name, addr, remote.clone(), cx);
         cx.global_mut::<PairConfig>().typed = None;
+        for link in Remote::all(cx) {
+            let link = link.read(cx);
+            let same_host =
+                matches!(&link.scope().id().machine, Machine::Host(id) if id == &invitation.host);
+            let fresh = link.state() == &LinkState::Connecting && link.attempt() == 0;
+            if same_host && link.state() != &LinkState::Online && !fresh {
+                link.retry();
+            }
+        }
         if remote.read(cx).state() == &LinkState::Online {
             self.step = ConnectStep::Connected {
                 invitation: Box::new(invitation),
@@ -520,3 +529,6 @@ async fn open_knock_pipe(
     }
     pipe
 }
+
+#[cfg(test)]
+mod tests;

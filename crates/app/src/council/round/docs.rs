@@ -42,7 +42,16 @@ impl DocKind for CouncilDocs {
         let mode = mode_name(&started.mode);
         match &started.subject.of {
             Of::Branch => format!("{mode} · {}", started.subject.branch).into(),
-            Of::Mr { number, .. } => format!("{mode} · !{number}").into(),
+            Of::Mr {
+                number,
+                head_ref,
+                url,
+                ..
+            } => {
+                let gitlab = head_ref.starts_with("refs/merge-requests/")
+                    || url.contains("/merge_requests/");
+                format!("{mode} · {}", kernel::forge::format_number(gitlab, *number)).into()
+            }
             Of::Issue { number, .. } => format!("{mode} · #{number}").into(),
             Of::Document { .. } | Of::Question { .. } => mode.into(),
         }

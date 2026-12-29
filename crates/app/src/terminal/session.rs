@@ -84,6 +84,7 @@ pub struct Session {
     pub(super) a11y_trailing: Option<Task<()>>,
     pub(super) font_offset: i8,
     pub(super) focus_click: Option<gpui_kit::MouseButton>,
+    pub(super) focus_click_at: Option<gpui_kit::Point<Pixels>>,
     pub(super) resize_hold: super::resize::ResizeHold,
     pub grid: Grid,
     cell: (u16, u16),
@@ -97,6 +98,7 @@ pub struct Session {
     frame_pending: Option<WindowId>,
     /// A left press started a selection.
     pub pressed: bool,
+    pub(super) reported: Option<gpui_kit::MouseButton>,
     /// Wheel lines not scrolled yet.
     pub scrolled: f32,
     pub(super) links: Vec<super::links::TerminalLink>,
@@ -246,6 +248,7 @@ impl Session {
             a11y_trailing: None,
             font_offset,
             focus_click: None,
+            focus_click_at: None,
             resize_hold: super::resize::ResizeHold::default(),
             grid: GRID,
             cell: (0, 0),
@@ -257,6 +260,7 @@ impl Session {
             focused: false,
             frame_pending: None,
             pressed: false,
+            reported: None,
             scrolled: 0.,
             links: Vec::new(),
             hovered_link: None,
@@ -475,6 +479,10 @@ impl Session {
         self.hosted.as_ref().is_some_and(|h| h.held.is_some())
     }
 
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
     pub fn host_status(&self) -> Option<&str> {
         let hosted = self.hosted.as_ref()?;
         hosted.input.is_none().then(|| {
@@ -587,7 +595,12 @@ impl Session {
     fn on(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
             Event::Title(t) => self.set_title(t),
-            Event::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
+            Event::Clipboard(s) => {
+                if !self.viewing_host() && self.host_status().is_none() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(s));
+                }
+                return;
+            }
             Event::ClipboardRead => {
                 self.reply_clipboard(cx);
                 return;

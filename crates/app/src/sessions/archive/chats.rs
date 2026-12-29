@@ -6,7 +6,7 @@ use detached_core::adapters::PROVIDERS;
 use detached_core::backend::Past;
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Context};
-use kernel::calls::{ArchiveHistory, Earlier, Scope};
+use kernel::calls::{ArchiveHistory, Earlier, Scope, ScopeId};
 use kernel::resource::{self, Interest, On};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -26,9 +26,7 @@ impl Chats {
         changed: fn(&mut V, &mut Context<V>),
         cx: &mut Context<V>,
     ) -> Self {
-        let sets = Workspace::get(cx).sessions_in(scope.id()).iter();
-        let members = sets.filter(|s| s.id == id).flat_map(|s| &s.members);
-        let folders: Vec<_> = members.map(|m| m.path.clone()).collect();
+        let folders = mission_folders(scope.id(), id, cx);
         let archived = BTreeMap::from([(id.to_owned(), folders.clone())]);
         Self::load(scope, Some(id.to_owned()), folders, archived, changed, cx)
     }
@@ -38,21 +36,28 @@ impl Chats {
         changed: fn(&mut V, &mut Context<V>),
         cx: &mut Context<V>,
     ) -> Self {
-        let w = Workspace::get(cx);
-        let folders = Settings::in_scope(cx, scope.id())
-            .into_iter()
-            .flat_map(|s| &s.workspaces)
-            .filter(|ws| ws.id == scope.id().workspace)
-            .flat_map(|ws| &ws.folders);
-        let repos = w.repos_in(scope.id()).iter().map(|r| &r.path);
-        let mut folders: BTreeSet<_> = folders.chain(repos).cloned().collect();
-        for set in w.sessions_in(scope.id()) {
-            for member in &set.members {
-                folders.remove(&member.path);
-            }
-        }
-        let folders = folders.into_iter().collect();
+        let folders = loose_folders(scope.id(), cx);
         Self::load(scope, None, folders, BTreeMap::new(), changed, cx)
+    }
+
+    pub(super) fn sync<V: 'static>(
+        &mut self,
+        scope: &Scope,
+        changed: fn(&mut V, &mut Context<V>),
+        cx: &mut Context<V>,
+    ) -> bool {
+        let folders = match &self.mission {
+            Some(id) => mission_folders(scope.id(), id, cx),
+            None => loose_folders(scope.id(), cx),
+        };
+        if folders == self.folders {
+            return false;
+        }
+        *self = match &self.mission {
+            Some(id) => Self::of_mission(scope, id, changed, cx),
+            None => Self::of_none(scope, changed, cx),
+        };
+        true
     }
 
     fn load<V: 'static>(
@@ -140,6 +145,33 @@ impl Chats {
         let mut past = self.past.iter();
         past.any(|(_, h)| h.read(cx).value.is_none() && h.read(cx).loading())
     }
+}
+
+fn mission_folders(scope: &ScopeId, id: &str, cx: &App) -> Vec<String> {
+    Workspace::get(cx)
+        .sessions_in(scope)
+        .iter()
+        .filter(|s| s.id == id)
+        .flat_map(|s| &s.members)
+        .map(|m| m.path.clone())
+        .collect()
+}
+
+fn loose_folders(scope: &ScopeId, cx: &App) -> Vec<String> {
+    let w = Workspace::get(cx);
+    let folders = Settings::in_scope(cx, scope)
+        .into_iter()
+        .flat_map(|s| &s.workspaces)
+        .filter(|ws| ws.id == scope.workspace)
+        .flat_map(|ws| &ws.folders);
+    let repos = w.repos_in(scope).iter().map(|r| &r.path);
+    let mut folders: BTreeSet<_> = folders.chain(repos).cloned().collect();
+    for set in w.sessions_in(scope) {
+        for member in &set.members {
+            folders.remove(&member.path);
+        }
+    }
+    folders.into_iter().collect()
 }
 
 /// The mission a chat belongs to, if any, or `MAIN`.

@@ -374,7 +374,11 @@ impl Run {
             self.control(cx).op = None;
             let scope = ScopeId::local(self.owner.0.clone());
             invalidate::checked(cx, &scope, &open.run.tree);
-            invalidate::status_in(cx, &scope, &open.run.home).detach();
+            if matches!(delivered, Ok(Delivery::Done(_))) {
+                invalidate::status_family(cx, &scope, &open.run.home);
+            } else {
+                invalidate::status_in(cx, &scope, &open.run.home).detach();
+            }
         });
         match delivered {
             Ok(Delivery::Done(said)) => self.done(cx, said).await.map(|()| true),

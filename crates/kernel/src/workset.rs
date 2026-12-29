@@ -140,9 +140,10 @@ pub fn has_commits_ahead(cx: &App, member: &Member) -> bool {
 
 /// What a mission would start with, read again as its repositories move.
 pub fn planned(cx: &mut App, scope: Scope, start: &Beginning) -> Entity<Resource<Planned>> {
-    let on = (start.repos.iter()).flat_map(|repo| [On::Head, On::Refs].map(|on| on(repo.clone())));
+    let on = (start.repos.iter())
+        .flat_map(|repo| [On::Head, On::Refs, On::ProcessDefinitions].map(|on| on(repo.clone())));
     let policy = Policy {
-        fresh_for: None,
+        fresh_for: Some(Duration::from_secs(30)),
         poll: None,
     };
     let (key, on, start) = (format!("plan\0{start:?}"), on.collect(), start.clone());

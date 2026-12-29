@@ -20,11 +20,11 @@ use kit::tokens::sheet;
 use super::rows::{host_head, local_head, new_workspace_row, workspace_row};
 use super::sheets::{delete_workspace, rename_workspace};
 use super::{
-    HostView, Hosts, LIST, LOCAL_NAME, Landing, display_path, host_workspaces, machine_name, open,
-    open_beside, open_target, remote, workspace_name,
+    HostView, Hosts, LIST, LOCAL_NAME, Landing, host_workspaces, machine_name, open, open_beside,
+    open_target, remote, workspace_name,
 };
 use crate::remote::pair::InviteTarget;
-use crate::util::count_label;
+use crate::util::{count_label, shown_path};
 use crate::{actions, window};
 
 /// Redraws the list when what it shows changes, and holds session counts and expanded offline hosts.
@@ -462,7 +462,7 @@ fn repositories(target: &ScopeId, cx: &App) -> Vec<(String, Line)> {
         let (target, path) = (target.clone(), r.path.clone());
         let line = line(r.name.clone())
             .icon(Icon::Repo)
-            .place(Some(display_path(&path, target.is_local())))
+            .place(Some(shown_path(&path, target.is_local())))
             .aside((trees > 0).then(|| count_label(trees, "worktree", "worktrees")))
             .on_pick(move |window, cx| {
                 open_target(

@@ -255,6 +255,71 @@ fn resolve_file_matches_longest_session_repo_and_relative_paths() {
 }
 
 #[test]
+fn resolve_file_handles_both_unix_and_windows_paths() {
+    use super::resolve_file;
+
+    let unix = ["/ws", "/ws/api", "/ws/api-v2"].map(str::to_owned);
+    let win = [r"C:\ws", r"C:\ws\api", r"C:\ws\api-v2"].map(str::to_owned);
+    let unc = [r"\\host\share\api".to_owned()];
+    for (repos, default, raw, allow, want) in [
+        (
+            &unix[..],
+            "/ws/api",
+            "/ws/api-v2/src/main.rs",
+            false,
+            Some(("/ws/api-v2", "src/main.rs")),
+        ),
+        (
+            &unix[..],
+            "/ws",
+            "./api/src/./README.md",
+            true,
+            Some(("/ws/api", "src/README.md")),
+        ),
+        (&unix[..], "/ws/api", ".", true, None),
+        (&unix[..], "/ws/api", "/etc/hosts", true, None),
+        (&unix[..], "/ws/api", "../api-v2/src/main.rs", true, None),
+        (
+            &win[..],
+            r"C:\ws\api",
+            r"C:\ws\api-v2\src\main.rs",
+            false,
+            Some((r"C:\ws\api-v2", "src/main.rs")),
+        ),
+        (
+            &win[..],
+            r"C:\ws",
+            r".\api\README.md",
+            true,
+            Some((r"C:\ws\api", "README.md")),
+        ),
+        (
+            &win[..],
+            r"C:\ws",
+            "api/README.md",
+            true,
+            Some((r"C:\ws\api", "README.md")),
+        ),
+        (&win[..], r"C:\ws\api", r"D:\other\hosts", true, None),
+        (&win[..], r"C:\ws\api", r"..\api-v2\src\main.rs", true, None),
+        (
+            &unc[..],
+            r"\\host\share\api",
+            r"\\host\share\api\src\lib.rs",
+            false,
+            Some((r"\\host\share\api", "src/lib.rs")),
+        ),
+    ] {
+        let got = resolve_file(repos, default, raw, allow).map(|l| (l.repo, l.path));
+        assert_eq!(
+            got.as_ref().map(|(r, p)| (r.as_str(), p.as_str())),
+            want,
+            "{default} -> {raw}"
+        );
+    }
+}
+
+#[test]
 fn tool_summary_clips_long_non_paths_and_ask_diff_shortens_change_paths() {
     use super::{ask_diff_in, diff_text, tool_summary_in, tool_title_in};
 
