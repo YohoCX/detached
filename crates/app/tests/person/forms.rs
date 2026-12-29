@@ -787,6 +787,7 @@ everywhere!(a_result_names_the_environment_it_ran_in, |place| {
     me.press_item("dev");
     me.sees("https://dev.test");
     me.press_by("Check", "Send");
+    me.press("200 OK, 12 ms in dev");
     me.comes_to("card and result pane both name dev", |look| {
         look.times("200 OK, 12 ms in dev") == 2
     });
