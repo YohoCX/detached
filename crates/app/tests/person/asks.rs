@@ -422,6 +422,7 @@ fn a_question_is_answered_with_the_keyboard() {
 
     me.says("fake: question multi-two");
     me.goes_to("Home");
+    me.sees("Left");
     me.walks_to("tab", "Left");
     me.key("space");
     me.comes_to("Space does not pick a choice", |l| {

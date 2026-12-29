@@ -1021,7 +1021,7 @@ impl Person {
     /// Presses `key` until the keyboard is at `name`.
     pub fn walks_to(&mut self, key: &str, name: &str) {
         for _ in 0..80 {
-            if self.stands_still_for(50).has_keyboard(name) {
+            if self.look().has_keyboard(name) {
                 return;
             }
             self.key(key);
