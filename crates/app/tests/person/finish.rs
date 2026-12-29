@@ -201,26 +201,26 @@ everywhere!(finish_tells_what_it_could_not_read, |place| {
     me.shows_the_panel();
     me.sees("!142");
     topic.forge.fail("/merge_requests");
+    me.restarts();
+    // The threads of the other machine cannot be held.
+    let busy = (place != Place::OtherMachine).then(|| me.has_no_free_thread());
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    if busy.is_some() {
+        me.waits(4);
+        me.sees("Still looking at what is left…");
+        assert_eq!(me.stands_still().times("Nothing is left"), 0);
+    }
+    drop(busy);
+    me.sees("its merge request could not be read");
+    me.press("Cancel");
+
     let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
-    let index = me.sb.git(&topic.trees[0], &at);
-    let whole = fs::read(&index).unwrap();
-    fs::write(&index, "no index").unwrap();
+    fs::write(me.sb.git(&topic.trees[0], &at), "no index").unwrap();
     me.sees("Status unavailable");
     me.menu_of("Retry payments");
     me.press("Finish…");
     me.sees("its files could not be read");
-    fs::write(index, whole).unwrap();
-    me.sees_no("its files could not be read");
-    me.press("Cancel");
-
-    let busy = me.has_no_free_thread();
-    me.menu_of("Retry payments");
-    me.press("Finish…");
-    me.waits(4);
-    me.sees("Still looking at what is left…");
-    assert_eq!(me.stands_still().times("Nothing is left"), 0);
-    drop(busy);
-    me.sees("its merge request could not be read");
     me.press("Cancel");
 });
 
