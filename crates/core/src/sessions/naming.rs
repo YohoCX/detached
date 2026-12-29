@@ -340,7 +340,8 @@ mod tests {
         for member in &set.members {
             let tree = Path::new(&member.path);
             sb.commit(tree, "work.txt", "1\n", "work");
-            sb.git(tree, &["push", "-q", "origin", &branch]);
+            // Both have one origin here.
+            sb.git(tree, &["push", "-qf", "origin", &branch]);
             let act = Act::read(&json!({"command": delete}), tree);
             assert_eq!(guard.check("call", &act), None, "{}", member.repo);
         }
