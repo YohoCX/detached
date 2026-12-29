@@ -511,6 +511,7 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     me.press("Refresh");
     me.press("Install");
     me.press("Allow");
+    me.sees_no("Not now");
     me.press("Catalog");
     catalog.publish(2, &[entry("0.2.0")]);
     me.press("Refresh");
