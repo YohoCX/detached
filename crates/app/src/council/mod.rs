@@ -44,7 +44,7 @@ pub fn register(cx: &mut App) {
             action: Some("panel.council"),
             badge: None,
             view: |_, cx| cx.new(list::List::new).into(),
-            shown: None,
+            keys: None,
             repo: Some(|v, cx| {
                 v.clone()
                     .downcast::<list::List>()

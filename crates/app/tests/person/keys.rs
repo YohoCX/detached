@@ -1,7 +1,12 @@
 //! What the keyboard does, and how its keys are changed.
 
+use detached_core::sessions::tasks::State;
+
 use crate::common;
+use crate::common::mission::topic;
+use crate::files::BACK;
 use crate::hand::{Look, Person, Place, everywhere};
+use crate::past;
 
 fn with_keys(keys: &str) -> Person {
     Person::at(Place::Here, |sb| {
@@ -109,7 +114,7 @@ fn keys_that_could_not_be_saved_are_told_of_with_the_page_closed() {
     me.opens_settings("General", "Keys");
     me.press("Go to file");
     me.key("ctrl-f12");
-    let busy = me.has_no_free_thread();
+    let busy = me.saves_nothing();
     let file = me.sb.state.config_dir.join("keymap.json");
     std::fs::write(file, r#"{"file.recent": "F9"}"#).unwrap();
     me.press("Save");
@@ -169,4 +174,243 @@ fn a_letter_of_ones_own_stays_a_letter_where_one_writes() {
     me.key("secondary-shift-space");
     me.key("a");
     me.sees("Missions show up here once you start one.");
+}
+
+#[test]
+fn a_shortcut_is_saved_and_cleared_with_the_keyboard() {
+    let keys = |look: &Look, is: fn(&str) -> bool| {
+        let mut rows = look.things.iter();
+        rows.any(|e| e.label() == Some("Go to file") && e.description().is_some_and(is))
+    };
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("General", "Keys");
+    me.press("Go to file");
+    me.key("ctrl-f12");
+    me.key("tab");
+    me.key("enter");
+    me.sees("Reset");
+    me.comes_to("the new keys are not kept", |l| {
+        keys(l, |k| k.contains("f12"))
+    });
+    me.press("Go to file");
+    me.key("tab");
+    me.key("escape");
+    me.sees_no("No keys");
+    me.comes_to("Escape changed the keys", |l| {
+        keys(l, |k| k.contains("f12"))
+    });
+    me.press("Go to file");
+    me.press("No keys");
+    me.comes_to("the keys are still there", |l| keys(l, str::is_empty));
+}
+
+#[test]
+fn tasks_are_moved_and_a_new_one_is_left_with_the_keyboard() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        topic.add_task(sb, "First task", State::Later);
+        topic.add_task(sb, "Second task", State::Later);
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press("Add a task");
+    me.types("Draft task");
+    me.key("escape");
+    me.stands_still();
+    me.finds_written("Draft task");
+    me.press("First task");
+    me.key("down");
+    me.key("shift-f10");
+    me.press_item("Move up");
+    me.sees_over("Second task", "First task");
+    me.press("Second task");
+    me.walks_to("tab", "Start now");
+    me.drags_to("Second task", "First task");
+    me.sees_over("First task", "Second task");
+}
+
+#[test]
+fn letters_reach_the_name_of_the_mission_and_the_message() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        topic(sb, &["api"]).add_task(sb, "First task", State::Later);
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    for (name, field) in [
+        ("Retry payments", "Name of the mission"),
+        ("Message", "Message"),
+    ] {
+        me.press("First task");
+        me.key("f");
+        let look = me.stands_still();
+        let code = letters(&look, name).unwrap_or_else(|| panic!("no letters at {name}"));
+        code.chars().for_each(|c| me.key(&c.to_string()));
+        me.comes_to(field, |l| {
+            let mut fields = l.things.iter().filter(|e| e.label() == Some(field));
+            fields.any(|e| e.focused() == Some(true))
+        });
+        me.key("escape");
+    }
+}
+
+#[test]
+fn a_shortcut_for_council_survives_startup_migration() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| of = Some(topic(sb, &["api"])));
+    let _topic = of;
+    me.opens_settings("General", "Keys");
+    me.press("Council");
+    me.key("ctrl-f12");
+    me.press("Save");
+    me.sees("Reset");
+    me.key("escape");
+    let next = me.closes();
+    me.sb.state.run_startup_chores();
+    me.opens(next);
+    me.press("Retry payments");
+    me.sees("retry.rs");
+    me.key("ctrl-f12");
+    let look = me.stands_still();
+    assert_eq!(
+        look.called("Statistics of roles").len(),
+        1,
+        "Council shortcut should open Council{}",
+        look.describe()
+    );
+}
+
+#[test]
+fn back_and_a_closed_tab_leave_the_keyboard_in_what_one_sees() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.goes_to("Repositories");
+    me.key(BACK);
+    me.types("half ");
+    me.finds_written("half ");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.key("secondary-w");
+    me.sees_no("Close notes.txt");
+    me.key("down");
+    me.key("enter");
+    me.comes_to("the tree has no keyboard", |look| {
+        look.says("Close notes.txt") || look.says("Close README.md")
+    });
+    me.press("Wide");
+    me.key("secondary-t");
+    me.key("secondary-t");
+    me.key("secondary-w");
+    me.sees("Pick a file in the tree.");
+    me.press("Back to the chat");
+    me.finds_written("half ");
+}
+
+#[test]
+fn what_lay_over_the_page_gives_the_keyboard_back() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.types("one ");
+    me.key("secondary-p");
+    me.key("secondary-,");
+    me.press_tab("General");
+    me.key("escape");
+    me.types("two ");
+    me.key("secondary-shift-f");
+    me.press("Cc");
+    me.key("escape");
+    me.types("three ");
+    me.key("secondary-shift-f");
+    me.key("secondary-p");
+    me.key("escape");
+    me.key("escape");
+    me.types("four");
+    me.finds_written("one two three four");
+}
+
+#[test]
+fn a_file_that_is_only_read_takes_the_keyboard() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        sb.commit(&tree, "plan.md", "# The plan\n", "Plan");
+    });
+    me.goes_to("api work");
+    let files = [("plan.md", "The plan"), ("notes.txt", "As it was")];
+    for (file, words) in files {
+        me.key("secondary-p");
+        me.types(file);
+        me.press_line(file);
+        me.comes_to("the file was not read", |look| {
+            look.says(&format!("Close {file}")) && (look.says(words) || look.holds(words))
+        });
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    }
+    for (file, words) in files {
+        me.press_tab(file);
+        me.key("secondary-a");
+        me.key("secondary-c");
+        me.has_copied(words);
+    }
+}
+
+#[test]
+fn another_key_finds_in_a_chat_a_file_and_quick_look() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "notes.txt", "hello\n", "Add notes");
+        let keys = r#"{"find.here": "Ctrl+F12", "file.goto": "Cmd+F"}"#;
+        std::fs::write(sb.state.config_dir.join("keymap.json"), keys).unwrap();
+    });
+    let finds = |me: &mut Person| {
+        me.key("ctrl-f12");
+        common::find_opens(&mut me.cx);
+        me.key("secondary-f");
+        me.sees("Go to file");
+        me.key("escape");
+        me.sees_no("Go to file");
+    };
+    me.press("New chat");
+    me.says("Check\nfake: say Found in chat");
+    me.hears("Found in chat");
+    finds(me);
+
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("notes.txt");
+    me.finds_written("hello");
+    finds(me);
+
+    me.press_tab("Log");
+    me.press("Add notes");
+    me.key("space");
+    me.sees("Open in a tab");
+    me.sees("hello");
+    finds(me);
+}
+
+#[test]
+fn the_sheet_of_keys_finds_them_by_their_names() {
+    const FIND: &str = "Find in the chat, file or diff";
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-/");
+    me.sees("Keyboard shortcuts");
+    let looks_for = |me: &mut Person, words: &str| {
+        me.key("secondary-a");
+        me.types(words);
+    };
+    let cmd = if cfg!(target_os = "macos") {
+        "cmd p"
+    } else {
+        "ctrl p"
+    };
+    for (keys, action) in [(cmd, "Go to file"), ("double shift", "Search everywhere")] {
+        looks_for(me, keys);
+        me.comes_to(action, |look| look.buttons(action) == 1);
+    }
+    looks_for(me, FIND);
+    me.cannot_as(FIND, "Not here");
 }

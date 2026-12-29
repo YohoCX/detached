@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use detached_core::backend::Part;
+use detached_core::backend::{Chip, Part};
+use detached_core::sessions::MAIN;
 use gpui_kit::{Entity, Global};
 use kernel::calls::{Attachment, IMAGE_MAX, ScopeId};
-use kernel::chat::KeptPart;
+use kernel::chat::{Chat, KeptPart};
 use kit::input::InputContent;
 
 use super::view::Outgoing;
@@ -30,6 +31,8 @@ pub(super) struct Attached {
     pub(super) outside: bool,
     /// Still being read.
     pub(super) reading: bool,
+    /// The path is one of the chat's machine, not of this computer.
+    pub(super) there: bool,
     /// Why Send refuses it.
     pub(super) note: Option<String>,
 }
@@ -52,6 +55,7 @@ impl Attached {
             size,
             outside: false,
             reading: false,
+            there: false,
             note,
         }
     }
@@ -61,13 +65,14 @@ impl Attached {
     }
 
     /// The chip a file shows while it is read.
-    pub(super) fn reading(path: &Path) -> Self {
+    pub(super) fn reading(path: &Path, there: bool) -> Self {
         let part = Part::File {
             path: path.into(),
             text: None,
         };
         Attached {
             reading: true,
+            there,
             ..Self::restored(part)
         }
     }
@@ -80,6 +85,28 @@ impl Attached {
             saved: part.saved.clone(),
             ..Self::restored(part.unread())
         }
+    }
+
+    /// A file of a message that was sent; `file` is what was read of its copy.
+    pub(super) fn sent(chip: &Chip, file: Option<Attachment>) -> Self {
+        // `Image 1`, or `File 2 · notes.txt`.
+        let name = chip.name.split(" · ").last().unwrap_or_default();
+        let Some(file) = file else {
+            return Attached {
+                reading: false,
+                note: Some("It could not be read. Attach it again.".into()),
+                ..Self::reading(Path::new(name), false)
+            };
+        };
+        let mut a = Self::loaded(file);
+        if let Part::File {
+            path,
+            text: Some(_),
+        } = &mut a.part
+        {
+            *path = name.into();
+        }
+        a
     }
 
     pub(super) fn loaded(file: Attachment) -> Self {
@@ -116,6 +143,8 @@ impl Default for Draft {
 pub(super) struct Composer {
     pub(super) draft: Draft,
     pub(super) outgoing: Vec<Entity<Outgoing>>,
+    /// The draft goes as soon as it can, and whether past the running turn.
+    pub(super) unsent: Option<bool>,
 }
 
 /// What was typed for a chat of another machine, by its mission, folder and tab: they stay when
@@ -124,3 +153,11 @@ pub(super) struct Composer {
 pub(super) struct HostDrafts(pub(super) HashMap<(ScopeId, String, String, u32), Composer>);
 
 impl Global for HostDrafts {}
+
+impl HostDrafts {
+    pub(super) fn key(chat: &Chat) -> (ScopeId, String, String, u32) {
+        let mission = chat.owner().map_or(MAIN, |(_, id)| id).to_owned();
+        let (scope, repo) = (chat.scope().clone(), chat.repo.clone());
+        (scope, mission, repo, chat.number)
+    }
+}

@@ -3,7 +3,7 @@
 use detached_core::plugins::{Plugin, State};
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use kit::basis::{Icon, On, column, initial, row};
-use kit::controls::{context_menu, item, menu, row_button};
+use kit::controls::{item, menu, row_button};
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::space;
 
@@ -79,24 +79,24 @@ impl Entry {
             None => self.row(),
         };
         let page = id.clone();
-        let row = row.on_click(move |_, w, cx| open(&page, w, cx));
-        let menu_id = SharedString::from(format!("page.menu.{id}"));
-        let row = context_menu(menu_id, row, move |_| {
-            let put = |name: &'static str, word: &'static str, shelf| {
-                let id = id.clone();
-                item(name, word).on_click(move |_, cx| order::put(&id, shelf, cx))
-            };
-            let kept = kept.map(|kept| match kept {
-                true => put("keep", "Move to More", Shelf::More),
-                false => put("keep", "Keep in the menu", Shelf::Menu),
+        let row = row
+            .on_click(move |_, w, cx| open(&page, w, cx))
+            .right_click(move |_| {
+                let put = |name: &'static str, word: &'static str, shelf| {
+                    let id = id.clone();
+                    item(name, word).on_click(move |_, cx| order::put(&id, shelf, cx))
+                };
+                let kept = kept.map(|kept| match kept {
+                    true => put("keep", "Move to More", Shelf::More),
+                    false => put("keep", "Keep in the menu", Shelf::Menu),
+                });
+                let hide = kept.is_some().then(|| put("hide", "Hide", Shelf::Off));
+                let customize = item("customize", "Customize menu")
+                    .on_click(|w, cx| actions::dispatch(w, cx, "menu.customize"));
+                (kept.into_iter().chain(hide))
+                    .chain([customize])
+                    .fold(menu(), kit::controls::Menu::item)
             });
-            let hide = kept.is_some().then(|| put("hide", "Hide", Shelf::Off));
-            let customize = item("customize", "Customize menu")
-                .on_click(|w, cx| actions::dispatch(w, cx, "menu.customize"));
-            (kept.into_iter().chain(hide))
-                .chain([customize])
-                .fold(menu(), kit::controls::Menu::item)
-        });
         div().relative().child(row).child(anchor)
     }
 }

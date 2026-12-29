@@ -229,6 +229,8 @@ pub(super) struct Transcript {
     earlier: Option<usize>,
     pub(super) items: Vec<At>,
     pub(super) rows: Vec<Row>,
+    /// What each row is of, whatever came before it.
+    keys: Vec<(u8, EntityId, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -434,12 +436,22 @@ impl ChatView {
         if chat.is_mirror() {
             self.outgoing
                 .retain(|entry| !entry.read(cx).in_transcript(chat, cx));
-            let on_way =
-                |entry: &&Entity<Outgoing>| entry.read(cx).status(chat, cx) != Status::Queued;
-            let on_way = self.outgoing.iter().filter(on_way).cloned().enumerate();
+            let on_way = self.on_way(cx).into_iter().enumerate();
             out.extend(on_way.map(|(i, entry)| Row::Outgoing(feed.len() + i, entry)));
         }
+        let key = |row: &Row| {
+            let kind = match row {
+                Row::Outgoing(_, entry) => return (0, entry.entity_id(), 0),
+                Row::Divider(_) => 1,
+                Row::Changes(_) => 2,
+                Row::Docs(_) => 3,
+                Row::Item(_) | Row::Answer(..) | Row::Work(..) => 4,
+            };
+            let (session, n) = feed[row.first()].0;
+            (kind, chat.sessions[session].entity_id(), n)
+        };
         let transcript = Rc::new(Transcript {
+            keys: out.iter().map(key).collect(),
             stamp,
             earlier: self.earlier,
             items: feed.into_iter().map(|(at, _)| at).collect(),
@@ -447,6 +459,21 @@ impl ChatView {
         });
         self.transcript = Some(transcript.clone());
         transcript
+    }
+
+    /// Tells the list only of the rows that came or went: the others keep their heights and place.
+    pub(super) fn place_rows(&mut self, now: &Rc<Transcript>) {
+        let before = self.placed.replace(now.clone());
+        let old = before.as_ref().map_or(&[][..], |t| &t.keys);
+        let new = &now.keys[..];
+        if old == new {
+            return;
+        }
+        let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let ends = old[start..].iter().rev().zip(new[start..].iter().rev());
+        let end = ends.take_while(|(a, b)| a == b).count();
+        self.list
+            .splice(start..old.len() - end, new.len() - start - end);
     }
 
     fn collect_item_focus(&self, at: At, cx: &App, specs: &mut Vec<FocusSpec>) {

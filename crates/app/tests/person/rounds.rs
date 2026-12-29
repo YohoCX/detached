@@ -84,6 +84,8 @@ impl Walk {
         self.me.press("Start a Council");
         self.me.press("Start");
         self.me.sees("Participants");
+        // One that is only prepared has no record yet, and is gone when the app closes.
+        self.me.sees_no("Preparing…");
         self.me.stands_still_for(700);
         self.broken = false;
     }

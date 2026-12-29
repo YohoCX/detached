@@ -161,6 +161,8 @@ pub(super) fn window_bounds(cx: &mut App) -> (WindowBounds, Option<DisplayId>) {
 /// Saves the window's place half a second after its last move, and when it closes.
 pub(super) struct Keeper {
     key: String,
+    /// The display of the saved place.
+    saved: String,
     last: Place,
     now: Option<Place>,
     opened: bool,
@@ -171,8 +173,10 @@ pub(super) struct Keeper {
 impl Keeper {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let key = workspace::own_key(KEY, cx);
+        let last = opening(&key, cx).0;
         Self {
-            last: opening(&key, cx).0,
+            saved: last.display.clone(),
+            last,
             key,
             now: None,
             opened: false,
@@ -253,8 +257,9 @@ impl Keeper {
             return;
         };
         // The system moves a window off a display that is gone; the saved place waits for it.
-        if displays(cx).iter().any(|d| d.uuid == self.last.display) {
+        if displays(cx).iter().any(|d| d.uuid == self.saved) {
             ui_state::set(&self.key, &now, cx);
+            self.saved = now.display.clone();
         }
         self.last = now;
     }
@@ -438,6 +443,35 @@ mod tests {
                     .update(cx, |_, window, _| window.remove_window())
                     .unwrap();
                 workspace::closed(id.unwrap(), cx);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_saved_place_waits_for_its_display_through_any_number_of_moves(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            ui_state::init(dir.path(), cx);
+            let there = displays(cx).remove(0).uuid;
+            let on = |display: &str, width| Place {
+                display: display.into(),
+                screen: rect(0., 0., 1920., 1080.),
+                bounds: rect(0., 0., width, 700.),
+                mode: Mode::Windowed,
+            };
+            let mut keeper = Keeper {
+                key: KEY.into(),
+                saved: "unplugged".into(),
+                last: on("unplugged", 900.),
+                now: None,
+                opened: true,
+                rest: Task::ready(()),
+                _subscriptions: std::array::from_fn(|_| Subscription::new(|| ())),
+            };
+            for width in [1000., 1100.] {
+                keeper.now = Some(on(&there, width));
+                keeper.save(cx);
+                assert!(ui_state::value(KEY, cx).is_none());
             }
         });
     }

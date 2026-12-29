@@ -95,7 +95,8 @@ impl ChatView {
         let folder = PathBuf::from(&self.session.read(cx).repo);
         let scope_id = self.session.read(cx).scope().clone();
         let part = label.to_string();
-        let answer = answer_text(self.session.read(cx).sessions[pos.at.0].read(cx), pos.at.1);
+        let session = self.session.read(cx).sessions[pos.at.0].clone();
+        let answer = move |cx: &App| answer_text(session.read(cx), pos.at.1);
         let (click_part, click_answer, click_md) = (part.clone(), answer.clone(), md.clone());
         let mut row = self
             .row(pos.i, label)
@@ -109,7 +110,7 @@ impl ChatView {
                 if !handled {
                     cx.stop_propagation();
                     show_menu(
-                        copy_menu(click_part.clone(), click_answer.clone()),
+                        copy_menu(click_part.clone(), click_answer(cx)),
                         e.position,
                         window,
                         cx,
@@ -138,7 +139,7 @@ impl ChatView {
                                     cx,
                                 )
                             })
-                            .unwrap_or_else(|| copy_menu(part.clone(), answer.clone()));
+                            .unwrap_or_else(|| copy_menu(part.clone(), answer(cx)));
                         show_menu(menu, at, window, cx);
                         cx.stop_propagation();
                     }

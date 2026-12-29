@@ -354,7 +354,12 @@ pub(super) fn validate_tracker(
 ) {
     match &tracker.run {
         None => push(problems, "tracker.run", "[tracker] needs run"),
-        Some(run) => check_argv("tracker.run", run, has_binary, files, links, problems),
+        Some(run) => {
+            check_argv("tracker.run", run, has_binary, files, links, problems);
+            if let Err(e) = check_runner(run, "[tracker]") {
+                push(problems, "tracker.run", e.to_string());
+            }
+        }
     }
 }
 

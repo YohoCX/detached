@@ -2578,3 +2578,56 @@ fn agents_query_loads_installed_agents_models_and_limits(cx: &mut TestAppContext
         (Some(false), Some("Not logged in"))
     );
 }
+
+#[gpui::test]
+fn watches_can_be_listed_for_the_asking_session_and_stopped(cx: &mut TestAppContext) {
+    use detached_core::host::WatchAct;
+    use detached_core::inbox::Store;
+
+    let (_dir, _forge, a, _) = boot(cx);
+    let who = |id: &str| Identity {
+        session: Some(id.into()),
+        ..Identity::of(Kind::Chat, &a)
+    };
+    let (who_a, who_b) = (who("chat-a"), who("chat-b"));
+    let start = WatchAct {
+        repo: Some(a.clone()),
+        ..WatchAct::default()
+    };
+    cx.update(|cx| {
+        inbox::watch(cx, "chat-a", &who_a, &start).unwrap();
+        inbox::watch(cx, "chat-b", &who_b, &start).unwrap();
+    });
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let store = Store::open(&core).unwrap();
+    wait_until(cx, |_| store.load().unwrap().watches.len() == 2);
+
+    let listed = ask(cx, &who_a, "{ watches { id repo target } }");
+    assert!(listed.get("errors").is_none(), "{listed}");
+    let rows = listed["data"]["watches"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["repo"], a);
+    assert_eq!(rows[0]["target"], "pipeline");
+    let id = rows[0]["id"].as_str().unwrap().to_owned();
+
+    let stop: WatchAct = serde_json::from_value(json!({"stop": id})).unwrap();
+    assert!(
+        cx.update(|cx| inbox::watch(cx, "chat-b", &who_b, &stop))
+            .is_err()
+    );
+    cx.update(|cx| inbox::watch(cx, "chat-a", &who_a, &stop))
+        .unwrap();
+
+    assert_eq!(
+        ask(cx, &who_a, "{ watches { id } }")["data"]["watches"],
+        json!([])
+    );
+    assert_eq!(
+        ask(cx, &who_b, "{ watches { id } }")["data"]["watches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    wait_until(cx, |_| store.load().unwrap().watches.len() == 1);
+}

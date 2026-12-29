@@ -397,15 +397,6 @@ pub struct Found {
     pub at: i64,
 }
 
-impl Found {
-    /// The earlier finding its verifier ruled it the same issue as.
-    pub fn same(&self) -> Option<&String> {
-        let r = self.verdict.as_ref()?.0.same_as.as_deref()?;
-        let n: usize = r.strip_prefix('e')?.parse().ok()?;
-        self.earlier.get(n.checked_sub(1)?)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Idea {
     pub id: String,
@@ -655,6 +646,7 @@ impl State {
                 .unwrap_or_default(),
             title: f.finding.title.clone(),
             body: f.finding.body.clone(),
+            said: f.said().into(),
             fix: f.finding.fix.clone().unwrap_or_default(),
             sources,
             verdict: Some(verdict(f)),

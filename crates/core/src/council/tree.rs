@@ -11,7 +11,10 @@ use crate::git::runner::{self, Cred, Kind, Opts, out};
 use crate::git::{locked, worktree};
 use crate::state::AppState;
 
+mod end;
 mod merge;
+use end::ahead;
+pub use end::{Left, finish, leave};
 pub(super) use merge::merge_at;
 pub use merge::{discard, merge};
 
@@ -96,42 +99,6 @@ pub fn prune(core: &AppState, run: &str) {
     let root = trusted_root(core, run);
     _ = fs::remove_dir(root.join("finders"));
     _ = fs::remove_dir(root);
-}
-
-/// What a run's end leaves of a finder.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Left {
-    /// No commits and no changes: worktree and branch removed.
-    Nothing,
-    /// Commits and a clean tree: the branch kept.
-    Branch,
-    /// Uncommitted changes: the worktree and the branch kept.
-    Dirty,
-}
-
-/// A finder's tree at the run's end, against the subject's `sha`.
-pub fn finish(core: &AppState, repo: &Path, path: &Path, branch: &str, sha: &str) -> Result<Left> {
-    let env = core.env();
-    let dirty = !out(
-        &env,
-        path,
-        &["status", "--porcelain", "--untracked-files=all"],
-        Kind::Read,
-    )?
-    .trim()
-    .is_empty();
-    if dirty {
-        return Ok(Left::Dirty);
-    }
-    let head = out(&env, path, &["rev-parse", "HEAD"], Kind::Read)?;
-    remove(core, repo, path)?;
-    if head.trim() != sha {
-        return Ok(Left::Branch);
-    }
-    locked(core, repo, || {
-        worktree::hookless(&env, repo, &["branch", "-D", branch])
-    })?;
-    Ok(Left::Nothing)
 }
 
 /// A worktree's own state for the verifiers' check: HEAD, the index's entries and the status with
@@ -662,12 +629,27 @@ mod tests {
             ["idle", "work", "dirty"].map(|w| finder(st, &repo, "run1", w, &sha).unwrap());
         sb.commit(&work, "b.txt", "b\n", "work");
         fs::write(dirty.join("c.txt"), "c").unwrap();
+        // On its branch, then back at the start: the branch holds the commit.
+        let (back, b4) = finder(st, &repo, "run1", "back", &sha).unwrap();
+        sb.commit(&back, "e.txt", "e\n", "back");
+        sb.git(&back, &["switch", "-q", "--detach", &sha]);
+        // No branch holds this one.
+        let (loose, b5) = finder(st, &repo, "run1", "loose", &sha).unwrap();
+        sb.git(&loose, &["switch", "-q", "--detach"]);
+        sb.commit(&loose, "g.txt", "g\n", "loose");
+        assert_eq!(finish(st, &repo, &back, &b4, &sha).unwrap(), Left::Branch);
+        assert_eq!(finish(st, &repo, &loose, &b5, &sha).unwrap(), Left::Dirty);
         assert_eq!(finish(st, &repo, &idle, &b1, &sha).unwrap(), Left::Nothing);
         assert_eq!(finish(st, &repo, &work, &b2, &sha).unwrap(), Left::Branch);
         assert_eq!(finish(st, &repo, &dirty, &b3, &sha).unwrap(), Left::Dirty);
         let branches = sb.git(&repo, &["branch", "--format=%(refname:short)"]);
         assert!(!branches.contains("idle") && branches.contains(&b2) && branches.contains(&b3));
         assert!(!idle.exists() && !work.exists() && dirty.exists());
+        for (tree, branch, file) in [(&dirty, &b3, "c.txt"), (&loose, &b5, "g.txt")] {
+            let e = merge(st, &repo, "main", branch).unwrap_err().to_string();
+            assert!(e.contains("is not on its branch"), "{e}");
+            assert!(tree.join(file).exists());
+        }
         merge(st, &repo, "main", &b2).unwrap();
         assert!(
             sb.path("r/b.txt").is_file(),
@@ -678,7 +660,8 @@ mod tests {
         let e = merge(st, &repo, "main", &second.1).unwrap_err();
         assert!(e.to_string().contains("not a fast-forward"));
         discard(st, &repo, &b3).unwrap();
-        assert!(!dirty.exists());
+        discard(st, &repo, &b5).unwrap();
+        assert!(!dirty.exists() && !loose.exists());
         remove(st, &repo, &pin).unwrap();
         assert!(!pin.exists());
     }

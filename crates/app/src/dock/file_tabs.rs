@@ -6,6 +6,8 @@ use kernel::doc::Doc;
 use kernel::own::{own, owned};
 use kernel::workspace::Workspace;
 
+use crate::pages;
+
 use super::held::{self, Held};
 use super::{DocTab, Layouts, doc_kind, hooks, layout_key, panes, tool_doc};
 
@@ -70,7 +72,8 @@ fn show(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) -> Option<Entit
     let found = tabs.iter().position(same);
     let looks = |t: &Entity<DocTab>| {
         let t = t.read(cx);
-        !keep && kind.preview() && t.doc.kind() == doc.kind() && !t.keep && !t.unsaved(cx)
+        let free = !t.keep && !t.unsaved(cx) && !t.runs(cx);
+        !keep && kind.preview() && t.doc.kind() == doc.kind() && free
     };
     let at = found.or_else(|| tabs.iter().position(looks));
     let at = match at {
@@ -145,18 +148,11 @@ fn strip(window: &mut Window, cx: &mut App) -> (Vec<Entity<DocTab>>, usize) {
     (tabs, at)
 }
 
-/// Goes to a file next to the one in sight; false when the files do not have the keyboard.
-pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
-    if !has_keyboard(cx) {
-        return false;
-    }
-    let (tabs, at) = strip(window, cx);
-    if tabs.len() < 2 {
-        return false;
-    }
-    let at = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
-    select_file(&tabs[at], window, cx);
-    true
+/// The files that have the keyboard; none when their page is not in front.
+pub(super) fn at_hand(window: &mut Window, cx: &mut App) -> Option<(Vec<Entity<DocTab>>, usize)> {
+    let doc = file(cx).filter(|_| has_keyboard(cx))?.read(cx).doc.clone();
+    let here = pages::is_open(pages::MISSION, window, cx) || hooks::on_file_page(&doc, window, cx);
+    here.then(|| strip(window, cx))
 }
 
 /// Moves the file in sight one place along its strip; false when the files do not have the keyboard.
@@ -209,8 +205,10 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
         if was_shown && let Some(area) = super::current_area(cx) {
             panes::changed(&area, cx);
         }
-        if focused {
+        if focused && file(cx).is_some() {
             focus_file(window, cx);
+        } else if focused && crate::pages::is_open(crate::pages::MISSION, window, cx) {
+            super::place::focus_panel(window, cx);
         }
         window.refresh();
     }

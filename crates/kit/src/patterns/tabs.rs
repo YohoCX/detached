@@ -84,6 +84,7 @@ pub struct Tabs {
     id: ElementId,
     tabs: Vec<Tab>,
     picked: usize,
+    fit: bool,
     on_pick: OnTab,
     on_close: Option<OnTab>,
     on_again: Option<OnTab>,
@@ -97,6 +98,7 @@ pub fn tabs(id: impl Into<ElementId>, tabs: impl IntoIterator<Item = Tab>) -> Ta
         id: id.into(),
         tabs: tabs.into_iter().collect(),
         picked: 0,
+        fit: false,
         on_pick: Rc::new(|_, _, _| {}),
         on_close: None,
         on_again: None,
@@ -108,6 +110,12 @@ pub fn tabs(id: impl Into<ElementId>, tabs: impl IntoIterator<Item = Tab>) -> Ta
 impl Tabs {
     pub fn picked(mut self, n: usize) -> Self {
         self.picked = n;
+        self
+    }
+
+    /// Names are cut before a tab leaves the strip.
+    pub fn fit(mut self) -> Self {
+        self.fit = true;
         self
     }
 
@@ -173,6 +181,7 @@ impl RenderOnce for Tabs {
                 let (pick, again) = (self.on_pick.clone(), self.on_again.clone());
                 let (id, title) = (tab.id.clone(), tab.title.clone());
                 let face = face(tab, ix == picked, cx)
+                    .when(self.fit, |b| b.flex_initial().min_w_0().overflow_hidden())
                     .aria_position_in_set(ix + 1)
                     .aria_size_of_set(n)
                     .focusable(ix == picked)
@@ -266,7 +275,7 @@ fn face(tab: Tab, picked: bool, cx: &App) -> Base {
         .when_some(tab.tip, |b, t| b.tooltip(tip(t)))
         .when(tab.passing, |b| b.italic())
         .child(target(None, Some(tab.title)))
-        .child(div().max_w(width::tag()).child(title))
+        .child(div().min_w_0().max_w(width::tag()).child(title))
         .children(tab.count.map(|n| tiny(n.to_string()).faint()))
         .children(tab.waits.map(|why| dot(Tone::Waits, why)))
 }

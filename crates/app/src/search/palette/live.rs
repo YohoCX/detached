@@ -1,6 +1,5 @@
 //! Background loads for Search Everywhere merge requests and saved chat words.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use detached_core::types::{MrFilter, RepoInfo};
@@ -61,7 +60,6 @@ impl Palette {
         self.chats = Some(ChatSearch {
             query,
             matches: None,
-            older: false,
             _load: cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
@@ -73,14 +71,7 @@ impl Palette {
                         && let Some(search) = &mut this.chats
                         && search.query == asked
                     {
-                        match found {
-                            Ok(ids) => search.matches = Some(ids.into_iter().collect()),
-                            Err(e) if e.to_string() == kernel::calls::OLDER => {
-                                search.older = true;
-                                search.matches = Some(HashSet::new());
-                            }
-                            Err(_) => search.matches = Some(HashSet::new()),
-                        }
+                        search.matches = Some(found.unwrap_or_default().into_iter().collect());
                         cx.notify();
                     }
                 });
@@ -95,7 +86,7 @@ impl Palette {
             kernel::forge::loaded_mrs(cx, w.scope().id(), &repo)
                 .into_iter()
                 .map(move |mr| Item::Mr {
-                    title: format!("{} {}", kernel::forge::number(&mr), mr.title),
+                    title: format!("{} {}", mr.label(), mr.title),
                     repo: repo.clone(),
                     number: mr.number,
                 })

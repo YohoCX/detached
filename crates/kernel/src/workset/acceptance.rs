@@ -48,7 +48,15 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
         .iter()
         .flat_map(|m| [&m.repo, &m.path])
         .flat_map(|p| {
-            [On::Status, On::Head, On::Refs, On::Fetched, On::MrRemote].map(|on| on(p.clone()))
+            [
+                On::Status,
+                On::Head,
+                On::Refs,
+                On::Fetched,
+                On::MrRemote,
+                On::ProcessDefinitions,
+            ]
+            .map(|on| on(p.clone()))
         })
         .collect();
     let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));
@@ -72,6 +80,21 @@ pub struct Run {
     pub results: Vec<(Selection, Action, Outcome)>,
     #[serde(default)]
     pub drafts: HashMap<String, Draft>,
+    /// The messages that are written again, for when no new one comes.
+    #[serde(skip)]
+    replaced: HashMap<String, draft::Message>,
+    /// How many have ended; an older machine does not count them.
+    #[serde(default)]
+    pub ended: u64,
+}
+
+impl Run {
+    fn put_back(&mut self, checkout: &str) {
+        match self.replaced.remove(checkout) {
+            Some(was) => _ = self.drafts.insert(checkout.into(), Draft::Ready(was)),
+            None => _ = self.drafts.remove(checkout),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -144,7 +167,10 @@ pub(crate) fn start_draft(
     let core = crate::core(cx).clone();
     let op = core.ops.id();
     run.update(cx, |r, cx| {
-        r.drafts.insert(checkout.clone(), Draft::Running(op));
+        let was = r.drafts.insert(checkout.clone(), Draft::Running(op));
+        if let Some(Draft::Ready(message)) = was {
+            r.replaced.insert(checkout.clone(), message);
+        }
         cx.notify();
     });
     cx.global_mut::<Runs>();
@@ -195,10 +221,11 @@ pub(crate) fn start_draft(
                     }
                     match result {
                         Ok(message) => {
+                            r.replaced.remove(&checkout);
                             r.drafts.insert(checkout, Draft::Ready(message));
                         }
                         Err(error) => {
-                            r.drafts.remove(&checkout);
+                            r.put_back(&checkout);
                             cx.notify();
                             return Err(error);
                         }
@@ -217,7 +244,7 @@ pub(crate) fn cancel_draft(cx: &mut App, scope: &ScopeId, id: &str, checkout: &s
     run(cx, scope, id).update(cx, |r, cx| {
         if matches!(r.drafts.get(checkout), Some(Draft::Running(current)) if *current == op) {
             Activity::cancel_op(op, cx);
-            r.drafts.remove(checkout);
+            r.put_back(checkout);
             cx.notify();
         }
     });
@@ -235,6 +262,17 @@ fn busy(cx: &App, workspace: &str, id: &str, rows: &[Selection]) -> bool {
                     .iter()
                     .any(|r| s.spec.repo == r.checkout || s.spec.extra_dirs.contains(&r.checkout)))
     })
+}
+
+fn held(cx: &App, ws: &str, id: &str, rows: &[Selection], action: &Action) -> Option<String> {
+    if busy(cx, ws, id, rows) {
+        return Some("Wait for the mission's agents to finish.".into());
+    }
+    // A rebase under a task would have it bring the old commits in again.
+    let task = session::plan::at_work(cx, id, None).filter(|_| matches!(action, Action::Rebase))?;
+    Some(format!(
+        "A worker is on the task \"{task}\". Let it end first."
+    ))
 }
 
 pub(crate) fn start(
@@ -255,10 +293,8 @@ pub(crate) fn start(
     if run.read(cx).running {
         return Task::ready(Err(Error::Other("The last step still runs.".into())));
     }
-    if busy(cx, &workspace, &id, &rows) {
-        return Task::ready(Err(Error::Other(
-            "Wait for the mission's agents to finish.".into(),
-        )));
+    if let Some(why) = held(cx, &workspace, &id, &rows, &action) {
+        return Task::ready(Err(Error::Other(why)));
     }
     run.update(cx, |r, cx| {
         r.running = true;
@@ -312,11 +348,13 @@ pub(crate) fn start(
                     }
                     if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
                         invalidate::status_in(cx, &scope, &row.repo).detach();
-                        if let Some(target) =
-                            row.target_checkout().filter(|p| *p != row.repo.as_str())
-                        {
+                        let target = row.target_checkout().filter(|p| *p != row.repo.as_str());
+                        if let Some(target) = target {
                             invalidate::status_in(cx, &scope, target).detach();
                         }
+                    }
+                    if let Outcome::Published(Ok(mr)) = outcome {
+                        crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
                     }
                     if matches!(outcome, Outcome::Published(_)) {
                         invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());
@@ -347,6 +385,7 @@ pub(crate) fn start(
                         r.results.push((row, action, outcome));
                     }
                     r.running = false;
+                    r.ended += 1;
                     cx.notify();
                 });
                 cx.global_mut::<Runs>();
@@ -399,6 +438,22 @@ mod tests {
                 matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web)
             );
         });
+    }
+
+    #[test]
+    fn a_message_written_again_stands_until_the_new_one_comes() {
+        let was: draft::Message = serde_json::from_value(serde_json::json!({
+            "staged": { "tree": "1", "head": "2" }, "text": "Mend it", "stale": true,
+        }))
+        .unwrap();
+        let mut run = Run::default();
+        run.drafts.insert("api".into(), Draft::Running(1));
+        run.replaced.insert("api".into(), was.clone());
+        run.put_back("api");
+        assert!(run.drafts.get("api") == Some(&Draft::Ready(was)));
+        run.drafts.insert("web".into(), Draft::Running(2));
+        run.put_back("web");
+        assert!(!run.drafts.contains_key("web"));
     }
 
     #[gpui::test]
@@ -617,6 +672,17 @@ mod tests {
         assert_eq!(results, cx.read(|cx| host_result.read(cx).results.clone()));
         assert!(matches!(results[0].2, Outcome::Merged));
         assert!(matches!(results[1].2, Outcome::Failed(_)));
+        // The same failure once more is told as soon as it is there.
+        let (tx, told) = std::sync::mpsc::channel();
+        let from = client.executor().now();
+        client.update(|cx| {
+            let rows = vec![rows[1].clone()];
+            let again =
+                crate::workset::requests::open_requests(cx, &scope, &set.id, rows, Action::Merge);
+            crate::spawn(cx, async move |_| _ = tx.send(again.await.is_ok())).detach();
+        });
+        wait_until(&mut client, |_| told.try_recv().is_ok());
+        assert!(client.executor().now() - from < Duration::from_secs(5));
         let task = cx.update(|cx| {
             let core = crate::core(cx).clone();
             blocking::run(cx, move || {

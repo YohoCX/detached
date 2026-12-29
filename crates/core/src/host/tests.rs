@@ -60,7 +60,7 @@ fn backtick_calls(text: &str) -> Vec<&str> {
 #[test]
 fn the_cookbook_s_actions_exist_with_their_required_args() {
     let schema_of = |role: Role, name: &Value| {
-        let listed = tools(role);
+        let listed = tools(role, None);
         let act = listed["tools"]
             .as_array()
             .unwrap()
@@ -129,7 +129,12 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
                     );
                 }
             }
-            serde_json::from_value::<Act>(call).unwrap_or_else(|e| panic!("{source}: {block}{e}"));
+            let act: Act =
+                serde_json::from_value(call).unwrap_or_else(|e| panic!("{source}: {block}{e}"));
+            if let Act::Forge(act) = act {
+                let whole = act.op != ForgeOp::RetryJob || act.pipeline.is_some();
+                assert!(whole, "{source}: {block} lacks pipeline");
+            }
         }
         for name in backtick_calls(text) {
             let exists = roles.iter().any(|&r| schema_of(r, &json!(name)).is_some());
@@ -139,7 +144,7 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
     assert!(total_blocks > 10);
     assert_eq!(backtick_calls("use `work`(a) not `x` (b)"), vec!["work"]);
 
-    let listed = tools(Role::Mission);
+    let listed = tools(Role::Mission, None);
     let read = listed["tools"][0]["description"].as_str().unwrap();
     let act = listed["tools"][1]["description"].as_str().unwrap();
     for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
@@ -162,7 +167,7 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
 
 #[test]
 fn assemble_lists_its_schema_and_passes_the_requested_branch_overrides() {
-    let tools = server(|call| match call {
+    let tools = server_as(Role::Session, |call| match call {
         Call::Act(act @ Act::Assemble(_)) => Ok(json!(act)),
         _ => Err("Expected assemble".into()),
     });
@@ -477,7 +482,7 @@ fn a_council_act_names_its_subject() {
         (depth, &["src".to_string()][..], &["bugs".to_string()][..])
     );
     assert!(act(json!({"mode": "gate", "over": {"mr": 7}, "depth": "huge"})).is_err());
-    let listed = tools(Role::Chat);
+    let listed = tools(Role::Chat, None);
     let schemas = &listed["tools"][1]["inputSchema"]["properties"]["args"]["anyOf"];
     let council = (schemas.as_array().unwrap().iter())
         .find(|s| s["properties"].get("intent").is_some())
@@ -888,7 +893,7 @@ fn work_accepts_optional_plugins() {
     let Act::Work(w) = work else { panic!() };
     assert_eq!(w.plugins, Some(vec!["outline".into(), "sentry".into()]));
 
-    let listed = tools(Role::Session);
+    let listed = tools(Role::Session, None);
     let act = &listed["tools"][1]["inputSchema"]["properties"];
     let names = act["action"]["enum"].as_array().unwrap();
     let i = names.iter().position(|n| n == "work").unwrap();
@@ -919,7 +924,7 @@ fn plans_and_briefs_are_offered_to_nobody_and_still_read() {
         Role::Worker,
         Role::Step,
     ] {
-        let listed = tools(role).to_string();
+        let listed = tools(role, None).to_string();
         for word in ["loop", "\"mission\"", "requestId", "brief to approve"] {
             assert!(!listed.contains(word), "{role:?} hears of {word}");
         }
@@ -1263,4 +1268,88 @@ fn http_sse_delivers_list_changed_buffered_before_get() {
     assert_eq!(ev.trim(), "event: message");
     let note: Value = serde_json::from_str(data.trim().strip_prefix("data: ").unwrap()).unwrap();
     assert_eq!(note["method"], "notifications/tools/list_changed");
+}
+
+#[test]
+fn unknown_fields_are_refused_by_name_on_every_act() {
+    let cases = [
+        (
+            "report_finding",
+            "endLine",
+            json!({"severity": "major", "class": "correctness", "title": "t", "body": "b", "file": "a.rs", "line": 1, "quote": "q", "lenses": [], "endLine": 5}),
+        ),
+        (
+            "report_verdict",
+            "sameAs",
+            json!({"finding": "f1", "verdict": "confirmed", "quote": "q", "sameAs": "f0"}),
+        ),
+        (
+            "report_group",
+            "group",
+            json!({"ids": ["f1"], "group": "g"}),
+        ),
+        (
+            "report_outcome",
+            "extra",
+            json!({"recommend": "accept", "accept": "a", "decline": "d", "defer": "f", "ask_author": "q", "split": "s", "duplicate": "n", "extra": 1}),
+        ),
+        (
+            "report_synthesis",
+            "summary",
+            json!({"recommendation": "r", "why": "w", "summary": "s"}),
+        ),
+        (
+            "report_idea",
+            "summary",
+            json!({"title": "t", "body": "b", "summary": "s"}),
+        ),
+        (
+            "report_rank",
+            "score",
+            json!({"idea": "i", "value": 3, "cost": 2, "reason": "r", "score": 5}),
+        ),
+        (
+            "done",
+            "summary",
+            json!({"nothing_found": true, "summary": "ok"}),
+        ),
+        (
+            "proc",
+            "process",
+            json!({"op": "start", "name": "dev", "process": "dev"}),
+        ),
+        (
+            "send",
+            "replyTo",
+            json!({"to": "a", "text": "hi", "replyTo": "1"}),
+        ),
+        ("watch", "name", json!({"name": "dev"})),
+        (
+            "council",
+            "model",
+            json!({"mode": "review", "over": {"mr": 7}, "model": "opus"}),
+        ),
+        ("assemble", "base", json!({"repos": [], "base": "main"})),
+        (
+            "assemble",
+            "base_branch",
+            json!({"repos": [{"repo": "/a", "base_branch": "main"}]}),
+        ),
+    ];
+    for (action, bad, args) in cases {
+        let err = serde_json::from_value::<Act>(json!({"action": action, "args": args}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(bad),
+            "{action} refused without naming {bad}: {err}"
+        );
+    }
+    let council = json!({"action": "council", "args": {
+        "mode": "review",
+        "over": {"mr": 7},
+        "agent": {"provider": "claude", "model": "opus"},
+        "agents": {"verifier": {"model": "sonnet"}},
+    }});
+    assert!(serde_json::from_value::<Act>(council).is_ok());
 }

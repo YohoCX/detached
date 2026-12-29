@@ -52,16 +52,21 @@ pub(super) fn act_text(act: &Act, cx: &App) -> String {
         }
         Act::AskLead(ask) => format!("Asked the lead: {}", ask.question),
         Act::Send(m) => format!("To {}: {}", crate::chat::name_of(&m.to, cx), m.text),
-        Act::Watch(w) => match &w.process {
-            Some(p) => format!(
-                "Watching the process {p} in {}",
-                w.repo.as_deref().unwrap_or_default()
-            ),
-            None => format!(
-                "Watching the pipeline in {}",
-                w.repo.as_deref().unwrap_or_default()
-            ),
-        },
+        Act::Watch(w) => {
+            if let Some(id) = &w.stop {
+                format!("Stopped watch {id}")
+            } else if let Some(p) = &w.process {
+                format!(
+                    "Watching the process {p} in {}",
+                    w.repo.as_deref().unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "Watching the pipeline in {}",
+                    w.repo.as_deref().unwrap_or_default()
+                )
+            }
+        }
         Act::Forge(f) => {
             let target = if let Some(mr) = f.mr {
                 format!(" MR #{mr}")

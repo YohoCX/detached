@@ -12,8 +12,9 @@ use crate::council::tree::check_prefix;
 use crate::docs::Docs;
 use crate::env::Env;
 use crate::error::{Error, Result};
+use crate::git::branches::unheld;
 use crate::git::runner::{Kind, out};
-use crate::git::worktree::{self, Steps, all_linked, hookless};
+use crate::git::worktree::{self, Steps, all_linked, hookless, hookless_checkout};
 use crate::git::{arg, compare, locked, status};
 use crate::processes::{self, Agents, gate};
 use crate::sessions::worker_checkout;
@@ -60,7 +61,7 @@ pub fn open(
             Some(_) => args.extend([&*path, &branch]),
             None => args.extend(["--no-track", "-b", &branch, &*path, &head]),
         }
-        hookless(&env, &home, &args)?;
+        hookless_checkout(core, &home, &args, kept.as_ref().unwrap_or(&head))?;
         match kept {
             Some(kept) => out(&env, &home, &["merge-base", &kept, &head], Kind::Read),
             None => Ok(head),
@@ -100,7 +101,7 @@ fn on_branch(status: &RepoStatus, repo: &str) -> Result<(String, String)> {
 }
 
 /// The checkout a worker opens in; its agent settings count as trusted when they are the ones the
-/// mission's checkout is trusted with.
+/// mission's checkout or its main repository is trusted with.
 pub fn checkout(
     core: &AppState,
     (workspace, session): (&str, &str),
@@ -108,13 +109,10 @@ pub fn checkout(
     tree: &str,
 ) -> Result<(RepoInfo, Project, bool)> {
     let info = worker_checkout(core, workspace, session, home)?;
-    let env = core.env();
-    let (from, own) = (
-        trust::project(&env, Path::new(home))?,
-        trust::project(&env, Path::new(tree))?,
-    );
-    let trusted = trust::trusted(&core.config_dir, tree, &own)
-        || (own.key == from.key && trust::trusted(&core.config_dir, home, &from));
+    let own = trust::project(&core.env(), Path::new(tree))?;
+    let trusted = [Some(home), info.worktree_of.as_deref()]
+        .iter()
+        .any(|main| trust::trusted_worktree(core, tree, *main, &own));
     let info = RepoInfo {
         path: tree.into(),
         ..info
@@ -417,53 +415,93 @@ pub fn deliver(
     }
 }
 
-/// Removes a task's worktree, and its branch once nothing on it is missing from the mission's.
-pub fn remove(core: &AppState, run: &Run) -> Result<()> {
+/// Says where the work of a task is that did not come into the mission.
+pub fn stays(task: &str, branch: &str) -> String {
+    format!("{task}: its work was not brought in, it is on {branch}.")
+}
+
+/// Removes a task's worktree, and its branch once nothing on it is missing elsewhere. Returns the
+/// branches that hold work of its own still.
+pub fn remove(core: &AppState, run: &Run) -> Result<Vec<String>> {
     if run.tree.is_empty() {
-        return Ok(());
+        return Ok(vec![]);
     }
     let (env, home, tree) = (core.env(), Path::new(&run.home), Path::new(&run.tree));
     let repo = match (home.exists(), tree.exists()) {
         (true, _) => home.to_path_buf(),
         (false, true) => crate::git::git_common_dir(&env, tree)?,
-        _ => return Ok(()),
+        _ => return Ok(vec![]),
     };
-    let branch = format!("refs/heads/{}", run.branch);
     locked(core, &repo, || {
+        let mut branches = vec![run.branch.clone()];
         if tree.exists() {
             if !status::status(&env, tree)?.changes.is_empty() {
                 hookless(&env, tree, &["add", "-A"])?;
-                let args = [
+                let mut args = vec![];
+                if out(&env, tree, &["var", "GIT_COMMITTER_IDENT"], Kind::Read).is_err() {
+                    args = vec![
+                        "-c",
+                        "user.name=Detached",
+                        "-c",
+                        "user.email=detached@local",
+                    ];
+                }
+                args.extend([
                     "commit",
                     "--no-gpg-sign",
                     "-qm",
                     "Unfinished work of a task",
-                ];
+                ]);
                 hookless(&env, tree, &args)?;
             }
+            let head = worktree::sha(&env, tree, "HEAD")?;
+            if unheld(&env, &repo, &head, &run.base)? > 0 {
+                let name = format!("{}-{}", run.branch, &head[..8]);
+                hookless(&env, &repo, &["branch", &name, &head])?;
+                branches.push(name);
+            }
+            core.leaving(tree);
             hookless(&env, &repo, &["worktree", "remove", "--force", &run.tree])?;
         }
-        let Ok(head) = worktree::sha(&env, &repo, &branch) else {
-            return Ok(());
-        };
-        let landed = head == run.base
-            || worktree::sha(&env, &repo, "HEAD")
-                .and_then(|to| ancestor(&env, &repo, &head, &to))
-                .unwrap_or(false);
-        if landed {
-            hookless(&env, &repo, &["branch", "-D", &run.branch])?;
+        let mut kept = vec![];
+        for branch in branches {
+            let Ok(head) = worktree::sha(&env, &repo, &format!("refs/heads/{branch}")) else {
+                continue;
+            };
+            let others = format!("--exclude={branch}");
+            if head == run.base || unheld(&env, &repo, &head, &others)? == 0 {
+                hookless(&env, &repo, &["branch", "-D", &branch])?;
+            } else {
+                kept.push(branch);
+            }
         }
-        Ok(())
+        Ok(kept)
     })
 }
 
-/// Removes the worktrees of every task of a mission that goes.
-pub fn remove_all(core: &AppState, workspace: &str, session: &str) -> Result<()> {
+/// How many worktrees of a mission's tasks are there.
+pub(in crate::sessions) fn count(core: &AppState, workspace: &str, session: &str) -> Result<usize> {
+    let list = list(core, workspace, session)?;
+    let runs = list.tasks.iter().filter_map(|t| t.run.as_ref());
+    let there = |run: &&Run| !run.tree.is_empty() && Path::new(&run.tree).exists();
+    Ok(runs.chain(&list.over).filter(there).count())
+}
+
+/// `remove` for the tasks of a mission that goes, or for those of its checkout `home` alone.
+pub fn remove_all(
+    core: &AppState,
+    workspace: &str,
+    session: &str,
+    home: Option<&str>,
+) -> Result<Vec<String>> {
     let list = list(core, workspace, session)?;
     let open = list.tasks.iter().filter_map(|t| t.run.as_ref());
+    let mut kept = vec![];
     for run in open.chain(&list.over) {
-        remove(core, run)?;
+        if home.is_none_or(|home| home == run.home) {
+            kept.extend(remove(core, run)?);
+        }
     }
     _ = std::fs::remove_dir(trees(core, session));
-    Ok(())
+    Ok(kept)
 }

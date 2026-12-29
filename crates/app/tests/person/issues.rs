@@ -8,7 +8,7 @@ use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::plugins::{self, Plugin, Scope};
 use detached_core::testutil::fake_tracker;
 use detached_forge_fake::{Forge, JiraSeed, Seed};
-use gpui_kit::{point, px};
+use gpui_kit::{ElementId, SharedString, point, px};
 use serde_json::json;
 
 use crate::common;
@@ -110,10 +110,89 @@ everywhere!(an_issue_goes_from_the_list_into_work, |place| {
     me.press_line("github");
     me.sees("What should we work on in github?");
     me.finds_written("Allow jumping straight");
+    me.goes_to("Home");
+    me.press_field("Message");
+    me.types("Half a task");
+    me.finds_written("Half a task");
     me.goes_to("Issues");
     me.press_by("Branch", "Start a mission");
     me.sees("From an issue");
+    me.finds_written("Half a task");
+    me.finds_written("DET-102");
 });
+
+everywhere!(
+    an_issue_is_not_asked_about_where_nothing_is_written,
+    |place| {
+        let (me, _tracker) = &mut issues(place, |_| ());
+        me.goes_to("Repositories");
+        me.menu_of("github");
+        me.press("Read only");
+        me.goes_to("Issues");
+        me.press("Fix login timeout");
+        me.press("Ask agent");
+        me.sees("What should we work on in gitlab?");
+        me.finds_written("Fix login timeout");
+    }
+);
+
+#[test]
+fn an_issue_that_comes_while_a_mission_starts_waits_for_the_next_one() {
+    let (me, _tracker) = &mut issues(Place::Here, |_| ());
+    me.press("Fix login timeout");
+    me.sees("Ask agent");
+    me.goes_to("Home");
+    me.press_field("Message");
+    me.types("fake: say It began");
+    me.comes_to_rest();
+    let busy = me.has_no_free_thread();
+    me.key("enter");
+    me.goes_to("Issues");
+    me.press("Ask agent");
+    drop(busy);
+    me.hears("It began");
+    me.goes_to("Home");
+    me.finds_written("Fix login timeout");
+    assert_eq!(me.stands_still().times("It began"), 0);
+}
+
+everywhere!(
+    what_is_written_in_a_second_chat_outlives_a_finish,
+    |place| {
+        let (me, _tracker) = &mut tracked(place, |sb, _, _| {
+            let at = sb.path("topic").display().to_string();
+            let gitlab = sb.path("repos/gitlab");
+            sb.git(&gitlab, &["worktree", "add", "-qb", "topic", &at, "main"]);
+            let ws = common::mission::workspace(sb);
+            detached_core::sessions::adopt(&sb.state, &ws, "Retry payments", &[at]).unwrap();
+        });
+        me.press("Retry payments");
+        me.sees("What should we work on");
+        me.says("fake: say It waits longer");
+        me.hears("It waits longer");
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.press("Fix login timeout");
+        me.press("Ask agent");
+        me.finds_written("Fix login timeout");
+        me.press_field("Message");
+        me.types("Half a task. ");
+        me.finds_written("Half a task. ");
+        me.menu_of("Retry payments");
+        me.press("Finish…");
+        me.sees("Nothing needs you");
+        me.sees_no("Half a task. ");
+        me.goes_to("History");
+        me.press("Retry payments");
+        me.press("Bring back");
+        me.sees("gitlab: its worktree is made again from topic.");
+        me.press_by("Cancel", "Bring back");
+        me.finds_written("Half a task. ");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.finds_written("Half a task. ");
+    }
+);
 
 everywhere!(a_card_is_moved_on_its_board, |place| {
     let (me, tracker) = &mut issues(place, |_| ());
@@ -176,6 +255,20 @@ everywhere!(
         me.sees("Fix login timeout");
     }
 );
+
+everywhere!(a_card_dropped_twice_moves_once, |place| {
+    let (me, tracker) = &mut issues(place, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.drags_twice_to("DET-101", "DET-102");
+    me.sees("slow networks (To Do)");
+    me.comes_to("the server does not have it", |_| {
+        !sent(tracker, "/DET-101/transitions").is_empty()
+    });
+    me.stands_still_for(1000);
+    me.sees_no("Could not move");
+    assert_eq!(sent(tracker, "/DET-101/transitions").len(), 1);
+});
 
 /// Puts `repo` on a pushed `branch`.
 fn on_branch(sb: &Sandbox, repo: &str, branch: &str) {
@@ -270,10 +363,14 @@ everywhere!(a_new_request_moves_its_issue_when_one_asks, |place| {
 
 /// Puts in the plugin of a tracker with the issues `ENG-1` and `ENG-2`.
 fn plugin(sb: &Sandbox, id: &str, name: &str, scope: &Scope) -> Plugin {
+    plugin_with(sb, id, name, scope, "")
+}
+
+fn plugin_with(sb: &Sandbox, id: &str, name: &str, scope: &Scope, arg: &str) -> Plugin {
     let dir = sb.path(id);
     let bin = format!("fake_tracker{EXE_SUFFIX}");
     let is = format!(
-        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\", \"{arg}\"]\n"
     );
     common::write(&dir, [("plugin.toml", is)]);
     fs::copy(fake_tracker(), dir.join(&bin)).unwrap();
@@ -344,6 +441,33 @@ fake: act {"action": "tracker", "args": {"op": "transition", "key": "DET-101", "
 );
 
 #[test]
+fn the_board_of_earlier_versions_shows_until_a_workspace_picks_its_own() {
+    let (mut old, mut of) = (String::new(), None);
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (tracker, _) = common::make_forge(sb, &sb.path("repos"));
+        tracker.seed_jira(JiraSeed::sample());
+        let saved = jira::save_account(&sb.state, account(&tracker)).unwrap();
+        old = format!("jira.board.{}", saved.id);
+        let kept = serde_json::json!({&old: 2}).to_string();
+        fs::write(sb.state.config_dir.join("ui.json"), kept).unwrap();
+        of = Some(tracker);
+    });
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.press("Board");
+    me.press("OPS Kanban");
+    me.press("DET Scrum");
+    me.sees_no("OPS Kanban");
+    me.restarts();
+    me.goes_to("Issues");
+    me.press("Board");
+    me.sees("DET Scrum");
+    let kept = fs::read_to_string(me.sb.state.config_dir.join("ui.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept[&old], 2, "{kept}");
+}
+
+#[test]
 fn a_board_rolls_one_way_at_a_time() {
     let (me, _tracker) = &mut issues(Place::Here, |seed| {
         for n in 200..230 {
@@ -370,4 +494,237 @@ fn a_board_rolls_one_way_at_a_time() {
     assert_eq!((aside.x < at.x, aside.y), (true, down.y));
     me.press("More columns");
     me.sees("Extra 4");
+}
+
+#[test]
+fn hidden_selection_is_not_moved_or_opened_on_the_board() {
+    let (me, tracker) = &mut issues(Place::Here, |_| ());
+    let marked = |me: &mut Person, key: &str| {
+        me.comes_to("the card is not marked", |look| {
+            let card = look.called(key).into_iter().next();
+            card.is_some_and(|card| card.selected() == Some(true))
+        });
+    };
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("right");
+    marked(me, "DET-101");
+    me.press("Type");
+    me.press("Story");
+    me.sees_no("DET-101");
+    me.key("shift-right");
+    marked(me, "DET-102");
+    me.stands_still();
+    assert!(sent(tracker, "/transitions").is_empty());
+
+    me.press("Story");
+    me.press("Bug");
+    me.sees_no("DET-102");
+    me.key("enter");
+    marked(me, "DET-101");
+    assert_eq!(me.stands_still().times("Raise timeout"), 0);
+    me.key("enter");
+    me.sees("Raise timeout");
+}
+
+#[test]
+
+fn the_marked_issue_stays_in_sight_with_the_keyboard() {
+    let (me, _tracker) = &mut issues(Place::Here, |seed| {
+        let mut far = seed.boards[0].columns[0].clone();
+        (far.name, far.status_ids) = ("Far".into(), vec!["94".into()]);
+        seed.boards[0].columns.push(far);
+        for n in 200..=230 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{n}"), format!("Small thing {n}"));
+            if n == 230 {
+                (more.status, more.status_id) = ("Far".into(), "94".into());
+            }
+            seed.boards[0].sprints[0].issue_keys.push(more.key.clone());
+            seed.boards[0].issue_keys.push(more.key.clone());
+            seed.issues.push(more);
+        }
+    });
+    let mut marked = |keys: &[(&str, usize)], within: &str, key: &str| {
+        for (key, times) in keys {
+            (0..*times).for_each(|_| me.key(key));
+        }
+        me.comes_to(&format!("{key} is marked out of sight"), |look| {
+            let place = ElementId::from(SharedString::from(within.to_owned()));
+            let place = look.things.iter().find(|e| e.path().last() == Some(&place));
+            let mut marked = look.things.iter().filter(|e| {
+                let is_key = e.label().is_some_and(|label| label.contains(key));
+                e.selected() == Some(true) && is_key
+            });
+            let place = place.map(|e| e.bounds().dilate(px(1.)));
+            marked.any(|e| place.is_some_and(|place| e.bounds().is_contained_within(&place)))
+        });
+        me.press(if within == "jira.list" {
+            "Board"
+        } else {
+            "List"
+        });
+    };
+    marked(&[("down", 25)], "jira.list", "Small thing 2");
+    marked(&[("down", 25)], "jira.board.columns", "DET-2");
+}
+
+#[test]
+fn only_a_plugin_that_tracks_offers_an_issue_on_home() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        on_branch(sb, "api", "ENG-1-pty");
+        let bin = format!("fake_tracker{EXE_SUFFIX}");
+        let plain = "detached = 3\nid = \"plain\"\nname = \"Plain\"\n\n[[files]]\nextensions = [\"demo\"]\nrun = [\"true\"]\n";
+        let tracks = format!(
+            "detached = 2\nid = \"tracks\"\nname = \"Tracks\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        );
+        common::write(&sb.path("plain"), [("plugin.toml", plain)]);
+        common::write(&sb.path("tracks"), [("plugin.toml", &*tracks)]);
+        fs::copy(fake_tracker(), sb.path("tracks").join(&bin)).unwrap();
+        let p = plugins::install(&sb.state, &sb.path("plain"), &Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    let look = me.stands_still();
+    assert_eq!(look.buttons("From an issue"), 0, "{}", look.describe());
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Use Plain");
+    me.press("Catalog");
+    me.press("Choose its folder");
+    me.picks_file(me.sb.path("tracks"));
+    me.sees("On, 0.1.0, works from its folder");
+    me.press("Back");
+    me.goes_to("Home");
+    me.press("From an issue");
+    me.sees("ENG-1 Fix PTY leak");
+    me.key("escape");
+    me.press("New chat");
+    me.sees("ENG-1 In Progress");
+}
+
+#[test]
+fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
+    let words = r#"Close it
+fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;
+    let me = &mut begins_over(Place::Here, words, "{}", |sb, _| {
+        common::step_by_step(sb);
+        let p = plugin_with(sb, "linear", "Linear", &Scope::Global, "--omit-to-status");
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.sees("Move ENG-1 from In Progress to Done");
+    me.press("Update");
+    me.hears("Moved");
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.press("Board");
+    me.sees("PTY leak (Done)");
+}
+
+everywhere!(
+    a_card_dropped_as_one_leaves_its_board_moves_only_there,
+    |place| {
+        let other = Forge::start().unwrap();
+        other.seed_jira(JiraSeed::sample());
+        let (me, tracker) = &mut tracked(place, |sb, _, _| {
+            let second = JiraAccountInput {
+                label: "Second".into(),
+                ..account(&other)
+            };
+            jira::save_account(&sb.state, second).unwrap();
+        });
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.press("Board");
+        me.sees("DET-101");
+        let tracks = |me: &mut Person, now: &str, next: &str| {
+            me.press(now);
+            me.press(next);
+            me.sees("DET-101");
+        };
+        let first = me.until("a tracker is picked", |look| {
+            ["Jira Cloud", "Second"]
+                .into_iter()
+                .find(|name| look.buttons(name) > 0)
+        });
+        let second = if first == "Second" {
+            "Jira Cloud"
+        } else {
+            "Second"
+        };
+        let (here, there) = match first {
+            "Second" => (&other, &*tracker),
+            _ => (&*tracker, &other),
+        };
+        here.holds(Some("/transitions"));
+        me.drags_to("DET-101", "DET-102");
+        tracks(me, first, second);
+        me.sees("slow networks (In Progress)");
+        here.holds(None);
+        me.comes_to("its own tracker has it", |_| {
+            !sent(here, "/DET-101/transitions").is_empty()
+        });
+        me.stands_still_for(500);
+        assert!(sent(there, "/DET-101/transitions").is_empty());
+        me.sees("slow networks (In Progress)");
+        tracks(me, second, first);
+        me.sees("slow networks (To Do)");
+    }
+);
+
+everywhere!(words_typed_for_one_tracker_do_not_search_another, |place| {
+    let other = Forge::start().unwrap();
+    other.seed_jira(JiraSeed::sample());
+    let (me, _tracker) = &mut tracked(place, |sb, _, _| {
+        let second = JiraAccountInput {
+            label: "Second".into(),
+            ..account(&other)
+        };
+        jira::save_account(&sb.state, second).unwrap();
+    });
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.sees("Fix login timeout");
+    me.goes_into("Search by words, key or JQL");
+    me.types("shortcut");
+    me.key("enter");
+    me.sees_no("Fix login timeout");
+    let (now, next) = me.until("a tracker is picked", |look| {
+        [("Jira Cloud", "Second"), ("Second", "Jira Cloud")]
+            .into_iter()
+            .find(|(now, _)| look.buttons(now) > 0)
+    });
+    me.press(now);
+    me.press(next);
+    me.sees("Fix login timeout");
+});
+
+#[test]
+fn switching_from_board_to_list_loads_the_marked_issue() {
+    let (me, _tracker) = &mut issues(Place::Here, |_| ());
+    me.sees("Raise timeout");
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.press("List");
+    me.sees("Allow jumping straight into the JQL bar.");
+    assert_eq!(me.stands_still().times("Raise timeout"), 0);
+
+    // The list has not the card that the board marks.
+    me.goes_into("Search by words, key or JQL");
+    me.types("shortcut");
+    me.key("enter");
+    me.sees_no("Fix login timeout");
+    me.press("Board");
+    me.press("DET Scrum");
+    me.press("OPS Kanban");
+    me.sees("OPS-7");
+    me.key("right");
+    me.press("List");
+    me.sees("Allow jumping straight into the JQL bar.");
+    let look = me.stands_still();
+    let row = look.called("Add keyboard shortcut for issue search")[0];
+    assert_eq!(row.selected(), Some(true));
 }

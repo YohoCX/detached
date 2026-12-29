@@ -260,17 +260,9 @@ pub fn passed(env: &Env, repo: &Path, head: &str, f: &host::Finding, recheck: &S
     if !ship || !track::complete(recheck) {
         return false;
     }
-    let lines = [f.line, f.end_line.unwrap_or(f.line).max(f.line)];
     let to = [head, started.subject.head_sha.as_str()];
-    match track::map(env, repo, to, &f.file, lines) {
-        Ok((Some((line, end)), _)) => {
-            let at = host::Finding {
-                line,
-                end_line: Some(end),
-                ..f.clone()
-            };
-            !track::raises(recheck, &at)
-        }
+    match track::map(env, repo, to, f) {
+        Ok((Some(at), _)) => !track::raises(recheck, &at),
         Ok((None, _)) => true,
         Err(_) => false,
     }

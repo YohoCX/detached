@@ -71,7 +71,7 @@ Read the current branch's pipelines (or `pipelines(all: true)`) with jobs and fa
 ```
 By default `log` returns the last 200 lines of failed jobs and `null` for others; pass `log(tail: 500)` or `log(page: 1)` for more. After fixing or for a flake, retry the job (or `cancel_pipeline` / `run_pipeline`) and watch for completion:
 ```json
-{"action": "forge", "args": {"op": "retry_job", "repo": "<repo path>", "job": 42}}
+{"action": "forge", "args": {"op": "retry_job", "repo": "<repo path>", "pipeline": 123, "job": 42}}
 ```
 ```json
 {"action": "watch", "args": {"repo": "<repo path>"}}
@@ -99,7 +99,8 @@ Omit `query` to list every active skill; read any listed file with `file(path: "
 ```graphql
 { sessions { id provider model title state repo { name } } }
 ```
-`state` is IDLE, RUNNING, WAITING (asks the owner) or ENDED.
+`state` is IDLE, RUNNING, WAITING (asks the owner) or ENDED. `title` is the name of the chat. A chat outside a
+mission sees all chats, those of other workspaces too; a chat of a mission sees those of its mission.
 
 ### Who can work and what is left
 ```graphql
@@ -197,7 +198,7 @@ One inbox message when the branch's next pipeline ends, or after an hour in whic
 ```json
 {"action": "send", "args": {"to": "<session id>", "text": "Which port does the API listen on?"}}
 ```
-`group` is empty outside a group: the owner makes groups. Answer a message with `"reply_to": "<message id>"`.
+`group` is this chat and the workers it started, and empty without any. Answer a message with `"reply_to": "<message id>"`.
 
 ### Read my inbox
 ```graphql
@@ -337,5 +338,6 @@ after it: say one line and stop.
   session's chat adds `assemble`, `work`, `answer`, `finish_session`; a mission conductor has
   `track` and `name` in place of `work`; a worker has no `council`, `jira` or `forge`; Council participants and untrusted roles never get `forge` or `jira` (reports alone); the worker of a task has `proc`, `report_step` and
   `ask_lead` alone, and no reads.
-- No action but `track` commits, pushes, moves a ref or edits a file: do those with your own tools, within the
-  owner's permission mode and your brief.
+- Only `track`, `name`, `assemble`, `forge` `merge` and `finish_session` change git (branches, worktrees or
+  merges); do all other git work and file edits with your own tools, within the owner's permission mode and your
+  brief.

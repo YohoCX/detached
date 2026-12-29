@@ -1,5 +1,6 @@
 //! Deleting missions: once asked, with what goes and what stays.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use detached_core::error::{Error, Result};
@@ -30,19 +31,37 @@ fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> 
     let kept = drafts::keep(&unsaved(&scope, &ids, cx), cx);
     let unseen = drafts::unseen(scope.id(), &ids, cx);
     window.spawn(cx, async move |cx| {
-        let mut files = kept.await?;
+        let mut files = BTreeSet::from_iter(kept.await?);
         files.extend(unseen.await.into_iter().map(|draft| draft.file));
-        let done = cx.update(|window, cx| {
+        let done = cx.update(|_, cx| {
             let sets = Workspace::get(cx).sessions_in(scope.id()).iter();
             let sets = sets.filter(|set| ids.contains(&set.id));
             let trees: Vec<_> = sets.flat_map(|set| set.members.clone()).collect();
-            close_shells(&scope, &trees, window, cx);
-            scope.edit_session(cx, EditSession::Delete(ids.clone()))
+            (
+                trees,
+                scope.edit_session(cx, EditSession::Delete(ids.clone())),
+            )
         });
-        done.map_err(|_| Error::Cancelled)?.await?;
+        let (trees, done) = done.map_err(|_| Error::Cancelled)?;
+        done.await?;
+        // One that stays in History comes back with its tabs, as an archived one.
+        let mut gone = vec![];
+        for id in &ids {
+            let left = cx.update(|_, cx| scope.preview_delete(cx, vec![id.clone()]));
+            if left.map_err(|_| Error::Cancelled)?.await.is_err() {
+                gone.push(id);
+            }
+        }
+        // What was typed while the missions went.
+        let late = cx.update(|_, cx| drafts::keep(&unsaved(&scope, &ids, cx), cx));
+        files.extend(late.map_err(|_| Error::Cancelled)?.await?);
         let _ = cx.update(|window, cx| {
-            for id in &ids {
-                drafts::close_tabs(scope.id(), id, window, cx);
+            close_shells(&scope, &trees, window, cx);
+            for id in gone {
+                drafts::close_tabs(scope.id(), id, |_| true, window, cx);
+                if !scope.id().is_local() {
+                    kernel::chat::forget_mission(scope.id(), id, cx);
+                }
             }
             files
                 .into_iter()
@@ -111,23 +130,48 @@ fn goes(plan: &Plan) -> bool {
     !plan.keeps_record() || plan.rows.iter().any(|r| r.tree == Tree::Clean)
 }
 
-fn worktree(ignored: usize) -> String {
-    match ignored {
-        0 => "worktree".into(),
-        n => format!(
-            "worktree with {}",
-            count(n, "ignored path", "ignored paths")
-        ),
+fn worktree(row: &Row) -> String {
+    let counted = || count(row.ignored, "ignored path", "ignored paths");
+    let goes = (row.goes.clone()).or_else(|| (row.ignored > 0).then(counted));
+    goes.map_or("worktree".into(), |goes| format!("worktree with {goes}"))
+}
+
+/// What goes that no worktree and no branch of the mission holds.
+fn beside(plan: &Plan) -> Vec<String> {
+    let mut lines = vec![];
+    if plan.tasks > 0 {
+        let trees = count(
+            plan.tasks,
+            "worktree of a task goes",
+            "worktrees of tasks go",
+        );
+        lines.push(format!(
+            "{trees}; what was not brought in stays on a branch detached-task/{}/…",
+            plan.id
+        ));
     }
+    if let [first, more @ ..] = &plan.files[..] {
+        lines.push(match more.len() {
+            0 => format!("{first}, which its agent wrote, goes too"),
+            n => format!(
+                "{first} and {}, which its agent wrote, go too",
+                count(n, "more file", "more files")
+            ),
+        });
+    }
+    lines
 }
 
 fn plan_lines(scope: &Scope, plan: &Plan, cx: &App) -> Vec<String> {
     let names = names_in(scope.id(), plan.rows.iter().map(|r| r.repo.as_str()), cx);
     let line = |r: &Row| {
         let repo = &names[&r.repo];
-        let tree = worktree(r.ignored);
+        let tree = worktree(r);
         let what = match (&r.tree, &r.branch) {
             (Tree::Kept(why), _) => format!("stays with its branch, {why}"),
+            (Tree::Clean, Some(b)) if r.pushed => {
+                format!("the {tree} and the branch {b} go, the server has it")
+            }
             (Tree::Clean, Some(b)) if r.merged => {
                 format!("the {tree} and the merged branch {b} go")
             }
@@ -135,6 +179,7 @@ fn plan_lines(scope: &Scope, plan: &Plan, cx: &App) -> Vec<String> {
                 format!("the {tree} goes, the branch {b} stays because it is not merged")
             }
             (Tree::Clean, None) => format!("the {tree} goes"),
+            (Tree::Gone, Some(b)) if r.pushed => format!("the branch {b} goes, the server has it"),
             (Tree::Gone, Some(b)) if r.merged => format!("the merged branch {b} goes"),
             (Tree::Gone, Some(b)) => format!("the branch {b} stays because it is not merged"),
             (Tree::Gone, None) => "nothing is left of it".into(),
@@ -146,7 +191,8 @@ fn plan_lines(scope: &Scope, plan: &Plan, cx: &App) -> Vec<String> {
         false => "The mission and its chats go for good.",
     };
     let lines = plan.rows.iter().map(line);
-    lines.chain([end.to_owned()]).collect()
+    let beside = beside(plan).into_iter().filter(|_| !plan.keeps_record());
+    lines.chain(beside).chain([end.to_owned()]).collect()
 }
 
 /// Its workspace, its id and its name.
@@ -176,6 +222,8 @@ struct Ask {
     missions: Vec<Mission>,
     /// None while the machines are asked.
     plans: Option<Vec<(Scope, Plan)>>,
+    /// They could not be asked.
+    failed: bool,
     unsaved: Vec<String>,
     error: Option<String>,
     busy: bool,
@@ -225,7 +273,7 @@ impl Delete {
                 ask.unsaved = unsaved;
                 match error {
                     None => ask.plans = Some(plans),
-                    Some(e) => ask.error = Some(e),
+                    Some(e) => (ask.failed, ask.error) = (true, Some(e)),
                 }
                 cx.notify();
             });
@@ -233,6 +281,7 @@ impl Delete {
         let mut ask = Ask {
             missions,
             plans: None,
+            failed: false,
             unsaved: vec![],
             error: None,
             busy: false,
@@ -301,9 +350,9 @@ impl Render for Delete {
                 ),
             };
             let works = |m: &Mission| {
-                let set = set_of(m, cx);
-                set.and_then(|set| blocker(m.0.id(), set, None, Except::Nothing, cx))
-                    .is_some()
+                let holds = |set, except| blocker(m.0.id(), set, None, except, cx);
+                set_of(m, cx)
+                    .is_some_and(|set| holds(set, Except::Nothing) != holds(set, Except::Agents))
             };
             let works = ask.error.is_none() && ask.missions.iter().any(works);
             let stop = match ask.busy {
@@ -320,7 +369,7 @@ impl Render for Delete {
                 words.extend(works.then(|| say(stop)));
                 parts(words)
             });
-            let looking = words.is_none() && ask.error.is_none();
+            let looking = words.is_none() && !ask.failed;
             let goes = ask
                 .plans
                 .as_ref()
@@ -338,13 +387,20 @@ impl Render for Delete {
                 _ => button("sessions.delete.confirm", "Delete")
                     .bad()
                     .disabled(ask.busy)
-                    .grey(
-                        goes.is_none()
-                            .then_some("Still reading what goes with them"),
-                    )
+                    .grey(goes.is_none().then_some(match ask.failed {
+                        true => "What goes with them could not be read",
+                        false => "Still reading what goes with them",
+                    }))
                     .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             };
             let none = ask.plans.as_ref().is_some_and(Vec::is_empty);
+            let again =
+                ask.failed.then(|| {
+                    let (missions, after) = (ask.missions.clone(), ask.after.clone());
+                    button("sessions.delete.again", "Try again").on_click(cx.listener(
+                        move |this, _, _, cx| this.ask(missions.clone(), after.clone(), cx),
+                    ))
+                });
             sheet("sessions.delete", title, move |_, cx| {
                 _ = this.update(cx, |this, cx| this.close(cx));
             })
@@ -362,6 +418,7 @@ impl Render for Delete {
                     .disabled(ask.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
+            .when_some(again, |sheet, again| sheet.act(again))
             .when(!none, |sheet| sheet.act(act))
         });
         div().children(shown)

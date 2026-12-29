@@ -19,7 +19,8 @@ mission's repositories, sent to its agent as one prompt.
 1. Changes lists the files against the target branch or a picked branch or commit, those not committed, or those of the last
    turn; a picked file shows its diff below the list, beside it when the panel is wide.
 2. `+` beside a line, unified or split, opens a field under it on that `Anchor` (doc, side, line,
-   reviewed source text). A kept note shows under its line, with Edit and Remove.
+   reviewed source text). A note is saved with each change of
+   its field, and Cancel puts back what stood there; it shows under its line, with Edit and Remove.
 3. The foot counts the notes across files and repositories; Send gives them to the mission's agent.
 
 ## Gotchas

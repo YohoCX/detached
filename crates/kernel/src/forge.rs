@@ -12,8 +12,8 @@ use detached_core::host::{Act, ForgeAct, ForgeOp};
 use detached_core::said::{NO_REMOTE, Setup};
 use detached_core::state::AppState;
 use detached_core::types::{
-    CreateMr, ForgeHosts, JobAction, MergeMethod, MergeRequest, MrAction, NewMr, PipelineAction,
-    Project, Provider, RunPipeline,
+    CreateMr, ForgeHosts, JobAction, MergeRequest, MrAction, NewMr, PipelineAction, Project,
+    Provider, RunPipeline,
 };
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
@@ -37,11 +37,6 @@ pub fn is_gitlab(provider: &Provider) -> bool {
 pub fn format_number(gitlab: bool, number: u64) -> String {
     let sign = if gitlab { '!' } else { '#' };
     format!("{sign}{number}")
-}
-
-/// `!N` on GitLab, `#N` on GitHub.
-pub fn number(mr: &MergeRequest) -> String {
-    format_number(is_gitlab(&mr.provider), mr.number)
 }
 
 /// `!N` or `#N` for a repository whose MR may not be loaded yet.
@@ -102,26 +97,17 @@ enum Prepared {
         source: NewMr,
         card: Tool,
     },
-    CommentMr {
+    Mr {
+        /// The one it was asked for: the repository may have another by the time of the answer.
+        project: Project,
         mr: u64,
-        body: String,
+        action: MrAction,
+        danger: Option<Danger>,
         card: Tool,
     },
     CommentIssue {
         issue: u64,
         body: String,
-        card: Tool,
-    },
-    Reply {
-        mr: u64,
-        reply_to: String,
-        body: String,
-        card: Tool,
-    },
-    Resolve {
-        mr: u64,
-        thread_id: String,
-        resolved: bool,
         card: Tool,
     },
     RetryJob {
@@ -140,58 +126,32 @@ enum Prepared {
         danger: Option<Danger>,
         card: Tool,
     },
-    Approve {
-        mr: u64,
-        head_sha: String,
-        danger: Danger,
-        card: Tool,
-    },
-    Merge {
-        mr: u64,
-        method: MergeMethod,
-        delete_source_branch: bool,
-        head_sha: String,
-        danger: Danger,
-        card: Tool,
-    },
 }
 
 impl Prepared {
     fn card(&self) -> Tool {
         match self {
             Prepared::OpenMr { card, .. }
-            | Prepared::CommentMr { card, .. }
+            | Prepared::Mr { card, .. }
             | Prepared::CommentIssue { card, .. }
-            | Prepared::Reply { card, .. }
-            | Prepared::Resolve { card, .. }
             | Prepared::RetryJob { card, .. }
             | Prepared::CancelPipeline { card, .. }
-            | Prepared::RunPipeline { card, .. }
-            | Prepared::Approve { card, .. }
-            | Prepared::Merge { card, .. } => card.clone(),
+            | Prepared::RunPipeline { card, .. } => card.clone(),
         }
     }
 
     fn danger(&self) -> Option<Danger> {
         match self {
-            Prepared::Approve { danger, .. } | Prepared::Merge { danger, .. } => {
-                Some(danger.clone())
-            }
-            Prepared::RetryJob { danger, .. } | Prepared::RunPipeline { danger, .. } => {
-                danger.clone()
-            }
+            Prepared::Mr { danger, .. }
+            | Prepared::RetryJob { danger, .. }
+            | Prepared::RunPipeline { danger, .. } => danger.clone(),
             _ => None,
         }
     }
 
     fn invalidation(&self, repo: String) -> Option<On> {
         match self {
-            Prepared::OpenMr { .. }
-            | Prepared::CommentMr { .. }
-            | Prepared::Reply { .. }
-            | Prepared::Resolve { .. }
-            | Prepared::Approve { .. }
-            | Prepared::Merge { .. } => Some(On::Mrs(repo)),
+            Prepared::OpenMr { .. } | Prepared::Mr { .. } => Some(On::Mrs(repo)),
             Prepared::RetryJob { .. }
             | Prepared::CancelPipeline { .. }
             | Prepared::RunPipeline { .. } => Some(On::Pipelines(repo)),
@@ -209,9 +169,12 @@ fn prepare_act(
     let path = Path::new(repo_path);
     match act.op {
         ForgeOp::OpenMr => prepare::open_mr(core, path, repo_path, repo_name, act),
-        ForgeOp::Comment => prepare::comment(repo_path, act),
+        ForgeOp::Comment => prepare::comment(core, path, repo_path, act),
+        ForgeOp::SetDraft | ForgeOp::CloseMr | ForgeOp::ReopenMr => {
+            prepare::change(core, path, repo_path, act)
+        }
         ForgeOp::Reply => prepare::reply(core, path, repo_path, act),
-        ForgeOp::Resolve | ForgeOp::Unresolve => prepare::resolve(repo_path, act),
+        ForgeOp::Resolve | ForgeOp::Unresolve => prepare::resolve(core, path, repo_path, act),
         ForgeOp::RetryJob => prepare::retry_job(core, path, repo_path, act),
         ForgeOp::CancelPipeline => prepare::cancel_pipeline(core, path, repo_path, act),
         ForgeOp::RunPipeline => prepare::run_pipeline(core, path, repo_path, act),
@@ -220,59 +183,55 @@ fn prepare_act(
     }
 }
 
+/// `opened` takes the merge request it made.
 fn run_prepared(
     core: &AppState,
     repo_path: &str,
     prep: Prepared,
+    opened: &mut Option<MergeRequest>,
 ) -> std::result::Result<Value, String> {
     let path = Path::new(repo_path);
     match prep {
         Prepared::OpenMr { input, source, .. } => {
-            core_forge::check_pushed(core, path).map_err(|e| e.to_string())?;
             let mr = detached_core::api::create_mr_from(core, repo_path, &input, &source)
                 .map_err(|e| e.to_string())?;
-            Ok(json!({
+            let said = json!({
                 "id": mr.number,
                 "title": mr.title,
                 "url": mr.web_url,
                 "sourceBranch": mr.source_branch,
                 "targetBranch": mr.target_branch,
                 "draft": mr.draft,
-            }))
+            });
+            *opened = Some(mr);
+            Ok(said)
         }
-        Prepared::CommentMr { mr, body, .. } => {
-            core_forge::mr_action(core, path, mr, &MrAction::Comment { body })
+        Prepared::Mr {
+            project,
+            mr,
+            action,
+            ..
+        } => {
+            detached_core::api::mr_action_on(core, repo_path, &project, mr, &action)
                 .map_err(|e| e.to_string())?;
-            Ok(json!({"ok": true, "mr": mr}))
+            let mut said = json!({"ok": true, "mr": mr});
+            match action {
+                MrAction::Resolve { resolved, .. } => said["resolved"] = json!(resolved),
+                MrAction::Approve { .. } => said["approved"] = json!(true),
+                MrAction::Merge {
+                    delete_source_branch,
+                    ..
+                } => {
+                    said["merged"] = json!(true);
+                    said["deleteSourceBranch"] = json!(delete_source_branch);
+                }
+                _ => {}
+            }
+            Ok(said)
         }
         Prepared::CommentIssue { issue, body, .. } => {
             core_forge::comment_issue(core, path, issue, &body).map_err(|e| e.to_string())?;
             Ok(json!({"ok": true, "issue": issue}))
-        }
-        Prepared::Reply {
-            mr, reply_to, body, ..
-        } => {
-            core_forge::mr_action(core, path, mr, &MrAction::Reply { reply_to, body })
-                .map_err(|e| e.to_string())?;
-            Ok(json!({"ok": true, "mr": mr}))
-        }
-        Prepared::Resolve {
-            mr,
-            thread_id,
-            resolved,
-            ..
-        } => {
-            core_forge::mr_action(
-                core,
-                path,
-                mr,
-                &MrAction::Resolve {
-                    thread_id,
-                    resolved,
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(json!({"ok": true, "mr": mr, "resolved": resolved}))
         }
         Prepared::RetryJob { project, job, .. } => {
             core_forge::job_action(core, path, &project, job, JobAction::Retry)
@@ -287,44 +246,11 @@ fn run_prepared(
             Ok(json!({"ok": true, "pipeline": pipeline}))
         }
         Prepared::RunPipeline { input, .. } => {
-            let p = core_forge::run_pipeline(core, path, &input).map_err(|e| e.to_string())?;
-            Ok(json!({
-                "id": p.id,
-                "ref": p.ref_,
-                "sha": p.sha,
-                "url": p.web_url,
-            }))
-        }
-        Prepared::Approve { mr, head_sha, .. } => {
-            core_forge::mr_action(core, path, mr, &MrAction::Approve { head_sha })
-                .map_err(|e| e.to_string())?;
-            Ok(json!({"ok": true, "mr": mr, "approved": true}))
-        }
-        Prepared::Merge {
-            mr,
-            method,
-            delete_source_branch,
-            head_sha,
-            ..
-        } => {
-            core_forge::mr_action(
-                core,
-                path,
-                mr,
-                &MrAction::Merge {
-                    method,
-                    delete_source_branch,
-                    auto_merge: false,
-                    head_sha,
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "ok": true,
-                "mr": mr,
-                "merged": true,
-                "deleteSourceBranch": delete_source_branch,
-            }))
+            let run = core_forge::run_pipeline(core, path, &input).map_err(|e| e.to_string())?;
+            Ok(match run {
+                Some(p) => json!({"id": p.id, "ref": p.ref_, "sha": p.sha, "url": p.web_url}),
+                None => json!({"ok": true, "started": true}),
+            })
         }
     }
 }
@@ -366,7 +292,24 @@ pub(crate) fn act(
             let prep = prepared.await?;
             let card = prep.card();
             let danger = prep.danger();
+            // The row in the chat goes to other computers, and 0.11.3 cannot read these: the card stays.
+            let told = !matches!(
+                &prep,
+                Prepared::Mr {
+                    action: MrAction::SetDraft { .. } | MrAction::Close | MrAction::Reopen,
+                    ..
+                }
+            );
             let on = prep.invalidation(repo_path.clone());
+            let merges = match &prep {
+                Prepared::Mr {
+                    project,
+                    mr,
+                    action: MrAction::Merge { .. },
+                    ..
+                } => Some((project.clone(), *mr)),
+                _ => None,
+            };
             let (said, answer) = oneshot::channel();
             let reply = Reply::new(move |a| _ = said.send(a));
             cx.update(|cx| {
@@ -390,15 +333,27 @@ pub(crate) fn act(
             }
             let core = cx.update(|cx| crate::core(cx).clone());
             let exec_path = repo_path.clone();
-            let result = cx
-                .update(|cx| blocking::run(cx, move || run_prepared(&core, &exec_path, prep)))
-                .await;
+            let run = move || {
+                let mut opened = None;
+                let result = run_prepared(&core, &exec_path, prep, &mut opened);
+                (result, opened)
+            };
+            let (result, opened) = cx.update(|cx| blocking::run(cx, run)).await;
             if result.is_ok() {
                 cx.update(|cx| {
+                    let ws = &scope.workspace;
+                    if let Some(mr) = opened {
+                        crate::hooks::mr_opened(ws, &repo_path, &mr, cx);
+                    }
+                    if let Some((project, mr)) = merges {
+                        crate::hooks::mr_merged(ws, &repo_path, &project, mr, cx);
+                    }
                     if let Some(on) = on {
                         invalidate::publish(cx, &scope, [on].into());
                     }
-                    me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    if told {
+                        me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    }
                 });
             }
             result

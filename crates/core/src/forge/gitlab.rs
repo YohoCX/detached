@@ -51,7 +51,7 @@ fn mr_state(s: &str) -> MrState {
     }
 }
 
-fn draft_title(t: &str, draft: bool) -> String {
+pub(super) fn draft_title(t: &str, draft: bool) -> String {
     let lower = t.to_ascii_lowercase();
     let bare = ["draft:", "[draft]", "(draft)"]
         .iter()
@@ -173,6 +173,8 @@ impl GitLab {
                 Some("default_on") => vec![Squash, Merge],
                 _ => vec![Merge, Squash],
             },
+            squash: v["squash"] == true,
+            delete_source_branch: v["force_remove_source_branch"] == true,
             can_delete_source_branch,
             auto_merge: v["merge_when_pipeline_succeeds"] == true,
             pipeline: v["head_pipeline"]["status"].as_str().map(status),
@@ -233,6 +235,8 @@ impl GitLab {
                     has_conflicts: false,
                     blocking: None,
                     merge_methods: vec![],
+                    squash: false,
+                    delete_source_branch: false,
                     can_delete_source_branch: false,
                     auto_merge: false,
                     pipeline: v["headPipeline"]["status"]
@@ -548,7 +552,12 @@ impl Forge for GitLab {
         let v = self
             .api
             .send("POST", &format!("{}/merge_requests", pr(source)), Some(b))?;
-        self.mr(p, v["iid"].as_u64().unwrap_or_default())
+        let number = v["iid"].as_u64().unwrap_or_default();
+        let made = |_| {
+            let at = (number, &v["web_url"]);
+            made(&self.api.account, (p, source), branch, input, at)
+        };
+        Ok(self.mr(p, number).unwrap_or_else(made))
     }
 
     fn pipelines(
@@ -676,7 +685,7 @@ impl Forge for GitLab {
         Ok(vec![])
     }
 
-    fn run(&self, input: &RunPipeline) -> Result<Pipeline> {
+    fn run(&self, input: &RunPipeline) -> Result<Option<Pipeline>> {
         let variables: Vec<Value> = input
             .variables
             .iter()
@@ -688,6 +697,6 @@ impl Forge for GitLab {
             &format!("{}/pipeline", pr(&input.project)),
             Some(body),
         )?;
-        Ok(pipeline(&input.project, &v))
+        Ok(Some(pipeline(&input.project, &v)))
     }
 }

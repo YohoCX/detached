@@ -16,6 +16,7 @@ use crate::actions::{self, Registration};
 struct RenameState {
     tab: Entity<DocTab>,
     input: Entity<FieldState>,
+    initial: String,
     _sub: Subscription,
 }
 
@@ -58,7 +59,7 @@ pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
         } if !custom.is_empty() => custom.clone(),
         _ => tab.read(cx).title(cx).to_string(),
     };
-    let input = cx.new(|cx| FieldState::new(window, cx).default_value(initial));
+    let input = cx.new(|cx| FieldState::new(window, cx).default_value(initial.clone()));
     let sub = window.subscribe(&input, cx, |input, e: &FieldEvent, window, cx| match e {
         FieldEvent::Change => {
             let capped = {
@@ -83,6 +84,7 @@ pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
     let state = RenameState {
         tab,
         input: input.clone(),
+        initial,
         _sub: sub,
     };
     set_own(state, cx);
@@ -96,13 +98,14 @@ pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
 pub(crate) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
     let state = take_own::<RenameState>(cx)?;
     let raw = state.input.read(cx).value().to_string();
-    let changed = state.tab.update(cx, |t, cx| {
-        let changed = t.doc.set_terminal_title(&raw);
-        if changed {
-            cx.notify();
-        }
-        changed
-    });
+    let changed = raw != state.initial
+        && state.tab.update(cx, |t, cx| {
+            let changed = t.doc.set_terminal_title(&raw);
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
     if changed {
         if let Some(area) = super::super::current_area(cx) {
             panes::changed(&area, cx);

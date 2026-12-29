@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
+use detached_core::state::AppState;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -75,6 +76,9 @@ struct Host {
     workspace: String,
 }
 
+/// The keys that go to Home.
+pub const HOME: &[&str] = &["secondary-shift-space", "o"];
+
 /// Where git tells of each of its runs.
 const TRACE: &str = "git.trace";
 
@@ -83,7 +87,7 @@ pub struct Person {
     /// The disk the work is on.
     pub sb: Sandbox,
     /// The disk of the window, when the work is on another machine.
-    own: Option<Sandbox>,
+    pub own: Option<Sandbox>,
     host: Option<Host>,
     place: Place,
 }
@@ -133,6 +137,12 @@ pub struct Look {
 }
 
 impl Look {
+    /// Whether `words` are written in a field.
+    pub fn holds(&self, words: &str) -> bool {
+        let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
+        self.things.iter().any(holds)
+    }
+
     pub fn of(cx: &mut VisualTestContext) -> Self {
         cx.update(Self::drawn)
     }
@@ -192,7 +202,7 @@ impl Look {
 
     /// Whether the app says `words`; what stands in a field the person typed, and a script is
     /// for the fake agent.
-    fn says(&self, words: &str) -> bool {
+    pub(crate) fn says(&self, words: &str) -> bool {
         let has = |said: &str| said.split("fake:").next().unwrap().contains(words);
         let typed = |t: &TextSnapshot| {
             let mut fields = self.things.iter().filter(|e| field(e));
@@ -210,6 +220,11 @@ impl Look {
     /// whole words; of one in another the inner.
     pub fn called(&self, name: &str) -> Vec<&ElementSnapshot> {
         self.called_among(name, |_| true)
+    }
+
+    pub fn has_keyboard(&self, name: &str) -> bool {
+        let mut called = self.called(name).into_iter();
+        called.any(|e| e.focused() == Some(true))
     }
 
     fn called_among(
@@ -314,6 +329,18 @@ pub(crate) fn goes_on(sb: &Sandbox, cx: &mut App) {
     let shown = sb.path("shown");
     let finder = move |file: &Path| Ok(std::fs::write(&shown, file.display().to_string())?);
     detached_app::files::set_reveal_runner(finder, cx);
+}
+
+pub fn no_free_thread(cx: &mut VisualTestContext) -> impl Sized + use<> {
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
+    cx.update(|_, cx| {
+        for _ in 0..kernel::blocking::THREADS {
+            let gate = gate.clone();
+            kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
+        }
+    });
+    go
 }
 
 impl Person {
@@ -471,20 +498,69 @@ impl Person {
 
     /// All threads of the app are at work until what it gives is dropped.
     pub fn has_no_free_thread(&mut self) -> impl Sized + use<> {
+        no_free_thread(&mut self.cx)
+    }
+
+    /// The app where the work is done has no free thread until what it gives is dropped.
+    pub fn work_waits(&mut self) -> impl Sized + use<> {
+        no_free_thread(
+            self.host
+                .as_mut()
+                .map_or(&mut self.cx, |host| &mut host.app),
+        )
+    }
+
+    /// Nothing is saved until what it gives is dropped.
+    pub fn saves_nothing(&mut self) -> impl Sized + use<> {
         let (go, gate) = std::sync::mpsc::channel::<()>();
-        let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
-        self.cx.update(|_, cx| {
-            for _ in 0..kernel::blocking::THREADS {
-                let gate = gate.clone();
-                kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
-            }
-        });
+        let save = move |cx: &mut App| kernel::blocking::save(cx, move || _ = gate.recv()).detach();
+        self.cx.update(|_, cx| save(cx));
         go
+    }
+
+    /// Meanwhile another window of the app that has the work saves something.
+    pub fn another_saves(&mut self, save: impl FnOnce(&AppState)) {
+        let app = self
+            .host
+            .as_mut()
+            .map_or(&mut self.cx, |host| &mut host.app);
+        app.update(|_, cx| {
+            save(kernel::core(cx));
+            // The settings are read again after any work.
+            kernel::blocking::run(cx, || ()).detach();
+        });
+        common::settle(&self.cx);
     }
 
     /// Whether a shell of the other machine keeps silent when it is asked for its screen.
     pub fn shells_keep_silent(&self, silent: bool) {
         self.host.as_ref().unwrap().line.mute.set(silent);
+    }
+
+    /// The other machine answers, and tells nothing of itself until `news_comes`.
+    pub fn news_is_late(&mut self) {
+        self.links_again(true);
+    }
+
+    pub fn news_comes(&mut self) {
+        self.links_again(false);
+    }
+
+    fn links_again(&mut self, late: bool) {
+        self.loses_the_line();
+        self.host.as_ref().unwrap().line.late.set(late);
+        self.has_the_line_again();
+        self.sees_no("Home is unreachable");
+    }
+
+    /// Whether the other machine gets nothing of what it is asked.
+    pub fn calls_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.deaf.set(lost);
+    }
+
+    /// Whether what the other machine answers is lost, though it does what it is asked.
+    pub fn answers_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.one_way.set(lost);
     }
 
     /// Quits the app of the window and starts it again over the same disk.
@@ -493,12 +569,26 @@ impl Person {
         self.opens(next);
     }
 
+    /// The app falls over with all written that it had begun to write, and is started again.
+    pub fn falls_over(&mut self) {
+        let written = (self.cx).update(|_, cx| kernel::blocking::save(cx, || ()));
+        self.cx.foreground_executor().block_test(written);
+        let next = self.stops(false);
+        self.opens(next);
+    }
+
     /// Closes the app; gives where the next one opens.
     pub fn closes(&mut self) -> TestAppContext {
+        self.stops(true)
+    }
+
+    fn stops(&mut self, quits: bool) -> TestAppContext {
         let next = self.cx.new_app();
         let (window, core) =
             (self.cx).update(|window, cx| (window.window_handle(), kernel::core(cx).clone()));
-        self.cx.quit();
+        if quits {
+            self.cx.quit();
+        }
         self.cx.cx.update(kernel::end);
         while !core.ops.idle() {
             let tick = next.executor().timer(Duration::from_millis(5));
@@ -560,15 +650,18 @@ impl Person {
         let mut found = None;
         let started = Instant::now();
         while found.is_none() {
+            let began = Instant::now();
             let look = self.look();
             found = find(&look);
+            let looked = began.elapsed();
             if found.is_none() {
                 let late = started.elapsed() > patience();
                 assert!(!late, "{:?}: {what}{}", self.place, look.describe());
-                // The app's clock goes on only while the test waits by it, not while it looks.
+                // The app's clock goes on only while the test waits by it, not while it looks, which
+                // takes long on a loaded computer.
                 let pause = started.elapsed().as_millis() as u64 / 4;
                 let pause = Duration::from_millis(pause.clamp(5, 50));
-                let tick = self.cx.executor().timer(pause);
+                let tick = self.cx.executor().timer(pause.max(looked));
                 self.cx.foreground_executor().block_test(tick);
             }
         }
@@ -587,8 +680,7 @@ impl Person {
     #[track_caller]
     pub fn finds_written(&mut self, words: &str) {
         self.until(&format!("no field holds {words:?}"), |l| {
-            let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
-            l.things.iter().any(holds).then_some(())
+            l.holds(words).then_some(())
         });
     }
 
@@ -898,18 +990,41 @@ impl Person {
     /// Drags what is called `what` to the middle of what is called `to`.
     #[track_caller]
     pub fn drags_to(&mut self, what: &str, to: &str) {
-        let ends = self.until(&format!("{what:?} or {to:?} is not there"), |look| {
+        let (from, to) = self.ends(what, to);
+        self.drags(from, to);
+    }
+
+    /// Drags it there and once more, before the app has done anything.
+    #[track_caller]
+    pub fn drags_twice_to(&mut self, what: &str, to: &str) {
+        let (from, to) = self.ends(what, to);
+        self.cx.update(|w, cx| {
+            w.drag(from, to, cx);
+            w.drag(from, to, cx);
+        });
+        common::settle(&self.cx);
+    }
+
+    #[track_caller]
+    fn ends(&mut self, what: &str, to: &str) -> (Point<Pixels>, Point<Pixels>) {
+        self.until(&format!("{what:?} or {to:?} is not there"), |look| {
             let at = |name| Some(look.called(name).first()?.bounds().center());
             Some((at(what)?, at(to)?))
-        });
-        self.drags(ends.0, ends.1);
+        })
     }
 
     /// Waits until the first of these words stands over the second.
     #[track_caller]
     pub fn sees_over(&mut self, first: &str, second: &str) {
         self.comes_to(&format!("{first:?} is not over {second:?}"), |look| {
-            let top = |name| Some(look.called(name).first()?.bounds().top());
+            let said = |name| {
+                let mut things = look.things.iter();
+                things.find(|e| e.visible() && e.label() == Some(name))
+            };
+            let top = |name| {
+                let found = look.called(name).first().copied().or_else(|| said(name));
+                Some(found?.bounds().top())
+            };
             top(first).zip(top(second)).is_some_and(|(a, b)| a < b)
         });
     }
@@ -918,6 +1033,23 @@ impl Person {
     pub fn sizes(&mut self, width: f32, height: f32) {
         self.cx.simulate_resize(size(px(width), px(height)));
         common::settle(&self.cx);
+    }
+
+    /// The keyboard is at `name`.
+    pub fn stands_at(&mut self, name: &str) {
+        let what = format!("the keyboard is not at {name:?}");
+        self.comes_to(&what, |look| look.has_keyboard(name));
+    }
+
+    /// Presses `key` until the keyboard is at `name`.
+    pub fn walks_to(&mut self, key: &str, name: &str) {
+        for _ in 0..80 {
+            if self.look().has_keyboard(name) {
+                return;
+            }
+            self.key(key);
+        }
+        panic!("{key} does not come to {name:?}");
     }
 
     /// Types where the keyboard is.
@@ -1002,8 +1134,8 @@ impl Person {
     #[track_caller]
     pub fn finder_shows(&mut self, name: &str) {
         let shown = self.sb.path("shown");
-        let asked =
-            || std::fs::read_to_string(&shown).is_ok_and(|file| Path::new(&file).ends_with(name));
+        let ends = |file: String| file.replace('\\', "/").ends_with(name);
+        let asked = || std::fs::read_to_string(&shown).is_ok_and(ends);
         self.comes_to(&format!("the Finder does not show {name:?}"), |_| asked());
         std::fs::remove_file(shown).unwrap();
     }
@@ -1024,7 +1156,10 @@ impl Person {
     #[track_caller]
     pub fn points_at(&mut self, name: &str) {
         let at = self.until(&format!("{name:?} is not there"), |look| {
-            Some(look.called(name).first()?.bounds().center())
+            let control = look.called(name).first().map(|e| e.bounds());
+            let mut texts = look.texts.iter().filter(|t| t.visible());
+            let words = || texts.find(|t| t.text() == name).map(|t| t.bounds());
+            Some(control.or_else(words)?.center())
         });
         self.cx.update(|w, cx| w.pointer_move(at, None, cx));
         common::settle(&self.cx);
@@ -1057,6 +1192,46 @@ impl Person {
     pub fn key(&mut self, key: &str) {
         self.cx.update(|w, cx| w.press(key, cx));
         common::settle(&self.cx);
+    }
+
+    /// Presses one key after the other before the app has done anything of what they ask.
+    pub fn keys_at_once(&mut self, keys: &[&str]) {
+        self.cx
+            .update(|w, cx| keys.iter().for_each(|key| w.press(key, cx)));
+        common::settle(&self.cx);
+    }
+
+    /// Presses what is called `name` and at once the `keys`, before the app has done it.
+    #[track_caller]
+    pub fn press_and_at_once(&mut self, name: &str, keys: &[&str]) {
+        self.press_at_once(name, 1);
+        self.keys_at_once(keys);
+    }
+
+    /// Presses what is called `name` again before the app has done it.
+    #[track_caller]
+    pub fn press_again_at_once(&mut self, name: &str) {
+        self.press_at_once(name, 2);
+        common::settle(&self.cx);
+    }
+
+    /// Several clicks that are no double one.
+    #[track_caller]
+    fn press_at_once(&mut self, name: &str, times: usize) {
+        let mut was = None;
+        let at = self.until(&format!("{name:?} cannot be pressed"), |look| {
+            let one = *look.called(name).first()?;
+            let at = one.bounds().center();
+            let still = was.replace(at) == Some(at) && one.visible();
+            (still && one.disabled() != Some(true)).then_some(at)
+        });
+        self.cx.update(|w, cx| {
+            w.pointer_move(at, None, cx);
+            for _ in 0..times {
+                w.pointer_down(at, MouseButton::Left, cx);
+                w.pointer_up(at, MouseButton::Left, cx);
+            }
+        });
     }
 
     /// Puts the keyboard into the field that is called `name`.
@@ -1105,7 +1280,9 @@ impl Person {
     #[track_caller]
     pub fn press_item(&mut self, name: &str) {
         self.press_one(name, |look| {
-            look.called_among(name, |e| e.role() == Some(Role::MenuItem))
+            look.called_among(name, |e| {
+                matches!(e.role(), Some(Role::MenuItem | Role::MenuItemCheckBox))
+            })
         });
     }
 
@@ -1221,9 +1398,32 @@ impl Person {
 
     /// The app of the other machine quits and starts again.
     pub fn starts_anew_there(&mut self) {
+        self.begins_again_there(false, |_| true);
+    }
+
+    /// It does, and tells nothing of the chats it opens until `news_comes`.
+    pub fn starts_anew_there_silently(&mut self) {
+        self.begins_again_there(true, |_| true);
+    }
+
+    /// The app of the other machine crashes before it has written `key` on the disk.
+    pub fn crashes_there_without(&mut self, key: &str) {
+        self.begins_again_there(false, |kept| !kept.starts_with(key));
+    }
+
+    fn begins_again_there(&mut self, late: bool, keeps: impl Fn(&str) -> bool) {
         self.loses_the_line();
-        self.over_there(Self::restarts);
+        self.over_there(|me| {
+            let next = me.closes();
+            let file = me.sb.state.config_dir.join("ui.json");
+            let kept = std::fs::read_to_string(&file).unwrap_or("{}".into());
+            let mut kept: serde_json::Map<_, _> = serde_json::from_str(&kept).unwrap();
+            kept.retain(|key, _| keeps(key));
+            std::fs::write(&file, serde_json::Value::from(kept).to_string()).unwrap();
+            me.opens(next);
+        });
         let host = self.host.as_mut().unwrap();
+        host.line.late.set(late);
         host.line.leads_to(&mut host.app);
         self.has_the_line_again();
     }
@@ -1255,6 +1455,12 @@ impl Person {
     #[track_caller]
     pub fn press_twice(&mut self, name: &str) {
         self.press(name);
+        self.clicks_second(name);
+    }
+
+    /// The second click of a double one falls on what is called `name` by now.
+    #[track_caller]
+    pub fn clicks_second(&mut self, name: &str) {
         let position = self.place_of(name);
         let (button, modifiers) = (MouseButton::Left, Modifiers::none());
         self.cx.simulate_event(MouseDownEvent {

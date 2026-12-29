@@ -50,7 +50,7 @@ pub fn create_mr_for(repo: String, window: &mut Window, cx: &mut App) {
 /// Opens the form for the work of a mission in `repos`, each with a tick.
 pub(crate) fn create_mrs_for(repos: Vec<String>, window: &mut Window, cx: &mut App) {
     with_chip(window, cx, |this, window, cx| {
-        if !this.show_pending(window, cx) {
+        if !repos.is_empty() && !this.show_pending(window, cx) {
             this.open_form(repos, window, cx);
         }
     });
@@ -83,7 +83,13 @@ impl MrChip {
             .insert(window.window_handle().window_id(), this.clone());
         let create = actions::register(cx, "mr.create", move |window, cx| {
             if dock::repo_ambiguous(cx) {
-                crate::search::choose_checkout("Create Merge Request", create_mr_for, window, cx);
+                crate::search::choose_checkout(
+                    "Create Merge Request",
+                    false,
+                    create_mr_for,
+                    window,
+                    cx,
+                );
                 return;
             }
             let target = dock::active_repo(cx);
@@ -118,7 +124,7 @@ impl MrChip {
         let key = repo.as_deref().and_then(|r| branch_key(r, cx));
         let scope_changed = scope.id() != self.scope.id();
         if scope_changed || (&repo, &key) != (&self.repo, &self.key) {
-            if scope_changed {
+            if scope_changed || self.repo != repo {
                 self.opening = None;
             }
             self.scope = scope.clone();

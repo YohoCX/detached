@@ -144,14 +144,13 @@ impl HostRecord {
         }
     }
 
-    /// Links each workspace the machine has and lets go of those it no longer has, but for the
-    /// one that is open.
+    /// Links each workspace the machine has and lets go of those it no longer has. An open one
+    /// that it never told of stays.
     fn link_workspaces(&mut self, id: &str, cx: &mut Context<Hosts>) {
         let scope = self.remote.read(cx).scope().clone();
-        if let Some(workspaces) = host_workspaces(scope.id(), cx) {
-            self.workspaces = workspaces;
-        }
-        if self.workspaces.is_empty() {
+        let now = host_workspaces(scope.id(), cx).unwrap_or_else(|| self.workspaces.clone());
+        let before = std::mem::replace(&mut self.workspaces, now);
+        if self.workspaces.is_empty() && before.is_empty() {
             return;
         }
         for (workspace, _) in self.workspaces.clone() {
@@ -159,23 +158,31 @@ impl HostRecord {
             self.hold(id, link, cx);
         }
         let open: Vec<_> = Workspace::all(cx).map(|w| w.scope_id().clone()).collect();
+        let has = |list: &[(String, String)], scope: &ScopeId| {
+            list.iter().any(|(id, _)| *id == scope.workspace)
+        };
         let mut gone = Vec::new();
         self.links.retain(|(link, _)| {
             let scope = link.read(cx).scope().id();
-            let stays = open.contains(scope)
-                || self.workspaces.iter().any(|(id, _)| *id == scope.workspace);
+            let stays =
+                has(&self.workspaces, scope) || open.contains(scope) && !has(&before, scope);
             if !stays {
                 gone.push(scope.clone());
             }
-            stays
+            // The machine itself is still reached over one link when it has no workspace left.
+            stays || self.workspaces.is_empty() && *link == self.remote
         });
-        if gone.contains(scope.id()) {
-            self.remote = self.links[0].0.clone();
+        if gone.contains(scope.id())
+            && let Some((link, _)) = self.links.first()
+        {
+            self.remote = link.clone();
             self.last_state = self.remote.read(cx).state().clone();
         }
         for scope in gone {
-            Remote::forget(&scope, cx);
-            Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&scope, cx));
+            if self.remote.read(cx).scope().id() != &scope {
+                Remote::forget(&scope, cx);
+            }
+            Workspace::remove_scope(&scope, cx);
         }
     }
 
@@ -193,6 +200,9 @@ impl HostRecord {
 
 impl Hosts {
     pub(super) fn save(&mut self, id: String, host: Option<SavedHost>, cx: &mut Context<Self>) {
+        if core(cx).get_settings().invalid::<SavedHosts>(HOSTS_BLOCK) {
+            return;
+        }
         {
             let mut pending = self.saves.pending.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(edits) = pending.as_mut() {
@@ -205,7 +215,7 @@ impl Hosts {
         let pending = self.saves.pending.clone();
         let (done, wait) = oneshot::channel();
         self.saves.done = Some(wait);
-        let save = blocking::run(cx, move || {
+        let save = blocking::save(cx, move || {
             let mut result = Ok(());
             loop {
                 let edits = {
@@ -603,5 +613,69 @@ mod tests {
             reloaded.block::<String>("future_settings").as_deref(),
             Some("retained")
         );
+    }
+
+    #[gpui_kit::test]
+    fn malformed_remote_blocks_warn_and_keep_saved_hosts(cx: &mut gpui_kit::TestAppContext) {
+        use detached_core::git::testutil::Sandbox;
+        use detached_core::settings::Settings as CoreSettings;
+        use kernel::activity::Activity;
+
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        let file = state.config_dir.join("settings.json");
+        let broken = serde_json::json!({
+            HOSTS_BLOCK: "broken",
+            crate::remote::RELAY_BLOCK: "broken",
+        });
+        std::fs::create_dir_all(&state.config_dir).unwrap();
+        std::fs::write(&file, broken.to_string()).unwrap();
+        let state = detached_core::state::AppState::new(
+            state.config_dir.clone(),
+            CoreSettings::load(&state.config_dir),
+            state.env(),
+            state.tokens.clone(),
+        );
+        cx.update(|cx| {
+            kernel::init(Arc::new(state), cx);
+            crate::remote::install(false, cx);
+        });
+        kernel::wait_until(cx, Settings::ready);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let titles: Vec<_> = Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .map(|n| n.title.as_str())
+                .collect();
+            for name in [HOSTS_BLOCK, crate::remote::RELAY_BLOCK] {
+                let want = format!("Could not read \"{name}\" in settings.json");
+                assert_eq!(
+                    titles.iter().filter(|t| **t == want).count(),
+                    1,
+                    "{titles:?}"
+                );
+            }
+        });
+
+        let addr = EndpointAddr::new(SecretKey::generate().public());
+        let id = addr.id.to_string();
+        let done = cx.update(|cx| {
+            let remote = Remote::connect(
+                id,
+                "ws".into(),
+                || std::future::ready(Err(detached_core::error::Error::Other("off".into()))),
+                cx,
+            );
+            crate::remote::remember_host("Home".into(), addr, remote, cx);
+            Hosts::global(cx).update(cx, |hosts, _| hosts.saves.done.take())
+        });
+        if let Some(done) = done {
+            cx.foreground_executor().block_test(done).ok();
+        }
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved[HOSTS_BLOCK], "broken");
+        cx.update(kernel::end);
     }
 }

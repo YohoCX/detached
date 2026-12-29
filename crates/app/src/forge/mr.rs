@@ -32,9 +32,8 @@ pub fn links(mr: &MergeRequest) -> Links {
     }
 }
 
-/// `!N` on GitLab, `#N` on GitHub.
 pub fn number(mr: &MergeRequest) -> String {
-    kernel::forge::number(mr)
+    mr.label()
 }
 
 /// `!N` or `#N` for a repository whose MR may not be loaded yet.
@@ -140,6 +139,8 @@ mod tests {
             has_conflicts: false,
             blocking: None,
             merge_methods: vec![],
+            squash: false,
+            delete_source_branch: false,
             can_delete_source_branch: false,
             auto_merge: false,
             pipeline: None,

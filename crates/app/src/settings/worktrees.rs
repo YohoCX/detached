@@ -23,6 +23,9 @@ use kit::controls::{FieldState, button, field, tag};
 use kit::patterns::{Setting, page_body, said, setting, settings};
 use kit::tokens::space;
 
+use crate::window;
+use kit::controls::clear_if;
+
 pub(crate) use owner::{Owner, worktree_owner};
 pub(crate) use remove::{
     register_close_shells, remove_member, remove_worktrees, remove_worktrees_of, take_out,
@@ -51,7 +54,7 @@ pub fn tab(repo: &str, window: &mut Window, cx: &mut App) -> AnyView {
         repo,
         branch: cx.new(|cx| FieldState::new(window, cx).placeholder("Branch")),
         busy: false,
-        made: false,
+        made: None,
         error: None,
         _workspace: Workspace::observe(cx, |_, cx| cx.notify()),
     })
@@ -64,8 +67,8 @@ struct Page {
     recipe: Interest<Option<WorktreeRecipe>>,
     branch: Entity<FieldState>,
     busy: bool,
-    /// A worktree is made, so the next draw empties the field.
-    made: bool,
+    /// The branch a worktree was made of; the next draw takes it out of the field.
+    made: Option<String>,
     /// Why no worktree was made.
     error: Option<String>,
     _workspace: Subscription,
@@ -77,28 +80,33 @@ impl Page {
         if self.busy || branch.is_empty() {
             return;
         }
-        let edit = WorktreeEdit::Create { branch };
+        let edit = WorktreeEdit::Create {
+            branch: branch.clone(),
+        };
         let done = self.scope.edit_worktree(cx, self.repo.clone(), edit);
         (self.busy, self.error) = (true, None);
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
-            this.update(cx, |this, cx| {
+            _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                match result {
-                    WriteOutcome::Confirmed(said) => {
-                        this.made = true;
-                        kernel::activity::say(said, false, cx);
-                    }
-                    WriteOutcome::Refused(Error::Cancelled) => {}
-                    WriteOutcome::Refused(e) => this.error = Some(e.to_string()),
-                    WriteOutcome::Unknown => {
-                        let why = "The host did not confirm the outcome. Verify this checkout before retrying.";
-                        this.error = Some(why.into());
-                    }
-                }
+                this.made = matches!(result, WriteOutcome::Confirmed(_)).then_some(branch);
                 cx.notify();
-            })
-            .ok();
+            });
+            let why = match result {
+                WriteOutcome::Confirmed(said) => {
+                    return cx.update(|cx| kernel::activity::say(said, false, cx));
+                }
+                WriteOutcome::Refused(Error::Cancelled) => return,
+                WriteOutcome::Refused(e) => e.to_string(),
+                WriteOutcome::Unknown => "The host did not confirm the outcome. \
+                                          Verify this checkout before retrying."
+                    .into(),
+            };
+            crate::tell(&this, cx, why, |this, why, cx| {
+                this.error = Some(why.to_owned());
+                cx.notify();
+                window::in_sight(cx.entity_id(), cx)
+            });
         })
         .detach();
         cx.notify();
@@ -169,8 +177,8 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.made) {
-            (self.branch).update(cx, |branch, cx| branch.set_value("", window, cx));
+        if let Some(made) = self.made.take() {
+            clear_if(&self.branch, &made, window, cx);
         }
         let w = Workspace::get(cx);
         let inner = if w.is_read_only_in(self.scope.id(), &self.repo) {

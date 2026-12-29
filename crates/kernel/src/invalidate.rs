@@ -22,7 +22,7 @@ use crate::calls::ScopeId;
 use crate::repo::Repo;
 use crate::resource::{self, Input, On};
 use crate::waiting;
-use crate::workspace::{self, Asked, Found, Listed, Workspace};
+use crate::workspace::{self, Asked, Found, Listed, View, Workspace};
 
 mod watching;
 use watching::{Watch, follow, watched};
@@ -288,30 +288,43 @@ pub(crate) fn limits_changed(cx: &mut App) {
     publish_local(cx, On::Limits);
 }
 
+/// The main checkout of the repository that has the checkout `path`.
+fn main_of(w: View, id: &ScopeId, path: &str) -> String {
+    let path = w.path_key_in(id, path);
+    let main = w
+        .repos_in(id)
+        .iter()
+        .find(|r| w.path_key_in(id, &r.path) == path)
+        .and_then(|r| r.worktree_of.as_deref())
+        .or_else(|| {
+            w.sessions_in(id)
+                .iter()
+                .flat_map(|s| &s.members)
+                .find(|m| w.path_key_in(id, &m.path) == path)
+                .map(|m| m.repo.as_str())
+        });
+    w.path_key_in(id, main.unwrap_or(path)).to_owned()
+}
+
+/// `repo` and all other checkouts of its repository on this computer.
+pub(crate) fn checkouts_of(cx: &App, repo: &str) -> BTreeSet<String> {
+    let listed = Workspace::all(cx).flat_map(|w| {
+        let id = w.local_id();
+        let main = main_of(w, id, repo);
+        let of = move |r: &&RepoInfo| main_of(w, id, &r.path) == main;
+        w.repos_in(id).iter().filter(of).map(|r| r.path.clone())
+    });
+    listed.chain([repo.to_owned()]).collect()
+}
+
 pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
     let w = Workspace::get(cx);
-    let root = |id: &ScopeId, path: &str| {
-        let path = w.path_key_in(id, path);
-        let main = w
-            .repos_in(id)
-            .iter()
-            .find(|r| w.path_key_in(id, &r.path) == path)
-            .and_then(|r| r.worktree_of.as_deref())
-            .or_else(|| {
-                w.sessions_in(id)
-                    .iter()
-                    .flat_map(|s| &s.members)
-                    .find(|m| w.path_key_in(id, &m.path) == path)
-                    .map(|m| m.repo.as_str())
-            });
-        w.path_key_in(id, main.unwrap_or(path)).to_owned()
-    };
-    let main = root(scope, repo);
+    let main = main_of(w, scope, repo);
     let mut targets: HashMap<_, BTreeSet<_>> = HashMap::new();
     for interest in interests(cx).filter(|i| i.scope.is_local()) {
         for path in &interest.paths {
             if let WatchPath::Repo(path) = path
-                && (path == repo || root(&interest.scope, path) == main)
+                && (path == repo || main_of(w, &interest.scope, path) == main)
             {
                 targets
                     .entry(interest.scope.clone())

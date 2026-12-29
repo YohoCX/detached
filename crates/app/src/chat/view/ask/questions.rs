@@ -52,11 +52,12 @@ impl ChatView {
             .find(|&q| !self.has_answer(id, q, cx))
     }
 
-    fn turn_to(&self, id: &str, page: usize) -> impl Fn(&mut App) + use<> {
+    fn turn_to(&self, id: &str, page: usize) -> impl Fn(&mut Window, &mut App) + use<> {
         let (me, id) = (self.me.clone(), id.to_owned());
-        move |cx| {
+        move |window, cx| {
             me.update(cx, |this, cx| {
                 this.pages.insert(id.clone(), page);
+                this.focus(window, cx);
                 cx.notify();
             })
             .ok();
@@ -102,7 +103,7 @@ impl ChatView {
         let go = match next {
             Some(next) => {
                 let turn = self.turn_to(id, next);
-                button(("chat.next", i), "Next").on_click(move |_, _, cx| turn(cx))
+                button(("chat.next", i), "Next").on_click(move |_, window, cx| turn(window, cx))
             }
             None => button(("chat.allow", i), "Send answer").on_click(move |_, window, cx| {
                 me.update(cx, |this, cx| this.submit_questions(&ask, window, cx))
@@ -136,7 +137,7 @@ impl ChatView {
                 .quiet()
                 .shrinks(width::tag())
                 .toggles(q == page)
-                .on_click(move |_, _, cx| turn(cx));
+                .on_click(move |_, window, cx| turn(window, cx));
             match self.has_answer(asked.id, q, cx) {
                 true => tab.icon(Icon::Check),
                 false => tab,
@@ -171,19 +172,20 @@ impl ChatView {
                 false => line.note(option.description.clone()),
             };
             let line = if multi { line.many() } else { line };
-            let line = if online && o < 9 {
+            let line = if online && self.waiting_picks.digits && o < 9 {
                 line.digit(o + 1)
             } else {
                 line
             };
             let (me, ask) = (self.me.clone(), id.to_owned());
             match online {
-                true => line.on_click(move |_, _, cx| {
+                true => line.on_click(move |_, window, cx| {
                     me.update(cx, |this, cx| {
                         this.pick(&ask, q, o, multi, cx);
                         // One pick is the whole answer: the next question comes by itself.
                         if let Some(next) = next.filter(|_| !multi) {
                             this.pages.insert(ask.clone(), next);
+                            this.focus(window, cx);
                         }
                     })
                     .ok();
@@ -289,6 +291,7 @@ impl ChatView {
         match self.next_question(id, questions, q, cx) {
             Some(next) => {
                 self.pages.insert(id.to_owned(), next);
+                self.focus(window, cx);
                 cx.notify();
             }
             None => self.submit_questions(id, window, cx),

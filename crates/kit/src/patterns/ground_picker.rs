@@ -7,14 +7,15 @@ use std::sync::Arc;
 use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::base::{Radio, RadioGroup, TestSupportExt};
 use gpui_kit::{
-    App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative, white,
+    App, Context, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    relative, white,
 };
 
 use crate::basis::{
     Ground, Icon, KEYS, body, column, divider, panel, ring, row, still, target, tiny,
 };
-use crate::controls::toggle;
+use crate::controls::{Toggle, toggle};
 use crate::theme::{Colors, colors};
 use crate::tokens::{HAIR, RING, grounds, height, radius, space};
 
@@ -71,6 +72,20 @@ pub struct GroundPicker {
 /// The tiles and the switches as a popover; the one who shows it takes it away.
 pub fn ground_picker(tiles: GroundTiles) -> GroundPicker {
     GroundPicker { tiles }
+}
+
+/// The Motion switch for `now`: off and greyed while the background does not move.
+pub fn motion_toggle(
+    id: impl Into<ElementId>,
+    now: &Background,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Toggle {
+    let still = !now.ground.moves();
+    toggle(id, "Motion")
+        .on(now.motion && !still)
+        .disabled(still)
+        .when(still, |t| t.tip("This background does not move"))
+        .on_change(on_change)
 }
 
 const COLUMNS: usize = 3;
@@ -279,13 +294,11 @@ impl RenderOnce for GroundPicker {
         };
         let name = |name| div().flex_1().child(body(name));
         let still = !now.ground.moves();
-        let motion = line(name("Motion").when(still, |d| d.opacity(0.4))).child(
-            toggle("motion", "Motion")
-                .on(now.motion)
-                .disabled(still)
-                .when(still, |t| t.tip("This background does not move"))
-                .on_change(set(|b, on| b.motion = on)),
-        );
+        let motion = line(name("Motion").when(still, |d| d.opacity(0.4))).child(motion_toggle(
+            "motion",
+            now,
+            set(|b, on| b.motion = on),
+        ));
         let behind = line(name("Behind the chat")).child(
             toggle("behind", "Behind the chat")
                 .on(now.behind_chat)
@@ -399,6 +412,7 @@ mod tests {
     fn motion_is_off_for_what_does_not_move(cx: &mut TestAppContext) {
         let Shown { now, mut cx, .. } = shown(cx);
         cx.update(|w, cx| {
+            assert_eq!(w.find("motion").checked(), Some(false));
             w.click("motion", cx);
             w.click("behind", cx);
         });
@@ -406,7 +420,10 @@ mod tests {
         now.borrow_mut().ground = Ground::Aurora;
         cx.update(|w, _| w.refresh());
         settle(&mut cx);
-        cx.update(|w, cx| w.click("motion", cx));
+        cx.update(|w, cx| {
+            assert_eq!(w.find("motion").checked(), Some(true));
+            w.click("motion", cx);
+        });
         assert!(!now.borrow().motion);
     }
 }

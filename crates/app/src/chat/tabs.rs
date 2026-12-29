@@ -11,12 +11,13 @@ use gpui_kit::{
 use kernel::calls::{Machine, OpenChat, ScopeId};
 use kernel::chat::{self as model, Chat, Chats, State};
 use kernel::doc::Doc;
+use kernel::inbox::Messages;
 use kernel::workspace::Workspace;
 use kit::controls::{State as Mark, mark};
 
 use super::open::{fresh_session_chat, opening, tab_session};
 use super::view;
-use crate::dock::{self, DocKind};
+use crate::dock::{self, DocKind, SeenChat};
 use crate::util::first_line;
 use crate::window;
 
@@ -26,18 +27,15 @@ pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
     model::find(w.scope().id(), w.session_id(), repo, n, cx)
 }
 
-pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
-    let w = Workspace::get(cx);
-    let scope = w.scope().id();
-    let workset = w.session_id();
+pub(crate) fn visibility(shown: &[SeenChat], cx: &mut App) {
     let chats: Vec<_> = model::locals(cx)
         .map(|chat| {
             let s = chat.read(cx);
-            let visible = s.scope() == scope
-                && s.owner().is_none_or(|(_, id)| id == workset)
-                && shown
-                    .iter()
-                    .any(|(path, n)| *path == s.repo && *n == s.number);
+            let visible = shown.iter().any(|(scope, workset, repo, n)| {
+                s.scope() == scope
+                    && s.owner().is_none_or(|(_, id)| id == workset)
+                    && (repo, n) == (&s.repo, &s.number)
+            });
             (chat.clone(), visible)
         })
         .collect();
@@ -48,16 +46,23 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
     }
 }
 
-/// A chat's place by name: the repo's, or the folder's with a slash.
+/// A chat's place by name: the mission's, the repo's, or the folder's with a slash.
 pub fn label(path: &str, cx: &App) -> String {
-    if let Some(name) = session_place(path, cx) {
+    label_in(Workspace::get(cx).scope().id(), path, cx)
+}
+
+pub(crate) fn label_in(scope: &ScopeId, path: &str, cx: &App) -> String {
+    if let Some(name) = session_place(scope, path, cx) {
         return name;
     }
-    Workspace::get(cx)
-        .session_repos()
-        .iter()
+    let w = Workspace::get(cx);
+    let here = w.session_repos().iter().filter(|_| w.scope().id() == scope);
+    here.chain(w.repos_in(scope))
         .find(|r| r.path == path)
-        .map_or_else(|| repo_label(path, path, cx), |r| r.name.clone())
+        .map_or_else(
+            || format!("{}/", crate::util::folder_name(path)),
+            |r| r.name.clone(),
+        )
 }
 
 pub(super) fn archived(chat: &Entity<Chat>, cx: &App) -> bool {
@@ -292,7 +297,7 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
 }
 
 pub(super) fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
-    if let Some(name) = session_place(repo, cx) {
+    if let Some(name) = session_place(Workspace::get(cx).scope().id(), repo, cx) {
         return name;
     }
     let origin = set
@@ -301,19 +306,24 @@ pub(super) fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
     repo_label(repo, origin, cx)
 }
 
-fn session_place(repo: &str, cx: &App) -> Option<String> {
-    if !Workspace::get(cx).scope().id().is_local() {
-        return None;
-    }
-    let (ws, id) = sessions::chat_owner(kernel::core(cx), repo)?;
-    Some(session_workset(ws, id, cx).map_or_else(|| "Mission".into(), |s| s.name.clone()))
+fn session_place(scope: &ScopeId, path: &str, cx: &App) -> Option<String> {
+    let set = mission_at(scope, path, cx).map(|set| set.name.clone());
+    let own = || scope.is_local() && sessions::chat_owner(kernel::core(cx), path).is_some();
+    set.or_else(|| own().then(|| "Mission".into()))
 }
 
-fn session_workset<'a>(ws: &str, id: &str, cx: &'a App) -> Option<&'a Workset> {
-    let w = Workspace::get(cx);
-    w.sessions()
-        .iter()
-        .find(|s| w.id() == Some(ws) && s.id == id)
+/// The mission whose own folder `path` is: every machine lays them out alike.
+fn mission_at<'a>(scope: &ScopeId, path: &str, cx: &'a App) -> Option<&'a Workset> {
+    let parts: Vec<_> = path.rsplit(['/', '\\']).collect();
+    let [_, "chats", id, "sessions", workspace, ..] = parts[..] else {
+        return None;
+    };
+    let scope = ScopeId {
+        workspace: workspace.into(),
+        ..scope.clone()
+    };
+    let mut sets = Workspace::get(cx).sessions_in(&scope).iter();
+    sets.find(|s| s.id == id)
 }
 
 fn repo_label(repo: &str, path: &str, cx: &App) -> String {
@@ -329,7 +339,7 @@ fn repo_label(repo: &str, path: &str, cx: &App) -> String {
 
 pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
     if !chat.is_mirror()
-        && let Some(name) = session_place(&chat.repo, cx)
+        && let Some(name) = session_place(chat.scope(), &chat.repo, cx)
     {
         return name;
     }
@@ -393,14 +403,14 @@ pub fn name_of(id: &str, cx: &App) -> String {
     if let Some((repo, n, chat)) = chat {
         return named(repo, n, &chat, cx);
     }
-    let worker = kernel::session::all(cx).find(|s| {
-        let s = s.read(cx);
-        s.is_worker() && s.id.as_deref() == Some(id)
-    });
+    let scope = Workspace::get(cx).scope().id();
+    let worker = kernel::inbox::workers(scope, cx).find(|s| s.read(cx).id.as_deref() == Some(id));
     match worker {
         Some(s) => {
+            let given = Messages::in_scope(scope, cx).and_then(|m| m.saved.dispatches.get(id));
             let items = &s.read(cx).items;
-            let task = items.iter().find_map(kernel::session::Item::asked);
+            let task = (given.map(|d| d.brief.as_str()))
+                .or_else(|| items.iter().find_map(kernel::session::Item::asked));
             let mut lines = task.unwrap_or_default().lines().map(str::trim);
             // A plan step's brief opens with an "Item" heading over the item's text.
             let topic = match lines.find(|l| !l.is_empty()) {
@@ -425,11 +435,8 @@ pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
 }
 
 pub(crate) fn title_with_topic(repo: &str, topic: Option<&str>, cx: &App) -> SharedString {
-    let mission = (Workspace::get(cx).scope().id().is_local())
-        .then(|| sessions::chat_owner(kernel::core(cx), repo))
-        .flatten()
-        .and_then(|(ws, id)| session_workset(ws, id, cx))
-        .filter(|set| set.tab_only());
+    let scope = Workspace::get(cx).scope().id();
+    let mission = mission_at(scope, repo, cx).filter(|set| scope.is_local() && set.tab_only());
     match (mission, topic) {
         (Some(set), topic) if set.name != sessions::NEW_MISSION || topic.is_none() => {
             set.name.clone().into()
@@ -519,6 +526,7 @@ impl DocKind for ChatDocs {
             && let Doc::Chat { repo, n } = doc
             && let Some(chat) = model::find(scope, workset, repo, *n, cx)
             && chat.read(cx).is_new(cx)
+            && !super::session::has_draft(&chat, cx)
         {
             model::close(&chat, cx);
         }
@@ -535,15 +543,8 @@ impl DocKind for ChatDocs {
         Some(view.read(cx).input_focus(cx))
     }
 
-    /// Shown again, it keeps its view and takes the cursor.
-    fn replace(
-        &self,
-        view: &AnyView,
-        old: &Doc,
-        new: &Doc,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
+    /// Shown again, it keeps its view.
+    fn replace(&self, view: &AnyView, old: &Doc, new: &Doc, _: &mut Window, cx: &mut App) -> bool {
         if old != new {
             return false;
         }
@@ -556,19 +557,20 @@ impl DocKind for ChatDocs {
         let Ok(view) = view.clone().downcast::<view::ChatView>() else {
             return false;
         };
-        if !view.read(cx).shows(&chat) {
-            return false;
+        let stays = view.read(cx).shows(&chat);
+        if !stays && view.read(cx).is_gone(cx) {
+            view.update(cx, |view, cx| view.hand_on(cx));
         }
-        view.update(cx, |v, cx| v.focus(window, cx));
-        true
+        stays
     }
 }
 
-pub(crate) fn alert_waiting(chat: &Entity<Chat>, summary: &str, cx: &App) -> String {
-    let chat = chat.read(cx);
-    let here = format!("{} is waiting for you", chat.provider.name);
-    let (title, body) = notice(chat, here, summary.into(), cx);
-    notify_chat("waiting-chat", chat, title, body, cx)
+/// Tells that a chat waits, for as long as `key` of what waits does.
+pub(crate) fn alert_waiting(chat: &Entity<Chat>, summary: &str, key: String, cx: &mut App) {
+    let of = chat.read(cx);
+    let here = format!("{} is waiting for you", of.provider.name);
+    let said = notice(of, here, summary.into(), cx);
+    notify_chat("waiting-chat", chat, said, Some(key), cx);
 }
 
 /// The title and body of a chat's notice: `here` on this machine; `there`, under the machine's
@@ -582,32 +584,38 @@ fn notice(chat: &Chat, here: String, there: String, cx: &App) -> (String, String
     (format!("{host} — {topic}"), there)
 }
 
-fn notify_chat(kind: &str, chat: &Chat, title: String, body: String, cx: &App) -> String {
+fn notify_chat(
+    kind: &str,
+    chat: &Entity<Chat>,
+    (title, body): (String, String),
+    waits: Option<String>,
+    cx: &mut App,
+) {
+    let chat = chat.read(cx);
     let host = match &chat.scope().machine {
         Machine::Local => None,
         Machine::Host(id) => Some(id.as_str()),
     };
     let tag = format!("{kind}:{}", serde_json::json!([host, chat.id()]));
-    cx.show_system_notification(SystemNotification {
-        tag: tag.clone().into(),
+    let window = window::elsewhere(chat.scope(), cx).or_else(|| window::main_window(cx));
+    let n = SystemNotification {
+        tag: tag.into(),
         title: title.into(),
         body: body.into(),
         actions: vec![],
-    });
-    tag
-}
-
-/// Tells that a chat's work ended, and `how`.
-pub(crate) fn alert_ended(chat: &Entity<Chat>, how: &str, cx: &mut App) -> String {
-    let chat = chat.read(cx);
-    let says = format!("{} {how}", chat.provider.name);
-    let (title, body) = notice(chat, says.clone(), says, cx);
-    let tag = notify_chat("chat", chat, title, body, cx);
-    let window = window::elsewhere(chat.scope(), cx).or_else(|| window::main_window(cx));
+    };
+    crate::shell::popups::alerts::show(n, waits, cx);
     if let Some(w) = window {
         w.update(cx, |_, w, _| w.request_attention()).ok();
     }
-    tag
+}
+
+/// Tells that a chat's work ended, and `how`; a failure is of the `key` that waits.
+pub(crate) fn alert_ended(chat: &Entity<Chat>, how: &str, key: Option<String>, cx: &mut App) {
+    let of = chat.read(cx);
+    let says = format!("{} {how}", of.provider.name);
+    let said = notice(of, says.clone(), says, cx);
+    notify_chat("chat", chat, said, key, cx);
 }
 
 #[cfg(test)]

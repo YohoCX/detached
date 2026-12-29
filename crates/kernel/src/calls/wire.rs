@@ -9,10 +9,12 @@ use detached_core::types::{
 };
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
+use gpui::AsyncApp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::chat::{
-    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, OpenChat,
+    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, Earlier, HistoryEdit,
+    OpenChat,
 };
 use super::council::{CouncilAction, CouncilRef};
 use super::files::{FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
@@ -63,6 +65,9 @@ pub enum Call {
     BranchesContaining {
         repo: String,
         sha: String,
+        /// `sha` is its head: no branch is named while it has no commits of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<String>,
     },
     CommitUrl {
         repo: String,
@@ -122,6 +127,9 @@ pub enum Call {
     Skills {
         repo: Option<String>,
     },
+    Docs {
+        repo: String,
+    },
     Plugins,
     PluginCatalog {
         fetch: bool,
@@ -158,6 +166,8 @@ pub enum Call {
     PluginFileRead {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
@@ -165,6 +175,8 @@ pub enum Call {
     PluginFileRun {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         mark: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,12 +187,16 @@ pub enum Call {
     PluginFileComplete {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         line: u32,
         column: u32,
     },
     PluginFileEnvironments {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     PluginFileWaiting {
         plugin: String,
@@ -190,6 +206,8 @@ pub enum Call {
     },
     PluginFileKeep {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
         name: String,
@@ -413,6 +431,7 @@ impl Call {
     /// The first level of `Version` that knows the call.
     pub(crate) fn level(&self) -> u32 {
         match self {
+            Self::Docs { .. } | Self::EditWorkspace(WorkspaceEdit::Relocate { .. }) => 2,
             Self::CouncilAction {
                 action: CouncilAction::Seen,
                 ..
@@ -454,6 +473,7 @@ impl Call {
                 | Self::SessionsForMr { .. }
                 | Self::ReadSettings { .. }
                 | Self::Skills { .. }
+                | Self::Docs { .. }
                 | Self::Plugins
                 | Self::PluginCatalog { .. }
                 | Self::PluginRows(_)
@@ -618,6 +638,7 @@ pub(crate) enum Reply {
     WorktreeRecipe(Option<WorktreeRecipe>),
     SettingsPage(Box<SettingsPage>),
     Skills(detached_core::skills::Skills),
+    Docs(detached_core::docs::Docs),
     Plugins(Vec<detached_core::plugins::Plugin>),
     PluginCatalog(Option<detached_core::plugins::catalog::Catalog>),
     PluginRows(Vec<detached_core::plugins::Row>),
@@ -664,6 +685,7 @@ pub(crate) enum Reply {
     Limits(detached_core::limits::Snapshot),
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
+    ChatGone(Earlier),
     ChatHistory(Vec<detached_core::backend::Past>),
     PromptReceipt(Option<crate::session::PromptState>),
     ChatArchive(ArchiveHistory),
@@ -734,4 +756,16 @@ pub(super) fn payload(bytes: &[u8]) -> Result<&[u8]> {
 
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(payload(bytes)?).map_err(|_| invalid())
+}
+
+/// The same, off the UI thread when there is much of it.
+pub(crate) async fn decode_apart<T: DeserializeOwned + Send + 'static>(
+    bytes: Vec<u8>,
+    cx: &AsyncApp,
+) -> Result<T> {
+    if bytes.len() <= 64 * 1024 {
+        return decode(&bytes);
+    }
+    let read = async move { decode(&bytes) };
+    cx.background_executor().spawn(read).await
 }

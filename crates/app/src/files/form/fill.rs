@@ -12,7 +12,7 @@ use kit::fmt::count;
 use kit::tokens::{TIP, height, space};
 
 use super::environments;
-use super::variables::{find, is_missing, maker, sounds_secret};
+use super::variables::{find, maker, missing_for, sounds_secret};
 
 pub(in crate::files) enum FillEvent {
     Close,
@@ -20,6 +20,8 @@ pub(in crate::files) enum FillEvent {
     Keep(Vec<Filled>),
     /// Runs the mark that makes the variable.
     Run(u32),
+    /// Goes to the line of the file that sets the variable.
+    EditLine(u32),
 }
 
 /// What was typed for a variable. Not `Debug`: the value may be a secret.
@@ -34,20 +36,26 @@ struct Entry {
     name: String,
     typed: Entity<FieldState>,
     secret: bool,
+    /// Whether it has a value that is no secret.
+    plain: bool,
+    /// What it began with, none where the whole value is not known, and whether as a secret.
+    was: (Option<String>, bool),
     _typed: Subscription,
 }
 
-struct Made {
+/// A variable that a script or the file itself sets, so nothing is typed for it.
+struct Shown {
     name: String,
     by: SharedString,
     line: u32,
     value: Option<String>,
+    made: bool,
 }
 
 pub(in crate::files) struct Fill {
     at: Bounds<Pixels>,
     entries: Vec<Entry>,
-    made: Option<Made>,
+    shown: Option<Shown>,
     environment: Option<String>,
     environments: Vec<String>,
     /// The line of the mark that waits for the values.
@@ -66,18 +74,24 @@ impl Fill {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let made = match names {
+        let shown = match names {
             [name] => find(read, name).and_then(|v| {
-                Some(Made {
+                let (made, line) = (v.state == VariableState::Made, v.from?);
+                let by = match made {
+                    true => maker(read, v)?,
+                    false => format!("Set on line {line} of this file"),
+                };
+                Some(Shown {
                     name: name.clone(),
-                    by: maker(read, v)?.into(),
-                    line: v.from?,
+                    by: by.into(),
+                    line,
                     value: v.text.clone(),
+                    made,
                 })
             }),
             _ => None,
         };
-        let entries = match made {
+        let entries = match shown {
             Some(_) => Vec::new(),
             None => names
                 .iter()
@@ -87,7 +101,7 @@ impl Fill {
         Self {
             at,
             entries,
-            made,
+            shown,
             environment: None,
             environments: Vec::new(),
             then,
@@ -117,12 +131,13 @@ impl Fill {
         read: &ReadResult,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(made) = &mut self.made {
-            made.value = find(read, &made.name).and_then(|v| v.text.clone());
+        if let Some(shown) = &mut self.shown {
+            shown.value = find(read, &shown.name).and_then(|v| v.text.clone());
             cx.notify();
         }
-        if self.then.is_some() && !self.saving {
-            self.entries.retain(|entry| is_missing(read, &entry.name));
+        if let Some(line) = self.then.filter(|_| !self.saving) {
+            let missing = missing_for(read, line);
+            self.entries.retain(|entry| missing.contains(&entry.name));
             cx.notify();
         }
         self.then.is_none() || !self.entries.is_empty()
@@ -154,18 +169,26 @@ impl Fill {
         if self.saving || !self.is_filled(cx) {
             return;
         }
+        let filled = self.entries.iter().filter_map(|entry| {
+            let value = entry.typed.read(cx).value().to_string();
+            let now = (Some(value.clone()), entry.secret);
+            (once || now != entry.was).then(|| Filled {
+                name: entry.name.clone(),
+                value,
+                to: match (once, entry.secret) {
+                    (true, _) => Keep::Once,
+                    (false, true) => Keep::Secret,
+                    (false, false) => Keep::File,
+                },
+            })
+        });
+        let filled: Vec<_> = filled.collect();
+        if filled.is_empty() {
+            cx.emit(FillEvent::Close);
+            return;
+        }
         self.saving = true;
         self.fault = None;
-        let filled = self.entries.iter().map(|entry| Filled {
-            name: entry.name.clone(),
-            value: entry.typed.read(cx).value().to_string(),
-            to: match (once, entry.secret) {
-                (true, _) => Keep::Once,
-                (false, true) => Keep::Secret,
-                (false, false) => Keep::File,
-            },
-        });
-        let filled = filled.collect();
         cx.emit(FillEvent::Keep(filled));
         cx.notify();
     }
@@ -180,9 +203,10 @@ impl Fill {
                     .ok();
             });
         let place = (self.entries.len() == 1 && self.environment.is_some()).then(|| {
-            tiny(match entry.secret {
-                true => "Kept in Detached, out of git",
-                false => "Saved in the environment's file",
+            tiny(match (entry.secret, entry.plain) {
+                (true, true) => "Kept in Detached, and taken out of the environment's file",
+                (true, false) => "Kept in Detached, out of git",
+                (false, _) => "Saved in the environment's file",
             })
             .faint()
             .wraps()
@@ -219,7 +243,7 @@ impl Fill {
             .on_click(cx.listener(|fill, _, _, cx| fill.save(true, cx)));
         let row = row();
         let Some(environment) = &self.environment else {
-            return row.child(once.main());
+            return row.child(once.main().busy(self.saving));
         };
         let save = button("plugin.fill.save", format!("Save to {environment}"))
             .main()
@@ -227,25 +251,28 @@ impl Fill {
             .busy(self.saving)
             .grey(blank)
             .on_click(cx.listener(|fill, _, _, cx| fill.save(false, cx)));
-        row.child(save).child(once.quiet())
+        row.child(save).child(once.quiet().disabled(self.saving))
     }
 
-    fn made(&self, made: &Made, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let line = made.line;
-        let run = button("plugin.fill.run", "Run it now")
-            .main()
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(FillEvent::Run(line))));
+    fn shown(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let line = shown.line;
+        let go = match shown.made {
+            true => button("plugin.fill.run", "Run it now")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(FillEvent::Run(line)))),
+            false => button("plugin.fill.edit", "Edit in file")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(FillEvent::EditLine(line)))),
+        };
         column()
-            .child(code(made.name.clone()).strong())
-            .children(made.value.clone().map(|value| code(value).wraps()))
-            .child(small(made.by.clone()).dim().wraps())
-            .child(row().child(run))
+            .child(code(shown.name.clone()).strong())
+            .children(shown.value.clone().map(|value| code(value).wraps()))
+            .child(small(shown.by.clone()).dim().wraps())
+            .child(row().child(go.main()))
     }
 
     fn content(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let content = column().w(TIP).gap(space::MD);
-        if let Some(made) = &self.made {
-            return content.child(self.made(made, cx));
+        if let Some(shown) = &self.shown {
+            return content.child(self.shown(shown, cx));
         }
         let many = self.entries.len();
         let title =
@@ -253,7 +280,7 @@ impl Fill {
         let picks = self.environment.is_none() && !self.environments.is_empty();
         let pick = picks.then(|| {
             let fill = cx.weak_entity();
-            environments("plugin.fill.env", &self.environments, move |name, cx| {
+            environments("plugin.fill.env", &self.environments, move |name, _, cx| {
                 fill.update(cx, |_, cx| cx.emit(FillEvent::Pick(name))).ok();
             })
         });
@@ -280,18 +307,20 @@ impl Entry {
             Some(VariableState::Value) => false,
             _ => sounds_secret(name),
         };
-        let text = of.and_then(|v| v.text.clone()).unwrap_or_default();
-        let hint = if of.is_some_and(|v| v.state == VariableState::Secret) {
-            "New value"
-        } else {
-            "Value"
-        };
+        let source = of.and_then(|v| v.source.clone());
+        let kept = matches!(
+            of.map(|v| v.state),
+            Some(VariableState::Secret | VariableState::Value)
+        );
+        let hint = if kept { "New value" } else { "Value" };
+        let whole = source.is_some();
         let typed = cx.new(|cx| {
             FieldState::new(window, cx)
                 .placeholder(hint)
-                .default_value(text)
+                .default_value(source.unwrap_or_default())
                 .masked(secret)
         });
+        let was = (whole.then(|| typed.read(cx).value().to_string()), secret);
         let _typed = cx.subscribe_in(
             &typed,
             window,
@@ -305,6 +334,8 @@ impl Entry {
             name: name.to_owned(),
             typed,
             secret,
+            plain: of.is_some_and(|v| v.state == VariableState::Value),
+            was,
             _typed,
         }
     }

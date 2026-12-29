@@ -216,6 +216,9 @@ pub struct HostAccount {
     pub account_id: Option<String>,
     /// Several accounts on this host and no override.
     pub ambiguous: bool,
+    /// The accounts git may use here; `None` from an older host and for merge requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fits: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -240,6 +243,9 @@ pub enum Side {
 pub enum Content {
     Text {
         text: String,
+        /// Why it cannot be edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed: Option<String>,
     },
     Binary,
     TooLarge {
@@ -539,6 +545,11 @@ pub struct MergeRequest {
     pub has_conflicts: bool,
     pub blocking: Option<Hold>,
     pub merge_methods: Vec<MergeMethod>,
+    /// Whether the request itself asks to be squashed, and to delete its branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub squash: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_source_branch: bool,
     pub can_delete_source_branch: bool,
     /// Set to merge when the pipeline succeeds.
     pub auto_merge: bool,
@@ -548,6 +559,22 @@ pub struct MergeRequest {
     pub project_url: String,
     /// Unix seconds.
     pub updated: i64,
+}
+
+impl MergeRequest {
+    /// `!N` on GitLab, `#N` on GitHub.
+    pub fn label(&self) -> String {
+        let gitlab = matches!(self.provider, Provider::Gitlab | Provider::GitlabSelfHosted);
+        format!("{}{}", if gitlab { '!' } else { '#' }, self.number)
+    }
+
+    /// How it is merged until somebody picks: squashed when it asks for that and may be.
+    pub fn method(&self) -> MergeMethod {
+        match self.squash && self.merge_methods.contains(&MergeMethod::Squash) {
+            true => MergeMethod::Squash,
+            false => (self.merge_methods.first().cloned()).unwrap_or(MergeMethod::Merge),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -691,6 +718,9 @@ pub struct NewMr {
     pub target_branch: String,
     /// The last commit's subject.
     pub title: String,
+    /// The request that is open for the branch already, as its server writes its number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -272,16 +272,6 @@ fn cleanup_text(p: &Cleanup) -> String {
     if parts.is_empty() {
         parts.push("clean".into());
     }
-    let ignored: Vec<&str> = (p.ignored.iter())
-        .filter(|e| !p.ignored_repos.contains(e))
-        .map(String::as_str)
-        .collect();
-    if !ignored.is_empty() {
-        let mut paths = count(ignored.len(), "ignored path", "ignored paths");
-        if ignored.len() <= 3 {
-            paths += &format!(" ({})", ignored.join(", "));
-        }
-        parts.push(paths);
-    }
+    parts.extend(p.goes());
     parts.join(" · ")
 }

@@ -37,11 +37,6 @@ pub enum Mode {
     Dark,
 }
 
-#[derive(Default)]
-struct TextSizeSave(Option<Task<()>>);
-
-impl Global for TextSizeSave {}
-
 /// The size a pinch gave the text, until the settings have it.
 #[derive(Default)]
 struct Pinched {
@@ -306,10 +301,14 @@ pub fn pinch_text(cx: &App) -> bool {
     ui_state::get(PINCH_TEXT, cx).unwrap_or_default()
 }
 
-pub fn set_pinch_text(on: bool, window: &mut Window, cx: &mut App) {
+pub fn set_pinch_text(on: bool, cx: &mut App) {
     ui_state::set(PINCH_TEXT, on, cx);
-    kit::frame::whole(window);
-    cx.refresh_windows();
+    cx.defer(|cx| {
+        for handle in cx.windows() {
+            _ = handle.update(cx, |_, window, _| kit::frame::whole(window));
+        }
+        cx.refresh_windows();
+    });
 }
 
 /// Shows the text `steps` larger at once and saves its size when the fingers let go.
@@ -354,21 +353,17 @@ fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
 }
 
 fn save_text_size(change: impl FnOnce(i32) -> i32 + Send + 'static, cx: &mut App) {
-    let previous = cx.default_global::<TextSizeSave>().0.take();
     let core = kernel::core(cx).clone();
-    let save = kernel::spawn(cx, async move |cx| {
-        if let Some(previous) = previous {
-            previous.await;
-        }
-        let saved = cx.update(|cx| blocking::run(cx, move || core.change_text_size(change)));
+    let saved = blocking::save(cx, move || core.change_text_size(change));
+    kernel::spawn(cx, async move |cx| {
         if let Err(error) = saved.await {
             cx.update(|cx| {
                 show_saved(cx);
                 kernel::activity::say(error.to_string(), true, cx)
             });
         }
-    });
-    cx.default_global::<TextSizeSave>().0 = Some(save);
+    })
+    .detach();
 }
 
 pub(crate) fn register(cx: &mut App) -> Vec<Registration> {

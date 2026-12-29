@@ -411,7 +411,7 @@ impl Frame {
             .id(id("text", at))
             .test_support()
             .role(Role::Label)
-            .aria_label(source.shown.clone())
+            .aria_label(source.drawn().0.clone())
             .aria_description(format!("{kind} {}", at.number))
             .map(|this| match self.wraps() {
                 true => this.flex_1().min_w_0().whitespace_normal(),

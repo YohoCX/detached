@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription,
     WeakEntity, Window, WindowId, deferred, div,
 };
@@ -15,6 +15,14 @@ use crate::pages::{self, OverHost, Page};
 
 /// Pages of plain rows; the others draw only what is in view and need all the room.
 const FITS: [&str; 4] = [pages::USAGE, pages::PROCESSES, pages::PORTS, pages::DOCS];
+
+/// Sheets that ask about the workspace they were opened in, and go with it.
+const OF_WORKSPACE: [&str; 4] = [
+    "today.branch.sheet",
+    "council.form.sheet",
+    "branches.picker",
+    "branches.new",
+];
 
 /// One thing in the peek; `page` is its own page, when it has one.
 struct Shown {
@@ -112,6 +120,8 @@ impl Render for Peek {
 struct Float {
     peek: Option<Entity<Peek>>,
     shown: Option<(&'static str, AnyView)>,
+    /// The workspace it was opened in.
+    of: Option<ScopeId>,
     /// What is chosen for the sheet under it.
     over: Option<AnyView>,
     _missions: Subscription,
@@ -143,12 +153,21 @@ pub(crate) fn register(cx: &mut App) {
         let float = cx.new(|cx| Float {
             peek: None,
             shown: None,
+            of: None,
             over: None,
             _missions: Workspace::observe(cx, |float: &mut Float, cx| {
                 if let Some(peek) = &float.peek
                     && peek.read(cx).of != mission(cx)
                 {
                     (float.peek, float.over) = (None, None);
+                    cx.notify();
+                }
+                let is_here = |name| {
+                    !OF_WORKSPACE.contains(&name)
+                        || float.of.as_ref() == Some(Workspace::get(cx).scope().id())
+                };
+                if float.shown.as_ref().is_some_and(|(name, _)| !is_here(name)) {
+                    (float.shown, float.over) = (None, None);
                     cx.notify();
                 }
             }),
@@ -185,6 +204,7 @@ fn set(view: Option<(&'static str, AnyView)>, window: &Window, cx: &mut App) {
     if let Some(float) = of(window, cx) {
         float.update(cx, |float, cx| {
             (float.shown, float.over) = (view, None);
+            float.of = Some(Workspace::get(cx).scope().id().clone());
             cx.notify();
         });
     }
@@ -268,6 +288,28 @@ fn peek_in(id: WindowId, cx: &App) -> Option<Entity<Peek>> {
     of_id(id, cx)?.read(cx).peek.clone()
 }
 
+/// The item looked at over the page.
+pub(super) fn peeked(id: WindowId, cx: &App) -> Option<EntityId> {
+    let peek = peek_in(id, cx)?;
+    Some(peek.read(cx).stack.last()?.view.entity_id())
+}
+
+/// The sheet and what is chosen for it.
+pub(super) fn sheets(id: WindowId, cx: &App) -> Vec<EntityId> {
+    let Some(float) = of_id(id, cx) else {
+        return vec![];
+    };
+    let float = float.read(cx);
+    let shown = float.shown.iter().map(|(_, view)| view);
+    shown.chain(&float.over).map(AnyView::entity_id).collect()
+}
+
+/// The sheet of this window.
+pub(crate) fn sheet_in(window: &Window, cx: &App) -> Option<EntityId> {
+    let float = of(window, cx)?;
+    Some(float.read(cx).shown.as_ref()?.1.entity_id())
+}
+
 fn pop_over(window: &mut Window, cx: &mut App) -> bool {
     peek_in(window.window_handle().window_id(), cx)
         .is_some_and(|peek| peek.update(cx, |peek, cx| peek.pop(window, cx)))
@@ -308,6 +350,15 @@ pub(crate) fn sink(window: &Window, cx: &mut App) {
     set(None, window, cx);
 }
 
+/// Takes the sheet `view` away; false when it is not there any more.
+pub(crate) fn sink_it(view: EntityId, window: &Window, cx: &mut App) -> bool {
+    let there = sheet_in(window, cx) == Some(view);
+    if there {
+        sink(window, cx);
+    }
+    there
+}
+
 /// Shows `view` over the sheet that asks for it, which stays as it is.
 pub(crate) fn float_over(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
     close_others(cx);
@@ -335,6 +386,15 @@ pub(crate) fn clear(window: &Window, cx: &mut App) {
 
 pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
     Some(of(window, cx)?.read(cx).shown.as_ref()?.0)
+}
+
+/// Whether the sheet `name` stands in some window.
+pub(crate) fn is_afloat(name: &str, cx: &App) -> bool {
+    let mut floats = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| of_id(w.window_id(), cx));
+    floats.any(|float| float.read(cx).shown.as_ref().is_some_and(|s| s.0 == name))
 }
 
 fn is_covered(cx: &App) -> bool {

@@ -35,6 +35,7 @@ type Then = Box<dyn FnOnce(&mut App)>;
 
 pub(crate) fn init(cx: &mut App) {
     super::renew::init(cx);
+    super::settings::init(cx);
     load_index(cx);
     let started = std::time::SystemTime::now();
     when_indexed(cx, move |cx| super::kept::init(started, cx));
@@ -173,11 +174,7 @@ fn archived_at_in(
 ) -> Option<ArchivedChat> {
     let all = index.all.as_ref()?;
     let to_archived = |id: &String, e: &Entry| -> Option<ArchivedChat> {
-        let p = e
-            .home
-            .as_ref()
-            .and_then(|h| h.provider.as_deref())
-            .or(e.owner.as_deref())?;
+        let p = agent(e)?;
         if e.deleted_by.iter().any(|d| d == p) {
             return None;
         }
@@ -293,12 +290,18 @@ pub fn archived_at(
     )
 }
 
+/// Whose conversation it is. The place of one may name the agent that was to take it over.
+fn agent(e: &Entry) -> Option<&str> {
+    let home = || e.home.as_ref()?.provider.as_deref();
+    e.owner.as_deref().or_else(home)
+}
+
 /// The index's placed chats but archived ones, with the provider that shows each unless it
 /// deleted it.
 fn entries(cx: &App) -> impl Iterator<Item = (&String, &Entry, &Home, &'static Provider)> {
     index(cx).into_iter().flatten().filter_map(|(id, e)| {
         let home = e.home.as_ref().filter(|_| !e.archived)?;
-        let p = home.provider.as_deref().or(e.owner.as_deref())?;
+        let p = agent(e)?;
         (!e.deleted_by.iter().any(|d| d == p)).then(|| (id, e, home, provider(p)))
     })
 }
@@ -404,9 +407,10 @@ impl Chat {
             return;
         };
         let last = self.sessions.iter().rev().find(|s| s.read(cx).id.is_some());
-        // A conversation another agent goes on from keeps what was chosen for its own.
+        // A conversation another agent goes on from keeps what was chosen for its own; until that
+        // one has opened a new one, it carries the id of this one.
         let last = last.filter(|s| s.read(cx).spec.provider.id == self.provider.id);
-        let Some(id) = last.and_then(|s| s.read(cx).id.clone()) else {
+        let Some(id) = last.and_then(|s| s.read(cx).resumes()) else {
             return;
         };
         let home = Home {

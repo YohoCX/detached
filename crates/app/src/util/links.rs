@@ -7,6 +7,7 @@ use std::sync::Arc;
 use detached_core::error::Result;
 use detached_core::links::{self, LinkKind, LinkTarget};
 use detached_core::os;
+use detached_core::owner::DisplayEnv;
 use gpui_kit::{App, Global, Task};
 use kernel::activity::{self, Level, Notice};
 use kernel::blocking;
@@ -23,7 +24,11 @@ pub fn open_link_as(url: &str, kind: LinkKind, cx: &mut App) {
     match links::policy(url, home.as_deref()) {
         Ok(LinkTarget::Address(address)) => cx.open_url(&address),
         Ok(LinkTarget::File(path)) => {
-            let job = outside(path, move |path| links::open_file_as(path, kind), cx);
+            let job = outside(
+                path,
+                move |path, on| links::open_file_as(path, kind, on),
+                cx,
+            );
             kernel::spawn(cx, async move |cx| {
                 if let Err(err) = job.await {
                     cx.update(|cx| refuse_notice(err.to_string(), cx));
@@ -49,16 +54,18 @@ pub fn set_reveal_runner(
     cx.set_global(RevealRunner(Arc::new(runner)));
 }
 
-/// Gives the file at `path` to another program with `open`, off the UI thread.
+/// Gives the file at `path` to another program with `open`, which gets the display the app shows
+/// on, off the UI thread.
 pub(crate) fn outside(
     path: PathBuf,
-    open: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+    open: impl FnOnce(&Path, Option<&DisplayEnv>) -> Result<()> + Send + 'static,
     cx: &App,
 ) -> Task<Result<()>> {
     let runner = cx.try_global::<RevealRunner>().map(|r| r.0.clone());
+    let core = kernel::core(cx).clone();
     blocking::run(cx, move || match runner {
         Some(run) => run(&path),
-        None => open(&path),
+        None => open(&path, core.display().as_ref()),
     })
 }
 

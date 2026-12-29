@@ -40,7 +40,7 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
    `_meta.antigravity` (`eagerMcpServers` for the host server, and `systemPrompt.append` when
    advertised). Trusted local chats get the scratch guidance in that prompt.
 7. `configure` sets mode, model and effort from `config_of`; a refused one fails the open and
-   closes the session, unless `validate_choices` lets model or effort stay at the default.
+   closes the session, but for an effort, and with `validate_choices` a model, which stays at the default.
 8. `Demux` routes the adapter's events to each session's sink; events before the open's answer
    (a load's replay) wait in `early` (`lib.rs:596`).
 9. Prompts and setting changes queue per session; `dispatch` sends one change at a time and a

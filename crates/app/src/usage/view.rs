@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use detached_core::store;
 use detached_core::usage::{
     BLOCK, Period, Pricing, Report, SessionRow, load_remote_report, merge_reports,
     save_remote_report, today_iso,
@@ -96,7 +97,7 @@ pub struct UsageView {
     focus: FocusHandle,
     repo: RepoScope,
     /// The numbers of Council in a repository of the open workspace.
-    reviews: Option<(String, Entity<Reviews>, Subscription)>,
+    reviews: Option<((ScopeId, String), Entity<Reviews>, Subscription)>,
     asked: bool,
     /// Council is to be scrolled to when it can be.
     bring: bool,
@@ -186,14 +187,16 @@ impl UsageView {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = self.repo.resolve(Workspace::get(cx)).map(str::to_owned);
-        if self.reviews.as_ref().map(|(repo, ..)| repo) == repo.as_ref() {
+        let w = Workspace::get(cx);
+        let repo = self.repo.resolve(w).map(str::to_owned);
+        let of = repo.map(|repo| (w.scope().id().clone(), repo));
+        if self.reviews.as_ref().map(|(of, ..)| of) == of.as_ref() {
             return;
         }
-        self.reviews = repo.map(|repo| {
-            let reviews = cx.new(|cx| Reviews::new(&repo, cx));
+        self.reviews = of.map(|of| {
+            let reviews = cx.new(|cx| Reviews::new(&of.1, cx));
             let drawn = cx.observe(&reviews, |_, _, cx| cx.notify());
-            (repo, reviews, drawn)
+            (of, reviews, drawn)
         });
         cx.notify();
     }
@@ -271,6 +274,9 @@ impl UsageView {
         );
         match period {
             Ok(period) => {
+                if self.period != period {
+                    self.report = None;
+                }
                 self.period = period;
                 self.reload(cx);
             }
@@ -385,11 +391,7 @@ impl UsageView {
         let Some(report) = &self.report else { return };
         let group = self.group.of();
         let csv = report.csv(group);
-        let name = format!(
-            "detached-usage-{}-{}.csv",
-            self.period.slug(),
-            group.as_str()
-        );
+        let stem = format!("detached-usage-{}-{}", self.period.slug(), group.as_str());
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -401,16 +403,14 @@ impl UsageView {
             let Some(folder) = folder.into_iter().flatten().next() else {
                 return;
             };
-            let path = folder.join(name);
             let saved = cx.update(|cx| {
-                let path = path.clone();
                 blocking::run(cx, move || {
-                    detached_core::store::atomic(&path, csv.as_bytes())
+                    store::fresh(&folder, &stem, "csv", csv.as_bytes())
                 })
             });
             let saved = saved.await;
             cx.update(|cx| match saved {
-                Ok(()) => kernel::activity::say(format!("Saved {}", path.display()), false, cx),
+                Ok(path) => kernel::activity::say(format!("Saved {}", path.display()), false, cx),
                 Err(e) => {
                     kernel::activity::say(format!("Could not save the CSV: {e}"), true, cx);
                 }
@@ -477,6 +477,7 @@ impl UsageView {
                     .child(export)
                     .child(
                         icon_button("usage.refresh", Icon::Refresh, "Refresh")
+                            .grey(self.fault.clone())
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),
             )

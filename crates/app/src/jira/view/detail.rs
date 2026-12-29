@@ -348,6 +348,7 @@ impl IssueView {
         let Some(detail) = value else {
             return div().flex_1().into_any_element();
         };
+        self.source = self.source.take().or(detail.source);
         let issue = detail.issue;
         self.sync_markdown(&issue, cx);
         self.sync_avatars(&issue, cx);

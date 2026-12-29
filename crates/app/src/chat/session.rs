@@ -1,21 +1,15 @@
 use std::collections::HashMap;
 
 use detached_core::adapters;
-use detached_core::backend::Prompt;
 use gpui_kit::{App, Entity, EntityId, Global, Window};
 use kernel::blocking;
-use kernel::chat::{Chat, Returned, State};
+use kernel::chat::{Chat, State};
 
 use crate::settings::{Tell, tell};
 
+/// Whether something is written in the box of a chat.
 #[derive(Default)]
-struct Composer {
-    returned: Option<Prompt>,
-    has_draft: bool,
-}
-
-#[derive(Default)]
-struct Composers(HashMap<EntityId, Composer>);
+struct Composers(HashMap<EntityId, bool>);
 
 impl Global for Composers {}
 
@@ -24,18 +18,8 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
     if cx.default_global::<Composers>().0.contains_key(&id) {
         return;
     }
-    cx.global_mut::<Composers>()
-        .0
-        .insert(id, Composer::default());
+    cx.global_mut::<Composers>().0.insert(id, false);
     chat.update(cx, |chat, _| chat.has_box = true);
-    cx.subscribe(chat, move |chat, returned: &Returned, cx| {
-        if let Some(composer) = cx.global_mut::<Composers>().0.get_mut(&id) {
-            composer.has_draft = true;
-            composer.returned = Some(returned.0.clone());
-            chat.update(cx, |_, cx| cx.notify());
-        }
-    })
-    .detach();
     let mut was = chat.read(cx).state(cx);
     cx.observe(chat, move |chat, cx| {
         let state = chat.read(cx).state(cx);
@@ -48,7 +32,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
         if completed {
             keep_words(&chat, cx);
             if !crate::shell::main_active(cx) && tell(cx) == Tell::Done {
-                super::tabs::alert_ended(&chat, "is done", cx);
+                super::tabs::alert_ended(&chat, "is done", None, cx);
             }
         }
     })
@@ -71,40 +55,20 @@ fn keep_words(chat: &Entity<Chat>, cx: &mut App) {
 }
 
 pub(super) fn has_draft(chat: &Entity<Chat>, cx: &App) -> bool {
-    cx.try_global::<Composers>()
-        .and_then(|all| all.0.get(&chat.entity_id()))
-        .is_some_and(|c| c.has_draft)
+    let all = cx.try_global::<Composers>();
+    chat.read(cx).has_returned()
+        || all.is_some_and(|all| all.0.get(&chat.entity_id()) == Some(&true))
 }
 
 pub(super) fn set_has_draft(chat: &Entity<Chat>, has_draft: bool, cx: &mut App) {
-    if let Some(composer) = cx
-        .default_global::<Composers>()
-        .0
-        .get_mut(&chat.entity_id())
-    {
-        composer.has_draft = has_draft;
-    }
+    let all = &mut cx.default_global::<Composers>().0;
+    all.entry(chat.entity_id())
+        .and_modify(|has| *has = has_draft);
 }
 
 pub(super) fn seed_draft(chat: &Entity<Chat>, text: String, cx: &mut App) {
     track(chat, cx);
-    if let Some(composer) = cx
-        .default_global::<Composers>()
-        .0
-        .get_mut(&chat.entity_id())
-    {
-        composer.has_draft = true;
-        composer.returned = Some(text.into());
-        chat.update(cx, |_, cx| cx.notify());
-    }
-}
-
-pub(super) fn returned(chat: &Entity<Chat>, cx: &mut App) -> Option<Prompt> {
-    cx.default_global::<Composers>()
-        .0
-        .get_mut(&chat.entity_id())?
-        .returned
-        .take()
+    chat.update(cx, |chat, cx| chat.give_to_box(text.into(), cx));
 }
 
 pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mut App) {
@@ -128,9 +92,9 @@ pub(crate) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mu
                         provider, cwd.clone(), id.clone(), |rows| rows, cx,
                     )
                 })
-                .await;
+                .await
+                .map_err(|e| e.to_string())?;
             crate::terminal::run_command(command, cwd.clone(), window, cx).await?;
-            let before = before.map_err(|e| e.to_string())?;
             cx.update(|cx| {
                 kernel::session::transcript(
                     provider,

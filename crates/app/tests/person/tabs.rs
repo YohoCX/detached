@@ -1,6 +1,6 @@
 //! The tabs of a mission: its tools, its files and its terminals.
 
-use gpui_kit::{Pixels, Point, point, px};
+use gpui_kit::{Modifiers, Pixels, Point, point, px};
 
 use crate::common;
 use crate::files::BACK;
@@ -124,6 +124,30 @@ everywhere!(a_tool_stands_where_one_puts_it, |place| {
     adds(me, "Close");
     me.sees("Show the panel");
 });
+
+#[test]
+fn closing_the_upper_half_keeps_the_lower_one() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    for tool in ["Docs", "Log"] {
+        me.press("Add a tool");
+        me.press(tool);
+    }
+    let at = tab(me, "Log");
+    me.drags(at, point(at.x, px(900.)));
+    me.line("dock");
+    me.sees_over("Close Docs", "Close Log");
+    me.press_by("Close Docs", "This half");
+    me.press_item("Close");
+    me.comes_to("still two halves", |l| l.buttons("Add a tool") == 1);
+    let look = me.stands_still();
+    assert_eq!(
+        (look.buttons("Close Docs"), look.buttons("Close Log")),
+        (0, 1)
+    );
+}
 
 everywhere!(the_page_of_a_repository_shows_its_own_files, |place| {
     let me = &mut Person::at(place, |sb| {
@@ -281,4 +305,86 @@ fn a_tool_follows_the_repository_until_one_picks_its_own() {
     looks_at(me, "api");
     me.press_tab("Docs");
     me.sees("web has no index of its docs.");
+}
+
+#[test]
+fn tabs_open_with_enter_and_space() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        of = Some(common::mission::topic(sb, &["api", "web"]));
+    });
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.sees("Tasks");
+    me.walks_to("tab", "Files");
+    me.key("enter");
+    me.sees_no("Tasks");
+    me.walks_to("shift-tab", "Changes");
+    me.key("space");
+    me.sees("Uncommitted");
+    me.press("Terminal");
+    me.types(&says_42("trees"));
+    me.key("enter");
+    me.sees("trees-42");
+    me.press("New terminal");
+    me.press_item("web");
+    me.sees_no("trees-42");
+    me.press_tab("Mission");
+    me.walks_to("shift-tab", "trees");
+    me.key("enter");
+    me.sees("trees-42");
+}
+
+#[test]
+fn ctrl_tab_goes_along_the_strip_at_hand() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        for file in ["one.txt", "two.txt"] {
+            sb.commit(&tree, file, &format!("Of {file}"), "Files");
+        }
+    });
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    for file in ["one.txt", "two.txt"] {
+        me.press_by("README.md", file);
+        me.finds_written(&format!("Of {file}"));
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    }
+
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    me.holding(Modifiers::control(), |me| me.key("ctrl-tab"));
+    me.sees("Nothing needs you");
+
+    me.goes_to("api work");
+    me.press_by("README.md", "two.txt");
+    me.finds_written("Of two.txt");
+    me.holding(Modifiers::control(), |me| {
+        me.key("ctrl-tab");
+        me.sees("Switch tab");
+    });
+    me.finds_written("Of one.txt");
+
+    // Without Ctrl nothing is let go of: it waits for Enter.
+    me.orders("Switch tab");
+    me.sees("Switch tab");
+    me.holding(Modifiers::shift(), |_| {});
+    me.sees("Switch tab");
+    me.key("escape");
+
+    me.press("Terminal");
+    me.types(&says_42("first"));
+    me.key("enter");
+    me.sees("first-42");
+    me.press("New terminal");
+    me.types(&says_42("second"));
+    me.key("enter");
+    me.sees("second-42");
+    me.holding(Modifiers::control(), |me| me.key("ctrl-tab"));
+    me.sees("first-42");
 }

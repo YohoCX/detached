@@ -7,7 +7,7 @@ use detached_core::limits::{self, Snapshot};
 use detached_core::logger::Level;
 use gpui::{App, Context, Entity, Task};
 
-use super::{Session, State};
+use super::{End, Session, State, Wake};
 use crate::calls::{Call, Reply, Scope, ScopeId, invalid};
 use crate::resource::{self, On, Policy, Resource};
 use crate::settings::Settings;
@@ -125,16 +125,19 @@ impl Session {
         if self.is_mirror() || !waits {
             return;
         }
+        let wake = self.waits_for_reset() && self.resume_wakes
+            || self.retry_at.is_some_and(|retry| retry.wake);
         match self.state {
             State::Idle => {
-                let wake = self.waits_for_reset() && self.resume_wakes
-                    || self.retry_at.is_some_and(|retry| retry.wake);
                 self.forget_waits();
                 self.take_up(wake, cx);
             }
             State::Ended(_) => {
-                self.resume = true;
-                self.restart_at = Some(cx.background_executor().now());
+                self.forget_waits();
+                if wake {
+                    self.wake_due = self.wake_due.max(Some(Wake::Retry));
+                }
+                (self.resume, self.restart_at) = (!wake, Some(cx.background_executor().now()));
                 cx.notify();
             }
             State::Starting => {
@@ -150,10 +153,7 @@ impl Session {
     pub(crate) fn way_changed(&mut self, cx: &mut Context<Self>) {
         let waits = self.waits_for_reset();
         if self.unattended() {
-            if let Some(at) = self
-                .out_until
-                .filter(|_| !waits && self.state == State::Idle)
-            {
+            if let Some(at) = self.out_until.filter(|_| !waits && self.can_wait()) {
                 self.wait_for_reset(at, false, cx);
             }
         } else if waits {
@@ -163,8 +163,18 @@ impl Session {
         cx.notify();
     }
 
+    /// Whether a wait that ends brings its agent back.
+    pub(super) fn can_wait(&self) -> bool {
+        match self.state {
+            State::Idle | State::Ended(End::Hibernated) => true,
+            State::Ended(_) => self.is_passive(),
+            _ => false,
+        }
+    }
+
     /// With a model that no full limit counts, what the limit held goes on.
     pub(crate) fn model_picked(&mut self, model: &str, cx: &mut Context<Self>) {
+        self._model_check = None;
         let Some(at) = self.limited_until() else {
             return;
         };
@@ -174,7 +184,7 @@ impl Session {
             |windows, model, now| (!limits::used_up(windows, model, now)).then_some(()),
             cx,
         );
-        self.task(cx, async move |this, cx| {
+        self._model_check = Some(crate::spawn_entity(cx, async move |this, cx| {
             if free.await.is_none() {
                 return;
             }
@@ -189,7 +199,7 @@ impl Session {
                 cx.notify();
             })
             .ok();
-        });
+        }));
     }
 }
 

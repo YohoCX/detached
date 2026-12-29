@@ -290,11 +290,39 @@ fn sends_bodies_as_their_type_wants() {
     );
     assert_eq!(form["url"], "http://localhost:8080/x");
     assert_eq!(form["body"], "name=dev.test&b=2&c=3");
+    let form = sent(
+        "@pass = a&b+c% é\n@more = x=1&y=2\n@mixed = 1+{{key}}&2\nPOST localhost:8080/x\nContent-Type: application/x-www-form-urlencoded\n\np = {{pass}}&q=1+2%20&{{more}}&m={{mixed}}&k={{key}}",
+    );
+    assert_eq!(
+        form["body"],
+        "p=a%26b%2Bc%25%20%C3%A9&q=1+2%20&x=1&y=2&m=1%2B{{key}}%262&k={{key}}"
+    );
     let parts = sent(
         "POST http://a.test\nContent-Type: multipart/form-data; boundary=x\n\n--x\n\n1\n--x--\n",
     );
     assert_eq!(parts["body"], "--x\r\n\r\n1\r\n--x--");
     assert_eq!(sent("POST http://a.test\n\na\n\nb\n\n")["body"], "a\n\nb");
+}
+
+#[test]
+fn a_name_and_a_password_stay_two_whatever_is_in_them() {
+    for (written, value) in [
+        ("Basic alice {{pass}}", "Basic alice:a:b c"),
+        ("basic  {{ host }}   {{ key }}", "Basic dev.test:{{key}}"),
+        ("Basic {{host}}:{{key}}", "Basic dev.test:{{key}}"),
+        ("Basic {{key}}", "Basic {{key}}"),
+        ("Basic YWxpY2U6cHc=", "Basic YWxpY2U6cHc="),
+        ("Bearer a {{key}}", "Bearer a {{key}}"),
+    ] {
+        let sent = sent(&format!(
+            "@pass = a:b c\nGET a.test\nAuthorization: {written}"
+        ));
+        assert_eq!(
+            sent["headers"],
+            json!([["Authorization", value]]),
+            "{written}"
+        );
+    }
 }
 
 #[test]
@@ -442,6 +470,8 @@ fn a_body_file_stays_inside_the_repository() {
     let dir = Dir::new();
     dir.write("secret.txt", "secret");
     dir.write("repo/.git/HEAD", "");
+    dir.write("repo/.git/config", "url = https://me:secret@a.test");
+    dir.write("repo/.git/detached/local/body", "kept");
     dir.write(
         "repo/data/body.json",
         "{\"k\": \"{{key}}\", \"h\": \"{{host}}\"}\n",
@@ -450,7 +480,7 @@ fn a_body_file_stays_inside_the_repository() {
     dir.write("repo/data/odd", "{{nope}}");
     let file = dir.write("repo/api/a.http", "");
     let mut state = State::default();
-    let mut host = Fake::new([answer(200, ""), answer(200, "")]);
+    let mut host = Fake::new([answer(200, ""), answer(200, ""), answer(200, "")]);
     let mut run = |body: &str| {
         run_at(
             &mut state,
@@ -463,8 +493,10 @@ fn a_body_file_stays_inside_the_repository() {
     run("../data/body.json").unwrap();
     let absolute = dir.0.join("repo/data/body.json");
     run(absolute.to_str().unwrap()).unwrap();
+    run("../.git/detached/local/body").unwrap();
 
     let refused = vec![
+        ("../.git/config", "`../.git/config` is git's own"),
         (
             "../../secret.txt",
             "`../../secret.txt` is outside the repository's folder",
@@ -488,7 +520,7 @@ fn a_body_file_stays_inside_the_repository() {
         let said = run(body).unwrap_err();
         assert!(said.starts_with(&format!("Line 3: {why}")), "{said}");
     }
-    assert_eq!(host.sent.len(), 2);
+    assert_eq!(host.sent.len(), 3);
     assert_eq!(
         host.sent[0]["body"],
         "{\"k\": \"{{key}}\", \"h\": \"dev.test\"}\n"
@@ -561,6 +593,34 @@ fn reads_marks_colors_and_problems() {
     );
     assert_eq!(on(11), [(0, 1, "keyword"), (1, 8, "string")]);
     assert_eq!(on(14), [(0, 3, "variable"), (4, 6, "string")]);
+}
+
+#[test]
+fn reads_json_body_with_after_response_lines_without_panicking() {
+    let text = "POST https://a.test\n\n{\n  \"a\": 1,\n>> ./out.json\n  \"longer_key_name\": \"longer_value\",\n> {% client.global.set('tok', response.status) %}\n  \"after_script_key\": 42\n}";
+    let got = read_in(&State::default(), text, Value::Null);
+    let colors = got["colors"].as_array().unwrap();
+    let on = |line: u64| -> Vec<_> {
+        colors
+            .iter()
+            .filter(|c| c["line"] == line)
+            .map(|c| {
+                (
+                    c["start"].as_u64().unwrap(),
+                    c["end"].as_u64().unwrap(),
+                    c["kind"].as_str().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(on(4), [(2, 5, "string"), (7, 8, "number")]);
+    assert_eq!(on(5), [(0, 13, "comment")]);
+    assert_eq!(on(6), [(2, 19, "string"), (21, 35, "string")]);
+    assert_eq!(
+        on(7),
+        [(0, 4, "comment"), (23, 28, "string"), (47, 49, "comment")]
+    );
+    assert_eq!(on(8), [(2, 20, "string"), (22, 24, "number")]);
 }
 
 #[test]
@@ -648,6 +708,24 @@ fn agents_list_requests() {
         "{no_path}"
     );
     assert!(tool(&mut host, "requests", json!({"path": dir.0.join("none")})).is_err());
+    let upper = dir.write("more/USERS.HTTP", "GET a.test/upper");
+    assert!(
+        tool(&mut host, "requests", json!({"path": upper}))
+            .unwrap()
+            .contains("/upper")
+    );
+    for other in ["http-client.private.env.json", ".env", "http"] {
+        let other = dir.write(other, "{\n  GET a.test/secret\n  \"key\": \"secret\"}");
+        for (name, args) in [
+            ("requests", json!({"path": other})),
+            ("send", json!({"file": other})),
+        ] {
+            let said = tool(&mut host, name, args).unwrap_err();
+            assert!(said.contains("not an .http or .rest file"), "{said}");
+        }
+        fs::remove_file(other).unwrap();
+    }
+    fs::remove_file(upper).unwrap();
 
     dir.write("many.rest", "GET a.test\n###\n".repeat(600));
     let many = tool(&mut host, "requests", json!({"path": dir.0})).unwrap();
@@ -741,6 +819,54 @@ fn served(lines: &[&[u8]]) -> Vec<Value> {
 }
 
 #[test]
+fn what_a_person_s_answer_kept_is_neither_an_agent_s_nor_of_another_environment() {
+    let login = "POST http://a.test\n\n> {% client.global.set('token', response.body.t); %}";
+    let users = "GET http://a.test/{{token}}";
+    let person = |text: &str, environment: &str| {
+        let run = json!({"path": "/r/a.http", "text": text, "mark": 1, "environment": environment});
+        json!({"id": 1, "method": "files/run", "params": run})
+    };
+    let agent = |text: &str, environment: &str| {
+        let send = json!({"text": text, "path": "/r", "environment": environment});
+        let call = json!({"name": "send", "arguments": send});
+        json!({"id": 1, "method": "tools/call", "params": call})
+    };
+    let mut asked = 0;
+    let mut lines = Vec::new();
+    let mut go = |call: Value, token: Option<&str>| {
+        lines.push(call);
+        let envs = ["dev", "prod"].map(|name| json!({"name": name, "values": {}}));
+        let mut answer = |result: Value| {
+            asked += 1;
+            lines.push(json!({"id": asked, "result": result}));
+        };
+        answer(json!({ "environments": envs }));
+        if let Some(token) = token {
+            let body = json!({ "t": token }).to_string();
+            answer(json!({"status": 200, "headers": [], "body": body}));
+        }
+    };
+    go(person(login, "prod"), Some("mine"));
+    go(agent(users, "prod"), None);
+    go(person(users, "dev"), None);
+    go(person(users, "prod"), Some(""));
+    go(agent(login, "prod"), Some("its-own"));
+    go(agent(users, "prod"), Some(""));
+    go(person(users, "prod"), Some(""));
+    let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+    let lines: Vec<_> = lines.iter().map(String::as_bytes).collect();
+    let said = served(&lines);
+    let sent = said.iter().filter(|line| line["method"] == "host/send");
+    let sent: Vec<_> = sent.map(|line| line["params"]["url"].clone()).collect();
+    let [login, mine, its_own] = ["", "/mine", "/its-own"].map(|at| format!("http://a.test{at}"));
+    assert_eq!(json!(sent), json!([login, mine, login, its_own, mine]));
+    let refused = said
+        .iter()
+        .filter(|line| line.to_string().contains("Unknown variable `token`"));
+    assert_eq!(refused.count(), 2, "{said:?}");
+}
+
+#[test]
 fn other_lines_wait_in_their_order() {
     let (input, mut to) = io::pipe().unwrap();
     let (output, from) = io::pipe().unwrap();
@@ -809,7 +935,7 @@ fn a_broken_or_huge_line_stops_nothing() {
     assert_eq!(said[0]["result"]["marks"][0]["title"], "GET /");
     assert_eq!(said[1]["id"], 9);
 
-    let send = json!({"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {"text": "GET a.test"}}});
+    let send = json!({"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {"text": "GET a.test", "environment": "dev"}}});
     let send = send.to_string();
     let said = served(&[send.as_bytes(), b"{\"id\": 1, \xff", ping]);
     let text = said[1]["result"]["content"][0]["text"].as_str().unwrap();
@@ -984,6 +1110,7 @@ fn a_file_is_cards_with_fields() {
             ],
             "code": [],
             "first": [],
+            "lacks": ["client"],
         })
     );
     let steps =
@@ -1016,7 +1143,7 @@ fn a_file_is_cards_with_fields() {
     let mut state = State::default();
     let kept = [("auth", "Bearer abc"), ("sum", "1")];
     let kept = kept.map(|(name, value)| (name.to_owned(), value.to_owned()));
-    state.keep(Path::new("/none/a.http"), kept.into());
+    state.keep(Path::new("/none/a.http"), "dev", kept.into());
     let got = read_in(&state, &text, json!("dev"));
     assert_eq!(got["cards"][2]["first"], json!([]));
 }
@@ -1028,19 +1155,19 @@ fn tells_where_each_variable_has_its_value() {
     let mut state = State::default();
     let kept = [("auth", "7"), ("late", "⟦key⟧"), ("later", "8")];
     let kept = kept.map(|(name, value)| (name.to_owned(), value.to_owned()));
-    state.keep(Path::new("/none/a.http"), kept.into());
+    state.keep(Path::new("/none/a.http"), "dev", kept.into());
     let got = read_in(&state, text, json!("dev"));
     let by = "Set by POST {{later}}";
     assert_eq!(
         got["variables"],
         json!([
-            {"name": "base", "state": "value", "text": "https://dev.test/v1", "place": "http-client.env.json, dev"},
-            {"name": "api", "state": "value", "text": "https://dev.test/v1/a", "place": "In this file"},
+            {"name": "base", "state": "value", "text": "https://dev.test/v1", "source": "https://{{host}}/v1", "place": "http-client.env.json, dev"},
+            {"name": "api", "state": "value", "text": "https://dev.test/v1/a", "source": "{{base}}/a", "place": "In this file", "from": 1},
             {"name": "key", "state": "secret", "place": "Kept in Detached, dev"},
-            {"name": "secret_api", "state": "value", "text": "https://dev.test/v1/a/{{key}}", "place": "In this file"},
+            {"name": "secret_api", "state": "value", "text": "https://dev.test/v1/a/{{key}}", "source": "{{api}}/{{key}}", "place": "In this file", "from": 2},
             {"name": "auth", "state": "made", "text": "7", "place": by, "from": 8},
             {"name": "gone", "state": "missing", "place": ""},
-            {"name": "own", "state": "made", "place": by, "from": 8},
+            {"name": "own", "state": "missing", "place": ""},
             {"name": "late", "state": "made", "text": null, "place": by, "from": 8},
             {"name": "later", "state": "made", "text": "8", "place": "Set by another file", "from": null},
         ])
@@ -1093,4 +1220,30 @@ fn a_value_for_no_environment_is_used_without_one() {
     run(&mut state, &mut host, &params).unwrap();
     assert_eq!(host.0.sent[0]["url"], "http://a.test/{{id}}");
     assert!(host.0.sent[0].get("environment").is_none());
+}
+
+#[test]
+fn request_variables_stay_scoped_to_their_own_request() {
+    let state_of = |got: &Value, name: &str| {
+        got["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let cross = "GET {{host}}/{{id}}\n\n###\n< {% request.variables.set('id', '1') %}\nGET {{host}}/{{id}}\n";
+    let got = read_in(&State::default(), cross, json!("dev"));
+    assert_eq!(state_of(&got, "id"), "missing");
+
+    let after = "GET {{host}}/{{late}}\n\n> {% request.variables.set('late', '1') %}\n";
+    let got = read_in(&State::default(), after, json!("dev"));
+    assert_eq!(state_of(&got, "late"), "missing");
+
+    let own = "< {% request.variables.set('local', '1') %}\nGET {{host}}/{{local}}\n";
+    let got = read_in(&State::default(), own, json!("dev"));
+    assert_eq!(state_of(&got, "local"), "made");
 }

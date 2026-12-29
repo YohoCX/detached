@@ -5,13 +5,17 @@ use std::fs;
 use std::path::PathBuf;
 
 use detached_core::git::testutil::Sandbox;
+use detached_core::jira;
 use detached_core::plugins::catalog::testutil::{Fixture, other_signer};
 use detached_core::plugins::{self, Scope};
-use detached_core::testutil::{fake_mcp, fake_pg};
+use detached_core::state::AppState;
+use detached_core::testutil::{fake_hook, fake_mcp, fake_pg};
+use detached_forge_fake::JiraSeed;
 use kernel::plugins::CatalogSource;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common;
+use crate::common::mission::topic;
 use crate::hand::{Person, Place, everywhere};
 use crate::work::begins_over;
 
@@ -20,7 +24,12 @@ fn plugin(sb: &Sandbox, id: &str, text: &str) -> PathBuf {
     let bin = sb.path("bin");
     if !bin.exists() {
         fs::create_dir(&bin).unwrap();
-        for (name, from) in [("pg-dev", fake_pg()), ("fake-mcp", fake_mcp())] {
+        let all = [
+            ("pg-dev", fake_pg()),
+            ("fake-mcp", fake_mcp()),
+            ("fake-hook", fake_hook()),
+        ];
+        for (name, from) in all {
             let to = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
             fs::copy(from, to).unwrap();
         }
@@ -224,10 +233,20 @@ everywhere!(a_plugin_gets_the_values_one_sets, |place| {
     me.press("Strict mode");
     me.press("Output format");
     me.press("json");
+    let lock = |core: &AppState| core.config_dir.join(".settings.lock");
+    me.another_saves(|core| {
+        _ = fs::remove_file(lock(core));
+        fs::create_dir(lock(core)).unwrap();
+    });
     me.press_field("Default query");
     me.key("secondary-a");
     me.types("mine");
     me.key("enter");
+    me.sees("os error");
+    me.finds_written("mine");
+    me.another_saves(|core| fs::remove_dir(lock(core)).unwrap());
+    me.key("enter");
+    me.sees_no("os error");
     me.key("escape");
     me.press("Settings");
     me.press_tab("Plugins");
@@ -463,6 +482,34 @@ fn a_plugin_of_git_is_updated_after_a_yes() {
 }
 
 #[test]
+fn a_plugin_that_comes_once_settings_are_closed_is_told_of() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let from = sb.path("demo");
+        fs::create_dir(&from).unwrap();
+        sb.git(&from, &["init", "-q", "-b", "main"]);
+        sb.commit(&from, "plugin.toml", &demo("0.1.0", "[]"), "First");
+    });
+    let from = me.sb.path("demo");
+    for (rev, says) in [("nowhere", "nowhere"), ("main", "Demo waits for your yes")] {
+        me.opens_settings("Plugins", "Plugins");
+        me.press("Open the Catalog");
+        me.press("From Git");
+        me.press_field("Address");
+        me.types(from.to_str().unwrap());
+        me.press_field("Tag, branch or commit");
+        me.types(rev);
+        me.press_and_at_once("Continue", &["escape", "escape"]);
+        me.sees(says);
+        if rev == "nowhere" {
+            me.press("Dismiss");
+        }
+    }
+    me.press("Look");
+    me.sees("Waits for you");
+}
+
+#[test]
 fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     let catalog = Fixture::new();
     let entry = |version| {
@@ -483,17 +530,52 @@ fn a_plugin_of_the_catalog_is_updated_after_a_yes() {
     me.press("Refresh");
     me.press("Install");
     me.press("Allow");
+    me.sees_no("Not now");
     me.press("Catalog");
     catalog.publish(2, &[entry("0.2.0")]);
     me.press("Refresh");
     me.sees("0.2.0. Shows rows");
     me.press("This one");
     me.press("Install");
+    let busy = me.has_no_free_thread();
     me.press("Allow");
+    me.cannot("Not now");
+    drop(busy);
     me.sees("In Work alone");
     me.press("Update");
     me.press("Allow");
     me.sees_no("is out");
+}
+
+#[test]
+fn a_catalog_offers_another_machine_what_its_version_can_run() {
+    let catalog = Fixture::new();
+    let entry = |version: &str, min_app: &str| {
+        let text = demo(version, "[]");
+        let files = [("plugin.toml", text.as_bytes())];
+        let mut entry = catalog.entry("demo", "Demo", "Shows rows", version, &files);
+        entry.min_app = min_app.parse().unwrap();
+        entry
+    };
+    let own = detached_core::adapters::app_version().to_string();
+    catalog.publish(1, &[entry("0.1.0", "0.10.0"), entry("0.2.0", &own)]);
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let (url, key) = (catalog.url(), catalog.key.clone());
+    me.over_there(|me| {
+        me.cx
+            .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+    });
+    me.is_older_there(Some(1));
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.sees("0.1.0. Shows rows");
+    me.press("Install");
+    me.press("Allow");
+    me.sees("On, 0.1.0");
+    me.sees_no("0.2.0 is out");
+    me.is_older_there(None);
+    me.sees("0.2.0 is out");
 }
 
 #[test]
@@ -571,3 +653,145 @@ everywhere!(a_plugin_terminal_that_ended_can_be_started_again, |place| {
     me.press("Use Runner");
     me.sees("Off");
 });
+
+#[test]
+fn the_keys_walk_past_rows_that_are_alike() {
+    let row = |name: &str| {
+        let notes = format!("# About {name}");
+        json!({"name": name, "owner": "ann", "notes": notes, "link": "https://example.com"})
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "ops", OPS);
+        rows(sb, json!([row("same"), row("same"), row("last")]));
+    });
+    let picked = |me: &mut Person, says: &str| {
+        me.sees(says);
+        let look = me.stands_still();
+        let picked = look.things.iter().filter(|e| {
+            e.label().is_some_and(|l| l.starts_with("Alert")) && e.selected() == Some(true)
+        });
+        assert_eq!(picked.count(), 1);
+    };
+    me.press("More");
+    me.press("Alerts");
+    me.sees("Alert last · Owner ann");
+    for says in ["About same", "About same", "About last"] {
+        me.key("down");
+        picked(me, says);
+    }
+    me.key("up");
+    picked(me, "About same");
+    me.key("down");
+    rows(&me.sb, json!([row("last"), row("same")]));
+    me.press("Refresh");
+    me.comes_to("the table is the old one", |look| {
+        look.called("Alert same · Owner ann").len() == 1
+    });
+    picked(me, "About last");
+}
+
+everywhere!(what_an_agent_does_runs_the_hooks_of_a_plugin, |place| {
+    let (mut of, mut account, mut log) = (None, String::new(), PathBuf::new());
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        sb.git(&topic.trees[1], &["push", "-q", "-u", "origin", "retry"]);
+        topic.forge.seed_jira(JiraSeed::sample());
+        let to = crate::issues::account(&topic.forge);
+        account = jira::save_account(&sb.state, to).unwrap().id;
+        log = sb.path("hooks.jsonl");
+        let text = format!(
+            "detached = 2\nid = \"notes\"\nname = \"Notes\"\n\n[[hooks]]\nid = \"all\"\n\
+             on = [\"mr.opened\", \"mr.merged\", \"issue.transitioned\", \"session.finished\"]\n\
+             run = [\"fake-hook\", \"record\", {:?}]\n",
+            log.display().to_string()
+        );
+        has(sb, "notes", &text);
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    let told = |me: &mut Person, event: &str, times: usize| {
+        me.until(&format!("no {times} hooks of {event}"), |_| {
+            let all = fs::read_to_string(&log).ok()?;
+            let all = all.lines().map(|l| serde_json::from_str(l).unwrap());
+            let of: Vec<Value> = all.filter(|e: &Value| e["event"] == event).collect();
+            (of.len() >= times).then_some(of)
+        })
+    };
+    let act =
+        |action: &str, args: Value| format!("act {}", json!({"action": action, "args": args}));
+    let web = &topic.trees[1];
+
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    let open = act(
+        "forge",
+        json!({"op": "open_mr", "repo": web, "title": "Web waits"}),
+    );
+    let to = json!({"op": "transition", "key": "DET-101", "to": "Done"});
+    let does = format!("{open}; {}; say Opened", act("tracker", to));
+    me.says(&format!("Open it\nfake: {does}"));
+    me.hears("Opened");
+    assert_eq!(told(me, "mr.opened", 1)[0]["mr"]["title"], "Web waits");
+    assert_eq!(
+        told(me, "issue.transitioned", 1)[0]["issue"]["accountId"],
+        account
+    );
+
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees_no("New merge requests");
+    told(me, "mr.opened", 2);
+
+    let merge = act("forge", json!({"op": "merge", "repo": web, "mr": 1}));
+    let end = json!({"force": true, "goal": "Wait longer", "result": "It waits"});
+    let end = act("finish_session", end);
+    me.sees("Ready to merge");
+    me.press("Hide the panel");
+    me.press_field("Message");
+    me.says(&format!("End it\nfake: {merge}; {end}"));
+    me.press("Allow once");
+    assert_eq!(told(me, "mr.merged", 1)[0]["mr"]["title"], "Web waits");
+    me.sees("Finish this mission?");
+    me.press("Allow once");
+    let ended = &told(me, "session.finished", 1)[0]["session"]["summary"];
+    assert_eq!(
+        (&ended["goal"], &ended["outcome"]),
+        (&json!("Wait longer"), &json!("It waits"))
+    );
+    for (event, n) in [
+        ("mr.opened", 2),
+        ("mr.merged", 1),
+        ("issue.transitioned", 1),
+    ] {
+        assert_eq!(told(me, event, n).len(), n, "{event}");
+    }
+});
+
+#[test]
+fn an_installed_tracker_plugin_without_a_pinned_version_warns_and_keeps_working() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let dir = sb.path("config/plugins/legacy-tracker");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            "detached = 2\nid = \"legacy-tracker\"\nname = \"Legacy Tracker\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
+        )
+        .unwrap();
+        let p = plugins::list(&sb.state, None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.manifest.id == "legacy-tracker")
+            .unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.sees("Legacy Tracker");
+    me.sees("On");
+    me.sees("Pin the uvx package version");
+}

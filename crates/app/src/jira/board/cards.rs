@@ -7,8 +7,8 @@ use detached_core::tracker::{BoardData, Issue};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, point, prelude::FluentBuilder, px,
+    ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, point, prelude::FluentBuilder, px,
 };
 use kit::basis::{code, panel, raised, row, small, tiny};
 use kit::controls::{button, context_menu, dot, tag};
@@ -76,8 +76,15 @@ struct CardContext<'a> {
 }
 
 impl JiraView {
-    pub(super) fn render_columns(&self, data: &BoardData, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_columns(
+        &mut self,
+        data: &BoardData,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let cols = self.visible_columns(data, cx);
+        self.board
+            .col_scrolls
+            .resize_with(cols.len(), ScrollHandle::new);
         let linked = self.linked_map(&data.issues, cx);
         let col_names: Vec<String> = data.columns.iter().map(|c| c.name.clone()).collect();
         let col_els = cols
@@ -212,6 +219,7 @@ impl JiraView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.board.col_scrolls[col_ix])
                     .restrict_scroll_to_axis()
                     .gap(space::SM)
                     .p(space::XS)

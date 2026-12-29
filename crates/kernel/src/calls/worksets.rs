@@ -135,6 +135,9 @@ pub struct WorksetRun {
     pub discarded: bool,
     pub stopped: bool,
     pub error: Option<String>,
+    /// Branches with work of tasks that was not brought in.
+    #[serde(default)]
+    pub kept: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -257,6 +260,7 @@ impl Scope {
     }
 
     pub fn usage(&self, cx: &App, period: Period) -> Task<Result<Report>> {
+        let period = period.of_here();
         self.workset_query(cx, WorksetQuery::Usage(period), |reply| match reply {
             WorksetReply::Usage(report) => Some(*report),
             _ => None,
@@ -725,7 +729,7 @@ fn run_job(
         }
         RunWorkset::Change { id, repos, action } => (sessions::get(core, ws, &id)?, repos, action),
     };
-    let mut error = None;
+    let (mut error, mut kept) = (None, vec![]);
     for repo in &repos {
         if cancel.load(Ordering::SeqCst) {
             break;
@@ -741,7 +745,9 @@ fn run_job(
             progress,
         };
         let result = match &action {
-            Change::Provision(branch) => sessions::provision(core, job, branch.as_deref()),
+            Change::Provision(branch) => {
+                sessions::provision(core, job, branch.as_deref()).map(|set| (set, vec![]))
+            }
             Change::Remove {
                 force,
                 drop_member,
@@ -755,7 +761,10 @@ fn run_job(
                 }),
         };
         match result {
-            Ok(next) => set = next,
+            Ok((next, stay)) => {
+                set = next;
+                kept.extend(stay);
+            }
             Err(e) => {
                 error = Some(e.to_string());
                 break;
@@ -783,6 +792,7 @@ fn run_job(
         discarded,
         stopped,
         error,
+        kept,
     })
 }
 

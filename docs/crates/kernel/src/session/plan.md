@@ -35,7 +35,8 @@ are in `core::sessions::tasks`; the screens use `kernel::workset::tasks`.
 3. `run.rs` opens the worktree, runs the worker (`worker.rs`, in Full, tools `proc`, `report_step`, `ask_lead`)
    and gives its report to `tree::deliver`: merge the mission's branch in, check, move the branch.
    The task keeps its brief, notes and old worker until the new one shows that it has heard them; one stopped before
-   that is replaced by a new conversation with all of it.
+   that is replaced by a new conversation with all of it. A note given to a running worker leaves the list
+   after the turn, and only when the agent has it; else it goes in the next prompt.
 4. A conflict or a failed check is the worker's next prompt. After five attempts the task is `Stuck`.
    A limit is waited out on the wall clock (`clock::until`) once, over a restart too: only the reset, a note,
    another agent or a stop ends the wait. A worker that changed the repository's agent settings leaves its
@@ -44,11 +45,14 @@ are in `core::sessions::tasks`; the screens use `kernel::workset::tasks`.
    finished tasks and the owner's edits are added to its next prompt (`news`).
 6. `fresh.rs`: with `freshStart` on, a lead whose context is 80 % full closes before its next turn, its chat
    opens a new conversation, which takes over the inbox and the list and gets `memory.md` and the last messages.
+   The list keeps the lead's agent, model and effort as they are now: a task whose worker was of another agent
+   begins with a new one.
 
 ## Gotchas
 - A task without `paths` counts as touching its whole repository.
 - `Start now` passes the memory, limit and step-by-step holds, never the setting that no worker may start.
-- Work that no branch has is committed before its worktree goes, and the task's branch stays.
+- Work that no branch has is committed before its worktree goes, and the task's branch stays; the person
+  and the lead are told once on which branch it is.
 - Lists of 0.10 open as `Later` and `Done`; 0.10 hosts send bare arrays, which `calls::worksets` reads.
 
 ## Tests

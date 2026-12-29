@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::base::target_branch;
 use super::{ComparisonBase, Member, MemberState, Stage, Workset, provision};
+use crate::council::marks;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, run};
@@ -16,7 +17,7 @@ pub mod draft;
 mod merge;
 mod publish;
 mod rebase;
-mod stray;
+pub mod stray;
 
 pub use merge::Merge;
 use merge::{merge_preview, require_clean_target};
@@ -40,6 +41,9 @@ pub struct Row {
     /// It stands on no branch, with files or commits that are nowhere else.
     #[serde(default)]
     pub loose: bool,
+    /// Why its check may not run here.
+    #[serde(default)]
+    pub barred: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +208,7 @@ fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
         staged,
         merged,
         loose,
+        barred: (marks::require(core, checkout).err()).map(|e| e.to_string()),
     }
 }
 
@@ -215,13 +220,8 @@ fn base_sha(base: &ComparisonBase) -> Result<&str> {
 }
 
 pub(super) fn ancestor(env: &Env, repo: &Path, first: &str, second: &str) -> Result<bool> {
-    let found = run(
-        env,
-        repo,
-        &["merge-base", "--is-ancestor", first, second],
-        Kind::Read,
-        Opts::default(),
-    )?;
+    let args = ["merge-base", "--is-ancestor", first, second];
+    let found = run(env, repo, &args, Kind::Read, Opts::default())?;
     match found.code {
         1 => Ok(false),
         _ => found.ok().map(|_| true),

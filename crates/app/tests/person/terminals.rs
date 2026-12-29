@@ -46,6 +46,27 @@ fn both_sides_of_the_line_have_the_same_terminals() {
     me.sees_no("server");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_name_one_only_looked_at_is_not_given() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    let named = |me: &mut Person| {
+        me.press("Search or run a command");
+        me.types("Rename terminal tab");
+        me.key("enter");
+    };
+    named(me);
+    me.key("enter");
+    me.types("sleep 600");
+    me.key("enter");
+    me.sees("Close sleep");
+    named(me);
+    me.types("server");
+    me.key("enter");
+    me.sees("Close server");
+}
+
 everywhere!(
     the_terminal_in_sight_stays_when_another_is_closed,
     |place| {
@@ -91,17 +112,50 @@ everywhere!(a_terminal_closed_at_once_does_not_come_back, |place| {
     }
 });
 
-/// Such a shell tells the terminal nothing of its commands.
+// Such a shell tells the terminal nothing of its commands.
 #[cfg(unix)]
-#[test]
-fn a_tab_says_what_runs_in_a_plain_shell() {
-    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+everywhere!(a_tab_says_what_runs_in_a_plain_shell, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     me.press("Terminal");
     me.types("sleep 60");
     me.key("enter");
     me.press_tab("sleep");
     me.key("ctrl-c");
     me.press_tab("api");
+});
+
+#[cfg(unix)]
+#[test]
+fn an_unopened_tab_of_another_machine_says_what_runs_and_asks_before_it_ends_it() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types("sleep 60");
+    me.key("enter");
+    me.press_tab("sleep");
+    me.press("New terminal");
+    me.press_item("api");
+    me.press_tab("api");
+    me.restarts();
+    me.press("Terminal");
+    me.press("Close sleep");
+    me.sees("Close this tab and stop its work?");
+    me.press("Cancel");
+    me.press_tab("sleep");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_behind_the_prompt_is_asked_about_too() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types("sleep 60 &");
+    me.key("enter");
+    me.press("Terminal");
+    me.sees("Running in terminal");
+    me.press("Terminal");
+    me.press("Close api");
+    me.sees("sleep runs in the background of api.");
+    me.press("Cancel");
 }
 
 #[cfg(unix)]

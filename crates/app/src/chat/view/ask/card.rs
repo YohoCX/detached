@@ -6,9 +6,9 @@ use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
 use detached_core::sessions::MAIN;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div,
 };
 use kernel::calls::AskAnswer;
 use kernel::session::{Answer, Item, Session};
@@ -24,7 +24,7 @@ use super::super::format::{ask_diff_in, ask_input, diff_text, tool_title_in};
 use super::kinds::Kind;
 use super::shown;
 use crate::chat::SessionChat;
-use crate::util;
+use crate::util::{self, Chosen};
 
 /// The lines of a change that show; the chat has the rest.
 const LINES: usize = 12;
@@ -50,19 +50,25 @@ impl Picked {
 }
 
 /// Unsent question answers held by a view while asks wait.
-#[derive(Default)]
 pub(crate) struct AskPicks {
     asks: HashMap<String, Vec<Picked>>,
+    /// Has the keyboard after an answer.
+    focus: FocusHandle,
     /// One card at a time shows here, and digits pick its options.
-    digits: bool,
+    pub(crate) digits: bool,
 }
 
 impl AskPicks {
-    pub(crate) fn with_digits() -> Self {
+    pub(crate) fn new(focus: FocusHandle, digits: bool) -> Self {
         Self {
-            digits: true,
-            ..Self::default()
+            asks: HashMap::new(),
+            focus,
+            digits,
         }
+    }
+
+    pub(crate) fn focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
     pub(crate) fn retain_waiting(&mut self, cx: &App) {
@@ -102,15 +108,21 @@ impl AskPicks {
         let id = ask.to_owned();
         let (text, _) = picked.own.get_or_insert_with(|| {
             let text = cx.new(|cx| FieldState::new(window, cx).placeholder("Your answer"));
-            let typed = cx.subscribe(&text, move |this: &mut V, _, event, cx| match event {
-                FieldEvent::Change => cx.notify(),
-                FieldEvent::PressEnter { .. } => {
-                    if let Some(entry) = Waiting::get(cx).ask(&id).cloned() {
-                        get(this).send(&entry, cx);
+            let typed = cx.subscribe_in(
+                &text,
+                window,
+                move |this: &mut V, _, event, window, cx| match event {
+                    FieldEvent::Change => cx.notify(),
+                    FieldEvent::PressEnter { .. } => {
+                        if let Some(entry) = Waiting::get(cx).ask(&id).cloned()
+                            && get(this).send(&entry, cx)
+                        {
+                            window.focus(&get(this).focus, cx);
+                        }
                     }
-                }
-                _ => {}
-            });
+                    _ => {}
+                },
+            );
             (text, typed)
         });
         text.update(cx, |text, cx| text.focus(window, cx));
@@ -126,20 +138,20 @@ impl AskPicks {
         all.iter().enumerate().map(answer).collect()
     }
 
-    /// The question that digits answer: the first without an answer, unless words are being written.
+    /// The question that digits answer: the first without an answer, else the first that takes
+    /// several, unless words are being written.
     fn at_hand(&self, ask: &str, questions: &[Question], cx: &App) -> Option<usize> {
         let picks = self.asks.get(ask).map_or(&[][..], Vec::as_slice);
         if !self.digits || picks.iter().any(|p| p.own.is_some()) {
             return None;
         }
         let open = |&q: &usize| {
-            questions[q].multi
-                || picks
-                    .get(q)
-                    .and_then(|p| p.words(&questions[q], cx))
-                    .is_none()
+            let picked = picks.get(q);
+            picked.and_then(|p| p.words(&questions[q], cx)).is_none()
         };
-        (0..questions.len()).find(open)
+        let mut all = 0..questions.len();
+        let several = questions.iter().position(|q| q.multi);
+        all.find(open).or(several)
     }
 
     /// Picks the option of a digit; the last pick sends the answers when each question has but one.
@@ -165,21 +177,28 @@ impl AskPicks {
         true
     }
 
-    fn send(&self, entry: &Entry, cx: &mut App) {
+    /// False while a question has no answer.
+    fn send(&self, entry: &Entry, cx: &mut App) -> bool {
         let Waits::Ask { id, session, .. } = &entry.kind else {
-            return;
+            return false;
         };
         let Some(session) = session.upgrade() else {
-            return;
+            return false;
         };
         let answers = ask_item(session.read(cx), id)
             .and_then(|(_, _, questions)| self.answers(id, questions, cx));
-        let Some(answers) = answers else { return };
+        let Some(answers) = answers else {
+            return false;
+        };
         if session.read(cx).is_mirror() {
-            return crate::chat::answer(&session, id.clone(), AskAnswer::Questions(answers), cx);
+            crate::chat::answer(&session, id.clone(), AskAnswer::Questions(answers), cx);
+            return true;
         }
-        let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
-        report(result, cx);
+        let (run, ask) = (session.clone(), id.clone());
+        crate::chat::answer_once(&session, id.clone(), cx, move |cx| {
+            Task::ready(run.update(cx, |s, cx| s.answer_questions(&ask, answers, cx)))
+        });
+        true
     }
 }
 
@@ -190,7 +209,7 @@ pub(crate) fn entry_online(entry: &Entry, cx: &App) -> bool {
         .is_none_or(|scope| crate::chat::route(scope, cx).is_some_and(|route| route.is_connected()))
 }
 
-fn ask_item<'a>(
+pub(super) fn ask_item<'a>(
     session: &'a Session,
     id: &str,
 ) -> Option<(&'a Tool, Option<&'a str>, &'a [Question])> {
@@ -228,29 +247,24 @@ fn answer_entry(entry: &Entry, answer: Answer, cx: &mut App) {
         return crate::chat::answer(&session, id.clone(), AskAnswer::Permission(answer), cx);
     }
     let council = tool.kind.as_deref() == Some(kernel::council::launch::KIND);
-    let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
-    if result.is_ok() && council && answer == Answer::Always {
-        kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
-    }
-    report(result, cx);
-}
-
-fn report(result: detached_core::error::Result<()>, cx: &mut App) {
-    if let Err(e) = result {
-        kernel::activity::say(e.to_string(), true, cx);
-    }
-}
-
-/// The second click of a double one would fall on the ask that comes next: it does nothing.
-fn answers(button: Button, entry: &Entry, answer: Answer) -> Button {
-    let entry = entry.clone();
-    button.on_click(move |click, _, cx| {
-        if click.click_count() < 2 {
-            answer_entry(&entry, answer, cx);
+    let (run, ask) = (session.clone(), id.clone());
+    crate::chat::answer_once(&session, id.clone(), cx, move |cx| {
+        let result = run.update(cx, |s, cx| s.answer(&ask, answer, cx));
+        if result.is_ok() && council && answer == Answer::Always {
+            kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
         }
+        Task::ready(result)
+    });
+}
+
+/// Gives `answer`, then the keyboard back to where the next one is given.
+fn answers(button: Button, entry: &Entry, answer: Answer, picks: &AskPicks) -> Button {
+    let (entry, focus) = (entry.clone(), picks.focus.clone());
+    button.on_click(move |_, window, cx| {
+        answer_entry(&entry, answer, cx);
+        window.focus(&focus, cx);
     })
 }
-
 /// What is asked, in the words of its card.
 pub(super) fn heading(tool: &Tool, danger: Option<&Danger>, questions: &[Question]) -> String {
     match danger.map(|d| &d.title).filter(|t| !t.is_empty()) {
@@ -338,9 +352,10 @@ pub(crate) fn ask_card<V: 'static>(
         return Some(card.why("Its machine cannot be reached"));
     }
     let (prefix, i) = slot;
+    let given = crate::chat::is_answered(session.entity_id(), id, cx);
     let act = |name: &str, label: &'static str, answer| {
         let id = SharedString::from(format!("{prefix}.{name}.{i}"));
-        answers(button(id, label), entry, answer)
+        answers(button(id, label).busy(given), entry, answer, picks)
     };
     let yes = said
         .yes
@@ -382,17 +397,29 @@ fn question_card<V: 'static>(
         return card.why("Its machine cannot be reached");
     }
     let ready = picks.answers(ask_id, questions, cx).is_some();
+    let given = match &entry.kind {
+        Waits::Ask { session, .. } => crate::chat::is_answered(session.entity_id(), ask_id, cx),
+        _ => false,
+    };
     let answered = entry.clone();
     let send = button(
         SharedString::from(format!("{prefix}.answer.{i}")),
         "Send answer",
     )
     .main()
+    .busy(given)
     .grey((!ready).then_some("Answer every question first"))
-    .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
-    let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip").quiet();
+    .on_click(cx.listener(move |this, _, window, cx| {
+        let picks = get(this);
+        if picks.send(&answered, cx) {
+            window.focus(&picks.focus, cx);
+        }
+    }));
+    let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip")
+        .quiet()
+        .busy(given);
     card.answer(send)
-        .answer(answers(skip, entry, Answer::Rejected))
+        .answer(answers(skip, entry, Answer::Rejected, picks))
 }
 
 fn choices<V: 'static>(
@@ -517,12 +544,12 @@ impl ChatView {
                 asks.push((id.clone(), session, entry.clone()));
             }
         }
-        let shown = self.waiting_ask.as_ref();
-        let at = shown.and_then(|shown| asks.iter().position(|(id, ..)| id == shown));
-        let at = at.unwrap_or(0);
+        let at = self
+            .waiting_ask
+            .find_or_next(asks.iter().map(|(id, ..)| id));
         let (id, session, entry) = asks.get(at)?;
         // One that comes later does not take its place under the pointer.
-        self.waiting_ask = Some(id.clone());
+        self.waiting_ask = Chosen { id: id.clone(), at };
         let who = asker(entry, session, cx);
         let slot = ("chat.waiting", 0);
         let picks = &self.waiting_picks;
@@ -548,7 +575,7 @@ impl ChatView {
         let next = button("chat.waiting.next", "Next")
             .quiet()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.waiting_ask = Some(next.clone());
+                this.waiting_ask.id.clone_from(&next);
                 cx.notify();
             }));
         Some(

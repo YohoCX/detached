@@ -14,15 +14,15 @@ use super::facts;
 use super::facts::{Facts, RepoFacts, set};
 use crate::{panel, settings};
 
-/// What of a failed check's log the agent gets.
+/// What of the logs of failed checks the agent gets.
 const LOG_TAIL: usize = 12_000;
 
 /// The end of `log`, from the start of a line.
-fn tail(log: &str) -> &str {
-    if log.len() <= LOG_TAIL {
+fn tail(log: &str, most: usize) -> &str {
+    if log.len() <= most {
         return log;
     }
-    let mut from = log.len() - LOG_TAIL;
+    let mut from = log.len() - most;
     while !log.is_char_boundary(from) {
         from += 1;
     }
@@ -32,7 +32,7 @@ fn tail(log: &str) -> &str {
 
 fn fix_prompt(job: &str, repo: &str, log: &str) -> String {
     let ask = format!("The check `{job}` failed in {repo}. Find out why, repair it and push.");
-    match tail(log).trim() {
+    match log.trim() {
         "" => ask,
         log => format!("{ask}\n\nThe end of its log:\n\n```\n{log}\n```"),
     }
@@ -68,33 +68,47 @@ pub(in crate::sessions) fn accept(
 
 /// Whether the repository's check can run: there is one, and agents may work there.
 pub(in crate::sessions) fn can_run_check(row: &Row, cx: &App) -> bool {
-    row.can_check() && settings::agents_may_work(&row.repo, cx)
+    row.can_check() && row.barred.is_none() && settings::agents_may_work(&row.repo, cx)
 }
 
-/// Gives the agent the log of the check that failed in `repo`.
-pub(super) fn fix(repo: &RepoFacts, cx: &App) {
-    let checks = repo.checks(cx);
-    let failed = checks
-        .iter()
-        .find(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
-    let job = failed.map_or_else(|| "pipeline".to_owned(), |c| c.job.name.clone());
+/// Gives the agent every check that failed in `repos`, with the end of its log.
+pub(super) fn fix(repos: &[&RepoFacts], cx: &App) {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let of = (scope.id().clone(), w.session_id().to_owned());
-    let log = failed.filter(|c| !c.job.downstream).map(|c| {
-        let project = c.run.project.clone();
-        scope.job_log(cx, repo.path.clone(), project, c.job.id, 0)
-    });
-    let name = repo.name.clone();
+    let mut failed = Vec::new();
+    for repo in repos {
+        let checks = repo.checks(cx).into_iter();
+        let checks =
+            checks.filter(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
+        let before = failed.len();
+        failed.extend(checks.map(|c| {
+            let project = c.run.project.clone();
+            let log = (!c.job.downstream)
+                .then(|| scope.job_log(cx, repo.path.clone(), project, c.job.id, 0));
+            (c.job.name.clone(), repo.name.clone(), log)
+        }));
+        if failed.len() == before {
+            failed.push(("pipeline".to_owned(), repo.name.clone(), None));
+        }
+    }
+    if failed.is_empty() {
+        return;
+    }
     kernel::spawn(cx, async move |cx| {
-        let log = match log {
-            Some(log) => log.await.map(|log| log.text).unwrap_or_default(),
-            None => String::new(),
-        };
+        let most = LOG_TAIL / failed.len();
+        let mut asks = Vec::new();
+        for (job, repo, log) in failed {
+            let log = match log {
+                Some(log) => log.await.map(|log| log.text).unwrap_or_default(),
+                None => String::new(),
+            };
+            asks.push(fix_prompt(&job, &repo, tail(&log, most)));
+        }
         cx.update(|cx| {
             let w = Workspace::get(cx);
             if (w.scope().id(), w.session_id()) == (&of.0, of.1.as_str()) {
-                tell(fix_prompt(&job, &name, &log), cx).detach();
+                tell(asks.join("\n\n"), cx).detach();
             }
         });
     })
@@ -116,7 +130,11 @@ pub(super) fn resolve_prompt(repos: &[&RepoFacts], cx: &App) -> String {
 /// Runs the failed checks of `repo` again, or its whole last run.
 pub(in crate::sessions) fn run_again(repo: &RepoFacts, cx: &App) {
     let scope = Workspace::get(cx).scope().clone();
-    for run in repo.last_runs(cx).into_iter().filter(|run| run.retryable) {
+    let mut last = repo.last_runs(cx);
+    if last.iter().any(|run| run.status == PipelineStatus::Failed) {
+        last.retain(|run| run.status == PipelineStatus::Failed);
+    }
+    for run in last.into_iter().filter(|run| run.retryable) {
         let action = match run.status {
             PipelineStatus::Failed => PipelineAction::RetryFailed,
             _ => PipelineAction::Retry,
@@ -160,7 +178,7 @@ mod tests {
         assert!(short.ends_with("```\nerror: unused\n```"));
         assert!(!fix_prompt("lint", "web", " \n").contains("log"));
         let long: String = (0..5000).map(|n| format!("line {n} ы\n")).collect();
-        let end = tail(&long);
+        let end = tail(&long, LOG_TAIL);
         assert!(end.len() <= LOG_TAIL && end.starts_with("line "));
         assert!(end.ends_with("line 4999 ы\n"));
     }

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use detached_core::sessions::tasks::Goes;
-use detached_core::settings::repo_defaults::{Effective, ExceptionEdit, TrustSetting};
+use detached_core::settings::repo_defaults::{Effective, ExceptionEdit, TrustPart};
 use gpui_kit::{
     AnyView, App, AppContext, Context, Div, Entity, IntoElement, ParentElement, SharedString,
     Styled, Window, div, prelude::FluentBuilder,
@@ -116,17 +116,13 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Setting, [Setting; 2]) {
-        let cur = eff.trust.value.clone();
         let r_trust = repo.to_owned();
         let trust = toggle(("repos.exception.trust", index), trust::NAME)
-            .on(cur.trusted)
+            .on(eff.trust.value.trusted)
             .on_change(cx.processor(move |page, on, _, cx| {
                 page.edit_exception(
                     r_trust.clone(),
-                    ExceptionEdit::Trust(Some(TrustSetting {
-                        trusted: on,
-                        ..cur.clone()
-                    })),
+                    ExceptionEdit::TrustPart(TrustPart::Trusted(on)),
                     cx,
                 );
             }));
@@ -136,7 +132,6 @@ impl Page {
                 r.control(self.reset_button(index, "trust", repo, ExceptionEdit::Trust(None), cx))
             })
             .control(trust);
-        let cur = eff.trust.value.clone();
         let mut slot = self
             .exception_views
             .get_mut(repo)
@@ -169,10 +164,7 @@ impl Page {
             move |page, on, cx| {
                 page.edit_exception(
                     r_forks.clone(),
-                    ExceptionEdit::Trust(Some(TrustSetting {
-                        forks: on,
-                        ..cur.clone()
-                    })),
+                    ExceptionEdit::TrustPart(TrustPart::Forks(on)),
                     cx,
                 );
             },

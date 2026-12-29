@@ -121,7 +121,7 @@ pub fn format(c: &Chord, mac: bool) -> String {
     }
 }
 
-pub(super) fn format_key(k: &Keys, mac: bool) -> String {
+fn format_key(k: &Keys, mac: bool) -> String {
     let names = if mac {
         ["⌃", "⌥", "⇧", "⌘"]
     } else {
@@ -242,7 +242,9 @@ pub(super) fn matches_chord(
     parsed: Option<&[String]>,
     mac: bool,
 ) -> bool {
-    format(chord, mac).to_lowercase().contains(query)
-        || chord_text(chord, mac).contains(query)
+    let bare = |s: &str| s.to_lowercase().replace([' ', '+'], "");
+    let words = bare(query);
+    let named = [format(chord, mac), chord_text(chord, mac)];
+    !words.is_empty() && named.iter().any(|name| bare(name).contains(&words))
         || parsed.is_some_and(|q| strokes(chord).windows(q.len()).any(|w| w == q))
 }

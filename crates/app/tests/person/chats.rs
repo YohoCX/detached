@@ -2,7 +2,7 @@
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere, own};
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// Three missions, the last on top.
 fn three(place: Place) -> Person {
@@ -16,6 +16,7 @@ fn three(place: Place) -> Person {
         begins(&mut me, repo, &format!("{name}\nfake: say {name} is done"));
         me.hears(&format!("{name} is done"));
     }
+    me.sees("Working 0");
     me
 }
 
@@ -166,6 +167,25 @@ everywhere!(a_name_is_given_by_the_person_and_by_the_agent, |place| {
     me.sees_no("Zebra question");
 });
 
+everywhere!(a_chat_a_person_named_keeps_its_name, |place| {
+    let me = &mut three(place);
+    let title = r#"act {"action":"title","args":{"title":"Its own"}}"#;
+    chats(me, "Zebra question\nfake: say Hello");
+    me.hears("Hello");
+    me.menu_of("Zebra question");
+    me.press("Rename");
+    me.key("secondary-a");
+    me.types("Mine");
+    me.key("enter");
+    me.sees_no("Rename");
+    me.press_field("Message");
+    me.says(&format!("Again\nfake: {title}; say Named"));
+    me.hears("Named");
+    me.sees("The owner named this chat");
+    me.sees("Mine");
+    me.sees_no("Its own");
+});
+
 everywhere!(a_mission_is_put_away_while_its_agent_works, |place| {
     let me = &mut three(place);
     me.goes_to("Second");
@@ -240,6 +260,34 @@ fn a_mission_whose_folder_is_gone_is_still_read() {
     me.sees("The transcript is unavailable.");
 }
 
+everywhere!(
+    a_chat_closed_while_its_next_agent_starts_keeps_its_talk,
+    |place| {
+        let words = "Retry payments\nfake: say From Claude";
+        let me = &mut begins_over(place, words, "{}", |sb, _| common::codex(sb));
+        me.hears("From Claude");
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.sees("Codex goes on from your next message");
+        let never = me.sb.path("codex-home/fake-never-opens");
+        std::fs::write(&never, "").unwrap();
+        me.says("And you?\nfake: say Both\nacp: say Both");
+        me.sees("Starting Codex");
+        match place {
+            Place::OtherMachine => me.starts_anew_there(),
+            _ => me.restarts(),
+        }
+        std::fs::remove_file(never).unwrap();
+        me.goes_to("Retry payments");
+        me.hears("From Claude");
+        me.key("enter");
+        me.hears("Both");
+        me.hears("From Claude");
+        me.sees_no("The transcript is unavailable.");
+    }
+);
+
 everywhere!(an_ended_chat_is_read_in_history_and_goes_on, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
@@ -313,3 +361,173 @@ fn a_chat_over_all_repositories_knows_each() {
     me.sees(&own("repos/api"));
     me.sees(&own("repos/web"));
 }
+
+everywhere!(what_is_written_in_a_new_chat_outlives_its_tab, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    let anew = |me: &mut Person| {
+        me.goes_to("Home");
+        me.press_by("Terminal", "New chat");
+        me.sees("What should we work on");
+    };
+    anew(me);
+    me.types("Half a task");
+    me.finds_written("Half a task");
+    me.key("secondary-w");
+    me.comes_to("the tab stays", |look| !look.holds("Half a task"));
+    anew(me);
+    me.finds_written("Half a task");
+    me.key("secondary-w");
+    me.comes_to("the tab stays", |look| !look.holds("Half a task"));
+    me.restarts();
+    anew(me);
+    me.finds_written("Half a task");
+});
+
+#[test]
+fn what_is_written_to_a_chat_whose_folder_is_gone_waits_for_the_folder() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    chats(me, "Zebra question\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    me.restarts();
+    me.key("secondary-k");
+    me.types("zebra");
+    me.key("enter");
+    me.hears("Zebra answer");
+    let (here, away) = (me.sb.path("repos"), me.sb.path("away"));
+    std::fs::rename(&here, &away).unwrap();
+    me.says("Not sent yet");
+    me.sees("What you wrote is kept with the chat");
+    std::fs::rename(&away, &here).unwrap();
+    me.key("secondary-w");
+    me.press("History");
+    me.press_by("Search or run a command", "More");
+    me.press("Chats without a mission");
+    me.stands_still();
+    me.menu_of_words("Zebra question");
+    me.press("Unarchive conversation");
+    me.stands_still();
+    me.key("secondary-k");
+    me.types("zebra");
+    me.key("enter");
+    me.finds_written("Not sent yet");
+}
+
+#[test]
+fn what_is_written_over_an_ended_chat_goes_with_it() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    chats(me, "Zebra question\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    me.types("Not sent yet");
+    me.finds_written("Not sent yet");
+    me.menu_of("Zebra question");
+    me.press("End chat");
+    me.sees("Zebra question is in History");
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    let look = me.stands_still();
+    assert!(!look.holds("Not sent yet"), "{}", look.describe());
+}
+
+#[test]
+fn a_mission_is_dragged_only_among_those_that_stand_alike() {
+    let me = &mut three(Place::Here);
+    me.goes_to("First");
+    me.says("Look\nfake: ask Bash {\"command\":\"echo hi\"}");
+    me.sees("Allow once");
+    me.goes_to("Second");
+    me.sees("Needs you 1");
+    me.sees_over("First", "Third");
+    me.sees_over("Third", "Second");
+    me.drags_to("Third", "First");
+    me.stands_still();
+    me.sees_over("Third", "Second");
+    me.drags_to("Second", "Third");
+    me.sees_over("Second", "Third");
+    me.sees_over("First", "Second");
+}
+
+#[test]
+fn alt_and_an_arrow_go_through_missions_and_chats() {
+    let me = &mut three(Place::Here);
+    for name in ["Zebra", "Giraffe"] {
+        chats(me, &format!("{name} question\nfake: say {name} answer"));
+        me.hears(&format!("{name} answer"));
+    }
+    let is_at = |me: &mut Person, name: &str| me.comes_to(name, |l| l.said(name) == 1);
+    me.goes_to("Third");
+    is_at(me, "Third");
+    me.goes_to("Home");
+    me.key("alt-down");
+    is_at(me, "Third");
+
+    me.goes_to("First");
+    is_at(me, "First");
+    let top = |me: &mut Person, name: &str| me.place_of(&format!("{name} question")).y;
+    let last = match top(me, "Zebra") < top(me, "Giraffe") {
+        true => "Giraffe answer",
+        false => "Zebra answer",
+    };
+    me.keys_at_once(&["alt-down", "alt-down"]);
+    me.hears(last);
+
+    me.goes_to("First");
+    me.says("Look\nfake: wait gate");
+    me.press("Working 1");
+    me.sees_no("Third");
+    me.goes_to("Home");
+    // The menu goes away, and its filter with it.
+    me.key("secondary-2");
+    me.key("alt-down");
+    is_at(me, "First");
+    me.key("alt-down");
+    is_at(me, "Third");
+}
+
+everywhere!(an_empty_chat_is_there_once_and_can_be_ended, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    let listed = |me: &mut Person| {
+        let edge = me.line("menu.edge").at.left();
+        let look = me.stands_still();
+        let all = look.called("New chat");
+        all.iter().filter(|e| e.bounds().right() <= edge).count()
+    };
+    for _ in 0..3 {
+        me.goes_to("Home");
+        me.press_by("Terminal", "New chat");
+        me.sees("What should we work on");
+    }
+    assert_eq!(listed(me), 1);
+    me.menu_of("New chat");
+    me.press("End chat");
+    me.sees_no("What should we work on");
+    assert_eq!(listed(me), 0);
+});
+
+everywhere!(a_chat_whose_folder_is_gone_is_still_read, |place| {
+    // A chat over folders with nothing in common has one of its own.
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let (web, apart) = (common::pushed(sb, "web"), sb.path("apart"));
+        std::fs::create_dir(&apart).unwrap();
+        std::fs::rename(web, apart.join("web")).unwrap();
+        let ws = common::mission::workspace(sb);
+        let apart = apart.display().to_string();
+        sb.state.add_folder(Some(ws), apart).unwrap();
+    });
+    let list = me.sb.state.data_dir.join("sessions.json");
+    chats(me, "Zebra\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    let folder = me.until("the chat is not written down", |_| {
+        let all: serde_json::Value = serde_json::from_slice(&std::fs::read(&list).ok()?).ok()?;
+        let one = all.as_object()?.values().find(|e| e["home"].is_object())?;
+        Some(one["cwd"].as_str()?.to_owned())
+    });
+    me.menu_of("Zebra");
+    me.press("End chat");
+    me.sees("Zebra is in History");
+    std::fs::remove_dir_all(folder).unwrap();
+    me.press("Undo");
+    me.hears("Zebra answer");
+    me.sees("Go on in a new mission");
+});

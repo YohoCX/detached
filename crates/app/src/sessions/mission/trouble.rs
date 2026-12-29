@@ -1,6 +1,8 @@
 //! What keeps the repositories of a mission from going on.
 
-use detached_core::sessions::{MemberState, Workset};
+use std::collections::BTreeMap;
+
+use detached_core::sessions::{Member, MemberState, Workset};
 use gpui_kit::{AnyElement, App, IntoElement};
 use kernel::activity::Activity;
 use kernel::repo::Repo;
@@ -16,53 +18,70 @@ use super::facts::{Facts, RepoFacts, set};
 use crate::repos::status::unfinished;
 
 pub(super) fn banners(facts: &Facts, cx: &App) -> Vec<AnyElement> {
-    let trees = set(cx).and_then(|set| trees(set, cx));
-    let trees = trees.map(IntoElement::into_any_element);
-    trees.into_iter().chain(stopped(facts, cx)).collect()
+    let mut trees = set(cx).map_or(vec![], |set| trees(set, cx));
+    trees.extend(stopped(facts, cx));
+    trees
 }
 
-/// Worktrees that are gone or could not be made, with what can be done about them.
-fn trees(set: &Workset, cx: &App) -> Option<impl IntoElement + use<>> {
+/// Worktrees that are being made, are gone, or could not be made, with what can be done about them.
+fn trees(set: &Workset, cx: &App) -> Vec<AnyElement> {
     let w = Workspace::get(cx);
-    let broken: Vec<_> = (set.members.iter())
-        .filter(|m| m.state != MemberState::Ready && m.state != MemberState::Provisioning)
-        .collect();
-    let first = broken.first()?;
-    let names: Vec<_> = broken.iter().map(|m| w.name_of(&m.repo)).collect();
-    let names = names.join(", ");
     let tag = provision::again(&set.id);
     let mut runs = Activity::global(cx).read(cx).ops_in(w.scope().id());
-    if runs.any(|op| op.tag.as_ref() == Some(&tag)) {
-        let words = format!("{names}: making the worktree again");
-        return Some(banner("mission.trees", words).tone(Tone::Runs));
-    }
-    let state = first.state.label().to_lowercase();
-    let repos: Vec<_> = broken.iter().map(|m| m.repo.clone()).collect();
-    let gone = broken.iter().all(|m| m.state.is_gone());
-    let (archived, dropped, whole) = (set.clone(), set.id.clone(), set.clone());
-    let out = button("mission.archive", "Archive")
-        .quiet()
-        .on_click(move |_, w, cx| archive_now(archived.clone(), w, cx));
-    let less = button("mission.drop", "Go on without it")
-        .quiet()
-        .on_click({
-            let repos = repos.clone();
-            move |_, _, cx| provision::drop_members_now(dropped.clone(), repos.clone(), cx)
-        });
-    let again = match gone {
-        true => button("mission.again", "Make it again").on_click(move |_, w, cx| {
-            provision::make_again(&whole, repos.clone(), w, cx);
-        }),
-        false => button("mission.recover", "Repair…")
-            .on_click(move |_, w, cx| provision::recover(whole.clone(), w, cx)),
+    let again = runs.any(|op| op.tag.as_ref() == Some(&tag));
+    let broken = set.members.iter().filter(|m| match m.state {
+        MemberState::Ready => false,
+        MemberState::Provisioning => m.error.is_some(),
+        _ => true,
+    });
+    let (making, broken): (Vec<_>, Vec<_>) = broken.partition(|m| again || m.busy);
+    let (gone, rest): (Vec<_>, Vec<_>) = broken.into_iter().partition(|m| m.state.is_gone());
+    let names = |of: &[&Member]| {
+        let names: Vec<_> = of.iter().map(|m| w.name_of(&m.repo)).collect();
+        names.join(", ")
     };
-    Some(
-        banner("mission.trees", format!("{names}: {state}"))
-            .tone(Tone::Waits)
-            .button(out)
-            .button(less)
-            .button(again),
-    )
+    let making = (!making.is_empty()).then(|| {
+        let end = if again { " again" } else { "" };
+        let words = format!("{}: making the worktree{end}", names(&making));
+        banner("mission.making", words).tone(Tone::Runs)
+    });
+    let trouble = |id, of: &[&Member], first: bool| {
+        let mut states = BTreeMap::<_, Vec<_>>::new();
+        for m in of {
+            states.entry(m.state.label()).or_default().push(*m);
+        }
+        let states = states.iter();
+        let words = states.map(|(state, of)| format!("{}: {}", names(of), state.to_lowercase()));
+        let words = words.collect::<Vec<_>>().join("; ");
+        let archived = set.clone();
+        let out = button("mission.archive", "Archive")
+            .quiet()
+            .on_click(move |_, w, cx| archive_now(archived.clone(), w, cx));
+        let banner = banner(id, words).tone(Tone::Waits);
+        (!of.is_empty()).then(|| if first { banner.button(out) } else { banner })
+    };
+    let gone = trouble("mission.gone", &gone, true).map(|banner| {
+        let repos: Vec<_> = gone.iter().map(|m| m.repo.clone()).collect();
+        let (id, less, whole) = (set.id.clone(), repos.clone(), set.clone());
+        let less = button("mission.drop", "Go on without it")
+            .quiet()
+            .on_click(move |_, _, cx| {
+                provision::drop_members_now(id.clone(), less.clone(), cx);
+            });
+        let again = button("mission.again", "Make it again").on_click(move |_, w, cx| {
+            provision::make_again(&whole, repos.clone(), w, cx);
+        });
+        banner.button(less).button(again)
+    });
+    let rest = trouble("mission.trees", &rest, gone.is_none()).map(|banner| {
+        let whole = set.clone();
+        banner.button(
+            button("mission.recover", "Repair…")
+                .on_click(move |_, w, cx| provision::recover(whole.clone(), w, cx)),
+        )
+    });
+    let all = [making, gone, rest].into_iter().flatten();
+    all.map(IntoElement::into_any_element).collect()
 }
 
 /// Merges and rebases left in the middle, and work on no branch: each once, for all its repositories.

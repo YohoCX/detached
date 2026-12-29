@@ -313,6 +313,7 @@ fn open_usage_chat(scope: &Scope, row: &SessionRow, window: &mut Window, cx: &mu
     }
     let scope = scope.clone();
     with(window, cx, |this, _, cx| {
+        this.open = None;
         this.read_chat(scope, chat, at, cx)
     });
 }

@@ -77,15 +77,18 @@ pub(super) fn head(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement +
 fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {
     let rename = id.to_string();
     let named = id != MAIN;
+    let name = SharedString::from(name);
     div()
         .id("title.session")
         .test_support()
-        .aria_label(SharedString::from(name.clone()))
+        .aria_label(name.clone())
+        .relative()
         .min_w_0()
         .tooltip(tip(name.clone()))
-        .child(small(name).strong())
+        .child(small(name.clone()).strong())
         .when(named, |d| {
             d.cursor_text()
+                .child(target(None, Some(name)))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.rename(&rename, Spot::Head, window, cx);
                 }))

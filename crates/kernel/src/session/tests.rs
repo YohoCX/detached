@@ -6,7 +6,7 @@ use std::time::Duration;
 use detached_acp::testutil::install;
 use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config, Provider};
 use detached_core::api;
-use detached_core::backend::{AgentChoice, Event, Kind, Prompt};
+use detached_core::backend::{AgentChoice, Event, Kind, Part, Prompt};
 use detached_core::chat_settings::Preset;
 use detached_core::council::record as council_record;
 use detached_core::git::testutil::{Sandbox, Template};
@@ -69,6 +69,8 @@ macro_rules! both {
         }
     )*};
 }
+
+mod choice;
 
 both!(
     a_turn_streams_lists_what_it_changed_and_goes_back,
@@ -381,6 +383,10 @@ pub(super) fn boot_fake(cx: &mut TestAppContext, fake: Fake) -> Fixture {
     }
 }
 
+pub(crate) fn returned(s: &Session) -> Vec<&str> {
+    s.returned.iter().map(|m| &*m.prompt.text).collect()
+}
+
 /// Items as lines: a prompt, a text, a tool call by its kind, title and status, a note.
 pub(super) fn lines(items: &[Item]) -> Vec<String> {
     let line = |i: &Item| match i {
@@ -446,7 +452,12 @@ pub(crate) fn boot_on(
     env.vars
         .extend(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     env.vars.extend(dirs.map(|(k, v)| (k.to_string(), v)));
-    for k in proc::ALLOWED.iter().chain(CLAUDE.env).chain(CODEX.env) {
+    for k in proc::ALLOWED
+        .iter()
+        .chain(proc::NETWORK)
+        .chain(CLAUDE.env)
+        .chain(CODEX.env)
+    {
         if !OS.contains(k) && !env.vars.iter().any(|(n, _)| n == k) {
             env.vars.push((k.to_string(), String::new()));
         }
@@ -708,7 +719,7 @@ fn a_start_that_fails_hands_back_its_prompt(cx: &mut TestAppContext) {
         matches!(s.read(cx).state, State::Ended(End::Failed(_)))
     });
     s.read_with(cx, |s, _| {
-        assert_eq!(s.returned.as_deref(), Some("hello"));
+        assert_eq!(returned(s), ["hello"]);
         assert!(s.queue.is_empty());
         assert!(s.unsent.is_none());
         assert!(matches!(s.items.as_slice(), [Item::Error(_)]));
@@ -849,7 +860,7 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     let w = WatchAct {
         repo: Some(f.repo.clone()),
         process: Some("dev".into()),
-        pipeline: None,
+        ..WatchAct::default()
     };
     let e = cx
         .update(|cx| crate::inbox::watch(cx, "w", &who, &w))
@@ -923,7 +934,7 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
             s.fail("agent exited".into());
             s.close(End::Crashed("agent exited".into()), cx);
             assert_eq!(*s.items, [Item::Error("agent exited".into())]);
-            assert_eq!(s.returned.as_deref(), Some("retry me"));
+            assert_eq!(returned(s), ["retry me"]);
         });
     });
 }
@@ -1034,8 +1045,8 @@ fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
             };
             s.prompt_parts(prompt, cx);
             s.cancel(cx);
-            assert_eq!(s.returned.as_deref(), Some("look"));
-            assert_eq!(s.kept, [file]);
+            assert_eq!(returned(s), ["look"]);
+            assert_eq!(s.returned.last().unwrap().prompt.parts, [file]);
         });
     });
 }
@@ -1149,7 +1160,7 @@ fn stopping_a_start_returns_the_queued_prompt(fake: Fake, cx: &mut TestAppContex
     }
     assert!(!cx.read(crate::keep_awake::requested));
     s.read_with(cx, |s, _| {
-        assert_eq!(s.returned.as_deref(), Some("hello"));
+        assert_eq!(returned(s), ["hello"]);
         assert!(s.unsent.is_none());
         assert!(!s.items.iter().any(|i| matches!(i, Item::User(_))));
     });
@@ -1171,7 +1182,7 @@ fn stop_uses_the_configured_backend_before_startup_completes(cx: &mut TestAppCon
         crate::inbox::stop(cx, &s);
         let stopped = s.read(cx);
         assert_eq!(stopped.state, State::Ended(End::Closed));
-        assert_eq!(stopped.returned.as_deref(), Some("hello"));
+        assert_eq!(returned(stopped), ["hello"]);
     });
 }
 
@@ -1222,7 +1233,7 @@ fn a_start_answered_after_its_adapter_exited_ends_crashed_and_the_next_starts_an
     assert!(why.contains("died at its model"), "{why}");
     s.read_with(cx, |s, _| {
         assert!(s.version.is_none());
-        assert_eq!(s.returned.as_deref(), Some("hello"));
+        assert_eq!(returned(s), ["hello"]);
         assert!(matches!(s.items.as_slice(), [Item::Error(_)]));
     });
     let next = open(&f, Kind::Chat, cx);
@@ -1553,7 +1564,7 @@ fn the_adapter_gets_only_allowed_names(cx: &mut TestAppContext) {
     );
     let names = turn(&open(&f, Kind::Chat, cx), "env", cx);
     let cli_var = CODEX.cli_var().unwrap();
-    let allowed: Vec<&str> = (proc::ALLOWED.iter().chain(CODEX.env))
+    let allowed: Vec<&str> = (proc::ALLOWED.iter().chain(proc::NETWORK).chain(CODEX.env))
         .copied()
         .chain(TOOLCHAIN_ENV)
         .chain([cli_var])
@@ -1720,8 +1731,7 @@ fn a_stop_before_the_prompt_went_out_gives_it_back(fake: Fake, cx: &mut TestAppC
         assert_eq!(s.state, State::Ended(End::Closed));
         assert!(!s.items.iter().any(|i| matches!(i, Item::User(_))));
         assert!(s.unsent.is_none(), "no session takes it up by itself");
-        let returned = s.returned.as_deref().unwrap();
-        assert!(returned.contains("say not sent") && returned.contains("say it waits"));
+        assert_eq!(returned(s), ["say not sent", "say it waits"]);
     });
 }
 
@@ -2090,7 +2100,7 @@ fn take_over_after_duplicate_open_rejection_clears_previous_without_leaving_self
         assert!(!s.busy());
         assert!(!s.wake_requested());
         assert!(s.queue.is_empty());
-        assert_eq!(s.returned.as_deref(), Some("queued prompt"));
+        assert_eq!(returned(s), ["queued prompt"]);
         assert!(s.restart_at.is_none());
         assert!(!s.resume);
         assert!(s.resume_at.is_none());

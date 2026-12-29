@@ -48,7 +48,7 @@ pub(super) fn register(cx: &mut App) {
         action: Some("chat.workers"),
         badge: Some(badge),
         view: |_, cx| cx.new(Team::new).into(),
-        shown: None,
+        keys: None,
         repo: None,
     };
     panel::register_tool(cx, tool);
@@ -190,7 +190,7 @@ impl Members {
                 .tip("Agents the lead started")
                 .summary(parts.join(", "))
                 .folded(super::mission::folded("agents", all_done, cx))
-                .on_fold(|to, w, cx| super::mission::set_folded("agents", to, w, cx))
+                .on_fold(|to, _, cx| super::mission::set_folded("agents", to, cx))
                 .rows(rows),
         )
     }

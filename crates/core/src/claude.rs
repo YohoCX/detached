@@ -18,9 +18,9 @@ use tempfile::TempDir;
 use crate::adapters::{self, Cli, Provider, Version};
 use crate::asks::{Act, Guard};
 use crate::backend::{
-    self, Account, Answer, Ask, Backend, Caps, Choice, Config, ContextPart, Event, Events, Exit,
-    Failure, Kind, Model, Opened, Part, Past, Piece, Prompt, Question, Reply, Setting,
-    SlashCommand, Spec, SteerAck, SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
+    self, Account, Answer, Ask, Backend, Caps, Choice, Config, Event, Events, Exit, Failure, Kind,
+    Model, Opened, Past, Piece, Prompt, Question, Reply, Setting, SlashCommand, Spec, SteerAck,
+    SteerOutcome, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::os;
@@ -29,17 +29,19 @@ use crate::skills::{self, Skill, Source};
 use crate::state::AppState;
 
 mod asks;
+mod context;
 mod env;
 mod error;
 pub(crate) mod history;
 mod limits;
 mod probe;
+mod prompt;
 pub(crate) mod responder;
 pub(crate) mod tool;
 mod wsl;
 use env::env;
 use history::Place;
-use limits::limits;
+use limits::{limits, result_usage};
 use tool::tool;
 #[cfg(test)]
 mod tests;
@@ -86,6 +88,7 @@ impl Backend for Direct {
             limits: true,
             stop_task: true,
             steer: true,
+            hears_why: true,
             blocks: &[
                 ".claude/settings.json",
                 ".claude/settings.local.json",
@@ -356,10 +359,9 @@ fn start_in(
         .map(|m| m.efforts.clone())
         .unwrap_or_default();
     let mut effort = spec.effort.as_deref().unwrap_or_default();
-    if spec.validate_choices
-        && !effort.is_empty()
+    if !effort.is_empty()
         && (!efforts.iter().any(|e| e == effort)
-            || live.0.call(effort_request(effort), wait())?.is_err())
+            || spec.validate_choices && live.0.call(effort_request(effort), wait())?.is_err())
     {
         effort = "";
     }
@@ -407,8 +409,7 @@ fn start_in(
     Ok(live)
 }
 
-/// What the chat says of a `claude` it cannot talk to: the terminal, and the vetted floor with what
-/// keeps it from updating itself.
+/// What the chat says of a `claude` it cannot talk to: the terminal, the vetted floor, the update.
 fn unsupported(
     p: &Provider,
     catalog: Option<&adapters::Catalog>,
@@ -647,12 +648,14 @@ fn rule_path(p: &Path) -> String {
 /// A session's CLI; dropped, it closes as `close` says, on a thread of its own.
 struct Live(Arc<Client>, Option<proc::ExitGuard>);
 
+/// A line for the CLI, made on the writer thread: pictures are long to encode.
+type Frame = Box<dyn FnOnce() -> Value + Send>;
 type Then = Box<dyn FnOnce(&Arc<Client>, std::result::Result<Value, String>) + Send>;
 
 struct Client {
     proc: Proc,
     /// To the writer thread; taken at close, which closes stdin once what was sent is written.
-    out: Mutex<Option<mpsc::Sender<String>>>,
+    out: Mutex<Option<mpsc::Sender<Frame>>>,
     /// The host's control requests waiting for their answer.
     pending: Mutex<HashMap<String, Then>>,
     next: AtomicU64,
@@ -712,6 +715,8 @@ struct State {
     /// A result held for an unreplayed steer, and its hold's number.
     held: Option<(u64, Value)>,
     holds: u64,
+    /// The usage of each result of the turn: a steer carried past one brings another.
+    spent: Vec<Value>,
     initialized: bool,
     tools_lists: usize,
     reconnect_pending: bool,
@@ -722,9 +727,10 @@ impl Live {
         let (Some(mut stdin), Some(stdout)) = (proc.stdin.take(), proc.stdout.take()) else {
             return Err(Error::Other("claude has no pipes".into()));
         };
-        let (out, lines) = mpsc::channel::<String>();
+        let (out, lines) = mpsc::channel::<Frame>();
         thread::spawn(move || {
-            for line in lines {
+            for frame in lines {
+                let line = frame().to_string();
                 wire('>', &line);
                 if stdin.write_all(format!("{line}\n").as_bytes()).is_err() {
                     return;
@@ -779,25 +785,6 @@ impl Drop for Live {
     }
 }
 
-/// A prompt's content: its text alone as a string, else blocks.
-fn content(prompt: &Prompt) -> Value {
-    if prompt.parts.is_empty() {
-        return json!(prompt.text);
-    }
-    let text = |t: &str| json!({"type": "text", "text": t});
-    let mut blocks = vec![text(&prompt.text)];
-    blocks.retain(|_| !prompt.text.is_empty());
-    for (i, part) in prompt.parts.iter().enumerate() {
-        blocks.extend(prompt.label(i).map(|l| text(&l)));
-        blocks.push(match part {
-            Part::Image { mime, data } => json!({"type": "image", "source": {
-                "type": "base64", "media_type": mime, "data": backend::base64(data)}}),
-            file => text(&file.as_text().unwrap_or_default()),
-        });
-    }
-    json!(blocks)
-}
-
 impl backend::Session for Live {
     fn process_tree(&self) -> Option<os::ProcessTree> {
         self.0.proc.process_tree()
@@ -808,6 +795,7 @@ impl backend::Session for Live {
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
         st.limit_reset = None;
+        st.spent.clear();
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
@@ -830,10 +818,7 @@ impl backend::Session for Live {
                 }
             }));
         }
-        let message = json!({"role": "user", "content": content(prompt)});
-        let sent = self
-            .0
-            .send(json!({"type": "user", "message": message, "parent_tool_use_id": null}));
+        let sent = self.0.say(prompt, None);
         sent.then_some(())
             .ok_or(Error::Other("The session is closing".into()))
     }
@@ -845,10 +830,7 @@ impl backend::Session for Live {
             return Ok(false);
         }
         let id = uuid();
-        let message = json!({"role": "user", "content": content(prompt)});
-        let frame =
-            json!({"type": "user", "uuid": id, "message": message, "parent_tool_use_id": null});
-        if !self.0.send(frame) {
+        if !self.0.say(prompt, Some(id.clone())) {
             return Err(Error::Other("The session is closing".into()));
         }
         st.steers.push((id, ack));
@@ -910,6 +892,9 @@ impl backend::Session for Live {
                     return Err(format!("The agent reported mode {mode}."));
                 }
                 c.configure(id, value, seq);
+                if id == "model" && !c.lacks(Piece::Context) {
+                    c.ask_context(None, |_| {});
+                }
                 Ok(())
             });
             if let Err(e) = &result
@@ -973,8 +958,17 @@ fn assistant_model(v: &Value) -> Option<&str> {
 impl Client {
     /// Writes a frame; false once closing.
     fn send(&self, v: Value) -> bool {
+        self.write(Box::new(|| v))
+    }
+
+    fn say(&self, prompt: &Prompt, id: Option<String>) -> bool {
+        let prompt = prompt.clone();
+        self.write(Box::new(move || prompt::frame(&prompt, id)))
+    }
+
+    fn write(&self, frame: Frame) -> bool {
         let out = self.out.lock().unwrap();
-        out.as_ref().is_some_and(|o| o.send(v.to_string()).is_ok())
+        out.as_ref().is_some_and(|o| o.send(frame).is_ok())
     }
 
     fn request(
@@ -1148,9 +1142,8 @@ impl Client {
                 }
                 Ok(None) => break,
                 Err(err) => {
-                    if err.kind() == io::ErrorKind::InvalidData {
-                        line_error = Some(err.to_string());
-                    }
+                    let long = err.kind() == io::ErrorKind::InvalidData;
+                    line_error = long.then(|| err.to_string());
                     break;
                 }
             }
@@ -1159,18 +1152,19 @@ impl Client {
         self.ended.store(true, Ordering::SeqCst);
         if let Some(error) = &line_error {
             self.state.lock().unwrap().exit_error = Some(error.clone());
-            self.out.lock().unwrap().take();
             self.proc.kill();
         }
+        self.out.lock().unwrap().take();
         self.pending.lock().unwrap().clear();
         let steers = std::mem::take(&mut self.state.lock().unwrap().steers);
         steers
             .into_iter()
             .for_each(|(_, ack)| ack(SteerOutcome::Unknown));
         let status = loop {
-            if let Some(s) = self.proc.wait(Duration::from_secs(60)) {
+            if let Some(s) = self.proc.wait(GRACE) {
                 break s;
             }
+            self.proc.kill();
         };
         let mut st = self.state.lock().unwrap();
         st.gone = true;
@@ -1275,6 +1269,7 @@ impl Client {
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
         st.limit_reset = None;
+        st.spent.clear();
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
@@ -1389,6 +1384,7 @@ impl Client {
             return;
         };
         let steers = std::mem::take(&mut st.steers);
+        st.spent.pop();
         drop(st);
         steers
             .into_iter()
@@ -1398,6 +1394,7 @@ impl Client {
 
     fn ended(self: &Arc<Self>, v: &Value) {
         let mut st = self.state.lock().unwrap();
+        st.spent.push(v["usage"].clone());
         // The CLI runs a message it has not replayed as a turn of its own after this result.
         if !st.steers.is_empty() {
             st.holds += 1;
@@ -1420,6 +1417,7 @@ impl Client {
             began: false,
         });
         let cancelled = std::mem::take(&mut st.cancelled);
+        let spent = std::mem::take(&mut st.spent);
         let mut config = std::mem::take(&mut st.turn_config);
         let model = config
             .model
@@ -1434,7 +1432,7 @@ impl Client {
         if let Some(id) = before_limits {
             self.pending.lock().unwrap().remove(&id);
         }
-        let (tokens, cache_read, cache_write) = result_usage(&v["usage"]);
+        let (tokens, cache_read, cache_write) = result_usage(&spent);
         let failed = v["is_error"] == true && v["subtype"] != "error_max_turns";
         let turn = if failed && !cancelled {
             Err(error::failure(v, limit_reset))
@@ -1457,13 +1455,8 @@ impl Client {
         let turn_cost = total_cost
             .filter(|c| c.is_finite() && *c >= 0.)
             .map(|total| {
-                let mut st = self.state.lock().unwrap();
-                let delta = match st.last_cost {
-                    Some(prev) if total >= prev => total - prev,
-                    _ => total,
-                };
-                st.last_cost = Some(total);
-                delta
+                let before = self.state.lock().unwrap().last_cost.replace(total);
+                total - before.filter(|b| total >= *b).unwrap_or(0.)
             });
         self.update(Update::TurnUsage {
             tokens,
@@ -1495,27 +1488,7 @@ impl Client {
                 late(&c, false);
             }
         });
-        self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
-            match r {
-                Ok(u) => {
-                    let parts = u["categories"].as_array().into_iter().flatten();
-                    let parts = parts
-                        .filter(|p| p["name"] != "Free space")
-                        .map(|p| ContextPart {
-                            name: text(&p["name"]),
-                            tokens: p["tokens"].as_u64().unwrap_or_default(),
-                        });
-                    c.update(Update::Usage {
-                        used: u["totalTokens"].as_u64().unwrap_or_default(),
-                        size: u["maxTokens"].as_u64().unwrap_or_default(),
-                        cost: total_cost,
-                        parts: parts.collect(),
-                    });
-                }
-                Err(e) => c.lost(&e, Piece::Context),
-            }
-            ended(c, true);
-        });
+        self.ask_context(total_cost, move |c| ended(c, true));
     }
 
     fn limits(&self, wait: Duration) {
@@ -1569,6 +1542,7 @@ fn model(m: &Value) -> Model {
             .into(),
         auto: m["supportsAutoMode"] == true,
         efforts: efforts.map(text).collect(),
+        images: None,
     }
 }
 
@@ -1625,15 +1599,6 @@ fn rejected_reset(info: &Value) -> Option<u64> {
         .filter(|&at| at != 0)
         .min()?
         .checked_mul(1000)
-}
-
-fn result_usage(usage: &Value) -> (Option<(u64, u64)>, Option<u64>, Option<u64>) {
-    let tokens = usage["input_tokens"]
-        .as_u64()
-        .zip(usage["output_tokens"].as_u64());
-    let cache_read = usage["cache_read_input_tokens"].as_u64();
-    let cache_write = usage["cache_creation_input_tokens"].as_u64();
-    (tokens, cache_read, cache_write)
 }
 
 /// A tool call's result: its status, and the end of what it printed for a command.

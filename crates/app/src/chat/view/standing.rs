@@ -22,7 +22,7 @@ use crate::council::council_paused;
 impl ChatView {
     pub(super) fn standing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.session.read(cx);
-        let provider = chat.provider;
+        let provider = chat.agent();
         if chat.agent_missing(cx) {
             let scope = crate::chat::route(chat.scope(), cx)?;
             let install = button("chat.install", "Install").on_click(move |_, window, cx| {
@@ -53,6 +53,7 @@ impl ChatView {
                 .into_any_element(),
             );
         }
+        let provider = chat.provider;
         if chat.can_restart(cx) && !chat.busy(cx) {
             return Some(line(
                 happened("chat.stopped", "The agent stopped")
@@ -149,7 +150,7 @@ impl ChatView {
         let go = button(id, "Go on").grey(self.out_of_reach(cx));
         go.on_click(move |_, window, cx| {
             me.update(cx, |this, cx| {
-                this.give("Go on from where you stopped.".into(), cx);
+                this.give("Go on from where you stopped.".into(), vec![], cx);
                 this.focus(window, cx);
             })
             .ok();
