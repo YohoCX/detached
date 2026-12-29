@@ -12,6 +12,7 @@ use detached_remote::{EndpointAddr, SecretKey};
 use gpui_kit::{
     App, Bounds, DisplayId, SystemNotificationResponse, VisualTestContext, point, px, size,
 };
+use kernel::activity::{self, Level, Notice, ToastSignal};
 use kernel::remote::Remote;
 use kernel::ui_state;
 use kernel::update::{State, Update};
@@ -103,6 +104,127 @@ fn each_window_hides_its_own_menu() {
     me.sees_no("History");
     me.goes_to_the_window_of("Default");
     me.sees("History");
+}
+
+#[test]
+fn dismiss_all_leaves_what_another_window_tells() {
+    let me = &mut two();
+    let fails = |me: &mut Person, words: &str| {
+        me.cx.update(|_, cx| activity::say(words, true, cx));
+    };
+    fails(me, "The draft was kept");
+    me.goes_to_the_window_of("Default");
+    for n in 1..5 {
+        fails(me, &format!("Fetch {n} failed"));
+    }
+    me.press("Dismiss all");
+    me.sees_no("Fetch 4 failed");
+    me.goes_to_the_window_of("Other");
+    me.sees("The draft was kept");
+}
+
+#[test]
+fn a_notice_goes_by_itself_after_another_window_closed_under_its_letters() {
+    let me = &mut two();
+    me.press("Repositories");
+    me.key("f");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    me.cx.update(|_, cx| activity::say("Copied", false, cx));
+    me.sees("Copied");
+    me.waits(11);
+    me.sees_no("Copied");
+}
+
+/// What the system still shows.
+fn told(me: &Person) -> Vec<String> {
+    let all = me.cx.delivered_system_notifications().into_iter();
+    all.map(|n| n.title.to_string()).collect()
+}
+
+#[test]
+fn an_ask_left_behind_is_told_once_and_not_between_two_windows() {
+    let me = &mut two();
+    common::start_alerts(&mut me.cx, false);
+    begins(me, ASK);
+    me.sees("Allow once");
+    me.goes_to_the_window_of("Default");
+    me.waits(1);
+    assert!(told(me).is_empty());
+    me.looks_away();
+    me.waits(1);
+    assert_eq!(told(me), ["Claude Agent is waiting for you"]);
+    me.goes_to_the_window_of("Default");
+    assert!(told(me).is_empty(), "one is back");
+    me.looks_away();
+    me.waits(1);
+    assert!(told(me).is_empty(), "it is told once");
+}
+
+#[test]
+fn a_failure_told_by_the_system_leads_to_its_window() {
+    let me = &mut two();
+    common::start_alerts(&mut me.cx, false);
+    let mut other = me.cx.clone();
+    me.goes_to_the_window_of("Default");
+    me.looks_away();
+    let mut fails = |title: &str| {
+        let notice = Notice {
+            level: Level::Error,
+            signal: Some(ToastSignal::Fail),
+            title: title.into(),
+            ..Notice::default()
+        };
+        other.update(|_, cx| activity::notify(notice, cx));
+        common::settle(&other);
+    };
+    fails("The hook failed");
+    assert_eq!(told(me), ["The hook failed"]);
+    let answer = SystemNotificationResponse {
+        tag: me.cx.delivered_system_notifications().remove(0).tag,
+        action_id: None,
+    };
+    me.cx.simulate_system_notification_response(answer);
+    me.is_taken_to("Other");
+    assert!(told(me).is_empty(), "one has come");
+    me.opens_settings("General", "Alerts");
+    me.press("Never");
+    me.looks_away();
+    fails("The next hook failed");
+    assert!(told(me).is_empty());
+}
+
+#[test]
+fn one_is_away_when_no_window_is_in_front() {
+    let me = &mut two();
+    let left = |me: &mut Person| {
+        me.waits(1);
+        let since = |cx: &App| ui_state::get::<i64>("today.left", cx);
+        me.cx.update(|_, cx| since(cx)).is_some()
+    };
+    assert!(!left(me));
+    me.goes_to_the_window_of("Default");
+    me.press("Repositories");
+    me.looks_away();
+    assert!(left(me));
+    me.goes_to_the_window_of("Other");
+    me.press("Repositories");
+    assert!(!left(me));
+    me.goes_to_the_window_of("Default");
+    assert!(!left(me));
+}
+
+#[test]
+fn a_chat_in_a_second_window_does_not_sleep() {
+    let me = &mut two();
+    begins(me, "Retry payments\nfake: say Payments wait");
+    me.hears("Payments wait");
+    me.goes_to_the_window_of("Default");
+    me.waits(31 * 60);
+    me.goes_to_the_window_of("Other");
+    me.says("Look\nfake: session; say Same one");
+    me.hears("Same one");
+    assert_eq!(me.stands_still().times("resumed "), 0);
 }
 
 /// A person who looks away from the window over Default when a chat in Other begins to wait.

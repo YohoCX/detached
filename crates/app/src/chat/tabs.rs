@@ -16,7 +16,7 @@ use kit::controls::{State as Mark, mark};
 
 use super::open::{fresh_session_chat, opening, tab_session};
 use super::view;
-use crate::dock::{self, DocKind};
+use crate::dock::{self, DocKind, SeenChat};
 use crate::util::first_line;
 use crate::window;
 
@@ -26,18 +26,15 @@ pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
     model::find(w.scope().id(), w.session_id(), repo, n, cx)
 }
 
-pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
-    let w = Workspace::get(cx);
-    let scope = w.scope().id();
-    let workset = w.session_id();
+pub(crate) fn visibility(shown: &[SeenChat], cx: &mut App) {
     let chats: Vec<_> = model::locals(cx)
         .map(|chat| {
             let s = chat.read(cx);
-            let visible = s.scope() == scope
-                && s.owner().is_none_or(|(_, id)| id == workset)
-                && shown
-                    .iter()
-                    .any(|(path, n)| *path == s.repo && *n == s.number);
+            let visible = shown.iter().any(|(scope, workset, repo, n)| {
+                s.scope() == scope
+                    && s.owner().is_none_or(|(_, id)| id == workset)
+                    && (repo, n) == (&s.repo, &s.number)
+            });
             (chat.clone(), visible)
         })
         .collect();
@@ -553,11 +550,12 @@ impl DocKind for ChatDocs {
     }
 }
 
-pub(crate) fn alert_waiting(chat: &Entity<Chat>, summary: &str, cx: &App) -> String {
-    let chat = chat.read(cx);
-    let here = format!("{} is waiting for you", chat.provider.name);
-    let (title, body) = notice(chat, here, summary.into(), cx);
-    notify_chat("waiting-chat", chat, title, body, cx)
+/// Tells that a chat waits, for as long as `key` of what waits does.
+pub(crate) fn alert_waiting(chat: &Entity<Chat>, summary: &str, key: String, cx: &mut App) {
+    let of = chat.read(cx);
+    let here = format!("{} is waiting for you", of.provider.name);
+    let said = notice(of, here, summary.into(), cx);
+    notify_chat("waiting-chat", chat, said, Some(key), cx);
 }
 
 /// The title and body of a chat's notice: `here` on this machine; `there`, under the machine's
@@ -571,32 +569,38 @@ fn notice(chat: &Chat, here: String, there: String, cx: &App) -> (String, String
     (format!("{host} — {topic}"), there)
 }
 
-fn notify_chat(kind: &str, chat: &Chat, title: String, body: String, cx: &App) -> String {
+fn notify_chat(
+    kind: &str,
+    chat: &Entity<Chat>,
+    (title, body): (String, String),
+    waits: Option<String>,
+    cx: &mut App,
+) {
+    let chat = chat.read(cx);
     let host = match &chat.scope().machine {
         Machine::Local => None,
         Machine::Host(id) => Some(id.as_str()),
     };
     let tag = format!("{kind}:{}", serde_json::json!([host, chat.id()]));
-    cx.show_system_notification(SystemNotification {
-        tag: tag.clone().into(),
+    let window = window::elsewhere(chat.scope(), cx).or_else(|| window::main_window(cx));
+    let n = SystemNotification {
+        tag: tag.into(),
         title: title.into(),
         body: body.into(),
         actions: vec![],
-    });
-    tag
-}
-
-/// Tells that a chat's work ended, and `how`.
-pub(crate) fn alert_ended(chat: &Entity<Chat>, how: &str, cx: &mut App) -> String {
-    let chat = chat.read(cx);
-    let says = format!("{} {how}", chat.provider.name);
-    let (title, body) = notice(chat, says.clone(), says, cx);
-    let tag = notify_chat("chat", chat, title, body, cx);
-    let window = window::elsewhere(chat.scope(), cx).or_else(|| window::main_window(cx));
+    };
+    crate::shell::popups::alerts::show(n, waits, cx);
     if let Some(w) = window {
         w.update(cx, |_, w, _| w.request_attention()).ok();
     }
-    tag
+}
+
+/// Tells that a chat's work ended, and `how`; a failure is of the `key` that waits.
+pub(crate) fn alert_ended(chat: &Entity<Chat>, how: &str, key: Option<String>, cx: &mut App) {
+    let of = chat.read(cx);
+    let says = format!("{} {how}", of.provider.name);
+    let said = notice(of, says.clone(), says, cx);
+    notify_chat("chat", chat, said, key, cx);
 }
 
 #[cfg(test)]

@@ -553,7 +553,7 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
 }
 
 /// Tells the tabs of the window at hand whether they are on screen; gives its chat that is.
-fn sync_visible(cx: &mut App) -> Option<(String, u32)> {
+fn sync_visible(cx: &mut App) -> Option<SeenChat> {
     let mut shown = None;
     let mut visible_tabs = HashSet::new();
     let layouts = owned::<Layouts>(cx)?;
@@ -563,7 +563,13 @@ fn sync_visible(cx: &mut App) -> Option<(String, u32)> {
         if let Some(tab) = chat(cx) {
             visible_tabs.insert(tab.entity_id());
             if let Doc::Chat { repo, n } = &tab.read(cx).doc {
-                shown = Some((repo.clone(), *n));
+                let w = Workspace::get(cx);
+                shown = Some((
+                    w.scope().id().clone(),
+                    w.session_id().to_owned(),
+                    repo.clone(),
+                    *n,
+                ));
             }
         }
         for tab in terminals::visible_tabs(cx) {

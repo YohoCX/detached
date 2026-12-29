@@ -1,15 +1,14 @@
 //! What happened, on a small card at the bottom right: it goes by itself except a failure, the
 //! pointer over it holds it, and `Activity::notices` feeds it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use detached_core::links;
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
     App, ClipboardItem, Context, FocusHandle, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription,
-    SystemNotification, Window, div,
+    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::activity::{Activity, Level, Notice, NoticeTick, ToastAction, ToastSignal};
 use kernel::calls::{HistoryEdit, ScopeId};
@@ -34,7 +33,6 @@ pub(crate) struct ChatBack(pub BringBack);
 impl Global for ChatBack {}
 
 pub struct Notices {
-    notified: HashSet<u64>,
     focus: HashMap<u64, (FocusHandle, [Subscription; 2])>,
     _activity: Subscription,
 }
@@ -43,34 +41,11 @@ impl Notices {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let activity = Activity::global(cx);
         Notices {
-            notified: HashSet::new(),
             focus: HashMap::new(),
             _activity: Subscription::join(
                 cx.observe(&activity, |_, _, cx| cx.notify()),
                 cx.subscribe(&activity, |_, _, _: &NoticeTick, cx| cx.notify()),
             ),
-        }
-    }
-
-    fn mirror_unfocused(&mut self, notices: &[Notice], window: &Window, cx: &mut Context<Self>) {
-        if window.is_window_active() || shell::main_active(cx) {
-            for n in notices {
-                self.notified.insert(n.id);
-            }
-            return;
-        }
-        for n in notices {
-            if !self.notified.insert(n.id) {
-                continue;
-            }
-            if matches!(n.signal, Some(ToastSignal::Ready | ToastSignal::Fail)) {
-                cx.show_system_notification(SystemNotification {
-                    tag: format!("toast:{}", n.id).into(),
-                    title: n.title.clone().into(),
-                    body: n.body.clone().unwrap_or_default().into(),
-                    actions: vec![],
-                });
-            }
         }
     }
 }
@@ -85,7 +60,6 @@ impl Render for Notices {
             None => front,
             its => its == here,
         });
-        self.mirror_unfocused(&shown, window, cx);
         self.focus.retain(|id, _| shown.iter().any(|n| n.id == *id));
         for notice in &shown {
             self.focus.entry(notice.id).or_insert_with(|| {
@@ -106,13 +80,18 @@ impl Render for Notices {
             return div().into_any_element();
         }
         let more = shown.len().saturating_sub(SHOWN);
+        let all: Vec<_> = shown.iter().map(|n| n.id).collect();
+        activity.update(cx, |a, cx| a.let_go(&all[..more], cx));
         let cards = shown.into_iter().skip(more).map(|n| {
             let focus = &self.focus[&n.id].0;
             card(n, focus, cx).into_any_element()
         });
         let line = (more > 0).then(|| {
-            let dismiss = |_: &mut Window, cx: &mut App| {
-                Activity::global(cx).update(cx, |a, cx| a.dismiss_all(cx));
+            let dismiss = move |_: &mut Window, cx: &mut App| {
+                let dismiss = |a: &mut Activity, cx: &mut Context<Activity>| {
+                    all.iter().for_each(|id| a.dismiss(*id, cx));
+                };
+                Activity::global(cx).update(cx, dismiss);
             };
             more_notices(more, dismiss, cx).into_any_element()
         });

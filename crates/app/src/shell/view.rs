@@ -286,9 +286,9 @@ impl Shell {
         };
         let labels = self.labels.render(window, cx, label_scroll);
         let hinting = labels.is_some();
-        // Each time it would undo what the other window says.
         if std::mem::replace(&mut self.hinting, hinting) != hinting {
-            Activity::global(cx).update(cx, |a, cx| a.set_notice_hint_mode(hinting, cx));
+            let id = window.window_handle().window_id();
+            Activity::global(cx).update(cx, |a, cx| a.set_notice_hint_mode(id, hinting, cx));
         }
         // Without the menu there is no foot for what runs.
         let menu = super::menu_beside(window, cx)

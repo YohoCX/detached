@@ -63,12 +63,8 @@ impl Today {
             cx.observe_global::<kernel::chat::Chats>(|_, cx| cx.notify()),
             kernel::council::live::observe_all(cx, |_, cx| cx.notify()),
             kernel::council::fixes::observe_all(cx, |_, cx| cx.notify()),
-            cx.observe_window_activation(window, |_, window, cx| {
-                away::activated(window.is_window_active(), cx);
-                cx.notify();
-            }),
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         ];
-        away::activated(true, cx);
         Self {
             field: cx.new(|cx| Field::new(window, cx)),
             picks: AskPicks::default(),

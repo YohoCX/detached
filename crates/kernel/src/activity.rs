@@ -143,7 +143,10 @@ pub struct Activity {
     timers: HashMap<u64, (u64, u64)>,
     paused: HashSet<u64>,
     keyboard_paused: HashSet<u64>,
-    hint_mode: bool,
+    /// The windows with labels over their controls.
+    hints: HashSet<WindowId>,
+    /// No window of the app is in front.
+    away: bool,
 }
 
 struct GlobalActivity(Entity<Activity>);
@@ -424,7 +427,12 @@ impl Activity {
         }
         self.notices.push(n);
         if self.notices.len() > NOTICES {
-            self.dismiss(self.notices[0].id, cx);
+            // A failure outlives what would go by itself.
+            let goes = self
+                .notices
+                .iter()
+                .find(|n| self.timers.contains_key(&n.id));
+            self.dismiss(goes.unwrap_or(&self.notices[0]).id, cx);
         } else {
             cx.notify();
         }
@@ -454,7 +462,14 @@ impl Activity {
     }
 
     pub fn is_paused(&self, id: u64) -> bool {
-        self.hint_mode || self.paused.contains(&id) || self.keyboard_paused.contains(&id)
+        self.away
+            || !self.hints.is_empty()
+            || self.paused.contains(&id)
+            || self.keyboard_paused.contains(&id)
+    }
+
+    pub fn set_away(&mut self, away: bool) {
+        self.away = away;
     }
 
     pub fn set_paused(&mut self, id: u64, paused: bool, cx: &mut Context<Self>) {
@@ -479,9 +494,13 @@ impl Activity {
         }
     }
 
-    pub fn set_notice_hint_mode(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.hint_mode != open {
-            self.hint_mode = open;
+    pub fn set_notice_hint_mode(&mut self, window: WindowId, open: bool, cx: &mut Context<Self>) {
+        let changed = if open {
+            self.hints.insert(window)
+        } else {
+            self.hints.remove(&window)
+        };
+        if changed {
             cx.emit(NoticeTick);
         }
     }
@@ -491,6 +510,21 @@ impl Activity {
             .file
             .file_name()
             .unwrap_or_default()
+    /// The cards of `ids` left the screen, and with them the pointer and the keyboard.
+    pub fn let_go(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        for id in ids {
+            self.set_paused(*id, false, cx);
+            self.set_notice_keyboard_paused(*id, false, cx);
+        }
+    }
+
+    pub fn window_closed(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.set_notice_hint_mode(window, false, cx);
+        let its = self.notices.iter().filter(|n| n.window == Some(window));
+        let its: Vec<_> = its.map(|n| n.id).collect();
+        self.let_go(&its, cx);
+    }
+
             .to_string_lossy();
         let (title, body, reveal) = match &problem.backup {
             Some(backup) => (
@@ -533,12 +567,6 @@ impl Activity {
         let old = self.notices.iter().filter(|n| n.title.contains(text));
         for id in old.map(|n| n.id).collect::<Vec<_>>() {
             self.dismiss(id, cx);
-        }
-    }
-
-    pub fn dismiss_all(&mut self, cx: &mut Context<Self>) {
-        for n in mem::take(&mut self.notices) {
-            self.dismiss(n.id, cx);
         }
     }
 

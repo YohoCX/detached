@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use futures::channel::oneshot::{Receiver, channel};
 use gpui_kit::base::dock::NodeId;
 use gpui_kit::{AnyElement, AnyWindowHandle, App, FocusHandle, Global, SharedString, Window};
+use kernel::calls::ScopeId;
 use kit::controls::Menu;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,7 +53,9 @@ pub(crate) struct TerminalBelow {
 pub(crate) type CheckoutCallback = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 pub(crate) type CheckoutPicker = fn(&'static str, CheckoutCallback, &mut Window, &mut App);
 pub(crate) type NewTabBuilder = fn(Menu, PaneTarget, &mut App) -> Menu;
-pub(crate) type ChatVisibilityFn = fn(&[(String, u32)], &mut App);
+/// The workspace, the mission, the folder and the number of a chat on screen.
+pub(crate) type SeenChat = (ScopeId, String, String, u32);
+pub(crate) type ChatVisibilityFn = fn(&[SeenChat], &mut App);
 pub(crate) type LiveWorkFn = fn(&App) -> Vec<String>;
 pub(crate) type FocusBlockerFn = fn(&App) -> bool;
 /// What is asked before work or changes go. `Ok(true)` is `keep`, the button that loses nothing.
@@ -253,7 +256,7 @@ pub(super) fn choose_checkout(
     }
 }
 
-pub(super) fn chat_visibility(shown: &[(String, u32)], cx: &mut App) {
+pub(super) fn chat_visibility(shown: &[SeenChat], cx: &mut App) {
     if let Some(hook) = cx.try_global::<Hooks>().and_then(|h| h.chat_visibility) {
         hook(shown, cx);
     }
