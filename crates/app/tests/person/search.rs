@@ -23,7 +23,12 @@ fn two(sb: &Sandbox) {
 }
 
 everywhere!(a_file_is_opened_by_a_part_of_its_name, |place| {
-    let me = &mut Person::at(place, two);
+    let me = &mut Person::at(place, |sb| {
+        two(sb);
+        let web = sb.path("repos/web");
+        std::fs::create_dir(web.join("sub")).unwrap();
+        sb.commit(&web, "sub/leaf.txt", "first\nsecond\n", "Sub");
+    });
     me.key("secondary-p");
     me.sees("No recent files");
     me.types("RETRY");
@@ -64,6 +69,36 @@ everywhere!(a_file_is_opened_by_a_part_of_its_name, |place| {
     me.types("next");
     me.press_line("next.txt");
     me.finds_written("only here");
+    me.key("secondary-p");
+    me.key("secondary-p");
+    me.types("Retry.rs:2:5");
+    me.comes_to("Retry.rs:2:5 not found", |l| {
+        let found = l.things.iter().filter(|e| e.label() == Some("Retry.rs"));
+        found
+            .filter(|e| e.role() == Some(Role::ListBoxOption))
+            .count()
+            == 2
+    });
+    me.key("enter");
+    me.finds_written("fn retry()");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("// later");
+    me.key("secondary-p");
+    me.types(r"sub\leaf.txt:2");
+    me.press_line("sub/leaf.txt");
+    me.finds_written("first");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("second");
+    let full = format!("{}:2", me.sb.path("repos/web/notes.txt").display());
+    me.key("secondary-p");
+    me.types(&full);
+    me.press_line("notes.txt");
+    me.finds_written("Retry in web");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("retry-7 and retry-42");
 });
 
 everywhere!(everything_is_found_in_one_place, |place| {

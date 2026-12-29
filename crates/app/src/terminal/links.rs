@@ -70,9 +70,7 @@ pub(super) fn open(link: &TerminalLink, away: Option<&Scope>, cx: &mut App) {
     if path_prefix_len(&link.target).is_none() {
         return files::open_link_in(scope, &link.target, cx);
     }
-    let mut place = link.display.strip_prefix(&link.target).unwrap_or_default();
-    place = place.trim_start_matches(':');
-    let line = place.split(':').next().and_then(|n| n.parse().ok());
+    let (_, line) = detached_core::links::split_place(&link.display);
     files::open_file_in(scope, link.target.clone().into(), line, cx);
 }
 
@@ -215,23 +213,12 @@ fn strip_path_location(raw: &str) -> &str {
     if path_prefix_len(raw).is_none() {
         return raw;
     }
-    let Some((head, tail)) = raw.rsplit_once(':') else {
-        return raw;
-    };
-    let Ok(num) = tail.parse::<u32>() else {
-        return raw;
-    };
-    if num == 0 {
-        return raw;
+    let (path, line) = detached_core::links::split_place(raw);
+    if line.is_some() && is_non_empty_path(path) {
+        path
+    } else {
+        raw
     }
-    if let Some((path, line_str)) = head.rsplit_once(':')
-        && let Ok(line) = line_str.parse::<u32>()
-        && line > 0
-        && is_non_empty_path(path)
-    {
-        return path;
-    }
-    if is_non_empty_path(head) { head } else { raw }
 }
 
 fn is_non_empty_path(path: &str) -> bool {
@@ -493,6 +480,24 @@ mod tests {
         assert_eq!(found[2].target, "~/notes.md");
         assert_eq!(found[2].display, "~/notes.md:12");
         assert_eq!(strip_path_location(&found[2].display), "~/notes.md");
+    }
+
+    #[test]
+    fn detects_path_line_ranges_and_hash_anchors() {
+        let text = "/tmp/a.rs:10-20 /tmp/b.rs#L12 /tmp/c.rs#L12-L20 /tmp/d.rs#L12C5";
+        let found: Vec<_> = visible_links(text, 120)
+            .into_iter()
+            .map(|l| (l.target, l.display))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("/tmp/a.rs".into(), "/tmp/a.rs:10-20".into()),
+                ("/tmp/b.rs".into(), "/tmp/b.rs#L12".into()),
+                ("/tmp/c.rs".into(), "/tmp/c.rs#L12-L20".into()),
+                ("/tmp/d.rs".into(), "/tmp/d.rs#L12C5".into()),
+            ]
+        );
     }
 
     #[test]

@@ -198,25 +198,24 @@ fn open_link(
                 open_in(cx, paths, OpenFrom::Link(scope.clone(), line));
             }
         }
-    } else if let Links::Loose { path } = links {
-        if let Some(file) = loose_path(url, path) {
-            open_in(cx, vec![file], OpenFrom::Link(scope.clone(), None));
-        }
+    } else if let Links::Loose { path } = links
+        && let Some(file) = loose_path(url, path)
+    {
+        let line = policy::anchor_line(url);
+        open_in(cx, vec![file], OpenFrom::Link(scope.clone(), line));
     } else if let Links::Repo { repo, rev, path } = links
         && Workspace::get(cx).scope().id() == scope.id()
         && !url.is_empty()
         && let Some(path) = repo_path(url, path)
     {
-        open(
-            cx,
-            Location {
-                repo: repo.clone(),
-                rev: rev.clone(),
-                path,
-                line: None,
-                doc: None,
-            },
-        );
+        let loc = Location {
+            repo: repo.clone(),
+            rev: rev.clone(),
+            path,
+            line: policy::anchor_line(url),
+            doc: None,
+        };
+        open(cx, loc);
     }
 }
 

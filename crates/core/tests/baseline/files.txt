@@ -1,4 +1,4 @@
-crates/app/src/files/markdown.rs src 915
+crates/app/src/files/markdown.rs src 914
 crates/core/src/adapters.rs src 1238
 crates/core/src/claude.rs src 1670
 crates/core/src/codex/session.rs src 866

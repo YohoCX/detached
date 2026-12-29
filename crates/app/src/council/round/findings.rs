@@ -1,7 +1,5 @@
 //! The findings of a round: a row each, and the picked one beside them or open under its row.
 
-use std::path::Path;
-
 use gpui_kit::KeyDownEvent;
 use kit::basis::{heading, scroll, tiny};
 use kit::controls::{button, icon_button};
@@ -24,8 +22,7 @@ fn at(f: &Finding, file: &str) -> String {
 
 /// "watch.rs:228".
 fn short_place(f: &Finding) -> String {
-    let name = Path::new(&f.file).file_name().and_then(|s| s.to_str());
-    at(f, name.unwrap_or(&f.file))
+    at(f, crate::util::folder_name(&f.file))
 }
 
 fn id(what: &str, f: &Finding) -> SharedString {
@@ -393,5 +390,27 @@ impl RunView {
             _ => return,
         }
         cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_place_uses_the_last_segment_for_unix_and_windows_paths() {
+        let finding = |file: &str, line| Finding {
+            file: file.into(),
+            line,
+            ..Default::default()
+        };
+        for (file, line, want) in [
+            ("src/retry.rs", 2, "retry.rs:2"),
+            (r"src\retry.rs", 2, "retry.rs:2"),
+            (r"crates\app\src\watch.rs", 228, "watch.rs:228"),
+            ("watch.rs", 0, "watch.rs"),
+        ] {
+            assert_eq!(short_place(&finding(file, line)), want, "{file}:{line}");
+        }
     }
 }

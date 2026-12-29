@@ -33,7 +33,7 @@ use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
 use crate::util::fuzzy;
 pub(super) use items::{GROUPS, action_group, action_icon};
-use items::{mr_number, resolve_sel};
+use items::{file_query, mr_number, resolve_sel};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
@@ -168,6 +168,7 @@ pub struct Palette {
     return_focus: Option<WeakFocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
+    file_line: Option<u32>,
     asked: Ask,
     seq: u64,
     file_load: Option<Task<()>>,
@@ -257,6 +258,7 @@ impl Palette {
             return_focus: None,
             from_terminal: false,
             files: vec![],
+            file_line: None,
             asked: None,
             seq: 0,
             file_load: None,
@@ -339,6 +341,7 @@ impl Palette {
             self.seq += 1;
             self.recent.clear();
             self.files.clear();
+            self.file_line = None;
             self.file_load = None;
             self.branch_repos.clear();
             self.branches.clear();
@@ -396,27 +399,36 @@ impl Palette {
         cx.notify();
     }
 
-    fn ask(&self, cx: &App) -> Ask {
+    fn ask(&self, cx: &App) -> (Ask, Option<u32>) {
         let scope = if self.mode == Some(Mode::Everywhere) {
             RepoScope::All
         } else {
             scope(cx)
         };
-        let query = self.input.read(cx).value().to_string();
         let (repos, rev) = super::source(&scope, cx);
         let limit = match self.mode {
             Some(Mode::File) => 50,
             Some(Mode::Everywhere) => 10,
-            _ => return None,
+            _ => return (None, None),
         };
-        if query.is_empty() || repos.is_empty() {
-            return None;
+        if repos.is_empty() {
+            return (None, None);
         }
-        Some((query, repos, rev, limit))
+        let raw = self.input.read(cx).value();
+        let Some((query, line, repos)) = file_query(&raw, repos) else {
+            return (None, None);
+        };
+        (Some((query, repos, rev, limit)), line)
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        let ask = self.ask(cx);
+        let (ask, line) = self.ask(cx);
+        self.file_line = line;
+        for row in &mut self.files {
+            if let Item::File(loc) = &mut row.item {
+                loc.line = line;
+            }
+        }
         if ask == self.asked {
             return;
         }
@@ -444,6 +456,7 @@ impl Palette {
                     kernel::activity::say(error.to_string(), true, cx);
                     vec![]
                 });
+                let line = this.file_line;
                 this.files = found
                     .into_iter()
                     .map(|m| Row {
@@ -451,7 +464,7 @@ impl Palette {
                             repo: m.repo,
                             rev: rev.clone(),
                             path: m.path,
-                            line: None,
+                            line,
                             doc: None,
                         }),
                         indices: m.indices.into_iter().map(|i| i as usize).collect(),

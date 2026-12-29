@@ -508,3 +508,52 @@ fn a_repository_found_elsewhere_keeps_what_is_set_for_it() {
     let kept = secrets::values_for(core, "dev", (&*ws, Path::new(&new))).unwrap();
     assert_eq!(kept, vars);
 }
+
+#[test]
+fn folder_paths_trim_trailing_separators_and_relocate_hides_nested_repo() {
+    let sb = crate::git::testutil::Sandbox::new();
+    let core = &sb.state;
+    let [api, moved] = ["work/api", "moved"].map(|p| sb.path(p));
+    for repo in [&api, &moved] {
+        std::fs::create_dir_all(repo).unwrap();
+        sb.git(repo, &["init", "-q"]);
+        sb.commit(repo, "a.txt", "a", "a");
+    }
+    let work = sb.path("work").display().to_string();
+    let api_s = api.display().to_string();
+    let moved_s = moved.display().to_string();
+    let sep = std::path::MAIN_SEPARATOR;
+
+    let (ws, _) = core
+        .add_folder_in(None, format!("{api_s}{sep}"), false)
+        .unwrap();
+    assert_eq!(core.get_settings().workspaces[0].folders, [api_s.as_str()]);
+
+    core.update(|s| {
+        s.workspaces[0].folders = vec![format!("{api_s}{sep}")];
+        Ok(())
+    })
+    .unwrap();
+    let repos = core.remove_folder(ws.clone(), api_s.clone()).unwrap();
+    assert!(repos.is_empty());
+    assert!(core.get_settings().workspaces[0].folders.is_empty());
+
+    core.add_folder(Some(ws.clone()), work).unwrap();
+    core.update(|s| {
+        s.workspaces[0].folders.push(format!("{api_s}{sep}"));
+        Ok(())
+    })
+    .unwrap();
+    let repos = core
+        .relocate_repo(ws, api_s.clone(), moved_s.clone())
+        .unwrap();
+    let listed: Vec<_> = repos.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(listed, [moved_s.as_str()]);
+    let saved = &core.get_settings().workspaces[0];
+    assert!(
+        !saved
+            .folders
+            .iter()
+            .any(|f| crate::any_path::trimmed(f) == api_s)
+    );
+}

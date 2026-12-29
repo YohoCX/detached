@@ -504,14 +504,15 @@ impl AppState {
     }
 
     pub fn remove_folder(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
+        let trimmed = crate::any_path::trimmed(&path).to_owned();
         self.update(|s| {
             let w = s
                 .workspaces
                 .iter_mut()
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
-            w.folders.retain(|f| *f != path);
-            crate::knowledge::prune_folder(s, &id, &path);
+            w.folders.retain(|f| crate::any_path::trimmed(f) != trimmed);
+            crate::knowledge::prune_folder(s, &id, &trimmed);
             Ok(())
         })?;
         Ok(self.list_repos(&id))
@@ -530,6 +531,8 @@ impl AppState {
 
     /// Lists the repository at `to` in the place of the one at `from`, with what is set for it.
     pub fn relocate_repo(&self, id: String, from: String, to: String) -> Result<Vec<RepoInfo>> {
+        let from = crate::any_path::trimmed(&from).to_owned();
+        let to = crate::any_path::trimmed(&to).to_owned();
         let settings = lock(self)?;
         crate::secrets::copy_repo(self, &id, &from, &to)?;
         settings.update(|s| {
@@ -543,12 +546,19 @@ impl AppState {
             repo_defaults::copy_repo(s, &id, &from, &to);
             s.add_folder(index, to, read_only)?;
             let w = &mut s.workspaces[index];
-            if !w.folders.contains(&from) {
-                w.exclude(from);
-                return Ok(());
+            let before = w.folders.len();
+            w.folders.retain(|f| crate::any_path::trimmed(f) != from);
+            let was_folder = w.folders.len() < before;
+            let held_elsewhere = w
+                .folders
+                .iter()
+                .any(|f| crate::any_path::inside(&from, f).is_some());
+            if !was_folder || held_elsewhere {
+                w.exclude(from.clone());
             }
-            w.folders.retain(|f| *f != from);
-            crate::knowledge::prune_folder(s, &id, &from);
+            if was_folder {
+                crate::knowledge::prune_folder(s, &id, &from);
+            }
             Ok(())
         })?;
         drop(settings);
@@ -698,11 +708,16 @@ fn check_block_name(name: &str) -> Result<()> {
 impl Settings {
     /// Adds the folder to the workspace; what was taken off the list in it is listed again.
     fn add_folder(&mut self, index: usize, path: String, read_only: bool) -> Result<()> {
+        let path = crate::any_path::trimmed(&path).to_owned();
         let w = &mut self.workspaces[index];
         let added = norm(Path::new(&path));
         w.excluded_repos
             .retain(|p| !norm(Path::new(p)).starts_with(&added));
-        if !w.folders.contains(&path) {
+        if !w
+            .folders
+            .iter()
+            .any(|f| crate::any_path::trimmed(f) == path)
+        {
             w.folders.push(path.clone());
         }
         let id = w.id.clone();

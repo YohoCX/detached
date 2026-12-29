@@ -83,11 +83,19 @@ everywhere!(an_answer_broken_by_steps_is_copied_whole, |place| {
 
 everywhere!(a_link_of_an_answer_opens_its_file, |place| {
     let words = "Retry payments\nfake: show long.md";
-    let me = &mut begins_over(place, words, "{}", |sb, _| {
+    let me = &mut begins_over(place, words, "{}", |sb, api| {
         std::fs::write(sb.path("home/notes.txt"), "home note\n").unwrap();
+        sb.commit(api, "guide.txt", "first line\nsecond line\n", "guide");
+        sb.commit(api, "range.txt", "first range\nsecond range\n", "range");
+        sb.commit(api, "span.txt", "first span\nsecond span\n", "span");
+        sb.git(api, &["push", "-q"]);
         let docs = common::repo(sb, "group/docs");
         sb.commit(&docs, "shared.txt", "shared note\n", "shared");
-        let body = format!("{LONG}\n\n[Of home](~/notes.txt)\n\n[Shared](group/docs/shared.txt)");
+        let body = format!(
+            "{LONG}\n\n[Of home](~/notes.txt)\n\n[By column](guide.txt:2:1)\n\n\
+             [Hash range](range.txt#L2-L3)\n\n[By range](span.txt:2-3)\n\n\
+             [Shared](group/docs/shared.txt)"
+        );
         std::fs::write(sb.path("claude/long.md"), body).unwrap();
     });
     me.sees("Shared");
@@ -102,6 +110,19 @@ everywhere!(a_link_of_an_answer_opens_its_file, |place| {
         me.finds_written("home note");
     } else {
         me.finder_shows("notes.txt");
+    }
+    for (link, tab, line) in [
+        ("By column", "guide.txt", "second line"),
+        ("Hash range", "range.txt", "second range"),
+        ("By range", "span.txt", "second span"),
+    ] {
+        me.press_words(link);
+        me.press_tab(tab);
+        me.finds_written(line);
+        me.press_tab(tab);
+        me.key("shift-end");
+        me.key("secondary-c");
+        me.has_copied(line);
     }
     me.press_words("Shared");
     me.press_tab("shared.txt");

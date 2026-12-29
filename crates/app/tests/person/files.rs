@@ -26,7 +26,7 @@ const FORWARD: &str = if cfg!(target_os = "macos") {
 fn guide() -> String {
     let filler = "A paragraph long enough for the guide to go out of sight.\n\n".repeat(80);
     format!(
-        "# Guide\n\n[Last part](#usage)\n\n[Notes](../notes.txt)\n\n[Gone](gone.md)\n\n\
+        "# Guide\n\n[Last part](#usage)\n\n[Notes](../notes.txt)\n\n[Line 40](../notes.txt#L40)\n\n[Gone](gone.md)\n\n\
          [Web](https://example.com/x)\n\n[Script](javascript:alert(1))\n\n- [x] Ready\n\n\
          ```ts\nconst a = 1\n```\n\n```mermaid\ngraph TD; A-->\n```\n\n{filler}## Usage\n\nThe end\n"
     )
@@ -212,6 +212,19 @@ everywhere!(a_page_of_words_is_read_with_its_links, |place| {
     me.sees("scheme javascript is not supported");
     me.press_words("Notes");
     me.finds_written("number 60");
+    me.press("guide.md");
+    me.press_words("Line 40");
+    me.finds_written("number 60");
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("number ");
+    assert_eq!(
+        me.cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .as_deref(),
+        Some("number 40")
+    );
     me.press("guide.md");
     me.press_words("Gone");
     me.sees("File not found: docs/gone.md");
