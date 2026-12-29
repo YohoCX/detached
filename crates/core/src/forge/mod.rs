@@ -19,6 +19,7 @@ use crate::git::runner::{self, Kind, out};
 use crate::sessions::Workset;
 use crate::state::{AppState, Cancel};
 use crate::types::*;
+pub use http::is_backoff;
 use project::Remote;
 pub(crate) use project::pushes_to;
 

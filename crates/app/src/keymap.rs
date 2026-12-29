@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use detached_core::settings::Keymap;
 use detached_core::state::AppState;
 use gpui_kit::{
-    App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, Task, Window,
+    App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers, Subscription, Task,
+    Window,
 };
 
 use crate::actions::{self, Run};
@@ -594,7 +595,7 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
                     ok.then_some(id)
                 })
             {
-                actions::dispatch(window, cx, id);
+                actions::press(window, cx, id);
             }
         })
         .detach();
@@ -604,4 +605,9 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
         visible,
         config: config.clone(),
     });
+}
+
+/// Calls `f` whenever the active key bindings change.
+pub fn observe(cx: &mut App, f: impl Fn(&mut App) + 'static) -> Subscription {
+    cx.observe_global::<Bound>(f)
 }

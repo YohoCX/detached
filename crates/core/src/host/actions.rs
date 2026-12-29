@@ -634,15 +634,21 @@ pub enum JiraAct {
     Transition {
         key: String,
         to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracker: Option<String>,
     },
     Comment {
         key: String,
         body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracker: Option<String>,
     },
     Assign {
         key: String,
         #[serde(alias = "to")]
         assignee: crate::jira::Assignee,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracker: Option<String>,
     },
     Create {
         project: String,
@@ -651,5 +657,7 @@ pub enum JiraAct {
         summary: String,
         #[serde(default)]
         description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracker: Option<String>,
     },
 }

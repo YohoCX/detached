@@ -385,6 +385,27 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.sees_no("Look around, unread");
 });
 
+everywhere!(home_starts_once_a_worktree_recipe_is_accepted, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let recipe = api.join(".detached/recipes");
+        fs::create_dir_all(&recipe).unwrap();
+        fs::write(recipe.join(RECIPE), "base = 'main'\n").unwrap();
+    });
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.sees("Accept the worktree recipe");
+    me.cannot("Start");
+    me.press("Trust…");
+    me.press("Look");
+    me.press("Accept this version");
+    me.sees_no("waits for your yes");
+    me.key("escape");
+    me.sees_no("Accept the worktree recipe");
+    me.press("Start");
+    me.hears("Looked");
+});
+
 #[test]
 fn no_tip_comes_over_the_menu_of_a_mission() {
     let me = &mut Person::at(Place::Here, |sb| _ = topic(sb, &["api"]));

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::common;
 use crate::common::mission::{topic, workspace};
 use crate::hand::{Person, Place, everywhere};
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// A mission `<name> work` with a commit in a worktree of the repository `name`.
 pub(crate) fn mission(sb: &Sandbox, name: &str) -> (String, PathBuf) {
@@ -60,7 +60,7 @@ fn rollout(id: &str) -> String {
 }
 
 /// A past chat of Codex in the folder `at`; a later one has a greater `n`.
-fn said(sb: &Sandbox, n: u64, at: &Path, words: &str) -> String {
+pub(crate) fn said(sb: &Sandbox, n: u64, at: &Path, words: &str) -> String {
     let id = format!("00000000-0000-0000-0000-{n:012}");
     let file = sb.path(&format!("codex/archived_sessions/{}", rollout(&id)));
     let meta = json!({"type": "session_meta", "payload": {"cwd": at}});
@@ -547,6 +547,95 @@ fn alerts_an_older_version_had_turned_off_stay_off() {
     me.has_set("Tell me", "When I am needed");
 }
 
+fn pair_host(
+    me: &mut Person,
+    id: &str,
+    name: &str,
+    repo: &str,
+) -> (Sandbox, gpui_kit::VisualTestContext, common::Line) {
+    let sb = Sandbox::new();
+    let repos = sb.path("repos");
+    fs::create_dir(&repos).unwrap();
+    detached_core::api::add_folder(&sb.state, None, repos.display().to_string()).unwrap();
+    past(&sb, repo);
+    let mut app = common::boot_app(&mut me.cx.new_app(), &sb);
+    let ws = app.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx)
+            .local_id()
+            .workspace
+            .clone()
+    });
+    let line = common::Line::to(&mut app);
+    let dial = line.dial();
+    let (id, name) = (id.to_owned(), name.to_owned());
+    let scope = me.cx.update(|_, cx| {
+        let open = move || std::future::ready(dial());
+        let remote = kernel::remote::Remote::connect(id, ws, open, cx);
+        detached_app::remote::register_host(name, remote.clone(), cx);
+        remote.read(cx).scope().id().clone()
+    });
+    common::wait_until(&mut me.cx, |cx| common::linked(cx, &scope));
+    (sb, app, line)
+}
+
+#[test]
+fn history_clears_gone_filters_and_tells_same_named_machines_apart() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        past(sb, "api");
+        past(sb, "web");
+    });
+    let (_sb_a, app_a, _line_a) = pair_host(me, "host-a", "Office", "alpha");
+    let (_sb_b, app_b, _line_b) = pair_host(me, "host-b", "Office", "beta");
+
+    me.sizes(1200., 2000.);
+    me.goes_to("History");
+    me.sees("4 missions");
+    me.press("Repository");
+    me.press("api");
+    me.sees("1 mission ");
+    me.press_by("api work", "More");
+    me.press("Delete…");
+    me.press("Delete");
+    me.sees("Deleted");
+    me.press_by("api work", "More");
+    me.press("Erase this line…");
+    me.press("Erase");
+    me.sees("3 missions");
+    me.sees("web work");
+
+    me.press_by("Repository", "Machine");
+    let first = me.until("two Office machines", |look| {
+        let mut choices = look.called("Office");
+        (choices.len() == 2).then(|| {
+            choices.sort_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap());
+            choices[0].bounds().center()
+        })
+    });
+    me.clicks(first, false);
+    me.sees("alpha work");
+    me.sees_no("beta work");
+    me.sees("1 mission ");
+
+    me.cx.update(|_, cx| {
+        detached_app::remote::rename_host("host-a", "Studio".into(), cx);
+    });
+    me.sees("Studio");
+    me.sees("alpha work");
+    me.sees_no("beta work");
+
+    me.goes_to("Machines");
+    me.sees("Disconnect Studio");
+    me.press_by("Disconnect Studio", "Disconnect…");
+    me.press("Disconnect");
+    me.goes_to("History");
+    me.sees("2 missions");
+    me.sees("web work");
+    me.sees("beta work");
+
+    app_a.quit();
+    app_b.quit();
+}
+
 everywhere!(history_shows_errors_and_honest_cost_totals, |place| {
     let me = &mut Person::at(place, |sb| {
         let (api_id, _) = mission(sb, "api");
@@ -684,3 +773,57 @@ fn bulk_history_acts_on_reachable_missions_when_a_machine_is_away() {
     me.sees_no("web work");
     assert!(docs_tree.exists());
 }
+
+everywhere!(
+    a_chat_that_switched_agents_is_read_whole_in_history,
+    |place| {
+        let words = "Retry payments\nfake: say Payments wait";
+        let me = &mut begins_over(place, words, "{}", |sb, _| common::codex(sb));
+        me.sees("Payments wait");
+        me.comes_to_rest();
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.sees("Codex goes on from your next message");
+        me.types("Follow up\nacp: say Refunds wait");
+        me.key("enter");
+        me.sees("Went on with Codex");
+        me.sees("Refunds wait");
+        me.comes_to_rest();
+        me.menu_of("Retry payments");
+        me.press("Archive");
+        me.sees("Retry payments is in History");
+        me.goes_to("History");
+        me.press("Retry payments");
+        me.comes_to("the chat is read", |look| {
+            look.times("Payments wait") > 0 || look.times("Refunds wait") > 0
+        });
+        let look = me.stands_still();
+        assert_eq!(look.buttons("Chat"), 0, "{}", look.describe());
+        assert!(look.times("Payments wait") > 0, "{}", look.describe());
+        assert!(look.times("Went on with Codex") > 0, "{}", look.describe());
+        assert!(look.times("Refunds wait") > 0, "{}", look.describe());
+        me.press("Go on in a new mission");
+        me.finds_written("conversation");
+        let mut earlier = String::new();
+        for ws in fs::read_dir(me.sb.state.data_dir.join("workspaces")).unwrap() {
+            let Ok(sets) = fs::read_dir(ws.unwrap().path().join("sessions")) else {
+                continue;
+            };
+            for set in sets {
+                let Ok(chats) = fs::read_dir(set.unwrap().path().join("chats")) else {
+                    continue;
+                };
+                for chat in chats {
+                    let file = chat.unwrap().path().join("earlier-chat.md");
+                    if let Ok(text) = fs::read_to_string(file) {
+                        earlier = text;
+                    }
+                }
+            }
+        }
+        assert!(earlier.contains("Payments wait"), "{earlier}");
+        assert!(earlier.contains("Went on with Codex"), "{earlier}");
+        assert!(earlier.contains("Refunds wait"), "{earlier}");
+    }
+);

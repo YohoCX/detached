@@ -156,13 +156,7 @@ pub fn keymap_overrides(s: &AppState) -> BTreeMap<String, String> {
 }
 
 pub fn browse_folders(s: &AppState, path: Option<String>) -> Result<Folders> {
-    let path = path.map(PathBuf::from).or_else(|| {
-        s.env()
-            .vars
-            .into_iter()
-            .find_map(|(key, value)| (key == "HOME").then(|| PathBuf::from(value)))
-            .or_else(std::env::home_dir)
-    });
+    let path = path.map(PathBuf::from).or_else(|| s.home_dir());
     let path = path
         .filter(|p| p.is_absolute())
         .ok_or_else(|| Error::Other("Choose an absolute folder path".into()))?;

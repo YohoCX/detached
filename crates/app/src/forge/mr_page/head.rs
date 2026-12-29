@@ -12,7 +12,7 @@ use kit::controls::{button, dot, icon_button, segmented, tag, tip};
 use kit::tokens::{space, width};
 
 use super::super::api::{self, mark};
-use super::super::mr::{bare_title, is_gitlab};
+use super::super::mr::{bare_title, number, number_in};
 use super::super::{mr_council, name, now};
 use super::{MrPage, TABS, Tab};
 use crate::util::{ago, when};
@@ -41,8 +41,10 @@ impl MrPage {
         let issue = issue
             .map(|(key, chip)| crate::jira::issue_chip(chip_id, &key, &chip, scope, window, cx));
         let m = self.mr.as_ref();
-        let sign = if m.is_some_and(is_gitlab) { '!' } else { '#' };
-        let number = format!("{sign}{}", self.number);
+        let number = match m {
+            Some(m) => number(m),
+            None => number_in(self.scope.id(), &self.repo, self.number, cx),
+        };
         // A narrow page says how it stands under the title.
         let narrow = self.size.width < width::letters(NARROW);
         let stands = m.map(|m| {

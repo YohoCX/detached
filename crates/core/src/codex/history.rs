@@ -112,9 +112,12 @@ pub(super) fn archived(core: &AppState, id: &str) -> bool {
     let Some(home) = home(core) else {
         return false;
     };
-    rollouts(&home, &mut vec![], true, |sid| sid == id)
-        .get(id)
-        .is_some_and(|path| path.starts_with(home.join("archived_sessions")))
+    let mut errors = vec![];
+    let found = rollouts(&home, &mut errors, true, |sid| sid == id);
+    match found.get(id) {
+        Some(path) => path.starts_with(home.join("archived_sessions")),
+        None => errors.is_empty(),
+    }
 }
 
 pub(crate) fn open(path: &Path) -> Result<Box<dyn BufRead>> {

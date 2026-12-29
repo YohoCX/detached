@@ -427,7 +427,7 @@ fn a_discarded_in_flight_load_does_not_satisfy_an_interest_before_its_reload(
         let first = Interest::new(r.clone(), cx);
         let late = Interest::new(r.clone(), cx);
         counter.set(2);
-        input(cx, Input::Machine(&Machine::Local, On::Plugins));
+        input(cx, Input::Machine(&Machine::Local, &[On::Plugins].into()));
         (first, late)
     });
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));

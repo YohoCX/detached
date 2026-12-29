@@ -16,7 +16,7 @@ use kit::{TestSupportExt, Tone};
 
 use super::super::owner::{Owner, worktree_owner};
 use super::{Place, Removal, SHEET, Tree};
-use crate::util::{names_in, shorten_home};
+use crate::util::{names_in, shown_path};
 use crate::window::confirm;
 
 const OLD: &str = "Update Detached on that machine to see what is in it. With changes it stays.";
@@ -137,7 +137,7 @@ impl Removal {
         let says = format!(
             "Discards {} in {} ({}). This cannot be undone.",
             what.map(cleanup_text).unwrap_or_default(),
-            shorten_home(&tree.path),
+            shown_path(&tree.path, tree.scope.id().is_local()),
             self.owner(tree, cx).label(),
         );
         let this = cx.weak_entity();

@@ -13,7 +13,7 @@ use tempfile::{TempDir, TempPath};
 
 use crate::{
     error::{Error, Result},
-    sessions,
+    os, sessions,
     state::AppState,
     store,
 };
@@ -71,7 +71,7 @@ fn source_root(core: &AppState, workspace: &str, source: &Source) -> Result<Path
             "Select an HTML report in this workspace.".into(),
         ));
     }
-    let full = path.canonicalize()?;
+    let full = os::canonical(path)?;
     let chat = sessions::chat_root(core, workspace, &source.session);
     let repos = core.list_repos(workspace);
     let roots = repos
@@ -79,7 +79,7 @@ fn source_root(core: &AppState, workspace: &str, source: &Source) -> Result<Path
         .map(|repo| Path::new(&repo.path))
         .chain(chat.as_deref());
     let permitted = roots
-        .filter_map(|root| root.canonicalize().ok())
+        .filter_map(|root| os::canonical(root).ok())
         .any(|root| full.strip_prefix(root).ok().is_some_and(relative));
     if !permitted || path.symlink_metadata()?.is_symlink() {
         return Err(Error::Other(
@@ -243,7 +243,11 @@ pub fn chunk(
         ));
     }
     let path = source_root(core, workspace, source)?;
-    let file = path.with_file_name(&expected.path);
+    let mut file = path
+        .parent()
+        .ok_or_else(|| Error::Other("The report has no folder.".into()))?
+        .to_path_buf();
+    file.extend(expected.path.split('/'));
     let mut file = File::open(file)?;
     file.seek(SeekFrom::Start(offset))?;
     let size = (expected.length - offset).min(CHUNK_SIZE as u64) as usize;
@@ -362,6 +366,33 @@ mod tests {
         assert_eq!(
             fs::read(dir.path().join("bundle/Report/img/chart.png")).unwrap(),
             b"png"
+        );
+    }
+
+    #[test]
+    fn reads_manifest_and_chunks_for_report_with_subfolder_image() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let repo = sb.path("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("img")).unwrap();
+        let html_path = repo.join("report.html");
+        fs::write(&html_path, r#"<img src="img/chart.png">"#).unwrap();
+        fs::write(repo.join("img/chart.png"), b"png-bytes").unwrap();
+        sb.state
+            .add_folder(None, repo.to_str().unwrap().into())
+            .unwrap();
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let source = Source {
+            session: String::new(),
+            path: html_path.to_str().unwrap().into(),
+        };
+        let m = manifest(&sb.state, &ws, &source).unwrap();
+        assert_eq!(m.name, "report.html");
+        assert_eq!(m.parts.len(), 2);
+        let img = m.parts.iter().find(|p| p.path == "img/chart.png").unwrap();
+        assert_eq!(
+            chunk(&sb.state, &ws, &source, img, 0).unwrap(),
+            b"png-bytes"
         );
     }
 }

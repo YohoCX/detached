@@ -24,6 +24,7 @@ struct Index {
     real_cwds: HashMap<String, PathBuf>,
     revision: u64,
     history: u64,
+    failed: bool,
     pending: Option<Task<()>>,
     /// Runs once the index has the last change.
     waiting: Vec<Then>,
@@ -96,8 +97,12 @@ fn update_index(
                     index.all = Some(all);
                     index.real_cwds = real_cwds;
                     index.history = index.history.max(history);
+                    index.failed = false;
                 }
                 Err(e) => {
+                    let index = cx.default_global::<Index>();
+                    index.failed = true;
+                    index.history = index.history.max(history);
                     crate::activity::say(format!("Could not save the chat's place: {e}"), true, cx);
                 }
             }
@@ -116,6 +121,12 @@ fn update_index(
 
 pub(super) fn index(cx: &App) -> Option<&BTreeMap<String, Entry>> {
     cx.try_global::<Index>()?.all.as_ref()
+}
+
+/// Whether the local chat index finished its first read.
+pub fn indexed(cx: &App) -> bool {
+    cx.try_global::<Index>()
+        .is_some_and(|i| i.all.is_some() || i.failed)
 }
 
 /// Ownership recorded in the local index, when the conversation has an entry.
@@ -325,20 +336,35 @@ pub fn placed<'a>(
 const EARLIER: usize = 8;
 
 /// The conversations the chat of `id` had before it, the first one first.
-fn earlier(id: &str, cx: &App) -> Vec<(&'static Provider, String)> {
-    let at = |id: &str| index(cx)?.get(id);
-    let mut found: Vec<(_, String)> = vec![];
-    let mut after = at(id).and_then(|e| e.home.as_ref()?.after.as_deref());
-    while let Some(id) = after.filter(|_| found.len() < EARLIER)
-        && let Some(e) = at(id)
+pub(crate) fn earlier_in(
+    all: &BTreeMap<String, Entry>,
+    id: &str,
+) -> Vec<(&'static Provider, String, Option<String>)> {
+    let mut found: Vec<(_, String, Option<String>)> = vec![];
+    let mut after = all.get(id).and_then(|e| e.home.as_ref()?.after.as_deref());
+    while let Some(prev) = after.filter(|_| found.len() < EARLIER)
+        && prev != id
+        && !found.iter().any(|(_, seen, _)| seen == prev)
+        && let Some(e) = all.get(prev)
         && let Some(owner) = e.owner.as_deref()
         && !e.deleted_by.iter().any(|p| p == owner)
     {
-        found.push((provider(owner), id.into()));
+        found.push((provider(owner), prev.into(), e.cwd.clone()));
         after = e.home.as_ref().and_then(|h| h.after.as_deref());
     }
     found.reverse();
     found
+}
+
+fn earlier(id: &str, cx: &App) -> Vec<(&'static Provider, String)> {
+    index(cx)
+        .map(|all| {
+            earlier_in(all, id)
+                .into_iter()
+                .map(|(p, id, _)| (p, id))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The number the chat of conversation `id` had here, unless another one took it.
@@ -392,7 +418,9 @@ pub fn when_indexed(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
         .try_global::<session::HistoryRevision>()
         .map_or(0, |h| h.0);
     let index = cx.default_global::<Index>();
-    if index.all.is_some() && index.pending.is_none() && index.history >= history {
+    if index.pending.is_none()
+        && ((index.all.is_some() && index.history >= history) || index.failed)
+    {
         then(cx);
     } else {
         index.waiting.push(Box::new(then));

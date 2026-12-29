@@ -1,8 +1,9 @@
+mod arg;
+mod dev;
 pub mod files;
 pub mod output;
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -19,34 +20,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
 use crate::blocking;
-use crate::calls::{
-    Call, HostedPty, Machine, Reply, Scope, ScopeId, WriteOutcome, invalid, written,
-};
+use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::pty::{self, Ptys};
-use crate::resource::{self, Input, On, Policy, Resource, When};
+use crate::resource::{self, On, Policy, Resource, When};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
+
+pub use arg::{Arg, CommandPreview};
+use dev::sync_dev_dirs;
+pub(crate) use dev::{DevDirs, dev_dirs};
 
 const LIST: &str = "plugins";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Default)]
-pub(crate) struct DevDirs(BTreeSet<String>);
-
-impl Global for DevDirs {}
-
-pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
-    cx.try_global::<DevDirs>()
-        .map_or_else(BTreeSet::new, |d| d.0.clone())
-}
-
-fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
-    if dev_dirs(cx) != dirs {
-        cx.set_global(DevDirs(dirs));
-        // Who asks whether there is a tracker looks again.
-        Settings::global(cx).update(cx, |_, cx| cx.notify());
-    }
-}
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
     resource::named(
         cx,
@@ -176,14 +162,6 @@ pub struct ActionResult {
     pub inbox_routed: bool,
     #[serde(default)]
     pub inbox_warning: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct CommandPreview {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
-    pub confirmation: Option<String>,
-    pub title: String,
 }
 
 impl GlobalActionRef {
@@ -640,7 +618,7 @@ pub(crate) fn change(
                         crate::hooks::cancel_plugin(&scope, &id, cx);
                     }
                     sync_schedules(true, cx);
-                    resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+                    crate::invalidate::publish_local(cx, [On::Plugins].into());
                 }
             });
             reply
@@ -1097,7 +1075,7 @@ fn stop_all_schedules(cx: &mut App) -> Vec<oneshot::Receiver<()>> {
 
 /// Links a local dev plugin directly in memory and arms directory watching (for the owner socket).
 pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<Result<Plugin>> {
-    let core = crate::core(cx).clone();
+    let (core, notify) = (crate::core(cx).clone(), scope.clone());
     let run = blocking::run(cx, move || {
         if !dir.is_absolute() {
             return Err(Error::Other("Choose an absolute folder path".into()));
@@ -1114,7 +1092,7 @@ pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<
             cx.update(|cx| {
                 sync_dev_dirs(dirs, cx);
                 sync_schedules(true, cx);
-                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+                crate::invalidate::plugin(cx, &notify, On::Plugins);
             });
             Ok(plugin)
         },
@@ -1128,7 +1106,7 @@ pub(crate) fn dev_changed(cx: &mut App, dirs: BTreeSet<String>) {
         if run.await {
             cx.update(|cx| {
                 sync_schedules(true, cx);
-                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+                crate::invalidate::publish_local(cx, [On::Plugins].into());
             });
         }
     })
@@ -1228,11 +1206,7 @@ pub(crate) fn read_secrets(
     scope: plugins::Scope,
     id: &str,
 ) -> Result<Reply> {
-    if let plugins::Scope::Workspace(ws) = &scope
-        && ws != workspace
-    {
-        return Err(invalid());
-    }
+    let scope = within_workspace(workspace, scope)?;
     detached_core::secrets::plugin_names(core, &scope, id).map(Reply::PluginSecrets)
 }
 
@@ -1242,11 +1216,7 @@ pub(crate) fn read_log(
     scope: plugins::Scope,
     id: &str,
 ) -> Result<Reply> {
-    if let plugins::Scope::Workspace(ws) = &scope
-        && ws != workspace
-    {
-        return Err(invalid());
-    }
+    let scope = within_workspace(workspace, scope)?;
     plugins::log::read(core, &scope, id).map(Reply::PluginLog)
 }
 
@@ -1257,17 +1227,25 @@ pub(crate) fn save_secrets(
     vars: Vec<(String, Option<String>)>,
     cx: &mut App,
 ) -> Task<Result<Reply>> {
-    if let plugins::Scope::Workspace(ws) = &scope
-        && ws != workspace
-    {
+    let Ok(scope) = within_workspace(workspace, scope) else {
         return Task::ready(Err(invalid()));
-    }
-    let core = crate::core(cx).clone();
-    let id = id.to_owned();
-    blocking::run(cx, move || {
+    };
+    let (core, id, notify) = (crate::core(cx).clone(), id.to_owned(), scope.clone());
+    let done = blocking::run(cx, move || {
         detached_core::secrets::save_plugin(&core, &scope, &id, &vars)?;
         Ok(Reply::Written)
-    })
+    });
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let reply = done.await;
+            if reply.is_ok() {
+                cx.update(|cx| crate::invalidate::plugin(cx, &notify, On::Plugins));
+            }
+            reply
+        },
+    )
 }
 
 pub(crate) fn test_mcp(
@@ -1349,7 +1327,7 @@ pub(crate) fn preview(
         .ok_or_else(invalid)?;
     Ok(Reply::PluginActionPreview(CommandPreview {
         program: spec.program,
-        args: spec.args,
+        args: Arg::from_os_vec(spec.args),
         confirmation: action.confirmation(row.as_ref())?,
         title: action.title.clone(),
     }))
@@ -1372,7 +1350,7 @@ pub(crate) fn preview_global(
     let spec = plugins::spec(core, &plugin, Cmd::GlobalAction(&target.action, &ctx), &cwd)?;
     Ok(Reply::PluginActionPreview(CommandPreview {
         program: spec.program,
-        args: spec.args,
+        args: Arg::from_os_vec(spec.args),
         confirmation: action.confirmation(&ctx, &plugin.dir)?,
         title: action.title.clone(),
     }))
@@ -1410,9 +1388,11 @@ pub(crate) fn run_global(
                         core,
                         target.repo_path().filter(|_| action.needs_repo()),
                     );
+                    let args = preview.as_ref().map(CommandPreview::args_os).transpose()?;
                     let confirmed = preview
                         .as_ref()
-                        .map(|p| (p.program.as_path(), p.args.as_slice()));
+                        .zip(args.as_deref())
+                        .map(|(p, args)| (p.program.as_path(), args));
                     let stdout = plugins::execute(
                         core,
                         &plugin,
@@ -1472,12 +1452,13 @@ pub(crate) fn run(
                 core.op(op, |cancel| {
                     let plugin = tab.active(core, &workspace)?;
                     let cwd = tab.folder(core)?;
+                    let args = preview.args_os()?;
                     plugins::execute(
                         core,
                         &plugin,
                         Cmd::Action(&tab.tab, &action, row.as_ref()),
                         &cwd,
-                        Some((&preview.program, &preview.args)),
+                        Some((&preview.program, &args)),
                         cancel,
                     )?
                     .success()?;

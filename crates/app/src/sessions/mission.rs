@@ -125,6 +125,9 @@ pub(crate) struct Mission {
     unfolded_repos: HashSet<String>,
     /// The messages for the staged files are open.
     message: bool,
+    /// Checkouts with a commit-message draft request in flight.
+    drafting: HashSet<String>,
+    acceptance: Option<(ScopeId, String, Subscription)>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -142,6 +145,8 @@ impl Mission {
             mission_id: String::new(),
             unfolded_repos: HashSet::new(),
             message: false,
+            drafting: HashSet::new(),
+            acceptance: None,
             _subscriptions: vec![
                 cx.observe(&facts, |_, _, cx| cx.notify()),
                 cx.observe(&team, |_, _, cx| cx.notify()),
@@ -165,13 +170,28 @@ impl Mission {
         if self.mission_id != id {
             let id = id.to_owned();
             self.message = false;
+            self.drafting.clear();
             self.mission_id = id;
             self.unfolded_repos.clear();
         }
-        let here = set(cx).filter(|set| !set.members.is_empty());
-        let overlaps = here
-            .map(|s| s.id.clone())
-            .map(|id| workset::overlaps(cx, &id));
+        let here = set(cx)
+            .filter(|set| !set.members.is_empty())
+            .map(|s| s.id.clone());
+        let target = here
+            .as_ref()
+            .map(|id| (Workspace::get(cx).scope().id().clone(), id.clone()));
+        if self.acceptance.as_ref().map(|(s, id, _)| (s, id))
+            != target.as_ref().map(|(s, id)| (s, id))
+        {
+            self.message = false;
+            self.drafting.clear();
+            self.acceptance = target.map(|(scope, id)| {
+                let run = workset::acceptance::run(cx, &scope, &id);
+                let sub = cx.observe(&run, |_, _, cx| cx.notify());
+                (scope, id, sub)
+            });
+        }
+        let overlaps = here.map(|id| workset::overlaps(cx, &id));
         if self.overlaps.as_ref().map(Interest::resource) != overlaps.as_ref() {
             self.overlaps = overlaps.map(|o| Interest::shared_view(o, cx));
         }
@@ -366,3 +386,6 @@ impl Render for Mission {
             .children(self.message.then(|| self.message_sheet(cx)))
     }
 }
+
+#[cfg(test)]
+mod tests;

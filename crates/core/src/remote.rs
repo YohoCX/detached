@@ -20,6 +20,9 @@ pub struct Knock {
     pub endpoint: String,
     pub name: String,
     pub expires_at: SystemTime,
+    /// Remaining seconds at creation so wall-clock skew does not expire pairing early.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u64>,
     /// The host's own key, when both sides compare the words of the two keys and answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -67,6 +70,8 @@ pub struct Devices {
 pub struct Invite {
     pub code: String,
     pub expires_at: SystemTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u64>,
     pub routes: Option<InviteRoutes>,
 }
 
@@ -109,6 +114,8 @@ pub struct Invitation {
     pub grants: Vec<AdmissionGrant>,
     #[serde(rename = "e", default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    #[serde(rename = "t", default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u64>,
 }
 
 impl Invitation {
@@ -268,6 +275,28 @@ pub fn host_key(data: &Path, make: impl FnOnce() -> [u8; 32]) -> Result<[u8; 32]
     }
 }
 
+/// The host's preferred UDP port, kept beside its key so direct links survive a restart.
+pub fn host_port(data: &Path) -> Option<u16> {
+    fs::read_to_string(data.join("remote-endpoint.port"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&port| port != 0)
+}
+
+pub fn save_host_port(data: &Path, port: u16) -> Result<()> {
+    if port == 0 {
+        return Ok(());
+    }
+    fs::create_dir_all(data)?;
+    crate::store::atomic(
+        &data.join("remote-endpoint.port"),
+        port.to_string().as_bytes(),
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,12 +339,20 @@ mod tests {
             addrs: vec!["127.0.0.1:4433".into()],
             grants: vec![],
             expires_at: Some(1_800_000_000),
+            ttl: Some(300),
         };
         let encoded = inv.encode().unwrap();
         assert!(encoded.starts_with(INVITE_PREFIX));
         let decoded = Invitation::decode(&format!(" {encoded}\n")).unwrap();
         assert_eq!(decoded, inv);
         assert_eq!(decoded.fingerprint(), fingerprint(&[0x01; 32]));
+        let older = format!(
+            "{INVITE_PREFIX}{}",
+            base64::encode_url_no_pad(br#"{"n":"Home","h":"01","c":"code","e":1800000000}"#)
+        );
+        let older = Invitation::decode(&older).unwrap();
+        assert_eq!(older.expires_at, Some(1_800_000_000));
+        assert_eq!(older.ttl, None);
         assert!(Invitation::decode("").is_err());
         assert!(Invitation::decode("not-an-invite").is_err());
     }

@@ -50,7 +50,7 @@ ticked on click before the diff loaded. Same-line-count edits kept the tick, bin
 `None == None` forever, and ticking in Last turn ticked Base too.
 
 Seen marks now live under `changes.seen` keyed by `(workspace, session, comparison)` and store a `Stamp`:
-disk `(len, mtime)` from a new read `Call::FileStamps` (protocol level 3) for Base and Uncommitted, the
+disk `(len, mtime)` from a new read `Call::FileStamps` (protocol level 2) for Base and Uncommitted, the
 `(start, end)` revisions for Last turn, and line counts only as fallback when talking to an older host.
 `Pane` emits `Landed` when a diff actually parses and shows, and `Changes::pick` ticks only once it lands
 (and only when the diff holds content, not an error).

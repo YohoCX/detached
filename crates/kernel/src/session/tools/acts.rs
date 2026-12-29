@@ -215,14 +215,16 @@ fn conduct(
             let (core, n) = (crate::core(cx).clone(), n.clone());
             let scope = ScopeId::local(ws.clone());
             let done = blocking::run(cx, move || {
-                sessions::name_mission(&core, &ws, &id, &n.name, n.branch.as_deref())
+                let named = sessions::name_mission(&core, &ws, &id, &n.name, n.branch.as_deref())?;
+                let set = sessions::get(&core, &ws, &id).ok();
+                Ok::<_, Error>((named, set))
             });
             crate::spawn_or(
                 cx,
                 || Err(crate::app_closed()),
                 async move |cx| {
-                    let named = done.await?;
-                    cx.update(|cx| crate::workset::publish(&scope, None, cx));
+                    let (named, set) = done.await?;
+                    cx.update(|cx| crate::workset::publish(&scope, set.as_ref(), cx));
                     Ok(json!(named))
                 },
             )

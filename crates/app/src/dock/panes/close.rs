@@ -129,6 +129,14 @@ pub(in crate::dock) fn confirm_live(
     .detach();
 }
 
+fn path_segments(p: &str) -> Vec<&str> {
+    if detached_core::any_path::is_windows(p) {
+        p.split(['/', '\\']).filter(|s| !s.is_empty()).collect()
+    } else {
+        p.split('/').filter(|s| !s.is_empty()).collect()
+    }
+}
+
 /// Asks to save or discard the changes of `tabs`, then runs `then(discarded)`;
 /// Cancel or a failed save stops.
 pub(in crate::dock) fn confirm_unsaved(
@@ -171,15 +179,21 @@ pub(in crate::dock) fn confirm_unsaved(
             if similar.is_empty() || path.is_empty() {
                 return name.to_string();
             }
-            let parts: Vec<_> = path.split('/').collect();
+            let parts = path_segments(path);
+            let sep = if detached_core::any_path::is_windows(path) && path.contains('\\') {
+                "\\"
+            } else {
+                "/"
+            };
             let suffix = (0..parts.len())
                 .rev()
-                .map(|i| parts[i..].join("/"))
-                .find(|suffix| {
+                .find(|&i| {
+                    let tail = &parts[i..];
                     similar.iter().all(|(other, same_repo)| {
-                        repo != same_repo || !std::path::Path::new(other).ends_with(suffix)
+                        repo != same_repo || !path_segments(other).ends_with(tail)
                     })
                 })
+                .map(|i| parts[i..].join(sep))
                 .unwrap_or_else(|| path.to_string());
             if repo.is_empty() {
                 suffix
@@ -242,7 +256,14 @@ pub(in crate::dock) fn close_panels(ids: Vec<PanelId>, w: &mut Window, cx: &mut 
 }
 
 pub(super) fn close(w: &mut Window, cx: &mut App) {
-    if let Some(tab) = dock::focused_tab(cx) {
+    let tab = if crate::pages::is_open(crate::pages::MISSION, w, cx) {
+        dock::focused_tab(cx)
+    } else if crate::actions::on_file_tabs(w, cx) {
+        super::super::file_tabs::shown_in(w, cx)
+    } else {
+        None
+    };
+    if let Some(tab) = tab {
         dock::close_doc(tab, w, cx);
     }
 }

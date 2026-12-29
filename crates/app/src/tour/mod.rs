@@ -61,6 +61,10 @@ fn record_finished(id: &'static str, cx: &mut App) {
     }
 }
 
+pub(crate) fn runs(window: &Window, cx: &App) -> bool {
+    overlay::runs(window, cx)
+}
+
 pub fn start_welcome(window: &mut Window, cx: &mut App) {
     overlay::start(WELCOME_ID, WELCOME.to_vec(), window, cx);
 }

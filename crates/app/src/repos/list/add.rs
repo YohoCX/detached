@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use detached_core::any_path;
 use detached_core::error::Error;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
@@ -121,7 +122,7 @@ impl Add {
     /// Whether `found` is about the folder that is written.
     fn is_read(&self, cx: &Context<Self>) -> bool {
         let written = Self::written(&self.folder, cx);
-        written.trim_end_matches(['/', '\\']) == self.looked
+        any_path::trimmed(&written) == self.looked
     }
 
     fn choose(&mut self, to: Entity<FieldState>, window: &mut Window, cx: &mut Context<Self>) {
@@ -151,7 +152,7 @@ impl Add {
     /// Finds the repositories in the written folder.
     fn look(&mut self, cx: &mut Context<Self>) {
         let folder = Self::written(&self.folder, cx);
-        let folder = folder.trim_end_matches(['/', '\\']).to_owned();
+        let folder = any_path::trimmed(&folder).to_owned();
         if folder.is_empty() {
             return;
         }
@@ -307,10 +308,10 @@ impl Add {
 
     /// The places in `found` that the search leaves, with their names in the folder.
     fn in_sight(&self, cx: &Context<Self>) -> Vec<(usize, String)> {
-        let folder = format!("{}/", self.looked);
         let named = self.found.iter().enumerate().map(|(n, repo)| {
-            let inside = repo.path.strip_prefix(&folder);
-            (n, inside.unwrap_or(&repo.name).to_owned())
+            let inside =
+                any_path::inside_slashed(&repo.path, &self.looked).filter(|s| !s.is_empty());
+            (n, inside.unwrap_or_else(|| repo.name.clone()))
         });
         let named: Vec<_> = named.collect();
         let found = fuzzy::filter(&named, &Self::written(&self.find, cx), |(_, name)| name);
@@ -464,8 +465,12 @@ fn beside_the_others(scope: &Scope, cx: &Context<Add>) -> String {
         return folder.clone();
     }
     if let Some(repo) = folders.first() {
-        let up = std::path::Path::new(repo).parent();
-        return up.unwrap_or(repo.as_ref()).to_string_lossy().into_owned();
+        let up = any_path::dir_name(repo);
+        return if up.is_empty() {
+            repo.clone()
+        } else {
+            up.to_owned()
+        };
     }
     let home = scope.id().is_local().then(std::env::home_dir).flatten();
     home.map_or_else(String::new, |h| h.to_string_lossy().into_owned())

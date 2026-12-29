@@ -82,6 +82,7 @@ pub struct PtyLink {
     pub(super) next: u64,
     ready: bool,
     restored: bool,
+    from_kept: bool,
     reports_leader: bool,
 }
 
@@ -119,6 +120,7 @@ impl PtyLink {
         connection: Option<Connection>,
         serve: Option<Task<Result<()>>>,
         offset: u64,
+        from_kept: bool,
         cx: &AsyncApp,
     ) -> std::result::Result<Self, AttachError> {
         let response = within(
@@ -158,6 +160,7 @@ impl PtyLink {
             next: offset,
             ready: false,
             restored: false,
+            from_kept,
             reports_leader,
         })
     }
@@ -187,7 +190,13 @@ impl PtyLink {
             } if !size.valid() => {
                 return Err(invalid());
             }
-            pty::Event::Changed { offset, .. } if *offset == self.next => self.next += 1,
+            pty::Event::Changed { offset, .. }
+                if *offset == self.next
+                    || (self.from_kept && !self.ready && *offset > self.next) =>
+            {
+                self.from_kept = false;
+                self.next = *offset + 1;
+            }
             pty::Event::Snapshot { next, size, bytes }
                 if !self.ready
                     && !self.restored
@@ -195,11 +204,16 @@ impl PtyLink {
                     && bytes.len() <= pty::SNAPSHOT_BYTES
                     && *next > self.next =>
             {
+                self.from_kept = false;
                 self.next = *next;
                 self.restored = true;
             }
-            pty::Event::Ready { next, .. } if !self.ready && *next == self.next => {
-                self.ready = true
+            pty::Event::Ready { next, .. }
+                if !self.ready && (*next == self.next || (self.from_kept && *next > self.next)) =>
+            {
+                self.from_kept = false;
+                self.next = *next;
+                self.ready = true;
             }
             pty::Event::Exited | pty::Event::InputRefused(_) | pty::Event::Leader(_)
                 if self.ready => {}
@@ -277,6 +291,27 @@ impl Scope {
         offset: u64,
         size: Option<pty::Size>,
     ) -> Task<std::result::Result<PtyLink, AttachError>> {
+        self.attach_pty_with(cx, pty, offset, size, false)
+    }
+
+    pub fn attach_pty_from_kept(
+        &self,
+        cx: &App,
+        pty: &HostedPty,
+        offset: u64,
+        size: Option<pty::Size>,
+    ) -> Task<std::result::Result<PtyLink, AttachError>> {
+        self.attach_pty_with(cx, pty, offset, size, true)
+    }
+
+    fn attach_pty_with(
+        &self,
+        cx: &App,
+        pty: &HostedPty,
+        offset: u64,
+        size: Option<pty::Size>,
+        from_kept: bool,
+    ) -> Task<std::result::Result<PtyLink, AttachError>> {
         let snapshot_version = pty::Ptys::get(cx).snapshot_version();
         if self.id.is_local() {
             let (client, server) = Pipe::pair();
@@ -287,6 +322,7 @@ impl Scope {
                 snapshot_version,
                 controls: true,
                 size,
+                from_kept,
             };
             let serve = crate::spawn_or(
                 cx,
@@ -296,7 +332,9 @@ impl Scope {
             return crate::spawn_or(
                 cx,
                 || Err(AttachError::Disconnected),
-                async move |cx| PtyLink::attach(client, None, Some(serve), offset, cx).await,
+                async move |cx| {
+                    PtyLink::attach(client, None, Some(serve), offset, from_kept, cx).await
+                },
             );
         }
         let Ok(Some(connection)) = self.connection() else {
@@ -317,6 +355,7 @@ impl Scope {
             snapshot_version,
             controls: true,
             size,
+            from_kept,
         };
         crate::spawn_or(
             cx,
@@ -331,7 +370,7 @@ impl Scope {
                     .await
                     .and_then(std::convert::identity)
                     .map_err(|_| AttachError::Disconnected)?;
-                PtyLink::attach(pipe, Some(connection), None, offset, cx).await
+                PtyLink::attach(pipe, Some(connection), None, offset, from_kept, cx).await
             },
         )
     }

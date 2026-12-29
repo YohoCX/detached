@@ -607,6 +607,55 @@ everywhere!(a_check_that_cannot_run_says_why, |place| {
     me.sees("Unavailable");
 });
 
+everywhere!(a_long_message_between_agents_unfolds_on_click, |place| {
+    let mut of = None;
+    let tail = "final-detail-beyond-clip";
+    let long = format!("{} {tail}", "alpha beta gamma delta ".repeat(10));
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        fs::write(sb.path("claude/long-report"), &long).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.goes_to("Retry payments");
+    me.sees("What should we work on");
+    let repo = topic.trees[0].display().to_string();
+    let work = json!({
+        "action": "work",
+        "args": {"repo": repo, "brief": "Check the logs\nfake: show long-report"}
+    });
+    me.says(&format!(
+        "Share it out\nfake: act {work}; say Shared\nfake-wake: say Noted"
+    ));
+    me.sees("Noted");
+    me.press("Add a tool");
+    me.press_by("Checks", "Agents");
+    me.sees("Check the logs to Retry payments");
+    let row = |me: &mut Person| {
+        let look = me.stands_still();
+        let row = look.called("Check the logs to Retry payments")[0];
+        (look.words(row), row.bounds().size.height)
+    };
+    let (folded, folded_h) = row(me);
+    assert!(
+        !folded.contains(tail),
+        "long message starts folded: {folded}"
+    );
+    me.press("Check the logs to Retry payments");
+    let (open, open_h) = row(me);
+    assert!(
+        open.contains(tail) && open_h > folded_h,
+        "clicking unfolds the whole message: {open} ({folded_h:?} -> {open_h:?})"
+    );
+    me.press("Check the logs to Retry payments");
+    let (again, again_h) = row(me);
+    assert!(
+        !again.contains(tail) && again_h == folded_h,
+        "clicking again folds the message: {again} ({folded_h:?} -> {again_h:?})"
+    );
+});
+
 everywhere!(a_note_being_written_stays_on_its_line, |place| {
     let me = &mut Person::at(place, |sb| {
         let topic = topic(sb, &["api"]);

@@ -2,7 +2,7 @@ crates/app/src/chat/open/history.rs chats_of 204
 crates/app/src/council/flow.rs layout 169
 crates/app/src/council/timeline.rs layout 137
 crates/app/src/forge/job_log.rs fetch 127
-crates/app/src/main.rs main 183
+crates/app/src/main.rs main 180
 crates/app/src/remote.rs install_inner 141
 crates/app/src/remote/ports.rs start_inner 198
 crates/app/src/terminal/view.rs render 135
@@ -20,10 +20,10 @@ crates/core/src/plugins/validate.rs manifest 214
 crates/core/src/processes/gate.rs run_check 152
 crates/core/src/sessions/acceptance.rs accept 122
 crates/core/src/sessions/acceptance/draft.rs one_turn 195
-crates/kernel/src/calls/dispatch.rs dispatch_write 136
+crates/kernel/src/calls/dispatch.rs dispatch_write 123
 crates/kernel/src/calls/serve.rs serve_request 139
 crates/kernel/src/council.rs history 126
-crates/kernel/src/council/fixes.rs action 159
+crates/kernel/src/council/fixes.rs action 153
 crates/kernel/src/council/launch.rs start 162
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/pty.rs spawn 159

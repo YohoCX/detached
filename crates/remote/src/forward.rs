@@ -114,16 +114,7 @@ impl Link {
         ensure!(remote != 0, "Invalid remote port 0");
         let link = self.clone();
         self.spawn(async move {
-            let v4 = if local != 0 {
-                match TcpListener::bind((Ipv4Addr::LOCALHOST, local)).await {
-                    Ok(listener) => listener,
-                    Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
-                }
-            } else {
-                TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?
-            };
-            let bound = v4.local_addr()?.port();
-            let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, bound)).await.ok();
+            let (v4, v6, bound) = bind_loopback(local).await?;
             let (active_tx, active) = watch::channel(0);
             let (error_tx, last_error) = watch::channel(None);
             let permits = Arc::new(Semaphore::new(MAX_FORWARD_STREAMS));
@@ -264,6 +255,36 @@ async fn proxy_client(
     if copy_bidirectional(&mut tcp, &mut stream).await.is_ok() {
         stream.finished = true;
     }
+}
+
+fn port_in_use(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::AddrInUse
+        || (cfg!(windows) && err.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+async fn bind_loopback(local: u16) -> std::io::Result<(TcpListener, Option<TcpListener>, u16)> {
+    let try_port = |port| async move {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let bound = v4.local_addr()?.port();
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, bound)).await {
+            Ok(v6) => Ok((v4, Some(v6), bound)),
+            Err(err) if port_in_use(&err) => Err(err),
+            Err(_) => Ok((v4, None, bound)),
+        }
+    };
+    if local != 0
+        && let Ok(pair) = try_port(local).await
+    {
+        return Ok(pair);
+    }
+    for _ in 0..15 {
+        match try_port(0).await {
+            Ok(pair) => return Ok(pair),
+            Err(err) if port_in_use(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    try_port(0).await
 }
 
 async fn accept_pair(v4: &TcpListener, v6: Option<&TcpListener>) -> std::io::Result<TcpStream> {

@@ -175,10 +175,7 @@ fn main() {
             watch_sigterm(signals, cx);
         }
         if !headless {
-            if let Err(e) = shell::open(cx) {
-                fail(e);
-            }
-            files::open_paths(cx, paths);
+            open_ui(smoke, paths, cx);
         }
         files::listen(opened, cx);
         if smoke {
@@ -198,6 +195,18 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+fn open_ui(smoke: bool, paths: Vec<PathBuf>, cx: &mut App) {
+    let opened = if smoke {
+        shell::open_smoke(cx)
+    } else {
+        shell::open(cx)
+    };
+    if let Err(e) = opened {
+        fail(e);
+    }
+    files::open_paths(cx, paths);
 }
 
 /// Takes the data directory before boot migrations, atomically. Another launch hands off to its owner, and gets None.
@@ -405,11 +414,19 @@ mod mac {
         actions::observe_plugins(cx, refresh.clone()).detach();
         kernel::workspace::observe_all(cx, refresh).detach();
         // Menus show the chords bound when they are built.
+        let on_keys = initial_state.clone();
+        detached_app::keymap::observe(cx, move |cx| {
+            *on_keys.borrow_mut() = Some(menu_state(cx));
+            menus(cx);
+        })
+        .detach();
         kernel::spawn(cx, async move |cx| {
             keys.await;
             cx.update(|cx| {
-                *initial_state.borrow_mut() = Some(menu_state(cx));
-                menus(cx);
+                if initial_state.borrow().is_none() {
+                    *initial_state.borrow_mut() = Some(menu_state(cx));
+                    menus(cx);
+                }
             });
         })
         .detach();
