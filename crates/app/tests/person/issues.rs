@@ -377,6 +377,33 @@ fake: act {"action": "tracker", "args": {"op": "transition", "key": "DET-101", "
 );
 
 #[test]
+fn the_board_of_earlier_versions_shows_until_a_workspace_picks_its_own() {
+    let (mut old, mut of) = (String::new(), None);
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (tracker, _) = common::make_forge(sb, &sb.path("repos"));
+        tracker.seed_jira(JiraSeed::sample());
+        let saved = jira::save_account(&sb.state, account(&tracker)).unwrap();
+        old = format!("jira.board.{}", saved.id);
+        let kept = serde_json::json!({&old: 2}).to_string();
+        fs::write(sb.state.config_dir.join("ui.json"), kept).unwrap();
+        of = Some(tracker);
+    });
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.press("Board");
+    me.press("OPS Kanban");
+    me.press("DET Scrum");
+    me.sees_no("OPS Kanban");
+    me.restarts();
+    me.goes_to("Issues");
+    me.press("Board");
+    me.sees("DET Scrum");
+    let kept = fs::read_to_string(me.sb.state.config_dir.join("ui.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept[&old], 2, "{kept}");
+}
+
+#[test]
 fn a_board_rolls_one_way_at_a_time() {
     let (me, _tracker) = &mut issues(Place::Here, |seed| {
         for n in 200..230 {
