@@ -2,7 +2,6 @@
 
 use gpui_kit::{App, AppContext, Context, Entity, IntoElement, Render, Subscription, Window, div};
 use kernel::activity::{Activity, Op};
-use kernel::calls::{Scope, WriteOutcome};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, On, spinner};
@@ -25,13 +24,11 @@ pub(super) fn jobs(cx: &mut App) -> Entity<Jobs> {
 impl Render for Jobs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
-        let scope = w.scope();
+        let scope = w.scope().clone();
         let a = Activity::global(cx).read(cx);
-        let (boot, ops) = match scope.id().is_local() {
-            true => (None, a.ops.as_slice()),
-            false => (a.host_ops(scope.id())).map_or((None, &[][..]), |(boot, ops)| {
-                (Some((scope.clone(), boot.to_owned())), ops)
-            }),
+        let ops = match scope.id().is_local() {
+            true => a.ops.as_slice(),
+            false => a.host_ops(scope.id()).map_or(&[][..], |(_, ops)| ops),
         };
         let Some(op) = ops.first() else {
             return div().into_any_element();
@@ -48,28 +45,11 @@ impl Render for Jobs {
             .tip(ops.iter().map(line).collect::<Vec<_>>().join("\n"))
             .facts(
                 icon_button(("op.cancel", id as usize), Icon::Close, "Stop")
-                    .on_click(move |_, _, cx| stop(id, boot.clone(), cx)),
+                    .on_click(move |_, _, cx| Activity::cancel_in(&scope, id, cx)),
             );
         match ops.len() {
             1 => row.into_any_element(),
             n => row.aside(format!("+{} more", n - 1)).into_any_element(),
         }
     }
-}
-
-/// `on` is the machine it runs on, when that is another one.
-fn stop(id: u64, on: Option<(Scope, String)>, cx: &mut App) {
-    let Some((scope, boot)) = on else {
-        return Activity::cancel_op(id, cx);
-    };
-    let done = Activity::cancel_host_op(&scope, &boot, id, cx);
-    kernel::spawn(cx, async move |cx| {
-        let error = match done.await {
-            WriteOutcome::Confirmed(()) => return,
-            WriteOutcome::Refused(error) => error.to_string(),
-            WriteOutcome::Unknown => "The machine did not confirm the stop".into(),
-        };
-        cx.update(|cx| kernel::activity::say(error, true, cx));
-    })
-    .detach();
 }

@@ -640,3 +640,50 @@ everywhere!(a_terminal_opens_in_a_repository_from_its_menu, |place| {
     let made = me.sb.path("repos/web/from-menu.txt");
     me.comes_to("the shell did not run in web", |_| made.exists());
 });
+
+everywhere!(
+    fetch_runs_once_per_repo_family_in_a_worktree_only_workspace,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let bare = sb.path("api.git");
+            let main = sb.path("outside/api");
+            std::fs::create_dir_all(&main).unwrap();
+            sb.git(&main, &["init", "-q", "-b", "main"]);
+            sb.commit(&main, "README.md", "one\n", "Begin");
+            let bare_s = bare.display().to_string();
+            sb.git(
+                sb.dir.path(),
+                &[
+                    "clone",
+                    "-q",
+                    "--bare",
+                    &main.display().to_string(),
+                    &bare_s,
+                ],
+            );
+            sb.git(&main, &["remote", "add", "origin", &bare_s]);
+            sb.git(&main, &["fetch", "-q"]);
+            for name in ["wt-a", "wt-b"] {
+                let at = sb.path(&format!("repos/{name}"));
+                sb.git(
+                    &main,
+                    &["worktree", "add", "-qb", name, &at.display().to_string()],
+                );
+                sb.git(&at, &["branch", "-q", "--set-upstream-to", "origin/main"]);
+            }
+            let other = sb.path("outside/other");
+            sb.git(
+                sb.dir.path(),
+                &["clone", "-q", &bare_s, &other.display().to_string()],
+            );
+            sb.commit(&other, "late.txt", "late\n", "Late");
+            sb.git(&other, &["push", "-q"]);
+        });
+        me.goes_to("Repositories");
+        me.sees("wt-a");
+        me.sees("wt-b");
+        me.press("Fetch");
+        me.sees("Fetched 1 of 1 repositories");
+        me.sees("1 to pull");
+    }
+);

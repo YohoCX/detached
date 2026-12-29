@@ -397,13 +397,16 @@ pub(crate) fn continuations(window: &Window, cx: &App) -> Vec<KeyGroup> {
         return Vec::new();
     };
     let os = cx.platform_info().os;
-    let available = actions::all(cx);
+    let available = actions::all_in(Some(window), cx);
     let mut rows = Vec::new();
     for binding in window.possible_bindings_for_input(prefix) {
         let Some(run) = binding.action().as_any().downcast_ref::<Run>() else {
             continue;
         };
-        let Some((action, _)) = available.iter().find(|(a, on)| a.id == run.0 && *on) else {
+        let Some((action, _)) = available
+            .iter()
+            .find(|(a, off)| a.id == run.0 && off.is_none())
+        else {
             continue;
         };
         let keys = binding.keystrokes()[prefix.len()..]

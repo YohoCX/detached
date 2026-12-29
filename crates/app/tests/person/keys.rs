@@ -229,3 +229,26 @@ fn disabled_shortcuts_do_not_run() {
     me.sees("Edit file: Unavailable in this view");
     me.sees_no("# Guide");
 }
+
+#[test]
+fn terminal_actions_stay_available_in_shortcuts_and_which_key() {
+    let me = &mut with_keys(
+        r#"{"terminal.find": "Ctrl+G F", "terminal": {"app": ["terminal.find", "keymap.sheet"]}}"#,
+    );
+    me.press("Terminal");
+    me.sees("Close api");
+
+    me.key("ctrl-g");
+    me.sees("Find in terminal");
+    me.key("escape");
+
+    me.key("secondary-/");
+    me.types("Find in terminal");
+    me.comes_to("Find in terminal should be available", |l| {
+        let found = l.called("Find in terminal");
+        !found.is_empty() && found.iter().all(|e| e.disabled() != Some(true))
+    });
+    me.sees_no("Not here");
+    me.key("enter");
+    me.press_field("Find in terminal");
+}

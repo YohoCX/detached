@@ -13,6 +13,7 @@ use gpui_kit::{
 use super::api::Links;
 use super::code::{Code, Done, EditLine};
 use super::content::{self, Loaded, TabContent};
+use super::goto::{Goto, GotoLine};
 use super::open::{OpenFrom, open_in};
 use super::{head, reading};
 use crate::actions::{self, Registration};
@@ -41,6 +42,7 @@ pub(super) struct Loose {
     code: Entity<Code>,
     body: Body,
     preview: Option<Entity<Markdown>>,
+    goto: Option<(Entity<GotoLine>, Subscription)>,
     repo: Option<PathBuf>,
     _load: (Interest<TabContent>, Subscription),
     _code: [Subscription; 3],
@@ -61,20 +63,6 @@ impl Loose {
             }
         });
         let load = Interest::new(resource, cx);
-        let this = cx.weak_entity();
-        let save = move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |v, cx| v.save(cx).detach()).ok();
-        };
-        let markdown_target = cx.weak_entity();
-        let this = cx.weak_entity();
-        let preview = move |window: &mut Window, cx: &mut App| {
-            this.update(cx, |v, cx| {
-                if v.is_markdown() {
-                    v.edit(v.preview.is_some(), window, cx);
-                }
-            })
-            .ok();
-        };
         let code = cx.new(|cx| Code::new(window, cx));
         let _code = [
             cx.observe(&code, |_, _, cx| cx.notify()),
@@ -93,6 +81,42 @@ impl Loose {
                 },
             ),
         ];
+        Loose {
+            code,
+            path,
+            scope,
+            editable,
+            body: Body::Loading,
+            preview: None,
+            goto: None,
+            repo: None,
+            _load: (load, sub),
+            _code,
+            _actions: Self::register(cx),
+        }
+    }
+
+    fn register(cx: &mut Context<Self>) -> Vec<Registration> {
+        let save_target = cx.weak_entity();
+        let this = cx.weak_entity();
+        let save = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| v.save(cx).detach()).ok();
+        };
+        let goto_target = cx.weak_entity();
+        let this = cx.weak_entity();
+        let goto = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| v.open_goto(window, cx)).ok();
+        };
+        let markdown_target = cx.weak_entity();
+        let this = cx.weak_entity();
+        let preview = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |v, cx| {
+                if v.is_markdown() {
+                    v.edit(v.preview.is_some(), window, cx);
+                }
+            })
+            .ok();
+        };
         let edit_target = cx.weak_entity();
         let this = cx.weak_entity();
         let edit = move |window: &mut Window, cx: &mut App| {
@@ -108,49 +132,53 @@ impl Loose {
             })
             .ok();
         };
-        Loose {
-            code,
-            path,
-            scope,
-            editable,
-            body: Body::Loading,
-            preview: None,
-            repo: None,
-            _load: (load, sub),
-            _code,
-            _actions: vec![
-                actions::register(cx, "file.save", save),
-                actions::register_when(
-                    cx,
-                    "file.edit",
-                    move |cx| edit_target.upgrade().is_some_and(|v| v.read(cx).can_edit()),
-                    edit,
-                ),
-                actions::register_when(
-                    cx,
-                    "file.run",
-                    move |cx| {
-                        run_check.upgrade().is_some_and(|v| {
-                            let v = v.read(cx);
-                            v.preview.is_none()
-                                && matches!(v.body, Body::Text)
-                                && v.code.read(cx).has_plugin_marks(cx)
-                        })
-                    },
-                    run_mark,
-                ),
-                actions::register_when(
-                    cx,
-                    "markdown.preview",
-                    move |cx| {
-                        markdown_target
-                            .upgrade()
-                            .is_some_and(|view| view.read(cx).is_markdown())
-                    },
-                    preview,
-                ),
-            ],
-        }
+        vec![
+            actions::register_when(
+                cx,
+                "file.save",
+                move |cx| save_target.upgrade().is_some_and(|v| v.read(cx).can_edit()),
+                save,
+            ),
+            actions::register_when(
+                cx,
+                "file.edit",
+                move |cx| edit_target.upgrade().is_some_and(|v| v.read(cx).can_edit()),
+                edit,
+            ),
+            actions::register_when(
+                cx,
+                "editor.gotoLine",
+                move |cx| {
+                    goto_target
+                        .upgrade()
+                        .is_some_and(|v| matches!(v.read(cx).body, Body::Text))
+                },
+                goto,
+            ),
+            actions::register_when(
+                cx,
+                "file.run",
+                move |cx| {
+                    run_check.upgrade().is_some_and(|v| {
+                        let v = v.read(cx);
+                        v.preview.is_none()
+                            && matches!(v.body, Body::Text)
+                            && v.code.read(cx).has_plugin_marks(cx)
+                    })
+                },
+                run_mark,
+            ),
+            actions::register_when(
+                cx,
+                "markdown.preview",
+                move |cx| {
+                    markdown_target
+                        .upgrade()
+                        .is_some_and(|view| view.read(cx).is_markdown())
+                },
+                preview,
+            ),
+        ]
     }
 
     fn loaded(
@@ -213,7 +241,30 @@ impl Loose {
 
     fn show_body(&mut self, body: Body, cx: &mut Context<Self>) {
         self.body = body;
+        self.goto = None;
         self.preview = None;
+        cx.notify();
+    }
+
+    fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.body, Body::Text) {
+            return;
+        }
+        self.preview = None;
+        let goto = cx.new(|cx| GotoLine::new(window, cx));
+        let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
+            this.goto = None;
+            match *e {
+                Goto::To(line, col) => {
+                    this.code
+                        .update(cx, |c, cx| c.reveal(line, col, true, window, cx));
+                }
+                Goto::Back => this.code.update(cx, |c, cx| c.focus(window, cx)),
+                Goto::Closed => {}
+            }
+            cx.notify();
+        });
+        self.goto = Some((goto, events));
         cx.notify();
     }
 
@@ -323,7 +374,16 @@ impl Render for Loose {
             )
             .children(bar)
             .children(Code::conflict_bar(&self.code, resource, window, cx))
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(self.goto.as_ref().map(|g| g.0.clone())),
+            )
     }
 }
 

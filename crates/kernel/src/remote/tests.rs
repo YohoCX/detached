@@ -1425,3 +1425,63 @@ fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppCo
         assert!(msg.contains("does not know plugins for files"), "{msg}");
     }
 }
+
+#[gpui::test]
+fn cancel_in_reports_refused_and_unknown_host_cancel(cx: &mut TestAppContext) {
+    use crate::activity::{Level, Op};
+    use crate::calls::Call;
+
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let mut snap = snapshot("", 1, REPO);
+    snap.ops.push(Op {
+        id: 7,
+        tag: None,
+        repo: REPO.into(),
+        label: "Fetch".into(),
+        line: String::new(),
+        recent: Vec::new(),
+    });
+    foreground.block_test(welcome(&mut feed, &ticket("boot-1", 1), snap));
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+
+    cx.update(|cx| Activity::cancel_in(&scope, 7, cx));
+    foreground.block_test(async {
+        let mut pipe = pipes.next().await.unwrap();
+        let Request::Start { id, call, .. } = pipe.recv().await.unwrap() else {
+            panic!("not a call");
+        };
+        assert!(matches!(*call, Call::CancelOp { op: 7 }));
+        let refused = serde_json::json!({"id": id, "reply": {"refused": "stop refused"}});
+        pipe.send(&refused).await.unwrap();
+    });
+    cx.run_until_parked();
+    let notices = |cx: &TestAppContext| -> Vec<(Level, String)> {
+        cx.read(|cx| {
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .map(|n| (n.level, n.title.clone()))
+                .collect()
+        })
+    };
+    assert_eq!(notices(cx), [(Level::Error, "stop refused".into())]);
+
+    cx.update(|cx| Activity::cancel_in(&scope, 7, cx));
+    foreground.block_test(async {
+        let mut pipe = pipes.next().await.unwrap();
+        let Request::Start { call, .. } = pipe.recv().await.unwrap() else {
+            panic!("not a call");
+        };
+        assert!(matches!(*call, Call::CancelOp { op: 7 }));
+        drop(pipe);
+    });
+    cx.run_until_parked();
+    let got = notices(cx);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[1].0, Level::Error);
+    assert!(got[1].1.to_lowercase().contains("confirm"), "{:?}", got[1]);
+}

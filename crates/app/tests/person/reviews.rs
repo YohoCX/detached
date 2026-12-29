@@ -2,7 +2,7 @@
 
 use detached_core::api;
 use detached_core::types::MrAction;
-use detached_forge_fake::{Forge, MrState, Seed};
+use detached_forge_fake::{Forge, Kind, MrState, Seed, Status};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -532,4 +532,34 @@ fn disabled_buttons_give_a_reason() {
     me.press("Refresh");
     me.sees("Closed");
     grey(me, "Submit review");
+}
+
+#[test]
+fn running_pipeline_does_not_clear_conflicts_or_draft_holds() {
+    let (me, forge, _) = &mut servers(Place::Here, |seed| {
+        seed.projects[0].mrs[0].draft = true;
+        for project in &mut seed.projects {
+            project.pipelines[0].status = Status::Running;
+            project.pipelines[0].jobs[0].status = Status::Running;
+        }
+    });
+    forge.set_mr_meta(Kind::Ghe, "owner/app", 1, vec![], true, None);
+    lists(me);
+
+    me.press("gitlab · !1");
+    me.sees("Cannot merge: it is a draft");
+    me.cannot("Merge…");
+
+    me.goes_to("Merge requests");
+    me.press("github · #1");
+    me.sees("Cannot merge: it has conflicts");
+    me.cannot("Merge…");
+
+    forge.set_mr_meta(Kind::Ghe, "owner/app", 1, vec![], false, None);
+    me.press("Refresh");
+    me.sees("Ready to merge");
+    me.press("Merge…");
+    me.press("Wait for the pipeline to pass");
+    me.press("Merge when it passes");
+    me.sees("Merges when the pipeline passes");
 }

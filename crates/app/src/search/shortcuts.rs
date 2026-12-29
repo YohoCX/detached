@@ -15,20 +15,35 @@ pub(super) fn toggle(window: &mut Window, cx: &mut App) {
         return window::sink(window, cx);
     }
     let terminal = keymap::in_terminal(window, cx);
+    let return_focus = window.focused(cx).map(|f| f.downgrade());
+    let available: Vec<_> = actions::all_in(Some(window), cx)
+        .into_iter()
+        .filter(|(a, _)| a.id != SHEET)
+        .collect();
     let keys = level("Keyboard shortcuts", "Find an action or its keys", {
-        move |typed, cx| lines(typed.trim(), terminal, cx)
+        move |typed, cx| lines(typed.trim(), terminal, &available, cx)
     });
-    let chooser =
-        cx.new(|cx| Chooser::new(SHEET, keys, "", |w, cx| window::sink(w, cx), window, cx));
+    let close = move |w: &mut Window, cx: &mut App| {
+        window::sink(w, cx);
+        if let Some(focus) = return_focus.as_ref().and_then(|f| f.upgrade()) {
+            w.focus(&focus, cx);
+        }
+    };
+    let chooser = cx.new(|cx| Chooser::new(SHEET, keys, "", close, window, cx));
     window::float(SHEET, chooser, window, cx);
 }
 
-fn lines(typed: &str, terminal: bool, cx: &App) -> Vec<Line> {
-    let all = actions::all(cx).into_iter().filter(|(a, _)| a.id != SHEET);
-    let all: Vec<_> = all
-        .map(|(action, can)| {
+fn lines(
+    typed: &str,
+    terminal: bool,
+    available: &[(actions::Action, Option<&'static str>)],
+    cx: &App,
+) -> Vec<Line> {
+    let all: Vec<_> = available
+        .iter()
+        .map(|&(action, off)| {
             let keys = keymap::chords(action.id, terminal, cx).join("  ");
-            (action, can, keys)
+            (action, off.is_none(), keys)
         })
         .filter(|(.., keys)| !keys.is_empty())
         .collect();

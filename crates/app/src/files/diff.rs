@@ -88,10 +88,14 @@ impl DiffView {
         let goto = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.open_goto(window, cx)).ok();
         };
+        let step_ok = cx.weak_entity();
+        let can_step = move |cx: &App| step_ok.upgrade().is_some_and(|v| v.read(cx).can_step(cx));
+        let goto_ok = cx.weak_entity();
+        let can_goto = move |cx: &App| goto_ok.upgrade().is_some_and(|v| v.read(cx).can_goto(cx));
         let actions = vec![
-            actions::register(cx, "diff.next", step(true)),
-            actions::register(cx, "diff.prev", step(false)),
-            actions::register(cx, "editor.gotoLine", goto),
+            actions::register_when(cx, "diff.next", can_step.clone(), step(true)),
+            actions::register_when(cx, "diff.prev", can_step, step(false)),
+            actions::register_when(cx, "editor.gotoLine", can_goto, goto),
         ];
         let mut view = DiffView {
             _patch: [
@@ -175,6 +179,14 @@ impl DiffView {
 
     fn is_diff(&self, cx: &App) -> bool {
         matches!(self.patch.read(cx).shown, Shown::Diff)
+    }
+
+    fn can_step(&self, cx: &App) -> bool {
+        self.is_diff(cx) && !self.patch.read(cx).changes.is_empty()
+    }
+
+    fn can_goto(&self, cx: &App) -> bool {
+        self.is_diff(cx) || self.conflicted(cx).is_some()
     }
 
     /// The working text with its conflict markers.

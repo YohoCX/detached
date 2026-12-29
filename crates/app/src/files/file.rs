@@ -126,6 +126,7 @@ impl FileView {
     }
 
     fn register(cx: &mut Context<Self>) -> Vec<Registration> {
+        let goto_target = cx.weak_entity();
         let this = cx.weak_entity();
         let goto = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.open_goto(window, cx)).ok();
@@ -145,6 +146,7 @@ impl FileView {
         let edit = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.edit(true, window, cx)).ok();
         };
+        let save_target = cx.weak_entity();
         let this = cx.weak_entity();
         let save = move |_: &mut Window, cx: &mut App| {
             this.update(cx, |v, cx| v.save(cx).detach()).ok();
@@ -164,7 +166,16 @@ impl FileView {
             .ok();
         };
         vec![
-            actions::register(cx, "file.save", save),
+            actions::register_when(
+                cx,
+                "file.save",
+                move |cx| {
+                    save_target
+                        .upgrade()
+                        .is_some_and(|v| v.read(cx).can_edit(cx))
+                },
+                save,
+            ),
             actions::register_when(
                 cx,
                 "file.edit",
@@ -189,7 +200,16 @@ impl FileView {
                 run_mark,
             ),
             actions::register(cx, "vcs.lineHistory", history),
-            actions::register(cx, "editor.gotoLine", goto),
+            actions::register_when(
+                cx,
+                "editor.gotoLine",
+                move |cx| {
+                    goto_target
+                        .upgrade()
+                        .is_some_and(|v| matches!(v.read(cx).body, Body::Text { .. }))
+                },
+                goto,
+            ),
             actions::register_when(
                 cx,
                 "markdown.preview",

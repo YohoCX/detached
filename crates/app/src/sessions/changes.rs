@@ -672,7 +672,8 @@ fn acts(doc: &DiffDoc, text: Option<FocusHandle>, cx: &App) -> Menu {
     let all = find.into_iter().fold(menu().item(edit), Menu::item);
     let all = all.item(files::history_item(&doc.repo, &doc.path)).line();
     let full = crate::util::checkout_path(&doc.repo, &doc.path);
-    files::path_items(all, Some(&doc.path), &full, cx)
+    let reveal = doc.right == files::Side::Worktree;
+    files::path_items(all, Some(&doc.path), &full, reveal, cx)
 }
 
 impl Render for Changes {

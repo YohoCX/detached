@@ -38,7 +38,10 @@ pub(super) fn selected_diff(window: &Window, cx: &App) -> Option<(DiffDoc, bool)
     let scope = Workspace::get(cx).scope().id();
     let (repo, c) = cx.try_global::<Selected>()?.0.get(scope)?;
     let inside = window.context_stack().iter().any(|k| k.contains(CONTEXT));
-    let file = matches!(Workspace::get(cx).shown(), Some(Doc::File(_)));
+    let file = matches!(
+        Workspace::get(cx).shown(),
+        Some(Doc::File(_) | Doc::Loose(_))
+    );
     (inside || !file).then(|| {
         let doc = DiffDoc {
             repo: repo.clone(),

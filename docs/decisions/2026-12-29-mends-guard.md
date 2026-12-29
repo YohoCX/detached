@@ -106,6 +106,23 @@ To look at: `forge/request/view.rs` and `forge/pipelines/run.rs` already used `.
 the mission palette is History (valid on Main), so those were left alone. `Council::can_retry` derives the active
 rebuttal round from `live` participant names (`rebut<n>-`) so remote mirrors match the host.
 
+## Actions and shortcuts follow what is visible and focused
+
+Reveal, Show diff, file/diff, hidden plugin tab, and terminal actions ignored visible focus. `files::shown_on_screen`
+(`dock::doc_visible`, read-only `repos::shown`/`pages::shown_view`) gates `resolve_reveal` and `can_diff_shown`;
+file, diff, and plugin views use `register_when`/`register_plugin_when` and raise in `View::set_visible`;
+`keymap::continuations` and `shortcuts::toggle` use `actions::all_in(Some(window), cx)` and restore focus on close.
+Rejected: `Workspace::shown()` alone. Watched by `person::files`, `person::plugins`, and `person::keys` guard tests.
+To look at: `shortcuts::toggle` snapshots availability on open; `main.rs` menu bar still calls `actions::all(cx)`.
+
+## Running pipelines lift only pipeline merge holds
+
+Running pipelines enabled Merge and auto-merge despite conflicts or drafts. `held_with`/`block_reason` in
+`crates/app/src/forge/merge.rs` lift only `Hold::PipelineRuns` and `Hold::PipelineFailed` while running, keeping other
+holds greyed with their reason. Rejected: lifting no holds (breaks auto-merge). Watched by
+`reviews::running_pipeline_does_not_clear_conflicts_or_draft_holds` and `running_pipeline_only_lifts_pipeline_holds`.
+To look at: `Hold::Checking` stays blocked during a running pipeline until the forge finishes checking.
+
 ## Small ones
 
 - Moved `jira.board.moveLeft` and `jira.board.moveRight` from `Group::Vcs` to `Group::Navigate` so they stay out of the
@@ -115,3 +132,8 @@ rebuttal round from `live` participant names (`rebut<n>-`) so remote mirrors mat
   soon as text is entered.
 - Moved `Question` and `Choice` into `crates/core/src/backend/ask.rs` (re-exported from `backend.rs`) to stay under the
   800-line file cap.
+- Suppressed `DragFile` and Reveal on historical refs (`Line::at_ref`, `path_items`); added `GotoLine` to `Loose`.
+- `Activity::cancel_in` reports `Refused`/`Unknown` via `say` (`shell/jobs.rs` delegates); `sync_actions` deduplicates
+  Fetch by repo family (`worktree_of`). Watched by `cancel_in_reports_refused_and_unknown_host_cancel` and
+  `fetch_runs_once_per_repo_family_in_a_worktree_only_workspace`.
+To look at: `today/repositories.rs` still lists main checkouts only.

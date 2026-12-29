@@ -24,6 +24,7 @@ const NOT_INDEXED: &str = "Ignored by git: search does not look in it";
 #[derive(Clone)]
 pub(super) struct Line {
     pub repo: String,
+    pub at_ref: bool,
     pub kind: Kind,
 }
 
@@ -133,7 +134,7 @@ impl Line {
                 .aside(letter(status), tone(status)),
             None => node,
         };
-        match local && !row.dir {
+        match local && !row.dir && !self.at_ref {
             true => node.drag(DragFile(PathBuf::from(checkout_path(
                 &self.repo, &row.path,
             )))),
@@ -180,7 +181,7 @@ impl Line {
                 });
                 let full = entry.path.to_string_lossy().into_owned();
                 let all = menu().item(move_item).line();
-                return crate::files::path_items(all, None, &full, cx);
+                return crate::files::path_items(all, None, &full, true, cx);
             }
             Kind::PrivateNew { .. } => return menu(),
             _ => {}
@@ -201,7 +202,13 @@ impl Line {
         if self.is_file() {
             all = all.item(crate::files::history_item(&repo, &path)).line();
         }
-        all = crate::files::path_items(all, Some(&path).filter(|p| !p.is_empty()), &full, cx);
+        all = crate::files::path_items(
+            all,
+            Some(&path).filter(|p| !p.is_empty()),
+            &full,
+            !self.at_ref,
+            cx,
+        );
         let name = base_name(&path).to_owned();
         if name.starts_with('.') {
             let scope = w.scope().clone();
@@ -248,9 +255,10 @@ impl Tree {
         }
         let mut lines = vec![];
         for (repo, root) in roots {
-            let open = root.open;
+            let (open, at_ref) = (root.open, root.at_ref);
             lines.push(Line {
                 repo: repo.clone(),
+                at_ref,
                 kind: Kind::Root(root),
             });
             if open {
@@ -271,19 +279,19 @@ impl Tree {
         let Some(listing) = self.roots.get(repo) else {
             return vec![];
         };
+        let at_ref = listing.rev.is_some();
         let rows = self.file_rows(repo, listing, nest, hidden, cx).into_iter();
         let mut out: Vec<Line> = rows
             .map(|mut row| {
                 row.depth += depth;
                 Line {
                     repo: repo.into(),
+                    at_ref,
                     kind: Kind::File(row),
                 }
             })
             .collect();
-        if listing.rev.is_none()
-            && let Some(groups) = listing.private.loaded(cx).and_then(|r| r.value.as_ref())
-        {
+        if !at_ref && let Some(groups) = listing.private.loaded(cx).and_then(|r| r.value.as_ref()) {
             let expanded: HashSet<String> =
                 tree_state("tree.expanded", repo, cx).unwrap_or_default();
             for group in groups {
@@ -291,6 +299,7 @@ impl Tree {
                 let open = expanded.contains(&key);
                 out.push(Line {
                     repo: repo.into(),
+                    at_ref: false,
                     kind: Kind::PrivateGroup {
                         key,
                         kind: group.kind.clone(),
@@ -306,6 +315,7 @@ impl Tree {
                     for entry in entries {
                         out.push(Line {
                             repo: repo.into(),
+                            at_ref: false,
                             kind: Kind::PrivateFile {
                                 item: entry.clone(),
                                 depth: depth + 1,
@@ -314,6 +324,7 @@ impl Tree {
                     }
                     out.push(Line {
                         repo: repo.into(),
+                        at_ref: false,
                         kind: Kind::PrivateNew {
                             kind: group.kind.clone(),
                             default_ext: group.default_ext.clone(),

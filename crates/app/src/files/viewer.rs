@@ -125,6 +125,17 @@ impl Render for Viewer {
     }
 }
 
+/// Whether Show Diff has a selected change or a visible repository file.
+pub(super) fn can_diff_shown(window: Option<&Window>, cx: &App) -> bool {
+    if window.is_some_and(|w| changes::selected_diff(w, cx).is_some()) {
+        return true;
+    }
+    matches!(
+        Workspace::get(cx).shown(),
+        Some(doc @ Doc::File(_)) if super::shown_on_screen(doc, window, cx)
+    )
+}
+
 /// Show Diff: the selected change, or the shown file against its ref, or against HEAD from where
 /// the status says it was.
 pub(super) fn diff_shown(window: &mut Window, cx: &mut App) {
