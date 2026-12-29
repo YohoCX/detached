@@ -255,6 +255,7 @@ impl JiraView {
             }
             Ok(Some(pair)) => pair,
         };
+        let pager = self.render_pager(&page, cx);
         let selected = self.selected_key.as_deref();
         let count = page.issues.len();
         // Each row lies in the scroll itself, for the marked one to be brought into sight.
@@ -266,7 +267,6 @@ impl JiraView {
                 .when(i + 1 == count, |d| d.pb(space::SM))
                 .child(row)
         });
-        let pager = self.render_pager(&page, cx);
         let body = match rows.next() {
             Some(first) => scroll("jira.list", first)
                 .track(&self.list_scroll)
