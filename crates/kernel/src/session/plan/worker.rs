@@ -87,7 +87,11 @@ fn spec(list: &List, task: &Entry, tree: &str, cx: &App) -> Result<Spec, String>
 
 impl Run {
     pub(super) async fn work(&self, cx: &mut AsyncApp, open: &Open) -> Turn {
-        self.worked(cx, open).await.unwrap_or_else(Turn::Failed)
+        match self.worked(cx, open).await {
+            Ok(turn) => turn,
+            Err(_) if cx.update(|cx| self.control(cx).halted) => Turn::Halted,
+            Err(why) => Turn::Failed(why),
+        }
     }
 
     async fn worked(&self, cx: &mut AsyncApp, open: &Open) -> Result<Turn, Stuck> {
@@ -165,6 +169,7 @@ impl Run {
         let past = open.run.worker.as_ref();
         let id = match worker.ready(cx).await {
             Ok(id) => id,
+            Err(_) if cx.update(|cx| self.control(cx).halted) => return Ok(Turn::Halted),
             Err(why) if past.is_some() => {
                 let saved = self.save(cx, |_, run| run.worker = None);
                 saved.await?;
@@ -173,11 +178,11 @@ impl Run {
             Err(why) => return Err(Stuck::Failed(why)),
         };
         if past.is_none()
-            && let Some(lead) = &open.list.lead
+            && let Some(lead) = cx.update(|cx| self.lead(cx, &open.list))
         {
             // Only the list's first worker turns wake on, so the owner's off sticks.
             let first = open.list.tasks.iter().all(|t| t.by.is_none());
-            let joined = cx.update(|cx| inbox::join_worker(cx, lead.id.clone(), id.clone(), first));
+            let joined = cx.update(|cx| inbox::join_worker(cx, lead, id.clone(), first));
             joined.await?;
         }
         let by = id.clone();

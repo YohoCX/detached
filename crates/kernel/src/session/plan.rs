@@ -98,11 +98,23 @@ pub(super) fn track(
     if let Some(lead) = &lead {
         inbox::set_wake(cx, &lead.id, true);
     }
+    let owner = (ws.clone(), id.clone());
     let done = workset::tasks::apply(cx, ws, id, move |core, ws, id| match lead {
         Some(lead) => tasks::edit_as_lead(core, ws, id, &edit, lead),
         None => tasks::edit(core, ws, id, &edit),
     });
-    cx.spawn(async move |_| done.await.map(List::for_lead))
+    cx.spawn(async move |cx| {
+        let list = done.await?;
+        if let Some(lead) = &list.lead {
+            let id = lead.id.clone();
+            cx.update(|cx| {
+                for run in plans_mut(cx).runs.values_mut().filter(|c| c.owner == owner) {
+                    run.lead = Some(id.clone());
+                }
+            });
+        }
+        Ok(list.for_lead())
+    })
 }
 
 fn lead(s: &Session) -> Option<Lead> {
@@ -332,13 +344,15 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
         }
         for task in now.values() {
             let key = (owner.1.clone(), task.id);
-            match plans(cx).runs.get(&key) {
-                Some(c) => _ = c.poke.unbounded_send(()),
-                None => {
-                    let placed = seen.started.contains(&task.id);
-                    run::start(cx, owner.clone(), task, seen.list.lead.as_ref(), placed);
+            if let Some(c) = plans_mut(cx).runs.get_mut(&key) {
+                if let Some(lead) = &seen.list.lead {
+                    c.lead = Some(lead.id.clone());
                 }
+                _ = c.poke.unbounded_send(());
+                continue;
             }
+            let placed = seen.started.contains(&task.id);
+            run::start(cx, owner.clone(), task, seen.list.lead.as_ref(), placed);
         }
         if let Some(lead) = &seen.list.lead {
             for text in seen.limited.into_iter().chain(seen.idle) {
@@ -506,13 +520,14 @@ fn end(cx: &mut App, key: &Key) {
     }
 }
 
-/// The owner stopped these conversations: the tasks they lead or do go back to `Next`, and the
-/// list pauses.
-pub(crate) fn halt(cx: &mut App, ids: &[String]) {
+/// The owner stopped these conversations or workers: the tasks they lead or do go back to `Next`,
+/// and the list pauses.
+pub(crate) fn halt(cx: &mut App, ids: &[String], workers: &[EntityId]) {
     let named = |id: &Option<String>| id.as_ref().is_some_and(|id| ids.contains(id));
     halt_those(cx, |_, c, cx| {
         let worker = c.worker.as_ref().and_then(WeakEntity::upgrade);
-        named(&c.lead) || worker.is_some_and(|w| named(&w.read(cx).id))
+        named(&c.lead)
+            || worker.is_some_and(|w| named(&w.read(cx).id) || workers.contains(&w.entity_id()))
     });
 }
 
@@ -551,7 +566,7 @@ pub(super) fn places(cx: &App) -> usize {
 }
 
 /// The chat that leads the task `worker` does.
-pub(super) fn lead_of(cx: &App, worker: EntityId) -> Option<String> {
+pub(crate) fn lead_of(cx: &App, worker: EntityId) -> Option<String> {
     let mut runs = plans(cx).runs.values();
     let does = |c: &&Control| c.worker.as_ref().is_some_and(|w| w.entity_id() == worker);
     runs.find(does)?.lead.clone()
@@ -574,15 +589,33 @@ pub(super) fn lead_moved(
     let Some(owner) = owner else {
         return Task::ready(Ok(()));
     };
-    let led = |c: &&mut Control| c.lead.as_ref() == Some(&old);
-    for run in plans_mut(cx).runs.values_mut().filter(led) {
-        run.lead = Some(new.clone());
-    }
-    change(cx, &owner, move |list| {
+    let move_runs = |cx: &mut App, old: &str, new: &str| {
+        let led = |c: &&mut Control| c.lead.as_deref() == Some(old);
+        for run in plans_mut(cx).runs.values_mut().filter(led) {
+            run.lead = Some(new.to_owned());
+        }
+    };
+    move_runs(cx, &old, &new);
+    let (old_run, new_run) = (old.clone(), new.clone());
+    let done = change(cx, &owner, move |list| {
         if let Some(lead) = list.lead.as_mut().filter(|l| l.id == old) {
             lead.id = new;
         }
-    })
+    });
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            done.await?;
+            cx.update(|cx| {
+                move_runs(cx, &old_run, &new_run);
+                if plans(cx).passes.contains_key(&owner) {
+                    look(cx, owner);
+                }
+            });
+            Ok(())
+        },
+    )
 }
 
 /// The title of a task at work in one of `homes`, or in any of the mission's.

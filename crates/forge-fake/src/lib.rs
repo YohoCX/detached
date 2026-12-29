@@ -160,6 +160,11 @@ impl Forge {
         lock(&self.state).broken = on;
     }
 
+    /// Answers API requests with 429 and `Retry-After: secs` while `secs > 0`.
+    pub fn rate_limit(&self, secs: u64) {
+        lock(&self.state).rate_limit = secs;
+    }
+
     /// When true, GitLab `/trace` ignores `Range` headers and replies 200 with the full log.
     pub fn set_ignore_range(&self, ignore: bool) {
         lock(&self.state).ignore_range = ignore;
@@ -251,6 +256,7 @@ pub(crate) struct State {
     pub delay: u64,
     fail: String,
     broken: bool,
+    rate_limit: u64,
     /// The last id given to a new pipeline, job or review.
     pub next: u64,
     /// By project index and MR number.
@@ -390,6 +396,11 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     }
     if !s.fail.is_empty() && path.contains(&s.fail) {
         return Reply::json(500, json!({ "message": "500 Internal Server Error" }));
+    }
+    if s.rate_limit > 0 {
+        let mut r = Reply::json(429, json!({ "message": "429 Too Many Requests" }));
+        r.headers.push(("Retry-After", s.rate_limit.to_string()));
+        return r;
     }
     let query = req.body["query"]
         .as_str()

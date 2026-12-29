@@ -36,31 +36,28 @@ pub(super) const FINISH_WORK: &str = "Finish work";
 
 pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
     let id = entity.read(cx).id.clone();
-    if let Some(id) = id {
+    if let Some(id) = id.clone() {
         let at = detached_core::os::now();
         write(
             cx,
-            {
-                let id = id.clone();
-                move |saved| {
-                    let Some(dispatch) = saved.dispatches.get_mut(&id) else {
-                        return Ok(false);
-                    };
-                    if dispatch.stop.is_some() {
-                        return Ok(false);
-                    }
-                    dispatch.stop = Some(ObservedStop {
-                        initiator: FINISH_WORK.into(),
-                        at,
-                    });
-                    Ok(true)
+            move |saved| {
+                let Some(dispatch) = saved.dispatches.get_mut(&id) else {
+                    return Ok(false);
+                };
+                if dispatch.stop.is_some() {
+                    return Ok(false);
                 }
+                dispatch.stop = Some(ObservedStop {
+                    initiator: FINISH_WORK.into(),
+                    at,
+                });
+                Ok(true)
             },
             None,
         )
         .detach();
-        session::plan::halt(cx, &[id]);
     }
+    session::plan::halt(cx, id.as_slice(), &[entity.entity_id()]);
     entity.update(cx, |run, cx| run.cancel_and_end(cx));
 }
 
@@ -68,7 +65,13 @@ pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
 /// turn.
 pub fn stop(cx: &mut App, s: &Entity<Session>) {
     let mut all = vec![s.clone()];
-    if let Some(id) = s.read(cx).id.clone() {
+    let mut ids = vec![];
+    let id = s
+        .read(cx)
+        .id
+        .clone()
+        .or_else(|| session::plan::lead_of(cx, s.entity_id()));
+    if let Some(id) = id {
         let mates = Messages::global(cx).update(cx, |m, _| {
             let key = m.circle(&id);
             m.woken.entry(key).or_default().stopped = true;
@@ -80,10 +83,10 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
                 && run.id.as_ref().is_some_and(|id| mates.contains(id))
                 && (!matches!(run.state, State::Ended(_)) || run.busy())
         }));
-        let mut stopped = mates;
-        stopped.push(id);
-        session::plan::halt(cx, &stopped);
+        ids = mates;
+        ids.push(id);
     }
+    session::plan::halt(cx, &ids, &[s.entity_id()]);
     let stopped: Vec<_> = all
         .iter()
         .filter_map(|worker| worker.read(cx).id.clone())

@@ -526,7 +526,9 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
 pub(super) fn stop_agent(entry: String, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     let Some(agent) = session::all(cx).find(|s| {
         let s = s.read(cx);
-        s.workspace() == scope && s.entry_id() == entry && s.is_working()
+        s.workspace() == scope
+            && s.entry_id() == entry
+            && (s.is_working() || s.state == session::State::Starting || s.busy() || s.is_waiting())
     }) else {
         return Task::ready(Err(error("The agent has ended")));
     };

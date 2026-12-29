@@ -437,6 +437,39 @@ struct BrokerRun {
     ended: futures::future::Shared<oneshot::Receiver<()>>,
 }
 
+fn watch(
+    stream: UnixStream,
+    leases: Arc<AtomicUsize>,
+    ended: futures::future::Shared<oneshot::Receiver<()>>,
+    cx: &mut App,
+) {
+    let Ok(mut reader) = stream.try_clone() else {
+        return;
+    };
+    leases.fetch_add(1, Ordering::Release);
+    let (done, closed) = oneshot::channel();
+    let held = leases.clone();
+    if thread("PTY watch", move || {
+        let mut buf = [0];
+        while match reader.read(&mut buf) {
+            Ok(n) => n > 0,
+            Err(e) => e.kind() == io::ErrorKind::Interrupted,
+        } {}
+        held.fetch_sub(1, Ordering::Release);
+        let _ = done.send(());
+    })
+    .is_err()
+    {
+        leases.fetch_sub(1, Ordering::Release);
+        return;
+    }
+    cx.spawn(async move |_| {
+        let _ = futures::future::select(ended, closed).await;
+        let _ = stream.shutdown(Shutdown::Both);
+    })
+    .detach();
+}
+
 async fn serve_connections(
     run: BrokerRun,
     mut connections: mpsc::Receiver<UnixStream>,
@@ -489,14 +522,9 @@ async fn serve_connections(
                 });
             }
             Request::Watch => {
+                let leases = run.leases.clone();
                 let ended = run.ended.clone();
-                cx.update(|cx| {
-                    cx.spawn(async move |_| {
-                        let _ = ended.await;
-                        let _ = stream.shutdown(Shutdown::Both);
-                    })
-                    .detach()
-                });
+                cx.update(|cx| watch(stream, leases, ended, cx));
             }
             Request::Input(bytes) => reply(&mut stream, run.ptys.type_bytes(run.id, bytes)),
             Request::Palette(bytes) => {

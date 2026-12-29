@@ -254,3 +254,102 @@ fn cloexec_inherited_drops_non_cloexec_fds_in_spawned_child() {
     fds::cloexec_inherited(&mut cmd);
     assert!(!cmd.status().unwrap().success());
 }
+
+#[gpui::test]
+fn watch_holds_a_lease_until_its_stream_closes(cx: &mut gpui::TestAppContext) {
+    let _boot = crate::boot(cx);
+    let base = tempfile::Builder::new()
+        .prefix("dt-watch-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = base.path().join("run");
+    fs::create_dir(&dir).unwrap();
+    let socket_path = dir.join("io");
+    let _listener = UnixListener::bind(&socket_path).unwrap();
+    let sid = socket_id(&socket_path).unwrap();
+    let ptys = cx.read(Ptys::get);
+    ptys.set_emulator(|_| {
+        Ok(crate::pty::Emulator {
+            change: Box::new(|_| {}),
+            snapshot: None,
+        })
+    });
+    let mut cmd = super::super::CommandBuilder::from_argv(vec![
+        OsString::from("/bin/sh"),
+        OsString::from("-c"),
+        OsString::from("read _"),
+    ]);
+    cmd.env_clear();
+    let place = Place::new("ws".into(), dir.clone());
+    let (id, exited) = ptys.spawn_shell(place, cmd, None, None).unwrap();
+    let leases = Arc::new(AtomicUsize::new(0));
+    let closed = Arc::new(AtomicBool::new(false));
+    let (mut tx, rx) = mpsc::channel(8);
+    let run = BrokerRun {
+        ptys,
+        id,
+        workspace: "ws".into(),
+        dir,
+        socket_path,
+        socket_id: sid,
+        leases: leases.clone(),
+        closed: closed.clone(),
+        ended: exited.shared(),
+    };
+    cx.update(|cx| {
+        crate::spawn(cx, async move |cx| {
+            serve_connections(run, rx, |_| {}, cx).await;
+        })
+        .detach();
+    });
+
+    let send = |tx: &mut mpsc::Sender<UnixStream>, req: &Request| {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&calls::encode(req).unwrap()).unwrap();
+        tx.try_send(server).unwrap();
+        client
+    };
+    let sync = |tx: &mut mpsc::Sender<UnixStream>, cx: &mut gpui::TestAppContext| {
+        let mut probe = send(tx, &Request::Palette(vec![]));
+        probe
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let got = cx.update(|cx| {
+            crate::blocking::run(cx, move || {
+                read_json::<std::result::Result<(), String>>(&mut probe)
+            })
+        });
+        cx.executor().allow_parking();
+        cx.foreground_executor().block_test(got).unwrap().unwrap();
+    };
+
+    let watch = send(&mut tx, &Request::Watch);
+    sync(&mut tx, cx);
+    assert_eq!(leases.load(Ordering::Acquire), 1);
+
+    drop(watch);
+    crate::wait_until(cx, |_| leases.load(Ordering::Acquire) == 0);
+
+    let mut watch2 = send(&mut tx, &Request::Watch);
+    watch2
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    sync(&mut tx, cx);
+    assert_eq!(leases.load(Ordering::Acquire), 1);
+
+    let mut close = send(&mut tx, &Request::Close);
+    close
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let eof = cx.update(|cx| {
+        crate::blocking::run(cx, move || {
+            read_json::<std::result::Result<(), String>>(&mut close)?.unwrap();
+            let mut buf = [0u8; 1];
+            Ok::<_, detached_core::error::Error>(watch2.read(&mut buf)?)
+        })
+    });
+    cx.executor().allow_parking();
+    assert_eq!(cx.foreground_executor().block_test(eof).unwrap(), 0);
+    crate::wait_until(cx, |_| leases.load(Ordering::Acquire) == 0);
+    assert!(closed.load(Ordering::Acquire));
+}

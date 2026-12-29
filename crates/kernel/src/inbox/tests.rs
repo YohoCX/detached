@@ -852,6 +852,7 @@ fn an_agent_hears_after_a_restart_that_its_process_is_no_longer_watched(cx: &mut
             pipeline: None,
             since: 1,
             from: None,
+            active: vec![],
         };
         let saved = Saved {
             watches: [(5, watched)].into(),
@@ -1017,14 +1018,22 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     wait_until(cx, |_| store.load().unwrap().watches.is_empty());
 
     outage();
+    let exact_res = cx.update(|cx| {
+        let scope = crate::workspace::Workspace::get(cx).scope().clone();
+        forge::pipelines(cx, scope, &a, None, true)
+    });
     cx.update(|cx| watch(cx, "failed", &Identity::owner(), &exact))
         .unwrap();
     wait_until(cx, |cx| {
-        held.read(cx).error.is_some() && !held.read(cx).loading()
+        exact_res.read(cx).error.is_some() && !exact_res.read(cx).loading()
     });
-    tick(cx);
+    let loads = cx.read(|cx| exact_res.read(cx).loads());
+    cx.executor().advance_clock(Duration::from_secs(10));
+    wait_until(cx, |cx| {
+        exact_res.read(cx).loads() > loads && !exact_res.read(cx).loading()
+    });
     assert!(inbox_of("failed", cx).is_empty());
-    tick(cx);
+    cx.executor().advance_clock(Duration::from_secs(10));
     wait_until(cx, |cx| !Messages::get(cx).inbox("failed").is_empty());
     assert!(
         inbox_of("failed", cx)[0]
@@ -1997,4 +2006,159 @@ fn watch_refuses_both_process_and_pipeline(cx: &mut TestAppContext) {
         .to_string();
     assert!(err.contains("process") && err.contains("pipeline"), "{err}");
     assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
+}
+
+#[gpui::test]
+fn pipeline_watch_covers_mr_other_branch_concurrent_runs_and_quiet_backoff(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::git::runner::{Kind as Git, out};
+    use detached_forge_fake::{Mr, MrState};
+
+    let (_dir, forge, a, _) = crate::host::tests::boot(cx);
+    let env = cx.read(|cx| crate::core(cx).env());
+    for args in [
+        &["checkout", "-q", "-b", "feature-1"][..],
+        &["update-ref", "refs/remotes/origin/feature-1", "HEAD"][..],
+        &["branch", "--set-upstream-to=origin/feature-1"][..],
+    ] {
+        out(&env, Path::new(&a), args, Git::Write).unwrap();
+    }
+    cx.update(crate::invalidate::rescan);
+    let status = |cx: &App| {
+        crate::repo::Repo::get(cx, &a)
+            .and_then(crate::repo::Repo::status)
+            .cloned()
+    };
+    wait_until(cx, |cx| {
+        status(cx).is_some_and(|s| {
+            s.branch.as_deref() == Some("feature-1")
+                && s.upstream.as_deref() == Some("origin/feature-1")
+        })
+    });
+    let sha = cx.read(|cx| status(cx).and_then(|s| s.head.clone()).unwrap());
+    let mr = Mr {
+        number: 1,
+        title: "One".into(),
+        description: String::new(),
+        author: "tester".into(),
+        state: MrState::Open,
+        draft: false,
+        source_branch: "feature-1".into(),
+        target_branch: "main".into(),
+        base_sha: sha.clone(),
+        head_sha: sha.clone(),
+        source: None,
+    };
+    let seed = |pipelines| Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Forge::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![mr.clone()],
+            pipelines,
+            issues: vec![],
+            git: None,
+        }],
+    };
+    let settle = |cx: &mut TestAppContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            wait_until(cx, crate::blocking::idle);
+        }
+        cx.run_until_parked();
+    };
+    let tick = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(10));
+        settle(cx);
+    };
+    let run = |id, r#ref: &str, sha: &str, status, source: Option<&str>| Seeded {
+        id,
+        r#ref: r#ref.into(),
+        sha: sha.into(),
+        status,
+        jobs: vec![],
+        source: source.map(Into::into),
+    };
+    let start = |who: &str, pipeline: Option<&str>, cx: &mut TestAppContext| {
+        let act = WatchAct {
+            repo: Some(a.clone()),
+            pipeline: pipeline.map(Into::into),
+            ..WatchAct::default()
+        };
+        cx.update(|cx| watch(cx, who, &Identity::owner(), &act))
+            .unwrap();
+    };
+    let first =
+        |who: &str, cx: &TestAppContext| inbox_of(who, cx).into_iter().next().map(|m| m.text);
+
+    forge.reset(seed(vec![run(
+        20,
+        "main",
+        "other-sha",
+        Status::Running,
+        None,
+    )]));
+    start("other", Some("20"), cx);
+    settle(cx);
+    assert!(inbox_of("other", cx).is_empty());
+    forge.reset(seed(vec![run(
+        20,
+        "main",
+        "other-sha",
+        Status::Success,
+        None,
+    )]));
+    tick(cx);
+    assert_eq!(
+        first("other", cx).as_deref(),
+        Some("Pipeline 20 on main in a: success.")
+    );
+
+    let mr_run = |id, status| {
+        run(
+            id,
+            "refs/merge-requests/1/head",
+            &sha,
+            status,
+            Some("merge_request_event"),
+        )
+    };
+    forge.reset(seed(vec![
+        mr_run(100, Status::Success),
+        mr_run(99, Status::Running),
+    ]));
+    start("mr", None, cx);
+    settle(cx);
+    assert!(inbox_of("mr", cx).is_empty());
+    forge.reset(seed(vec![
+        mr_run(100, Status::Success),
+        mr_run(99, Status::Success),
+    ]));
+    tick(cx);
+    assert_eq!(
+        first("mr", cx).as_deref(),
+        Some("Pipeline 99 on refs/merge-requests/1/head in a: success.")
+    );
+
+    forge.rate_limit(120);
+    start("quiet", Some("200"), cx);
+    settle(cx);
+    forge.rate_limit(0);
+    (0..7).for_each(|_| tick(cx));
+    assert!(
+        inbox_of("quiet", cx).is_empty(),
+        "{:?}",
+        inbox_of("quiet", cx)
+    );
+    assert!(cx.read(|cx| Messages::get(cx).watches().any(|w| w.watcher == "quiet")));
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(3601)));
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("quiet").is_empty());
+    let msg = first("quiet", cx).unwrap();
+    assert!(
+        msg.contains("pipelines did not load") && detached_core::forge::is_backoff(&msg),
+        "{msg}"
+    );
 }

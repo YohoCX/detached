@@ -4,7 +4,7 @@ use detached_core::asks::{Danger, Row};
 use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
 use detached_core::error;
 use detached_core::host::FinishSessionAct;
-use detached_core::sessions::finish::{self as log, Edit, Job, Outcome, Summary, Target};
+use detached_core::sessions::finish::{self as log, Summary};
 use detached_core::sessions::{self, FinishOutcome};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
@@ -180,7 +180,7 @@ fn close_chats(scope: &ScopeId, id: &str, me: &Entity<Session>, cx: &mut App) {
     crate::session::history_changed(cx);
 }
 
-/// Runs `finish` with a record of it in History, which goes when it fails.
+/// Runs `finish` and records it in History once it succeeds.
 fn noted(
     core: &AppState,
     ws: &str,
@@ -190,33 +190,17 @@ fn noted(
 ) -> error::Result<(FinishOutcome, Summary)> {
     let draft = log::draft(core, ws, id)?;
     let or = |said: &String, draft: String| if said.is_empty() { draft } else { said.clone() };
-    let job = Job::Archive {
-        session: id.to_owned(),
-        name: sessions::get(core, ws, id)?.name,
+    let summary = Summary {
+        goal: or(&act.goal, draft.goal),
+        outcome: act.result.clone(),
+        checks: act.checks.clone(),
+        remaining: or(&act.remaining, draft.remaining),
     };
-    let key = job.key();
-    let begin = Edit::Begin {
-        target: Target::Session(id.to_owned()),
-        summary: Summary {
-            goal: or(&act.goal, draft.goal),
-            outcome: act.result.clone(),
-            checks: act.checks.clone(),
-            remaining: or(&act.remaining, draft.remaining),
-        },
-        jobs: vec![job],
-    };
-    let record = log::edit(core, ws, begin)?;
-    let done = finish();
-    let edit = match &done {
-        Ok(_) => Edit::Record {
-            id: record.id,
-            key,
-            outcome: Outcome::Confirmed("Moved to History".into()),
-        },
-        Err(_) => Edit::Drop { id: record.id },
-    };
-    log::edit(core, ws, edit)?;
-    done.map(|outcome| (outcome, record.summary))
+    let outcome = finish()?;
+    if let Err(e) = log::complete(core, ws, id, outcome.set.name.clone(), summary.clone()) {
+        detached_core::logger::warn("finish", format!("Could not record finish for {id}: {e}"));
+    }
+    Ok((outcome, summary))
 }
 
 fn unsaved() -> Danger {
@@ -244,5 +228,109 @@ fn card(plan: &sessions::FinishPreview, force: bool) -> Tool {
         title: Some(plan.set.name.clone()),
         input: Some(json!({"actions": lines, "force": force})),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use detached_core::api;
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::sessions::finish::{Edit, Job, Target};
+    use detached_core::state::Cancel;
+
+    use super::*;
+
+    #[test]
+    fn agent_finish_replaces_stale_record_and_succeeds_if_recording_fails() {
+        let sb = Sandbox::new();
+        let repo = sb.path("repo");
+        std::fs::create_dir(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.commit(&repo, "f", "x\n", "initial");
+        let (ws, _) = api::add_folder_in(&sb.state, None, repo.display().to_string()).unwrap();
+
+        let (_, set) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+        log::edit(
+            &sb.state,
+            &ws,
+            Edit::Begin {
+                target: Target::Session(set.id.clone()),
+                summary: Summary {
+                    goal: "Old goal".into(),
+                    outcome: "Old outcome".into(),
+                    checks: String::new(),
+                    remaining: "Old left".into(),
+                },
+                jobs: vec![
+                    Job::Tabs {
+                        session: set.id.clone(),
+                    },
+                    Job::Archive {
+                        session: set.id.clone(),
+                        name: set.name.clone(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let act = FinishSessionAct {
+            goal: "Agent goal".into(),
+            result: "Shipped".into(),
+            checks: "cargo test".into(),
+            remaining: "None".into(),
+            force: false,
+        };
+        assert!(
+            noted(&sb.state, &ws, &set.id, &act, || {
+                Err(error::Error::Other("dirty".into()))
+            })
+            .is_err()
+        );
+        let before = log::list(&sb.state, &ws).unwrap();
+        assert_eq!(before.len(), 1);
+        assert!(before[0].completed.is_none());
+        assert_eq!(before[0].summary.goal, "Old goal");
+
+        let (_, summary) = noted(&sb.state, &ws, &set.id, &act, || {
+            sessions::finish_session(&sb.state, &ws, &set.id, false, &Cancel::default(), &|_| {})
+        })
+        .unwrap();
+        assert_eq!(summary.goal, "Agent goal");
+        assert_eq!(summary.outcome, "Shipped");
+        assert_eq!(summary.checks, "cargo test");
+        assert_eq!(summary.remaining, "None");
+        let records = log::list(&sb.state, &ws).unwrap();
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.target, Target::Session(set.id.clone()));
+        assert!(record.completed.is_some());
+        assert_eq!(record.summary.goal, "Agent goal");
+        assert_eq!(record.summary.outcome, "Shipped");
+
+        let (_, set2) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+        let history = sb
+            .state
+            .data_dir
+            .join("workspaces")
+            .join(&ws)
+            .join("work-history.json");
+        let (outcome, summary2) = noted(&sb.state, &ws, &set2.id, &act, || {
+            let out = sessions::finish_session(
+                &sb.state,
+                &ws,
+                &set2.id,
+                false,
+                &Cancel::default(),
+                &|_| {},
+            )?;
+            std::fs::remove_file(&history)?;
+            std::fs::create_dir(&history)?;
+            std::fs::write(history.join("block"), "x")?;
+            Ok(out)
+        })
+        .unwrap();
+        assert!(outcome.set.archived.is_some());
+        assert_eq!(summary2.goal, "Agent goal");
     }
 }

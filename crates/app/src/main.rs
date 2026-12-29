@@ -175,10 +175,7 @@ fn main() {
             watch_sigterm(signals, cx);
         }
         if !headless {
-            if let Err(e) = shell::open(cx) {
-                fail(e);
-            }
-            files::open_paths(cx, paths);
+            open_ui(smoke, paths, cx);
         }
         files::listen(opened, cx);
         if smoke {
@@ -198,6 +195,18 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+fn open_ui(smoke: bool, paths: Vec<PathBuf>, cx: &mut App) {
+    let opened = if smoke {
+        shell::open_smoke(cx)
+    } else {
+        shell::open(cx)
+    };
+    if let Err(e) = opened {
+        fail(e);
+    }
+    files::open_paths(cx, paths);
 }
 
 /// Takes the data directory before boot migrations, atomically. Another launch hands off to its owner, and gets None.

@@ -326,6 +326,8 @@ pub struct Watched {
     pub since: u64,
     /// The lowest ID the next pipeline can have.
     pub from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active: Vec<u64>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
