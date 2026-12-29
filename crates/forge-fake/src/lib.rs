@@ -13,7 +13,7 @@ mod seed;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -217,6 +217,20 @@ impl Forge {
         l.approvals_required = approvals_required;
     }
 
+    /// Marks a GitLab job as `allow_failure` without changing the seed.
+    pub fn set_allow_failure(&self, path: &str, job: u64, on: bool) {
+        let mut s = lock(&self.state);
+        let p = s
+            .projects
+            .iter()
+            .position(|p| p.forge == Kind::Gitlab && p.path == path)
+            .expect("project exists");
+        match on {
+            true => _ = s.allow_failure.insert((p, job)),
+            false => _ = s.allow_failure.remove(&(p, job)),
+        }
+    }
+
     /// Sets optional issue metadata (state, labels) without changing the seed.
     pub fn set_issue_meta(
         &self,
@@ -269,6 +283,8 @@ pub(crate) struct State {
     pub live: BTreeMap<(usize, u64), mrs::Live>,
     /// By project index and issue number.
     pub issue_meta: BTreeMap<(usize, u64), mrs::IssueMeta>,
+    /// GitLab jobs marked `allow_failure`, by project index and job id.
+    pub allow_failure: BTreeSet<(usize, u64)>,
     pub jira: JiraSeed,
     /// When true, GitLab `/trace` ignores `Range` headers and replies 200.
     pub ignore_range: bool,
@@ -375,6 +391,12 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         s.answering -= 1;
         if !jira::check_auth(&s.jira, cloud, req) {
             return Reply::json(401, json!({ "errorMessages": ["Unauthorized"] }));
+        }
+        if !s.fail.is_empty() && path.contains(&s.fail) {
+            return Reply::json(
+                500,
+                json!({ "errorMessages": ["500 Internal Server Error"] }),
+            );
         }
         if req.method != "GET" {
             let (method, body) = (req.method.clone(), req.body.clone());

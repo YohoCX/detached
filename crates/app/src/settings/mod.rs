@@ -146,6 +146,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "asks", "Asks you first", Group::Agents, asks::page);
     accounts::register(cx);
     register_page(cx, "env", "Environments", Group::Connections, env::page);
+    crate::seen::on::<env::Page>(env::Page::set_seen, cx);
     register_page(
         cx,
         REPOSITORIES_PAGE,
@@ -153,6 +154,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         Group::Repositories,
         project::page,
     );
+    crate::seen::on::<project::Page>(project::Page::set_seen, cx);
     register_page(
         cx,
         "workspace",

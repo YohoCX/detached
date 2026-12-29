@@ -104,6 +104,15 @@ Test: `bulk_history_acts_on_reachable_missions_when_a_machine_is_away` (`crates/
 To look at: sequential deletes take the session lock per mission; if a window closes mid-batch, remaining
 missions stay untouched.
 
+## Usage merges each machine as it answers
+
+Opening Usage waited for all machines before drawing anything, so one slow machine held local spending at
+"Counting…". `UsageView::reload` now drains `FuturesUnordered` and re-merges on each reply, filling pending
+remotes from their saved copy with a `counting` note so no machine is counted twice. Rejected: a timeout
+(still blocks local numbers) or remote price sync (left out). Held by: `UsageView::reload`, `combine_reports`
+(`crates/app/src/usage/view.rs`). Test: `a_slow_machine_does_not_hold_back_local_usage_or_double_count_cache`.
+To look at: a single selected slow remote with a saved copy waits for its reply before drawing.
+
 ## Small ones
 
 - Relay accept loop (`crates/server/src/main.rs`): log `listener.accept()` errors, sleep 100 ms and continue
@@ -112,3 +121,18 @@ missions stay untouched.
 - Comparison ref scope (`crates/app/src/sessions/changed.rs`): `Changed::follow` takes `chosen: bool` so
   Changes reads `Repo::compare` while `Mission::Facts` always compares against `member.base_ref()`, watched by
   `a_comparison_chosen_in_changes_leaves_the_mission_alone` (`crates/app/tests/person/diffs.rs`).
+- Sequential mission delete (`sessions/delete.rs`): stop on cancel and name remaining missions; tested by
+  `deleting_many_missions_keeps_drafts_of_the_gone_when_one_fails` (`person/past.rs`).
+- Worktree removal (`settings/worktrees/remove.rs`, `remove/view.rs`): keep sheet open while reading, errored
+  or any row `stays()`, hold `Remove…` during read, scope lookups by `tree.scope`;
+  `worktree_removal_sheet_stays_open_for_blocked_and_ticked_trees` (`person/trees.rs`).
+- File tree (`core/src/git/files.rs`): skip unreadable subdirs/entries, fail only on unreadable root;
+  `an_unreadable_subdirectory_does_not_abort_the_tree`. To look at: Unix test skips under root.
+- Git log (`core/src/git/log.rs`, `runner.rs`, `history/log/view.rs`): flush every 200 ms via `Opts::tick` and
+  on error, keep rows under a banner, uncap cancellable log time, filter hashes before row cap;
+  `slow_log_streams_by_time_and_keeps_rows_before_an_error`, `hash_search_finds_commits_past_the_row_cap`.
+- Git pull (`core/src/git/pull.rs`, `status.rs`): error on unfinished op, detached HEAD, gone upstream or
+  `rev-list` failure without changing `PullResult` (0.11.3 compat);
+  `pull_all_counts_only_updated_repositories_and_says_why_others_stayed` (`person/repos.rs`).
+- Package scripts (`core/src/processes/scripts.rs`, `app/src/processes/form.rs`): skip bad `package.json` and
+  keep `Add a check` in all branches; `a_broken_package_json_keeps_check_suggestions_and_manual_add`.

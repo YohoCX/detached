@@ -121,6 +121,7 @@ fn a_queue_over_256_kib_fits_in_inbox_pages() {
             read_bytes: 0,
             report: false,
             worker: None,
+            at: None,
         });
     }
     assert!(run(&snap, "{ inbox { text } }").is_err());
@@ -379,6 +380,7 @@ fn usage_query_returns_period_totals_and_grouped_rows() {
     let _dir = sb.dir;
     let snap = Snap {
         core: Some(Arc::new(sb.state)),
+        plugins_ws: Some(None),
         ..Snap::default()
     };
     let (out, needs, _) = run(

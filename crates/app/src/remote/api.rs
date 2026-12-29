@@ -25,6 +25,7 @@ use super::{
     GlobalHosts, RemoteHooks, Transport, check_network, endpoint, host_key, net_endpoint, other,
     pair, pipe, ports, transport_path, update_relays,
 };
+pub(super) use crate::dock::{confirm_host_restart, running};
 use crate::dock::{confirm_leave, forget_workspace_in};
 
 pub const RELAY_BLOCK: &str = "remote_relays";
@@ -308,6 +309,9 @@ pub fn host_for(scope: &ScopeId, cx: &App) -> Option<HostView> {
         return None;
     };
     let rec = cx.try_global::<GlobalHosts>().map(|g| g.0.read(cx));
+    if rec.as_ref().is_some_and(|h| h.removed.contains(host_id)) {
+        return None;
+    }
     let record = rec.as_ref().and_then(|h| h.entries.get(host_id));
     let own = Remote::get(scope, cx);
     let linked = own.is_some() || scope.workspace.is_empty();
@@ -432,10 +436,6 @@ pub(crate) fn ask_to_remove(id: String, name: &str, window: &mut Window, cx: &mu
         }),
     )
     .show(window, cx);
-}
-
-pub(super) fn running(cx: &App) -> Vec<String> {
-    crate::dock::running(cx)
 }
 
 fn host_scopes(host_id: &str, cx: &App) -> Vec<ScopeId> {

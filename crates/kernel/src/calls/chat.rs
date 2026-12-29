@@ -20,6 +20,7 @@ use crate::session::{self, Answer, Item, PromptState, QueueEdit, RestoreAction, 
 use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
 
+pub use history::UNARCHIVE_GONE;
 pub(super) use history::history_edit;
 pub(super) use open::open;
 pub use open::{EARLIER, GONE};

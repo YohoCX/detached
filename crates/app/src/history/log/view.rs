@@ -14,6 +14,7 @@ use kernel::workspace::Workspace;
 use kit::basis::{Icon, column, list, row, tiny};
 use kit::controls::{button, field, icon_button, line_menu, menu, tip};
 use kit::frame::split;
+use kit::patterns::banner;
 use kit::tokens::{space, width};
 use kit::{Tone, colors};
 
@@ -170,7 +171,7 @@ impl Log {
         let count = self.rows.len();
         let status = match (self.loading, count) {
             (true, _) => "Loading…".to_owned(),
-            _ if self.error.is_some() => String::new(),
+            _ if self.error.is_some() && count == 0 => String::new(),
             _ => kit::fmt::count(count, "commit", "commits"),
         };
         div()
@@ -184,11 +185,11 @@ impl Log {
     /// What stands in place of the rows.
     fn instead(&self, cx: &Context<Self>) -> Option<AnyElement> {
         const ID: &str = "log.message";
-        if let Some(e) = &self.error {
-            return Some(message(ID, error_summary(e), Tone::Bad).into_any_element());
-        }
         if !self.rows.is_empty() {
             return None;
+        }
+        if let Some(e) = &self.error {
+            return Some(message(ID, error_summary(e), Tone::Bad).into_any_element());
         }
         if self.loading {
             return Some(message("log.loading", "Loading…", Tone::Faint).into_any_element());
@@ -319,6 +320,17 @@ impl Render for Log {
         }
         self.jira.sync(&self.scope, cx);
         let bar = self.bar(cx);
+        let error = self
+            .error
+            .as_deref()
+            .filter(|_| !self.rows.is_empty())
+            .map(|e| {
+                div()
+                    .flex_none()
+                    .px(space::MD)
+                    .pb(space::SM)
+                    .child(banner("log.error", error_summary(e)).tone(Tone::Bad))
+            });
         let body = match self.diff.clone() {
             Some(diff) => self.file(diff, cx),
             None => (self.instead(cx)).unwrap_or_else(|| self.list(window, cx)),
@@ -338,6 +350,7 @@ impl Render for Log {
                 }))
             })
             .child(bar)
+            .children(error)
             .child(parts)
             .into_any_element()
     }

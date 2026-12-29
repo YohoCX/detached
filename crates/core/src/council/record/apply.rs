@@ -250,11 +250,7 @@ impl State {
                 self.participants.retain(|p| p.stage != Stage::Verify);
                 self.findings.iter_mut().for_each(|f| f.verdict = None);
             }
-            Event::Note { text } => {
-                if !self.notes.iter().any(|n| n == text) {
-                    self.notes.push(text.clone());
-                }
-            }
+            Event::Note { text } if !self.notes.contains(text) => self.notes.push(text.clone()),
             _ => {}
         }
     }

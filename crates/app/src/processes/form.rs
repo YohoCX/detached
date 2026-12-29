@@ -391,22 +391,30 @@ impl Processes {
             let (card, footer) = self.check_preview(repo, candidate, cx);
             return (body.child(card).into_any_element(), Some(footer));
         }
+        let add = |label: &'static str, cx: &Context<Self>| {
+            let add = button("processes.check.add", label)
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.add_check(w, cx)));
+            row().child(add)
+        };
         let scripts = self.scripts.as_ref().map(|s| s.read(cx));
         if let Some(why) = scripts.and_then(|s| s.error.as_ref()) {
             let text = format!("Could not read package scripts: {why}");
             return (
-                body.child(small(text).dim().wraps()).into_any_element(),
+                body.child(small(text).dim().wraps())
+                    .child(add("Add a check", cx))
+                    .into_any_element(),
                 None,
             );
         }
         let Some(scripts) = scripts.and_then(|s| s.value.as_ref()) else {
             return (
                 body.child(small("Reading package scripts…").dim())
+                    .child(add("Add a check", cx))
                     .into_any_element(),
                 None,
             );
         };
-        let (how, add) = match scripts.is_empty() {
+        let (how, label) = match scripts.is_empty() {
             true => (
                 "A check is a command that says whether the work is good, such as the tests.",
                 "Add a check",
@@ -416,8 +424,6 @@ impl Processes {
                 "Another command",
             ),
         };
-        let add = button("processes.check.add", add)
-            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.add_check(w, cx)));
         let body = body.child(small(how).dim().wraps());
         let body = body.children(scripts.iter().enumerate().map(|(i, candidate)| {
             let folder = if candidate.folder.is_empty() {
@@ -446,6 +452,6 @@ impl Processes {
                         })),
                 )
         }));
-        (body.child(row().child(add)).into_any_element(), None)
+        (body.child(add(label, cx)).into_any_element(), None)
     }
 }

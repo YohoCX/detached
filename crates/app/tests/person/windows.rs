@@ -166,24 +166,26 @@ fn a_window_leaves_a_workspace_that_its_machine_no_longer_has() {
         let remote = Remote::connect(addr.id.to_string(), office, open, cx);
         remote::remember_host("Home".into(), addr, remote, cx);
     });
-    for name in ["Office", "Lab"] {
-        me.goes_to_the_window_of("Default");
-        me.key("secondary-o");
-        me.types(name);
-        me.menu_of(name);
-        me.tries("Open in a new window");
-        me.is_taken_to(name);
+    let delete = |me: &mut Person, name: &str| {
         me.goes_to_the_window_of("Default");
         me.key("secondary-o");
         me.types(name);
         me.menu_of(name);
         me.tries("Delete…");
         me.press("Delete");
-        let windows = me.cx.clone();
-        me.comes_to(&format!("a window stays over {name}"), |_| {
-            windows.windows().len() == 1
-        });
-    }
+    };
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-o");
+    me.types("Office");
+    me.menu_of("Office");
+    me.tries("Open in a new window");
+    me.is_taken_to("Office");
+    delete(me, "Office");
+    me.goes_to_the_window_of("Lab");
+    me.sees("Lab");
+    delete(me, "Lab");
+    let windows = me.cx.clone();
+    me.comes_to("a window stays over Lab", |_| windows.windows().len() == 1);
     me.sees("Nothing needs you");
     host.quit();
 }

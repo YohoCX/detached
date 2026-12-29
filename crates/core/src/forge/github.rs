@@ -697,7 +697,11 @@ impl Forge for GitHub {
         if job["status"] != "completed" {
             return Ok(chunk(&[], offset, false, limit));
         }
-        let log = self.0.log(&format!("{}/actions/jobs/{id}/logs", repo(p)))?;
+        let log = self.0.log_range(
+            &format!("{}/actions/jobs/{id}/logs", repo(p)),
+            offset,
+            limit,
+        )?;
         Ok(chunk_reply(&log, offset, true, limit))
     }
 

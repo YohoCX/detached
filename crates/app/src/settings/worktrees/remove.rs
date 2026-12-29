@@ -2,6 +2,8 @@
 
 mod view;
 
+use std::collections::HashMap;
+
 use detached_core::backend::random;
 use detached_core::error;
 use detached_core::git::worktree::Cleanup;
@@ -9,7 +11,7 @@ use detached_core::sessions::tasks::tree::stays;
 use detached_core::sessions::{Member, Workset};
 use gpui_kit::{App, AppContext, AsyncApp, Context, Global, Subscription, Task, Window};
 use kernel::activity::{self, Activity, Op};
-use kernel::calls::{EditSession, RunWorkset, Scope, WorktreeEdit, WriteOutcome};
+use kernel::calls::{EditSession, RunWorkset, Scope, ScopeId, WorktreeEdit, WriteOutcome};
 use kernel::resource::Interest;
 use kernel::workset::tasks::{self, Tasks};
 use kernel::workset::{self, Change};
@@ -74,6 +76,11 @@ impl Tree {
         };
         !self.gone && !lost.locked && !lost.detached && (!lost.clean() || self.error.is_some())
     }
+
+    /// Whether this row still waits for an answer or explains why it stayed.
+    fn stays(&self) -> bool {
+        !self.gone && (self.ticked || !self.clean() || self.error.is_some())
+    }
 }
 
 /// The mission that its only worktree leaves.
@@ -94,7 +101,7 @@ struct Removal {
     at: Option<(usize, String)>,
     busy: bool,
     stop: bool,
-    tasks: Interest<Tasks>,
+    tasks: HashMap<ScopeId, Interest<Tasks>>,
     _activity: Subscription,
 }
 
@@ -164,8 +171,14 @@ fn open(
     cx: &mut App,
 ) {
     let view = cx.new(|cx| {
-        let here = Workspace::get(cx).scope().clone();
-        let tasks = tasks::get(cx, here);
+        let mut tasks = HashMap::new();
+        for (scope, place) in &places {
+            if matches!(place, Place::Folder { .. }) {
+                tasks
+                    .entry(scope.id().clone())
+                    .or_insert_with(|| Interest::view(tasks::get(cx, scope.clone()), cx));
+            }
+        }
         let mut this = Removal {
             trees: vec![],
             skipped,
@@ -175,7 +188,7 @@ fn open(
             at: None,
             busy: false,
             stop: false,
-            tasks: Interest::view(tasks, cx),
+            tasks,
             _activity: cx.observe(&Activity::global(cx), |this: &mut Removal, _, cx| {
                 this.cancel(cx);
                 cx.notify();
@@ -294,10 +307,13 @@ impl Removal {
     fn go(&mut self, forced: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let force = forced.is_some();
         let picked = forced.map_or_else(|| self.picked(), |at| vec![at]);
-        if self.busy || picked.is_empty() {
+        if self.busy || self.reading.is_some() || picked.is_empty() {
             return;
         }
-        (self.busy, self.stop, self.error) = (true, false, None);
+        (self.busy, self.stop) = (true, false);
+        if self.out.is_some() {
+            self.error = None;
+        }
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut removed = 0;
             for at in &picked {
@@ -383,8 +399,11 @@ impl Removal {
             let trees = count(removed, "worktree", "worktrees");
             activity::say(format!("Removed {trees}. {branches}."), false, cx);
         }
-        // One that goes only with its changes still waits for an answer.
-        if all && !self.trees.iter().any(Tree::forced) {
+        if all
+            && self.reading.is_none()
+            && self.error.is_none()
+            && !self.trees.iter().any(Tree::stays)
+        {
             window::sink_it(cx.entity_id(), window, cx);
         }
         cx.notify();

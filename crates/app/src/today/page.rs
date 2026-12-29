@@ -90,6 +90,7 @@ impl Today {
             return;
         }
         self.seen = seen;
+        self.field.update(cx, |f, cx| f.set_seen(seen, cx));
         if !seen {
             self.shown = None;
             self.runs.clear();

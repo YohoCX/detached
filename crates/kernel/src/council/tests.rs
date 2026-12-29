@@ -1507,6 +1507,7 @@ fn an_interrupted_agent_council_closes_and_notifies_on_startup(cx: &mut TestAppC
                     read_bytes: 0,
                     report: true,
                     worker: None,
+                    at: None,
                 }],
             }),
         );

@@ -297,6 +297,49 @@ everywhere!(an_orphan_worktree_that_is_merged_is_removed, |place| {
     assert!(!tree.exists());
 });
 
+everywhere!(
+    worktree_removal_sheet_stays_open_for_blocked_and_ticked_trees,
+    |place| {
+        let mut trees = vec![];
+        let me = &mut Person::at(place, |sb| {
+            trees = ["clean", "dirty", "locked", "detached"]
+                .map(|name| crate::past::past(sb, name).1)
+                .into();
+            fs::write(trees[1].join("draft.txt"), "keep").unwrap();
+            let locked_repo = sb.path("repos/locked");
+            let locked_at = trees[2].display().to_string();
+            sb.git(&locked_repo, &["worktree", "lock", &locked_at]);
+            sb.git(&trees[3], &["checkout", "-q", "--detach"]);
+        });
+        me.goes_to("History");
+        me.press_by("Repository", "More");
+        me.press("Remove worktrees of archived…");
+        me.sees("1 untracked file");
+        me.sees("Locked. git worktree unlock frees it.");
+        me.sees("Detached HEAD. Check out a branch before removing it.");
+        me.sees_no("Looking for changes…");
+        me.comes_to("only the clean one is picked", |look| {
+            look.buttons("Remove 1") == 1
+        });
+        me.press("Remove…");
+        me.press("Discard and remove");
+        me.sees("Removed 1 worktree");
+        assert!(!trees[1].exists());
+        assert_eq!(me.stands_still().buttons("Remove 1"), 1);
+        me.press("Remove 1");
+        me.sees_no("Remove 1");
+        let look = me.stands_still();
+        assert!(
+            look.says("Locked. git worktree unlock frees it.")
+                && look.says("Detached HEAD. Check out a branch before removing it."),
+            "{}",
+            look.describe()
+        );
+        assert!(!trees[0].exists() && trees[2].exists() && trees[3].exists());
+        me.press("Cancel");
+    }
+);
+
 #[test]
 fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_it() {
     let mut of = None;
@@ -324,7 +367,7 @@ fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_i
     me.key("secondary-o");
     me.press_line("Other");
     common::wait_until(&mut me.cx, |cx| {
-        Workspace::get(cx).id() == Some(other_id.as_str())
+        cx.read(|cx| Workspace::get(cx).id() == Some(other_id.as_str()))
     });
     drop(held);
     me.sees("Could not make worktrees for Retry payments");
@@ -339,7 +382,7 @@ fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_i
     me.key("secondary-o");
     me.press_line("Default");
     common::wait_until(&mut me.cx, |cx| {
-        Workspace::get(cx).id() == Some(default_id.as_str())
+        cx.read(|cx| Workspace::get(cx).id() == Some(default_id.as_str()))
     });
     me.goes_to("Retry payments");
     me.sees("api: install incomplete");

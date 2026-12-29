@@ -69,11 +69,11 @@ impl View {
         };
         let picked = self.selected(cx);
         let rows = self.rows_res.as_ref().map(|r| r.read(cx));
-        let no_row = match rows {
-            Some(r) if r.loading() => Some("Refreshing rows…"),
-            Some(r) if r.error.is_some() => Some("Rows could not be read"),
-            _ => picked.is_none().then_some("Select a row first"),
-        };
+        let no_row = picked.is_none().then(|| match rows {
+            Some(r) if r.loading() => "Refreshing rows…",
+            Some(r) if r.error.is_some() => "Rows could not be read",
+            _ => "Select a row first",
+        });
         let refresh = icon_button("plugin.refresh", Icon::Refresh, "Refresh")
             .disabled(self.busy)
             .on_click(cx.listener(Self::reload));
@@ -134,7 +134,7 @@ impl View {
     /// The picked row's longer text; none when the tab shows none.
     fn detail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let field = self.current.as_ref()?.1.detail.clone()?;
-        let body = self.selected_for_display(cx).map(|row| {
+        let body = self.selected(cx).map(|row| {
             let value = row.get(&field).filter(|v| !v.is_null());
             value.map(cell_text).unwrap_or_default()
         });

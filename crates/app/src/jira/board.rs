@@ -15,6 +15,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
+use kernel::resource::Known;
 use kit::basis::{column, row, scroll, small};
 use kit::controls::{button, item, menu, menu_button, search, tag};
 use kit::patterns::empty;
@@ -24,7 +25,7 @@ use crate::keymap;
 use format::format_sprint_header;
 use state::AssigneeFilter;
 
-use super::view::{JiraView, framed, tagged};
+use super::view::{JiraView, framed, stale_error, tagged};
 
 impl JiraView {
     fn board_picker(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -216,10 +217,16 @@ impl JiraView {
     pub(super) fn render_board_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         let data = self.board_data(cx);
         let (assignees, types) = collect_board_facets(data.as_ref());
+        let no_user = self.current_user_reason(cx);
+        let only_mine = self.board.only_mine && no_user.is_none();
         let mine_btn = button("jira.board.onlyMine", "Only mine")
             .quiet()
-            .toggles(self.board.only_mine)
+            .toggles(only_mine)
+            .grey(no_user)
             .on_click(cx.listener(|this, _, w, cx| {
+                if this.current_user_reason(cx).is_some() {
+                    return;
+                }
                 this.board.only_mine = !this.board.only_mine;
                 if this.board.only_mine {
                     this.board.assignee_filter = None;
@@ -228,7 +235,7 @@ impl JiraView {
                 cx.notify();
             }));
         let has_filters = !self.board.filter_input.read(cx).value().trim().is_empty()
-            || self.board.only_mine
+            || only_mine
             || self.board.assignee_filter.is_some()
             || self.board.type_filter.is_some();
         let filters =
@@ -267,50 +274,39 @@ impl JiraView {
     }
 
     pub(super) fn render_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let data = self.board_data(cx);
-        let loading = self
-            .board
-            .boards
-            .as_ref()
-            .is_some_and(|(b, _)| b.read(cx).value.is_none() && b.read(cx).loading())
-            || self
-                .board
-                .data
-                .as_ref()
-                .is_some_and(|(d, _)| d.read(cx).value.is_none() && d.read(cx).loading());
-        let error = self
+        let (boards_reading, boards_err) = match &self.board.boards {
+            None => (true, None),
+            Some((b, _)) => match b.read(cx).known() {
+                Known::Reading => (true, None),
+                Known::Failed(err) => (false, Some(err.to_owned())),
+                Known::Is(_, why) => (false, why.map(str::to_owned)),
+            },
+        };
+        let data_state = self
             .board
             .data
             .as_ref()
-            .and_then(|(d, _)| {
-                let r = d.read(cx);
-                r.value.is_none().then(|| r.error.clone()).flatten()
-            })
-            .or_else(|| {
-                self.board.boards.as_ref().and_then(|(b, _)| {
-                    let r = b.read(cx);
-                    r.value.is_none().then(|| r.error.clone()).flatten()
-                })
+            .map(|(d, _)| match d.read(cx).known() {
+                Known::Reading => Ok(None),
+                Known::Failed(err) => Err(err.to_owned()),
+                Known::Is(data, why) => Ok(Some((data.clone(), why.map(str::to_owned)))),
             });
-
-        let main: AnyElement = if data.is_none() && loading {
+        let loading_view = || {
             scroll(
                 "jira.board.empty",
                 framed(empty("Loading board…").id("jira.board.loading")),
             )
             .into_any_element()
-        } else if let Some(err) = error {
-            let retry = button("jira.board.retry", "Try again")
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-            scroll(
-                "jira.board.empty",
-                framed(empty(err).id("jira.board.error").button(retry)),
-            )
-            .into_any_element()
-        } else if let Some(data) = data {
-            self.render_columns(&data, cx)
-        } else {
-            div().flex_1().into_any_element()
+        };
+        let (stale, main): (Option<String>, AnyElement) = match data_state {
+            Some(Ok(Some((data, why)))) => (why.or(boards_err), self.render_columns(&data, cx)),
+            Some(Ok(None)) => (None, loading_view()),
+            None if boards_reading => (None, loading_view()),
+            Some(Err(err)) => (None, self.board_error(err, cx)),
+            None => match boards_err {
+                Some(err) => (None, self.board_error(err, cx)),
+                None => (None, div().flex_1().into_any_element()),
+            },
         };
 
         tagged("jira.board")
@@ -320,6 +316,7 @@ impl JiraView {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .children(stale.map(|e| stale_error("jira.board.stale", e)))
             .child(
                 div()
                     .key_context(keymap::JIRA_BOARD)
@@ -331,6 +328,16 @@ impl JiraView {
                     .child(main),
             )
             .into_any_element()
+    }
+
+    fn board_error(&self, err: String, cx: &mut Context<Self>) -> AnyElement {
+        let retry = button("jira.board.retry", "Try again")
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        scroll(
+            "jira.board.empty",
+            framed(empty(err).id("jira.board.error").button(retry)),
+        )
+        .into_any_element()
     }
 }
 
