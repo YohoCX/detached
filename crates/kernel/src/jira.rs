@@ -496,7 +496,7 @@ pub(crate) fn act(
     let core = crate::core(cx).clone();
     let workspace = scope.workspace.clone();
     let preview_act = act.clone();
-    let prepared = blocking::run(cx, move || {
+    let prepared = blocking::run_as(cx, true, move || {
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
         prepare_act(&core, ws, &preview_act)
     });
@@ -531,7 +531,7 @@ pub(crate) fn act(
                 }
                 let core = crate::core(cx).clone();
                 let ws = scope.workspace.clone();
-                Ok(blocking::run(cx, move || {
+                Ok(blocking::run_as(cx, true, move || {
                     let ws = (!ws.is_empty()).then_some(ws.as_str());
                     apply_act(&core, ws, prepared)
                 }))

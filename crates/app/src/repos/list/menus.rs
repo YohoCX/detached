@@ -200,19 +200,24 @@ pub(super) fn folder(path: &str, added: bool, cx: &mut App) -> Menu {
 pub(super) fn all(cx: &mut App) -> Menu {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
+    let off = (!scope.is_connected()).then_some("Its machine is not connected");
     let mine = w.repos().iter().filter(|r| !r.read_only);
     let mine: Vec<_> = mine.map(|r| r.path.clone()).collect();
+    let no_prune = off
+        .or_else(|| w.repos().is_empty().then_some("no repositories"))
+        .or_else(|| mine.is_empty().then_some("all are read only"));
     let (prune, again) = (scope.clone(), scope);
     menu()
         .item(
             item("prune-all", "Forget branches gone from the servers")
-                .grey(mine.is_empty().then_some("all are read only"))
+                .grey(no_prune)
                 .on_click(move |_, cx| prune_repos_in(prune.clone(), mine.clone(), cx)),
         )
         .item(
             item("look-again", "Look for repositories again")
+                .grey(off)
                 .on_click(move |_, cx| edit(&again, WorkspaceEdit::Refresh, cx)),
         )
         .line()
-        .item(act_item("session.adopt", "Adopt worktrees…", cx))
+        .item(act_item("session.adopt", "Adopt worktrees…", cx).grey(off))
 }

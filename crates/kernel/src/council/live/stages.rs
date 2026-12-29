@@ -313,7 +313,7 @@ impl Council {
         }
         for n in notes {
             if !self.state.notes.iter().any(|x| x == n) {
-                self.state.notes.push(n.into());
+                self.emit(Event::Note { text: n.into() }, cx);
             }
         }
         for (name, seat, brief, ids) in add {

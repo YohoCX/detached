@@ -8,7 +8,7 @@ use detached_core::sessions::MAIN;
 use detached_core::types::Content;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
-use gpui_kit::App;
+use gpui_kit::{App, AsyncApp};
 use kernel::calls::{FileData, FileSource, OpenedFile, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::own::set_own;
@@ -53,7 +53,7 @@ pub fn listen(mut urls: mpsc::UnboundedReceiver<Vec<String>>, cx: &mut App) {
 pub(super) enum OpenFrom {
     System,
     Link(Scope, Option<u32>),
-    AddedRepo(Scope, String),
+    AddedRepo(Scope, String, Option<(String, gpui_kit::AnyWindowHandle)>),
 }
 
 pub fn open_paths(cx: &mut App, paths: Vec<PathBuf>) {
@@ -85,10 +85,12 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
     if paths.is_empty() {
         return;
     }
-    let (scope, line, added) = match from {
-        OpenFrom::System => (None, None, None),
-        OpenFrom::Link(scope, line) => (Some(scope), line, None),
-        OpenFrom::AddedRepo(scope, repo) => (Some(scope), None, Some((MAIN.into(), repo))),
+    let (scope, line, added, replace) = match from {
+        OpenFrom::System => (None, None, None, None),
+        OpenFrom::Link(scope, line) => (Some(scope), line, None, None),
+        OpenFrom::AddedRepo(scope, repo, replace) => {
+            (Some(scope), None, Some((MAIN.into(), repo)), replace)
+        }
     };
     let from_os = scope.is_none();
     let here = |w: View| (w.scope_id().clone(), w.session_id().to_owned());
@@ -130,30 +132,17 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
         });
         match job.await {
             Ok(targets) if targets.is_empty() && !from_os => {
-                let folder = cx
-                    .update(|cx| scope.read_file(cx, FileSource::Loose(named.clone()), false))
-                    .await
-                    .is_ok_and(|read| matches!(read.data, FileData::Content(Content::Folder)));
-                cx.update(|cx| {
-                    let there = if scopes[0].is_local() {
-                        ""
-                    } else {
-                        " on that machine"
-                    };
-                    let why = if folder {
-                        format!("{named} is a folder{there}.")
-                    } else {
-                        format!("There is no file {named}{there}.")
-                    };
-                    super::markdown::link_error(Error::Other(why), cx);
-                });
+                report_missing(scope, named, scopes[0].is_local(), cx).await;
             }
             Ok(targets) => {
                 let first = if from_os { targets.len() } else { 1 };
                 for mut target in targets.into_iter().take(first) {
+                    let replace = replace.clone();
                     cx.update(|cx| {
                         let w = workspace.read(cx).view(cx);
-                        if !from_os && here(w) != clicked {
+                        let stayed = here(w) == clicked
+                            || (clicked.0.workspace.is_empty() && w.scope_id() == &scopes[0]);
+                        if !from_os && !stayed {
                             return;
                         }
                         let id = scopes.iter().find(|id| holds(id, &target, cx));
@@ -164,6 +153,21 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
                         if let Doc::File(loc) = &mut target.doc {
                             loc.line = line;
                             kernel::nav::visit_in(cx, &id, loc);
+                        }
+                        if let Some((old, win)) = replace
+                            && matches!(target.doc, Doc::File(_))
+                            && win
+                                .update(cx, |_, window, cx| {
+                                    crate::panel::replace_file(
+                                        Doc::Loose(old),
+                                        target.doc.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .is_ok()
+                        {
+                            return;
                         }
                         if from_os {
                             let outside = super::view::FromOutside(target.doc.clone());
@@ -183,6 +187,22 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
         }
     })
     .detach();
+}
+
+async fn report_missing(scope: Scope, named: String, local: bool, cx: &mut AsyncApp) {
+    let folder = cx
+        .update(|cx| scope.read_file(cx, FileSource::Loose(named.clone()), false))
+        .await
+        .is_ok_and(|read| matches!(read.data, FileData::Content(Content::Folder)));
+    cx.update(|cx| {
+        let there = if local { "" } else { " on that machine" };
+        let why = if folder {
+            format!("{named} is a folder{there}.")
+        } else {
+            format!("There is no file {named}{there}.")
+        };
+        super::markdown::link_error(Error::Other(why), cx);
+    });
 }
 
 /// Whether `file` is of a repository or mission of the workspace `id`.

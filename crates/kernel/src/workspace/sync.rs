@@ -131,7 +131,7 @@ pub(crate) fn list(scope: &ScopeId, repos: RepoList, sessions: Option<Listing>, 
 }
 
 impl Workspace {
-    fn shows_local(&self) -> bool {
+    pub(super) fn shows_local(&self) -> bool {
         self.to.is_some() || self.active.is_local()
     }
 

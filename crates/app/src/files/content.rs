@@ -214,6 +214,24 @@ pub(super) fn describe(c: &Content) -> String {
     }
 }
 
+/// Error banner shown over kept text when the file on disk failed to load or stopped being text.
+pub(super) fn load_error(content: &Result<Loaded, String>, kept: bool) -> Option<String> {
+    match content {
+        Err(e) => Some(e.clone()),
+        Ok(Loaded::Image(_)) if kept => Some("The file on disk is now an image.".into()),
+        Ok(Loaded::File(c))
+            if kept
+                && !matches!(
+                    c,
+                    Content::Text { .. } | Content::Conflicted { .. } | Content::Missing
+                ) =>
+        {
+            Some(describe(c))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn wraps_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [".md", ".markdown", ".mdx", ".txt"]

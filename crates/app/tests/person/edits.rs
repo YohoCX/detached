@@ -610,3 +610,83 @@ fn quitting_names_running_processes_once_and_asks_about_ops_and_terminals() {
         me.press_tab("api");
     }
 }
+
+#[test]
+fn loose_file_add_repo_replaces_tab_with_draft_and_shows_reload_error_without_stealing_focus() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        seed(sb);
+        let outside = sb.path("outside");
+        fs::create_dir(&outside).unwrap();
+        sb.git(&outside, &["init", "-q"]);
+        common::write(&outside, [("in.txt", "in a repository\n")]);
+        fs::write(sb.path("loose.txt"), "initial loose\n").unwrap();
+        fs::write(sb.path("slow.txt"), "slow loose\n").unwrap();
+    });
+
+    // A slow loose-file load does not steal focus once the person moved elsewhere.
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    me.tries("Show the tree");
+    me.sees("notes.txt");
+    let hold = me.has_no_free_thread();
+    let slow = me.sb.path("slow.txt").display().to_string();
+    me.cx.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.show(kernel::doc::Doc::Loose(slow), cx));
+    });
+    me.sees("Reading the file…");
+    me.press("Working tree");
+    me.types("xy");
+    drop(hold);
+    me.finds_written("slow loose");
+    me.types("zw");
+    me.finds_written("xyzw");
+    me.key("escape");
+    me.press_tab("slow.txt");
+    me.key("secondary-w");
+
+    // Reload turning into a binary file while unsaved shows an error banner over the draft.
+    me.is_handed(&[me.sb.path("loose.txt")]);
+    me.finds_written("initial loose");
+    me.press("Edit");
+    me.types("Mine ");
+    me.finds_written("Mine initial loose");
+    fs::write(me.sb.path("loose.txt"), b"\0\x01\x02\x03").unwrap();
+    me.sees("Binary file");
+    me.sees("Read it again");
+    me.finds_written("Mine initial loose");
+    me.key("secondary-w");
+    me.press("Discard");
+
+    // Add <repo> replaces the Loose tab in place and keeps its unsaved text.
+    me.is_handed(&[me.sb.path("outside/in.txt")]);
+    me.finds_written("in a repository");
+    me.press("Edit");
+    me.types("Unsaved ");
+    me.sees("in.txt, not saved");
+    me.press("Add outside");
+    me.sees_no("Add outside");
+    me.finds_written("Unsaved in a repository");
+    me.sees("in.txt, not saved");
+    let look = me.stands_still();
+    let in_tabs = look
+        .things
+        .iter()
+        .filter(|e| {
+            e.role() == Some(Role::Tab) && e.label().is_some_and(|l| l.starts_with("in.txt"))
+        })
+        .count();
+    assert_eq!(
+        in_tabs,
+        1,
+        "Add repo left duplicate tabs{}",
+        look.describe()
+    );
+    me.press("Save");
+    me.sees_no("not saved");
+    assert_eq!(
+        fs::read_to_string(me.sb.path("outside/in.txt")).unwrap(),
+        "Unsaved in a repository\n"
+    );
+}

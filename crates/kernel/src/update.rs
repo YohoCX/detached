@@ -147,6 +147,8 @@ impl State {
 pub struct Update {
     /// None when this build is not an install, and updates are off.
     pub install: Option<Install>,
+    /// Whether this copy's folder can be written to; updated on each check.
+    pub writable: bool,
     pub feed: Feed,
     pub state: State,
     /// The newest release a check found; a failed check keeps it.
@@ -167,6 +169,7 @@ pub(crate) fn init(cx: &mut App) {
     let dir = crate::core(cx).data_dir.join("updates");
     let update = cx.new(|_| Update {
         install: Install::current(),
+        writable: true,
         feed: Feed::new(dir),
         state: State::Idle,
         release: None,
@@ -196,6 +199,11 @@ impl Update {
         cx.global::<GlobalUpdate>().0.clone()
     }
 
+    /// Whether this install can download and replace itself in place.
+    pub fn can_update_in_place(&self) -> bool {
+        self.writable && self.install.as_ref().is_some_and(|i| !i.packaged())
+    }
+
     /// Whether a check may start: not while one runs, nor from downloading to the restart.
     pub fn can_check(&self) -> bool {
         let idle = matches!(
@@ -212,11 +220,15 @@ impl Update {
         self.state = State::Checking;
         cx.notify();
         let feed = self.feed.clone();
-        let deb = self.install == Some(Install::Deb);
-        let found = blocking::run(cx, move || feed.check(deb));
+        let install = self.install.clone();
+        let found = blocking::run(cx, move || {
+            let ok = install.as_ref().is_none_or(Install::writable);
+            (feed.check(install == Some(Install::Deb)), ok)
+        });
         crate::spawn_entity(cx, async move |this, cx| {
-            let found = found.await;
+            let (found, writable) = found.await;
             this.update(cx, |u, cx| {
+                u.writable = writable;
                 match found {
                     Ok(Some(r)) => {
                         logger::info("update", format!("{} is offered", r.version));
@@ -323,7 +335,7 @@ impl Update {
         let Some(release) = self.release.clone().filter(|_| offered) else {
             return;
         };
-        if self.install.as_ref().is_none_or(Install::packaged) {
+        if !self.can_update_in_place() {
             return;
         }
         let cancel = Cancel::default();
@@ -757,6 +769,22 @@ mod tests {
             assert_eq!(state(cx), State::Offered);
             assert_eq!(files(&packages), 0);
         }
+    }
+
+    #[gpui::test]
+    fn an_unwritable_install_never_downloads(cx: &mut TestAppContext) {
+        let (key, sign) = keys();
+        let server = Server::start(&sign, "9.9.9", b"p", &sign(b"p"));
+        let dir = tempfile::tempdir().unwrap();
+        let app = Install::Mac(dir.path().join("missing/Detached.app"));
+        let [_dir, packages] = boot(cx, &server, &key, app);
+        update(cx, |u, cx| u.check(cx));
+        wait_for(cx, |s| *s == State::Offered);
+        assert!(cx.read(|cx| !Update::global(cx).read(cx).writable));
+        update(cx, |u, cx| u.download(cx));
+        cx.run_until_parked();
+        assert_eq!(state(cx), State::Offered);
+        assert_eq!(files(&packages), 0);
     }
 
     #[gpui::test]
