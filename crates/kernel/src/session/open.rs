@@ -748,11 +748,8 @@ impl Session {
             return;
         }
         if let Some(at) = self.resume_at {
-            self.wait_for_reset(
-                at,
-                self.resume_wakes || self.wake_due == Some(Wake::Retry),
-                cx,
-            );
+            let wakes = self.resume_wakes || self.wake_due == Some(Wake::Retry);
+            self.wait_for_reset(at, wakes, cx);
         } else if let Some(given) = given {
             // It stands in the run before.
             self.give(given, cx);

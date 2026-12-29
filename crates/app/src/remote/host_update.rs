@@ -69,7 +69,7 @@ impl HostUpdates {
             return;
         }
         let this = cx.entity().downgrade();
-        crate::dock::confirm_host_restart(
+        super::api::confirm_host_restart(
             move |_, cx| {
                 this.update(cx, |host, cx| host.apply(action, target, cx))
                     .unwrap_or_else(|_| Task::ready(false))
