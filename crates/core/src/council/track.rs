@@ -42,8 +42,23 @@ pub fn map(
     repo: &Path,
     [from, to]: [&str; 2],
     file: &str,
-    [line, end]: [u32; 2],
+    lines: [u32; 2],
 ) -> Result<(Option<(u32, u32)>, bool)> {
+    let (at, changed) = map_path(env, repo, [from, to], file, lines)?;
+    Ok((at.map(|(_, line, end)| (line, end)), changed))
+}
+
+pub(super) type Mapped = (Option<(String, u32, u32)>, bool);
+
+pub(super) fn map_path(
+    env: &Env,
+    repo: &Path,
+    [from, to]: [&str; 2],
+    file: &str,
+    [line, end]: [u32; 2],
+) -> Result<Mapped> {
+    let (from, to) = (brief::sha(from)?, brief::sha(to)?);
+    let file = brief::git_path(file);
     let path = format!(":(literal){file}");
     let args = [
         "diff",
@@ -51,17 +66,60 @@ pub fn map(
         "--no-relative",
         "--inter-hunk-context=0",
         "-U0",
-        brief::sha(from)?,
-        brief::sha(to)?,
+        from,
+        to,
         "--",
         &path,
     ];
     let diff = runner::out(env, repo, &args, Kind::Read)?;
     let mut head = diff.lines().take_while(|l| !l.starts_with("@@"));
-    if head.any(|l| l == "+++ /dev/null") {
-        return Ok((None, true));
+    let (file, diff) = if head.any(|l| l == "+++ /dev/null") {
+        let Some(next) = moved(env, repo, [from, to], &file)? else {
+            return Ok((None, true));
+        };
+        let (old, new) = (format!("{from}:{file}"), format!("{to}:{next}"));
+        let args = [
+            "diff",
+            "--no-relative",
+            "--inter-hunk-context=0",
+            "-U0",
+            &old,
+            &new,
+        ];
+        (next, runner::out(env, repo, &args, Kind::Read)?)
+    } else {
+        (file, diff)
+    };
+    let (at, changed) = shift(&hunks(&diff), line, end);
+    Ok((at.map(|(l, e)| (file, l, e)), changed))
+}
+
+fn moved(env: &Env, repo: &Path, [from, to]: [&str; 2], file: &str) -> Result<Option<String>> {
+    let args = [
+        "diff",
+        "--name-status",
+        "-z",
+        "-M",
+        "--diff-filter=R",
+        "--no-relative",
+        from,
+        to,
+        "--",
+    ];
+    let out = runner::out(env, repo, &args, Kind::Read)?;
+    let mut parts = out.split('\0');
+    while let Some(status) = parts.next() {
+        if status.is_empty() {
+            break;
+        }
+        let (Some(old), Some(new)) = (parts.next(), parts.next()) else {
+            break;
+        };
+        if status.starts_with('R') && old == file {
+            return Ok(Some(new.into()));
+        }
     }
-    Ok(shift(&hunks(&diff), line, end))
+    Ok(None)
 }
 
 /// A `-U0` diff's hunks as (old start, old count, new count).
@@ -534,14 +592,16 @@ pub fn priors(core: &AppState, repo: &Path, task: &str, head: &str) -> Result<Ve
             finding.end_line.unwrap_or(0).max(finding.line),
         ];
         let from = [started.subject.head_sha.as_str(), head];
-        let (at, changed) = map(&env, repo, from, &finding.file, lines).unwrap_or((None, false));
-        if let Some((line, end)) = at {
-            (finding.line, finding.end_line) = (line, Some(end));
+        let (at, changed) =
+            map_path(&env, repo, from, &finding.file, lines).unwrap_or((None, false));
+        let gone = at.is_none();
+        if let Some((file, line, end)) = at {
+            (finding.file, finding.line, finding.end_line) = (file, line, Some(end));
         }
         out.push(Prior {
             key: key.clone(),
             finding,
-            gone: at.is_none(),
+            gone,
             changed,
         });
     }

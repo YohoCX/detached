@@ -539,3 +539,83 @@ fn a_plugin_in_work_says_what_it_does() {
     me.sees("In development");
     me.sees("fake_mcp ready");
 }
+
+#[test]
+fn a_git_plugin_update_shows_changed_binaries_and_playbooks() {
+    let manifest = |url: &str, sha: &str| {
+        format!(
+            r#"detached = 2
+id = "bin-demo"
+name = "Bin Demo"
+version = "0.1.0"
+
+[[tabs]]
+id = "rows"
+title = "Rows"
+source = ["{{binary}}"]
+
+[binary.linux-x86_64]
+url = "{url}"
+sha256 = "{sha}"
+size = 10
+
+[binary.macos-aarch64]
+url = "{url}"
+sha256 = "{sha}"
+size = 10
+
+[binary.windows-x86_64]
+url = "{url}"
+sha256 = "{sha}"
+size = 10
+"#
+        )
+    };
+    let sha_a = "a".repeat(64);
+    let sha_b = "b".repeat(64);
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let from = sb.path("bin-demo");
+        fs::create_dir_all(from.join("playbooks")).unwrap();
+        sb.git(&from, &["init", "-q", "-b", "main"]);
+        fs::write(from.join("playbooks/incident.md"), "# Incident\nv1\n").unwrap();
+        sb.git(&from, &["add", "playbooks/incident.md"]);
+        sb.commit(
+            &from,
+            "plugin.toml",
+            &manifest("https://example.test/v1", &sha_a),
+            "First",
+        );
+        sb.git(&from, &["tag", "-a", "v0.1.0", "-m", "First"]);
+    });
+    let from = me.sb.path("bin-demo");
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.press("From Git");
+    me.press_field("Address");
+    me.types(from.to_str().unwrap());
+    me.press_field("Tag, branch or commit");
+    me.types("v0.1.0");
+    me.press("Continue");
+    me.press("Allow");
+    me.sees_no("Waits for you");
+    me.press("Details");
+
+    fs::write(from.join("playbooks/incident.md"), "# Incident\nv2\n").unwrap();
+    fs::write(from.join("playbooks/deploy.md"), "# Deploy\n").unwrap();
+    me.sb.git(&from, &["add", "playbooks"]);
+    me.sb.commit(
+        &from,
+        "plugin.toml",
+        &manifest("https://example.test/v2", &sha_b),
+        "Second",
+    );
+    me.sb.git(&from, &["tag", "-a", "v0.2.0", "-m", "Second"]);
+
+    me.press("Look for an update");
+    me.sees("to v0.2.0");
+    me.sees("https://example.test/v2");
+    me.sees("deploy");
+    me.sees("incident");
+}

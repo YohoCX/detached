@@ -390,14 +390,19 @@ fn replace_file(path: &Path, package: &Path) -> Result<()> {
     Ok(())
 }
 
+fn relaunch_command(pid: u32, cmd: &[&OsStr]) -> Command {
+    let wait = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$@""#;
+    let mut child = Command::new("sh");
+    crate::os::group(&mut child)
+        .args(["-c", wait])
+        .arg(pid.to_string())
+        .args(cmd);
+    child
+}
+
 /// Runs `cmd` once this process has exited.
 fn relaunch(cmd: &[&OsStr]) -> Result<()> {
-    let wait = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$@""#;
-    Command::new("sh")
-        .args(["-c", wait])
-        .arg(process::id().to_string())
-        .args(cmd)
-        .spawn()?;
+    relaunch_command(process::id(), cmd).spawn()?;
     Ok(())
 }
 
@@ -660,6 +665,23 @@ mod tests {
         let mode = fs::metadata(&image).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relaunch_starts_in_its_own_process_group() {
+        let mut child = relaunch_command(process::id(), &[OsStr::new("true")])
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: `pid` is a live child of this process that has not been reaped yet.
+        let pgid = unsafe { libc::getpgid(pid) };
+        crate::os::kill(child.id(), false);
+        let _ = child.wait();
+        assert_eq!(pgid, pid);
     }
 
     #[test]

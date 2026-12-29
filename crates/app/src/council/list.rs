@@ -1,7 +1,7 @@
 //! The Council tool: a repository's tasks.
 
 use detached_core::council::Run;
-use detached_core::council::record::Ending;
+use detached_core::council::record::{Ending, Of};
 use kit::basis::{scroll, small, tiny};
 use kit::controls::{dot, icon_button};
 use kit::patterns::{ListRow, banner, empty, list_row, section};
@@ -115,17 +115,28 @@ impl List {
         let at = (run.task.clone(), run.round.clone());
         let scope = Workspace::get(cx).scope().id();
         let live = kernel::council::live::find_in(scope, cx, &repo, &run.task, &run.round);
-        let ending = finding::ending(run, rounds.records.get(&at), live.is_some());
+        let record = rounds.records.get(&at);
+        let ending = finding::ending(run, record, live.is_some());
         let found = format!("{}{ago}", finding::result(run.counts(), ending));
         let rounds = kit::fmt::count(n, "round", "rounds");
         let (state, tone) = stands(run, ending);
         let task = run.task.clone();
+        let label = record
+            .and_then(|s| s.started.as_ref())
+            .and_then(|s| match &s.subject.of {
+                Of::Question { text } => {
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    (!text.is_empty()).then_some(text)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| task.clone());
         list_row(
             SharedString::from(format!("council.task.{task}")),
-            task.clone(),
+            label.clone(),
         )
-        .says(format!("{task} · {rounds} · {found}"))
-        .tip(format!("{task}\n{state} · {rounds}"))
+        .says(format!("{label} · {rounds} · {found}"))
+        .tip(format!("{label}\n{state} · {rounds}"))
         .leading(dot(tone, state))
         .aside(found)
         .picked(shown)

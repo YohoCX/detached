@@ -1619,3 +1619,47 @@ fn a_full_fable_window_holds_fable_and_not_opus() {
     assert!(!crate::limits::used_up(&windows, Some("opus"), now));
     assert!(!crate::limits::used_up(&windows, None, now));
 }
+
+#[test]
+fn a_carried_steer_keeps_the_first_result_s_usage() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let usage = |events: &[Event]| {
+        let turn_usage = events.iter().find_map(|e| match e {
+            Event::Update(Update::TurnUsage { tokens, .. }) => *tokens,
+            _ => None,
+        });
+        let ended_usage = events.iter().find_map(|e| match e {
+            Event::Ended(Ok(t), _) => t.tokens,
+            _ => None,
+        });
+        (turn_usage, ended_usage)
+    };
+
+    s.0.prompt(&"queued".into()).unwrap();
+    let (_, outcome) = steer(&s, "say carried");
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(outcome.try_recv(), Ok(b::SteerOutcome::Accepted));
+    assert_eq!(usage(&events), (Some((200, 20)), Some((200, 20))));
+
+    let (_, events) = turn(&s, "say again");
+    assert_eq!(usage(&events), (Some((100, 10)), Some((100, 10))));
+
+    s.0.prompt(&"queued".into()).unwrap();
+    let (_, outcome) = steer(&s, "stall");
+    until(
+        &s.1,
+        |_, e| matches!(e, Event::Update(Update::Tool(t)) if t.id == "t-stall"),
+    );
+    s.0.cancel();
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(outcome.try_recv(), Ok(b::SteerOutcome::Accepted));
+    assert_eq!(usage(&events), (Some((200, 20)), Some((200, 20))));
+
+    let (_, events) = turn(&s, "say after cancel");
+    assert_eq!(usage(&events), (Some((100, 10)), Some((100, 10))));
+
+    let mut total = (Some((10, 2)), Some(30), None);
+    super::add_usage(&mut total, (Some((5, 3)), Some(7), Some(11)));
+    assert_eq!(total, (Some((15, 5)), Some(37), Some(11)));
+}

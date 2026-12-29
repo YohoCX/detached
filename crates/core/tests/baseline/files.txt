@@ -1,11 +1,11 @@
 crates/app/src/files/markdown.rs src 1195
 crates/core/src/adapters.rs src 1238
-crates/core/src/claude.rs src 1677
+crates/core/src/claude.rs src 1654
 crates/core/src/codex/session.rs src 866
-crates/core/src/council/run.rs src 940
+crates/core/src/council/run.rs src 938
 crates/core/src/jira/markup.rs src 813
 crates/core/src/owner.rs src 856
-crates/core/src/plugins/git.rs src 1364
+crates/core/src/plugins/git.rs src 860
 crates/core/src/plugins/mcp.rs src 1217
 crates/core/src/proc.rs src 838
 crates/core/src/sessions/acceptance.rs src 891

@@ -318,13 +318,14 @@ fn known(
                 f.finding.line,
                 f.finding.end_line.unwrap_or(0).max(f.finding.line),
             ];
-            let Ok((Some((line, _)), false)) = track::map(env, repo, from, &f.finding.file, lines)
+            let Ok((Some((file, line, _)), false)) =
+                track::map_path(env, repo, from, &f.finding.file, lines)
             else {
                 continue;
             };
             items.push((
                 f.at,
-                json!({"title": f.finding.title, "at": format!("{}:{line}", f.finding.file)}),
+                json!({"title": f.finding.title, "at": format!("{file}:{line}")}),
             ));
         }
     }
@@ -387,7 +388,7 @@ pub fn subject(core: &AppState, s: &Start, fetch: Option<&Cancel>) -> Result<Sub
             }
         }
         Over::Document(path) => {
-            let at = format!("{head}:{}", path.trim_start_matches("./"));
+            let at = format!("{head}:{}", brief::git_path(path));
             out(&env, repo, &["cat-file", "-e", &at], Kind::Read)
                 .map_err(|_| Error::Other(format!("No {path} on {}", s.branch)))?;
             Of::Document { path: path.clone() }
@@ -632,29 +633,26 @@ pub fn id(mode: &str) -> String {
     format!("{mode}-{}", crate::utc::format_compact_ms(*last))
 }
 
-/// The task of what `s` asks for: its MR, issue, document, question or branch. `task` never makes a `_`, so
-/// the kinds' names cannot meet a branch's.
 pub fn task_of(s: &Start) -> String {
     match &s.over {
         Over::Branch => task(&s.branch),
         Over::Mr(n) => format!("mr_{n}"),
         Over::Issue(n) => format!("issue_{n}"),
         Over::Document(path) => format!("doc_{}", task(path)),
-        Over::Question(q) => format!("question_{}", task(&q.chars().take(40).collect::<String>())),
+        Over::Question(q) => {
+            let slug = task(&q.chars().take(40).collect::<String>());
+            let h = (slug != *q).then(|| format!("-{}", &crate::hash::sha256_hex(q)[..8]));
+            format!("question_{slug}{}", h.unwrap_or_default())
+        }
     }
 }
 
-/// A task's name: the subject's branch, as a folder name. A trailing dot goes, since Windows
-/// strips it from a folder's name.
+/// A task's name: the subject's branch, as a folder name; Windows strips trailing dots.
 pub fn task(branch: &str) -> String {
-    let name: String = (branch.chars())
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
-                c
-            } else {
-                '-'
-            }
-        })
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+    let name: String = branch
+        .chars()
+        .map(|c| if ok(c) { c } else { '-' })
         .collect();
     name.trim_end_matches('.').into()
 }

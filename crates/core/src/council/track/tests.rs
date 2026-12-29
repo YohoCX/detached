@@ -575,3 +575,70 @@ fn a_path_with_glob_characters_maps_its_own_file_and_diff_settings_change_no_hun
     let mapped = map(&env, &t.repo, [&a, &b], "app/[id]/page.tsx", [10, 10]);
     assert_eq!(mapped.unwrap(), (Some((10, 10)), false));
 }
+
+#[test]
+fn renaming_a_file_keeps_open_findings_and_fails_matching_fix_rechecks() {
+    let mut t = Rounds::new();
+    let major = finding(
+        Severity::Major,
+        Class::Correctness,
+        "Wrong bound",
+        ("a.txt", 5, 5),
+    );
+    let head_r1 = t.sb.git(&t.repo, &["rev-parse", "HEAD"]);
+    t.round(&[(major.clone(), None)], true);
+
+    t.sb.git(&t.repo, &["mv", "a.txt", "moved.txt"]);
+    t.commit("moved.txt", &format!("top 1\ntop 2\n{}", lines(20)));
+    let head_moved = t.sb.git(&t.repo, &["rev-parse", "HEAD"]);
+
+    let env = t.sb.state.env();
+    assert_eq!(
+        map(&env, &t.repo, [&head_r1, &head_moved], "./a.txt", [5, 5]).unwrap(),
+        (Some((7, 7)), false)
+    );
+    assert!(brief::quote(&env, &t.repo, &head_r1, ".\\a.txt", 5, None, "line 5").is_ok());
+    let mapped = priors(&t.sb.state, &t.repo, TASK, &head_moved).unwrap();
+    assert_eq!(mapped.len(), 1);
+    assert!(!mapped[0].gone && !mapped[0].changed);
+    assert_eq!(mapped[0].finding.file, "moved.txt");
+    assert_eq!(
+        (mapped[0].finding.line, mapped[0].finding.end_line),
+        (7, Some(7))
+    );
+
+    t.round(&[], true);
+    let k = t.track();
+    assert_eq!(k.threads[0].marks[1], Some(Mark::NotRaised));
+    assert_eq!(k.threads[0].fate, Fate::Open);
+    assert!(!k.stops());
+
+    let moved = finding(
+        Severity::Major,
+        Class::Correctness,
+        "Wrong bound",
+        ("moved.txt", 7, 7),
+    );
+    let r3 = t.round(&[(moved, Some("Wrong bound"))], true);
+    let k = t.track();
+    assert_eq!(k.threads.len(), 1);
+    assert_eq!(
+        k.of(&r3, "f1-1").unwrap().1,
+        &Mark::StillOpen("f1-1".into())
+    );
+
+    let mut recheck = t.rounds().pop().unwrap().1;
+    recheck.ended = Some(End::Done {
+        gate: Some(record::Gate::Ship),
+    });
+    assert!(!crate::council::fix::passed(
+        &env, &t.repo, &head_r1, &major, &recheck
+    ));
+
+    t.sb.git(&t.repo, &["rm", "-q", "moved.txt"]);
+    t.sb.git(&t.repo, &["commit", "-qm", "delete moved"]);
+    t.round(&[], true);
+    let k = t.track();
+    assert_eq!(k.threads[0].marks[3], Some(Mark::Fixed));
+    assert_eq!(k.threads[0].fate, Fate::Fixed);
+}

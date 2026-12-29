@@ -673,3 +673,76 @@ everywhere!(
         me.sees_no("Six is too much");
     }
 );
+
+#[test]
+fn different_questions_appear_by_their_own_words_in_the_council_list() {
+    use detached_core::council::record::{End, Event, Of, Record, SCHEMA, Started, Subject};
+    use detached_core::council::run::{Over, Start, dir, task_of};
+
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        let repo_path = topic.set.members[0].path.clone();
+        let repo = Path::new(&repo_path);
+        let head = sb.git(repo, &["rev-parse", "HEAD"]);
+        for (i, text) in ["Как работает поиск?", "Почему падает тест?"]
+            .into_iter()
+            .enumerate()
+        {
+            let start = Start {
+                repo: repo_path.clone(),
+                branch: "retry".into(),
+                base: "main".into(),
+                mode: "dialectic".into(),
+                over: Over::Question(text.into()),
+                ..Default::default()
+            };
+            let task = task_of(&start);
+            let run = format!("dialectic-20261201-00000{i}");
+            let record = Record::create(&dir(&sb.state, repo, &task, &run).unwrap()).unwrap();
+            let started = Started {
+                subject: Subject {
+                    repo: repo_path.clone(),
+                    branch: "retry".into(),
+                    remote: false,
+                    base: "main".into(),
+                    base_sha: head.clone(),
+                    head_sha: head.clone(),
+                    of: Of::Question { text: text.into() },
+                },
+                mode: "dialectic".into(),
+                trusted: false,
+                seats: vec![],
+                prompts: Default::default(),
+                cli: None,
+                schema: SCHEMA,
+                limits: vec![],
+                priors: vec![],
+                untrusted: false,
+                budget: None,
+                codex: false,
+                ask: None,
+                depth: Default::default(),
+                lenses: vec![],
+                session: Some(topic.set.id.clone()),
+                who: Default::default(),
+            };
+            let at = 1_700_000_000_000 + (i as i64) * 1000;
+            record
+                .append(at, &Event::RunStarted(Box::new(started)))
+                .unwrap();
+            record
+                .append(at + 100, &Event::RunEnded(End::Done { gate: None }))
+                .unwrap();
+        }
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.sees("Как работает поиск?");
+    me.sees("Почему падает тест?");
+    me.press("Add a tool");
+    me.press("Council");
+    me.sees("Как работает поиск?");
+    me.sees("Почему падает тест?");
+    me.sees_no("question_---");
+}

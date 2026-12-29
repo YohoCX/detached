@@ -12,6 +12,14 @@ use tempfile::NamedTempFile;
 
 const LABEL: &str = "com.w-devs.detached.host";
 
+pub(crate) fn kickstart_args() -> [String; 3] {
+    [
+        "/bin/launchctl".into(),
+        "kickstart".into(),
+        format!("gui/{}/{LABEL}", os::uid()),
+    ]
+}
+
 fn login_file() -> Result<PathBuf> {
     let home = std::env::home_dir().ok_or_else(|| Error::Other("No home directory.".into()))?;
     Ok(home

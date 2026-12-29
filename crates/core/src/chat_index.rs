@@ -19,6 +19,8 @@ const HOMED: &str = ".chat-homes";
 pub struct Entry {
     #[serde(default)]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    with_mission: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,7 +109,9 @@ pub fn retry_pending(core: &AppState) {
 
 pub fn archive(core: &AppState, id: &str, archived: bool) -> Result<()> {
     edit(core, |all| {
-        all.entry(id.into()).or_default().archived = archived
+        let e = all.entry(id.into()).or_default();
+        e.archived = archived;
+        e.with_mission = false;
     })
     .map(drop)
 }
@@ -119,7 +123,7 @@ pub fn archive_session(
     folders: &[PathBuf],
 ) -> Result<()> {
     let roots = roots(folders);
-    archive_where(core, |e| {
+    archive_where(core, true, |e| {
         e.home
             .as_ref()
             .is_some_and(|h| h.workspace == workspace && h.session == session)
@@ -132,14 +136,14 @@ pub fn archive_paths(core: &AppState, folders: &[PathBuf]) -> Result<()> {
     if roots.is_empty() {
         return Ok(());
     }
-    archive_where(core, |e| {
+    archive_where(core, false, |e| {
         e.cwd.as_deref().is_some_and(|cwd| matches_any(cwd, &roots))
     })
 }
 
 pub fn archive_workspace(core: &AppState, workspace: &str, folders: &[PathBuf]) -> Result<()> {
     let roots = roots(folders);
-    archive_where(core, |e| {
+    archive_where(core, false, |e| {
         e.home.as_ref().is_some_and(|h| h.workspace == workspace)
             || e.cwd.as_deref().is_some_and(|cwd| matches_any(cwd, &roots))
     })
@@ -147,15 +151,21 @@ pub fn archive_workspace(core: &AppState, workspace: &str, folders: &[PathBuf]) 
 
 pub fn unarchive_session(core: &AppState, workspace: &str, session: &str) -> Result<()> {
     edit_when(core, |all| {
-        let mut changed = false;
-        for e in all.values_mut() {
-            if e.archived
+        let in_session = |e: &Entry| {
+            e.archived
                 && e.home
                     .as_ref()
                     .is_some_and(|h| h.workspace == workspace && h.session == session)
+        };
+        let marked = all.values().any(|e| in_session(e) && e.with_mission);
+        let mut changed = false;
+        for e in all.values_mut() {
+            if in_session(e)
+                && (!marked || e.with_mission)
                 && e.cwd.as_deref().is_none_or(|cwd| !cwd_gone(cwd))
             {
                 e.archived = false;
+                e.with_mission = false;
                 changed = true;
             }
         }
@@ -201,12 +211,13 @@ fn matches_any(cwd: &str, roots: &[(PathBuf, PathBuf)]) -> bool {
         .any(|(r, real_r)| raw.starts_with(r) || real.starts_with(real_r))
 }
 
-fn archive_where(core: &AppState, pred: impl Fn(&Entry) -> bool) -> Result<()> {
+fn archive_where(core: &AppState, with_mission: bool, pred: impl Fn(&Entry) -> bool) -> Result<()> {
     edit_when(core, |all| {
         let mut changed = false;
         for e in all.values_mut() {
             if !e.archived && pred(e) {
                 e.archived = true;
+                e.with_mission = with_mission;
                 changed = true;
             }
         }
@@ -324,6 +335,7 @@ pub fn deleted(core: &AppState, id: &str, provider: &str) -> Result<()> {
         if entry.owner.as_deref() == Some(provider) {
             entry.owner = None;
             entry.archived = false;
+            entry.with_mission = false;
         }
         if !entry.deleted_by.iter().any(|p| p == provider) {
             entry.deleted_by.push(provider.into());
@@ -565,5 +577,39 @@ mod tests {
 
         super::archive_paths(&sb.state, &[std::path::PathBuf::new()]).unwrap();
         assert!(!super::index(&sb.state)["w2"].archived);
+    }
+
+    #[test]
+    fn unarchive_session_keeps_chats_the_person_archived_earlier() {
+        let sb = Sandbox::new();
+        let wt = sb.path("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        let cwd = wt.to_str().unwrap();
+        let home = |session: &str| Home {
+            workspace: "w1".into(),
+            session: session.into(),
+            provider: Some("claude".into()),
+            ..Home::default()
+        };
+        for id in ["own", "live", "rearchived"] {
+            super::place(&sb.state, id, cwd, home("s1")).unwrap();
+        }
+        super::archive(&sb.state, "own", true).unwrap();
+
+        super::archive_session(&sb.state, "w1", "s1", std::slice::from_ref(&wt)).unwrap();
+        super::archive(&sb.state, "rearchived", false).unwrap();
+        super::archive(&sb.state, "rearchived", true).unwrap();
+
+        super::unarchive_session(&sb.state, "w1", "s1").unwrap();
+        let all = super::index(&sb.state);
+        assert!(!all["live"].archived);
+        assert!(all["own"].archived);
+        assert!(all["rearchived"].archived);
+
+        // Old data without a mission marker still brings all archived chats back.
+        super::place(&sb.state, "legacy", cwd, home("s-old")).unwrap();
+        super::archive(&sb.state, "legacy", true).unwrap();
+        super::unarchive_session(&sb.state, "w1", "s-old").unwrap();
+        assert!(!super::index(&sb.state)["legacy"].archived);
     }
 }

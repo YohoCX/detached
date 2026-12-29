@@ -39,7 +39,7 @@ pub(crate) mod tool;
 mod wsl;
 use env::env;
 use history::Place;
-use limits::limits;
+use limits::{TurnUsage, add_usage, limits, rejected_reset, result_usage};
 use tool::tool;
 #[cfg(test)]
 mod tests;
@@ -712,6 +712,8 @@ struct State {
     /// A result held for an unreplayed steer, and its hold's number.
     held: Option<(u64, Value)>,
     holds: u64,
+    /// Usage from earlier results of a steered turn.
+    spent: TurnUsage,
     initialized: bool,
     tools_lists: usize,
     reconnect_pending: bool,
@@ -808,6 +810,7 @@ impl backend::Session for Live {
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
         st.limit_reset = None;
+        st.spent = Default::default();
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
@@ -1275,6 +1278,7 @@ impl Client {
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
         st.limit_reset = None;
+        st.spent = Default::default();
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
@@ -1372,7 +1376,9 @@ impl Client {
             return;
         };
         let (_, ack) = st.steers.remove(i);
-        st.held = None;
+        if let Some((_, held)) = st.held.take() {
+            add_usage(&mut st.spent, result_usage(&held["usage"]));
+        }
         let cancelled = st.cancelled;
         drop(st);
         ack(SteerOutcome::Accepted);
@@ -1401,8 +1407,10 @@ impl Client {
         // The CLI runs a message it has not replayed as a turn of its own after this result.
         if !st.steers.is_empty() {
             st.holds += 1;
-            st.held = Some((st.holds, v.clone()));
             let (hold, me) = (st.holds, Arc::downgrade(self));
+            if let Some((_, prev)) = st.held.replace((hold, v.clone())) {
+                add_usage(&mut st.spent, result_usage(&prev["usage"]));
+            }
             thread::spawn(move || {
                 thread::sleep(WAIT);
                 if let Some(c) = me.upgrade() {
@@ -1420,6 +1428,7 @@ impl Client {
             began: false,
         });
         let cancelled = std::mem::take(&mut st.cancelled);
+        let mut usage = std::mem::take(&mut st.spent);
         let mut config = std::mem::take(&mut st.turn_config);
         let model = config
             .model
@@ -1434,7 +1443,8 @@ impl Client {
         if let Some(id) = before_limits {
             self.pending.lock().unwrap().remove(&id);
         }
-        let (tokens, cache_read, cache_write) = result_usage(&v["usage"]);
+        add_usage(&mut usage, result_usage(&v["usage"]));
+        let (tokens, cache_read, cache_write) = usage;
         let failed = v["is_error"] == true && v["subtype"] != "error_max_turns";
         let turn = if failed && !cancelled {
             Err(error::failure(v, limit_reset))
@@ -1454,17 +1464,13 @@ impl Client {
             })
         };
         let total_cost = v["total_cost_usd"].as_f64();
-        let turn_cost = total_cost
-            .filter(|c| c.is_finite() && *c >= 0.)
-            .map(|total| {
-                let mut st = self.state.lock().unwrap();
-                let delta = match st.last_cost {
-                    Some(prev) if total >= prev => total - prev,
-                    _ => total,
-                };
-                st.last_cost = Some(total);
-                delta
-            });
+        let turn_cost = total_cost.filter(|c| c.is_finite() && *c >= 0.).map(|t| {
+            let mut st = self.state.lock().unwrap();
+            match st.last_cost.replace(t) {
+                Some(prev) if t >= prev => t - prev,
+                _ => t,
+            }
+        });
         self.update(Update::TurnUsage {
             tokens,
             cache_read,
@@ -1613,29 +1619,6 @@ fn account(a: &Value) -> Account {
     }
 }
 
-fn rejected_reset(info: &Value) -> Option<u64> {
-    if info["status"] != "rejected" {
-        return None;
-    }
-    let regular = info["resetsAt"].as_u64();
-    let overage = info["overageResetsAt"].as_u64();
-    regular
-        .into_iter()
-        .chain(overage)
-        .filter(|&at| at != 0)
-        .min()?
-        .checked_mul(1000)
-}
-
-fn result_usage(usage: &Value) -> (Option<(u64, u64)>, Option<u64>, Option<u64>) {
-    let tokens = usage["input_tokens"]
-        .as_u64()
-        .zip(usage["output_tokens"].as_u64());
-    let cache_read = usage["cache_read_input_tokens"].as_u64();
-    let cache_write = usage["cache_creation_input_tokens"].as_u64();
-    (tokens, cache_read, cache_write)
-}
-
 /// A tool call's result: its status, and the end of what it printed for a command.
 fn result(b: &Value, bash: bool) -> Tool {
     let failed = b["is_error"] == true;
@@ -1666,12 +1649,6 @@ fn last(stderr: &str) -> String {
 /// A random v4 UUID.
 fn uuid() -> String {
     let x = backend::random();
-    format!(
-        "{}-{}-4{}-a{}-{}",
-        &x[..8],
-        &x[8..12],
-        &x[13..16],
-        &x[17..20],
-        &x[20..32]
-    )
+    let (a, b, c, d, e) = (&x[..8], &x[8..12], &x[13..16], &x[17..20], &x[20..32]);
+    format!("{a}-{b}-4{c}-a{d}-{e}")
 }

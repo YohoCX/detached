@@ -299,6 +299,14 @@ const EARLIER: &str = "\n\nBeside the finding is `earlier`: findings earlier rou
     finding is the same issue as, however worded, whatever its lens or class; leave it out when it \
     is none of them.";
 
+pub(super) fn git_path(file: &str) -> String {
+    let mut path = file.replace('\\', "/");
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.into();
+    }
+    path
+}
+
 /// Whether `quote` is in `file` at `sha` within a few lines of `line`..`end`; Err says why not. The
 /// blob is read raw, with no filter.
 pub fn quote(
@@ -310,7 +318,7 @@ pub fn quote(
     end: Option<u32>,
     quote: &str,
 ) -> std::result::Result<(), String> {
-    let spec = format!("{sha}:{}", file.trim_start_matches("./"));
+    let spec = format!("{sha}:{}", git_path(file));
     let out = runner::run(
         env,
         repo,

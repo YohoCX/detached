@@ -45,8 +45,16 @@ fn an_mr_s_issue_s_document_s_or_question_s_task_is_never_a_branch_s() {
     };
     let (mr, issue) = (of(Over::Mr(7)), of(Over::Issue(7)));
     let doc = of(Over::Document("PLAN.md".into()));
-    let q = of(Over::Question("Why? ".repeat(20)));
-    assert_eq!(q, format!("question_{}", "Why--".repeat(8)));
+    let text = "Why? ".repeat(20);
+    let q = of(Over::Question(text.clone()));
+    assert_eq!(
+        q,
+        format!(
+            "question_{}-{}",
+            "Why--".repeat(8),
+            &crate::hash::sha256_hex(&text)[..8]
+        )
+    );
     for branch in [
         "mr-7",
         "mr/7",
@@ -71,13 +79,18 @@ fn a_task_s_name_never_ends_in_a_dot_or_a_space() {
             ..Start::default()
         })
     };
-    assert_eq!(q("Is it done. Or is it?"), "question_Is-it-done.-Or-is-it-");
-    assert_eq!(q("Keep x one..."), "question_Keep-x-one");
+    let hashed = |prefix: &str, text: &str| {
+        format!("question_{prefix}-{}", &crate::hash::sha256_hex(text)[..8])
+    };
+    assert_eq!(q("alpha"), "question_alpha");
     assert_eq!(
-        q(&format!("{}. and more", "a".repeat(39))),
-        format!("question_{}", "a".repeat(39))
+        q("Is it done. Or is it?"),
+        hashed("Is-it-done.-Or-is-it-", "Is it done. Or is it?")
     );
-    assert_eq!(q("x "), "question_x-");
+    assert_eq!(q("Keep x one..."), hashed("Keep-x-one", "Keep x one..."));
+    let long = format!("{}. and more", "a".repeat(39));
+    assert_eq!(q(&long), hashed(&"a".repeat(39), &long));
+    assert_eq!(q("x "), hashed("x-", "x "));
     assert_eq!(task("PLAN."), "PLAN");
 }
 
@@ -537,4 +550,25 @@ fn a_cancel_stops_a_prepare_waiting_on_its_probe_before_any_tree() {
     ended.store(true, SeqCst);
     assert!(matches!(r, Err(Error::Cancelled)));
     assert!(!tree::trusted_root(&sb.state, "run").exists());
+}
+
+#[test]
+fn different_questions_get_distinct_tasks() {
+    let q = |text: &str| {
+        task_of(&Start {
+            over: Over::Question(text.into()),
+            ..Start::default()
+        })
+    };
+    let (ru1, ru2) = (q("Как работает поиск?"), q("Почему падает тест?"));
+    assert_ne!(ru1, ru2);
+    assert_eq!(ru1, q("Как работает поиск?"));
+    let prefix = "a".repeat(40);
+    assert_ne!(q(&format!("{prefix} one")), q(&format!("{prefix} two")));
+    assert_ne!(q("Should it stay?"), q("Should it stay!"));
+    for name in [&ru1, &ru2] {
+        assert!(name.starts_with("question_"), "{name}");
+        assert!(!name.ends_with('.') && !name.ends_with(' '), "{name}");
+        assert_ne!(task(name), name.as_str());
+    }
 }
