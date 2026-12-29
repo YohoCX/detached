@@ -405,3 +405,29 @@ fn what_is_written_without_the_line_is_saved_once_it_is_back() {
     me.sees_no("not saved");
     holds(me, "notes.txt", "My own one\n");
 }
+
+everywhere!(what_is_not_saved_outlives_a_crash, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    writes_into(me, "notes.txt", "My ");
+    me.waits(2);
+    me.types("own ");
+    me.key("backspace");
+    me.waits(2);
+    me.falls_over();
+    holds(me, "notes.txt", "one\n");
+    me.goes_to("Repositories");
+    me.press("api");
+    me.sees("notes.txt, not saved");
+    me.finds_written("My ownone");
+    me.key("secondary-w");
+    me.press("Discard");
+    me.sees("Pick a file in the tree.");
+    me.waits(2);
+    me.falls_over();
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("notes.txt");
+    me.finds_written("one");
+    me.sees_no("not saved");
+});

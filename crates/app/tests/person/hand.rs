@@ -533,12 +533,24 @@ impl Person {
         self.opens(next);
     }
 
+    /// The app falls over, and is started again over the same disk.
+    pub fn falls_over(&mut self) {
+        let next = self.ends(false);
+        self.opens(next);
+    }
+
     /// Closes the app; gives where the next one opens.
     pub fn closes(&mut self) -> TestAppContext {
+        self.ends(true)
+    }
+
+    fn ends(&mut self, quits: bool) -> TestAppContext {
         let next = self.cx.new_app();
         let (window, core) =
             (self.cx).update(|window, cx| (window.window_handle(), kernel::core(cx).clone()));
-        self.cx.quit();
+        if quits {
+            self.cx.quit();
+        }
         self.cx.cx.update(kernel::end);
         while !core.ops.idle() {
             let tick = next.executor().timer(Duration::from_millis(5));

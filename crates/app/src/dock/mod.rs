@@ -23,7 +23,6 @@ pub(crate) use chats::{
 pub(crate) use closing::{close_chat, close_chat_later, close_docs_where, remove_doc, running};
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
-pub(crate) use drafts::pending_drafts;
 use drafts::save_drafts;
 pub(crate) use file_tabs::{close_other_files, file, files, move_file, select_file};
 use held::Held;
@@ -96,12 +95,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     all.extend(panes::register(cx).into_iter().chain([skin::register(cx)]));
     cx.on_app_quit(|cx| {
         each::<Layouts>(cx, save_current);
-        let done = save_drafts(cx);
-        async move {
-            if let Some(done) = done {
-                let _ = done.await;
-            }
-        }
+        save_drafts(cx);
+        std::future::ready(())
     })
     .detach();
     all.push(actions::register(cx, "app.quit", |_, cx| quit(cx)));
@@ -204,7 +199,7 @@ fn let_go(scope: Option<&ScopeId>, cx: &mut App) {
         .map(|(key, _)| key.clone())
         .collect();
     if !keys.is_empty() {
-        let _ = save_drafts(cx);
+        save_drafts(cx);
     }
     for key in keys {
         persist_key(&key, cx);

@@ -1,5 +1,7 @@
 //! The viewer's editable code buffer, drafts and disk-conflict diff.
 
+mod kept;
+
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
@@ -52,7 +54,9 @@ pub(super) struct Code {
     edit: Option<bool>,
     dirty: bool,
     saving: bool,
-    kept: Option<Draft>,
+    _keep: Task<()>,
+    /// The last write of the draft failed, and the person was told.
+    not_kept: bool,
     disk: Option<String>,
     external: Option<Option<String>>,
     compare: Option<Entity<DiffState>>,
@@ -89,7 +93,8 @@ impl Code {
             edit: None,
             dirty: false,
             saving: false,
-            kept: None,
+            _keep: Task::ready(()),
+            not_kept: false,
             disk: None,
             external: None,
             compare: None,
@@ -215,39 +220,24 @@ impl Code {
     fn compare_with_disk(&mut self, cx: &mut Context<Self>) {
         let disk = self.external.as_ref().unwrap_or(&self.disk).as_deref();
         let text = self.editor.read(cx).text();
-        self.dirty = disk.is_none_or(|disk| {
+        let dirty = disk.is_none_or(|disk| {
             (text.len() != disk.len() || *text != disk)
                 && format_text(disk, &text.to_string()) != disk
         });
-        if !self.dirty {
-            self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
-            self.compare = None;
+        let was = std::mem::replace(&mut self.dirty, dirty);
+        if dirty {
+            return self.keep_draft(cx);
+        }
+        self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
+        self.compare = None;
+        // The text was only read, and a draft on disk may be about to come.
+        if was {
             self.remove_draft(cx).detach();
         }
     }
 
     pub(super) fn unsaved(&self) -> bool {
         self.dirty || self.saving
-    }
-
-    pub(super) fn draft(&self, cx: &App) -> Option<Draft> {
-        self.dirty.then(|| Draft {
-            text: self.text(cx),
-            base: self.disk.clone(),
-        })
-    }
-
-    fn draft_key(&self) -> Option<detached_core::drafts::Key> {
-        let (scope, source) = self.file.as_ref()?;
-        Some(scope.id().draft_key(source.draft_path()?))
-    }
-
-    fn remove_draft(&mut self, cx: &App) -> Task<()> {
-        let (Some(key), Some(draft)) = (self.draft_key(), self.kept.take()) else {
-            return Task::ready(());
-        };
-        let data_dir = kernel::core(cx).data_dir.clone();
-        blocking::run(cx, move || key.remove(&data_dir, &draft))
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -321,7 +311,11 @@ impl Code {
                         say_save_error(e, cx);
                     }
                     cx.notify();
-                    (result.is_ok() && !c.dirty).then(|| c.remove_draft(cx))
+                    if c.dirty {
+                        c.keep_draft(cx);
+                        return None;
+                    }
+                    result.is_ok().then(|| c.remove_draft(cx))
                 });
                 if let Ok(Some(remove)) = update {
                     remove.await;
@@ -373,7 +367,6 @@ impl Code {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.kept = Some(draft.clone());
         if let Some(Some(disk)) = observed
             && Self::matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
         {

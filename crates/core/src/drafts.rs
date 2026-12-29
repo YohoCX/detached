@@ -1,4 +1,4 @@
-//! Unsaved edits kept across an unprompted quit, keyed by workspace and path.
+//! Unsaved edits kept while they are written, keyed by workspace and path.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,18 +18,6 @@ pub struct Draft {
     pub base: Option<String>,
 }
 
-fn normalize(path: &Path) -> PathBuf {
-    if let Ok(p) = os::canonical(path) {
-        return p;
-    }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(parent) = os::canonical(parent)
-    {
-        return parent.join(name);
-    }
-    path.to_path_buf()
-}
-
 #[derive(Clone)]
 pub struct Key {
     scope: String,
@@ -45,7 +33,7 @@ impl Key {
     /// The file under the path that finds its draft once its folder is gone.
     pub fn file(&self) -> PathBuf {
         match self.local {
-            true => normalize(&self.path),
+            true => os::real(&self.path),
             false => self.path.clone(),
         }
     }
@@ -59,7 +47,7 @@ impl Key {
         let _guard = DRAFTS.lock().unwrap_or_else(|e| e.into_inner());
         let file = self.slot(data_dir);
         if self.local && !file.exists() {
-            let old = slot(data_dir, &normalize(&self.path).to_string_lossy());
+            let old = slot(data_dir, &self.file().to_string_lossy());
             let _ = fs::rename(old, &file);
         }
         read(&file)
@@ -72,12 +60,9 @@ impl Key {
         crate::store::atomic(&file, &serde_json::to_vec(draft)?)
     }
 
-    pub fn remove(&self, data_dir: &Path, draft: &Draft) {
+    pub fn remove(&self, data_dir: &Path) {
         let _guard = DRAFTS.lock().unwrap_or_else(|e| e.into_inner());
-        let file = self.slot(data_dir);
-        if read(&file).as_ref() == Some(draft) {
-            let _ = fs::remove_file(file);
-        }
+        let _ = fs::remove_file(self.slot(data_dir));
     }
 }
 
@@ -118,16 +103,18 @@ mod tests {
         key.save(&data, &second).unwrap();
         assert_eq!(key.load(&data).as_ref(), Some(&second));
 
-        key.remove(&data, &second);
+        key.remove(&data);
         assert_eq!(key.load(&data), None);
-        key.remove(&data, &second);
+        key.remove(&data);
     }
 
     #[test]
     fn matches_a_draft_even_after_the_file_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let file = dir.path().join("gone.txt");
+        let folder = dir.path().join("trees/topic");
+        let file = folder.join("gone.txt");
+        fs::create_dir_all(&folder).unwrap();
         fs::write(&file, "orig").unwrap();
         let key = Key::new("local".into(), file.clone(), true);
         let draft = Draft {
@@ -136,6 +123,8 @@ mod tests {
         };
         key.save(&data, &draft).unwrap();
         fs::remove_file(&file).unwrap();
+        assert_eq!(key.load(&data).as_ref(), Some(&draft));
+        fs::remove_dir_all(dir.path().join("trees")).unwrap();
         assert_eq!(key.load(&data), Some(draft));
     }
 
@@ -146,7 +135,7 @@ mod tests {
         let file = dir.path().join("notes.txt");
         fs::write(&file, "local").unwrap();
         fs::create_dir_all(data.join("drafts")).unwrap();
-        let old = slot(&data, &normalize(&file).to_string_lossy());
+        let old = slot(&data, &os::real(&file).to_string_lossy());
         fs::write(old, r#"{"text":"edited","base":"local"}"#).unwrap();
 
         let local = Key::new("local workspace".into(), file.clone(), true);
@@ -161,8 +150,9 @@ mod tests {
         };
         home.save(&data, &remote).unwrap();
         assert_eq!(other.load(&data), None);
-        home.remove(&data, &legacy);
         assert_eq!(home.load(&data), Some(remote));
+        home.remove(&data);
+        assert_eq!(home.load(&data), None);
         assert_eq!(local.load(&data), Some(legacy));
     }
 
