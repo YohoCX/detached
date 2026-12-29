@@ -19,7 +19,7 @@ use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity};
 
-use crate::activity::{Activity, Level, Notice, ToastAction};
+use crate::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 use crate::blocking;
 use crate::calls::{CouncilRef, ScopeId};
 use crate::doc::Doc;
@@ -513,8 +513,15 @@ impl Council {
                 round: self.run.clone(),
             },
         };
+        // What it found waits on Home, which tells of it.
+        let signal = match ending {
+            Some(Ending::Failed) => Some(ToastSignal::Fail),
+            _ if self.state.findings.is_empty() => Some(ToastSignal::Ready),
+            _ => None,
+        };
         let notice = Notice {
             level,
+            signal,
             title: text,
             action: Some(("Open Council".into(), open)),
             ..Notice::default()

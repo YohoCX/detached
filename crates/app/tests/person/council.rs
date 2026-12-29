@@ -171,7 +171,14 @@ fn a_council_one_began_tells_that_it_ended_wherever_one_is() {
     me.key("secondary-o");
     me.press_line("Other");
     me.sees("Add a repository");
+    common::start_alerts(&mut me.cx, false);
+    me.looks_away();
     std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    common::wait_until(&mut me.cx, |cx| {
+        let told = cx.shown_system_notifications();
+        told.iter().any(|n| n.title.contains("ended"))
+    });
+    me.cx.update(|w, _| w.activate_window());
     me.press("Open Council");
     me.sees("Nothing found in this round.");
 }
