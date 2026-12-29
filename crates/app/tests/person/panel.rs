@@ -517,7 +517,6 @@ everywhere!(agents_say_what_they_use_and_one_is_stopped, |place| {
     me.sees(if cfg!(windows) { "not known" } else { "Memory" });
     me.sees("Index the files waits");
     me.press_by("Lead", "Stop");
-    me.press("Stop all");
     me.sees("stopped");
     me.sees("Index the files to Retry payments");
     me.sees("The worker stopped before it completed");

@@ -31,6 +31,49 @@ pub(crate) fn tell(view: &AnyView, seen: bool, cx: &mut App) {
         .try_global::<Handlers>()
         .and_then(|h| h.0.get(&view.entity_type()).cloned());
     if let Some(handler) = handler {
-        handler(view, seen, cx);
+        let view = view.clone();
+        // deferred so telling a view never re-enters one that is mid-update
+        cx.defer(move |cx| handler(&view, seen, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext, Empty, IntoElement, Render, TestAppContext, Window};
+
+    use super::*;
+
+    struct Sample {
+        seen: bool,
+    }
+
+    impl Sample {
+        fn set_seen(&mut self, seen: bool, _: &mut Context<Self>) {
+            self.seen = seen;
+        }
+    }
+
+    impl Render for Sample {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+
+    #[gpui_kit::test]
+    fn telling_a_view_while_it_updates_does_not_reenter_it(cx: &mut TestAppContext) {
+        let view = cx.update(|cx| {
+            on::<Sample>(Sample::set_seen, cx);
+            cx.new(|_| Sample { seen: true })
+        });
+        let any: AnyView = view.clone().into();
+        cx.update(|cx| view.update(cx, |_, cx| tell(&any, false, cx)));
+        assert!(!cx.read(|cx| view.read(cx).seen));
+        cx.update(|cx| {
+            view.update(cx, |_, cx| {
+                tell(&any, false, cx);
+                tell(&any, true, cx);
+            });
+        });
+        assert!(cx.read(|cx| view.read(cx).seen));
     }
 }
