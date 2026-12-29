@@ -341,6 +341,17 @@ impl DocTab {
     pub(crate) fn archived(&self) -> bool {
         self.archived
     }
+
+    pub(crate) fn close_blocked(&self, cx: &App) -> Option<String> {
+        if self.archived {
+            return None;
+        }
+        let scope = ScopeId {
+            machine: self.machine.clone(),
+            workspace: self.workspace.clone().unwrap_or_default(),
+        };
+        self.kind.close_blocked(&self.doc, &scope, cx)
+    }
 }
 
 pub fn load(state: &PanelState, cx: &mut App) -> Option<Arc<dyn PanelView>> {
@@ -402,16 +413,6 @@ impl Render for DocTab {
                 d.child(div().p(space::MD).child(small(message).dim().wraps()))
             })
             .children(self.view.clone())
-    }
-    pub(crate) fn close_blocked(&self, cx: &App) -> Option<String> {
-        if self.archived {
-            return None;
-        }
-        let scope = ScopeId {
-            machine: self.machine.clone(),
-            workspace: self.workspace.clone().unwrap_or_default(),
-        };
-        self.kind.close_blocked(&self.doc, &scope, cx)
     }
 }
 

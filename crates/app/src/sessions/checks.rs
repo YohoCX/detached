@@ -161,7 +161,7 @@ fn job(id: String, repo: &str, check: &Check, cx: &App) -> ListRow {
         .aside(aside(&check.job.status, check.job.duration))
 }
 
-fn acceptance_run<'a>(cx: &'a App) -> Option<&'a kernel::workset::acceptance::Run> {
+fn acceptance_run(cx: &App) -> Option<&kernel::workset::acceptance::Run> {
     let w = Workspace::get(cx);
     kernel::workset::acceptance::peek(cx, w.scope().id(), w.session_id())
 }
