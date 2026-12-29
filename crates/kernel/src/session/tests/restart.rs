@@ -375,3 +375,79 @@ fn a_turn_to_be_tried_again_is_tried_after_a_restart(cx: &mut TestAppContext) {
         assert_eq!(s.retries, 0);
     });
 }
+
+#[gpui::test]
+fn a_waiting_chat_reopens_after_its_tab_was_reused(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    let at = detached_core::os::now_ms() / 1000 + 600;
+    send(&chat, &format!("limited-until {at}"), cx);
+    wait_until(cx, |cx| {
+        let run = chat.read(cx).current().unwrap();
+        run.read(cx).resume_at == Some(at * 1000)
+    });
+    assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+    wait_until(cx, |_| {
+        detached_core::chat_index::index(&f.core)
+            .get(&id)
+            .is_some_and(|e| e.home.is_some())
+    });
+    let home = detached_core::chat_index::index(&f.core)
+        .get(&id)
+        .and_then(|e| e.home.clone())
+        .unwrap();
+    // Another conversation takes tab 0, clearing `id`'s `home.tab`.
+    detached_core::chat_index::place(&f.core, "other-tab-0", &f.repo, home).unwrap();
+
+    // First restart: tab 0 restores before `open_waiting` finishes and must not clobber `id`.
+    restart(&chat, cx);
+    let tab0 = restored(&f, cx);
+    let reopened_chat = |cx: &App| {
+        chat::locals(cx)
+            .find(|c| c.read(cx).conversation(cx) == Some(id.as_str()))
+            .cloned()
+    };
+    wait_until(cx, |cx| reopened_chat(cx).is_some());
+    let reopened = cx.read(reopened_chat).unwrap();
+    wait_until(cx, |cx| {
+        reopened.read(cx).current().is_some_and(|s| {
+            let s = s.read(cx);
+            s.state == State::Idle && s.resume_at == Some(at * 1000)
+        })
+    });
+    assert!(tab0.read_with(cx, |c, cx| c.queued(cx).is_empty()));
+    assert_eq!(
+        reopened.read_with(cx, |c, cx| c.queued(cx).join("")),
+        "say later"
+    );
+
+    // Second restart: tab 1 is reused and not restored, so `open_waiting` moves the queue itself.
+    let slot = reopened.read_with(cx, |c, _| c.number);
+    wait_until(cx, |_| {
+        detached_core::chat_index::index(&f.core)
+            .get(&id)
+            .and_then(|e| e.home.as_ref())
+            .and_then(|h| h.tab)
+            == Some(slot)
+    });
+    let home = detached_core::chat_index::index(&f.core)
+        .get(&id)
+        .and_then(|e| e.home.clone())
+        .unwrap();
+    detached_core::chat_index::place(&f.core, "other-tab-1", &f.repo, home).unwrap();
+    restart(&reopened, cx);
+    wait_until(cx, |cx| reopened_chat(cx).is_some());
+    let again = cx.read(reopened_chat).unwrap();
+    wait_until(cx, |cx| {
+        again.read(cx).current().is_some_and(|s| {
+            let s = s.read(cx);
+            s.state == State::Idle && s.resume_at == Some(at * 1000)
+        })
+    });
+    assert_eq!(
+        again.read_with(cx, |c, cx| c.queued(cx).join("")),
+        "say later"
+    );
+}

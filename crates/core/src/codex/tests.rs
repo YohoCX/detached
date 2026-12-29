@@ -1295,3 +1295,66 @@ fn invalid_utf8_in_codex_output_does_not_end_the_session() {
     assert_eq!(turn(&rx).0, "still alive");
     close(session, &rx);
 }
+
+#[test]
+fn duplicate_questions_keep_distinct_answers_by_id() {
+    use std::collections::BTreeMap;
+
+    let params = json!({
+        "itemId": "ask-1",
+        "questions": [
+            {
+                "id": "bad",
+                "question": "Which target?",
+                "options": []
+            },
+            {
+                "id": "q1",
+                "header": "First",
+                "question": "Which target?",
+                "options": [{"label": "A", "description": ""}]
+            },
+            {
+                "id": "q2",
+                "header": "Second",
+                "question": "Which target?",
+                "options": [{"label": "B", "description": ""}]
+            },
+            {
+                "id": "q3",
+                "header": "Third",
+                "question": "Which target? (2)",
+                "options": [{"label": "C", "description": ""}]
+            }
+        ]
+    });
+    let ask = super::wire::ask("item/tool/requestUserInput", &params, None).unwrap();
+    let labels: Vec<_> = ask.questions.iter().map(|q| q.question.clone()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Which target?",
+            "Which target? (2)",
+            "Which target? (2) (2)"
+        ]
+    );
+    let picked: BTreeMap<String, String> = labels
+        .into_iter()
+        .zip(["A", "B", "C"].map(String::from))
+        .collect();
+    let reply = super::wire::answer(
+        "item/tool/requestUserInput",
+        &params,
+        Answer::Answers(picked),
+    );
+    assert_eq!(
+        reply,
+        json!({
+            "answers": {
+                "q1": {"answers": ["A"]},
+                "q2": {"answers": ["B"]},
+                "q3": {"answers": ["C"]}
+            }
+        })
+    );
+}

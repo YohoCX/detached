@@ -84,9 +84,13 @@ pub(super) enum PaneEvent {
     Close,
 }
 
+struct Running {
+    mark: Option<MarkId>,
+    waiting: Option<String>,
+}
+
 enum Now {
     Still,
-    Runs { waiting: Option<String> },
     Failed(SharedString),
 }
 
@@ -145,6 +149,8 @@ impl Shown {
 pub(super) struct ResultPane {
     file: Option<FileKey>,
     mark: Option<MarkId>,
+    running: Option<Running>,
+    follow: bool,
     now: Now,
     shown: Option<Shown>,
     part: usize,
@@ -157,15 +163,23 @@ impl ResultPane {
         Self {
             file: None,
             mark: None,
+            running: None,
+            follow: false,
             now: Now::Still,
             shown: None,
             part: 0,
         }
     }
 
+    fn running_here(&self) -> Option<&Running> {
+        self.running.as_ref().filter(|run| run.mark == self.mark)
+    }
+
     /// Shows the latest result of `file`, if there is one.
     pub(super) fn open(&mut self, file: FileKey, cx: &mut Context<Self>) -> bool {
         self.file = Some(file);
+        self.running = None;
+        self.follow = false;
         self.now = Now::Still;
         let latest = self.results(cx).last().map(|(mark, _)| mark.clone());
         self.show(latest, cx);
@@ -173,40 +187,67 @@ impl ResultPane {
     }
 
     pub(super) fn start(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
-        self.now = Now::Runs { waiting: None };
-        self.show(mark, cx);
+        self.follow = true;
+        self.step(mark, cx);
+    }
+
+    /// Moves the running mark to a step of the current run, showing it while still followed.
+    pub(super) fn step(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
+        self.running = Some(Running {
+            mark: mark.clone(),
+            waiting: None,
+        });
+        if self.follow {
+            self.now = Now::Still;
+            self.show(mark, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn wait(&mut self, question: Option<String>, cx: &mut Context<Self>) {
-        if let Now::Runs { waiting } = &mut self.now
-            && *waiting != question
+        if let Some(run) = &mut self.running
+            && run.waiting != question
         {
-            *waiting = question;
+            run.waiting = question;
             cx.notify();
         }
     }
 
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        self.running = None;
+        self.follow = false;
         self.now = Now::Still;
         cx.notify();
     }
 
     pub(super) fn finish(&mut self, outcome: Result<RunResult>, cx: &mut Context<Self>) {
+        let ran = self.running.take().and_then(|run| run.mark);
+        let same = ran == self.mark;
         match outcome {
             Ok(result) => {
-                self.now = Now::Still;
-                let mark = self.mark.clone();
-                if let (Some(file), Some(mark)) = (&self.file, &mark) {
+                if let (Some(file), Some(mark)) = (&self.file, &ran) {
                     let all = &mut cx.default_global::<Results>().0;
                     let all = all.entry(file.clone()).or_default();
                     all.retain(|(other, _)| other != mark);
                     all.push((mark.clone(), Rc::new(result)));
                 }
-                self.show(mark, cx);
+                if same {
+                    self.now = Now::Still;
+                    self.show(ran, cx);
+                } else {
+                    cx.notify();
+                }
             }
-            Err(Error::Cancelled) => self.stop(cx),
+            Err(Error::Cancelled) => {
+                if same {
+                    self.now = Now::Still;
+                }
+                cx.notify();
+            }
             Err(error) => {
                 self.now = Now::Failed(error.to_string().into());
+                self.mark = ran;
                 self.shown = None;
                 cx.notify();
             }
@@ -230,10 +271,9 @@ impl ResultPane {
     }
 
     pub(super) fn pick(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
-        if !matches!(self.now, Now::Runs { .. }) {
-            self.now = Now::Still;
-            self.show(mark, cx);
-        }
+        self.follow = self.running.as_ref().is_some_and(|run| run.mark == mark);
+        self.now = Now::Still;
+        self.show(mark, cx);
     }
 
     fn show(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
@@ -246,11 +286,19 @@ impl ResultPane {
     }
 
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let runs = matches!(self.now, Now::Runs { .. });
+        let runs = self.running_here().is_some();
         let (title, state) = self.state(cx);
         let mut marks: Vec<_> = self.results(cx).iter().map(|(m, _)| m.clone()).collect();
-        if let Some(mark) = self.mark.clone().filter(|mark| !marks.contains(mark)) {
-            marks.push(mark);
+        for mark in [
+            self.running.as_ref().and_then(|run| run.mark.clone()),
+            self.mark.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !marks.contains(&mark) {
+                marks.push(mark);
+            }
         }
         let picked = marks.iter().position(|m| Some(m) == self.mark.as_ref());
         let labels: Vec<_> = marks.iter().map(MarkId::label).collect();
@@ -258,7 +306,7 @@ impl ResultPane {
         let of = (!marks.is_empty()).then(|| {
             select("plugin.result.mark", "Result of", labels)
                 .picked(picked)
-                .disabled(runs || marks.len() < 2)
+                .disabled(marks.len() < 2)
                 .on_pick(move |ix, _, cx| {
                     let mark = marks.get(ix).cloned();
                     pane.update(cx, |p, cx| p.pick(mark, cx));
@@ -309,9 +357,13 @@ impl ResultPane {
             (title.into(), spinner.into_any_element())
         };
         let done = |title: SharedString, tone, word| (title, dot(tone, word).into_any_element());
+        if let Some(run) = self.running_here() {
+            return match run.waiting {
+                Some(_) => spins("Waiting for the owner", Tone::Waits),
+                None => spins("Running…", Tone::Runs),
+            };
+        }
         match (&self.now, &self.shown) {
-            (Now::Runs { waiting: Some(_) }, _) => spins("Waiting for the owner", Tone::Waits),
-            (Now::Runs { waiting: None }, _) => spins("Running…", Tone::Runs),
             (Now::Failed(_), _) => done("Failed".into(), Tone::Bad, "Failed"),
             (Now::Still, None) => ("Result".into(), div().into_any_element()),
             (Now::Still, Some(shown)) => {
@@ -324,10 +376,11 @@ impl ResultPane {
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let place = div().flex_1().min_w_0().min_h_0();
         let picked = self.part;
+        let runs = self.running_here().is_some();
         let Some(shown) = &mut self.shown else {
-            return match self.now {
-                Now::Runs { .. } => place.child(empty("Running…")).into_any_element(),
-                _ => place.into_any_element(),
+            return match runs {
+                true => place.child(empty("Running…")).into_any_element(),
+                false => place.into_any_element(),
             };
         };
         let strip = (shown.parts.len() > 1).then(|| {
@@ -375,20 +428,19 @@ impl ResultPane {
 
 impl Render for ResultPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = match &self.now {
-            Now::Runs {
-                waiting: Some(question),
-            } => Some(
+        let waiting = self.running_here().and_then(|run| run.waiting.as_deref());
+        let bar = match (waiting, &self.now) {
+            (Some(question), _) => Some(
                 banner(
                     "plugin.result.waiting",
                     format!("Waiting for the owner: {question}"),
                 )
                 .tone(Tone::Waits),
             ),
-            Now::Failed(error) => {
+            (None, Now::Failed(error)) => {
                 Some(banner("plugin.result.error", error.clone()).tone(Tone::Bad))
             }
-            _ => None,
+            (None, Now::Still) => None,
         };
         column()
             .id("plugin.result")

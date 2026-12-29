@@ -1,5 +1,7 @@
 //! Opens a conversation that no chat shows, in the place the index gives it.
 
+use std::path::Path;
+
 use detached_core::adapters::{self, Provider};
 use detached_core::chat_index::{self, Home};
 use detached_core::sessions;
@@ -44,12 +46,18 @@ fn place(core: &AppState, id: &str) -> Option<Place> {
     } else if let Some((ws, set)) = sessions::chat_owner(core, &cwd) {
         (ws.to_owned(), set.to_owned())
     } else {
+        let real_cwd = detached_core::os::real(Path::new(&cwd));
         let mut owners = settings.workspaces.iter().flat_map(|ws| {
             sessions::list(core, &ws.id)
                 .into_iter()
                 .flat_map(|l| l.sets)
                 .filter(|s| {
-                    s.visible() && s.members.iter().any(|m| m.state.usable() && m.path == cwd)
+                    s.visible()
+                        && s.members.iter().any(|m| {
+                            m.state.usable()
+                                && (m.path == cwd
+                                    || detached_core::os::real(Path::new(&m.path)) == real_cwd)
+                        })
                 })
                 .map(|s| (ws.id.clone(), s.id))
         });
@@ -105,9 +113,12 @@ pub(super) fn open_waiting(cx: &App, id: String) {
         cx,
         id,
         |_, _| true,
-        |chat, _, _, _, cx| {
-            chat.rebind(cx);
-            chat.take_back(cx);
+        |chat, provider, id, _, cx| {
+            if !chat.shows(&id, cx) {
+                chat.open_past(provider, id, cx);
+            } else {
+                chat.take_back(cx);
+            }
         },
     );
 }

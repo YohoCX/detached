@@ -259,6 +259,7 @@ impl Chat {
     }
 
     pub(super) fn keep(&mut self, cx: &mut App) {
+        self.shelve_foreign(cx);
         let key = self.ui_key(QUEUE);
         // What the last run left is not overwritten before it is read.
         self.kept.taken |= ui_state::value(&key, cx).is_none();
@@ -342,10 +343,57 @@ impl Chat {
         true
     }
 
+    /// Moves a queue saved for another conversation off this tab onto that conversation's shelf.
+    fn shelve_foreign(&self, cx: &mut App) {
+        if self.is_mirror() {
+            return;
+        }
+        let own = self.ui_key(QUEUE);
+        let Some(value) = ui_state::value(&own, cx).cloned() else {
+            return;
+        };
+        let Some(other) = value.get("conversation").and_then(Value::as_str) else {
+            return;
+        };
+        if self.conversation(cx) == Some(other) {
+            return;
+        }
+        let shelf = self.shelf(QUEUE, other);
+        forget(&shelf, cx);
+        ui_state::remove(&own, cx);
+        ui_state::set(&shelf, value, cx);
+    }
+
+    /// Moves a queue saved under another tab number when this conversation reopened on a new tab.
+    fn take_moved(&self, cx: &mut App) -> bool {
+        if self.is_mirror() {
+            return false;
+        }
+        let own = self.ui_key(QUEUE);
+        let id = self.conversation(cx);
+        let Some(id) = id.filter(|_| ui_state::value(&own, cx).is_none()) else {
+            return false;
+        };
+        let prefix = self.scope.ui_key(QUEUE, &[""]);
+        let from = ui_state::values(cx).find_map(|(key, value)| {
+            (key.starts_with(&prefix)
+                && *key != own
+                && value.get("conversation").and_then(Value::as_str) == Some(id))
+            .then(|| (key.clone(), value.clone()))
+        });
+        let Some((from, value)) = from else {
+            return false;
+        };
+        ui_state::remove(&from, cx);
+        ui_state::set(&own, value, cx);
+        true
+    }
+
     /// Brings back what waited when the app closed or the conversation went to History; a chat that
     /// was to go on by itself opens.
     pub(super) fn take_back(&mut self, cx: &mut Context<Self>) {
-        let back = self.take_down(QUEUE, cx);
+        self.shelve_foreign(cx);
+        let back = self.take_down(QUEUE, cx) || self.take_moved(cx);
         if self.is_mirror() || (std::mem::replace(&mut self.kept.taken, true) && !back) {
             return;
         }

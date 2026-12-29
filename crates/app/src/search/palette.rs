@@ -370,6 +370,7 @@ impl Palette {
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
+                    this.recent_load = None;
                     this.recent = recent;
                     cx.notify();
                 });
@@ -448,6 +449,7 @@ impl Palette {
                 if this.seq != seq {
                     return;
                 }
+                this.file_load = None;
                 let found = found.unwrap_or_else(|error| {
                     kernel::activity::say(error.to_string(), true, cx);
                     vec![]

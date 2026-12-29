@@ -76,7 +76,7 @@ pub(super) struct Finder {
     marks: RangeDecorationCollection,
     marked: Option<Marked>,
     _replacing: Task<()>,
-    _enter: Subscription,
+    _watch: [Subscription; 2],
 }
 
 impl Finder {
@@ -104,6 +104,7 @@ impl Finder {
                 }
             },
         );
+        let watch = cx.observe(&find, |_, _, cx| cx.notify());
         cx.on_release(|finder, cx| finder.marks.dispose(cx))
             .detach();
         Self {
@@ -118,7 +119,7 @@ impl Finder {
             }),
             marked: None,
             _replacing: Task::ready(()),
-            _enter: enter,
+            _watch: [enter, watch],
         }
     }
 
@@ -240,11 +241,7 @@ pub(super) fn found_in(
 
 fn replacing(finder: &Entity<Finder>, window: &Window, cx: &App) -> AnyElement {
     let state = finder.read(cx);
-    let none = state
-        .find
-        .read(cx)
-        .found()
-        .is_none_or(|(places, _)| places.is_empty());
+    let none = state.find.read(cx).present(cx).is_none();
     let one = button("find.replace", "Replace")
         .quiet()
         .disabled(none)

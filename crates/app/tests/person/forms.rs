@@ -314,3 +314,28 @@ fn a_table_is_walked_with_the_keys() {
     }
     me.sees("Copy selected row: Database db-59");
 }
+
+#[test]
+fn another_card_s_result_opens_while_a_request_runs() {
+    let text = "form\nrun First\nrun hang\n";
+    let me = &mut Person::at(Place::Here, |sb| seed(sb, text));
+    me.sizes(1400., 900.);
+    opens(me);
+    me.press_by("First", "Send");
+    me.sees("200 OK, 12 ms");
+
+    me.press_by("hang", "Send");
+    me.sees("Sending…");
+
+    me.press("200 OK, 12 ms");
+    me.finds_written("First");
+    me.sees("Sending…");
+    me.sees_no("Running…");
+
+    me.press("Result of");
+    me.press("hang");
+    me.sees("Running…");
+    me.press_by("Running…", "Cancel");
+    me.sees_no("Running…");
+    me.sees_no("Sending…");
+}

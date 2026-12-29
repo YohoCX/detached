@@ -134,29 +134,36 @@ fn words_key(of: &[&str], cx: &App) -> String {
 }
 
 /// What was written and not used yet: none of `repos` has a request that is newer than the words.
-fn kept(key: &str, repos: &[String], seen: &BTreeMap<String, u64>, cx: &App) -> Option<Words> {
-    ui_state::get::<Words>(key, cx)
-        .filter(|words| repos.iter().all(|r| words.seen.get(r) == seen.get(r)))
+fn kept<'a>(
+    key: &str,
+    mut repos: impl Iterator<Item = &'a str>,
+    seen: &BTreeMap<String, u64>,
+    cx: &App,
+) -> Option<Words> {
+    ui_state::get::<Words>(key, cx).filter(|words| repos.all(|r| words.seen.get(r) == seen.get(r)))
 }
 
 impl Form {
-    /// For `asked`, the first of which is what it is of; the others of `repos` wait for a tick.
+    /// For `first` and `rest`, `first` being what it is of; the others of `repos` wait for a tick.
     pub fn new(
-        asked: Vec<String>,
+        first: String,
+        rest: Vec<String>,
         repos: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let scope = Workspace::get(cx).scope().clone();
         let set = mission(cx).cloned();
-        let branch = |repo| Repo::get(cx, repo)?.branch();
-        let branch = branch(&asked[0]).unwrap_or_default();
+        let branch = Repo::get(cx, &first)
+            .and_then(Repo::branch)
+            .unwrap_or_default();
         let key = match &set {
             Some(set) => words_key(&[&set.id], cx),
-            None => words_key(&[&asked[0], &branch], cx),
+            None => words_key(&[&first, &branch], cx),
         };
         let seen = set.as_ref().map(|set| seen_mrs(&set.id, cx));
-        let kept = kept(&key, &asked, &seen.unwrap_or_default(), cx);
+        let asked = std::iter::once(first.as_str()).chain(rest.iter().map(String::as_str));
+        let kept = kept(&key, asked, &seen.unwrap_or_default(), cx);
         let suggested = set
             .as_ref()
             .map_or_else(String::new, |set| set.name.clone());
@@ -165,9 +172,9 @@ impl Form {
             None => (Some(suggested.clone()), suggested),
         };
         let words = kept.unwrap_or_default();
-        let left = |repo: &str| asked.len() > 1 && words.without.contains(repo);
+        let left = |repo: &str| !rest.is_empty() && words.without.contains(repo);
         let lines = repos.into_iter().map(|repo| Line {
-            ticked: asked.contains(&repo) && !left(&repo),
+            ticked: (repo == first || rest.contains(&repo)) && !left(&repo),
             target: words.targets.get(&repo).cloned(),
             new: None,
             reading: None,
@@ -175,8 +182,7 @@ impl Form {
             repo,
         });
         let mut lines: Vec<_> = lines.collect();
-        let asked = asked[0].clone();
-        lines.sort_by_key(|line| line.repo != asked);
+        lines.sort_by_key(|line| line.repo != first);
         let title = cx.new(|cx| FieldState::new(window, cx).default_value(title));
         if suggested.is_some() {
             title.update(cx, |title, cx| title.select_all(window, cx));
@@ -199,7 +205,7 @@ impl Form {
             }),
             session: Workspace::get(cx).session_id().to_owned(),
             scope,
-            asked,
+            asked: first,
             lines,
             key,
             draft: words.draft,
@@ -360,9 +366,11 @@ impl Form {
                 Some(read) => !read.await,
                 None => false,
             };
-            form.read_with(cx, |form, cx| match form.way(&form.lines[0], cx) {
-                Way::No(why) => Err((why, failed)),
-                _ => Ok(()),
+            form.read_with(cx, |form, cx| {
+                match form.lines.first().map(|line| form.way(line, cx)) {
+                    Some(Way::No(why)) => Err((why, failed)),
+                    _ => Ok(()),
+                }
             })
         })
     }
