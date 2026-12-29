@@ -33,7 +33,7 @@ pub(crate) use host::{feeds_older, host_connection, subscribe, subscribed};
 pub(crate) use projection::{Listing, Statuses, changes};
 
 const DIAL: Duration = Duration::from_secs(5);
-const SILENCE: Duration = Duration::from_secs(12);
+pub const SILENCE: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {

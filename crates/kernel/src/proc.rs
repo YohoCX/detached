@@ -65,7 +65,7 @@ pub struct Proc {
     /// Last revision where the buffer was cleared or an open line was rewritten in place.
     log_reset: u64,
     mirrored_running: Option<bool>,
-    run: Option<Run>,
+    pub(crate) run: Option<Run>,
     cancel: Cancel,
     asked: bool,
     /// Bumped by each stop: a start or restart from before one does not run.

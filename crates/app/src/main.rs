@@ -237,6 +237,7 @@ fn claim(kind: &str, headless: bool, service: bool, paths: &[PathBuf]) -> Option
     #[cfg(target_os = "macos")]
     if let Some(exe) = recovered {
         use std::os::unix::process::CommandExt;
+        detached_core::update::mark_undone(&tiers.data);
         drop(bound);
         logger::end("The update was not finished: the version before it starts");
         fail(

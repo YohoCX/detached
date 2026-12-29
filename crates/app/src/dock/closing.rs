@@ -73,6 +73,16 @@ fn running_where(scope: Option<&ScopeId>, cx: &App) -> Vec<String> {
             }
         }
     }
+    if scope.is_none() {
+        let update = Update::global(cx).read(cx);
+        if update.installing() {
+            let line = match &update.release {
+                Some(r) => format!("the update to {}, being installed", r.version),
+                None => "the update, being installed".into(),
+            };
+            live.push(line);
+        }
+    }
     live
 }
 

@@ -159,16 +159,65 @@ fn lock(journal: &Path) -> Result<File> {
 }
 
 #[cfg(target_os = "macos")]
+fn has_orphan_stage(parent: &Path) -> bool {
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry.file_name().to_string_lossy().starts_with(STAGE)
+                && fs::symlink_metadata(entry.path()).is_ok_and(|m| m.is_dir())
+        })
+}
+
+/// Recovers any recorded swap and removes stray `.detached-update-*` folders once no journal
+/// names them.
+fn recover_and_clean(app: &Path, mut forget: impl FnMut(&Path)) -> Result<bool> {
+    let restored = recover(app)?;
+    let journal = journal_path(app)?;
+    if journal.try_exists()? {
+        return Ok(restored);
+    }
+    let Some(parent) = journal.parent() else {
+        return Ok(restored);
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Ok(restored);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(STAGE) {
+            continue;
+        }
+        let path = entry.path();
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        forget(&path.join("Detached.app"));
+        if let Err(e) = fs::remove_dir_all(&path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            crate::logger::again(
+                "update",
+                format!("Could not remove an abandoned update folder: {e}"),
+            );
+        }
+    }
+    Ok(restored)
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn recover_running_app() -> Result<Option<PathBuf>> {
     let Some(super::Install::Mac(app)) = super::Install::current() else {
         return Ok(None);
     };
     let journal = journal_path(&app)?;
-    if !journal.try_exists()? {
+    let has_orphan = journal.parent().is_some_and(has_orphan_stage);
+    if !journal.try_exists()? && !has_orphan {
         return Ok(None);
     }
     let _lock = lock(&journal)?;
-    Ok(recover(&app)?.then(|| app.join("Contents/MacOS/detached")))
+    Ok(recover_and_clean(&app, forget)?.then(|| app.join("Contents/MacOS/detached")))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -221,7 +270,7 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
 
     let journal = journal_path(app)?;
     let _lock = lock(&journal)?;
-    recover(app)?;
+    recover_and_clean(app, forget)?;
     if journal.try_exists()? {
         return Err(Error::Other(
             "Could not clean up the previous macOS update".into(),
@@ -475,5 +524,34 @@ mod tests {
         );
         assert_eq!(forgotten, [candidate]);
         assert!(!stage_path.exists());
+    }
+
+    #[test]
+    fn orphan_staging_dirs_are_removed_without_a_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Detached.app");
+        let orphan = dir.path().join(format!("{STAGE}orphan"));
+        let keep = dir.path().join("keep");
+        let link = dir.path().join(format!("{STAGE}link"));
+        fs::create_dir(&app).unwrap();
+        fs::create_dir_all(orphan.join("Detached.app")).unwrap();
+        fs::create_dir(&keep).unwrap();
+        std::os::unix::fs::symlink(&keep, &link).unwrap();
+
+        let mut forgotten = Vec::new();
+        assert!(!recover_and_clean(&app, |p| forgotten.push(p.to_path_buf())).unwrap());
+        assert_eq!(forgotten, [orphan.join("Detached.app")]);
+        assert!(!orphan.exists());
+        assert!(keep.exists());
+        assert!(fs::symlink_metadata(&link).is_ok());
+
+        // A damaged journal is dropped and any stray stage beside it goes too.
+        let stray = dir.path().join(format!("{STAGE}stray"));
+        fs::create_dir_all(stray.join("Detached.app")).unwrap();
+        fs::write(journal_path(&app).unwrap(), "{\"staging\"").unwrap();
+        forgotten.clear();
+        assert!(!recover_and_clean(&app, |p| forgotten.push(p.to_path_buf())).unwrap());
+        assert_eq!(forgotten, [stray.join("Detached.app")]);
+        assert!(!stray.exists());
     }
 }

@@ -841,6 +841,91 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
 }
 
 #[gpui::test]
+fn watching_a_process_without_a_ready_pattern_says_so_at_once_and_watches_its_exit(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::processes::{self, Agents, Definition};
+    let f = boot(cx);
+    f.list(cx);
+    let (chat, watcher) = open(&f, "auto", "fake: say ready\nfake-wake: say awake", cx);
+    let command = if cfg!(windows) {
+        "powershell -NoProfile -Command \"while (-not (Test-Path stop-plain)) { Start-Sleep -Milliseconds 50 }; exit 2\""
+    } else {
+        "while [ ! -f stop-plain ]; do sleep 0.05; done; exit 2"
+    };
+    processes::save(
+        &f.core,
+        Path::new(&f.repo),
+        &Definition {
+            name: "plain".into(),
+            command: command.into(),
+            ready: None,
+            agents: Agents::Read,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    processes::save(
+        &f.core,
+        Path::new(&f.repo),
+        &Definition {
+            name: "with-ready".into(),
+            command: command.into(),
+            ready: Some("up".into()),
+            agents: Agents::Read,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let started = cx.update(|cx| proc::start(cx, &f.repo, "plain", false));
+    cx.foreground_executor().block_test(started).unwrap();
+
+    let q = format!(
+        r#"{{ repo(path: {:?}) {{ processes {{ name state ready }} }} }}"#,
+        f.repo
+    );
+    let read = cx.update(|cx| crate::host::query(cx, &Identity::owner(), &q));
+    let out = finish(cx, read).unwrap();
+    let procs = out["data"]["repo"]["processes"].as_array().unwrap();
+    let plain = procs.iter().find(|p| p["name"] == "plain").unwrap();
+    let with_ready = procs.iter().find(|p| p["name"] == "with-ready").unwrap();
+    assert_eq!(plain["state"], "RUNNING");
+    assert!(plain["ready"].is_null(), "{plain}");
+    assert_eq!(with_ready["ready"], json!(false), "{with_ready}");
+
+    let w = WatchAct {
+        repo: Some(f.repo.clone()),
+        process: Some("plain".into()),
+        ..WatchAct::default()
+    };
+    let reply = cx
+        .update(|cx| watch(cx, &watcher, &Identity::owner(), &w))
+        .unwrap();
+    assert!(
+        reply.contains("no `ready` pattern") && reply.contains("exit"),
+        "{reply}"
+    );
+    cx.run_until_parked();
+    assert!(inbox_of(&watcher, cx).is_empty());
+    assert_eq!(cx.read(|cx| Messages::get(cx).watches().count()), 1);
+
+    std::fs::write(Path::new(&f.repo).join("stop-plain"), "").unwrap();
+    wait_until(cx, |cx| !Messages::get(cx).inbox(&watcher).is_empty());
+    wait_until(cx, |cx| {
+        woken(&chat, cx) == 1 && chat.read(cx).state == State::Idle
+    });
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
+    let got = inbox_of(&watcher, cx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].from, DETACHED);
+    assert!(
+        got[0].text.ends_with("exited with code 2."),
+        "{}",
+        got[0].text
+    );
+}
+
+#[gpui::test]
 fn an_agent_hears_after_a_restart_that_its_process_is_no_longer_watched(cx: &mut TestAppContext) {
     let f = boot_on(cx, &claude::fake(), &[], &CLAUDE, |core| {
         let watched = detached_core::inbox::Watched {

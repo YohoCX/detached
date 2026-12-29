@@ -140,7 +140,9 @@ playbooks named `<plugin-id>:<name>`. Add `repo: "<checkout path>"` for the repo
 ```
 `op` is `start`, `stop` or `restart`, for every defined process whose `agents` is START, as it is unless
 its owner closed it; stopping one that your mission did not start asks the owner. It belongs to
-Detached, so it outlives a restart of your chat: run servers and long builds this way. `watch` puts one message in your inbox once it is ready, exits or fails.
+Detached, so it outlives a restart of your chat: run servers and long builds this way. `watch` puts one message
+in your inbox once it is ready, exits or fails; without a `ready` pattern (`ready` is null), it says so at once
+and watches only for its exit, so read the log or define a `ready` pattern instead.
 
 ### Define a process to run
 ```json
