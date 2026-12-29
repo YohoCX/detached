@@ -258,10 +258,10 @@ impl Facts {
         self.repos.iter().map(stand).collect()
     }
 
-    /// How many commits of the work are in its local target branch and not on the server.
+    /// How many commits of the work wait to be pushed.
     pub fn unpushed(&self, cx: &App) -> u32 {
         let commits = self.stands(cx).into_iter().map(|s| match s.at {
-            At::Unpushed { commits, .. } => commits,
+            At::Unpushed { commits, .. } | At::Ahead { commits } => commits,
             _ => 0,
         });
         commits.sum()
@@ -330,7 +330,7 @@ impl RepoFacts {
     }
 
     fn follow(&mut self, mission: &str, cx: &mut Context<Facts>) {
-        self.changed.follow(&self.path, true, follow, cx);
+        self.changed.follow(&self.path, true, false, follow, cx);
         let scope = Workspace::get(cx).scope().clone();
         let status = Repo::get(cx, &self.path).and_then(Repo::status);
         let key = status.filter(|_| self.hosted(cx)).and_then(|s| {
@@ -476,6 +476,20 @@ impl RepoFacts {
         })
     }
 
+    fn ahead(&self, cx: &App) -> u32 {
+        Repo::get(cx, &self.path)
+            .and_then(Repo::status)
+            .filter(|s| s.upstream.is_some() && !s.upstream_gone)
+            .map_or(0, |s| s.ahead)
+    }
+
+    fn head_matches(&self, mr: &MergeRequest, cx: &App) -> bool {
+        let head = Repo::get(cx, &self.path)
+            .and_then(Repo::status)
+            .and_then(|s| s.head.as_deref());
+        head.is_some_and(|head| head == mr.head_sha)
+    }
+
     /// What the pipeline of its merge request is at; None until that is read.
     fn pipeline(&self, cx: &App) -> Option<Pipe> {
         if self.hosts.loaded(cx)?.value.is_none() {
@@ -490,6 +504,9 @@ impl RepoFacts {
         let Some(mr) = self.mr(cx) else {
             return Some(Pipe::Calm);
         };
+        if self.ahead(cx) > 0 || !self.head_matches(mr, cx) {
+            return None;
+        }
         let runs = self.runs.as_ref().filter(|r| r.mr == Some(mr.number))?;
         if !ready(&runs.list, cx)? {
             return Some(Pipe::Unknown);
@@ -518,15 +535,21 @@ impl RepoFacts {
 
     fn at(&self, row: Option<&Row>, cx: &App) -> At {
         if let Some(mr) = self.mr(cx) {
+            let commits = self.ahead(cx);
+            if commits > 0 {
+                return At::Ahead { commits };
+            }
             let approved = mr.approved_by.len() as u32;
             let held = mr.blocking.as_ref();
+            let current = self.head_matches(mr, cx);
             return At::Open {
                 checks: match self.runs.as_ref().map(|runs| runs.list.known(cx)) {
+                    _ if !current => Checks::Unread,
                     Some(Known::Reading) => Checks::Unread,
                     Some(Known::Failed(_)) => Checks::Unknown,
                     _ => checks_of(&self.last_runs(cx), &self.checks(cx)),
                 },
-                conflict: mr.has_conflicts || matches!(held, Some(Hold::Conflicts(_))),
+                conflict: current && (mr.has_conflicts || matches!(held, Some(Hold::Conflicts(_)))),
                 review: mr.approvals_required.is_some_and(|n| approved < n)
                     || matches!(held, Some(Hold::Unapproved(_)))
                     || approved == 0 && matches!(held, Some(Hold::Protected(_))),

@@ -86,6 +86,7 @@ struct Out {
 
 struct Removal {
     trees: Vec<Tree>,
+    skipped: Vec<String>,
     reading: Option<Task<()>>,
     error: Option<String>,
     out: Option<Out>,
@@ -118,12 +119,13 @@ pub(crate) fn remove_worktrees(trees: &[(String, String)], window: &mut Window, 
         },
     });
     let places = places.map(|place| (w.scope().clone(), place)).collect();
-    open(places, None, window, cx);
+    open(places, vec![], None, window, cx);
 }
 
 /// Asks about all the worktrees of these missions, each given by its id and name.
 pub(crate) fn remove_worktrees_of(
     missions: Vec<(Scope, String, String)>,
+    skipped: Vec<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -131,7 +133,7 @@ pub(crate) fn remove_worktrees_of(
         let only = None;
         (scope, Place::Mission { id, name, only })
     });
-    open(places.collect(), None, window, cx);
+    open(places.collect(), skipped, None, window, cx);
 }
 
 /// Takes `repo` out of the mission, with its worktree or without. One in History keeps it.
@@ -151,15 +153,22 @@ pub(crate) fn take_out(
     });
     let only = Some(repo);
     let place = Place::Mission { id, name, only };
-    open(vec![(scope, place)], out, window, cx);
+    open(vec![(scope, place)], vec![], out, window, cx);
 }
 
-fn open(places: Vec<(Scope, Place)>, out: Option<Out>, window: &mut Window, cx: &mut App) {
+fn open(
+    places: Vec<(Scope, Place)>,
+    skipped: Vec<String>,
+    out: Option<Out>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let view = cx.new(|cx| {
         let here = Workspace::get(cx).scope().clone();
         let tasks = tasks::get(cx, here);
         let mut this = Removal {
             trees: vec![],
+            skipped,
             reading: None,
             error: None,
             out,

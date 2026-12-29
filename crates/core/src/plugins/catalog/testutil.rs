@@ -56,7 +56,17 @@ impl Fixture {
         version: &str,
         files: &[(&str, &[u8])],
     ) -> Entry {
-        self.entry_of(id, name, description, version, archive(files))
+        let mut entry = self.entry_of(id, name, description, version, archive(files));
+        let manifest = files
+            .iter()
+            .find(|(p, _)| *p == "plugin.toml")
+            .and_then(|(_, b)| str::from_utf8(b).ok())
+            .and_then(|s| toml::from_str::<super::super::Manifest>(s).ok());
+        let has_extras = files
+            .iter()
+            .any(|(p, _)| p.starts_with("skills/") || p.starts_with("playbooks/"));
+        entry.themes_only = !has_extras && manifest.is_some_and(|m| m.themes_only());
+        entry
     }
 
     pub fn entry_of(
@@ -77,6 +87,7 @@ impl Fixture {
             url: format!("{}{path}", self.server.base),
             sha256: sha256_hex(&bytes),
             size: bytes.len() as u64,
+            themes_only: false,
         };
         self.server.put(&path, bytes);
         entry

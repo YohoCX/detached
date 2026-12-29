@@ -228,6 +228,117 @@ pub(crate) fn close_other_files(tab: &Entity<DocTab>, window: &mut Window, cx: &
     panes::close_panels(others, window, cx);
 }
 
+fn same_file(a: &Doc, b: &Doc) -> bool {
+    match (a, b) {
+        (Doc::File(a), Doc::File(b)) => (&a.repo, &a.rev, &a.path) == (&b.repo, &b.rev, &b.path),
+        (Doc::Loose(a), Doc::Loose(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn draft_path(doc: &Doc) -> Option<std::path::PathBuf> {
+    match doc {
+        Doc::File(loc) if loc.rev.is_none() => {
+            Some(std::path::Path::new(&loc.repo).join(&loc.path))
+        }
+        Doc::Loose(path) => Some(path.into()),
+        _ => None,
+    }
+}
+
+/// Moves any open tab showing `old` over to `new`, keeping its unsaved draft.
+pub(super) fn replace_file(old: Doc, new: Doc, window: &mut Window, cx: &mut App) {
+    if same_file(&old, &new) {
+        return;
+    }
+    let scope = Workspace::get(cx).scope().id().clone();
+    let matches = matching_tabs(&scope, &old, cx);
+    if matches.is_empty() {
+        return;
+    }
+    let moved: Vec<_> = matches
+        .iter()
+        .filter_map(|tab| {
+            let (old_key, draft) = tab.read(cx).draft(cx)?;
+            let new_key = scope.draft_key(draft_path(&new)?);
+            Some((old_key, new_key, draft))
+        })
+        .collect();
+    if moved.is_empty() {
+        apply_replace(&scope, &old, new, window, cx);
+        return;
+    }
+    let data_dir = kernel::core(cx).data_dir.clone();
+    let wrote = kernel::blocking::run(cx, move || {
+        for (old_key, new_key, draft) in moved {
+            let _ = new_key.save(&data_dir, &draft);
+            old_key.remove(&data_dir, &draft);
+        }
+    });
+    crate::spawn_window(window, cx, async move |cx| {
+        wrote.await;
+        _ = cx.update(|window, cx| apply_replace(&scope, &old, new, window, cx));
+    })
+    .detach();
+}
+
+fn matching_tabs(scope: &kernel::calls::ScopeId, old: &Doc, cx: &App) -> Vec<Entity<DocTab>> {
+    let Some(layouts) = owned::<Layouts>(cx) else {
+        return vec![];
+    };
+    layouts
+        .files
+        .values()
+        .flat_map(|held| held.tabs.iter())
+        .filter(|tab| {
+            let t = tab.read(cx);
+            t.machine == scope.machine
+                && t.workspace.as_deref().unwrap_or_default() == scope.workspace
+                && same_file(&t.doc, old)
+        })
+        .cloned()
+        .collect()
+}
+
+fn apply_replace(
+    scope: &kernel::calls::ScopeId,
+    old: &Doc,
+    new: Doc,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(kind) = doc_kind(new.kind(), cx) else {
+        return;
+    };
+    let tabs = matching_tabs(scope, old, cx);
+    if tabs.is_empty() {
+        return;
+    }
+    let was_shown = Workspace::get(cx).scope().id() == scope
+        && Workspace::get(cx)
+            .shown()
+            .is_some_and(|s| same_file(s, old));
+    let left_page =
+        was_shown && hooks::on_file_page(old, window, cx) && !hooks::on_file_page(&new, window, cx);
+    for tab in &tabs {
+        tab.update(cx, |t, cx| t.set_doc(new.clone(), kind.clone(), window, cx));
+    }
+    if was_shown {
+        if left_page {
+            hooks::enter_session(window, cx);
+            super::place::uncover(window, cx);
+            if let Some(tool) = tool_doc(TOOL, cx) {
+                let area = super::area(window, cx);
+                area.update(cx, |a, cx| panes::bring(a, tool, window, cx));
+            }
+        }
+        Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(new), cx));
+    }
+    super::save_current(cx);
+    super::sync_chat_visibility(cx);
+    window.refresh();
+}
+
 /// Drops the tab when it is an open file; false when it is not.
 pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) -> bool {
     let strip_pos = strip(window, cx).0.iter().position(|t| t == tab);

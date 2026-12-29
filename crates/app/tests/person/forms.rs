@@ -11,7 +11,7 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::plugins::{self, Scope};
 use detached_core::testutil;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Modifiers, point, px};
+use gpui_kit::{Modifiers, Role, point, px};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
@@ -314,6 +314,81 @@ everywhere!(private_files_stand_beside_those_of_a_repository, |place| {
 });
 
 everywhere!(
+    moving_an_open_private_file_keeps_its_tab_and_mark,
+    |place| {
+        let me = &mut Person::at(place, |sb| seed(sb, "run one\n"));
+        opens(me);
+        me.press("Requests");
+        me.press("New…");
+        me.types("users");
+        me.press("Create");
+        me.sees("users.demo");
+
+        let is_users = |e: &&gpui_kit::test::ElementSnapshot| {
+            e.role() == Some(Role::TreeItem) && e.label() == Some("users.demo")
+        };
+        let marked = |look: &Look| {
+            look.things
+                .iter()
+                .find(is_users)
+                .is_some_and(|e| e.selected() == Some(true))
+        };
+        let row_at = |me: &mut Person| {
+            me.until("no users.demo row", |l| {
+                Some(l.things.iter().find(is_users)?.bounds().center())
+            })
+        };
+        row_at(me);
+        let look = me.stands_still();
+        assert!(
+            marked(&look),
+            "local private file is not marked in the tree{}",
+            look.describe()
+        );
+
+        me.press_field("Text of the file");
+        me.types("run first\n");
+        me.sees("not saved");
+        me.key("secondary-s");
+        me.sees_no("not saved");
+
+        let api = me.sb.path("repos/api");
+        let store = detached_core::store::RepoStore::open(&me.sb.state, &api).unwrap();
+        let local = store.list_private("Requests").unwrap()[0].path.clone();
+        let shared = api.join(".detached/private/Requests/users.demo");
+
+        // Unsaved edit stays in the open tab when shared, and saving writes to the shared copy.
+        me.types("run second\n");
+        me.sees("not saved");
+        let at = row_at(me);
+        me.clicks(at, true);
+        me.press("Share");
+        me.sees("shared");
+        me.comes_to("shared private file is not marked in the tree", marked);
+        me.finds_written("run second");
+        me.key("secondary-s");
+        me.sees_no("not saved");
+        assert!(!local.exists(), "saving recreated the old local file");
+        assert!(fs::read_to_string(&shared).unwrap().contains("run second"));
+
+        // Making it local again rebinds the tab back and saves to local.
+        let at = row_at(me);
+        me.clicks(at, true);
+        me.press("Make local");
+        me.sees_no("shared");
+        me.comes_to("local private file is not marked after moving back", marked);
+        me.press("Edit");
+        me.press_field("Text of the file");
+        me.types("run third\n");
+        me.sees("not saved");
+        me.key("secondary-s");
+        me.sees_no("not saved");
+        assert!(!shared.exists(), "saving recreated the old shared file");
+        assert!(fs::read_to_string(&local).unwrap().contains("run third"));
+    }
+);
+
+everywhere!(
     a_private_file_keeps_the_environment_picked_in_an_earlier_version,
     |place| {
         let private = "repos/api/.git/detached/local/private/Requests/mine.demo";
@@ -353,7 +428,6 @@ everywhere!(a_value_made_a_secret_leaves_the_file_and_is_told, |place| {
     let file = me.sb.path("repos/api/http-client.env.json");
     assert_eq!(fs::read_to_string(file).unwrap(), "{\"dev\": {}}");
 });
-
 #[test]
 fn a_plugin_reads_a_file_once_the_line_is_back() {
     let me = &mut Person::at(Place::OtherMachine, |sb| seed(sb, "run one\n"));

@@ -4,9 +4,9 @@ use detached_core::git::patch::FilePatch;
 use detached_core::types::DiffSide;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::diff_notes::Review;
 use kernel::doc::{DiffDoc, Doc, Location};
@@ -43,6 +43,8 @@ pub(super) struct Pane {
     _patch: [Subscription; 2],
 }
 
+impl EventEmitter<Landed> for Pane {}
+
 impl Pane {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let patch = cx.new(|cx| Patch::new(Workspace::get(cx).scope().clone(), cx));
@@ -71,7 +73,14 @@ impl Pane {
         let read = patch.doc.clone().zip(patch.of.clone());
         let scope = Workspace::get(cx).scope().clone();
         self.pictures = read.and_then(|(doc, of)| Pictures::of(&scope, &doc, &of, cx));
+        cx.emit(Landed);
         cx.notify();
+    }
+
+    pub fn shown<'a>(&self, cx: &'a App) -> Option<&'a DiffDoc> {
+        let patch = self.patch.read(cx);
+        patch.of.as_ref()?;
+        patch.shown_of.as_ref()
     }
 
     /// Goes to the next change of the file or to the one before.

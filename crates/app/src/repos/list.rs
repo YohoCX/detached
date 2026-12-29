@@ -401,14 +401,32 @@ impl Repositories {
         let folded = !force_open && self.folded.contains(&group.key);
         let this = cx.weak_entity();
         let key = group.key.clone();
-        let section = section(SharedString::from(group.key.clone()), group.name.clone())
+        let empty = match &group.kind {
+            Kind::Folder { path, .. }
+                if keep_empty
+                    && repo_count == 0
+                    && !Workspace::get(cx)
+                        .repos()
+                        .iter()
+                        .any(|r| crate::util::in_folder(&r.path, path))
+                    && listing_note(cx).is_none() =>
+            {
+                Some(no_repositories(path, cx))
+            }
+            _ => None,
+        };
+        let mut section = section(SharedString::from(group.key.clone()), group.name.clone())
             .rows(rows)
-            .folded(folded)
-            .on_fold(move |folded, _, cx| {
-                let fold = |s: &mut Self, cx: &mut Context<Self>| s.fold(key.clone(), folded, cx);
-                let _ = this.update(cx, fold);
-            })
-            .when(folded, |s| s.count(repo_count));
+            .folded(folded);
+        if repo_count > 0 || empty.is_some() {
+            section = section
+                .on_fold(move |folded, _, cx| {
+                    let fold =
+                        |s: &mut Self, cx: &mut Context<Self>| s.fold(key.clone(), folded, cx);
+                    let _ = this.update(cx, fold);
+                })
+                .when(folded, |s| s.count(repo_count));
+        }
 
         let Kind::Folder { path, added } = &group.kind else {
             return Some(section);
@@ -418,8 +436,6 @@ impl Repositories {
             Icon::More,
             "More",
         );
-        let known = keep_empty && repo_count == 0 && listing_note(cx).is_none();
-        let empty = known.then(|| no_repositories(path, cx));
         let (path, added) = (path.clone(), *added);
         Some(
             section

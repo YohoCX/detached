@@ -79,6 +79,31 @@ fn an_edited_theme_shows_at_once_and_a_broken_one_keeps_the_last() {
 }
 
 #[test]
+fn a_broken_theme_still_lets_one_switch_to_another() {
+    let mine =
+        r##"{"name": "Mine", "light": {"primary": "#ff0000"}, "dark": {"primary": "#ff0000"}}"##;
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        std::fs::create_dir_all(sb.state.config_dir.join("themes")).unwrap();
+        std::fs::write(sb.state.config_dir.join("themes/mine.json"), mine).unwrap();
+    });
+    let file = me.sb.state.config_dir.join("themes/mine.json");
+    me.key("secondary-,");
+    me.press("Mine");
+    let cx = me.cx.clone();
+    me.comes_to("Mine did not show", |_| {
+        cx.read(|cx| kit::colors(cx).pri) == rgb(0xff0000).into()
+    });
+    std::fs::write(&file, "{ not json").unwrap();
+    me.sees("Theme Mine not loaded, keeping the last one");
+    me.press("Graphite");
+    me.comes_to("Graphite did not show", |l| {
+        l.called("Graphite").first().and_then(|e| e.checked()) == Some(true)
+            && cx.read(|cx| kit::colors(cx).pri) != rgb(0xff0000).into()
+    });
+}
+
+#[test]
 fn the_text_grows_and_shrinks_by_keys_where_one_writes() {
     let me = &mut repository();
     me.press("Search or run a command");
@@ -164,6 +189,73 @@ fn what_lies_behind_is_chosen_at_the_foot_of_the_menu() {
     me.comes_to("the snow is gone", |l| {
         l.called("Snow").iter().any(|e| e.checked() == Some(true))
     });
+}
+
+#[test]
+fn an_own_or_plugin_theme_holds_from_the_first_look_after_a_restart() {
+    let theme = |name: &str, color: &str| {
+        format!(
+            r#"{{"name": "{name}", "light": {{"primary": "{color}"}}, "dark": {{"primary": "{color}"}}}}"#
+        )
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let themes = sb.state.config_dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("mine.json"), theme("Mine", "#ff0000")).unwrap();
+        let dir = sb.path("meadow");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.toml"),
+            "detached = 2\nid = \"meadow\"\nname = \"Meadow\"\nthemes = [\"meadow.json\"]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("meadow.json"), theme("Meadow", "#00aa00")).unwrap();
+        let p = detached_core::plugins::install(
+            &sb.state,
+            &dir,
+            &detached_core::plugins::Scope::Global,
+        )
+        .unwrap();
+        detached_core::plugins::accept(&sb.state, &p).unwrap();
+        detached_core::plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    for (name, color) in [("Mine", 0xff0000), ("Meadow", 0x00aa00)] {
+        me.key("secondary-,");
+        me.press(name);
+        let cx = me.cx.clone();
+        me.comes_to(&format!("{name} did not show"), |_| {
+            cx.read(|cx| kit::colors(cx).pri) == rgb(color).into()
+        });
+        let chosen = colors(me);
+        let next = me.closes();
+        me.opens_and(next, |cx| {
+            assert_eq!(cx.update(|_, cx| kit::colors(cx)), chosen, "{name}");
+        });
+    }
+}
+
+#[test]
+fn reset_beside_text_size_and_zero_in_a_terminal_act_on_the_right_zoom() {
+    let me = &mut repository();
+    let by = |me: &mut Person| me.cx.update(|w, _| w.magnification().0);
+    me.key("secondary-=");
+    me.key("secondary-,");
+    me.has_set("Text size", "110%");
+    pinches(me, 1., true);
+    assert!(by(me) > 1.9);
+    me.press("Reset");
+    assert!(by(me) > 1.9);
+    me.has_set("Text size", "100%");
+    me.key("secondary-0");
+    assert_eq!(by(me), 1.);
+    me.key("escape");
+    me.press("Terminal");
+    me.sees("Close api");
+    pinches(me, 1., true);
+    assert!(by(me) > 1.9);
+    me.key("secondary-0");
+    assert_eq!(by(me), 1.);
 }
 
 #[test]

@@ -482,6 +482,7 @@ impl View {
             return;
         };
         let tab = self.target(plugin);
+        self.launch += 1;
         let launch = self.launch;
         let scope = self.scope.clone();
         if scope.id().is_local() {
