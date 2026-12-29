@@ -383,18 +383,14 @@ impl Install {
 
     /// Puts the verified package in place without starting it yet; call [`Self::start_again`]
     /// right before exiting.
-    pub fn apply(&self, package: &Path) -> Result<()> {
+    pub fn apply(&self, package: &Path, cache_dir: &Path) -> Result<Option<PathBuf>> {
         match self {
             #[cfg(target_os = "macos")]
-            Install::Mac(app) => mac::apply(app, package),
+            Install::Mac(app) => mac::apply(app, package).map(|()| None),
             #[cfg(not(target_os = "macos"))]
             Install::Mac(_) => Err(Error::Other("macOS updates require macOS".into())),
-            Install::AppImage(image) => replace_file(image, package),
-            Install::Windows => {
-                let setup = env::temp_dir().join("Detached-setup.exe");
-                fs::copy(package, &setup)?;
-                Ok(())
-            }
+            Install::AppImage(image) => replace_file(image, package).map(|()| None),
+            Install::Windows => stage_windows(package, cache_dir).map(Some),
             Install::Deb | Install::Rpm => {
                 Err(Error::Other("the package manager updates it".into()))
             }
@@ -402,24 +398,30 @@ impl Install {
     }
 
     /// Starts the already-applied update once this process exits.
-    pub fn start_again(&self) -> Result<()> {
+    pub fn start_again(&self, staged: Option<&Path>) -> Result<()> {
         match self {
             #[cfg(target_os = "macos")]
-            Install::Mac(app) => mac::start_again(app),
+            Install::Mac(app) => {
+                let _ = staged;
+                mac::start_again(app)
+            }
             #[cfg(not(target_os = "macos"))]
-            Install::Mac(_) => Err(Error::Other("macOS updates require macOS".into())),
+            Install::Mac(_) => {
+                let _ = staged;
+                Err(Error::Other("macOS updates require macOS".into()))
+            }
             Install::AppImage(image) => {
+                let _ = staged;
                 let host = is_host().then_some(HOST.as_ref());
                 relaunch(&[&[image.as_os_str()], host.as_slice()].concat())
             }
             Install::Windows => {
-                let setup = env::temp_dir().join("Detached-setup.exe");
-                // The installer stops this process and starts the new one (/R); /NS leaves the
-                // shortcuts as the user left them.
-                Command::new(setup).args(["/S", "/NS", "/R"]).spawn()?;
-                Ok(())
+                let setup =
+                    staged.ok_or_else(|| Error::Other("No staged update installer".into()))?;
+                relaunch_windows(setup)
             }
             Install::Deb | Install::Rpm => {
+                let _ = staged;
                 let path = Path::new("/usr/bin/detached");
                 let exe = if path.exists() {
                     path.to_path_buf()
@@ -433,6 +435,93 @@ impl Install {
     }
 }
 
+const WINDOWS_SETUP_PREFIX: &str = "Detached-setup-";
+const WINDOWS_SETUP_SUFFIX: &str = ".exe";
+const UNDONE_MARKER: &str = ".undone";
+
+/// Removes staged update files left by an interrupted or completed update.
+pub fn clean_stale(cache_dir: &Path) {
+    let _ = clean_windows_setups(cache_dir);
+    if let Some(Install::AppImage(image)) = Install::current() {
+        clean_appimage_new(&image);
+    }
+}
+
+fn undone_marker(data_dir: &Path) -> PathBuf {
+    data_dir.join("updates").join(UNDONE_MARKER)
+}
+
+/// Notes that an unfinished update was rolled back so the next start tells the person.
+pub fn mark_undone(data_dir: &Path) {
+    let path = undone_marker(data_dir);
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(&path, b"");
+}
+
+/// Whether the launch before this one rolled back an unfinished update; clears the note.
+pub fn take_undone(data_dir: &Path) -> bool {
+    fs::remove_file(undone_marker(data_dir)).is_ok()
+}
+
+fn stage_windows(package: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(cache_dir)?;
+    let _ = clean_windows_setups(cache_dir);
+    let mut src = File::open(package)?;
+    let mut dst = tempfile::Builder::new()
+        .prefix(WINDOWS_SETUP_PREFIX)
+        .suffix(WINDOWS_SETUP_SUFFIX)
+        .tempfile_in(cache_dir)?;
+    io::copy(&mut src, &mut dst)?;
+    dst.as_file().sync_all()?;
+    let (_, path) = dst.keep().map_err(|e| e.error)?;
+    Ok(path)
+}
+
+fn clean_windows_setups(dir: &Path) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(WINDOWS_SETUP_PREFIX) && name.ends_with(WINDOWS_SETUP_SUFFIX) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Waits for this process to exit before starting NSIS so quit hooks finish first.
+fn relaunch_windows(setup: &Path) -> Result<()> {
+    let script = "$p = [int]$env:DETACHED_UPDATE_PID; $s = $env:DETACHED_UPDATE_SETUP; \
+        Remove-Item Env:DETACHED_UPDATE_PID, Env:DETACHED_UPDATE_SETUP -ErrorAction SilentlyContinue; \
+        Wait-Process -Id $p -Timeout 30 -ErrorAction SilentlyContinue; \
+        Start-Process -FilePath $s -ArgumentList '/S','/NS','/R'";
+    let mut cmd = Command::new("powershell.exe");
+    crate::os::group(&mut cmd)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .env("DETACHED_UPDATE_PID", process::id().to_string())
+        .env("DETACHED_UPDATE_SETUP", setup)
+        .stdin(process::Stdio::null())
+        .stdout(process::Stdio::null())
+        .stderr(process::Stdio::null());
+    if cmd.spawn().is_err() {
+        Command::new(setup).args(["/S", "/NS", "/R"]).spawn()?;
+    }
+    Ok(())
+}
+
 /// Repairs an interrupted bundle update. The executable to restart if this invocation
 /// had already loaded the rejected bundle.
 #[cfg(target_os = "macos")]
@@ -440,15 +529,30 @@ pub fn recover_running_app() -> Result<Option<PathBuf>> {
     mac::recover_running_app()
 }
 
-/// Copies `package` next to `path` and renames it over `path`, executable.
-fn replace_file(path: &Path, package: &Path) -> Result<()> {
+fn appimage_new(path: &Path) -> PathBuf {
     let mut new = path.as_os_str().to_owned();
     new.push(".new");
-    fs::copy(package, &new)?;
-    #[cfg(unix)]
-    fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-    fs::rename(&new, path)?;
-    Ok(())
+    PathBuf::from(new)
+}
+
+fn clean_appimage_new(image: &Path) {
+    let _ = fs::remove_file(appimage_new(image));
+}
+
+/// Copies `package` next to `path` and renames it over `path`, executable.
+fn replace_file(path: &Path, package: &Path) -> Result<()> {
+    let new = appimage_new(path);
+    let result = (|| {
+        fs::copy(package, &new)?;
+        #[cfg(unix)]
+        fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        fs::rename(&new, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    result
 }
 
 const HOST: &str = "--host-service";
@@ -480,319 +584,4 @@ fn run(cmd: &mut Command) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-
-    use super::testutil::{Server, keys};
-    use super::*;
-
-    #[test]
-    fn only_a_newer_version_is_offered() {
-        let newer = |version: &str, current| {
-            let package = serde_json::json!({"url": "u", "signature": "s"});
-            let json =
-                serde_json::json!({"version": version, "platforms": {"linux-x86_64": package}});
-            release(json.to_string().as_bytes(), "linux-x86_64", current).map(|r| r.is_some())
-        };
-        assert!(newer("0.10.0", "0.9.0").unwrap());
-        assert!(!newer("0.3.0", "0.3.0").unwrap());
-        assert!(!newer("0.2.9", "0.3.0").unwrap());
-        assert!(newer("v1.0.0", "0.3.0").is_err());
-        assert!(is_newer("0.12.0", "0.11.4"));
-        assert!(!is_newer("0.11.4", "0.11.4"));
-        assert!(!is_newer("0.11.3", "0.11.4"));
-        assert!(!is_newer("bad", "0.11.4"));
-    }
-
-    #[test]
-    fn a_signature_holds_for_its_bytes_and_key_only() {
-        let (key, sign) = keys();
-        let signature = sign(b"package");
-        assert!(verify(b"package", &signature, &key).is_ok());
-        assert!(verify(b"packagf", &signature, &key).is_err());
-        assert!(verify(b"package", &signature, &keys().0).is_err());
-        assert!(verify(b"package", "garbage", &key).is_err());
-        assert!(verify(b"package", &signature, PUBLIC_KEY).is_err());
-    }
-
-    /// Downloads `release` into `dir` with no cancel, recording its progress.
-    fn fetch(release: &Release, key: &str, dir: &Path) -> (Result<TempPath>, Vec<Progress>) {
-        let seen = RefCell::new(vec![]);
-        let file = download(release, key, dir, &Cancel::default(), &|p| {
-            seen.borrow_mut().push(p)
-        });
-        (file, seen.into_inner())
-    }
-
-    #[test]
-    fn a_newer_release_is_offered_downloaded_and_verified() {
-        let (key, sign) = keys();
-        let package = b"the new app".to_vec();
-        let server = Server::start(&sign, "9.9.9", &package, &sign(&package));
-        let release = check(&server.base, "0.3.0", &key)
-            .unwrap()
-            .expect("offered");
-        assert_eq!(release.version, Version::new(9, 9, 9));
-        let dir = tempfile::tempdir().unwrap();
-        let file = fetch(&release, &key, dir.path()).0.unwrap();
-        assert_eq!(fs::read(&file).unwrap(), package);
-        drop(file);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_download_removes_the_package_a_quit_left() {
-        let (key, sign) = keys();
-        let package = b"the new app".to_vec();
-        let server = Server::start(&sign, "9.9.9", &package, &sign(&package));
-        let release = check(&server.base, "0.3.0", &key).unwrap().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        fetch(&release, &key, dir.path()).0.unwrap().keep().unwrap();
-        fs::write(dir.path().join("other"), "").unwrap();
-        let file = fetch(&release, &key, dir.path()).0.unwrap();
-        let mut left: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        left.sort();
-        let mut want = vec![file.to_path_buf(), dir.path().join("other")];
-        want.sort();
-        assert_eq!(left, want);
-    }
-
-    #[test]
-    fn the_running_version_is_not_offered() {
-        let (key, sign) = keys();
-        let server = Server::start(&sign, "0.3.0", b"", "");
-        assert_eq!(check(&server.base, "0.3.0", &key).unwrap(), None);
-    }
-
-    #[test]
-    fn a_missing_file_or_a_bad_signature_is_an_error_and_leaves_no_file() {
-        let (key, sign) = keys();
-        let server = Server::start(&sign, "9.9.9", b"tampered", &sign(b"signed"));
-        assert!(check(&format!("{}/missing", server.base), "0.3.0", &key).is_err());
-        let release = check(&server.base, "0.3.0", &key).unwrap().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let err = fetch(&release, &key, dir.path()).0.unwrap_err();
-        assert!(err.to_string().starts_with("signature: "), "{err}");
-        let missing = Release {
-            url: format!("{}/missing", server.base),
-            ..release
-        };
-        assert!(fetch(&missing, &key, dir.path()).0.is_err());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    /// Its URL and signature would otherwise offer any signed package: an older release's, or
-    /// another platform's.
-    #[test]
-    fn a_latest_json_not_signed_by_the_key_is_not_offered() {
-        let (key, sign) = keys();
-        let package = b"an older app".to_vec();
-        let server = Server::start(keys().1, "9.9.9", &package, &sign(&package));
-        let err = check(&server.base, "0.3.0", &key).unwrap_err();
-        assert!(err.to_string().starts_with("signature: "), "{err}");
-    }
-
-    #[test]
-    fn a_cancelled_download_stops_and_leaves_no_file() {
-        let (key, sign) = keys();
-        let server = Server::start(&sign, "9.9.9", b"package", &sign(b"package"));
-        let release = check(&server.base, "0.3.0", &key).unwrap().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let cancel = Cancel::new(true.into());
-        let done = download(&release, &key, dir.path(), &cancel, &|_| {});
-        assert!(matches!(done, Err(Error::Cancelled)));
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn progress_rises_to_the_length_the_server_sends_then_verifies() {
-        let (key, sign) = keys();
-        let package = vec![7; 11 << 20];
-        let server = Server::start(&sign, "9.9.9", &package, &sign(&package));
-        let release = check(&server.base, "0.3.0", &key).unwrap().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let (file, seen) = fetch(&release, &key, dir.path());
-        assert_eq!(
-            fs::metadata(file.unwrap()).unwrap().len(),
-            package.len() as u64
-        );
-        let len = package.len() as u64;
-        assert_eq!(seen.last(), Some(&Progress::Verifying));
-        let received: Vec<_> = seen[..seen.len() - 1]
-            .iter()
-            .map(|p| match p {
-                Progress::Received(n, total) => (*n, *total),
-                Progress::Verifying => panic!("verifying before the end"),
-            })
-            .collect();
-        assert!(received.len() > 1);
-        assert!(received.windows(2).all(|w| w[0].0 < w[1].0));
-        assert!(received.iter().all(|r| r.1 == Some(len)));
-        assert_eq!(received.last().unwrap().0, len);
-    }
-
-    #[test]
-    fn without_a_length_progress_counts_bytes_alone() {
-        let (key, sign) = keys();
-        let package = vec![7; 1 << 20];
-        let server = Server::start(&sign, "9.9.9", &package, &sign(&package));
-        server.without_length();
-        let release = check(&server.base, "0.3.0", &key).unwrap().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let (file, seen) = fetch(&release, &key, dir.path());
-        file.unwrap();
-        let len = package.len() as u64;
-        assert_eq!(seen[seen.len() - 2], Progress::Received(len, None));
-        assert!(
-            seen.iter()
-                .all(|p| !matches!(p, Progress::Received(_, Some(_))))
-        );
-    }
-
-    /// scripts/latest-json.sh, which the release job runs on Linux.
-    #[cfg(unix)]
-    #[test]
-    fn the_release_jobs_latest_json_names_each_platforms_package() {
-        let (key, sign) = keys();
-        let dir = tempfile::tempdir().unwrap();
-        let packages = [
-            ("macos-aarch64", "Detached-macos-arm64.zip"),
-            ("linux-x86_64", "Detached-linux-x86_64.AppImage"),
-            ("linux-x86_64-deb", "Detached-linux-amd64.deb"),
-            ("windows-x86_64", "Detached-windows-x64-setup.exe"),
-        ];
-        for (_, file) in packages {
-            fs::write(
-                dir.path().join(format!("{file}.minisig")),
-                sign(file.as_bytes()),
-            )
-            .unwrap();
-        }
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/latest-json.sh");
-        let out = Command::new("sh")
-            .args([script, "0.3.0", "https://x"])
-            .arg(dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let json = &out.stdout;
-        for (platform, file) in packages {
-            let release = release(json, platform, "0.2.9").unwrap().unwrap();
-            assert_eq!(release.url, format!("https://x/{file}"));
-            verify(file.as_bytes(), &release.signature, &key).unwrap();
-        }
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            let mine = release(json, &platform(), "0.2.9").unwrap().unwrap();
-            assert_eq!(mine.url, "https://x/Detached-macos-arm64.zip");
-        }
-        assert_eq!(release(json, "macos-x86_64", "0.2.9").unwrap(), None);
-        assert_eq!(release(json, "linux-aarch64", "0.2.9").unwrap(), None);
-        assert_eq!(release(json, "windows-aarch64", "0.2.9").unwrap(), None);
-        assert!(release(&json[..40], "linux-x86_64", "0.2.9").is_err());
-    }
-
-    #[test]
-    fn a_cargo_built_binary_is_not_an_install() {
-        assert_eq!(Install::current(), None);
-    }
-
-    #[test]
-    fn install_writability_checks_the_apps_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(Install::Mac(dir.path().join("Detached.app")).writable());
-        assert!(Install::AppImage(dir.path().join("Detached.AppImage")).writable());
-        assert!(Install::Windows.writable());
-        assert!(!Install::Deb.writable());
-        assert!(!Install::Rpm.writable());
-        assert!(!Install::Mac(dir.path().join("missing/Detached.app")).writable());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let locked = dir.path().join("locked");
-            fs::create_dir(&locked).unwrap();
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
-            let app = locked.join("Detached.app");
-            let writable = Install::Mac(app).writable();
-            if tempfile::NamedTempFile::new_in(&locked).is_err() {
-                assert!(!writable);
-            }
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_appimage_is_replaced_in_place_and_executable() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let (image, package) = (dir.path().join("Detached.AppImage"), dir.path().join("p"));
-        fs::write(&image, "old").unwrap();
-        fs::write(&package, "new").unwrap();
-        replace_file(&image, &package).unwrap();
-        assert_eq!(fs::read(&image).unwrap(), b"new");
-        let mode = fs::metadata(&image).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn get_refuses_manifests_exceeding_4_mib() {
-        let server = Server::empty();
-        server.put("/ok", vec![b'a'; 1024]);
-        server.put("/big", vec![b'x'; MAX_MANIFEST + 1]);
-        assert_eq!(get(&format!("{}/ok", server.base)).unwrap().len(), 1024);
-        let err = get(&format!("{}/big", server.base)).unwrap_err();
-        assert!(err.to_string().contains("4 MB"), "{err}");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn started_from_a_terminal_of_another_appimage_it_links_its_own_cli() {
-        const CHILD: &str = "DETACHED_TEST_OTHER_APPIMAGE";
-        if std::env::var_os(CHILD).is_none() {
-            return crate::testutil::again(|cmd| {
-                cmd.env(CHILD, "1").env("APPIMAGE", "/opt/other.AppImage");
-                cmd.env("APPDIR", "/tmp/.mount_other");
-            });
-        }
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("detached-cli"), "").unwrap();
-        let env = crate::env::Env {
-            vars: vec![("HOME".into(), dir.path().display().to_string())],
-            ..Default::default()
-        };
-        crate::owner::install(dir.path(), &env).unwrap();
-        let link =
-            std::fs::read_link(crate::owner::install_path(dir.path(), &env).unwrap()).unwrap();
-        assert_eq!(link, dir.path().join("detached-cli"));
-    }
-
-    #[test]
-    fn a_download_left_behind_is_cleared_and_a_fresh_one_stays() {
-        let dir = tempfile::tempdir().unwrap();
-        let [old, fresh, other] = [format!("{PACKAGE}1"), format!("{PACKAGE}2"), "else".into()]
-            .map(|n| dir.path().join(n));
-        for path in [&old, &fresh, &other] {
-            fs::write(path, "").unwrap();
-        }
-        let day = Duration::from_secs(24 * 60 * 60);
-        for path in [&old, &other] {
-            let file = File::options().write(true).open(path).unwrap();
-            file.set_modified(std::time::SystemTime::now() - day * 2)
-                .unwrap();
-        }
-        clear(dir.path(), day).unwrap();
-        assert_eq!(
-            [&old, &fresh, &other].map(|p| p.exists()),
-            [false, true, true]
-        );
-    }
-}
+mod tests;

@@ -484,3 +484,61 @@ fn read_timeout_is_in_plain_words_and_unlimited_read_can_be_cancelled() {
     stopper.join().unwrap();
     assert!(matches!(err, Error::Cancelled), "{err:?}");
 }
+
+#[test]
+#[cfg(unix)]
+fn network_git_runs_in_its_own_detached_session() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const OUT: &str = "DETACHED_TEST_GIT_SESSION";
+    if let Some(out) = std::env::var_os(OUT) {
+        // SAFETY: POSIX process identity queries with no pointers.
+        let (pid, pgid, sid) = unsafe { (libc::getpid(), libc::getpgrp(), libc::getsid(0)) };
+        let tty = std::fs::File::open("/dev/tty").is_ok();
+        std::fs::write(out, format!("{pid} {pgid} {sid} {tty}")).unwrap();
+        return;
+    }
+
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    let exe = std::env::current_exe().unwrap();
+    let test = std::thread::current()
+        .name()
+        .filter(|n| *n != "main")
+        .unwrap_or("git::runner::tests::network_git_runs_in_its_own_detached_session")
+        .to_owned();
+    let probe = sb.path("probe-git");
+    let script = format!("#!/bin/sh\nexec '{}' --exact '{}'\n", exe.display(), test);
+    std::fs::write(&probe, script).unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // SAFETY: POSIX process identity query with no pointers.
+    let parent_sid = unsafe { libc::getsid(0) };
+    let ask = |kind| {
+        let out = sb.path(&format!("session-{kind:?}"));
+        let mut env = sb.state.env();
+        env.git = probe.clone();
+        env.vars.push((OUT.into(), out.display().to_string()));
+        run(&env, &work, &["fetch", "origin"], kind, Opts::default())
+            .unwrap()
+            .ok()
+            .unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        let mut parts = text.split_whitespace();
+        let pid: i32 = parts.next().unwrap().parse().unwrap();
+        let pgid: i32 = parts.next().unwrap().parse().unwrap();
+        let sid: i32 = parts.next().unwrap().parse().unwrap();
+        let tty: bool = parts.next().unwrap().parse().unwrap();
+        (pid, pgid, sid, tty)
+    };
+
+    let (net_pid, net_pgid, net_sid, net_tty) = ask(Kind::Network);
+    assert_eq!(net_pgid, net_pid);
+    assert_eq!(net_sid, net_pid);
+    assert_ne!(net_sid, parent_sid);
+    assert!(!net_tty, "network git must not keep a controlling terminal");
+
+    let (read_pid, read_pgid, read_sid, _) = ask(Kind::Read);
+    assert_eq!(read_pgid, read_pid);
+    assert_eq!(read_sid, parent_sid);
+}

@@ -154,6 +154,7 @@ pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {
 pub(crate) fn open_archived(doc: Doc, window: &mut Window, cx: &mut App) {
     if let Some(kind) = super::doc_kind(doc.kind(), cx) {
         super::hooks::enter_session(window, cx);
+        super::place::uncover(window, cx);
         super::area(window, cx).update(cx, |area, cx| {
             super::panes::show_doc(
                 area,

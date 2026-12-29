@@ -124,6 +124,7 @@ fn prepare(
     let sink = writer.clone();
     let (exit_tx, exit_rx) = mpsc::sync_channel(1);
     let (done_tx, done_rx) = mpsc::sync_channel::<()>(0);
+    let done_rx = Mutex::new(done_rx);
     let run = start_run(
         state,
         at,
@@ -143,7 +144,7 @@ fn prepare(
             Output::Exit(code) => {
                 // hold the wait thread until latest.json is written and the gate lock is dropped
                 if exit_tx.send(code).is_ok() {
-                    let _ = done_rx.recv();
+                    let _ = done_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                 } else {
                     out(Output::Exit(code));
                 }

@@ -12,10 +12,8 @@ use crate::remote::machine_name;
 use crate::{chat, council};
 
 pub(crate) fn checkout_name(entry: &Entry, cx: &App) -> String {
-    match &entry.scope {
-        Some(scope) => (Workspace::get(cx).name_of_in(scope, &entry.repo)).to_owned(),
-        None => chat::label(&entry.repo, cx),
-    }
+    let scope = scope_of(entry, cx);
+    chat::label_in(&scope, &entry.repo, cx)
 }
 
 pub(crate) fn detail(entry: &Entry, cx: &App) -> String {
@@ -334,7 +332,30 @@ mod tests {
                 .unwrap();
             owner(entry, cx)
         });
-        assert_eq!(got, Some((ws, set.id)));
+        assert_eq!(got, Some((ws.clone(), set.id.clone())));
+        let scratch = sessions::chat_root(&cx.read(|cx| kernel::core(cx).clone()), &ws, &set.id)
+            .unwrap()
+            .join("chat-12345678")
+            .display()
+            .to_string();
+        cx.update(|cx| {
+            let scope = Scope::remote("linux".into(), "remote-ws".into(), || {
+                std::future::pending::<detached_core::error::Result<kernel::calls::Pipe>>()
+            });
+            Workspace::global(cx).update(cx, |w, cx| w.open_scope(scope, cx));
+        });
+        cx.read(|cx| {
+            let entry = Waiting::get(cx)
+                .entries()
+                .find(|e| {
+                    matches!(&e.kind, Kind::Council { task, round, .. } if task == "t1" && round == "r1")
+                })
+                .unwrap();
+            assert_eq!(checkout_name(entry, cx), "api");
+            let mut scratch_entry = entry.clone();
+            scratch_entry.repo = scratch.clone();
+            assert_eq!(checkout_name(&scratch_entry, cx), "Retry");
+        });
         cx.update(kernel::end);
     }
 }

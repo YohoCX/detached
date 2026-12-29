@@ -546,3 +546,15 @@ fn a_diff_in_the_log_keeps_its_keys_after_visiting_files() {
     me.key("p");
     me.sees("1 of 2");
 }
+
+everywhere!(a_commit_range_names_its_ends, |place| {
+    let me = &mut Person::at(place, |sb| _ = seed(sb));
+    opens(me);
+    let tidy = sha(me, "HEAD");
+    let add = sha(me, "HEAD~2");
+    let more = me.cx.read(Modifiers::secondary_key);
+    me.press("Tidy up");
+    me.holding(more, |me| me.press("Add retries"));
+    me.sees(&format!("From {} to {}", &add[..8], &tidy[..8]));
+    me.sees_no("2 commits");
+});

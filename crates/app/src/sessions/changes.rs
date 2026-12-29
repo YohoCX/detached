@@ -25,7 +25,7 @@ use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::workspace::{self, Workspace};
 use kit::Tone;
-use kit::basis::{Icon, column, row, scroll};
+use kit::basis::{Icon, column, filter_keys, row, scroll};
 use kit::controls::{
     FieldEvent, FieldState, Menu, button, icon_button, item, menu, search, segmented, select,
 };
@@ -746,43 +746,47 @@ impl Render for Changes {
         let ctx = if diff { "Changes Diff" } else { "Changes" };
         let body = self.body(list_pane, has_diff, narrow, list_shown, list_w);
         let view = cx.entity();
-        column()
-            .id("changes")
-            .test_support()
-            .key_context(ctx)
-            .size_full()
-            .gap_0()
-            .px(space::WORDS - space::XS / 2.)
-            // The tabs of a repository's page end with a line.
-            .when(self.fixed, |d| d.pt(space::SM))
-            .on_prepaint(move |bounds, _, cx| {
-                let (view, width) = (view.clone(), bounds.size.width);
-                if view.read(cx).width != width {
-                    cx.defer(move |cx| {
-                        view.update(cx, |this, cx| {
-                            this.width = width;
-                            cx.notify();
-                        })
-                    });
-                }
-            })
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if !crate::keymap::navigating(window) || e.keystroke.modifiers.modified() {
-                    return;
-                }
-                let listed = this.list.is_focused(window);
-                match e.keystroke.key.as_str() {
-                    "down" if listed => this.step(1, cx),
-                    "up" if listed => this.step(-1, cx),
-                    "j" => this.step(1, cx),
-                    "k" => this.step(-1, cx),
-                    "escape" => this.pick(None, false, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .child(div().flex_none().children(strip))
-            .child(div().flex_1().min_h_0().min_w_0().child(body))
-            .children(notes::foot(cx))
+        filter_keys(
+            column()
+                .id("changes")
+                .test_support()
+                .key_context(ctx)
+                .size_full()
+                .gap_0()
+                .px(space::WORDS - space::XS / 2.)
+                // The tabs of a repository's page end with a line.
+                .when(self.fixed, |d| d.pt(space::SM))
+                .on_prepaint(move |bounds, _, cx| {
+                    let (view, width) = (view.clone(), bounds.size.width);
+                    if view.read(cx).width != width {
+                        cx.defer(move |cx| {
+                            view.update(cx, |this, cx| {
+                                this.width = width;
+                                cx.notify();
+                            })
+                        });
+                    }
+                })
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if !crate::keymap::navigating(window) || e.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let listed = this.list.is_focused(window);
+                    match e.keystroke.key.as_str() {
+                        "down" if listed => this.step(1, cx),
+                        "up" if listed => this.step(-1, cx),
+                        "j" => this.step(1, cx),
+                        "k" => this.step(-1, cx),
+                        "escape" => this.pick(None, false, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(div().flex_none().children(strip))
+                .child(div().flex_1().min_h_0().min_w_0().child(body))
+                .children(notes::foot(cx)),
+            &self.find,
+            &self.list,
+        )
     }
 }

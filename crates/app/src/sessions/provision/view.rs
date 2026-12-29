@@ -32,9 +32,9 @@ impl Render for Sheet {
         };
         let title = match dialog {
             Dialog::Form(f) => format!("Add a repository to {}", f.set.name),
-            Dialog::Manage(m) => match m.mode {
-                Manage::Archive => format!("Archive {}?", m.set.name),
-                Manage::Resume(_) => format!("Bring back {}?", m.set.name),
+            Dialog::Manage(m) => match &m.mode {
+                Manage::Archive(set) => format!("Archive {}?", set.name),
+                Manage::Resume { name, .. } => format!("Bring back {name}?"),
             },
             Dialog::Result(_, set) if self.busy => format!("Preparing {}", set.name),
             Dialog::Result(_, set) => set.name.clone(),

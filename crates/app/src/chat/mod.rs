@@ -53,10 +53,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         let mut open_after = Vec::new();
         let kept = redirects.iter().any(|c| session::has_draft(c, cx));
         for chat in redirects {
+            let scope = chat.read(cx).scope().clone();
+            let session = chat
+                .read(cx)
+                .owner()
+                .map_or(detached_core::sessions::MAIN, |(_, id)| id)
+                .to_owned();
             let redirect = chat.update(cx, |c, _| c.take_archived_redirect());
             model::close(&chat, cx);
             if let Some(r) = redirect {
-                open_after.push(r);
+                open_after.push((scope, session, r));
             }
         }
         unmount_where(
@@ -69,8 +75,18 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         close_docs_where(|v, cx| view::ended(v, cx).is_some(), cx);
         if !open_after.is_empty() {
             cx.defer(move |cx| {
-                for r in open_after {
-                    open::open_gone_in_archive(r.repo, r.provider, r.id, Some(r.title), cx);
+                for (scope, session, r) in open_after {
+                    let w = Workspace::get(cx);
+                    if *w.scope().id() == scope && w.session_id() == session {
+                        open::open_gone_in_archive(
+                            (scope, session),
+                            r.repo,
+                            r.provider,
+                            r.id,
+                            Some(r.title),
+                            cx,
+                        );
+                    }
                 }
                 if kept {
                     let kept = "What you wrote is kept with the chat until its folder is back.";

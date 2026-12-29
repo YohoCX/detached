@@ -859,6 +859,54 @@ everywhere!(
 );
 
 everywhere!(
+    commit_from_home_targets_that_repository_not_another_repo_s_chat,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let web = common::pushed(sb, "web");
+            fs::write(web.join("new.txt"), "one\n").unwrap();
+        });
+        let api = me.cx.read(|cx| {
+            kernel::workspace::Workspace::get(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == "api")
+                .unwrap()
+                .path
+                .clone()
+        });
+        me.cx.update(|_, cx| detached_app::chat::new_chat(api, cx));
+        me.sees("What should we work on");
+        me.press_field("Message");
+        me.says("Api question\nfake: say Api answer");
+        me.hears("Api answer");
+
+        me.goes_to("Home");
+        me.press("Commit");
+        me.sees("You: Commit the work that is not committed yet in web.");
+        assert_eq!(me.stands_still().times("Api answer"), 0);
+        me.goes_to("Api question");
+        me.hears("Api answer");
+        assert_eq!(
+            me.stands_still()
+                .times("Commit the work that is not committed yet in web."),
+            0
+        );
+
+        me.goes_to("Home");
+        me.press("New chat");
+        me.sees("What should we work on");
+        me.press_field("Message");
+        me.says("All repos note\nfake: say All repos ready");
+        me.hears("All repos ready");
+        me.goes_to("Home");
+        me.press("Commit");
+        me.sees("All repos ready");
+        me.sees("You: Commit the work that is not committed yet in web.");
+    }
+);
+
+everywhere!(
     out_of_extra_usage_shows_its_reason_on_home_instead_of_an_earlier_error,
     |place| {
         let words = "Look around\nfake: fail earlier error";

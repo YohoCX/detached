@@ -206,6 +206,12 @@ pub(super) fn fix(
             let w = Workspace::get(cx);
             if (w.scope().id(), w.session_id()) == (&of.0, of.1.as_str()) {
                 tell(asks.join("\n\n"), cx).detach();
+            } else {
+                activity::say(
+                    "Nothing was sent: you left the mission while the log loaded",
+                    false,
+                    cx,
+                );
             }
         });
     })

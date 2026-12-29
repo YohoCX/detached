@@ -560,13 +560,11 @@ fn quitting_names_running_processes_once_and_asks_about_ops_and_terminals() {
             a.run_op("api", "Clone", move |_, _, _| _ = held.recv(), cx)
         })
     });
-    me.key("secondary-2");
-    me.sees_no("Clone");
+    me.sees("Clone api");
     me.cx.update(|_, cx| detached_app::dock::quit(cx));
     me.sees("Quit Detached and stop live work?");
-    me.sees("Clone");
+    me.sees("Clone · api");
     me.press("Cancel");
-    me.key("secondary-2");
     drop(go);
     me.cx.foreground_executor().block_test(op);
 

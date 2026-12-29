@@ -779,6 +779,7 @@ pub(crate) fn open_beside(doc: Doc, keep: bool, w: &mut Window, cx: &mut App) {
         return open_doc(doc, keep, w, cx);
     }
     hooks::enter_session(w, cx);
+    place::uncover(w, cx);
     panes::open_beside(doc, keep, w, cx);
 }
 
@@ -787,5 +788,6 @@ pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
         return open_doc(doc, false, w, cx);
     }
     hooks::enter_session(w, cx);
+    place::uncover(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
 }
