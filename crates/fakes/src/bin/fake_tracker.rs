@@ -24,6 +24,7 @@ impl State {
         let mut board_name = None;
         let mut omit_to_status = false;
         let mut no_web_url = false;
+        let mut count = 2u32;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -54,6 +55,11 @@ impl State {
                 }
                 "--omit-to-status" => omit_to_status = true,
                 "--no-web-url" => no_web_url = true,
+                "--count" => {
+                    if let Some(v) = args.next().and_then(|s| s.parse().ok()) {
+                        count = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -63,7 +69,7 @@ impl State {
             format!(" [{tag}]")
         };
         let board_name = board_name.unwrap_or_else(|| format!("{prefix} Board{suffix}"));
-        let issues = vec![
+        let mut issues = vec![
             json!({
                 "key": format!("{prefix}-1"),
                 "summary": format!("Fix PTY leak{suffix}"),
@@ -100,6 +106,23 @@ impl State {
                 "updated": 1700000050
             }),
         ];
+        for n in 3..=count {
+            issues.push(json!({
+                "key": format!("{prefix}-{n}"),
+                "summary": format!("Task {n}{suffix}"),
+                "status": "Todo",
+                "statusCategory": "todo",
+                "issueType": "Task",
+                "priority": "Medium",
+                "assignee": "Bob",
+                "reporter": user,
+                "project": prefix,
+                "description": "",
+                "comments": [],
+                "webUrl": if no_web_url { String::new() } else { format!("https://tracker.example/issue/{prefix}-{n}") },
+                "updated": 1700000000 + n as i64
+            }));
+        }
         Self {
             prefix,
             user,
@@ -108,7 +131,7 @@ impl State {
             omit_to_status,
             no_web_url,
             issues,
-            next_num: 3,
+            next_num: count.max(2) + 1,
         }
     }
 

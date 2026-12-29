@@ -334,6 +334,35 @@ fn a_broken_picture_is_told_once_and_a_good_one_is_not(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui_kit::test]
+fn a_failed_picture_loads_after_fixing_and_retrying(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("ground-retry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("wall.png");
+    std::fs::write(&path, "not a picture").unwrap();
+    cx.executor().allow_parking();
+
+    let Shown { mut cx, faults, .. } = shown(Ground::Picture(path.as_path().into()), true, cx);
+    settle(&mut cx);
+    assert_eq!(*faults.borrow(), vec![path.clone()]);
+
+    cx.simulate_resize(gpui_kit::size(px(1500.), px(1000.)));
+    settle(&mut cx);
+    assert_eq!(*faults.borrow(), vec![path.clone()]);
+
+    cx.update(|_, cx| retry_picture(cx));
+    settle(&mut cx);
+    settle(&mut cx);
+    assert_eq!(*faults.borrow(), vec![path.clone(), path.clone()]);
+
+    RgbImage::new(40, 20).save(&path).unwrap();
+    cx.update(|_, cx| retry_picture(cx));
+    settle(&mut cx);
+    settle(&mut cx);
+    assert_eq!(*faults.borrow(), vec![path.clone(), path.clone()]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_big_picture_shrinks_to_what_covers_and_keeps_its_shape() {
     let path = std::env::temp_dir().join(format!("wide-{}.png", std::process::id()));
