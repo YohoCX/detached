@@ -70,7 +70,8 @@ fn show(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) -> Option<Entit
     let found = tabs.iter().position(same);
     let looks = |t: &Entity<DocTab>| {
         let t = t.read(cx);
-        !keep && kind.preview() && t.doc.kind() == doc.kind() && !t.keep && !t.unsaved(cx)
+        let free = !t.keep && !t.unsaved(cx) && !t.runs(cx);
+        !keep && kind.preview() && t.doc.kind() == doc.kind() && free
     };
     let at = found.or_else(|| tabs.iter().position(looks));
     let at = match at {

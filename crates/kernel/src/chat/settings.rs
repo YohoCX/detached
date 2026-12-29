@@ -10,7 +10,7 @@ use detached_core::state::AppState;
 use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
 use detached_core::{knowledge, sessions};
-use gpui::{App, Context, Task};
+use gpui::{App, Context, Entity, Task};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -61,34 +61,52 @@ fn untrusted(
     repos.into_iter().filter_map(of).collect()
 }
 
+pub(super) fn init(cx: &mut App) {
+    cx.observe(&Settings::global(cx), |_, cx| {
+        let untouched = |chat: &&Entity<Chat>| chat.read(cx).untouched(cx);
+        let chats: Vec<_> = super::locals(cx).filter(untouched).cloned().collect();
+        for chat in chats {
+            chat.update(cx, |chat, cx| chat.refresh_defaults(cx));
+        }
+    })
+    .detach();
+}
+
 impl Chat {
     pub(super) fn command_key(&self) -> String {
         format!("{}\0{}", self.provider.id, self.repo)
     }
 
     pub fn commands(&self, cx: &App) -> Option<Vec<SlashCommand>> {
-        if let Some(commands) = self.current().and_then(|s| s.read(cx).commands.as_ref()) {
+        let session = self.session_of_agent(cx);
+        if let Some(commands) = session.and_then(|s| s.commands.as_ref()) {
             return Some(commands.clone());
         }
+        let agent = self.agent().id;
+        let preset = |settings| {
+            let choices = Preset::read(settings).providers.remove(agent)?;
+            choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
+        };
         if self.is_mirror() {
-            return None;
+            return preset(Settings::in_scope(cx, &self.scope)?);
         }
         let cached = ui_state::value(COMMANDS, cx);
         let project = |key: &str| Vec::deserialize(cached?.get(key)?).ok();
-        project(&self.command_key())
+        project(&format!("{agent}\0{}", self.repo))
             .or_else(|| {
-                if self.provider.id == default_provider().id {
+                if agent == default_provider().id {
                     project(&self.repo)
                 } else {
                     None
                 }
             })
-            .or_else(|| {
-                let choices = Preset::read(Settings::get(cx))
-                    .providers
-                    .remove(self.provider.id)?;
-                choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
-            })
+            .or_else(|| preset(Settings::get(cx)))
+    }
+
+    /// Whether the agent of the next message is known to take no images; before it opens, it is not.
+    pub fn takes_no_images(&self, cx: &App) -> bool {
+        let session = self.session_of_agent(cx);
+        session.is_some_and(|s| s.version.is_some() && !s.images)
     }
 
     pub fn set_provider(&mut self, p: &'static Provider, cx: &mut Context<Self>) {
@@ -116,6 +134,13 @@ impl Chat {
     /// The agent that takes the next message.
     pub fn agent(&self) -> &'static Provider {
         self.next.as_ref().map_or(self.provider, |n| n.provider)
+    }
+
+    /// The session `agent` has: none while it is to take over from another.
+    fn session_of_agent<'a>(&'a self, cx: &'a App) -> Option<&'a Session> {
+        self.current()
+            .filter(|_| self.next.is_none())
+            .map(|s| s.read(cx))
     }
 
     /// How `agent` works: as its session says while it runs, as a refused switch leaves it.
@@ -235,8 +260,16 @@ impl Chat {
     }
 
     pub(crate) fn save_defaults(&self, cx: &App) -> Task<Result<()>> {
-        let p = self.provider.id;
-        let session = self.current().map(|s| s.read(cx));
+        let p = self.agent().id;
+        let (model, effort, mode) = match &self.next {
+            Some(next) => (
+                &next.choices.model,
+                &next.choices.effort,
+                &next.choices.mode,
+            ),
+            None => (&self.model, &self.effort, &self.mode),
+        };
+        let session = self.session_of_agent(cx);
         let opened = session.filter(|s| s.version.is_some());
         let choice = |key, fallback: &Option<String>| {
             match opened {
@@ -247,9 +280,11 @@ impl Chat {
         };
         let mode = session
             .and_then(Session::configured_mode)
-            .map_or_else(|| self.mode().to_string(), String::from);
-        let model = choice("model", &self.model).filter(|m| m != "default");
-        let effort = choice("effort", &self.effort);
+            .or(mode.as_deref())
+            .unwrap_or(Mode::Auto.as_str())
+            .to_owned();
+        let model = choice("model", model).filter(|m| m != "default");
+        let effort = choice("effort", effort);
         let opened = opened.is_some();
         let core = crate::core(cx).clone();
         blocking::run(cx, move || {

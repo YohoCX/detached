@@ -115,10 +115,16 @@ fn main_folder_chat_lists_repos_snapshots_touched_repos_and_skips_non_repo_folde
             .expect("restore preview")
     });
     let apply = s.update(cx, |s, cx| {
-        s.restore(&change_id, RestoreAction::Confirm(preview), cx)
+        let apply = s.restore(&change_id, RestoreAction::Confirm(preview), cx);
+        s.prompt("say went on".into(), cx);
+        s.next_turn(cx);
+        assert_eq!(s.state, State::Idle, "it writes while files are put back");
+        apply
     });
     cx.foreground_executor().block_test(apply).unwrap();
     assert!(!api.join("note.txt").exists());
+    let went_on = |i: &Item| matches!(i, Item::Text(t) if t.contains("went on"));
+    wait_until(cx, |cx| s.read(cx).items.iter().any(went_on));
 
     // A non-repo folder with no git repos inside skips snapshots cleanly without errors.
     let plain = f.dir.path().join("plain");
@@ -572,36 +578,43 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
     }
 
     // merge MUST wait for owner confirmation even in Full mode.
-    let from = chat.read_with(cx, |s, _| s.items.len());
-    chat.update(cx, |s, cx| {
-        s.prompt(act(json!({"op": "merge", "mr": 1})), cx)
-    });
-    wait_until(cx, |cx| {
-        !chat.read(cx).replies.is_empty() || chat.read(cx).state == State::Idle
-    });
-    let ask_id = chat.read_with(cx, |s, _| {
-        let (id, _) = s
-            .replies
-            .iter()
-            .next()
-            .expect("merge must wait for confirmation even in Full mode");
-        assert!(s.items[from..].iter().any(|item| matches!(
-            item,
-            Item::Ask { id: card, tool, answer: Answer::Waiting, .. }
-                if card == id
-                    && tool.kind.as_deref() == Some(crate::forge::ACT_KIND)
-                    && tool.input.as_ref().unwrap()["op"] == "merge"
-                    && tool.input.as_ref().unwrap()["delete_source_branch"] == false
-        )));
-        id.clone()
-    });
-    assert!(
-        !forge.writes().iter().any(|w| w.path.ends_with("/merge")),
-        "must not merge before owner allows"
-    );
-    chat.update(cx, |s, cx| s.answer(&ask_id, Answer::Once, cx))
-        .unwrap();
-    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    for (tidy, method, answer) in [
+        (true, "squash", Answer::Rejected),
+        (false, "merge", Answer::Once),
+    ] {
+        forge.ask_tidy("group/app", 1, tidy);
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| {
+            s.prompt(act(json!({"op": "merge", "mr": 1})), cx)
+        });
+        wait_until(cx, |cx| {
+            !chat.read(cx).replies.is_empty() || chat.read(cx).state == State::Idle
+        });
+        let ask_id = chat.read_with(cx, |s, _| {
+            let (id, _) = s
+                .replies
+                .iter()
+                .next()
+                .expect("merge must wait for confirmation even in Full mode");
+            assert!(s.items[from..].iter().any(|item| matches!(
+                item,
+                Item::Ask { id: card, tool, answer: Answer::Waiting, .. }
+                    if card == id
+                        && tool.kind.as_deref() == Some(crate::forge::ACT_KIND)
+                        && tool.input.as_ref().unwrap()["op"] == "merge"
+                        && tool.input.as_ref().unwrap()["method"] == method
+                        && tool.input.as_ref().unwrap()["delete_source_branch"] == tidy
+            )));
+            id.clone()
+        });
+        assert!(
+            !forge.writes().iter().any(|w| w.path.ends_with("/merge")),
+            "must not merge before owner allows"
+        );
+        chat.update(cx, |s, cx| s.answer(&ask_id, answer, cx))
+            .unwrap();
+        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    }
     let merge_write = forge
         .writes()
         .into_iter()

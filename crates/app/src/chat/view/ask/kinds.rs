@@ -69,6 +69,7 @@ impl Kind {
             Kind::Council => "Start a Council?".into(),
             Kind::Worktrees => "Add these worktrees?".into(),
             Kind::Worker => "Start a worker?".into(),
+            Kind::Process if title(tool).starts_with("Change ") => "Change this process?".into(),
             Kind::Process => "Add this process?".into(),
             Kind::Finish => "Finish this mission?".into(),
             Kind::Tracker => format!("Update {}?", tracker(tool)),

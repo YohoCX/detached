@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use detached_core::processes::{self, Definition};
+use detached_core::processes::{self, Agents, Definition};
 use detached_core::secrets;
 use detached_core::store::{Kind, RepoStore, Scope};
 
@@ -74,6 +74,66 @@ everywhere!(a_process_is_defined_run_and_deleted, |place| {
     me.press("Delete…");
     me.press("Delete");
     me.sees("A process is a command this repository runs");
+});
+
+everywhere!(a_process_changed_meanwhile_is_not_written_over, |place| {
+    let web = |command: &str, agents| Definition {
+        name: "web".into(),
+        command: command.into(),
+        agents,
+        ..Default::default()
+    };
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        processes::save(&sb.state, &api, &web("echo first", Agents::Start)).unwrap();
+    });
+    let api = me.sb.path("repos/api");
+    opens(me);
+    me.press("web");
+    me.press("Edit");
+    me.finds_written("echo first");
+    let newer = web("echo newer", Agents::Closed);
+    me.another_saves(|core| processes::save(core, &api, &newer).unwrap());
+    me.goes_into("Command");
+    me.key("secondary-a");
+    me.types("echo mine");
+    me.press("Save");
+    me.sees("web changed meanwhile, so nothing was saved.");
+    me.finds_written("echo mine");
+    me.another_saves(|core| assert_eq!(processes::get(core, &api, "web").unwrap(), newer));
+    me.press("Cancel");
+    me.press("Edit");
+    me.finds_written("echo newer");
+    me.goes_into("Command");
+    me.key("secondary-a");
+    me.types("echo mine");
+    me.press("Save");
+    me.sees_no("Cancel");
+    let mine = web("echo mine", Agents::Closed);
+    me.another_saves(|core| assert_eq!(processes::get(core, &api, "web").unwrap(), mine));
+});
+
+#[cfg(unix)]
+everywhere!(one_process_starts_while_another_stops, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let deaf = "trap '' TERM; echo here; while :; do sleep 1; done";
+        for (name, command) in [("deaf", deaf), ("web", SERVES)] {
+            let def = Definition {
+                name: name.into(),
+                command: command.into(),
+                ..Default::default()
+            };
+            processes::save(&sb.state, &api, &def).unwrap();
+        }
+    });
+    opens(me);
+    me.press_by("deaf", "Start");
+    me.sees("Running");
+    me.sees("here");
+    me.press("Stop");
+    me.press_by("web", "Start");
+    me.comes_to("web waits for the other", |look| look.times("Running") == 2);
 });
 
 /// A repository whose processes are shared with everyone who has it.
@@ -164,6 +224,26 @@ everywhere!(a_process_gets_the_values_of_its_environment, |place| {
     me.sees("Nothing will be named dev here.");
     me.press_by("Cancel", "Remove");
     me.sees_no("PORT, TOKEN");
+});
+
+everywhere!(a_value_saved_while_a_form_is_open_stays, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let vars = ["PORT", "OLD"].map(|name| (name.into(), "100".into()));
+        secrets::save(&sb.state, "dev", &vars).unwrap();
+    });
+    me.opens_settings("Connections", "Environments");
+    me.sees("OLD, PORT");
+    me.press("Edit");
+    let token = [("TOKEN".into(), "not-secret-9".into())];
+    let everywhere = secrets::Place::Everywhere;
+    me.another_saves(|core| secrets::change(core, &everywhere, "dev", &token, &[]).unwrap());
+    me.press_field("Variable");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.press_by("Cancel", "Save");
+    me.sees_no("Cancel");
+    me.sees("OLD, TOKEN");
 });
 
 #[test]

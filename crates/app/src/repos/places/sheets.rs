@@ -42,6 +42,7 @@ struct Name {
     placeholder: &'static str,
     was: String,
     name: Entity<FieldState>,
+    saving: bool,
     _seen: Subscription,
 }
 
@@ -110,6 +111,7 @@ fn ask_name(
             placeholder,
             was: was.to_owned(),
             name,
+            saving: false,
         }
     });
     window::float(NAME, form, window, cx);
@@ -118,7 +120,7 @@ fn ask_name(
 impl Name {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() {
+        if name.is_empty() || self.saving {
             return;
         }
         if name == self.was {
@@ -136,24 +138,26 @@ impl Name {
         };
         let handle = window.window_handle();
         let new = of.is_none();
-        workspace_then(
-            &scope,
-            WorkspaceEdit::Save { name, from: of },
-            cx,
-            move |id, cx| {
-                handle
-                    .update(cx, |_, window, cx| {
-                        if window::afloat(window, cx) == Some(NAME) {
-                            window::sink(window, cx);
-                        }
-                        if let Some(workspace) = id.filter(|_| new) {
-                            open(ScopeId { machine, workspace }, None, window, cx);
-                        }
-                    })
-                    .ok();
-            },
-        )
+        let sheet = cx.entity_id();
+        let edit = WorkspaceEdit::Save { name, from: of };
+        let saved = workspace_then(&scope, edit, cx, move |id, cx| {
+            _ = handle.update(cx, |_, window, cx| {
+                let waits = window::sink_it(sheet, window, cx);
+                if let Some(workspace) = id.filter(|_| new && waits) {
+                    open(ScopeId { machine, workspace }, None, window, cx);
+                }
+            });
+        });
+        self.saving = true;
+        kernel::spawn_entity(cx, async move |this, cx| {
+            saved.await;
+            _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                cx.notify();
+            });
+        })
         .detach();
+        cx.notify();
     }
 }
 
@@ -171,6 +175,7 @@ impl Render for Name {
             .act(
                 button("places.name.go", go)
                     .main()
+                    .busy(self.saving)
                     .grey(empty.then_some("Give it a name first"))
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             );

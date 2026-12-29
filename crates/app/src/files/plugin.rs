@@ -66,12 +66,13 @@ pub(super) struct PluginFile {
     split_size: Option<f32>,
     width: Option<Pixels>,
     running: bool,
+    /// What the last run was asked for; others may go before it.
+    asked: Option<MarkId>,
     takers_task: Task<()>,
     read_task: Task<()>,
     env_task: Task<()>,
     run_task: Task<()>,
     wait_task: Task<()>,
-    keep_task: Task<()>,
     _subs: [Subscription; 2],
 }
 
@@ -121,12 +122,12 @@ impl PluginFile {
             split_size: None,
             width: None,
             running: false,
+            asked: None,
             takers_task: Task::ready(()),
             read_task: Task::ready(()),
             env_task: Task::ready(()),
             run_task: Task::ready(()),
             wait_task: Task::ready(()),
-            keep_task: Task::ready(()),
             _subs,
         }
     }
@@ -221,7 +222,6 @@ impl PluginFile {
         self.read = Rc::default();
         self.fill = None;
         self.then = None;
-        self.keep_task = Task::ready(());
         self.fresh = false;
         self.failure = None;
         self.wants_env = false;
@@ -386,13 +386,26 @@ impl PluginFile {
         }
     }
 
-    /// Runs `mark`, or the one at or above the caret.
+    pub(super) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Runs `mark`, or the one at or above the caret. One that runs goes on: what it sends is not
+    /// sent twice.
     fn run(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
         let (Some(file), Some(plugin)) = (self.file.clone(), self.chosen.clone()) else {
             return;
         };
+        if self.running && self.asked == mark {
+            return;
+        }
+        let stopped = self.running;
         self.cancel_run(cx);
+        if stopped {
+            self.pane.update(cx, |p, _| p.keep_stopped());
+        }
         self.running = true;
+        self.asked = mark.clone();
         self.side.shows_result = true;
         self.pane.update(cx, |p, cx| p.start(mark.clone(), cx));
         self.poll_waiting(file.scope.clone(), plugin.id.clone(), cx);

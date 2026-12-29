@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::common;
 use crate::common::mission::{topic, workspace};
 use crate::hand::{Person, Place, everywhere};
+use crate::work::begins_to;
 
 /// A mission `<name> work` with a commit in a worktree of the repository `name`.
 pub(crate) fn mission(sb: &Sandbox, name: &str) -> (String, PathBuf) {
@@ -244,6 +245,63 @@ everywhere!(a_mission_is_deleted_once_nothing_runs_in_it, |place| {
     me.finds_written("Wait longer. ");
 });
 
+/// A mission in whose chat a person `does` something, deleted but for a worktree with a change and
+/// brought back.
+fn deleted_and_back(place: Place, does: impl FnOnce(&mut Person)) -> Person {
+    let mut of = None;
+    let mut me = Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        fs::write(topic.trees[1].join("draft.txt"), "keep").unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    does(&mut me);
+    me.menu_of("Retry payments");
+    me.press("Delete…");
+    me.sees("web: stays with its branch");
+    me.press("Delete");
+    me.sees_no("web: stays with its branch");
+    let trees = of.unwrap().trees;
+    assert!(!trees[0].exists() && trees[1].join("draft.txt").exists());
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.press("Bring back");
+    me.sees("api: its worktree is made again from retry.");
+    me.press_by("Cancel", "Bring back");
+    me
+}
+
+everywhere!(
+    what_waits_in_a_mission_outlives_a_deletion_that_leaves_a_worktree,
+    |place| {
+        let mut me = deleted_and_back(place, |me| {
+            me.types("Mend it\nfake: wait never");
+            me.key("enter");
+            me.sees("Thinking");
+            me.types("Then wait longer");
+            me.key("enter");
+            me.sees("Then wait longer");
+        });
+        // The stop gave it back to the box; no one has a box on the other machine.
+        match place {
+            Place::OtherMachine => me.sees("Then wait longer"),
+            _ => me.finds_written("Then wait longer"),
+        }
+    }
+);
+
+everywhere!(
+    what_was_typed_and_never_sent_outlives_such_a_deletion,
+    |place| {
+        let mut me = deleted_and_back(place, |me| {
+            me.types("Look at the docs");
+            me.finds_written("Look at the docs");
+        });
+        me.finds_written("Look at the docs");
+    }
+);
+
 everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     let mut broken = PathBuf::new();
     let me = &mut Person::at(place, |sb| {
@@ -286,6 +344,38 @@ everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     me.sees("What should we work on in How do we ship it?");
     me.finds_written("conversation");
 });
+
+#[test]
+fn old_chats_go_for_good_though_another_workspace_is_opened() {
+    let me = &mut Person::at(Place::OtherWorkspace, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let api = common::pushed(sb, "api");
+        for (n, words) in [(1, "How do we ship it?"), (2, "What did we ship?")] {
+            let id = said(sb, n, &api, words);
+            chat_index::created(&sb.state, &id, "codex").unwrap();
+            chat_index::archive(&sb.state, &id, true).unwrap();
+        }
+    });
+    let opens = |me: &mut Person| {
+        me.goes_to("History");
+        me.press_by("Search or run a command", "More");
+        me.press("Chats without a mission");
+    };
+    opens(me);
+    me.press("Clear…");
+    me.sees("Delete 2 chats?");
+    let busy = me.has_no_free_thread();
+    me.press("Delete");
+    me.key("secondary-o");
+    me.press("Default");
+    me.sees_no("Chats without a mission");
+    drop(busy);
+    me.key("secondary-o");
+    me.press("Work");
+    opens(me);
+    me.sees("Every chat belongs to a mission.");
+}
 
 everywhere!(every_chat_of_a_past_mission_is_read, |place| {
     let me = &mut Person::at(place, |sb| {
@@ -420,3 +510,101 @@ fn alerts_an_older_version_had_turned_off_stay_off() {
     me.opens_settings("General", "Alerts");
     me.has_set("Tell me", "When I am needed");
 }
+
+everywhere!(history_shows_errors_and_honest_cost_totals, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let (api_id, _) = mission(sb, "api");
+        let (web_id, _) = mission(sb, "web");
+        let store = detached_core::run_record::Store::open_global(&sb.state).unwrap();
+        let at = detached_core::os::now_ms() as i64;
+        let mut unknown = common::seed_turn("u", "claude", at, 1_000, 200, None);
+        unknown.cost_per_turn = false;
+        unknown.metrics.cache_read = None;
+        unknown.mission = Some(api_id);
+        store.save_turn(&unknown).unwrap();
+        let mut priced = common::seed_turn("p", "claude", at, 1_000, 200, Some(0.50));
+        priced.metrics.cache_read = None;
+        priced.mission = Some(web_id);
+        store.save_turn(&priced).unwrap();
+        fs::write(sb.state.data_dir.join("missions"), "").unwrap();
+    });
+    me.goes_to("History");
+    me.sees("Try again");
+    assert_eq!(me.stands_still().times("Missions show up here"), 0);
+    fs::remove_file(me.sb.state.data_dir.join("missions")).unwrap();
+    me.press("Try again");
+    me.sees("2 missions · 2.4k tokens · $0.50 +");
+    me.press("Repository");
+    me.press("api");
+    me.sees("1 mission · 1.2k tokens · cost unknown");
+});
+
+everywhere!(
+    delete_sheet_retries_failed_preview_and_names_only_agents,
+    |place| {
+        let mut api_id = String::new();
+        let me = &mut Person::at(place, |sb| {
+            api_id = past(sb, "api").0;
+            let tree = mission(sb, "web").1;
+            let serve = Definition {
+                name: "serve".into(),
+                command: "sleep 600".into(),
+                ..Definition::default()
+            };
+            processes::save(&sb.state, &tree, &serve).unwrap();
+        });
+        me.goes_to("History");
+        me.sees("api work");
+        let manifest = me
+            .sb
+            .state
+            .data_dir
+            .join("workspaces")
+            .join(workspace(&me.sb))
+            .join("sessions")
+            .join(&api_id)
+            .join("manifest.json");
+        let saved = fs::read(&manifest).unwrap();
+        fs::write(&manifest, "{").unwrap();
+        me.press_by("api work", "More");
+        me.press("Delete…");
+        me.sees("Delete api work?");
+        me.cannot_as("Delete", "What goes with them could not be read");
+        fs::write(&manifest, saved).unwrap();
+        me.press("Try again");
+        me.sees("A line stays in History");
+        me.press("Delete");
+        me.sees("Deleted");
+
+        me.goes_to("web work");
+        me.key("secondary-6");
+        me.press("Start");
+        me.sees("Running");
+        me.key("escape");
+        me.menu_of("web work");
+        me.press("Delete…");
+        me.sees("Delete web work?");
+        assert_eq!(me.stands_still().times("An agent still works"), 0);
+        me.press("Cancel");
+        me.key("secondary-6");
+        me.press_by("sleep 600", "Stop");
+        me.sees_no("Running");
+    }
+);
+
+everywhere!(a_past_chat_is_told_with_its_mission, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_to(place, words, "{}");
+    me.hears("Payments wait");
+    me.menu_of("Retry payments");
+    me.press("Archive");
+    me.sees("Retry payments is in History");
+    if place == Place::OtherWorkspace {
+        me.key("secondary-o");
+        me.press("Default");
+        me.comes_to("the other workspace", |l| l.buttons("Default") > 0);
+    }
+    me.goes_to("History");
+    me.press("Retry payments");
+    me.sees("Claude Agent · Retry payments");
+});

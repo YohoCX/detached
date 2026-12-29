@@ -132,10 +132,10 @@ impl Council {
             return;
         };
         let read = self.live[i].read;
-        let (state, id, record, failure, items, pulse, text) = {
+        let (state, id, record, failure, items, pulse, mut text) = {
             let s = s.read(cx);
             let new: Vec<Item> = s.items.iter().skip(read).cloned().collect();
-            let text = s.items.iter().rev().find_map(|i| match i {
+            let text = s.items.iter().take(read).rev().find_map(|i| match i {
                 Item::Text(t) => Some(t.clone()),
                 _ => None,
             });
@@ -166,6 +166,7 @@ impl Council {
         for item in items {
             match item {
                 Item::Act(a) => self.act(name, a, cx),
+                Item::Text(said) => text = Some(said),
                 Item::Ask {
                     id,
                     tool,
@@ -193,13 +194,8 @@ impl Council {
                         cx,
                     );
                     let text = last_sentence(text.as_deref().unwrap_or_default());
-                    if !text.is_empty()
-                        && self
-                            .state
-                            .participants
-                            .iter()
-                            .any(|p| p.name == name && p.activity != text)
-                    {
+                    let mut all = self.state.participants.iter();
+                    if !text.is_empty() && all.any(|p| p.name == name && p.activity != text) {
                         self.emit(
                             Event::Activity {
                                 participant: name.into(),

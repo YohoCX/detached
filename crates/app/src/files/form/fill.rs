@@ -239,7 +239,7 @@ impl Fill {
             .on_click(cx.listener(|fill, _, _, cx| fill.save(true, cx)));
         let row = row();
         let Some(environment) = &self.environment else {
-            return row.child(once.main());
+            return row.child(once.main().busy(self.saving));
         };
         let save = button("plugin.fill.save", format!("Save to {environment}"))
             .main()
@@ -247,7 +247,7 @@ impl Fill {
             .busy(self.saving)
             .grey(blank)
             .on_click(cx.listener(|fill, _, _, cx| fill.save(false, cx)));
-        row.child(save).child(once.quiet())
+        row.child(save).child(once.quiet().disabled(self.saving))
     }
 
     fn shown(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement + use<> {

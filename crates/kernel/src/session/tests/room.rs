@@ -1725,6 +1725,55 @@ fn finish_session_force_asks_user_before_discarding_uncommitted_work(cx: &mut Te
 
 #[cfg(unix)]
 #[gpui::test]
+fn finish_session_stops_what_goes_on_in_the_mission_unless_a_command_holds_it(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::processes::{self, Definition};
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let def = Definition {
+        name: "dev".into(),
+        command: "sleep 60".into(),
+        ..Default::default()
+    };
+    processes::save(&f.core, Path::new(&f.repo), &def).unwrap();
+    let started = cx.update(|cx| crate::proc::start(cx, &checkout, "dev", false));
+    cx.foreground_executor().block_test(started).unwrap();
+    let runs = |cx: &App| !crate::proc::running_local(cx).is_empty();
+    wait_until(cx, runs);
+    let root = sessions::chat_root(&f.core, &ws, &id).unwrap();
+    let spec = Spec::new(f.provider, root.join("other").to_str().unwrap(), Kind::Chat);
+    let other =
+        cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws.clone(), id.clone()), cx));
+    other.update(cx, |s, cx| s.prompt("stall".into(), cx));
+    wait_until(cx, |cx| other.read(cx).turn_at().is_some());
+    chat.update(cx, |s, _| {
+        s.set(Setting::Mode(Mode::Auto.as_str().into())).unwrap()
+    });
+
+    let act = act_prompt(&json!({"action": "finish_session", "args": {}}));
+    let hold = |by: fn(&[&str], &App) -> Option<String>, cx: &mut TestAppContext| {
+        cx.update(|cx| crate::workset::register_shell_blocker(cx, by))
+    };
+    hold(|_, _| Some("vim".into()), cx);
+    let refused = turn(&chat, &format!("background server; {act}"), cx);
+    assert!(refused.contains("vim is running"), "{refused}");
+    assert!(cx.read(runs) && state(&other, cx) == State::Running);
+    assert!(chat.read_with(cx, |s, _| !s.tasks.is_empty()));
+
+    hold(|_, _| None, cx);
+    chat.update(cx, |s, cx| s.prompt(act, cx));
+    wait_until(cx, |cx| matches!(chat.read(cx).state, State::Ended(_)));
+    assert!(!cx.read(runs));
+    assert_eq!(state(&other, cx), State::Ended(End::Closed));
+    assert!(!Path::new(&checkout).exists());
+    assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn finishing_suppresses_trust_recheck_until_cleared(cx: &mut TestAppContext) {
     let f = boot(cx, &[]);
     let s = open(&f, Kind::Chat, cx);
@@ -1766,8 +1815,21 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
         cx.notify();
     });
     let act = json!({"action": "finish_session", "args": {}});
-    let refused = turn(&chat, &act_prompt(&act), cx);
-    assert!(refused.contains("background task"), "{refused}");
+    let log = f.dir.path().join("claude-config/fake.log");
+    let refused = |chat: &Entity<Session>, stops: usize, cx: &mut TestAppContext| {
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
+        wait_until(cx, |_| {
+            std::fs::read_to_string(&log).is_ok_and(|log| log.matches("stop_task").count() == stops)
+        });
+        // The agent knows no such task, so the wait for its end runs out.
+        let limit = std::time::Duration::from_secs(30);
+        cx.executor().advance_clock(limit);
+        wait_until(cx, |cx| chat.read(cx).state != State::Running);
+        said(chat, from, cx)
+    };
+    let said = refused(&chat, 1, cx);
+    assert!(said.contains("background task"), "{said}");
     assert!(Path::new(&checkout).exists());
 
     // A session in a workspace not loaded in Workspace still checks blockers via plan.set.
@@ -1823,8 +1885,8 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
         });
         cx.notify();
     });
-    let refused = turn(&other_chat, &act_prompt(&act), cx);
-    assert!(refused.contains("background task"), "{refused}");
+    let said = refused(&other_chat, 2, cx);
+    assert!(said.contains("background task"), "{said}");
     assert!(other_wt.exists());
     assert!(
         sessions::get(&f.core, &other, &other_set.id)
@@ -2034,8 +2096,10 @@ fn a_mission_asked_for_a_new_chat_gives_the_one_it_has(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended(cx: &mut TestAppContext) {
-    use crate::calls::{ChatAction, OpenChat, WriteOutcome};
+fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended_or_lost_its_folder(
+    cx: &mut TestAppContext,
+) {
+    use crate::calls::{ChatAction, OpenChat, TabChat, WriteOutcome};
     use crate::chat::{self, State as ChatState};
 
     let f = boot_fake(cx, Fake::Claude);
@@ -2051,7 +2115,9 @@ fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended(cx: &mut TestA
         let (workset, repo) = (mission.workset.clone(), repo.clone());
         let opened = cx.read(|cx| scope.open_tab(cx, workset, repo, n));
         cx.run_until_parked();
-        let opened = executor.block_test(opened).unwrap()?;
+        let TabChat::Open(opened) = executor.block_test(opened).unwrap() else {
+            return None;
+        };
         cx.read(|cx| chat::by_id(scope.id(), &opened.id, cx))
     };
     assert_eq!(tab(cx), Some(chat.clone()));
@@ -2082,10 +2148,14 @@ fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended(cx: &mut TestA
         assert!(back.read(cx).shows(&said, cx));
     });
 
-    cx.update(|cx| {
-        chat::close(&back, cx);
-        crate::session::archive(said, true, cx).detach();
-    });
+    cx.update(|cx| chat::close(&back, cx));
+    let away = format!("{repo}-away");
+    std::fs::rename(&repo, &away).unwrap();
+    let gone = cx.read(|cx| scope.open_tab(cx, mission.workset.clone(), repo.clone(), n));
+    cx.run_until_parked();
+    let gone = executor.block_test(gone);
+    assert!(matches!(gone, Ok(TabChat::Gone(past)) if past.id == said));
     wait_until(cx, |cx| placed(cx) == 0);
+    std::fs::rename(&away, &repo).unwrap();
     assert_eq!(tab(cx), None);
 }

@@ -43,6 +43,17 @@ everywhere!(an_act_is_allowed_once_or_for_good_or_not_at_all, |place| {
     done(me, "rm -rf build", "Four done");
 });
 
+everywhere!(
+    an_act_allowed_twice_on_a_slow_line_is_answered_once,
+    |place| {
+        let me = &mut begins(place, FIRST);
+        me.press_again_at_once("Allow once");
+        me.hears("One done");
+        me.stands_still();
+        me.sees_no("no longer waiting");
+    }
+);
+
 everywhere!(questions_are_answered_one_after_another, |place| {
     let me = &mut begins(place, "Retry payments\nfake: question two");
     me.press("Right");
@@ -403,3 +414,21 @@ fn trusted_anew(place: Place) {
     me.press("Not now");
     me.sees_no("Hook Stop");
 }
+
+everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("Payments wait");
+    let brief = "Clean containers\nfake: bash docker stop foreign-redis";
+    let args = json!({"repo": me.tree("feature/mission"), "brief": brief});
+    let act = json!({"action": "work", "args": args});
+    me.says(&format!("Clean\nfake: act {act}; say Clean given"));
+    me.hears("Clean given");
+    me.sees("Stop the container foreign-redis");
+    if me.stands_still().buttons("Hide the panel") > 0 {
+        me.press("Hide the panel");
+    }
+    me.comes_to("the panel stays", |l| l.buttons("Show the panel") > 0);
+    let look = me.stands_still();
+    assert!(look.answers("Clean containers"), "{}", look.describe());
+});

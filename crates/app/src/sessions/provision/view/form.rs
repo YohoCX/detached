@@ -50,8 +50,11 @@ impl Sheet {
     fn repository(&self, f: &Form, of: &Row, branch: &str, cx: &Context<Self>) -> Div {
         let i = of.i;
         let request = of.request(branch, cx);
-        let looks =
-            of.checked && !of.adopt && of.preview.is_none() && !request.branch.trim().is_empty();
+        let looks = self.loading.is_some()
+            && of.checked
+            && !of.adopt
+            && of.preview.is_none()
+            && !request.branch.trim().is_empty();
         let name = checkbox(("sessions.repository", i), of.repo.name.clone())
             .checked(of.checked)
             .disabled(self.busy)

@@ -86,8 +86,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
     `refs/detached/turns/<millis>-<tree>` points at that tree; the newest 200 stay.
 12. Restore: `plan` takes an `undo` snapshot and compares the `to`, `end` and current trees;
     `apply` does nothing (None) when the worktree tree is no longer `undo`.
-13. Otherwise `apply` checks out the written paths from `to` through a temp index, 500 per
-    `checkout-index -f`, deletes the removed ones and returns the new tree.
+13. Otherwise `apply` deletes the removed paths, as a folder may stand where a file was, checks out
+    the written ones from `to` through a temp index, 500 per `checkout-index -f`, and returns the new tree.
 
 ## Gotchas
 - On Unix a write requests graceful shutdown after five minutes or on cancellation. The checkout
@@ -106,7 +106,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - Names from the user go through `arg`; `diff` passes file paths to `ls-files` as `:(literal)`.
 - Snapshot refs point at trees, not commits, so `log --all` and the graph never show them. A crash
   can leave a `detached-<pid>-<nanos>.index` in the git dir.
-- A restore skips submodules, files ignored now, and files the turn created and the user edited.
+- A restore skips submodules, files ignored now, files the turn created and the user edited, and what
+  would come back over a skipped one.
 - Diff sides cap at 5 MB; a NUL in the first 8 KB is binary. Worktree reads refuse paths through
   a symlinked folder or a nested checkout (`files::working_path`).
 - `default_base` tries `origin/HEAD`, then `dev`, `main`, `master` on origin, then local.
@@ -115,7 +116,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `log`: 7 to 40 hex characters filter by hash prefix only; text or author filters drop the
   graph; 100 000 rows truncate.
 - Discovery stops at a `.git`, skips dot folders and `node_modules`; the first folder wins a repo.
-- `branches::delete_remote` is `git push <remote> --delete <name>`.
+- `branches::delete_remote` is `git push <remote> --delete <name>` with a lease on what the last fetch saw;
+  without `force` it names the commits that only that branch holds.
 
 ## Tests
 - `runner.rs`: `cancel_stops_the_whole_group_and_leaves_no_lock`,

@@ -195,12 +195,17 @@ fn retitle(core: &AppState, workspace: &str, id: &str, label: &str, by: By) -> R
         By::Prompt => unnamed,
     };
     if !free {
-        return Err(Error::Other(
-            "The owner named this session; keep its name.".into(),
-        ));
+        let by = match value["by_agent"] == true {
+            true => "You",
+            false => "The owner",
+        };
+        return Err(Error::Other(format!(
+            "{by} named this session; keep its name."
+        )));
     }
     value["name"] = name.clone().into();
     value["prompted"] = (by == By::Prompt).into();
+    value["by_agent"] = (by == By::Agent).into();
     crate::store::atomic(&path, &serde_json::to_vec_pretty(&value)?)?;
     Ok(name)
 }

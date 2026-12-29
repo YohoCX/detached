@@ -27,8 +27,6 @@ crates/kernel/src/calls/serve.rs serve_request 139
 crates/kernel/src/council.rs history 126
 crates/kernel/src/council/fixes.rs action 159
 crates/kernel/src/council/launch.rs start 166
-crates/kernel/src/council/live/participant.rs watch 122
-crates/kernel/src/finish.rs finish_session 130
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/pty.rs spawn 159
 crates/kernel/src/remote/client.rs follow 185

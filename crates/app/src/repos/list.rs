@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::calls::ScopeId;
 use kernel::repo::Repo;
@@ -26,9 +26,10 @@ use kit::controls::{FieldEvent, FieldState, button, icon_button, menu, menu_butt
 use kit::patterns::{ListRow, Section, empty, list_row, page, section};
 use kit::tokens::{height, space, width};
 
-use super::State;
+use super::repository::locate;
 use super::status::listing_note;
 use super::sync::{Kind as Sync, pull_button, sync_repos_in};
+use super::{State, take_off};
 use crate::pages::{self, PageSpec, Place};
 use crate::settings;
 use add::Add;
@@ -387,9 +388,12 @@ impl Repositories {
             Icon::More,
             "More",
         );
+        let known = keep_empty && repo_count == 0 && listing_note(cx).is_none();
+        let empty = known.then(|| no_repositories(path, cx));
         let (path, added) = (path.clone(), *added);
         Some(
             section
+                .children(empty)
                 .icon(Icon::Folder)
                 .action(menu_button(more, move |cx| menus::folder(&path, added, cx))),
         )
@@ -723,4 +727,24 @@ impl Render for Repositories {
                     .map(|(add, _)| add.clone()),
             )
     }
+}
+
+/// What stands under an added folder that was moved, deleted or holds no repository.
+fn no_repositories(path: &str, cx: &App) -> AnyElement {
+    let scope = Workspace::get(cx).scope().clone();
+    let id = |act| SharedString::from(format!("{act}:{path}"));
+    let locate = scope.id().is_local().then(|| {
+        let (scope, path) = (scope.clone(), path.to_owned());
+        button(id("locate"), "Locate…")
+            .on_click(move |_, w, cx| locate(scope.clone(), path.clone(), w, cx))
+    });
+    let from = path.to_owned();
+    let remove = button(id("take-off"), "Remove from the list")
+        .on_click(move |_, _, cx| take_off(&scope, from.clone(), cx));
+    row()
+        .gap(space::SM)
+        .child(small("There is no repository in this folder now").dim())
+        .children(locate)
+        .child(remove)
+        .into_any_element()
 }

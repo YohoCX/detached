@@ -150,8 +150,9 @@ impl Host {
                 host.close(cx);
             },
         );
+        let id = screen.entity_id();
         self.screen = Some((screen, closed));
-        window::cover(self.window, true, cx);
+        window::cover(self.window, Some(id), cx);
         cx.notify();
     }
 
@@ -182,7 +183,7 @@ impl Host {
             set_active_pages(HashSet::new(), cx);
             set_repo_target(RepoTarget::Closed, cx);
             self.save_open(cx);
-            window::cover(self.window, false, cx);
+            window::cover(self.window, None, cx);
             cx.notify();
         }
     }

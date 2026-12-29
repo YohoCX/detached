@@ -10,7 +10,7 @@ use detached_core::adapters::Provider;
 use detached_core::sessions::{self, MAIN};
 use futures::future::{Either, select};
 use gpui_kit::{App, Entity, Task, Window};
-use kernel::calls::{EARLIER, Earlier, OpenChat, Scope, ScopeId, Start};
+use kernel::calls::{EARLIER, Earlier, GONE, OpenChat, Scope, ScopeId, Start};
 use kernel::chat::{self as model, Chat, Chats, provider_config};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -21,7 +21,8 @@ use crate::dock::{self, add_chat, panel_alone};
 use crate::pages;
 pub(super) use control::active_stoppable;
 pub(crate) use control::{
-    answer, ask_command, command, confirm_stop, connected, route, stop, try_command,
+    answer, answer_once, ask_command, command, confirm_stop, connected, is_answered, route, stop,
+    try_command,
 };
 pub(super) use ended::bring_back;
 
@@ -257,6 +258,12 @@ pub(super) fn opening(
     cx: &mut App,
 ) -> Task<bool> {
     let mission = matches!(open, OpenChat::GoOn(_));
+    let past = match &open {
+        OpenChat::Resume {
+            repo, provider, id, ..
+        } => Some((repo.clone(), model::provider(provider), id.clone())),
+        _ => None,
+    };
     let what = match open {
         OpenChat::GoOn(_) | OpenChat::Start(_) => "The mission",
         _ => "The chat",
@@ -272,7 +279,10 @@ pub(super) fn opening(
             match done {
                 Ok(opened) => Some(opened),
                 Err(e) => {
-                    kernel::activity::say(e.to_string(), true, cx);
+                    match past.filter(|_| e.to_string() == GONE) {
+                        Some((repo, p, id)) => open_gone_in_archive(repo, p, id, None, cx),
+                        None => kernel::activity::say(e.to_string(), true, cx),
+                    }
                     None
                 }
             }
@@ -403,6 +413,12 @@ fn open_in_host(repo: Option<String>, prompt: Option<String>, cx: &mut App) -> b
 
 /// Opens a chat on the machine of the mission; true once that machine has it and `prompt`.
 pub(crate) fn open_there(repo: Option<String>, prompt: Option<String>, cx: &mut App) -> Task<bool> {
+    if prompt.is_none()
+        && let Some(chat) = empty_there(repo.as_deref(), cx)
+    {
+        show_chat(&chat, cx);
+        return Task::ready(true);
+    }
     let w = Workspace::get(cx);
     let open = OpenChat::New {
         workset: w.session_id().into(),
@@ -410,6 +426,19 @@ pub(crate) fn open_there(repo: Option<String>, prompt: Option<String>, cx: &mut 
         prompt: prompt.map(|p| (detached_core::backend::random(), p.into())),
     };
     opening(w.scope().clone(), open, None, cx)
+}
+
+/// The chat with nothing in it that the machine of the mission has on `repo`, or on all.
+fn empty_there(repo: Option<&str>, cx: &App) -> Option<Entity<Chat>> {
+    let mut all = registered(cx).map(|(.., chat)| chat);
+    let found = all.find(|chat| {
+        let c = chat.read(cx);
+        owned_here(c, cx)
+            && repo.map_or(c.all_repos, |repo| c.repo == repo)
+            && c.untouched(cx)
+            && !super::session::has_draft(chat, cx)
+    });
+    found.cloned()
 }
 
 pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {
@@ -576,7 +605,7 @@ pub(super) fn open_gone_in_archive(
         title,
     };
     Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
-    kernel::activity::say("Folder is gone; opened read-only from archive.", false, cx);
+    kernel::activity::say("Folder is gone; opened read-only from History.", false, cx);
 }
 
 /// Shows `p`'s past conversation `id`: in the chat that has it, else in a chat on `cwd` with

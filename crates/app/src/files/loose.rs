@@ -359,6 +359,11 @@ impl DocKind for LooseDocs {
         view.clone().downcast::<Loose>().is_ok_and(unsaved)
     }
 
+    fn runs(&self, view: &AnyView, cx: &App) -> bool {
+        let runs = |v: Entity<Loose>| v.read(cx).code.read(cx).runs(cx);
+        view.clone().downcast::<Loose>().is_ok_and(runs)
+    }
+
     fn draft(&self, view: &AnyView, cx: &App) -> Option<(PathBuf, Draft)> {
         view.clone().downcast::<Loose>().ok()?.read(cx).draft(cx)
     }

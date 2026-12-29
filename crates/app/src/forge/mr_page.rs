@@ -35,10 +35,10 @@ use kit::markdown::Markdown;
 use kit::patterns::{ListRow, banner, empty};
 use kit::tokens::{space, width};
 
+use super::Pipelines;
 use super::merge::MergeWidget;
 use super::mr::{bare_title, links, number};
 use super::thread::{DraftKey, Thread};
-use super::{Pipelines, failed};
 use crate::files::{DiffView, Links, markdown_options};
 use crate::history::CommitDetails;
 use crate::sizes;
@@ -192,7 +192,7 @@ impl MrPage {
                     this.set(mr, threads, cx);
                 } else if error.is_some() && (this.mr.is_none() || this.scope.is_connected()) {
                     this.error = error;
-                    this.merge = MergeWidget::default();
+                    this.resolve(cx);
                 }
             }
             cx.notify();
@@ -352,6 +352,10 @@ impl MrPage {
         }
     }
 
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub(super) fn act(&mut self, a: MrAction, cx: &mut Context<Self>) -> Task<bool> {
         if self.read_only || self.busy {
             return Task::ready(false);
@@ -372,16 +376,19 @@ impl MrPage {
             || false,
             async move |this, cx| {
                 let r = done.await;
-                let ok = r.is_ok();
-                let failure = r.as_ref().err().map(|e| e.to_string());
-                let shown = this.update(cx, |this, cx| {
-                    (this.busy, this.failure) = (false, failure);
+                _ = this.update(cx, |this, cx| {
+                    (this.busy, this.failure) = (false, None);
                     cx.notify();
                 });
-                if let (Err(_), Err(e)) = (shown, r) {
-                    cx.update(|cx| failed("Could not update merge request", &e, cx));
+                if let Err(e) = &r {
+                    let why = format!("Could not update merge request: {e}");
+                    crate::tell(&this, cx, why, |this, _, cx| {
+                        this.failure = Some(e.to_string());
+                        cx.notify();
+                        crate::window::in_sight(cx.entity_id(), cx)
+                    });
                 }
-                ok
+                r.is_ok()
             },
         )
     }
@@ -445,7 +452,7 @@ impl MrPage {
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         match (&self.error, &self.mr, self.tab, &self.refs) {
-            (Some(e), ..) => words("mr.error", e.clone()),
+            (Some(e), None, ..) => words("mr.error", e.clone()),
             (_, None, ..) => words("mr.loading", "Loading…"),
             (_, Some(m), Tab::Overview, _) => self.overview(m, cx).into_any_element(),
             (_, Some(_), Tab::Pipelines, _) => div()
@@ -462,6 +469,11 @@ impl MrPage {
 
 impl Render for MrPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stale = self.mr.as_ref().and(self.error.clone()).map(|why| {
+            let again = button("mr.again", "Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+            banner("mr.stale", why).tone(Tone::Bad).button(again)
+        });
         let moved = matches!(&self.refs, Refs::Ready(r) if r.moved) && self.tab != Tab::Overview;
         let moved = moved.then(|| {
             let again = button("mr.moved_refresh", "Refresh")
@@ -498,6 +510,7 @@ impl Render for MrPage {
                 }
             })
             .child(self.header(window, cx))
+            .children(stale)
             .children(failure)
             .children(moved)
             .child(

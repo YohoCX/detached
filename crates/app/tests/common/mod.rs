@@ -178,10 +178,17 @@ impl Line {
                             };
                             // The first frame of a feed is the host's version, of a call its answer.
                             if let Ok(welcome) = str::from_utf8(&first) {
-                                let own = kernel::remote::Version::current().level;
-                                let level = format!(r#""level":{level}"#);
-                                first =
-                                    welcome.replace(&format!(r#""level":{own}"#), &level).into();
+                                let own = kernel::remote::Version::current();
+                                let said = welcome
+                                    .replace(
+                                        &format!(r#""level":{}"#, own.level),
+                                        &format!(r#""level":{level}"#),
+                                    )
+                                    .replace(
+                                        &format!(r#""build":"{}""#, own.build),
+                                        r#""build":"0.11.3""#,
+                                    );
+                                first = said.into();
                             }
                             _ = out.send(first).await;
                             _ = said.map(Ok).forward(out).await;

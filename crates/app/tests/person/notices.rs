@@ -73,7 +73,7 @@ fn a_notice_waits_for_the_person_and_not_for_a_pointer_that_left() {
     me.points_at("Copied");
     // All at once, so that the card is gone before the pointer can leave it.
     me.cx.update(|_, cx| {
-        (1..4).for_each(|n| activity::say(&format!("Fetch {n} failed"), true, cx));
+        (1..4).for_each(|n| activity::say(format!("Fetch {n} failed"), true, cx));
     });
     me.sees("1 more");
     me.waits(11);

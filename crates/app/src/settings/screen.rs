@@ -308,10 +308,10 @@ impl Render for Screen {
             .then(|| icon_button("settings.menu", Icon::PanelLeft, "Settings menu"))
             .map(|button| button.toggles(self.menu).on_click(turn));
         let head = self.head(menu, cx);
-        let inner = column()
-            .w_full()
-            .max_w(width::page())
-            .children(self.shown());
+        let shown = self.shown();
+        let inside = shown.iter().map(AnyView::entity_id).collect();
+        crate::window::shows(cx.entity_id(), inside, cx);
+        let inner = column().w_full().max_w(width::page()).children(shown);
         let body = div()
             .id("settings.body")
             .test_support()

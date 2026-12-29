@@ -73,6 +73,26 @@ pub fn save_in(
     })
 }
 
+/// Saves `vars` over those that had the names `was`; one added since stays.
+pub fn save_over(
+    state: &AppState,
+    place: &Place,
+    profile: &str,
+    vars: &[(String, String)],
+    was: &[String],
+) -> Result<()> {
+    check_vars(vars)?;
+    edit(state, place, profile, |old| {
+        let mut values = merged(old.as_ref(), vars)?;
+        for (name, value) in old.into_iter().flatten() {
+            if !was.contains(&name) {
+                values.entry(name).or_insert(value);
+            }
+        }
+        Ok(values)
+    })
+}
+
 /// Sets some variables of `profile` at `place` and takes out others; without any left it goes.
 pub fn change(
     state: &AppState,

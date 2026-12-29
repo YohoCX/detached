@@ -136,7 +136,7 @@ fn main() {
         kernel::init(core.clone(), cx);
         #[cfg(unix)]
         match terminal_broker {
-            Ok(Some(ptys)) => cx.set_global(ptys),
+            Ok(Some(ptys)) => kernel::pty::install(ptys, cx),
             Err(problem) => kernel::activity::say(
                 format!("Persistent terminal setup failed: {problem}"),
                 true,

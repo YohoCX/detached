@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription,
     WeakEntity, Window, WindowId, deferred, div,
 };
@@ -268,6 +268,22 @@ fn peek_in(id: WindowId, cx: &App) -> Option<Entity<Peek>> {
     of_id(id, cx)?.read(cx).peek.clone()
 }
 
+/// The item looked at over the page.
+pub(super) fn peeked(id: WindowId, cx: &App) -> Option<EntityId> {
+    let peek = peek_in(id, cx)?;
+    Some(peek.read(cx).stack.last()?.view.entity_id())
+}
+
+/// The sheet and what is chosen for it.
+pub(super) fn sheets(id: WindowId, cx: &App) -> Vec<EntityId> {
+    let Some(float) = of_id(id, cx) else {
+        return vec![];
+    };
+    let float = float.read(cx);
+    let shown = float.shown.iter().map(|(_, view)| view);
+    shown.chain(&float.over).map(AnyView::entity_id).collect()
+}
+
 fn pop_over(window: &mut Window, cx: &mut App) -> bool {
     peek_in(window.window_handle().window_id(), cx)
         .is_some_and(|peek| peek.update(cx, |peek, cx| peek.pop(window, cx)))
@@ -308,6 +324,15 @@ pub(crate) fn sink(window: &Window, cx: &mut App) {
     set(None, window, cx);
 }
 
+/// Takes the sheet `view` away; false when it is not there any more.
+pub(crate) fn sink_it(view: EntityId, window: &Window, cx: &mut App) -> bool {
+    let there = sheets(window.window_handle().window_id(), cx).first() == Some(&view);
+    if there {
+        sink(window, cx);
+    }
+    there
+}
+
 /// Shows `view` over the sheet that asks for it, which stays as it is.
 pub(crate) fn float_over(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
     close_others(cx);
@@ -335,6 +360,15 @@ pub(crate) fn clear(window: &Window, cx: &mut App) {
 
 pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
     Some(of(window, cx)?.read(cx).shown.as_ref()?.0)
+}
+
+/// Whether the sheet `name` stands in some window.
+pub(crate) fn is_afloat(name: &str, cx: &App) -> bool {
+    let mut floats = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| of_id(w.window_id(), cx));
+    floats.any(|float| float.read(cx).shown.as_ref().is_some_and(|s| s.0 == name))
 }
 
 fn is_covered(cx: &App) -> bool {

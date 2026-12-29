@@ -117,6 +117,7 @@ impl Session {
             State::Ended(_) => Some("session ended"),
             State::Starting => Some("session starting"),
             State::Running => Some("turn running"),
+            State::Idle if self.restores() => Some("files are being put back"),
             State::Idle if self.steering.is_some() => Some("queued prompts"),
             State::Idle if self.resume_at.is_some() => Some("waiting for limit reset"),
             State::Idle if self.retry_at.is_some() => Some("waiting for transient retry"),

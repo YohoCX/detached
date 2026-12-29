@@ -1,5 +1,8 @@
 //! What is left of a mission when it is finished, and what happens to each thing.
 
+use std::collections::BTreeSet;
+
+use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::finish::{Job, Target};
 use detached_core::sessions::{Member, Workset};
@@ -7,7 +10,7 @@ use detached_core::types::{MergeRequest, MrState, RepoStatus};
 use gpui_kit::{App, Context, SharedString};
 use kernel::calls::{MrDetail, Scope};
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::workspace::Workspace;
 use kernel::{forge as kforge, workset::acceptance};
 use kit::basis::Icon;
@@ -44,8 +47,10 @@ fn landed(sheet: &mut Sheet, cx: &mut Context<Sheet>) {
     sheet.landed(cx);
 }
 
-fn status<'a>(scope: &Scope, path: &str, cx: &'a App) -> Option<&'a RepoStatus> {
-    Repo::get_in(cx, scope.id(), path)?.status()
+type Status = Result<RepoStatus, String>;
+
+fn status<'a>(scope: &Scope, path: &str, cx: &'a App) -> Option<&'a Status> {
+    Repo::get_in(cx, scope.id(), path)?.status.as_ref()
 }
 
 impl Stock {
@@ -77,6 +82,7 @@ impl Stock {
     pub fn follow(&mut self, scope: &Scope, cx: &mut Context<Sheet>) {
         for Checkout { member, mr, .. } in self.checkouts.iter_mut().filter(|c| c.mr.is_none()) {
             let of = status(scope, &member.path, cx)
+                .and_then(|s| s.as_ref().ok())
                 .and_then(|s| Some(format!("{}\0{}", s.branch.as_ref()?, s.upstream.as_ref()?)));
             *mr = of.map(|of| {
                 let mr = kforge::current_mr(cx, scope.clone(), &member.path, &of);
@@ -123,13 +129,24 @@ impl Stock {
             let Some(status) = status(scope, &member.path, cx) else {
                 continue;
             };
+            let Ok(status) = status else {
+                let what = "its files could not be read".into();
+                add(Icon::Warning, what, "they stay in the worktree");
+                continue;
+            };
             if !status.changes.is_empty() {
                 let files = not_committed(status.changes.len());
                 add(Icon::File, files, "kept in the worktree");
             }
             let mr = mr.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
             let open = (mr.and_then(|mr| mr.as_ref())).filter(|mr| mr.state == MrState::Open);
-            let last = last.as_ref().and_then(|mr| mr.loaded(cx)?.value.as_ref());
+            let last = last.as_ref().map(|mr| mr.known(cx));
+            let unread = open.is_none() && matches!(last, Some(Known::Failed(_)));
+            let last = last.and_then(|mr| match mr {
+                Known::Is(mr, _) => Some(mr),
+                _ => None,
+            });
+            let open = open.or_else(|| Some(&last?.mr).filter(|mr| mr.state == MrState::Open));
             let work = Work {
                 status,
                 row: self.row(&member.path, cx),
@@ -144,8 +161,30 @@ impl Stock {
                 let what = format!("{} is not merged", forge::number(mr));
                 add(Icon::Mr, what, "stays open");
             }
+            if unread {
+                let what = "its merge request could not be read".into();
+                add(Icon::Mr, what, "stays as it is");
+            }
         }
         left
+    }
+
+    /// The merged work that is in a local branch and not on the server, in words.
+    pub fn unpushed(&self, scope: &Scope, cx: &App) -> Vec<String> {
+        let rows = self
+            .rows
+            .iter()
+            .filter_map(|rows| rows.loaded(cx)?.value.as_ref());
+        let took = |row: &&Row| row.merged || matches!(row.merge, Ok(Merge::AlreadyMerged));
+        let said = rows.flatten().filter(took).filter_map(|row| {
+            let target = row.target.as_ref().ok()?;
+            let status = status(scope, &row.repo, cx)?.as_ref().ok()?;
+            let here = status.branch.as_ref() == Some(target) && status.ahead > 0;
+            let commits = count(status.ahead as usize, "commit is", "commits are");
+            let name = Workspace::get(cx).name_of(&row.repo);
+            here.then(|| format!("In {target} of {name}, {commits} not pushed."))
+        });
+        said.collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     pub fn trees(&self) -> usize {
@@ -193,6 +232,41 @@ impl Work<'_> {
     }
 }
 
+/// A worktree without changes, which goes, and what goes with it.
+#[derive(Clone)]
+pub(super) struct Tree {
+    pub path: String,
+    pub repo: String,
+    pub goes: Option<String>,
+    /// Copied files, such as `.env`, that are not as in the main checkout.
+    pub edited: Vec<String>,
+}
+
+impl Tree {
+    pub fn of(member: &Member, lost: &Cleanup) -> Option<Self> {
+        lost.clean().then(|| Self {
+            path: member.path.clone(),
+            repo: member.repo.clone(),
+            goes: lost.goes(),
+            edited: lost.edited.clone(),
+        })
+    }
+}
+
+pub(super) fn edited(trees: &[Tree], cx: &App) -> Vec<Left> {
+    let of = |tree: &Tree| {
+        let repo = Workspace::get(cx).name_of(&tree.repo).to_owned();
+        let left = |file: &String| Left {
+            icon: Icon::File,
+            repo: Some(repo.clone()),
+            what: format!("{file} was changed there").into(),
+            then: "goes with the worktree",
+        };
+        tree.edited.iter().map(left).collect::<Vec<_>>()
+    };
+    trees.iter().flat_map(of).collect()
+}
+
 /// Work that goes on, and files that are not saved.
 pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Left> {
     let row = |icon, what: String, then| Left {
@@ -201,8 +275,10 @@ pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &Ap
         what: what.into(),
         then,
     };
+    let works = plan::blockers(scope.id(), target, cx).into_iter();
+    let works = works.map(|why| row(Icon::Terminal, why, "end it first"));
     let jobs = plan::jobs(scope.id(), target, unseen, cx).into_iter();
-    jobs.filter_map(|job| {
+    let jobs = jobs.filter_map(|job| {
         let (icon, then) = match &job {
             Job::Draft { .. } => (Icon::Edit, "kept as a draft"),
             Job::Agent { .. } => (Icon::Agent, "stops"),
@@ -210,6 +286,6 @@ pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &Ap
             Job::Archive { .. } | Job::Tabs { .. } => return None,
         };
         Some(row(icon, plan::label(&job), then))
-    })
-    .collect()
+    });
+    works.chain(jobs).collect()
 }
