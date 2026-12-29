@@ -88,7 +88,7 @@ impl Form<'_> {
         texts.extend(headers.flat_map(|(_, name, value)| [name.as_str(), value]));
         match &request.body {
             Body::None => {}
-            Body::File(_, file) => texts.push(file.as_str()),
+            Body::File(_, file) => texts.push(file),
             Body::Text(lines) => texts.extend(lines.iter().map(|(_, line)| line.as_str())),
         }
         let mut names: Vec<_> = texts.into_iter().flat_map(names_in).collect();
@@ -152,22 +152,14 @@ impl Form<'_> {
     fn variable(&self, name: &str, others: impl Fn(&str) -> Vec<String>) -> Value {
         let requests = &self.doc.requests;
         let sets = |request: &&Request| {
-            request
-                .notes()
-                .any(|notes| notes.sets.iter().any(|own| own == name))
+            let mut sets = request.notes().flat_map(|notes| &notes.sets);
+            sets.any(|own| own == name)
         };
-        let own = |request: &&Request| {
-            request
-                .before
-                .iter()
-                .filter_map(|script| script.read.as_ref().ok())
-                .any(|notes| notes.own.iter().any(|own| own == name))
-        };
+        let lacks = |request: &Request| self.lacks(request).iter().any(|own| own == name);
         let maker = requests.iter().find(sets).or_else(|| {
-            let lacks = requests
-                .iter()
-                .any(|request| self.lacks(request).iter().any(|n| n == name));
-            (!lacks).then(|| requests.iter().find(own)).flatten()
+            let mut own = requests.iter();
+            let maker = own.find(|request| request.own().any(|own| own == name))?;
+            (!requests.iter().any(lacks)).then_some(maker)
         });
         let place = |env: &super::fill::Env| {
             let place = env.places.get(name).map(String::as_str);

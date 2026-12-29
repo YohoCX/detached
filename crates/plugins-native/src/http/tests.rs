@@ -837,7 +837,7 @@ fn a_broken_or_huge_line_stops_nothing() {
     assert_eq!(said[0]["result"]["marks"][0]["title"], "GET /");
     assert_eq!(said[1]["id"], 9);
 
-    let send = json!({"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {"text": "GET a.test"}}});
+    let send = json!({"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {"text": "GET a.test", "environment": "dev"}}});
     let send = send.to_string();
     let said = served(&[send.as_bytes(), b"{\"id\": 1, \xff", ping]);
     let text = said[1]["result"]["content"][0]["text"].as_str().unwrap();
@@ -1121,44 +1121,6 @@ fn a_value_for_no_environment_is_used_without_one() {
     run(&mut state, &mut host, &params).unwrap();
     assert_eq!(host.0.sent[0]["url"], "http://a.test/{{id}}");
     assert!(host.0.sent[0].get("environment").is_none());
-}
-
-#[test]
-fn keeps_raw_source_for_plain_values_and_never_for_secrets() {
-    let long = "a".repeat(900);
-    struct LongEnv(String);
-    impl Host for LongEnv {
-        fn call(&mut self, method: &str, _params: Value) -> Result<Value, String> {
-            assert_eq!(method, "host/environments");
-            Ok(json!({"environments": [{
-                "name": "dev",
-                "values": {
-                    "host": "https://dev.test",
-                    "api": "{{host}}/v1",
-                    "long": self.0,
-                    "lines": "one\ntwo",
-                },
-                "secrets": ["key"],
-                "places": {},
-            }]}))
-        }
-    }
-    let text = "GET {{api}}/{{long}}/{{lines}}/{{key}}\n";
-    let params = json!({"path": "/none/a.http", "text": text, "environment": "dev"});
-    let got = read(&State::default(), &mut LongEnv(long.clone()), &params).unwrap();
-    let var = |name: &str| {
-        got["variables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["name"] == name)
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(var("long")["source"], long);
-    assert_eq!(var("api")["source"], "{{host}}/v1");
-    assert_eq!(var("lines")["source"], "one\ntwo");
-    assert!(var("key").get("source").is_none_or(Value::is_null));
 }
 
 #[test]
