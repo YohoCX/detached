@@ -1362,3 +1362,40 @@ fn a_question_asked_twice_has_two_answers() {
         json!({"answers": {"q1": {"answers": ["A"]}, "q2": {"answers": ["B"]}}})
     );
 }
+
+#[test]
+fn codex_is_told_of_the_skills_it_does_not_find_itself() {
+    let (sb, home, mut spec) = setup();
+    let repo = sb.clone_pair("main");
+    for name in ["deploy", "silent"] {
+        let dir = repo.join(".claude/skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Ships it\n---\n").unwrap();
+    }
+    spec.repo = repo.display().to_string();
+    spec.skills = crate::skills::Skills::load(&sb.state, Some(&spec.repo))
+        .unwrap()
+        .all;
+    for skill in &mut spec.skills {
+        (skill.trusted, skill.disabled) = (true, skill.name == "silent");
+    }
+    let told = |spec: &Spec| {
+        let (session, rx, _) = open(&sb, spec, None);
+        close(session, &rx);
+        let start = frames(&home)
+            .into_iter()
+            .rfind(|f| f["method"] == "thread/start");
+        start.unwrap()["params"]["developerInstructions"].to_string()
+    };
+    assert!(
+        !told(&spec).contains("deploy"),
+        "it has no tool to read them"
+    );
+    spec.tools = Some(Arc::new(|_| Value::Null));
+    let said = told(&spec);
+    assert!(
+        said.contains("detached_read") && said.contains("- deploy: Ships it"),
+        "{said}"
+    );
+    assert!(!said.contains("silent"), "{said}");
+}

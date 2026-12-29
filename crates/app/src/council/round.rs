@@ -344,10 +344,12 @@ impl RunView {
             folder: self.repo.clone().into(),
             rev: range.as_ref().map(|(_, head)| head.clone()),
         };
-        let body = match f.fix.is_empty() {
-            true => f.body.clone(),
-            false => format!("{}\n\n### Suggested fix\n\n{}", f.body, f.fix),
-        };
+        let mut body = f.body.clone();
+        for (title, text) in [("The verifier", &f.said), ("Suggested fix", &f.fix)] {
+            if !text.is_empty() {
+                body += &format!("\n\n### {title}\n\n{text}");
+            }
+        }
         let options = markdown_options_in(self.scope.clone(), links, false);
         self.markdown = Some(cx.new(|cx| Markdown::new(body, options, cx)));
         self.range = range.clone();

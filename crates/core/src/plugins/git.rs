@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -14,6 +14,10 @@ use crate::git::runner::{self, Cred, Kind, Opts};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Files};
 
+mod diff;
+pub(super) use diff::diff_plugin;
+pub use diff::{ManifestDiff, SectionDiff};
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitSource {
     pub url: String,
@@ -21,44 +25,6 @@ pub struct GitSource {
     pub commit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdir: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SectionDiff {
-    #[serde(default)]
-    pub added: Vec<String>,
-    #[serde(default)]
-    pub removed: Vec<String>,
-    #[serde(default)]
-    pub changed: Vec<String>,
-}
-
-impl SectionDiff {
-    pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestDiff {
-    pub old_version: String,
-    pub new_version: String,
-    pub commands: SectionDiff,
-    pub secrets: SectionDiff,
-    pub hooks: SectionDiff,
-    pub mcp: SectionDiff,
-    pub skills: SectionDiff,
-}
-
-impl ManifestDiff {
-    pub fn is_empty(&self) -> bool {
-        self.old_version == self.new_version
-            && self.commands.is_empty()
-            && self.secrets.is_empty()
-            && self.hooks.is_empty()
-            && self.mcp.is_empty()
-            && self.skills.is_empty()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +111,9 @@ pub fn check_git_update(
 ) -> Result<Option<GitUpdate>> {
     let git = git_source(state, p)?;
     let (branches, tags) = ls_remote(state, &git.url, cancel)?;
-    let (next_rev, fetch_ref, target_commit) = pick_target(&git, &branches, &tags)?;
+    let Some((next_rev, fetch_ref, target_commit)) = pick_target(&git, &branches, &tags)? else {
+        return Ok(None);
+    };
     if target_commit == git.commit {
         return Ok(None);
     }
@@ -470,7 +438,7 @@ fn pick_target(
     git: &GitSource,
     branches: &BTreeMap<String, String>,
     tags: &BTreeMap<String, String>,
-) -> Result<(String, String, String)> {
+) -> Result<Option<(String, String, String)>> {
     let explicit_head = git.rev.starts_with("refs/heads/");
     let explicit_tag = git.rev.starts_with("refs/tags/");
     let branch_name = git.rev.strip_prefix("refs/heads/").unwrap_or(&git.rev);
@@ -481,16 +449,29 @@ fn pick_target(
         let head = branches
             .get(branch_name)
             .ok_or_else(|| other(format!("Branch {branch_name} was not found")))?;
-        return Ok((
+        return Ok(Some((
             git.rev.clone(),
             format!("refs/heads/{branch_name}"),
             head.clone(),
-        ));
+        )));
+    }
+    let now = parse_semver(tag_name);
+    if !explicit_tag && now.is_none() && !tags.contains_key(tag_name) {
+        let sha = tag_name.len() >= 7 && tag_name.bytes().all(|b| b.is_ascii_hexdigit());
+        return Err(other(match sha {
+            true => format!("Pinned to {}, it has no updates", &tag_name[..7]),
+            false => format!("{tag_name} is no longer in the repository"),
+        }));
     }
     let (tag, sha) =
         newest_tag(tags, tag_name).ok_or_else(|| other("No tags found in repository"))?;
+    let newer = match (parse_semver(&tag), now) {
+        (Some(tag), Some(now)) => tag > now,
+        (None, None) => natural_cmp(&tag, tag_name).is_gt(),
+        _ => false,
+    };
     let fetch_ref = format!("refs/tags/{tag}");
-    Ok((tag, fetch_ref, sha))
+    Ok(newer.then_some((tag, fetch_ref, sha)))
 }
 
 fn parse_semver(tag: &str) -> Option<semver::Version> {
@@ -550,243 +531,6 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
     ai.len().cmp(&bi.len())
 }
-
-pub(super) fn diff_plugin(old_files: &Files, new_files: &Files) -> Result<ManifestDiff> {
-    let old = if old_files.is_empty() {
-        toml::Table::new()
-    } else {
-        parse_table(old_files)?
-    };
-    let new = parse_table(new_files)?;
-    let str_field = |t: &toml::Table, k: &str| {
-        t.get(k)
-            .and_then(toml::Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    Ok(ManifestDiff {
-        old_version: str_field(&old, "version"),
-        new_version: str_field(&new, "version"),
-        commands: diff_sets(extract_commands(&old), extract_commands(&new)),
-        secrets: diff_sets(extract_secrets(&old), extract_secrets(&new)),
-        hooks: diff_sets(extract_hooks(&old), extract_hooks(&new)),
-        mcp: diff_sets(extract_mcp(&old), extract_mcp(&new)),
-        skills: diff_skills((&old, old_files), (&new, new_files)),
-    })
-}
-
-fn parse_table(files: &Files) -> Result<toml::Table> {
-    let bytes = files
-        .get(Path::new("plugin.toml"))
-        .ok_or_else(|| other("No plugin.toml in the folder"))?;
-    let text = std::str::from_utf8(bytes).map_err(|_| other("plugin.toml is not UTF-8"))?;
-    toml::from_str(text).map_err(|e| other(format!("plugin.toml: {}", e.message())))
-}
-
-fn diff_sets(old: BTreeSet<String>, new: BTreeSet<String>) -> SectionDiff {
-    SectionDiff {
-        added: new.difference(&old).cloned().collect(),
-        removed: old.difference(&new).cloned().collect(),
-        changed: Vec::new(),
-    }
-}
-
-fn strs(v: Option<&toml::Value>) -> impl Iterator<Item = &str> {
-    v.and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_str)
-}
-
-fn fmt_argv(v: &toml::Value) -> Option<String> {
-    let parts: Vec<&str> = strs(Some(v)).collect();
-    (!parts.is_empty()).then(|| parts.join(" "))
-}
-
-fn tables<'a>(t: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a toml::Table> {
-    t.get(key)
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_table)
-}
-
-fn str_val<'a>(t: &'a toml::Table, key: &str) -> Option<&'a str> {
-    t.get(key).and_then(toml::Value::as_str)
-}
-
-fn extract_commands(t: &toml::Table) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for tab in tables(t, "tabs") {
-        let id = str_val(tab, "id").unwrap_or("?");
-        for (key, label) in [("source", "source"), ("tui", "tui")] {
-            if let Some(cmd) = tab.get(key).and_then(fmt_argv) {
-                out.insert(format!("tab {id} {label}: {cmd}"));
-            }
-        }
-        for a in tables(tab, "actions") {
-            let aid = str_val(a, "id").unwrap_or("?");
-            if let Some(cmd) = a.get("run").and_then(fmt_argv) {
-                out.insert(format!("tab {id} action {aid}: {cmd}"));
-            }
-        }
-    }
-    if let Some(wt) = t.get("worktree").and_then(toml::Value::as_table) {
-        for key in ["install", "teardown"] {
-            if let Some(cmd) = wt.get(key).and_then(fmt_argv) {
-                out.insert(format!("worktree {key}: {cmd}"));
-            }
-        }
-    }
-    for (section, label) in [("actions", "action"), ("schedules", "schedule")] {
-        for item in tables(t, section) {
-            let id = str_val(item, "id").unwrap_or("?");
-            if let Some(cmd) = item.get("run").and_then(fmt_argv) {
-                out.insert(format!("{label} {id}: {cmd}"));
-            }
-        }
-    }
-    for section in ["tracker", "docs"] {
-        if let Some(cmd) = t
-            .get(section)
-            .and_then(toml::Value::as_table)
-            .and_then(|s| s.get("run"))
-            .and_then(fmt_argv)
-        {
-            out.insert(format!("{section}: {cmd}"));
-        }
-    }
-    for f in tables(t, "files") {
-        let (exts, names) = (join_strs(f.get("extensions")), join_strs(f.get("names")));
-        let target = match (exts.is_empty(), names.is_empty()) {
-            (false, false) => format!("{exts}, {names}"),
-            (false, true) => exts,
-            _ => names,
-        };
-        let run = f
-            .get("run")
-            .and_then(fmt_argv)
-            .unwrap_or_else(|| "(mcp)".into());
-        let priv_part = str_val(f, "private")
-            .map(|p| format!(" (private: {p})"))
-            .unwrap_or_default();
-        out.insert(format!("files [{target}]{priv_part}: {run}"));
-    }
-    out
-}
-
-fn join_strs(v: Option<&toml::Value>) -> String {
-    strs(v).collect::<Vec<_>>().join(", ")
-}
-
-fn extract_secrets(t: &toml::Table) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for s in tables(t, "secrets") {
-        let Some(name) = str_val(s, "name") else {
-            continue;
-        };
-        let mut desc = name.to_string();
-        if s.get("required").and_then(toml::Value::as_bool) == Some(true) {
-            desc.push_str(" (required)");
-        }
-        if let Some(def) = str_val(s, "default") {
-            desc.push_str(&format!(" (default: {def})"));
-        }
-        out.insert(desc);
-    }
-    out
-}
-
-fn extract_hooks(t: &toml::Table) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for h in tables(t, "hooks") {
-        let id = str_val(h, "id").unwrap_or("?");
-        let on = join_strs(h.get("on"));
-        let branches = join_strs(h.get("branches"));
-        let run = h.get("run").and_then(fmt_argv).unwrap_or_default();
-        let mut line = format!("{id} [{on}]");
-        if !branches.is_empty() {
-            line.push_str(&format!(" ({branches})"));
-        }
-        if !run.is_empty() {
-            line.push_str(&format!(" -> {run}"));
-        }
-        out.insert(line);
-    }
-    out
-}
-
-fn extract_mcp(t: &toml::Table) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let Some(mcp) = t.get("mcp").and_then(toml::Value::as_table) else {
-        return out;
-    };
-    if let Some(cmd) = mcp.get("run").and_then(fmt_argv) {
-        out.insert(format!("run: {cmd}"));
-    }
-    for key in ["prefix", "exposure"] {
-        if let Some(val) = str_val(mcp, key) {
-            out.insert(format!("{key}: {val}"));
-        }
-    }
-    for (key, label) in [("tools", "tool"), ("always_confirm", "always_confirm")] {
-        for item in strs(mcp.get(key)) {
-            out.insert(format!("{label}: {item}"));
-        }
-    }
-    out
-}
-
-fn extract_skills<'a>(t: &toml::Table, files: &'a Files) -> BTreeMap<String, &'a [u8]> {
-    let mut out = BTreeMap::new();
-    let explicit = str_val(t, "skills");
-    let dir = explicit.unwrap_or("skills");
-    let Ok(base) = inside(dir) else {
-        return out;
-    };
-    for (path, bytes) in files {
-        let Ok(rel) = path.strip_prefix(&base) else {
-            continue;
-        };
-        if rel.file_name() != Some("SKILL.md".as_ref()) {
-            continue;
-        }
-        let name = rel
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| {
-                p.components()
-                    .filter_map(|c| match c {
-                        Component::Normal(s) => s.to_str(),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
-            .unwrap_or_else(|| dir.to_string());
-        out.insert(name, bytes.as_slice());
-    }
-    if out.is_empty() && explicit.is_some() {
-        out.insert(dir.to_string(), &[]);
-    }
-    out
-}
-
-fn diff_skills(old: (&toml::Table, &Files), new: (&toml::Table, &Files)) -> SectionDiff {
-    let (old, new) = (extract_skills(old.0, old.1), extract_skills(new.0, new.1));
-    let mut diff = SectionDiff::default();
-    for (k, v) in &new {
-        match old.get(k) {
-            None => diff.added.push(k.clone()),
-            Some(prev) if prev != v => diff.changed.push(k.clone()),
-            Some(_) => {}
-        }
-    }
-    diff.removed
-        .extend(old.keys().filter(|k| !new.contains_key(*k)).cloned());
-    diff
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1148,6 +892,11 @@ run = ["python3", "notify.py"]
 run = ["uvx", "mcp-outline==1.3.0"]
 tools = ["search_documents", "list_collections"]
 
+[mcp.binary.linux-x86_64]
+url = "https://example.com/new"
+sha256 = "ab12"
+size = 7
+
 [[tabs]]
 id = "t"
 title = "T"
@@ -1162,6 +911,7 @@ source = ["echo", "new"]
         new_files.insert("plugin.toml".into(), new_toml.into());
         new_files.insert("skills/find-docs/SKILL.md".into(), b"v2".to_vec());
         new_files.insert("skills/new-skill/SKILL.md".into(), b"added".to_vec());
+        new_files.insert("playbooks/release.md".into(), b"added".to_vec());
 
         let diff = diff_plugin(&old_files, &new_files).unwrap();
         assert_eq!(diff.old_version, "0.1.0");
@@ -1204,6 +954,41 @@ source = ["echo", "new"]
         assert_eq!(diff.skills.added, vec!["new-skill"]);
         assert_eq!(diff.skills.removed, vec!["old-skill"]);
         assert_eq!(diff.skills.changed, vec!["find-docs"]);
+        assert_eq!(diff.playbooks.added, vec!["release.md"]);
+        assert_eq!(
+            diff.binaries.added,
+            vec!["linux-x86_64: https://example.com/new (ab12)"]
+        );
+    }
+
+    #[test]
+    fn an_update_is_only_what_is_newer() {
+        let sha = "c0ffee1234567890c0ffee1234567890c0ffee12";
+        let named = |names: &[&str]| -> BTreeMap<String, String> {
+            names.iter().map(|n| ((*n).into(), sha.into())).collect()
+        };
+        let next = |rev: &str, tags: &[&str]| {
+            let git = GitSource {
+                url: "u".into(),
+                rev: rev.into(),
+                commit: sha.into(),
+                subdir: None,
+            };
+            let picked = pick_target(&git, &named(&["main"]), &named(tags));
+            picked
+                .map(|p| p.map(|(rev, ..)| rev))
+                .map_err(|e| e.to_string())
+        };
+        let tags = ["v0.1.0", "v0.2.0"];
+        assert_eq!(next("v0.1.0", &tags), Ok(Some("v0.2.0".into())));
+        assert_eq!(next("v0.3.0", &tags), Ok(None));
+        assert_eq!(next("r2", &["r1", "r2"]), Ok(None));
+        assert_eq!(next("main", &tags), Ok(Some("main".into())));
+        let pinned = "Pinned to c0ffee1, it has no updates".to_owned();
+        assert_eq!(next(sha, &tags), Err(pinned.clone()));
+        assert_eq!(next(sha, &[]), Err(pinned));
+        let gone = "topic is no longer in the repository".to_owned();
+        assert_eq!(next("topic", &tags), Err(gone));
     }
 
     #[test]

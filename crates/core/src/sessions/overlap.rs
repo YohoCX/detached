@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::env::Env;
@@ -27,10 +27,13 @@ pub struct Overlap {
     pub merge_order: Vec<String>,
 }
 
+/// What a mission touched, each with its name before the mission: a rename has both names here.
+type Paths = HashMap<String, String>;
+
 struct MemberInfo {
     head: Option<String>,
     dirty: bool,
-    paths: HashSet<String>,
+    paths: Paths,
 }
 
 struct Entry<'a> {
@@ -38,7 +41,7 @@ struct Entry<'a> {
     member: &'a Member,
     head: Option<String>,
     dirty: bool,
-    paths: HashSet<String>,
+    paths: Paths,
     rev: Option<String>,
 }
 
@@ -127,13 +130,15 @@ fn repo_overlaps(env: &Env, members: &[(&Placed, &Member)], warnings: &mut Vec<O
             });
         }
     }
-    if active.len() < 2 {
+    let shares = |e: &Entry| (active.iter()).any(|o| !std::ptr::eq(o, e) && meet(e, o));
+    let shared: Vec<bool> = active.iter().map(shares).collect();
+    if !shared[0] {
         return;
     }
 
     let repo = Path::new(&current_member.repo);
     let mut temp = merge_tree::TempObjects::new(env, repo).ok();
-    for entry in &mut active {
+    for (entry, _) in active.iter_mut().zip(shared).filter(|(_, shared)| *shared) {
         entry.rev = match (&entry.head, entry.dirty, temp.as_mut()) {
             (Some(head), false, Some(_)) => Some(head.clone()),
             (Some(head), true, Some(t)) => t
@@ -190,32 +195,62 @@ fn repo_overlaps(env: &Env, members: &[(&Placed, &Member)], warnings: &mut Vec<O
     }
 }
 
+/// Whether the path or a folder it is in is among them: a file may stand in the place of a folder.
+fn under(path: &str, paths: &Paths) -> bool {
+    let mut up = Path::new(path).ancestors().filter_map(Path::to_str);
+    up.any(|p| paths.contains_key(p))
+}
+
+/// The paths of both missions that are in each other's way.
+fn met<'a>(a: &'a Entry, b: &'a Entry) -> impl Iterator<Item = &'a String> {
+    let ours = a.paths.keys().filter(|path| under(path, &b.paths));
+    ours.chain(b.paths.keys().filter(|path| under(path, &a.paths)))
+}
+
+fn meet(a: &Entry, b: &Entry) -> bool {
+    met(a, b).next().is_some()
+}
+
 fn check_pair(
     temp: Option<&merge_tree::TempObjects>,
     repo: &Path,
     a: &Entry<'_>,
     b: &Entry<'_>,
 ) -> PairCheck {
+    if !meet(a, b) {
+        return PairCheck::Clean;
+    }
     if let (Some(t), Some(ra), Some(rb)) = (temp, a.rev.as_deref(), b.rev.as_deref()) {
         if ra == rb {
             return PairCheck::Clean;
         }
-        if let Ok(res) = t.check(repo, ra, rb) {
+        if let Ok(mut res) = t.check(repo, ra, rb) {
             if res.clean {
                 return PairCheck::Clean;
             }
             if !res.conflicts.is_empty() {
-                return PairCheck::Conflicts(res.conflicts);
+                // One of the two may only stand on a newer main.
+                let met: Vec<_> = met(a, b).map(Path::new).collect();
+                let both = |p: &String| met.iter().any(|met| met.starts_with(p));
+                res.conflicts.retain_mut(|c| {
+                    // Git moves a file out of the way of a folder to `name~commit`.
+                    for rev in [ra, rb] {
+                        if let Some(name) = c.path.strip_suffix(&format!("~{rev}")) {
+                            c.path = name.into();
+                        }
+                    }
+                    let before = a.paths.get(&c.path).or(b.paths.get(&c.path));
+                    both(&c.path) || before.is_some_and(both)
+                });
+                return match res.conflicts.is_empty() {
+                    true => PairCheck::Clean,
+                    false => PairCheck::Conflicts(res.conflicts),
+                };
             }
         }
     }
-    let mut shared: Vec<String> = a.paths.intersection(&b.paths).cloned().collect();
-    shared.sort();
-    if shared.is_empty() {
-        PairCheck::Clean
-    } else {
-        PairCheck::Fallback(shared)
-    }
+    let shared: BTreeSet<_> = met(a, b).cloned().collect();
+    PairCheck::Fallback(shared.into_iter().collect())
 }
 
 /// Orders branches to land conflict-free ones first and push high-conflict hubs to the end.
@@ -273,7 +308,7 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
     let empty = || MemberInfo {
         head: None,
         dirty: false,
-        paths: HashSet::new(),
+        paths: Paths::new(),
     };
     if !path.is_dir() {
         return empty();
@@ -301,7 +336,10 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
     let paths = status
         .changes
         .into_iter()
-        .flat_map(|c| c.orig_path.into_iter().chain([c.path]))
+        .flat_map(|c| {
+            let before = c.orig_path.unwrap_or_else(|| c.path.clone());
+            [(before.clone(), before.clone()), (c.path, before)]
+        })
         .collect();
     MemberInfo { head, dirty, paths }
 }
@@ -555,6 +593,30 @@ mod tests {
     }
 
     #[test]
+    fn a_file_in_the_place_of_the_others_folder_overlaps() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let repos = [repo.display().to_string()];
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        (sb.state.add_folder(Some(ws.clone()), repos[0].clone())).unwrap();
+        let make = |branch: &str, file: &str| {
+            let path = sb.path(branch);
+            let dest = path.to_str().unwrap();
+            sb.git(&repo, &["worktree", "add", "-qb", branch, dest]);
+            fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+            sb.commit(&path, file, branch, "work");
+            adopt(&sb.state, &ws, branch, &[dest.to_owned()]).unwrap()
+        };
+        let file = make("file", "notes");
+        let folder = make("folder", "notes/today.txt");
+        for session in [&file, &folder] {
+            let rows = overlaps(&sb.state, &session.id, &repos).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].paths, ["notes"]);
+        }
+    }
+
+    #[test]
     fn matching_paths_in_separate_repositories_do_not_overlap() {
         let sb = Sandbox::new();
         let ws = sb.state.save_workspace("Office".into(), None).unwrap();
@@ -573,5 +635,44 @@ mod tests {
         let right = make("web");
         let repos = [left.members[0].repo.clone(), right.members[0].repo.clone()];
         assert!(overlaps(&sb.state, &left.id, &repos).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mission_on_a_newer_main_is_not_told_of_what_main_changed() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        for file in ["a.txt", "b.txt"] {
+            sb.commit(&repo, file, &file_with_edits(&[]), file);
+        }
+        let repos = [repo.display().to_string()];
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repos[0].clone())
+            .unwrap();
+        let mission = |name: &str| {
+            let dir = sb.path(name);
+            let at = dir.to_str().unwrap();
+            sb.git(&repo, &["worktree", "add", "-qb", name, at]);
+            let set = adopt(&sb.state, &ws, name, &[at.into()]).unwrap();
+            (dir, set.id)
+        };
+        let (old, _) = mission("old");
+        for file in ["a.txt", "b.txt"] {
+            sb.commit(&old, file, &file_with_edits(&[(2, "old")]), "old");
+        }
+        sb.commit(&repo, "a.txt", &file_with_edits(&[(2, "main")]), "main");
+        sb.git(&repo, &["push", "-q", "origin", "main"]);
+
+        let (new, id) = mission("new");
+        let told = || overlaps(&sb.state, &id, &repos).unwrap();
+        fs::write(new.join("c.txt"), "c").unwrap();
+        assert!(told().is_empty());
+        sb.git(&new, &["mv", "b.txt", "moved.txt"]);
+        sb.commit(&new, "moved.txt", &file_with_edits(&[(2, "new")]), "new");
+        let told = told();
+        assert_eq!(told.len(), 1);
+        let paths = &told[0].paths;
+        assert!(!paths.contains(&"a.txt".into()), "{paths:?}");
+        assert!(!paths.is_empty());
     }
 }

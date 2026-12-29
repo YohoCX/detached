@@ -214,6 +214,7 @@ pub fn edit_as_lead(
 
 fn apply(list: &mut List, edit: &Edit, fresh: State) -> Result<()> {
     let mut ids = vec![];
+    let mut to_link = vec![];
     for item in &edit.items {
         let id = match item.id {
             Some(id) => id,
@@ -222,19 +223,22 @@ fn apply(list: &mut List, edit: &Edit, fresh: State) -> Result<()> {
                 .as_ref()
                 .is_some_and(|r| !list.receipts.insert(r.clone())) =>
             {
-                ids.push(None);
+                let old = list.tasks.iter().find(|t| t.receipt == item.receipt);
+                ids.push(old.map(|t| t.id));
                 continue;
             }
             None => {
                 list.next += 1;
                 list.tasks.push(Task {
                     id: list.next,
+                    receipt: item.receipt.clone(),
                     ..Task::default()
                 });
                 list.next
             }
         };
         ids.push(Some(id));
+        to_link.push((item, id));
         let task = list.task_mut(id)?;
         define(task, item)?;
         match item.state().or(item.id.is_none().then_some(fresh)) {
@@ -249,10 +253,8 @@ fn apply(list: &mut List, edit: &Edit, fresh: State) -> Result<()> {
             list.task_mut(id)?.why = Some(why.into());
         }
     }
-    for (item, id) in edit.items.iter().zip(&ids) {
-        if let Some(id) = *id {
-            link(list, item, id, &ids)?;
-        }
+    for (item, id) in to_link {
+        link(list, item, id, &ids)?;
     }
     for id in &edit.remove {
         list.close(*id, State::Done)?;
@@ -411,6 +413,13 @@ fn owner_news(list: &List, edit: &Edit) -> Vec<String> {
     let mut news = vec![];
     for item in &edit.items {
         let Some(id) = item.id else {
+            if item
+                .receipt
+                .as_ref()
+                .is_some_and(|r| list.receipts.contains(r))
+            {
+                continue;
+            }
             let title = item.title.as_deref().unwrap_or_default().trim();
             news.push(format!("The owner added a task: {title}"));
             continue;
