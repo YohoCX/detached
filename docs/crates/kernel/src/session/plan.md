@@ -45,6 +45,8 @@ are in `core::sessions::tasks`; the screens use `kernel::workset::tasks`.
    finished tasks and the owner's edits are added to its next prompt (`news`).
 6. `fresh.rs`: with `freshStart` on, a lead whose context is 80 % full closes before its next turn, its chat
    opens a new conversation, which takes over the inbox and the list and gets `memory.md` and the last messages.
+   The list keeps the lead's agent, model and effort as they are now: a task whose worker was of another agent
+   begins with a new one.
 
 ## Gotchas
 - A task without `paths` counts as touching its whole repository.

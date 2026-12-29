@@ -285,11 +285,6 @@ fn start(
             .or(fallback)
             .is_none_or(|m| wire::efforts(m).iter().any(|e| e == effort))
     });
-    if let (Some(effort), None, false) = (&spec.effort, effort, spec.validate_choices) {
-        return Err(Error::Other(format!(
-            "Codex offers no reasoning effort {effort} for this model."
-        )));
-    }
     let (sandbox, policy, approval, reviewer) = policy(mode, spec.kind, spec.guard.is_some());
     let mut params = json!({
         "cwd": cwd,

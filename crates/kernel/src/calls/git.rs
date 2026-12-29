@@ -137,7 +137,9 @@ pub(super) fn edit_worktree(
         }
     };
     let repos = Workspace::get(cx).repos_in(scope);
-    let Some(info) = repos.iter().find(|r| r.path == repo) else {
+    // The main checkout itself may lie outside the folders of the workspace.
+    let of_main = || (repos.iter()).find(|r| r.worktree_of.as_ref() == Some(&repo));
+    let Some(info) = repos.iter().find(|r| r.path == repo).or_else(of_main) else {
         return Task::ready(Err(Error::Other(
             "The repository is no longer listed".into(),
         )));

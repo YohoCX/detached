@@ -19,7 +19,7 @@ use gpui_kit::{
     Styled, Subscription, Task, Window, div, relative,
 };
 use kernel::activity::{Activity, Level};
-use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope};
+use kernel::calls::{ForgeEdit, MrComparison, MrDetail, Scope, ScopeId};
 use kernel::forge;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -123,10 +123,15 @@ pub struct MrPage {
 /// Picks a row by its place.
 type Go = fn(&mut MrPage, usize, &mut Context<MrPage>);
 
+/// The remote chosen for the requests of `repo`.
+fn remote_of<'a>(scope: &ScopeId, repo: &str, cx: &'a App) -> Option<&'a String> {
+    let settings = Settings::in_scope(cx, scope)?;
+    crate::settings::kept_for(&settings.mr_remotes, (scope, repo), cx).next()
+}
+
 impl MrPage {
     pub(super) fn matches_remote(&self, cx: &App) -> bool {
-        let remote =
-            Settings::in_scope(cx, self.scope.id()).and_then(|s| s.mr_remotes.get(&self.repo));
+        let remote = remote_of(self.scope.id(), &self.repo, cx);
         remote == self.remote.as_ref()
     }
 
@@ -181,9 +186,7 @@ impl MrPage {
         });
         let find = cx.new(|cx| FieldState::new(window, cx).placeholder(crate::files::FIND));
         let found = cx.subscribe(&find, |_, _, _: &FieldEvent, cx| cx.notify());
-        let remote = Settings::in_scope(cx, scope.id())
-            .and_then(|s| s.mr_remotes.get(&repo))
-            .cloned();
+        let remote = remote_of(scope.id(), &repo, cx).cloned();
         let detail = forge::mr(cx, scope.clone(), &repo, number);
         let subscription = cx.observe(&detail, |this, entity, cx| {
             let detail = entity.read(cx);

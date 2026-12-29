@@ -10,6 +10,8 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::plugins::{self, Scope};
 use detached_core::testutil;
 use gpui_kit::{Modifiers, point, px};
+use kernel::ui_state;
+use kernel::workspace::Workspace;
 
 use crate::common;
 use crate::hand::{Look, Person, Place, everywhere};
@@ -260,6 +262,7 @@ everywhere!(private_files_stand_beside_those_of_a_repository, |place| {
     me.types("users");
     me.press("Create");
     me.sees("users.demo");
+    me.sees_no("Add api");
     me.press("New…");
     me.types("users");
     me.press("Create");
@@ -271,6 +274,47 @@ everywhere!(private_files_stand_beside_those_of_a_repository, |place| {
     me.key("enter");
     me.finds_written("run ");
     me.sees_no("Run a demo line");
+});
+
+everywhere!(
+    a_private_file_keeps_the_environment_picked_in_an_earlier_version,
+    |place| {
+        let private = "repos/api/.git/detached/local/private/Requests/mine.demo";
+        let me = &mut Person::at(place, |sb| {
+            seed(sb, "run one\n");
+            let at = sb.path(private);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, FORM).unwrap();
+        });
+        me.sizes(1400., 1400.);
+        let path = me.sb.path(private).display().to_string();
+        me.cx.update(|_, cx| {
+            let scope = Workspace::get(cx).scope_id().clone();
+            ui_state::set(&scope.ui_key("plugin.env", &[&path]), "dev", cx);
+        });
+        opens(me);
+        me.press("Requests");
+        me.press("mine.demo");
+        me.sees("https://dev.test");
+        me.sees_no("Choose an environment");
+    }
+);
+
+everywhere!(a_value_made_a_secret_leaves_the_file_and_is_told, |place| {
+    let me = &mut Person::at(place, |sb| seed(sb, "form\nrun One\nGET {{host}}/one\n"));
+    me.sizes(1400., 1400.);
+    opens(me);
+    me.press_by("Choose an environment to fill in 1 variable", "Environment");
+    me.press("dev");
+    me.press("https://dev.test");
+    me.sees("Saved in the environment's file");
+    me.types("https://new.test");
+    me.press("Secret");
+    me.sees("taken out of the environment's file");
+    me.press("Save to dev");
+    me.sees("host, secret");
+    let file = me.sb.path("repos/api/http-client.env.json");
+    assert_eq!(fs::read_to_string(file).unwrap(), "{\"dev\": {}}");
 });
 
 #[test]

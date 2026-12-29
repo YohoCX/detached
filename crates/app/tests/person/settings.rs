@@ -1,6 +1,8 @@
 //! What one sets, and where it holds.
 
+use detached_core::adapters;
 use detached_core::asks::{self, Allowed, Row};
+use detached_core::chat_settings::Preset;
 use detached_core::types::{AccountInput, Provider};
 use detached_core::{api, secrets};
 
@@ -557,6 +559,68 @@ everywhere!(
         me.sees("As in every repository");
     }
 );
+
+everywhere!(new_missions_say_the_exact_way_that_is_kept, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let kept = |p: &mut Preset| {
+            for agent in ["claude", "codex"] {
+                p.choices(agent).mode = Some("full".into());
+            }
+        };
+        Preset::save(&sb.state, kept).unwrap();
+        let on = |c: &mut adapters::Config| c.codex = true;
+        sb.state.change_block(adapters::BLOCK, on).unwrap();
+    });
+    me.opens_settings("Agents", "New missions");
+    // Claude begins no new mission so.
+    me.has_set("Works", "On its own");
+    me.sees("Asks only before what is dangerous");
+    me.press_by("Agent", "Agent");
+    me.press("Codex");
+    me.sees("Never asks: runs everything without asking");
+    me.press("On its own");
+    me.has_set("Works", "On its own");
+    me.sees_no("Never asks");
+});
+everywhere!(a_mission_goes_by_the_account_of_its_repository, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let at = common::repo(sb, "web");
+        let url = "https://git.example/shop/web.git";
+        sb.git(&at, &["remote", "add", "origin", url]);
+        let tree = sb.path("work/retry").display().to_string();
+        sb.git(&at, &["worktree", "add", "-qb", "retry", &tree]);
+        for label in ["Mine", "Of the shop"] {
+            let account = AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                label: label.into(),
+                base_url: "https://git.example".into(),
+                username: "dev".into(),
+                token: Some("t".into()),
+            };
+            api::save_account(&sb.state, account).unwrap();
+        }
+    });
+    me.goes_to("Repositories");
+    me.menu_of("web");
+    me.press("Settings…");
+    me.press_by("Merge requests, git.example", "Account");
+    me.press("Of the shop");
+    me.has_set("Merge requests, git.example", "Of the shop");
+    let repo = me.sb.path("work/retry").display().to_string();
+    let goes_by_it = |me: &mut Person| {
+        let core = me.cx.update(|_, cx| kernel::core(cx).clone());
+        let hosts = api::forge_hosts(&core, &repo).unwrap().hosts;
+        let accounts = api::list_accounts(&core).unwrap();
+        let named = accounts.iter().find(|a| a.label == "Of the shop").unwrap();
+        assert_eq!(hosts[0].account_id.as_ref(), Some(&named.id));
+    };
+    match place {
+        Place::OtherMachine => me.over_there(goes_by_it),
+        _ => goes_by_it(me),
+    }
+});
 
 everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     let me = &mut Person::at(place, |sb| {

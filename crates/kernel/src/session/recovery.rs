@@ -204,7 +204,7 @@ impl Session {
         self.task(cx, async move |this, cx| {
             clock::until(at, cx).await;
             this.update(cx, |s, cx| {
-                if s.resume_at == Some(at) && s.state == State::Idle {
+                if s.resume_at == Some(at) && s.can_wait() {
                     s.try_now(cx);
                 }
             })

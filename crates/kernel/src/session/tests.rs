@@ -70,6 +70,8 @@ macro_rules! both {
     )*};
 }
 
+mod choice;
+
 both!(
     a_turn_streams_lists_what_it_changed_and_goes_back,
     a_turn_keeps_the_model_and_effort_that_ran,

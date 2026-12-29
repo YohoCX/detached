@@ -1,6 +1,7 @@
 //! Gives a variable its value: in an env file, in the env store or in memory.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
@@ -31,6 +32,7 @@ pub fn keep<'a>(
     if environment.is_empty() && to != Keep::Once {
         return Err(Error::Other("Choose an environment first".into()));
     }
+    let mut left = Ok(());
     match to {
         Keep::File => save_to_file(state, at, environment, (name, value))?,
         Keep::Secret => {
@@ -43,6 +45,7 @@ pub fn keep<'a>(
                 (Some((ws, repo)), _) => Place::Repository(ws, repo),
             };
             secrets::change(state, &place, environment, &set, &[])?;
+            left = take_from_files(state, at.path, environment, name);
         }
         Keep::Once => {}
     }
@@ -50,7 +53,44 @@ pub fn keep<'a>(
     let once = (to == Keep::Once).then_some(value);
     let repo = env::repo_key(state, at.path);
     (state.plugin_files).keep_once(repo, environment, name, once);
-    Ok(())
+    left
+}
+
+/// Takes the plain value of what is a secret from now on out of the files that go into commits, and
+/// fails with where one stays.
+fn take_from_files(state: &AppState, path: &Path, environment: &str, name: &str) -> Result<()> {
+    let mut shared = vec![];
+    for dir in dirs_of(path) {
+        let file = dir.join(PUBLIC_FILE);
+        let stays = |why: String| {
+            let file = file.display();
+            Error::Other(format!(
+                "`{name}` is kept in Detached, but {file} still has a value of it: {why}"
+            ))
+        };
+        let Some((text, json)) = env::read_file(&file).map_err(|e| stays(e.to_string()))? else {
+            continue;
+        };
+        if let Some(left) = without_variable(&text, environment, name) {
+            match save_text_in(state, &file, &left, Some(Some(text_version(&text)))) {
+                Ok(TextWrite::Saved(_)) => {}
+                Ok(TextWrite::Conflict(_)) => return Err(stays("it has just changed".into())),
+                Err(e) => return Err(stays(e.to_string())),
+            }
+        }
+        if json[env::SHARED_ENV].get(name).is_some() {
+            shared.push(stays("other environments use it from `$shared`".into()));
+        }
+    }
+    shared.into_iter().next().map_or(Ok(()), Err)
+}
+
+/// The folders whose env files `path` reads, from the root of its repository down.
+fn dirs_of(path: &Path) -> Vec<PathBuf> {
+    env::env_dirs(
+        env::repo_root(path).as_deref(),
+        env::existing_dir(path).as_deref(),
+    )
 }
 
 fn save_to_file(state: &AppState, at: At, environment: &str, variable: (&str, &str)) -> Result<()> {
@@ -61,10 +101,7 @@ fn save_to_file(state: &AppState, at: At, environment: &str, variable: (&str, &s
         let why = format!("`{}` is a secret already: {place}", variable.0);
         return Err(Error::Other(why));
     }
-    let dirs = env::env_dirs(
-        env::repo_root(path).as_deref(),
-        env::existing_dir(path).as_deref(),
-    );
+    let dirs = dirs_of(path);
     let nearest = dirs
         .last()
         .ok_or_else(|| Error::Other(format!("{} has no folder", path.display())))?;
@@ -125,6 +162,36 @@ fn with_member(text: &str, at: usize, (key, value): (&str, &str), indent: &str) 
         (start..end, format!("\n{indent}  {new}\n{indent}"))
     };
     Some(format!("{}{new}{}", &text[..span.start], &text[span.end..]))
+}
+
+/// `text` without the variable, however often it is written; `None` when it has none.
+fn without_variable(text: &str, environment: &str, name: &str) -> Option<String> {
+    let mut left = None;
+    loop {
+        let text = left.as_deref().unwrap_or(text);
+        let next = members(text, 0)?
+            .iter()
+            .filter(|env| env.key == environment)
+            .find_map(|env| without_member(text, env.value.start, name));
+        match next {
+            Some(next) => left = Some(next),
+            None => return left,
+        }
+    }
+}
+
+fn without_member(text: &str, at: usize, key: &str) -> Option<String> {
+    let members = members(text, at)?;
+    let n = members.iter().position(|member| member.key == key)?;
+    let span = match (n.checked_sub(1), members.get(n + 1)) {
+        (Some(before), _) => members[before].value.end..members[n].value.end,
+        (None, Some(next)) => members[n].start..next.start,
+        (None, None) => {
+            let end = members[n].value.end;
+            at + 1..end + text[end..].find('}')?
+        }
+    };
+    Some(format!("{}{}", &text[..span.start], &text[span.end..]))
 }
 
 struct Member {

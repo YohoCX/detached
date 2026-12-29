@@ -2,7 +2,7 @@
 //! after core's revision moved reloads it on a worker.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -328,7 +328,9 @@ pub(crate) fn refresh(cx: &mut App) {
                     crate::invalidate::process_definitions_changed(cx, &scope, &repo);
                 }
             }
-            for repo in remotes {
+            let checkouts = |repo: &String| crate::invalidate::checkouts_of(cx, repo);
+            let checkouts: BTreeSet<_> = remotes.iter().flat_map(checkouts).collect();
+            for repo in checkouts {
                 crate::invalidate::mr_remote(cx, repo);
             }
             refresh(cx);

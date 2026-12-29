@@ -162,6 +162,8 @@ pub enum Call {
     PluginFileRead {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
@@ -169,6 +171,8 @@ pub enum Call {
     PluginFileRun {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         mark: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,12 +183,16 @@ pub enum Call {
     PluginFileComplete {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         line: u32,
         column: u32,
     },
     PluginFileEnvironments {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     PluginFileWaiting {
         plugin: String,
@@ -194,6 +202,8 @@ pub enum Call {
     },
     PluginFileKeep {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
         name: String,

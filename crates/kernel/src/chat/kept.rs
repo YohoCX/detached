@@ -598,8 +598,8 @@ pub fn said(scope: &ScopeId, mission: &str, cx: &App) -> Option<String> {
 }
 
 /// Removes what is kept of a mission's chats.
-pub(crate) fn forget_mission(scope: &ScopeId, id: &str, cx: &mut App) {
-    let under = [QUEUE, DRAFT, SAID, HEARD].map(|prefix| scope.ui_key(prefix, &[id, ""]));
+pub fn forget_mission(scope: &ScopeId, id: &str, cx: &mut App) {
+    let under = [QUEUE, DRAFT, SAID, HEARD].map(|prefix| scope.ui_prefix(prefix, id));
     forget_all(|key| under.iter().any(|u| key.starts_with(u)), cx);
 }
 

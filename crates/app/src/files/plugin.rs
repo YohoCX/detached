@@ -11,10 +11,11 @@ use std::time::Duration;
 use detached_core::error::{Error, Result};
 use detached_core::plugins::files::{ColorKind, ProblemLevel, ReadResult, RunResult, Taker};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, Pixels, SharedString,
-    Subscription, Task, Window,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, Global, IntoElement, Pixels,
+    SharedString, Subscription, Task, Window,
 };
 use kernel::calls::Scope;
+use kernel::plugins::files::Opened;
 use kernel::ui_state;
 use kit::Tone;
 use kit::basis::Icon;
@@ -38,6 +39,34 @@ struct File {
     scope: Scope,
     path: String,
     repo: Option<String>,
+}
+
+impl File {
+    fn opened(&self, cx: &App) -> Opened {
+        Opened {
+            path: self.path.clone(),
+            from: ui_state::get(&from_key(&self.scope, &self.path), cx),
+        }
+    }
+}
+
+fn from_key(scope: &Scope, path: &str) -> String {
+    scope.id().ui_key("plugin.from", &[path])
+}
+
+/// Notified when a private file is opened from another checkout.
+#[derive(Default)]
+struct OpenedAnew;
+
+impl Global for OpenedAnew {}
+
+/// Keeps from which checkout the private file at `path` is opened, for its environments.
+pub(super) fn opens_from(scope: &Scope, path: &str, checkout: &str, cx: &mut App) {
+    let key = from_key(scope, path);
+    if ui_state::get::<String>(&key, cx).as_deref() != Some(checkout) {
+        ui_state::set(&key, checkout, cx);
+        cx.set_global(OpenedAnew);
+    }
 }
 
 pub(super) struct PluginFile {
@@ -73,7 +102,7 @@ pub(super) struct PluginFile {
     env_task: Task<()>,
     run_task: Task<()>,
     wait_task: Task<()>,
-    _subs: [Subscription; 2],
+    _subs: [Subscription; 3],
 }
 
 impl EventEmitter<super::code::EditLine> for PluginFile {}
@@ -96,6 +125,10 @@ impl PluginFile {
             }),
             cx.subscribe_in(&form, window, |this, _, event, window, cx| {
                 this.asked(event, window, cx);
+            }),
+            cx.observe_global::<OpenedAnew>(|this, cx| {
+                this.selected_env = this.remembered_env(cx);
+                this.read(cx);
             }),
         ];
         Self {
@@ -249,7 +282,7 @@ impl PluginFile {
         };
         let key = (file.scope.id().clone(), file.path.clone(), taker.id.clone());
         self.cancel_run(cx);
-        self.words = Some(words::make_words(file.scope, taker.id.clone(), file.path));
+        self.words = Some(words::make_words(file, taker.id.clone()));
         self.chosen = Some(taker);
         self.forget_read(cx);
         let has_result = self.pane.update(cx, |p, cx| p.open(key, cx));
@@ -272,11 +305,11 @@ impl PluginFile {
         let (Some(file), Some(plugin)) = (&self.file, &self.chosen) else {
             return;
         };
-        let (path, text) = (file.path.clone(), self.editor.read(cx).text().to_string());
+        let (opened, text) = (file.opened(cx), self.editor.read(cx).text().to_string());
         let query = (file.scope).plugin_file_read(
             cx,
             plugin.id.clone(),
-            path,
+            opened,
             text,
             self.selected_env.clone(),
         );
@@ -316,7 +349,7 @@ impl PluginFile {
         let Some(file) = &self.file else {
             return;
         };
-        let query = file.scope.plugin_file_environments(cx, file.path.clone());
+        let query = file.scope.plugin_file_environments(cx, file.opened(cx));
         self.env_task = cx.spawn(async move |this, cx| {
             let all = query.await;
             let _ = this.update(cx, |this, cx| {
@@ -335,20 +368,25 @@ impl PluginFile {
         });
     }
 
-    fn env_ui_key(&self) -> Option<String> {
+    /// Where the environment picked for the file is kept, then where earlier versions had it: with
+    /// the slashes of git, and a private file by its own path.
+    fn env_keys(&self, cx: &App) -> Option<[String; 3]> {
         let file = self.file.as_ref()?;
-        let key = file.repo.as_deref().unwrap_or(&file.path);
-        Some(file.scope.id().ui_key("plugin.env", &[key]))
+        let from = file.opened(cx).from;
+        let of = from.as_ref().or(file.repo.as_ref()).unwrap_or(&file.path);
+        let keys = [of, &of.replace('\\', "/"), &file.path];
+        Some(keys.map(|of| file.scope.id().ui_key("plugin.env", &[of])))
     }
 
     fn remembered_env(&self, cx: &App) -> Option<String> {
-        let key = self.env_ui_key()?;
-        ui_state::get::<String>(&key, cx).filter(|s| !s.is_empty())
+        let mut keys = self.env_keys(cx)?.into_iter();
+        keys.find_map(|key| ui_state::get::<String>(&key, cx))
+            .filter(|s| !s.is_empty())
     }
 
     fn pick_env(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.selected_env = name.clone();
-        if let Some(key) = self.env_ui_key() {
+        if let Some([key, ..]) = self.env_keys(cx) {
             ui_state::set(&key, name.unwrap_or_default(), cx);
         }
         self.show_environments(cx);

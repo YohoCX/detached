@@ -1,7 +1,7 @@
 //! New missions: the agent they start with, each agent's own model and effort, how they work.
 
 use detached_core::adapters::Provider;
-use detached_core::backend::effort_label;
+use detached_core::backend::{Mode, effort_label};
 use detached_core::chat_settings::{Preset, PresetEdit, SecondOpinion, Works};
 use detached_core::settings::WorkLimit;
 use gpui_kit::{AnyView, App, Context, IntoElement, ParentElement, Render, SharedString, Window};
@@ -26,6 +26,16 @@ pub(super) const WORKS: [(Works, &str, &str); 2] = [
         "asks before each change and command",
     ),
 ];
+
+pub(super) fn about(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Auto => WORKS[0].2,
+        Mode::Ask => WORKS[1].2,
+        Mode::Full => "runs everything without asking",
+        Mode::Edits => "asks before commands",
+        Mode::Plan => "shows a plan, changes nothing until you agree",
+    }
+}
 
 const OPINIONS: [(SecondOpinion, &str, &str); 3] = [
     (
@@ -156,7 +166,7 @@ impl Render for Page {
         let limit = saved.map_or(WorkLimit::NoLimit, WorkLimit::read);
         let locked = locked(scope).is_some();
         let at = (shown.iter().position(|p| p.id == preset.provider)).unwrap_or(0);
-        let works = preset.works(shown[at].id);
+        let of = shown[at];
         let ids: Vec<_> = shown.iter().map(|p| p.id).collect();
         let on = scope.clone();
         let first = select(
@@ -167,13 +177,19 @@ impl Render for Page {
         .picked(at)
         .disabled(locked)
         .on_pick(move |n, _, cx| save(&on, PresetEdit::Provider(ids[n].into()), cx));
-        let works_at = WORKS.iter().position(|w| w.0 == works).unwrap_or(0);
+        let mode = (preset.providers.get(of.id)).and_then(|c| c.mode.as_deref());
+        let mode = of.works_in(mode.unwrap_or(Mode::Auto.as_str()), false);
+        // A mode that is neither of the two is called by its name, and either can be picked.
+        let works_at = WORKS.iter().position(|w| w.0.mode() == mode);
         let on = scope.clone();
         let how = segmented("chat.defaults.works", "Works", WORKS.map(|w| w.1))
-            .picked(works_at)
+            .picked(works_at.unwrap_or(WORKS.len()))
             .disabled(locked)
             .on_pick(move |n, _, cx| save(&on, PresetEdit::Works(WORKS[n].0), cx));
-        let about = kit::fmt::capitalize(WORKS[works_at].2);
+        let about = match works_at {
+            Some(_) => kit::fmt::capitalize(about(mode)),
+            None => format!("{}: {}", mode.name(), about(mode)),
+        };
         page.child(
             settings()
                 .child(

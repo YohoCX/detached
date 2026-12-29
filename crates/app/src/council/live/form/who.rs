@@ -210,7 +210,9 @@ impl Form {
             }
             Some((_, seats)) => {
                 let mut seats = seats.clone();
-                for seat in &mut seats {
+                // The preview has put them already, and may have seated others for those that cannot
+                // run here.
+                for seat in seats.iter_mut().filter(|_| !self.checked) {
                     who.put(&seat.role.clone(), seat, &preset);
                 }
                 let everyone = self.everyone(&seats, &who, &preset, cx);

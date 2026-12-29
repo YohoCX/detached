@@ -14,7 +14,7 @@ use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
 use kit::fuzzy;
 
-use super::format::{VIEW_STATE_KEY, board_state_key, column_for_issue};
+use super::format::{VIEW_STATE_KEY, board_state_keys, column_for_issue};
 use crate::jira::chip::OwnCommits;
 use crate::jira::view::{JiraView, ViewMode};
 
@@ -196,9 +196,10 @@ impl JiraView {
             .unwrap_or_default();
         let pending = OwnCommits::ensure_for_projects(&self.scope, &raw_boards, cx);
         let boards = self.sorted_boards(cx);
-        let state_key = board_state_key(self.source.as_ref());
-        let saved = ui_state::get::<String>(&state_key, cx)
-            .or_else(|| ui_state::get::<u64>(&state_key, cx).map(|n| n.to_string()));
+        let [key, old] = board_state_keys(self.scope.id(), self.source.as_ref());
+        let saved = ui_state::get::<String>(&key, cx)
+            .or_else(|| ui_state::get(&old, cx))
+            .or_else(|| ui_state::get::<u64>(&old, cx).map(|n| n.to_string()));
         let keep_selected = |id: &str| boards.iter().find(|b| b.id == id).cloned();
         let chosen = if self.board.user_picked
             && let Some(b) = self
@@ -235,7 +236,8 @@ impl JiraView {
         self.board.user_picked = true;
         self.board.optimistic.clear();
         self.selected_key = None;
-        ui_state::set(&board_state_key(self.source.as_ref()), &board.id, cx);
+        let [key, _] = board_state_keys(self.scope.id(), self.source.as_ref());
+        ui_state::set(&key, &board.id, cx);
         self.watch_board_data(Some(board), cx);
         cx.notify();
     }

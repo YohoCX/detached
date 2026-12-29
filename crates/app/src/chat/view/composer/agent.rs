@@ -14,7 +14,7 @@ use kit::fmt::tokens;
 use kit::patterns::{gauge, pick};
 
 use super::super::ChatView;
-use crate::chat::settings::WORKS;
+use crate::chat::settings::{WORKS, about};
 use crate::who::{Others, Picked, Who};
 
 /// Percents of the context from which it is nearly full, and full soon.
@@ -24,16 +24,6 @@ const CONTEXT_FULL: u64 = 85;
 /// Whether it is one of the two ways to work every agent has.
 fn plain(mode: Mode) -> bool {
     WORKS.iter().any(|(works, ..)| works.mode() == mode)
-}
-
-fn about(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Auto => WORKS[0].2,
-        Mode::Ask => WORKS[1].2,
-        Mode::Full => "runs everything without asking",
-        Mode::Edits => "asks before commands",
-        Mode::Plan => "shows a plan, changes nothing until you agree",
-    }
 }
 
 /// `action` on the chat, then back to the text.
@@ -53,21 +43,17 @@ impl ChatView {
         let preset = Settings::in_scope(cx, chat.scope())
             .map(Preset::read)
             .unwrap_or_default();
-        let next = chat.next();
         let current = chat.current().map(|s| s.read(cx));
-        let s = current.filter(|_| next.is_none());
-        let (provider, model, effort) = match next {
-            Some(n) => (n.provider, &n.choices.model, &n.choices.effort),
-            None => (chat.provider, &chat.model, &chat.effort),
-        };
+        let s = current.filter(|_| chat.next().is_none());
+        let runs = s.filter(|s| !matches!(s.state, State::Ended(_)));
+        let provider = chat.agent();
+        let (model, effort) = chat.works_on(cx);
         // Before the session lists its models, the ones it listed last time.
         let models = match s.map(|s| &s.models[..]) {
             Some(m) if !m.is_empty() => m,
             _ => preset.models(provider.id),
         };
-        let opened = s.filter(|s| s.version.is_some());
-        let model = opened.map_or(model.as_deref(), |s| s.option("model"));
-        let efforts = match opened {
+        let efforts = match runs.filter(|s| s.version.is_some()) {
             Some(s) => s
                 .config
                 .iter()
@@ -75,11 +61,7 @@ impl ChatView {
                 .map_or(&[][..], |c| c.values.as_slice()),
             None => preset.efforts_of(provider.id, model).unwrap_or_default(),
         };
-        let effort = opened.map_or(effort.as_deref(), |s| {
-            s.option("effort").filter(|e| !e.is_empty())
-        });
-        let account = s
-            .filter(|s| !matches!(s.state, State::Ended(_)))
+        let account = runs
             .and_then(|s| s.account.as_ref())
             .or_else(|| preset.providers.get(provider.id)?.account.as_ref());
         let limits = (self.quota.as_ref()).and_then(|q| q.read(cx).value.as_ref());
@@ -88,7 +70,10 @@ impl ChatView {
         let others = match current {
             _ if new => Others::Now(None),
             Some(s) if chat.terminal || s.is_worker() => Others::Never,
-            Some(s) if s.can_hand_over(cx) => Others::Now(Some("From your next message on")),
+            Some(s) if s.can_hand_over(cx) => Others::Now(Some(match s.limited_until() {
+                Some(_) => "Goes on now",
+                None => "From your next message on",
+            })),
             _ => Others::Later,
         };
         Rc::new(Who {

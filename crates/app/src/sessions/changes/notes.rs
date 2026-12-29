@@ -20,7 +20,8 @@ use detached_core::types::DiffSide;
 
 pub(super) fn review(cx: &App) -> Option<Review> {
     let w = Workspace::get(cx);
-    Some(Review::new(w.id()?, w.session_id()))
+    w.id()?;
+    Some(Review::new(w.scope_id(), w.session_id()))
 }
 
 fn all(cx: &App) -> Vec<Note> {

@@ -53,10 +53,12 @@ impl Run {
             return Ok(read.clone());
         }
         loop {
-            let (path, text) = (self.file.path.clone(), self.text.clone());
+            let text = self.text.clone();
             let (plugin, environment) = (self.plugin.clone(), self.environment.clone());
             let scope = &self.file.scope;
-            let read = cx.update(|cx| scope.plugin_file_read(cx, plugin, path, text, environment));
+            let read = cx.update(|cx| {
+                scope.plugin_file_read(cx, plugin, self.file.opened(cx), text, environment)
+            });
             let read = read.await?;
             if !read.late {
                 return Ok(Rc::new(read));
@@ -90,7 +92,7 @@ impl Run {
             self.file.scope.plugin_file_run(
                 cx,
                 self.plugin.clone(),
-                self.file.path.clone(),
+                self.file.opened(cx),
                 self.text.clone(),
                 line,
                 self.environment.clone(),

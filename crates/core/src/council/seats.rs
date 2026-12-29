@@ -69,6 +69,9 @@ impl Choice {
         if let Some(effort) = own.effort.filter(|e| takes(seat, e, preset)) {
             seat.effort = effort;
         }
+        if !takes(seat, &seat.effort, preset) {
+            seat.effort.clear();
+        }
     }
 
     /// The same with the agent beside each model, as `m` seats them.

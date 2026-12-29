@@ -66,7 +66,14 @@ pub(super) fn to_model(v: &Value) -> Option<Model> {
         label: v["displayName"].as_str()?.into(),
         auto: true,
         efforts: efforts(v),
+        images: Some(images(v)),
     })
+}
+
+/// Whether `model` takes images; one that does not say takes them.
+pub(super) fn images(model: &Value) -> bool {
+    let takes = model["inputModalities"].as_array();
+    takes.is_none_or(|m| m.iter().any(|v| v == "image"))
 }
 
 pub(super) fn efforts(v: &Value) -> Vec<String> {

@@ -25,6 +25,7 @@ use kit::controls::{Menu, button, icon_button, item, menu, menu_button};
 use kit::patterns::{empty, tree};
 use kit::tokens::space;
 
+use super::plugin;
 use crate::dock;
 
 mod at;
@@ -301,7 +302,12 @@ impl Tree {
                     line: None,
                     doc: None,
                 }),
-                _ => Doc::Loose(item.path.to_string_lossy().into_owned()),
+                _ => {
+                    let path = item.path.to_string_lossy().into_owned();
+                    let scope = Workspace::get(cx).scope().clone();
+                    plugin::opens_from(&scope, &path, &line.repo, cx);
+                    Doc::Loose(path)
+                }
             },
             _ => {
                 let Some(listing) = self.roots.get(&line.repo).filter(|_| line.is_file()) else {

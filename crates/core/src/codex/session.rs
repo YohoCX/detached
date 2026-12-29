@@ -66,11 +66,7 @@ impl Settings {
     }
 
     pub fn images(&self, models: &[Value]) -> bool {
-        wire::model(models, &self.model).is_none_or(|m| {
-            m["inputModalities"]
-                .as_array()
-                .is_none_or(|m| m.iter().any(|v| v == "image"))
-        })
+        wire::model(models, &self.model).is_none_or(wire::images)
     }
 
     fn turn_config(&self) -> TurnConfig {

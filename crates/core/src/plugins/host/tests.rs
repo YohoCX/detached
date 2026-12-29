@@ -1193,3 +1193,72 @@ fn plain_http_request_sends_despite_broken_env_file_for_person_only() {
 
     assert_eq!(server.count(), 2);
 }
+
+#[test]
+fn a_value_kept_as_a_secret_leaves_the_files_that_are_committed() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let sub = repo.join("a");
+    fs::create_dir_all(&sub).unwrap();
+    let env = |dir: &Path| dir.join("http-client.env.json");
+    let root = "{\n  \"dev\": {\n    \"token\": \"old\",\n    \"host\": 1.10\n  },\n  \"stage\": {\"token\": \"other\"}\n}\n";
+    fs::write(env(&repo), root).unwrap();
+    fs::write(
+        env(&sub),
+        "{\"dev\": {\"a\": 1, \"token\": \"old\", \"token\": \"older\"}, \"x\": 1}",
+    )
+    .unwrap();
+    let try_keep = |name: &str| {
+        let (file, to) = (sub.join("x.http"), Keep::Secret);
+        keep_variable(&sb.state, &file, Some("dev"), (name, "s3cret"), to)
+    };
+    let keep = |name: &str| try_keep(name).unwrap();
+    let text = |dir: &Path| fs::read_to_string(env(dir)).unwrap();
+    let store = sb.state.data_dir.join("secrets");
+    keep("first");
+    fs::write(&store, "broken").unwrap();
+    try_keep("token").unwrap_err();
+    assert_eq!(text(&repo), root);
+    fs::remove_file(&store).unwrap();
+    keep("token");
+    assert_eq!(text(&repo), root.replace("\"token\": \"old\",\n    ", ""));
+    assert_eq!(text(&sub), "{\"dev\": {\"a\": 1}, \"x\": 1}");
+    keep("a");
+    assert_eq!(text(&sub), "{\"dev\": {}, \"x\": 1}");
+
+    let shared = "{\"$shared\": {\"key\": \"old\"}, \"dev\": {}}";
+    fs::write(env(&sub), shared).unwrap();
+    let told = try_keep("key").unwrap_err().to_string();
+    assert!(
+        told.contains("is kept in Detached") && told.contains("$shared"),
+        "{told}"
+    );
+    assert_eq!(text(&sub), shared);
+}
+
+#[test]
+fn a_private_file_is_used_in_the_checkout_it_was_opened_from() {
+    let sb = Sandbox::new();
+    let (repo, other) = (sb.clone_pair("api"), sb.clone_pair("web"));
+    let tree = sb.path("tree");
+    let at = tree.display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "side", &at]);
+    for (dir, name) in [(&repo, "main"), (&tree, "side"), (&other, "other")] {
+        let text = format!("{{\"{name}\": {{}}}}");
+        fs::write(dir.join("http-client.env.json"), text).unwrap();
+    }
+    let private = repo.join(".git/detached/local/private/Requests/p.http");
+    fs::create_dir_all(private.parent().unwrap()).unwrap();
+    fs::write(&private, "").unwrap();
+    assert_eq!(
+        crate::api::repo_root(&private),
+        crate::os::canonical(&repo).ok()
+    );
+    let names = |file: &Path, from: Option<&Path>| {
+        environments(&sb.state, used_in(&sb.state, file, from)).unwrap()
+    };
+    assert_eq!(names(&private, None), ["main"]);
+    assert_eq!(names(&private, Some(&tree)), ["side"]);
+    assert_eq!(names(&private, Some(&other)), ["main"]);
+    assert_eq!(names(&repo.join("x.http"), Some(&tree)), ["main"]);
+}

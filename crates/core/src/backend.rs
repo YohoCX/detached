@@ -460,7 +460,6 @@ pub enum Event {
 #[derive(Clone, Debug, Default)]
 pub struct Opened {
     pub id: String,
-    /// The agent's.
     pub version: String,
     pub config: Vec<Config>,
     /// What the user should know of this open, such as a CLI with known problems.
@@ -626,6 +625,7 @@ pub struct Model {
     pub label: String,
     pub auto: bool,
     pub efforts: Vec<String>,
+    pub images: Option<bool>,
 }
 
 impl Model {
