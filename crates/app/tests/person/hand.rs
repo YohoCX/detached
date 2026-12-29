@@ -791,14 +791,28 @@ impl Person {
         let what = format!("no {name:?} beside {near:?}");
         let mut was = None;
         let at = self.until(&what, |look| {
-            let control = look.called(near).first().map(|e| e.bounds());
+            let rails: Vec<_> = look
+                .things
+                .iter()
+                .filter(|e| e.role() == Some(Role::Navigation) && e.label() == Some("Menu"))
+                .collect();
+            let control = look.called(near).first().copied().map(|e| {
+                let in_menu = rails.iter().any(|r| e.path().starts_with(r.path()));
+                (e.bounds(), in_menu)
+            });
             let mut texts = look.texts.iter().filter(|t| t.visible());
-            let words = || texts.find(|t| t.text() == near).map(|t| t.bounds());
-            let to = control.or_else(words)?;
-            // One in the same line is closer than one in the next.
+            let words = || {
+                texts.find(|t| t.text() == near).map(|t| {
+                    let in_menu = rails.iter().any(|r| t.path().starts_with(r.path()));
+                    (t.bounds(), in_menu)
+                })
+            };
+            let (to, side) = control.or_else(words)?;
+            // same line and same side of the menu beats a closer control across it
             let far = |e: &&ElementSnapshot| {
                 let by = e.bounds().center() - to.center();
-                by.y.abs() * 8. + by.x.abs()
+                let across = rails.iter().any(|r| e.path().starts_with(r.path())) != side;
+                (across, by.y.abs() * 8. + by.x.abs())
             };
             let one = look.called(name).into_iter().min_by_key(far)?;
             let at = one.bounds();

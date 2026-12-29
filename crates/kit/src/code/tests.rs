@@ -645,7 +645,8 @@ fn stale_matches_are_not_shown_stepped_or_replaced_while_searching(cx: &mut Test
 #[gpui_kit::test]
 fn log_list_starts_at_the_end_follows_growth_and_pauses_on_scroll_up(cx: &mut TestAppContext) {
     use super::LogList;
-    use gpui_kit::{ScrollDelta, ScrollEvent};
+    use crate::TestTextExt;
+    use gpui_kit::{ScrollDelta, ScrollEvent, SharedString};
 
     struct LogHost {
         lines: Vec<String>,
@@ -656,7 +657,8 @@ fn log_list_starts_at_the_end_follows_growth_and_pauses_on_scroll_up(cx: &mut Te
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.list.sync(self.lines.len());
             let line = cx.processor(|this, ix: usize, _, _| {
-                div().h(height::line()).child(this.lines[ix].clone())
+                let text = SharedString::from(this.lines[ix].clone());
+                div().h(height::line()).child(text.clone().test_text(text))
             });
             div()
                 .id("log.host")

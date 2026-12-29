@@ -164,8 +164,14 @@ impl Agents {
 
     /// Whether `provider` is on, looked for and cannot start for lack of a CLI or adapter.
     pub fn missing(&self, provider: &Provider, config: &Config) -> bool {
-        self.hindrance(provider, config)
-            .is_some_and(|h| h.is_missing())
+        if !config.shows(provider) || !self.loaded {
+            return false;
+        }
+        let Some(row) = self.row(provider.id) else {
+            return false;
+        };
+        let no_adapter = config.adapter(provider).is_some() && row.installed.current.is_none();
+        row.cli.is_none() || no_adapter
     }
 
     /// Agents that can start work here (logged in first, else logged out), None while scanning.

@@ -1207,6 +1207,7 @@ everywhere!(
         me.sees("Paused · 1 round");
         me.sees_no("Running · 1 round");
 
+        me.press_tab("Review · retry");
         me.press_by("Cancel", "Go on");
         me.sees("Six is too much");
 

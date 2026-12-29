@@ -139,12 +139,13 @@ impl Waiting {
         let Some(scope) = self.repos.get(repo).map(|c| c.scope.clone()) else {
             return false;
         };
-        let (entries, pruned) = match self.histories.get(owner).map(|h| h.rounds.known(cx)) {
-            Some(Known::Is(rounds, None)) => (
+        let history = self.histories.get(owner).and_then(|h| h.rounds.loaded(cx));
+        let (entries, pruned) = match history.map(|r| (r.known(), r.loading())) {
+            Some((Known::Is(rounds, None), false)) => (
                 build_entries(&scope, repo, rounds, cx),
                 pruned_seen(&scope, repo, rounds, cx),
             ),
-            Some(Known::Is(rounds, Some(_))) => (build_entries(&scope, repo, rounds, cx), None),
+            Some((Known::Is(rounds, _), _)) => (build_entries(&scope, repo, rounds, cx), None),
             _ => (Vec::new(), None),
         };
         if let Some(seen) = pruned {
