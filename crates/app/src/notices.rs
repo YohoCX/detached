@@ -33,6 +33,18 @@ pub(crate) struct ChatBack(pub BringBack);
 
 impl Global for ChatBack {}
 
+type Open = fn(&str, &mut Window, &mut App);
+
+/// What notices open, by the feature that has it.
+#[derive(Default)]
+struct Opens(HashMap<&'static str, Open>);
+
+impl Global for Opens {}
+
+pub(crate) fn opens(what: &'static str, open: Open, cx: &mut App) {
+    cx.default_global::<Opens>().0.insert(what, open);
+}
+
 pub struct Notices {
     notified: HashSet<u64>,
     focus: HashMap<u64, (FocusHandle, [Subscription; 2])>,
@@ -117,7 +129,7 @@ impl Render for Notices {
             more_notices(more, dismiss, cx).into_any_element()
         });
         let items: Vec<_> = line.into_iter().chain(cards).collect();
-        let spare = ["chat.foot", "mission.foot"];
+        let spare = ["chat.foot", "mission.foot", "files.foot"];
         let spare = spare.map(|of| kit::basis::anchors::bounds(of, window, cx));
         notices("notices", items, spare.into_iter().flatten(), window).into_any_element()
     }
@@ -220,6 +232,11 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
         ToastAction::Session(sid) => {
             sessions::select(&sid, window, cx);
             sessions::open_mission(window, cx);
+        }
+        ToastAction::Open { what, of } => {
+            if let Some(open) = cx.global::<Opens>().0.get(what).copied() {
+                open(&of, window, cx);
+            }
         }
         ToastAction::BringBack { scope, id } => {
             sessions::bring_back(&scope, &id, window, cx);

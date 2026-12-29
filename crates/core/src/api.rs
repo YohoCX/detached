@@ -76,17 +76,7 @@ pub fn clone_repo(
         clone::clone(s, url, Path::new(parent), c, progress)
     })?;
     if let Some(id) = &workspace {
-        let target = crate::knowledge::norm(Path::new(&path));
-        let excluded = s.get_settings().workspaces.iter().any(|w| {
-            w.id == *id
-                && w.excluded_repos
-                    .iter()
-                    .any(|p| *p == path || crate::knowledge::norm(Path::new(p)) == target)
-        });
-        let repos = match excluded {
-            true => s.include_repo(id.clone(), path.clone())?,
-            false => s.list_repos(id),
-        };
+        let repos = s.include_repo(id.clone(), path.clone())?;
         if repos.iter().any(|r| r.path == path) {
             return Ok((id.clone(), repos));
         }

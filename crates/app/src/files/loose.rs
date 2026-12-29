@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::api::Links;
-use super::code::{Code, Done};
+use super::code::{Code, Done, EditLine};
 use super::content::{self, Loaded, TabContent};
 use super::open::{OpenFrom, open_in};
 use super::{head, reading};
@@ -43,7 +43,7 @@ pub(super) struct Loose {
     preview: Option<Entity<Markdown>>,
     repo: Option<PathBuf>,
     _load: (Interest<TabContent>, Subscription),
-    _code: [Subscription; 2],
+    _code: [Subscription; 3],
     _actions: Vec<Registration>,
 }
 
@@ -81,6 +81,17 @@ impl Loose {
             cx.subscribe_in(&code, window, |v, _, _: &Done, window, cx| {
                 v.edit(false, window, cx);
             }),
+            cx.subscribe_in(
+                &code,
+                window,
+                |v, _, EditLine(line): &EditLine, window, cx| {
+                    if v.can_edit() {
+                        v.edit(true, window, cx);
+                        v.code
+                            .update(cx, |c, cx| c.reveal(*line, 1, true, window, cx));
+                    }
+                },
+            ),
         ];
         let edit_target = cx.weak_entity();
         let this = cx.weak_entity();
@@ -155,7 +166,7 @@ impl Loose {
         let focus = first && crate::dock::can_focus_doc_view(cx.entity_id(), cx);
         let unsaved = self.code.read(cx).unsaved();
         let observed = match content {
-            Ok(Loaded::File(Content::Text { text })) => Some(Some(text)),
+            Ok(Loaded::File(Content::Text { text, .. })) => Some(Some(text)),
             Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => Some(None),
             _ if unsaved => return,
             _ if draft.is_some() => None,
@@ -345,6 +356,11 @@ impl DocKind for LooseDocs {
     fn unsaved(&self, view: &AnyView, cx: &App) -> bool {
         let unsaved = |v: Entity<Loose>| v.read(cx).code.read(cx).unsaved();
         view.clone().downcast::<Loose>().is_ok_and(unsaved)
+    }
+
+    fn runs(&self, view: &AnyView, cx: &App) -> bool {
+        let runs = |v: Entity<Loose>| v.read(cx).code.read(cx).runs(cx);
+        view.clone().downcast::<Loose>().is_ok_and(runs)
     }
 
     fn draft(&self, view: &AnyView, cx: &App) -> Option<(PathBuf, Draft)> {

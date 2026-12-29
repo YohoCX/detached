@@ -78,14 +78,7 @@ fn finding() -> host::Finding {
 
 fn made(sb: &Sandbox, repo: &Path, id: &str) -> Result<Made> {
     let at = subject(sb, repo, "feat");
-    let (pv, _) = preview(
-        &sb.state,
-        &at,
-        &finding(),
-        None,
-        &at.head_sha,
-        &Cancel::default(),
-    )?;
+    let (pv, _) = preview(&sb.state, &at, &finding(), &at.head_sha, &Cancel::default())?;
     make(&sb.state, &pv, ["run1", id], &Cancel::default(), &|_| {})
 }
 
@@ -94,15 +87,7 @@ fn a_fix_branches_from_the_head_into_a_managed_worktree_that_untrusted_runs_cann
     let (sb, repo) = sandbox();
     trust(&sb, &repo);
     let at = subject(&sb, &repo, "feat");
-    let (pv, _) = preview(
-        &sb.state,
-        &at,
-        &finding(),
-        None,
-        &at.head_sha,
-        &Cancel::default(),
-    )
-    .unwrap();
+    let (pv, _) = preview(&sb.state, &at, &finding(), &at.head_sha, &Cancel::default()).unwrap();
     let cancel = Cancel::default();
     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     let e = make(&sb.state, &pv, ["run1", "f1-1"], &cancel, &|_| {});
@@ -175,17 +160,9 @@ fn an_untrusted_subject_a_moved_head_or_unaccepted_trust_files_get_no_fix() {
     assert!(e.starts_with("Agents may not work on"), "{e}");
     trust(&sb, &repo);
     let at = subject(&sb, &repo, "feat");
-    let (pv, brief) = preview(
-        &sb.state,
-        &at,
-        &finding(),
-        Some("Only when x is negative"),
-        &at.head_sha,
-        &Cancel::default(),
-    )
-    .unwrap();
+    let (pv, brief) =
+        preview(&sb.state, &at, &finding(), &at.head_sha, &Cancel::default()).unwrap();
     assert!(brief.contains(&at.head_sha));
-    assert!(brief.contains("Only when x is negative"));
     sb.git(&repo, &["switch", "-q", "feat"]);
     fs::create_dir_all(repo.join(".claude")).unwrap();
     let hook = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}"#;
@@ -200,15 +177,7 @@ fn an_untrusted_subject_a_moved_head_or_unaccepted_trust_files_get_no_fix() {
     );
     assert!(e.err().unwrap().to_string().contains("moved"));
     let at = subject(&sb, &repo, "feat");
-    let (pv, _) = preview(
-        &sb.state,
-        &at,
-        &finding(),
-        None,
-        &at.head_sha,
-        &Cancel::default(),
-    )
-    .unwrap();
+    let (pv, _) = preview(&sb.state, &at, &finding(), &at.head_sha, &Cancel::default()).unwrap();
     assert!(!pv.accepted && !pv.items.is_empty(), "the Fix asks first");
     let e = make(
         &sb.state,

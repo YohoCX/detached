@@ -81,6 +81,45 @@ everywhere!(the_panel_comes_by_itself_once, |place| {
 });
 
 #[test]
+fn a_look_into_the_chat_does_not_keep_the_first_changes_away() {
+    let mut tree = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        let at = sb.path("trees/api");
+        let at_text = at.display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "retry", &at_text]);
+        sessions::adopt(&sb.state, &workspace(sb), "Retry", &[at_text]).unwrap();
+        tree = Some(at);
+    });
+    me.goes_to("Retry");
+    me.press_field("Message");
+    me.press_by("api · retry", "More");
+    me.press("Find in the chat");
+    me.key("escape");
+    std::fs::write(tree.unwrap().join("one.txt"), "new").unwrap();
+    me.sees("one.txt");
+}
+
+#[test]
+fn the_chat_alone_brings_back_only_what_was_there() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_field("Message");
+    me.key("secondary-2");
+    me.sees("Show the menu");
+    for _ in 0..2 {
+        me.orders("Only the chat, and back");
+        me.sees("Show the menu");
+    }
+    me.sizes(860., 640.);
+    me.press("Show the menu");
+    me.sees("Machines");
+    me.orders("Only the chat, and back");
+    me.sees_no("Machines");
+}
+
+#[test]
 fn the_menu_gives_way_and_comes_back() {
     let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
     let shows = |me: &mut Person, names: [&str; 2], not: [&str; 2]| {

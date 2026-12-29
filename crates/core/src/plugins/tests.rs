@@ -809,7 +809,7 @@ run = [\"pg-dev\", \"{plugin_dir}/run.py\", \"{name}\"]
     let tracker = spec(&sb.state, &p, Cmd::Tracker, sb.dir.path()).unwrap();
     assert_eq!(
         tracker.args,
-        vec![OsString::from(format!("{dir}/tracker.py"))]
+        vec![p.dir.join("tracker.py").into_os_string()]
     );
 
     let source = spec(&sb.state, &p, Cmd::Source("t"), sb.dir.path()).unwrap();
@@ -2148,6 +2148,67 @@ fn secrets_reach_every_plugin_command_and_enforce_required() {
 }
 
 #[test]
+fn what_a_failed_command_says_has_no_secret_in_it() {
+    let sb = sandbox();
+    let src = sb.path("src/leaks");
+    put(
+        &src.join("plugin.toml"),
+        r#"detached = 2
+id = "leaks"
+name = "Leaks"
+
+[[hooks]]
+id = "on-branch"
+on = ["branch.created"]
+run = ["pg-dev", "secret-value-42"]
+
+[[tabs]]
+id = "items"
+title = "Items"
+source = ["pg-dev", "secret-value-42"]
+
+[[tabs]]
+id = "fine"
+title = "Fine"
+source = ["pg-dev", "args", "secret-value-42"]
+
+[[secrets]]
+name = "API_TOKEN"
+title = "Token"
+"#,
+    );
+    let p = ready(&sb, &src);
+    crate::secrets::save_plugin(
+        &sb.state,
+        &p.scope,
+        &p.manifest.id,
+        &[("API_TOKEN".into(), Some("secret-value-42".into()))],
+    )
+    .unwrap();
+    let cancel = Cancel::default();
+    let run = |cmd| execute(&sb.state, &p, cmd, sb.dir.path(), None, &cancel).unwrap();
+    let time = Duration::from_secs(60);
+    let hook = execute_hook(
+        &sb.state,
+        &p,
+        "on-branch",
+        sb.dir.path(),
+        vec![],
+        time,
+        &cancel,
+    );
+    for out in [run(Cmd::Source("items")), hook.unwrap()] {
+        let why = err(out.success());
+        assert!(
+            why.contains("[redacted]") && !why.contains("secret-value"),
+            "{why}"
+        );
+    }
+    let data = run(Cmd::Source("fine")).success().unwrap();
+    assert!(String::from_utf8_lossy(&data).contains("secret-value-42"));
+}
+
+#[test]
 fn parse_output_reads_notice_and_inbox() {
     let both = br#"{"notice":{"level":"info","title":"Done"},"inbox":{"session":"current","text":"Check logs"}}"#;
     assert_eq!(
@@ -2310,188 +2371,76 @@ fn files_manifest_validation_consent_and_version_gate() {
 }
 
 #[test]
-fn git_update_refuses_pinned_commits_and_older_tags() {
-    let sb = Sandbox::new();
-    let root = sb.dir.path();
-    let repo = |name: &str| {
-        let bare = root.join(format!("{name}.git"));
-        let work = root.join(name);
-        sb.git(root, &["init", "-q", "--bare", bare.to_str().unwrap()]);
-        sb.git(
-            root,
-            &[
-                "clone",
-                "-q",
-                bare.to_str().unwrap(),
-                work.to_str().unwrap(),
-            ],
-        );
-        (bare, work)
+fn a_new_tracker_pins_its_version_and_an_installed_one_works_on() {
+    let sb = sandbox();
+    let uvx = sb.path("bin").join(format!("uvx{EXE_SUFFIX}"));
+    fs::copy(crate::testutil::fake_pg(), uvx).unwrap();
+    let tracker = |runner: &str, package: &str| {
+        folder(
+            &sb,
+            "demo",
+            &format!("[tracker]\nrun = [\"{runner}\", \"{package}\"]\n"),
+        )
     };
-    let commit = |work: &Path, id: &str, version: &str| {
-        put(
-            &work.join("plugin.toml"),
-            &format!(
-                "detached = 1\nid = \"{id}\"\nname = \"Pin\"\nversion = \"{version}\"\n\
-                 [[tabs]]\nid = \"rows\"\ntitle = \"Rows\"\nsource = [\"echo\", \"{version}\"]\n"
-            ),
-        );
-        sb.git(work, &["add", "-A"]);
-        sb.git(work, &["commit", "-qm", version]);
-        sb.git(work, &["push", "-q", "origin", "HEAD:main"]);
-        sb.git(work, &["rev-parse", "HEAD"])
-    };
-    let tag = |work: &Path, name: &str| {
-        sb.git(work, &["tag", "-a", name, "-m", name]);
-        sb.git(work, &["push", "-q", "origin", name]);
-    };
+    for runner in ["uvx", "npx"] {
+        let why = format!("Pin the {runner} package version");
+        let src = tracker(runner, "my-tracker");
+        let problems = check::check(&src);
+        assert_eq!(problems[0].key, "tracker.run");
+        assert!(problems[0].message.contains(&why), "{problems:?}");
+        let got = err(install(&sb.state, &src, &Scope::Global));
+        assert!(got.contains(&why), "{got}");
+    }
+    assert!(check::check(&tracker("npx", "my-tracker@1.0.0")).is_empty());
 
-    let (bare, work) = repo("pinned");
-    commit(&work, "pin-a", "0.1.0");
-    tag(&work, "v0.1.0");
-    commit(&work, "pin-a", "0.2.0");
-    tag(&work, "v0.2.0");
-    sb.git(&work, &["push", "-q", "origin", "HEAD:refs/heads/topic"]);
-    let c3 = commit(&work, "pin-a", "0.3.0");
-    let url = bare.display().to_string();
+    let installed = ready(&sb, &tracker("uvx", "my-tracker==1.0.0"));
+    let got = err(update(&sb.state, &installed, &tracker("uvx", "my-tracker")));
+    assert!(got.contains("Pin the uvx package version"), "{got}");
 
-    let pinned = install_git(
-        &sb.state,
-        &url,
-        &c3,
-        None,
-        &Scope::Global,
-        &Cancel::default(),
-    )
-    .unwrap();
-    let got = err(check_git_update(&sb.state, &pinned, &Cancel::default()));
-    assert!(got.contains("Pinned to") && got.contains(&c3[..7]), "{got}");
-
-    let (notags_bare, notags_work) = repo("notags");
-    let c0 = commit(&notags_work, "pin-b", "0.1.0");
-    let no_tags = install_git(
-        &sb.state,
-        &notags_bare.display().to_string(),
-        &c0,
-        None,
-        &Scope::Global,
-        &Cancel::default(),
-    )
-    .unwrap();
-    let got = err(check_git_update(&sb.state, &no_tags, &Cancel::default()));
-    assert!(got.contains("Pinned to") && got.contains(&c0[..7]), "{got}");
-
-    let ws1 = sb.state.save_workspace("W1".into(), None).unwrap();
-    let at_v2 = install_git(
-        &sb.state,
-        &url,
-        "v0.2.0",
-        None,
-        &Scope::Workspace(ws1),
-        &Cancel::default(),
-    )
-    .unwrap();
-    sb.git(&work, &["push", "-q", "origin", ":refs/tags/v0.2.0"]);
-    assert_eq!(
-        check_git_update(&sb.state, &at_v2, &Cancel::default()).unwrap(),
-        None
+    put(
+        &sb.path("config/plugins/older/plugin.toml"),
+        "detached = 2\nid = \"older\"\nname = \"Older\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
     );
-
-    let ws2 = sb.state.save_workspace("W2".into(), None).unwrap();
-    let on_branch = install_git(
-        &sb.state,
-        &url,
-        "refs/heads/topic",
-        None,
-        &Scope::Workspace(ws2),
-        &Cancel::default(),
-    )
-    .unwrap();
-    sb.git(&work, &["push", "-q", "origin", ":refs/heads/topic"]);
-    let got = err(check_git_update(&sb.state, &on_branch, &Cancel::default()));
-    assert!(got.contains("Branch topic was not found"), "{got}");
+    let older = || find(&sb, None, &Scope::Global, "older");
+    set_on(&sb.state, &older(), true).unwrap();
+    accept(&sb.state, &older()).unwrap();
+    assert_eq!(older().state, State::On);
+    assert!(spec(&sb.state, &older(), Cmd::Tracker, sb.dir.path()).is_ok());
 }
 
 #[test]
-fn git_manifest_diff_includes_binaries_and_playbooks_and_ignores_themes_and_settings() {
-    let sha_a = "a".repeat(64);
-    let sha_b = "b".repeat(64);
-    let files = |toml: &str, extra: &[(&str, &[u8])]| {
-        let mut map = Files::new();
-        map.insert("plugin.toml".into(), toml.as_bytes().to_vec());
-        for (path, bytes) in extra {
-            map.insert(PathBuf::from(path), bytes.to_vec());
-        }
-        map
-    };
+fn a_kept_catalog_is_read_only_with_its_signature() {
+    let sb = Sandbox::new();
+    let f = catalog::testutil::Fixture::new();
+    let toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.1.0\"\n";
+    let files: &[(&str, &[u8])] = &[("plugin.toml", toml.as_bytes())];
+    f.publish(2, &[f.entry("demo", "Demo", "Demo plugin", "0.1.0", files)]);
+    catalog::fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
+    let kept = || catalog::stored(&sb.state.data_dir);
+    assert_eq!(kept().unwrap().serial, 2);
 
-    let base_bin = format!(
-        "detached = 2\nid = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n\
-         [[tabs]]\nid = \"t\"\ntitle = \"T\"\nsource = [\"{{binary}}\"]\n\
-         [binary.linux-x86_64]\nurl = \"https://example.test/v1\"\nsha256 = \"{sha_a}\"\nsize = 10\n"
-    );
-    let url_changed = base_bin.replace("example.test/v1", "example.test/v2");
-    let diff = super::git::diff_plugin(&files(&base_bin, &[]), &files(&url_changed, &[])).unwrap();
-    assert!(!diff.is_empty());
-    assert_eq!(
-        diff.binaries.added,
-        vec![format!("linux-x86_64: https://example.test/v2 ({sha_a})")]
-    );
-    assert_eq!(
-        diff.binaries.removed,
-        vec![format!("linux-x86_64: https://example.test/v1 ({sha_a})")]
-    );
-    let sha_changed = base_bin.replace(&sha_a, &sha_b);
-    let diff = super::git::diff_plugin(&files(&base_bin, &[]), &files(&sha_changed, &[])).unwrap();
-    assert!(!diff.is_empty());
-    assert_eq!(
-        diff.binaries.added,
-        vec![format!("linux-x86_64: https://example.test/v1 ({sha_b})")]
-    );
+    let json = sb.state.data_dir.join("plugins/catalog.json");
+    let sig = sb.state.data_dir.join("plugins/catalog.json.minisig");
+    let whole = fs::read(&json).unwrap();
+    let changed = String::from_utf8_lossy(&whole).replace("Demo plugin", "Tampered");
+    fs::write(&json, changed).unwrap();
+    assert!(kept().is_none());
 
-    let mcp_base = format!(
-        "detached = 2\nid = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n\
-         [mcp]\nrun = [\"{{binary}}\"]\n\
-         [mcp.binary.macos-aarch64]\nurl = \"https://example.test/m1\"\nsha256 = \"{sha_a}\"\nsize = 10\n"
-    );
-    let mcp_changed = mcp_base.replace("example.test/m1", "example.test/m2");
-    let diff = super::git::diff_plugin(&files(&mcp_base, &[]), &files(&mcp_changed, &[])).unwrap();
-    assert!(!diff.is_empty());
-    assert_eq!(
-        diff.binaries.added,
-        vec![format!("macos-aarch64: https://example.test/m2 ({sha_a})")]
-    );
+    fs::write(&json, &whole).unwrap();
+    fs::write(&sig, catalog::testutil::other_signer()(&whole)).unwrap();
+    assert!(kept().is_none());
+    fs::remove_file(&sig).unwrap();
+    assert!(kept().is_none());
+}
 
-    let plain = "detached = 2\nid = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\n";
-    let with_v1 = files(plain, &[("playbooks/incident.md", b"# v1\n")]);
-    let with_v2 = files(
-        plain,
-        &[
-            ("playbooks/incident.md", b"# v2\n"),
-            ("playbooks/deploy.md", b"# deploy\n"),
-        ],
-    );
-    let added = super::git::diff_plugin(&files(plain, &[]), &with_v1).unwrap();
-    assert!(!added.is_empty());
-    assert_eq!(added.playbooks.added, vec!["incident.md"]);
-    let updated = super::git::diff_plugin(&with_v1, &with_v2).unwrap();
-    assert!(!updated.is_empty());
-    assert_eq!(updated.playbooks.added, vec!["deploy.md"]);
-    assert_eq!(updated.playbooks.changed, vec!["incident.md"]);
-    let removed = super::git::diff_plugin(&with_v1, &files(plain, &[])).unwrap();
-    assert!(!removed.is_empty());
-    assert_eq!(removed.playbooks.removed, vec!["incident.md"]);
-
-    let with_theme_and_setting = format!(
-        "{plain}themes = [\"themes/dusk.json\"]\n\
-         [[settings]]\nkey = \"mode\"\ntitle = \"Mode\"\nkind = \"string\"\n"
-    );
-    assert!(
-        super::git::diff_plugin(
-            &files(plain, &[]),
-            &files(&with_theme_and_setting, &[("themes/dusk.json", b"{}")]),
-        )
-        .unwrap()
-        .is_empty()
-    );
+#[test]
+fn a_tracker_runs_in_the_checkout_by_the_real_path_of_its_folder() {
+    let sb = sandbox();
+    let body = "[tracker]\nrun = [\"pg-dev\", \"{plugin_dir}/sub//tracker.py\"]\n";
+    let p = ready(&sb, &folder(&sb, "trk-dir", body));
+    let checkout = sb.path("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    let s = spec(&sb.state, &p, Cmd::Tracker, &checkout).unwrap();
+    assert_eq!(s.cwd, checkout);
+    assert_eq!(s.args, [p.dir.join("sub").join("tracker.py")]);
 }

@@ -25,7 +25,6 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::controls::Button;
 
-use crate::pages::{self, Work};
 use crate::util::in_folder;
 
 /// Moves the branch of `repo` forward to what its server has, and says how it went.
@@ -49,11 +48,7 @@ pub(crate) fn observe_sync<V: 'static>(cx: &mut Context<V>) -> Subscription {
 
 /// Home, with `repo` picked for the new mission.
 pub(super) fn start_mission(repo: String, window: &mut Window, cx: &mut App) {
-    let work = Work {
-        repos: vec![repo],
-        ..Work::default()
-    };
-    pages::new_work(work, window, cx);
+    crate::pages::new_work_over(Some(repo), window, cx);
 }
 
 /// Smart checkout with its dialogs and notices; the task ends after the repo's status refresh.
@@ -220,43 +215,25 @@ pub(crate) fn workspace_then(
 pub(super) fn take_off(scope: &Scope, path: String, cx: &mut App) {
     let folder = is_added(scope, &path, cx);
     let w = Workspace::get(cx);
-    let undo = match folder {
-        false => vec![WorkspaceEdit::IncludeRepo {
-            workspace: scope.id().workspace.clone(),
-            path: path.clone(),
-        }],
-        true => {
-            let inside: Vec<_> = w
-                .repos()
-                .iter()
-                .filter(|r| in_folder(&r.path, &path))
-                .collect();
-            let locked: Vec<_> = inside.iter().filter(|r| r.read_only).collect();
-            let excluded = Settings::in_scope(cx, scope.id())
-                .and_then(|s| s.workspaces.iter().find(|w| w.id == scope.id().workspace))
-                .into_iter()
-                .flat_map(|w| &w.excluded_repos)
-                .filter(|ex| in_folder(ex, &path))
-                .cloned()
-                .map(WorkspaceEdit::ExcludeRepo);
-            if !locked.is_empty() && locked.len() == inside.len() {
-                [WorkspaceEdit::AddKnowledgeFolder(path.clone())]
-                    .into_iter()
-                    .chain(excluded)
-                    .collect()
-            } else {
-                let lock = locked.iter().map(|r| WorkspaceEdit::SetReadOnly {
-                    path: r.path.clone(),
-                    read_only: true,
-                });
-                [WorkspaceEdit::AddFolder(path.clone())]
-                    .into_iter()
-                    .chain(excluded)
-                    .chain(lock)
-                    .collect()
-            }
-        }
+    let workspace = scope.id().workspace.clone();
+    let settings = Settings::in_scope(cx, scope.id());
+    let within = |paths: Vec<String>| paths.into_iter().filter(|p| in_folder(p, &path));
+    let locked = settings.map(|s| detached_core::knowledge::paths(s, &workspace));
+    let out = settings.and_then(|s| s.workspaces.iter().find(|w| w.id == workspace));
+    let out = out.filter(|_| folder).map(|w| w.excluded_repos.clone());
+    let left = within(out.unwrap_or_default()).map(WorkspaceEdit::ExcludeRepo);
+    let lock = within(locked.unwrap_or_default()).map(|path| WorkspaceEdit::SetReadOnly {
+        path,
+        read_only: true,
+    });
+    let back = match (folder, path.clone()) {
+        (true, path) => WorkspaceEdit::AddFolder(path),
+        (false, path) => WorkspaceEdit::IncludeRepo {
+            workspace: workspace.clone(),
+            path,
+        },
     };
+    let undo = [back].into_iter().chain(left).chain(lock).collect();
     let undo = ToastAction::EditWorkspace {
         scope: scope.id().clone(),
         edits: undo,

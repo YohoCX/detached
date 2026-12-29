@@ -99,6 +99,55 @@ fn archive_reads_rollouts_without_an_adapter_or_a_final_newline() {
 }
 
 #[test]
+fn a_past_message_keeps_its_name_and_its_pictures() {
+    let (sb, home) = history_home();
+    let dir = home.join("sessions/2026/11/23");
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = sb.dir.path().display().to_string();
+    let id = "38d60b10-15d8-4def-a954-2ffb285421d1";
+    let url = "data:image/jpeg;base64,AA==";
+    let text = |text: &str| json!({"type": "input_text", "text": text});
+    let rows = [
+        json!({"type": "session_meta", "payload": {"id": id, "cwd": repo}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            text("\n  Fix it"), text("[Image 1]"), text("<image>"),
+            {"type": "input_image", "image_url": url}, text("</image>")]}}),
+        json!({"type": "event_msg", "payload": {"type": "user_message",
+            "message": "\n  Fix it[Image 1]", "images": [url]}}),
+        json!({"type": "event_msg", "payload": {"type": "user_message",
+            "message": "And this", "images": [url]}}),
+    ];
+    let rows = rows.map(|row| row.to_string()).join("\n");
+    std::fs::write(
+        dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
+        rows,
+    )
+    .unwrap();
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let codex = backend();
+    let past = codex.archive_past(&sb.state, &CODEX, &[repo]).chats;
+    assert_eq!(past[0].title, "Fix it[Image 1]");
+    let shown = codex.transcript(&sb.state, &spec, id).unwrap();
+    let named = |name: &str| {
+        Update::Attached(vec![
+            seam::Chip::image("image/jpeg").named(Some(name.into())),
+        ])
+    };
+    let unnamed = Update::Attached(vec![seam::Chip::image("image/jpeg")]);
+    assert_eq!(
+        shown,
+        [
+            Update::User("\n  Fix it".into()),
+            named("Image 1"),
+            Update::Break,
+            Update::User("And this".into()),
+            unnamed,
+            Update::Break,
+        ]
+    );
+}
+
+#[test]
 fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
     let (sb, home) = history_home();
     let dir = home.join("archived_sessions");
@@ -517,6 +566,24 @@ fn a_direct_turn_streams_resumes_and_archives() {
             .unwrap()
             .contains(&Update::Text("continuing".into()))
     );
+}
+
+#[test]
+fn a_chat_whose_replay_ends_codex_shows_its_file_and_goes_on() {
+    let (sb, home, spec) = setup();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    session.prompt(&"say earlier".into()).unwrap();
+    turn(&rx);
+    close(session, &rx);
+    std::fs::write(home.join("crash-replay"), "").unwrap();
+    let (session, rx, resumed) = open(&sb, &spec, Some(&opened.id));
+    assert!(!resumed.unread);
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::Text(t)) if t == "earlier").then_some(())
+    });
+    session.prompt(&"say continuing".into()).unwrap();
+    assert_eq!(turn(&rx).0, "continuing");
+    close(session, &rx);
 }
 
 #[test]
@@ -1283,106 +1350,38 @@ fn invalid_utf8_in_codex_output_does_not_end_the_session() {
 }
 
 #[test]
-fn codex_lists_active_detached_skills_in_developer_instructions() {
-    use crate::skills::{PluginSource, Skill, Source};
-
+fn codex_is_told_of_the_skills_it_does_not_find_itself() {
     let (sb, home, mut spec) = setup();
-    let skill = |name: &str, source: Source, desc: &str, flags: [bool; 2], over| Skill {
-        name: name.into(),
-        source,
-        repo: None,
-        plugin: (source == Source::Plugin).then(|| PluginSource {
-            id: "ext".into(),
-            name: "Ext".into(),
-        }),
-        path: sb.path(&format!("skills/{name}")),
-        description: Some(desc.into()),
-        hash: None,
-        trusted: flags[0],
-        disabled: flags[1],
-        error: None,
-        overridden: over,
+    let repo = sb.clone_pair("main");
+    for name in ["deploy", "silent"] {
+        let dir = repo.join(".claude/skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Ships it\n---\n").unwrap();
+    }
+    spec.repo = repo.display().to_string();
+    spec.skills = crate::skills::Skills::load(&sb.state, Some(&spec.repo))
+        .unwrap()
+        .all;
+    for skill in &mut spec.skills {
+        (skill.trusted, skill.disabled) = (true, skill.name == "silent");
+    }
+    let told = |spec: &Spec| {
+        let (session, rx, _) = open(&sb, spec, None);
+        close(session, &rx);
+        let start = frames(&home)
+            .into_iter()
+            .rfind(|f| f["method"] == "thread/start");
+        start.unwrap()["params"]["developerInstructions"].to_string()
     };
-    let skills = vec![
-        skill(
-            "local-s",
-            Source::Local,
-            "Local workflow",
-            [true, false],
-            None,
-        ),
-        skill(
-            "plug-s",
-            Source::Plugin,
-            "Plugin helper",
-            [true, false],
-            None,
-        ),
-        skill("user-s", Source::User, "User note", [true, false], None),
-        skill("agents-s", Source::Agents, "Native", [true, false], None),
-        skill(
-            "untrusted-s",
-            Source::Project,
-            "Untrusted",
-            [false, false],
-            None,
-        ),
-        skill("disabled-s", Source::Local, "Disabled", [true, true], None),
-        skill(
-            "overridden-s",
-            Source::User,
-            "Fallback",
-            [true, false],
-            Some(Source::Local),
-        ),
-    ];
-
-    spec.skills = skills.clone();
-    assert_eq!(super::developer_instructions(&spec), spec.instructions());
-
+    assert!(
+        !told(&spec).contains("deploy"),
+        "it has no tool to read them"
+    );
     spec.tools = Some(Arc::new(|_| Value::Null));
-    let (session, rx, _) = open(&sb, &spec, None);
-    close(session, &rx);
-    let start = frames(&home)
-        .into_iter()
-        .rfind(|f| f["method"] == "thread/start")
-        .unwrap();
-    let text = start["params"]["developerInstructions"].as_str().unwrap();
-    assert!(text.contains("detached_read"), "{text}");
-    for want in [
-        "local-s",
-        "Local workflow",
-        "plug-s",
-        "Plugin helper",
-        "user-s",
-        "User note",
-    ] {
-        assert!(text.contains(want), "missing {want} in {text}");
-    }
-    for skip in ["agents-s", "untrusted-s", "disabled-s", "overridden-s"] {
-        assert!(!text.contains(skip), "unexpected {skip} in {text}");
-    }
-
-    spec.session_chat = true;
-    let joined = super::developer_instructions(&spec).unwrap();
-    assert!(joined.starts_with(seam::SESSION_CHAT_INSTRUCTIONS));
-    assert!(joined.contains("local-s"));
-
-    let mut verifier = Spec::new(&CODEX, &spec.repo, Kind::Verifier);
-    verifier.tools = spec.tools.clone();
-    verifier.skills = skills.clone();
-    let text = super::developer_instructions(&verifier).unwrap();
-    for want in ["user-s", "overridden-s"] {
-        assert!(text.contains(want), "missing {want} in {text}");
-    }
-    for skip in ["local-s", "plug-s", "agents-s", "disabled-s"] {
-        assert!(!text.contains(skip), "verifier saw {skip}: {text}");
-    }
-
-    for kind in [Kind::Draft, Kind::Untrusted] {
-        let mut isolated = Spec::new(&CODEX, &spec.repo, kind);
-        isolated.tools = spec.tools.clone();
-        isolated.skills = skills.clone();
-        assert_eq!(super::developer_instructions(&isolated), None);
-    }
+    let said = told(&spec);
+    assert!(
+        said.contains("detached_read") && said.contains("- deploy: Ships it"),
+        "{said}"
+    );
+    assert!(!said.contains("silent"), "{said}");
 }

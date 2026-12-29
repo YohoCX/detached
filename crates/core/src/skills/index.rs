@@ -1,10 +1,14 @@
+//! What a session is told of its skills, and a look into their folders.
+
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
 
+use super::{Skill, Source};
 use crate::backend::{Kind, Spec};
-use crate::skills::{Skill, Source};
+use crate::error::{Error, Result};
 
-/// Active skills for `spec` that the provider does not read from `~/.agents/skills` itself.
+/// The skills that go to `spec`, without those its agent reads itself.
 pub fn selected(spec: &Spec) -> Vec<&Skill> {
     if !matches!(spec.kind, Kind::Chat | Kind::Verifier) {
         return vec![];
@@ -36,21 +40,35 @@ pub fn selected(spec: &Spec) -> Vec<&Skill> {
         .collect()
 }
 
-/// Progressive-disclosure skill index for a session's system instructions.
-pub fn format_index<'a>(
-    header: &str,
-    entries: impl IntoIterator<Item = (&'a str, Option<String>, Option<&'a str>)>,
-) -> String {
-    let mut out = String::from(header);
-    for (name, place, desc) in entries {
-        let _ = write!(out, "\n- {name}");
-        if let Some(place) = place {
-            let _ = write!(out, " ({place})");
-        }
-        if let Some(desc) = desc.map(str::trim).filter(|d| !d.is_empty()) {
-            out.push_str(": ");
-            out.push_str(desc);
+/// The list of `skills` by the names to read them by.
+pub fn index<'a>(how: &str, skills: impl IntoIterator<Item = (String, &'a Skill)>) -> String {
+    let mut out = format!("Detached skills ({how}):");
+    for (name, skill) in skills {
+        out += &format!("\n- {name}");
+        if let Some(about) = skill.description.as_deref().map(str::trim)
+            && !about.is_empty()
+        {
+            out += &format!(": {about}");
         }
     }
     out
+}
+
+/// Whether a link is in the folder; an error when not all of it can be read.
+pub(super) fn has_links(dir: &Path) -> Result<bool> {
+    let mut found = false;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            found |= has_links(&entry.path())?;
+        } else if kind.is_file() {
+            fs::File::open(entry.path())?;
+        } else if kind.is_symlink() {
+            found = true;
+        } else {
+            return Err(Error::Other("Items cannot contain special files".into()));
+        }
+    }
+    Ok(found)
 }

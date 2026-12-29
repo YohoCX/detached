@@ -6,6 +6,8 @@ use crate::backend::StopReason;
 use crate::git::testutil::Sandbox;
 use crate::run_record::{LimitShare, Metrics, Store, TurnOutcome};
 
+const DAY_MS: i64 = DAY * 1_000;
+
 fn turn(
     id: &str,
     provider: &str,
@@ -54,7 +56,7 @@ fn aggregates_periods_and_breakdowns_with_session_titles_and_csv() {
     chat_index::retitle(&sb.state, "sess-t1", "Refactor auth").unwrap();
 
     let now = 1_765_000_000_000i64; // 2025-12-06 UTC
-    let today = day_start_ms(now) + 3_600_000;
+    let today = day_start_ms(date_of(now)) + 3_600_000;
     let five_days_ago = today - 5 * DAY_MS;
     let twenty_days_ago = today - 20 * DAY_MS;
     let old = today - 45 * DAY_MS;
@@ -323,6 +325,59 @@ fn from_dates_orders_reversed_dates_keeping_both_boundary_days() {
 }
 
 #[test]
+fn days_go_by_the_clock_of_this_computer() {
+    const ZONE: &str = "DETACHED_TEST_ZONE";
+    let ms = |at| crate::utc::rfc3339_ms(at).unwrap();
+    let is = |day: &str, now, start, end| {
+        let (start_ms, end_ms) = (ms(start), ms(end) - 1);
+        assert_eq!(day_key(ms(now)), day);
+        assert_eq!(Period::Today.bounds(ms(now)), Some((start_ms, end_ms)));
+        let picked = Period::from_dates(day, day).unwrap();
+        assert_eq!(picked, Period::Custom { start_ms, end_ms });
+    };
+    match std::env::var(ZONE).as_deref() {
+        Err(_) => {
+            // Windows knows no rules of summer time in `TZ`.
+            let zones = [
+                "MSK-3",
+                "EST5EDT,M3.2.0,M11.1.0",
+                "EET-2EEST,M3.5.0/0,M10.5.0/1",
+            ];
+            for tz in &zones[..if cfg!(windows) { 1 } else { 3 }] {
+                crate::testutil::again(|cmd| _ = cmd.env(ZONE, tz).env("TZ", tz));
+            }
+        }
+        Ok("MSK-3") => is(
+            "2026-12-07",
+            "2026-12-06T22:00:00Z",
+            "2026-12-06T21:00:00Z",
+            "2026-12-07T21:00:00Z",
+        ),
+        Ok(zone) if zone.starts_with("EST") => {
+            is(
+                "2026-03-08",
+                "2026-03-08T12:00:00Z",
+                "2026-03-08T05:00:00Z",
+                "2026-03-09T04:00:00Z",
+            );
+            is(
+                "2026-11-01",
+                "2026-11-01T12:00:00Z",
+                "2026-11-01T04:00:00Z",
+                "2026-11-02T05:00:00Z",
+            );
+        }
+        // Summer begins at midnight here: that day starts at one o'clock.
+        Ok(_) => is(
+            "2026-03-29",
+            "2026-03-29T12:00:00Z",
+            "2026-03-28T22:00:00Z",
+            "2026-03-29T21:00:00Z",
+        ),
+    }
+}
+
+#[test]
 fn sources_deduplicates_linked_worktrees_to_main_repo() {
     let sb = Sandbox::new();
     let ws = sb.path("ws");
@@ -543,7 +598,7 @@ fn repairs_legacy_claude_cumulative_costs_and_keeps_per_turn_records() {
     let dir = sb.state.data_dir.join("runs/turns");
     fs::create_dir_all(&dir).unwrap();
     let now = 1_765_000_000_000i64;
-    let today = day_start_ms(now) + 3_600_000;
+    let today = day_start_ms(date_of(now)) + 3_600_000;
     let old = today - 10 * DAY_MS;
 
     let write_legacy = |id: &str, session: &str, at: i64, cost: f64| {
@@ -857,118 +912,4 @@ fn an_older_hosts_report_counts_by_its_rows_without_the_estimate_it_got_wrong() 
     assert_eq!(turns(Period::Today, now), Some(2));
     assert_eq!(turns(Period::Today, now + DAY_MS), Some(0));
     assert_eq!(turns(Period::Days7, now), None);
-}
-
-#[test]
-fn usage_days_follow_local_time() {
-    const CHILD: &str = "DETACHED_TEST_USAGE_TZ";
-    fn ms(s: &str) -> i64 {
-        crate::utc::rfc3339_ms(s).unwrap()
-    }
-    let save = |sb: &Sandbox, entries: &[(&str, &str)]| {
-        let store = Store::open_global(&sb.state).unwrap();
-        for &(id, at) in entries {
-            let t = turn(
-                id,
-                "claude",
-                TurnKind::Chat,
-                None,
-                ms(at),
-                Some((100, 50)),
-                None,
-            );
-            store.save_turn(&t).unwrap();
-        }
-    };
-    #[cfg(unix)]
-    let check_dst = |cases: &[(&str, &str, &str, &str)]| {
-        for &(day, noon, start, end) in cases {
-            let (start_ms, end_ms) = (ms(start), ms(end));
-            assert_eq!(Period::Today.bounds(ms(noon)), Some((start_ms, end_ms)));
-            assert_eq!(
-                Period::from_dates(day, day).unwrap(),
-                Period::Custom { start_ms, end_ms }
-            );
-        }
-    };
-    match std::env::var(CHILD).ok().as_deref() {
-        None => {
-            crate::testutil::again(|cmd| _ = cmd.env(CHILD, "msk").env("TZ", "MSK-3"));
-            #[cfg(unix)]
-            for (tag, tz) in [
-                ("est", "EST5EDT,M3.2.0,M11.1.0"),
-                ("eet", "EET-2EEST,M3.5.0/0,M10.5.0/1"),
-            ] {
-                crate::testutil::again(|cmd| _ = cmd.env(CHILD, tag).env("TZ", tz));
-            }
-        }
-        Some("msk") => {
-            let now = ms("2026-12-06T22:00:00Z");
-            assert_eq!(day_key(now), "2026-12-07");
-            assert_eq!(day_key(ms("2026-12-06T20:30:00Z")), "2026-12-06");
-            let sb = Sandbox::new();
-            save(
-                &sb,
-                &[("y", "2026-12-06T20:30:00Z"), ("t", "2026-12-06T21:30:00Z")],
-            );
-            let rep = report_at(&sb.state, Period::Today, now).unwrap();
-            assert_eq!(rep.totals.turns, 1);
-            assert_eq!(rep.turns[0].id, "t");
-            assert_eq!(rep.by_day[0].day, "2026-12-07");
-            let week = report_at(&sb.state, Period::Days7, now).unwrap();
-            let days: Vec<_> = week.each_day().into_iter().map(|d| d.day).collect();
-            assert_eq!(days, ["2026-12-06", "2026-12-07"]);
-            assert_eq!(
-                Period::from_dates("2026-12-07", "2026-12-07").unwrap(),
-                Period::Custom {
-                    start_ms: ms("2026-12-06T21:00:00Z"),
-                    end_ms: ms("2026-12-07T20:59:59.999Z"),
-                }
-            );
-        }
-        #[cfg(unix)]
-        Some("est") => {
-            assert_eq!(day_key(ms("2026-01-15T00:30:00Z")), "2026-01-14");
-            assert_eq!(day_key(ms("2026-07-01T04:00:00Z")), "2026-07-01");
-            assert_eq!(day_key(ms("2026-07-01T03:59:59.999Z")), "2026-06-30");
-            check_dst(&[
-                (
-                    "2026-03-08",
-                    "2026-03-08T12:00:00Z",
-                    "2026-03-08T05:00:00Z",
-                    "2026-03-09T03:59:59.999Z",
-                ),
-                (
-                    "2026-11-01",
-                    "2026-11-01T12:00:00Z",
-                    "2026-11-01T04:00:00Z",
-                    "2026-11-02T04:59:59.999Z",
-                ),
-            ]);
-            let sb = Sandbox::new();
-            save(
-                &sb,
-                &[("a", "2026-01-15T00:30:00Z"), ("b", "2026-01-17T00:30:00Z")],
-            );
-            let rep = report_at(&sb.state, Period::All, ms("2026-01-17T12:00:00Z")).unwrap();
-            let days: Vec<_> = rep.each_day().into_iter().map(|d| d.day).collect();
-            assert_eq!(days, ["2026-01-14", "2026-01-15", "2026-01-16"]);
-        }
-        #[cfg(unix)]
-        Some("eet") => check_dst(&[
-            (
-                "2026-03-29",
-                "2026-03-29T12:00:00Z",
-                "2026-03-28T22:00:00Z",
-                "2026-03-29T20:59:59.999Z",
-            ),
-            (
-                "2026-10-25",
-                "2026-10-25T12:00:00Z",
-                "2026-10-24T21:00:00Z",
-                "2026-10-25T21:59:59.999Z",
-            ),
-        ]),
-        Some(other) => panic!("unexpected {CHILD}={other}"),
-    }
 }

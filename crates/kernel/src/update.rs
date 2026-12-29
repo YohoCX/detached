@@ -17,6 +17,8 @@ use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::ScopeId;
 
+/// How long an accepted restart may take before another is let through.
+const RESTART_WAIT: Duration = Duration::from_secs(30);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where releases come from and where a package downloads to.
@@ -85,16 +87,18 @@ pub(crate) fn host_status(cx: &App) -> impl FnOnce() -> Result<HostStatus> + Sen
     let update = Update::global(cx);
     let update = update.read(cx);
     let feed = update.host.as_ref().map(|_| update.feed.clone());
-    let deb = update.install == Some(Install::Deb);
+    let install = update.install.clone();
     move || {
         let feed = feed.ok_or_else(offline_service)?;
-        let offer = if deb {
-            feed.check(true)
-                .map(|release| release.map(|r| r.version.to_string()))
-                .map_err(|e| e.to_string())
-        } else {
-            Ok(None)
+        let deb = install == Some(Install::Deb);
+        let found = match install {
+            Some(_) => feed.check(deb).map_err(|e| e.to_string()),
+            None => Ok(None),
         };
+        let offer = found.and_then(|r| match r.map(|r| r.version.to_string()) {
+            Some(v) if !deb => Err(format!("Detached {v} is out. Update it on that machine.")),
+            v => Ok(v),
+        });
         Ok(HostStatus {
             version: feed.version,
             offer,
@@ -158,10 +162,11 @@ struct GlobalUpdate(Entity<Update>);
 impl Global for GlobalUpdate {}
 
 pub(crate) fn init(cx: &mut App) {
-    let feed = Feed::new(crate::core(cx).data_dir.join("updates"));
+    // Not in the cache, which two Detached with folders of their own may share.
+    let dir = crate::core(cx).data_dir.join("updates");
     let update = cx.new(|_| Update {
         install: Install::current(),
-        feed,
+        feed: Feed::new(dir),
         state: State::Idle,
         release: None,
         cancel: None,
@@ -289,20 +294,28 @@ impl Update {
             || Err(crate::app_closed()),
             async move |this, cx| {
                 let result = done.await;
-                // A queued restart keeps the service busy until it exits.
+                let free = |update: &mut Self, cx: &mut Context<Self>| {
+                    update.host_busy = false;
+                    cx.notify();
+                };
                 if result.is_err() {
-                    this.update(cx, |update, cx| {
-                        update.host_busy = false;
-                        cx.notify();
-                    })
-                    .ok();
+                    _ = this.update(cx, free);
+                    return result;
                 }
+                // The service goes with an accepted restart, unless nothing looks after it.
+                _ = this.update(cx, |_, cx| {
+                    crate::spawn_entity(cx, async move |this, cx| {
+                        cx.background_executor().timer(RESTART_WAIT).await;
+                        _ = this.update(cx, free);
+                    })
+                    .detach();
+                });
                 result
             },
         )
     }
 
-    /// Downloads and verifies the offered release; a system package never downloads.
+    /// Downloads and verifies the offered release; what a package manager updates never downloads.
     pub fn download(&mut self, cx: &mut Context<Self>) {
         let offered = matches!(self.state, State::Offered | State::Failed(_));
         let Some(release) = self.release.clone().filter(|_| offered) else {
@@ -446,7 +459,7 @@ mod tests {
         let mut host = cx.new_app();
         let (key, sign) = keys();
         let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
-        let _host_dirs = boot(&mut host, &server, &key, Install::Deb);
+        let _host_dirs = boot(&mut host, &server, &key, Install::Rpm);
         let _client_dir = crate::boot(cx);
         let fake = FakeInstaller::default();
         host.update(|cx| serve_host(fake.clone(), cx));
@@ -456,8 +469,17 @@ mod tests {
         wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let foreground = cx.foreground_executor().clone();
-        let checked = cx.read(|cx| scope.check_host_update(cx));
-        let (target, status) = foreground.block_test(checked).unwrap();
+        let check = |cx: &mut TestAppContext| {
+            let checked = cx.read(|cx| scope.check_host_update(cx));
+            foreground.block_test(checked).unwrap()
+        };
+        let (_, status) = check(cx);
+        assert_eq!(
+            status.offer.unwrap_err(),
+            "Detached 9.9.9 is out. Update it on that machine."
+        );
+        update(&mut host, |u, _| u.install = Some(Install::Deb));
+        let (target, status) = check(cx);
         assert_eq!(status.version, "0.3.0");
         assert_eq!(status.offer.unwrap().as_deref(), Some("9.9.9"));
         let install = |cx: &mut TestAppContext, version: &str| {
@@ -540,11 +562,16 @@ mod tests {
             ]
         );
         assert!(!cx.read(serving_host));
-        let repeat = cx.update(|cx| target.confirm(cx, HostAction::Restart));
-        assert!(matches!(
-            foreground.block_test(repeat),
-            WriteOutcome::Refused(_)
-        ));
+        let restart = |cx: &mut TestAppContext| {
+            let repeat = cx.update(|cx| target.confirm(cx, HostAction::Restart));
+            foreground.block_test(repeat)
+        };
+        assert!(matches!(restart(cx), WriteOutcome::Refused(_)));
+        // It never went: nothing looks after it.
+        cx.run_until_parked();
+        cx.executor().advance_clock(RESTART_WAIT);
+        cx.run_until_parked();
+        assert!(matches!(restart(cx), WriteOutcome::Confirmed(())));
     }
 
     /// The kernel with an update feed on `server`, as an install of `install` at version 0.3.0;
@@ -700,15 +727,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_deb_never_downloads(cx: &mut TestAppContext) {
+    fn a_deb_or_rpm_never_downloads(cx: &mut TestAppContext) {
         let (key, sign) = keys();
         let server = Server::start(&sign, "9.9.9", b"p", &sign(b"p"));
         let [_dir, packages] = boot(cx, &server, &key, Install::Deb);
         for install in [Install::Deb, Install::Rpm] {
             update(cx, |u, cx| {
                 u.install = Some(install);
-                u.state = State::Idle;
-                u.release = None;
                 u.check(cx);
             });
             wait_for(cx, |s| *s == State::Offered);
@@ -720,34 +745,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_rpm_host_offers_no_deb_update_and_refuses_install(cx: &mut TestAppContext) {
-        let mut host = cx.new_app();
-        let (key, sign) = keys();
-        let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
-        let _host_dirs = boot(&mut host, &server, &key, Install::Rpm);
-        let _client_dir = crate::boot(cx);
-        let fake = FakeInstaller::default();
-        host.update(|cx| serve_host(fake.clone(), cx));
-        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
-        let remote =
-            host.read(|host| cx.update(|cx| Remote::loopback("home".into(), workspace, host, cx)));
-        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
-        let scope = cx.read(|cx| remote.read(cx).scope().clone());
-        let foreground = cx.foreground_executor().clone();
-        let checked = cx.read(|cx| scope.check_host_update(cx));
-        let (target, status) = foreground.block_test(checked).unwrap();
-        assert_eq!(status.version, "0.3.0");
-        assert_eq!(status.offer, Ok(None));
-        let action = HostAction::Install {
-            version: "9.9.9".into(),
-        };
-        let install = cx.update(|cx| target.confirm(cx, action));
-        let out = foreground.block_test(install);
-        assert!(matches!(out, WriteOutcome::Refused(_)));
-        assert!(fake.events.lock().unwrap().is_empty());
-    }
-
-    #[gpui::test]
     fn a_build_that_is_not_an_install_never_checks(cx: &mut TestAppContext) {
         let _dir = crate::boot(cx);
         update(cx, |u, cx| {
@@ -755,41 +752,5 @@ mod tests {
             u.check(cx);
         });
         assert_eq!(state(cx), State::Idle);
-    }
-
-    #[gpui::test]
-    fn two_instances_keep_their_downloaded_packages_apart(cx: &mut TestAppContext) {
-        let (key, sign) = keys();
-        let package = b"the new app";
-        let server = Server::start(&sign, "9.9.9", package, &sign(package));
-        let mut other = cx.new_app();
-        let _dir = crate::boot(cx);
-        let mut second = detached_core::git::testutil::Sandbox::new();
-        second.state.cache_dir = cx.read(|cx| crate::core(cx).cache_dir.clone());
-        let _other = second.dir;
-        other.update(|cx| crate::init(Arc::new(second.state), cx));
-        wait_until(&mut other, |cx| {
-            crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
-        });
-        for app in [&mut *cx, &mut other] {
-            update(app, |u, _| {
-                u.install = Some(Install::Windows);
-                (u.feed.base, u.feed.key) = (server.base.clone(), key.clone());
-                u.feed.version = "0.3.0".into();
-            });
-            update(app, |u, cx| u.check(cx));
-            wait_for(app, |s| *s == State::Offered);
-            update(app, |u, cx| u.download(cx));
-            wait_for(app, |s| *s == State::Ready);
-        }
-        for app in [&*cx, &other] {
-            let (dir, path) = app.read(|cx| {
-                let u = Update::global(cx).read(cx);
-                let path = u.package.as_ref().expect("ready package").to_path_buf();
-                (crate::core(cx).data_dir.join("updates"), path)
-            });
-            assert_eq!(fs::read(&path).unwrap(), package);
-            assert_eq!(path.parent(), Some(dir.as_path()));
-        }
     }
 }

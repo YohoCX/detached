@@ -1,6 +1,7 @@
 //! What the keyboard does, and how its keys are changed.
 
 use crate::common;
+use crate::common::mission::topic;
 use crate::hand::{Look, Person, Place, everywhere};
 
 fn with_keys(keys: &str) -> Person {
@@ -109,7 +110,7 @@ fn keys_that_could_not_be_saved_are_told_of_with_the_page_closed() {
     me.opens_settings("General", "Keys");
     me.press("Go to file");
     me.key("ctrl-f12");
-    let busy = me.has_no_free_thread();
+    let busy = me.saves_nothing();
     let file = me.sb.state.config_dir.join("keymap.json");
     std::fs::write(file, r#"{"file.recent": "F9"}"#).unwrap();
     me.press("Save");
@@ -169,4 +170,30 @@ fn a_letter_of_ones_own_stays_a_letter_where_one_writes() {
     me.key("secondary-shift-space");
     me.key("a");
     me.sees("Missions show up here once you start one.");
+}
+
+#[test]
+fn a_shortcut_for_council_survives_startup_migration() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| of = Some(topic(sb, &["api"])));
+    let _topic = of;
+    me.opens_settings("General", "Keys");
+    me.press("Council");
+    me.key("ctrl-f12");
+    me.press("Save");
+    me.sees("Reset");
+    me.key("escape");
+    let next = me.closes();
+    me.sb.state.run_startup_chores();
+    me.opens(next);
+    me.press("Retry payments");
+    me.sees("retry.rs");
+    me.key("ctrl-f12");
+    let look = me.stands_still();
+    assert_eq!(
+        look.called("Statistics of roles").len(),
+        1,
+        "Council shortcut should open Council{}",
+        look.describe()
+    );
 }

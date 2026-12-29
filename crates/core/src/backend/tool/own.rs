@@ -34,6 +34,9 @@ fn act(action: &str, args: &Value) -> Own {
         "finish" | "finish_session" => own("Finish", "Finishing", "the mission"),
         "forge" => match args["op"].as_str().unwrap_or_default() {
             "open_mr" => own("Open", "Opening", "a merge request"),
+            "set_draft" => own("Update", "Updating", "the merge request"),
+            "close_mr" => own("Close", "Closing", "the merge request"),
+            "reopen_mr" => own("Reopen", "Reopening", "the merge request"),
             "approve" => own("Approve", "Approving", "the merge request"),
             "merge" => own("Merge", "Merging", "the merge request"),
             "retry_job" => own("Run again", "Running again", "a job"),
@@ -52,7 +55,10 @@ fn act(action: &str, args: &Value) -> Own {
         "send" => own("Write", "Writing", "to another agent"),
         "title" => own("Name", "Naming", "the chat"),
         "track" => own("Update", "Updating", "the tasks"),
-        "watch" => own("Watch", "Watching", "for a result"),
+        "watch" => match args.get("stop").and_then(Value::as_str) {
+            Some(_) => own("Stop", "Stopping", "a watch"),
+            None => own("Watch", "Watching", "for a result"),
+        },
         "work" => own("Start", "Starting", "a worker"),
         "done" | "report_step" => own("Report", "Reporting", "the result"),
         action if action.starts_with("report_") => own("Report", "Reporting", "a finding"),

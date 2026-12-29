@@ -10,7 +10,7 @@ use detached_core::types::{MergeRequest, RepoInfo, RepoStatus};
 
 use super::super::gql::Selection;
 use super::text;
-use crate::inbox::Inbox;
+use crate::inbox::{Inbox, Watch};
 
 /// A scoped snapshot with the backend handles for git and repo store reads.
 #[derive(Default)]
@@ -35,9 +35,10 @@ pub struct Snap {
     pub subject_mr: Option<Option<u64>>,
     /// `None` denies all plugin reads; `Some(ws)` resolves plugins in that workspace.
     pub plugins_ws: Option<Option<String>>,
-    /// The asking session's messages, and the ids of the others in its group.
+    /// The asking session's messages, group members, and active watches.
     pub inbox: Arc<Inbox>,
     pub group: Vec<String>,
+    pub watches: Vec<Watch>,
     /// Active skills across the session's sources; None until asked for and loaded.
     pub skills: Option<Result<Vec<Skill>, String>>,
     /// Every known agent's readiness and cached models; None until `Agents` has loaded.
@@ -82,7 +83,6 @@ pub struct FindingSnap {
     pub title: String,
     pub body: String,
     pub verdict: Option<String>,
-    pub verifier: Option<String>,
 }
 
 pub(super) fn load_disk_councils(snap: &Snap, set: &[Selection<'_>]) -> Vec<CouncilSnap> {

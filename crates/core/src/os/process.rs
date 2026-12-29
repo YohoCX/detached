@@ -88,6 +88,8 @@ pub(crate) fn child_pids(pid: u32) -> Vec<u32> {
 pub struct ProcessSnapshot {
     #[cfg(target_os = "linux")]
     linux: linux::Snapshot,
+    #[cfg(windows)]
+    windows: windows::Snapshot,
 }
 
 impl ProcessSnapshot {
@@ -95,6 +97,8 @@ impl ProcessSnapshot {
         Self {
             #[cfg(target_os = "linux")]
             linux: linux::Snapshot::read(),
+            #[cfg(windows)]
+            windows: windows::Snapshot::read(),
         }
     }
 
@@ -106,7 +110,9 @@ impl ProcessSnapshot {
         return mac::read(pid)
             .map(|p| mac::tree(p.id).into_iter().map(|p| p.id.pid).collect())
             .unwrap_or_default();
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        return self.windows.tree(pid);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = pid;
             Vec::new()
@@ -297,6 +303,11 @@ fn owns_peer(pid: u32, session: Option<i32>, group: Option<i32>) -> bool {
     session.is_some_and(|sid| unsafe { libc::getsid(pid as i32) } == sid)
         || group.is_some_and(|pgid| unsafe { libc::getpgid(pid as i32) } == pgid)
 }
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::environment;
 
 #[cfg(target_os = "linux")]
 mod linux {

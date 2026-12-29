@@ -34,92 +34,50 @@ pub struct Prior {
     pub changed: bool,
 }
 
-/// Lines `line..=end` of `file` at `from`, at `to`: where they are, None when the file is gone, and
-/// whether a change touched them. The diff is raw, its path literal, and no diff setting of the
-/// owner's shapes its hunks.
+/// The finding `f` of `from` as it lies at `to`, also in a file of another name, None when the file
+/// is gone; and whether a change touched its lines. The diff is raw, its path literal, and no diff
+/// setting of the owner's shapes its hunks.
 pub fn map(
     env: &Env,
     repo: &Path,
     [from, to]: [&str; 2],
-    file: &str,
-    lines: [u32; 2],
-) -> Result<(Option<(u32, u32)>, bool)> {
-    let (at, changed) = map_path(env, repo, [from, to], file, lines)?;
-    Ok((at.map(|(_, line, end)| (line, end)), changed))
-}
-
-pub(super) type Mapped = (Option<(String, u32, u32)>, bool);
-
-pub(super) fn map_path(
-    env: &Env,
-    repo: &Path,
-    [from, to]: [&str; 2],
-    file: &str,
-    [line, end]: [u32; 2],
-) -> Result<Mapped> {
+    f: &host::Finding,
+) -> Result<(Option<host::Finding>, bool)> {
     let (from, to) = (brief::sha(from)?, brief::sha(to)?);
-    let file = brief::git_path(file);
+    let diff = |of: &[&str]| {
+        let how = ["diff", "--no-relative", "--inter-hunk-context=0", "-U0"];
+        runner::out(env, repo, &[&how, of].concat(), Kind::Read)
+    };
+    let mut file = f.file.trim_start_matches("./").to_owned();
     let path = format!(":(literal){file}");
-    let args = [
-        "diff",
-        "--no-renames",
-        "--no-relative",
-        "--inter-hunk-context=0",
-        "-U0",
-        from,
-        to,
-        "--",
-        &path,
-    ];
-    let diff = runner::out(env, repo, &args, Kind::Read)?;
-    let mut head = diff.lines().take_while(|l| !l.starts_with("@@"));
-    let (file, diff) = if head.any(|l| l == "+++ /dev/null") {
-        let Some(next) = moved(env, repo, [from, to], &file)? else {
+    let mut text = diff(&["--no-renames", from, to, "--", &path])?;
+    let mut head = text.lines().take_while(|l| !l.starts_with("@@"));
+    if head.any(|l| l == "+++ /dev/null") {
+        let Some(now) = renamed(env, repo, [from, to], &file)? else {
             return Ok((None, true));
         };
-        let (old, new) = (format!("{from}:{file}"), format!("{to}:{next}"));
-        let args = [
-            "diff",
-            "--no-relative",
-            "--inter-hunk-context=0",
-            "-U0",
-            &old,
-            &new,
-        ];
-        (next, runner::out(env, repo, &args, Kind::Read)?)
-    } else {
-        (file, diff)
-    };
-    let (at, changed) = shift(&hunks(&diff), line, end);
-    Ok((at.map(|(l, e)| (file, l, e)), changed))
+        text = diff(&[&format!("{from}:{file}"), &format!("{to}:{now}")])?;
+        file = now;
+    }
+    let end = f.end_line.unwrap_or(f.line).max(f.line);
+    let (at, changed) = shift(&hunks(&text), f.line, end);
+    let at = at.map(|(line, end)| host::Finding {
+        file,
+        line,
+        end_line: Some(end),
+        ..f.clone()
+    });
+    Ok((at, changed))
 }
 
-fn moved(env: &Env, repo: &Path, [from, to]: [&str; 2], file: &str) -> Result<Option<String>> {
-    let args = [
-        "diff",
-        "--name-status",
-        "-z",
-        "-M",
-        "--diff-filter=R",
-        "--no-relative",
-        from,
-        to,
-        "--",
-    ];
+/// What `file` of `from` is called at `to`.
+fn renamed(env: &Env, repo: &Path, [from, to]: [&str; 2], file: &str) -> Result<Option<String>> {
+    let how = ["diff", "--name-status", "-z", "-M", "--diff-filter=R"];
+    let args = [&how[..], &["--no-relative", from, to, "--"]].concat();
     let out = runner::out(env, repo, &args, Kind::Read)?;
-    let mut parts = out.split('\0');
-    while let Some(status) = parts.next() {
-        if status.is_empty() {
-            break;
-        }
-        let (Some(old), Some(new)) = (parts.next(), parts.next()) else {
-            break;
-        };
-        if status.starts_with('R') && old == file {
-            return Ok(Some(new.into()));
-        }
-    }
-    Ok(None)
+    let parts: Vec<_> = out.split('\0').collect();
+    let pair = parts.as_chunks::<3>().0.iter().find(|of| of[1] == file);
+    Ok(pair.map(|of| of[2].to_owned()))
 }
 
 /// A `-U0` diff's hunks as (old start, old count, new count).
@@ -586,22 +544,12 @@ pub fn priors(core: &AppState, repo: &Path, task: &str, head: &str) -> Result<Ve
         let (Some(f), Some(started)) = (s.found(id), &s.started) else {
             continue;
         };
-        let mut finding = f.finding.clone();
-        let lines = [
-            finding.line,
-            finding.end_line.unwrap_or(0).max(finding.line),
-        ];
         let from = [started.subject.head_sha.as_str(), head];
-        let (at, changed) =
-            map_path(&env, repo, from, &finding.file, lines).unwrap_or((None, false));
-        let gone = at.is_none();
-        if let Some((file, line, end)) = at {
-            (finding.file, finding.line, finding.end_line) = (file, line, Some(end));
-        }
+        let (at, changed) = map(&env, repo, from, &f.finding).unwrap_or((None, false));
         out.push(Prior {
             key: key.clone(),
-            finding,
-            gone,
+            gone: at.is_none(),
+            finding: at.unwrap_or_else(|| f.finding.clone()),
             changed,
         });
     }

@@ -244,6 +244,31 @@ fn closed_error_and_finish_redact_secrets_from_stderr() {
 }
 
 #[test]
+fn what_a_plugin_refuses_with_has_no_secret_in_it() {
+    let sb = Sandbox::new();
+    let plugin = install_fake_tracker(&sb, "echoes", "");
+    let secret = "super-secret-token-xyz";
+    let redact = crate::processes::redactions([secret]);
+    let spec = plugins::spec(&sb.state, &plugin, Cmd::Tracker, &plugin.dir).unwrap();
+    let daemon = Daemon::spawn(&spec, plugin.hash.clone(), redact.clone()).unwrap();
+    let refused = daemon.call(secret, json!({}), CALL_TIMEOUT).unwrap_err();
+    assert_eq!(refused.to_string(), "Unknown method [redacted]");
+    let fine = daemon.call("tracker/verify", json!({}), CALL_TIMEOUT);
+    assert_eq!(fine.unwrap()["ok"], true);
+
+    let program = crate::testutil::fake_mcp();
+    let spec = crate::proc::Spec { program, ..spec };
+    let (cancel, stop) = Default::default();
+    let (server, _) =
+        plugins::mcp::Server::start_with(&spec, None, redact, CALL_TIMEOUT, &cancel, &stop)
+            .unwrap();
+    let call = |method| server.request(method, json!({}), CALL_TIMEOUT, &cancel, None);
+    let refused = call(secret).unwrap_err().to_string();
+    assert!(refused.contains("No method [redacted]"), "{refused}");
+    assert!(call("tools/list").is_ok());
+}
+
+#[test]
 fn bidirectional_host_asks_handle_results_errors_cap_no_host_and_cancel() {
     let sb = Sandbox::new();
     let plugin = install_fake_files(&sb, "bidir");

@@ -121,27 +121,28 @@ impl Council {
         round: u32,
         cx: &mut Context<Self>,
     ) {
-        let sides: Vec<_> = (p.finders.iter())
+        self.debate.rebut_round = round;
+        let mut sides: Vec<_> = (p.finders.iter())
             .filter_map(|f| {
-                let st = self
-                    .state
-                    .participants
-                    .iter()
-                    .find(|x| x.name == f.name && x.status == record::Status::Done)?;
+                let st = self.state.participants.iter().find(|x| x.name == f.name);
+                let st = st.filter(|x| x.status == record::Status::Done)?;
                 let mine = self
                     .state
                     .findings
                     .iter()
                     .filter(|x| x.participant == f.name);
-                let case = st.note.clone();
-                Some((f, (f.name.clone(), case, mine.collect::<Vec<&Found>>())))
+                let out = (
+                    f.name.clone(),
+                    st.note.clone(),
+                    mine.collect::<Vec<&Found>>(),
+                );
+                Some((f, out))
             })
             .collect();
+        // A side alone has nobody to answer.
         if sides.len() < 2 {
-            self.schedule(cx);
-            return;
+            sides.clear();
         }
-        self.debate.rebut_round = round;
         let prior = if round > 1 {
             self.state.rebuttals()
         } else {
@@ -193,7 +194,7 @@ impl Council {
             })
             .filter_map(|x| x.note.as_deref())
             .collect();
-        if notes.len() < 2 || !debate::should_continue_rebut(round, &notes) {
+        if !debate::should_continue_rebut(round, &notes) {
             return false;
         }
         self.start_rebut_round(p, round + 1, cx);

@@ -397,15 +397,6 @@ pub struct Found {
     pub at: i64,
 }
 
-impl Found {
-    /// The earlier finding its verifier ruled it the same issue as.
-    pub fn same(&self) -> Option<&String> {
-        let r = self.verdict.as_ref()?.0.same_as.as_deref()?;
-        let n: usize = r.strip_prefix('e')?.parse().ok()?;
-        self.earlier.get(n.checked_sub(1)?)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Idea {
     pub id: String,
@@ -655,7 +646,7 @@ impl State {
                 .unwrap_or_default(),
             title: f.finding.title.clone(),
             body: f.finding.body.clone(),
-            said: f.said().unwrap_or_default().into(),
+            said: f.said().into(),
             fix: f.finding.fix.clone().unwrap_or_default(),
             sources,
             verdict: Some(verdict(f)),
@@ -787,11 +778,13 @@ pub fn corroboration(sources: &[&Found]) -> usize {
 pub fn verifier(verifiers: &[String], sources: &[&Found]) -> (String, Option<&'static str>) {
     let used: Vec<String> = sources.iter().map(|f| family(&f.model)).collect();
     let other = verifiers.iter().find(|v| !used.contains(&family(v)));
-    let note = Some("cross-model verification unavailable");
     match (other, verifiers.first()) {
         (Some(v), _) => (v.clone(), None),
-        (None, Some(v)) => (v.clone(), note),
-        (None, None) => ("default".into(), note),
+        (None, Some(v)) => (v.clone(), Some("cross-model verification unavailable")),
+        (None, None) => (
+            "default".into(),
+            Some("cross-model verification unavailable"),
+        ),
     }
 }
 

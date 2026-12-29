@@ -375,9 +375,12 @@ fn classify(bytes: Vec<u8>) -> Content {
     if bytes[..bytes.len().min(8192)].contains(&0) {
         return Content::Binary;
     }
-    Content::Text {
-        text: String::from_utf8(bytes)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    match String::from_utf8(bytes) {
+        Ok(text) => Content::Text { text, fixed: None },
+        Err(e) => Content::Text {
+            text: String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            fixed: Some("It is not UTF-8, so it can only be read.".into()),
+        },
     }
 }
 
@@ -393,7 +396,9 @@ pub fn loose(path: &Path) -> Result<Content> {
     }
     let bytes = fs::read(path)?;
     Ok(match String::from_utf8(bytes) {
-        Ok(text) if !text.as_bytes()[..text.len().min(8192)].contains(&0) => Content::Text { text },
+        Ok(text) if !text.as_bytes()[..text.len().min(8192)].contains(&0) => {
+            Content::Text { text, fixed: None }
+        }
         _ => Content::Binary,
     })
 }
@@ -530,6 +535,7 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         let target = fs::read_link(&full)?;
         return Ok(Content::Text {
             text: target.to_string_lossy().into_owned(),
+            fixed: Some("It is a link, so it can only be read.".into()),
         });
     }
     if !meta.is_file() {
@@ -550,7 +556,7 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         Kind::Read,
     )?;
     Ok(match content {
-        Content::Text { text } if !unmerged.is_empty() => {
+        Content::Text { text, .. } if !unmerged.is_empty() => {
             let has = |stage: &str| unmerged.contains(&format!(" {stage}\t"));
             let deleted = has("1") && !(has("2") && has("3"));
             Content::Conflicted { text, deleted }

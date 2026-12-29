@@ -215,6 +215,24 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
                 .collect(),
         ))
     }),
+    ("Query", "watches", |c, _, _| {
+        Ok(Out::Rows(
+            c.snap
+                .watches
+                .iter()
+                .map(|w| json!({"id": w.id.to_string(), "repo": w.repo, "target": w.target}))
+                .collect(),
+        ))
+    }),
+    ("Watch", "id", |_, n, _| {
+        Ok(Out::Value(n.row()["id"].clone()))
+    }),
+    ("Watch", "repo", |_, n, _| {
+        Ok(Out::Value(n.row()["repo"].clone()))
+    }),
+    ("Watch", "target", |_, n, _| {
+        Ok(Out::Value(n.row()["target"].clone()))
+    }),
     ("Query", "skills", |c, _, a| {
         c.session_skills(text(a, "query"), text(a, "name"))
     }),
@@ -285,7 +303,6 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Finding", "title", |_, n, _| val(&n.finding().title)),
     ("Finding", "body", |_, n, _| val(&n.finding().body)),
     ("Finding", "verdict", |_, n, _| val(&n.finding().verdict)),
-    ("Finding", "verifier", |_, n, _| val(&n.finding().verifier)),
     ("Repo", "diff", |c, n, a| {
         let (base, head) = (text(a, "base").unwrap_or(""), text(a, "head").unwrap_or(""));
         let d = tree::diff(c.env()?, c.path(n), base, head, text(a, "path").as_slice());

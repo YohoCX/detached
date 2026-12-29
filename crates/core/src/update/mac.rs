@@ -1,4 +1,4 @@
-use std::ffi::{CString, OsString};
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -253,19 +253,11 @@ pub(super) fn apply(app: &Path, package: &Path) -> Result<()> {
         }
         return Err(update);
     }
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let cmd = relaunch_args(app, &args, crate::launchd::kickstart_args());
-    let refs: Vec<_> = cmd.iter().map(OsString::as_os_str).collect();
-    super::relaunch(&refs)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn relaunch_args(app: &Path, args: &[OsString], kickstart: [String; 3]) -> Vec<OsString> {
-    if args.iter().any(|a| a == "--host-service") {
-        kickstart.into_iter().map(OsString::from).collect()
-    } else {
-        vec!["/usr/bin/open".into(), app.as_os_str().to_owned()]
+    if super::is_host() {
+        let job = crate::launchd::job();
+        return super::relaunch(&["/bin/launchctl", "kickstart", &job].map(AsRef::as_ref));
     }
+    super::relaunch(&["/usr/bin/open".as_ref(), app.as_os_str()])
 }
 
 /// Takes a staged copy out of LaunchServices, which would keep it as another Detached.
@@ -478,33 +470,5 @@ mod tests {
         );
         assert_eq!(forgotten, [candidate]);
         assert!(!stage_path.exists());
-    }
-
-    #[test]
-    fn host_service_relaunches_through_launchctl_instead_of_open() {
-        let app = Path::new("/Applications/Detached.app");
-        let kick = [
-            "/bin/launchctl".into(),
-            "kickstart".into(),
-            "gui/501/com.w-devs.detached.host".into(),
-        ];
-        assert_eq!(
-            relaunch_args(app, &[], kick.clone()),
-            vec![OsString::from("/usr/bin/open"), app.as_os_str().to_owned()]
-        );
-        assert_eq!(
-            relaunch_args(app, &[OsString::from("--host-service")], kick.clone()),
-            Vec::from(kick.map(OsString::from))
-        );
-        #[cfg(target_os = "macos")]
-        {
-            let real = crate::launchd::kickstart_args();
-            assert_eq!(real[0], "/bin/launchctl");
-            assert_eq!(real[1], "kickstart");
-            assert_eq!(
-                real[2],
-                format!("gui/{}/com.w-devs.detached.host", crate::os::uid())
-            );
-        }
     }
 }

@@ -147,6 +147,8 @@ const HOME: &[&str] = &[
     ".docker/config.json",
     ".kube",
     ".gnupg",
+    ".local/share/keyrings",
+    ".local/share/kwalletd",
     ".config/gcloud",
     "Library/Keychains",
     ".claude/.credentials.json",
@@ -170,6 +172,9 @@ pub fn denied(core: &crate::state::AppState) -> Result<Vec<PathBuf>> {
     let mut all: Vec<PathBuf> = HOME.iter().map(|p| home.join(p)).collect();
     if let Some(dir) = crate::claude::config_dir(&get, false) {
         all.extend([dir.join(".credentials.json"), dir.join("projects")]);
+    }
+    if let Some(dir) = crate::codex::history::home(core) {
+        all.extend([dir.join("auth.json"), dir.join("sessions")]);
     }
     let tmp = if cfg!(target_os = "macos") {
         "/private/tmp"
@@ -232,12 +237,20 @@ mod tests {
         fs::create_dir_all(ws.join("r")).unwrap();
         sb.git(&ws.join("r"), &["init", "-q"]);
         sb.state.add_folder(None, ws.display().to_string()).unwrap();
+        let codex = sb.path("codex");
+        let var = ("CODEX_HOME".to_owned(), codex.display().to_string());
+        sb.state.env.write().unwrap().vars.push(var);
         let all = denied(&sb.state).unwrap();
         let home = sb.path("home");
         for p in [
             home.join(".ssh"),
             home.join(".claude.json"),
             home.join(".config/glab-cli"),
+            home.join(".codex/auth.json"),
+            home.join(".local/share/keyrings"),
+            home.join(".local/share/kwalletd"),
+            codex.join("auth.json"),
+            codex.join("sessions"),
             ws.clone(),
         ] {
             assert!(all.contains(&p), "{p:?}");

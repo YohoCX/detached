@@ -19,10 +19,9 @@ pub(crate) fn upgrade(core: &AppState) -> Result<()> {
 }
 
 /// An action that is gone, and the one that does its work now.
-const MOVED: [(&str, &str); 7] = [
+pub const MOVED: [(&str, &str); 6] = [
     ("panel.panels", "chat.workers"),
     ("room.council", "chat.workers"),
-    ("panel.council", "chat.workers"),
     ("session.new", "mission.new"),
     ("panel.overview", "waiting.show"),
     ("pane.splitRight", "pane.splitDown"),
@@ -321,7 +320,7 @@ mod tests {
                 json!({"chat.workers": "Cmd+7"}),
             ),
             (
-                json!({"panel.council": "Cmd+7", "chat.workers": "Cmd+8"}),
+                json!({"room.council": "Cmd+7", "chat.workers": "Cmd+8"}),
                 json!({"chat.workers": "Cmd+8"}),
             ),
             (json!({"pane.splitRight": ""}), json!({})),

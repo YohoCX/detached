@@ -171,8 +171,9 @@ fn open_local_in(folder: Option<String>, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(crate) fn open_local_below(cwd: String, window: &mut Window, cx: &mut App) {
-    open_local_tab(cwd, window, cx);
+pub(crate) fn open_below(cwd: String, window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    open_beside_chat(Some(cwd), scope, window, cx);
 }
 
 pub(crate) fn local_shell_folder(

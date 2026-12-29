@@ -45,16 +45,9 @@ fn an_mr_s_issue_s_document_s_or_question_s_task_is_never_a_branch_s() {
     };
     let (mr, issue) = (of(Over::Mr(7)), of(Over::Issue(7)));
     let doc = of(Over::Document("PLAN.md".into()));
-    let text = "Why? ".repeat(20);
-    let q = of(Over::Question(text.clone()));
-    assert_eq!(
-        q,
-        format!(
-            "question_{}-{}",
-            "Why--".repeat(8),
-            &crate::hash::sha256_hex(&text)[..8]
-        )
-    );
+    let q = of(Over::Question("Why? ".repeat(20)));
+    let hash = &crate::hash::sha256_hex("Why? ".repeat(20))[..8];
+    assert_eq!(q, format!("question_{}-{hash}", "Why--".repeat(8)));
     for branch in [
         "mr-7",
         "mr/7",
@@ -79,18 +72,17 @@ fn a_task_s_name_never_ends_in_a_dot_or_a_space() {
             ..Start::default()
         })
     };
-    let hashed = |prefix: &str, text: &str| {
-        format!("question_{prefix}-{}", &crate::hash::sha256_hex(text)[..8])
+    let hashed = |text: &str, name: &str| {
+        let hash = &crate::hash::sha256_hex(text)[..8];
+        assert_eq!(q(text), format!("question_{name}-{hash}"));
     };
-    assert_eq!(q("alpha"), "question_alpha");
-    assert_eq!(
-        q("Is it done. Or is it?"),
-        hashed("Is-it-done.-Or-is-it-", "Is it done. Or is it?")
-    );
-    assert_eq!(q("Keep x one..."), hashed("Keep-x-one", "Keep x one..."));
-    let long = format!("{}. and more", "a".repeat(39));
-    assert_eq!(q(&long), hashed(&"a".repeat(39), &long));
-    assert_eq!(q("x "), hashed("x-", "x "));
+    hashed("Is it done. Or is it?", "Is-it-done.-Or-is-it-");
+    hashed("Keep x one...", "Keep-x-one");
+    let long = "a".repeat(39);
+    hashed(&format!("{long}. and more"), &long);
+    hashed("x ", "x-");
+    assert_eq!(q("Why"), "question_Why");
+    assert_ne!(q("Как работает поиск?"), q("Почему падает тест?"));
     assert_eq!(task("PLAN."), "PLAN");
 }
 
@@ -222,6 +214,9 @@ fn an_act_starts_a_mode_over_its_subject_on_the_current_branch() {
         who: serde_json::from_value(who).unwrap(),
         ..picked.clone()
     };
+    sb.git(&repo, &["checkout", "-q", "--detach"]);
+    let mr = start_of(&sb.state, &act("review", CouncilOver::Mr(7)), &at).unwrap();
+    assert_eq!(mr.over, Over::Mr(7));
     let chosen = who(json!({"agents": {"risks": {"model": "opus"}}}));
     assert_eq!(start_of(&sb.state, &chosen, &at).unwrap().who, chosen.who);
     assert_eq!(
@@ -550,59 +545,4 @@ fn a_cancel_stops_a_prepare_waiting_on_its_probe_before_any_tree() {
     ended.store(true, SeqCst);
     assert!(matches!(r, Err(Error::Cancelled)));
     assert!(!tree::trusted_root(&sb.state, "run").exists());
-}
-
-#[test]
-fn different_questions_get_distinct_tasks() {
-    let q = |text: &str| {
-        task_of(&Start {
-            over: Over::Question(text.into()),
-            ..Start::default()
-        })
-    };
-    let (ru1, ru2) = (q("Как работает поиск?"), q("Почему падает тест?"));
-    assert_ne!(ru1, ru2);
-    assert_eq!(ru1, q("Как работает поиск?"));
-    let prefix = "a".repeat(40);
-    assert_ne!(q(&format!("{prefix} one")), q(&format!("{prefix} two")));
-    assert_ne!(q("Should it stay?"), q("Should it stay!"));
-    for name in [&ru1, &ru2] {
-        assert!(name.starts_with("question_"), "{name}");
-        assert!(!name.ends_with('.') && !name.ends_with(' '), "{name}");
-        assert_ne!(task(name), name.as_str());
-    }
-}
-
-#[test]
-fn an_mr_council_act_starts_on_a_detached_head() {
-    let sb = Sandbox::new();
-    let repo = sb.path("r");
-    fs::create_dir_all(&repo).unwrap();
-    sb.git(&repo, &["init", "-q", "-b", "main"]);
-    sb.git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
-    sb.git(&repo, &["checkout", "-q", "--detach", "HEAD"]);
-    let at = repo.display().to_string();
-    let act = |mode: &str, over| CouncilAct {
-        mode: mode.into(),
-        over,
-        repo: None,
-        intent: Some("review the MR".into()),
-        focus: Some("races".into()),
-        criteria: None,
-        paths: vec![],
-        depth: None,
-        lenses: vec![],
-        who: Default::default(),
-    };
-    let start = start_of(&sb.state, &act("review", CouncilOver::Mr(7)), &at).unwrap();
-    assert_eq!(start.over, Over::Mr(7));
-    assert!(start.branch.is_empty() && start.base.is_empty());
-    let err = start_of(
-        &sb.state,
-        &act("dialectic", CouncilOver::Question("why".into())),
-        &at,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("detached"), "{err}");
 }

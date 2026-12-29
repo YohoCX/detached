@@ -9,6 +9,7 @@ use detached_core::limits;
 use detached_core::os::now_ms;
 use detached_core::run_record::Store;
 use detached_core::sessions;
+use detached_core::usage::{BLOCK, ModelPrice, Pricing};
 
 use crate::common::{self, seed_turn};
 use crate::hand::{Person, Place, everywhere};
@@ -66,6 +67,25 @@ fn what_agents_used_is_counted_for_a_time_and_saved() {
     me.sees("$0.52");
 }
 
+#[test]
+fn a_table_saved_again_leaves_the_earlier_one() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "one", "claude", 0, Some(0.12));
+    });
+    let to = me.sb.path("exports");
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("detached-usage-all-provider.csv"), "kept").unwrap();
+    me.goes_to("Usage");
+    me.press("All");
+    me.press("Save as CSV");
+    me.picks_file(to.clone());
+    me.sees("detached-usage-all-provider (2).csv");
+    let read = |name: &str| fs::read_to_string(to.join(name)).unwrap();
+    assert_eq!(read("detached-usage-all-provider.csv"), "kept");
+    assert!(read("detached-usage-all-provider (2).csv").contains("claude"));
+}
+
 everywhere!(usage_is_counted_by_the_prices_one_sets, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
@@ -104,6 +124,36 @@ everywhere!(usage_is_counted_by_the_prices_one_sets, |place| {
     me.sees_no("yours");
     me.key("escape");
     me.sees("~$7.00");
+});
+
+everywhere!(a_price_set_elsewhere_shows_beside_ones_own, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        for (id, model) in [("one", "gpt-6.2-sol"), ("two", "own-model")] {
+            let mut turn = seed_turn(id, "codex", now_ms() as i64, 1_000_000, 0, None);
+            turn.metrics.model = Some(model.into());
+            let store = Store::open_global(&sb.state).unwrap();
+            store.save_turn(&turn).unwrap();
+        }
+    });
+    me.goes_to("Usage");
+    me.press("Prices");
+    let wait = me.saves_nothing();
+    me.press("$2.00");
+    me.types("20");
+    me.key("enter");
+    me.sees("$20.00");
+    let theirs = |p: &mut Pricing| {
+        let price = ModelPrice {
+            input: 33.,
+            ..Default::default()
+        };
+        p.models.insert("own-model".into(), price);
+    };
+    me.another_saves(|core| _ = core.change_block(BLOCK, theirs).unwrap());
+    drop(wait);
+    me.sees("$33.00");
+    me.sees("$20.00");
 });
 
 #[test]

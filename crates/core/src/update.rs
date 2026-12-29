@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{Read, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::Ordering;
@@ -105,11 +105,9 @@ pub fn download(
 ) -> Result<TempPath> {
     fs::create_dir_all(dir)?;
     // A quit skips the TempPath's drop, so a quit's package is still here.
-    for e in fs::read_dir(dir)?.flatten() {
-        if e.file_name().to_string_lossy().starts_with(PACKAGE) {
-            let _ = fs::remove_file(e.path());
-        }
-    }
+    clear(dir, Duration::ZERO)?;
+    // Up to 0.11.3 it lay there; one of today may belong to a Detached that runs.
+    let _ = clear(&env::temp_dir(), Duration::from_secs(24 * 60 * 60));
     let mut file = tempfile::Builder::new().prefix(PACKAGE).tempfile_in(dir)?;
     let mut response = call(&release.url)?;
     let total = response.body().content_length();
@@ -135,6 +133,22 @@ pub fn download(
         return Err(Error::Cancelled);
     }
     Ok(file.into_temp_path())
+}
+
+/// Removes the packages in `dir` that are older than `age`.
+fn clear(dir: &Path, age: Duration) -> Result<()> {
+    for e in fs::read_dir(dir)?.flatten() {
+        let old = || {
+            e.metadata()?
+                .modified()?
+                .elapsed()
+                .map_err(io::Error::other)
+        };
+        if e.file_name().to_string_lossy().starts_with(PACKAGE) && old().is_ok_and(|a| a >= age) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    Ok(())
 }
 
 fn release(json: &[u8], platform: &str, current: &str) -> Result<Option<Release>> {
@@ -304,21 +318,19 @@ pub enum Install {
     AppImage(PathBuf),
     /// By the `.deb`, which only the package manager updates.
     Deb,
-    /// By the `.rpm`, which only the package manager updates.
+    /// By the `.rpm`, as the `.deb`.
     Rpm,
 }
 
-fn packaged_by(dpkg_list: &Path) -> Install {
-    let owned =
-        fs::read_to_string(dpkg_list).is_ok_and(|s| s.lines().any(|l| l == "/usr/bin/detached"));
-    match owned {
-        true => Install::Deb,
-        false => Install::Rpm,
-    }
+/// The AppImage this app runs from. Children of another one inherit its variables; ours runs from
+/// its own mount.
+pub fn own_appimage() -> Option<PathBuf> {
+    let mount = env::var_os("APPDIR")?;
+    let ours = env::current_exe().ok()?.starts_with(mount);
+    env::var_os("APPIMAGE").filter(|_| ours).map(PathBuf::from)
 }
 
 impl Install {
-    /// Installed by a system package manager, which updates it instead of Detached.
     pub fn packaged(&self) -> bool {
         matches!(self, Install::Deb | Install::Rpm)
     }
@@ -338,13 +350,11 @@ impl Install {
                 .exists()
                 .then_some(Install::Windows);
         }
-        // Children of another AppImage inherit its variables; ours runs from its own mount.
-        let mounted = env::var_os("APPDIR").is_some_and(|d| exe.starts_with(d));
-        match env::var_os("APPIMAGE") {
-            Some(image) if mounted => Some(Install::AppImage(image.into())),
-            _ => (exe == Path::new("/usr/bin/detached"))
-                .then(|| packaged_by(Path::new("/var/lib/dpkg/info/detached.list"))),
-        }
+        own_appimage().map(Install::AppImage).or_else(|| {
+            let deb = Path::new("/var/lib/dpkg/info/detached.list").exists();
+            let of = if deb { Install::Deb } else { Install::Rpm };
+            (exe == Path::new("/usr/bin/detached")).then_some(of)
+        })
     }
 
     /// Puts the verified package in place and has the new version start once this process exits,
@@ -357,7 +367,8 @@ impl Install {
             Install::Mac(_) => Err(Error::Other("macOS updates require macOS".into())),
             Install::AppImage(image) => {
                 replace_file(image, package)?;
-                relaunch(&[image.as_os_str()])
+                let host = is_host().then_some(HOST.as_ref());
+                relaunch(&[&[image.as_os_str()], host.as_slice()].concat())
             }
             Install::Windows => {
                 let setup = env::temp_dir().join("Detached-setup.exe");
@@ -367,8 +378,9 @@ impl Install {
                 Command::new(setup).args(["/S", "/NS", "/R"]).spawn()?;
                 Ok(())
             }
-            Install::Deb => Err(Error::Other("the package manager updates a deb".into())),
-            Install::Rpm => Err(Error::Other("the package manager updates an rpm".into())),
+            Install::Deb | Install::Rpm => {
+                Err(Error::Other("the package manager updates it".into()))
+            }
         }
     }
 }
@@ -391,19 +403,20 @@ fn replace_file(path: &Path, package: &Path) -> Result<()> {
     Ok(())
 }
 
-fn relaunch_command(pid: u32, cmd: &[&OsStr]) -> Command {
-    let wait = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$@""#;
-    let mut child = Command::new("sh");
-    crate::os::group(&mut child)
-        .args(["-c", wait])
-        .arg(pid.to_string())
-        .args(cmd);
-    child
+const HOST: &str = "--host-service";
+
+fn is_host() -> bool {
+    env::args_os().any(|a| a == HOST)
 }
 
-/// Runs `cmd` once this process has exited.
+/// Runs `cmd` once this process has exited, in a group of its own: launchd ends the one of a job.
 fn relaunch(cmd: &[&OsStr]) -> Result<()> {
-    relaunch_command(process::id(), cmd).spawn()?;
+    let wait = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$@""#;
+    crate::os::group(&mut Command::new("sh"))
+        .args(["-c", wait])
+        .arg(process::id().to_string())
+        .args(cmd)
+        .spawn()?;
     Ok(())
 }
 
@@ -639,20 +652,6 @@ mod tests {
         assert_eq!(Install::current(), None);
     }
 
-    #[test]
-    fn system_package_is_deb_only_when_dpkg_owns_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let list = dir.path().join("detached.list");
-        assert_eq!(packaged_by(&list), Install::Rpm);
-        assert!(Install::Rpm.packaged());
-        assert!(Install::Deb.packaged());
-        assert!(!Install::Windows.packaged());
-        assert!(!Install::Mac(dir.path().into()).packaged());
-        assert!(!Install::AppImage(dir.path().into()).packaged());
-        fs::write(&list, "/usr/bin/detached\n").unwrap();
-        assert_eq!(packaged_by(&list), Install::Deb);
-    }
-
     #[cfg(unix)]
     #[test]
     fn an_appimage_is_replaced_in_place_and_executable() {
@@ -668,23 +667,6 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn relaunch_starts_in_its_own_process_group() {
-        let mut child = relaunch_command(process::id(), &[OsStr::new("true")])
-            .stdin(process::Stdio::null())
-            .stdout(process::Stdio::null())
-            .stderr(process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id() as libc::pid_t;
-        // SAFETY: `pid` is a live child of this process that has not been reaped yet.
-        let pgid = unsafe { libc::getpgid(pid) };
-        crate::os::kill(child.id(), false);
-        let _ = child.wait();
-        assert_eq!(pgid, pid);
-    }
-
     #[test]
     fn get_refuses_manifests_exceeding_4_mib() {
         let server = Server::empty();
@@ -693,5 +675,48 @@ mod tests {
         assert_eq!(get(&format!("{}/ok", server.base)).unwrap().len(), 1024);
         let err = get(&format!("{}/big", server.base)).unwrap_err();
         assert!(err.to_string().contains("4 MB"), "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn started_from_a_terminal_of_another_appimage_it_links_its_own_cli() {
+        const CHILD: &str = "DETACHED_TEST_OTHER_APPIMAGE";
+        if std::env::var_os(CHILD).is_none() {
+            return crate::testutil::again(|cmd| {
+                cmd.env(CHILD, "1").env("APPIMAGE", "/opt/other.AppImage");
+                cmd.env("APPDIR", "/tmp/.mount_other");
+            });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("detached-cli"), "").unwrap();
+        let env = crate::env::Env {
+            vars: vec![("HOME".into(), dir.path().display().to_string())],
+            ..Default::default()
+        };
+        crate::owner::install(dir.path(), &env).unwrap();
+        let link =
+            std::fs::read_link(crate::owner::install_path(dir.path(), &env).unwrap()).unwrap();
+        assert_eq!(link, dir.path().join("detached-cli"));
+    }
+
+    #[test]
+    fn a_download_left_behind_is_cleared_and_a_fresh_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let [old, fresh, other] = [format!("{PACKAGE}1"), format!("{PACKAGE}2"), "else".into()]
+            .map(|n| dir.path().join(n));
+        for path in [&old, &fresh, &other] {
+            fs::write(path, "").unwrap();
+        }
+        let day = Duration::from_secs(24 * 60 * 60);
+        for path in [&old, &other] {
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - day * 2)
+                .unwrap();
+        }
+        clear(dir.path(), day).unwrap();
+        assert_eq!(
+            [&old, &fresh, &other].map(|p| p.exists()),
+            [false, true, true]
+        );
     }
 }

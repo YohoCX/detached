@@ -45,6 +45,12 @@ mod unix {
                 Ok(unsafe { File::from_raw_fd(fd) })
             })
             .transpose()?;
+        // An update replaces the file under the running app.
+        #[cfg(target_os = "linux")]
+        let mut cmd = Command::new("/proc/self/exe");
+        #[cfg(target_os = "linux")]
+        cmd.arg0(std::env::args_os().next().unwrap_or_default());
+        #[cfg(target_os = "macos")]
         let mut cmd = Command::new(std::env::current_exe()?);
         #[cfg(any(test, feature = "testutil"))]
         if !HOST_ENTRY.load(Ordering::Relaxed) {
@@ -449,5 +455,27 @@ sleep 60;"#;
                 .is_some()
         );
         assert!(!crate::testutil::alive(gc));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_agent_starts_after_an_update_replaced_the_app() {
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("detached");
+        std::fs::copy(crate::testutil::agent_host(), &app).unwrap();
+        let mut host = Command::new(&app);
+        host.args(["--host", "/bin/echo", "the agent runs"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut host = crate::proc::unbusy(|| host.spawn()).unwrap();
+        let mut out = BufReader::new(host.stdout.take().unwrap()).lines();
+        assert_eq!(out.next().unwrap().unwrap(), "ready");
+        std::fs::remove_file(&app).unwrap();
+        std::fs::write(&app, "the next version").unwrap();
+        drop(host.stdin.take());
+        assert_eq!(out.next().unwrap().unwrap(), "the agent runs");
+        assert!(host.wait().unwrap().success());
     }
 }

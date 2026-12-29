@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ impl Backend for Codex {
         spec: &Spec,
         events: Events,
     ) -> Result<Box<dyn backend::Session>> {
-        start(core, spec, None, events)
+        start(core, spec, None, events, true)
     }
 
     fn resume(
@@ -63,7 +63,7 @@ impl Backend for Codex {
         id: &str,
         events: Events,
     ) -> Result<Box<dyn backend::Session>> {
-        start(core, spec, Some(id), events)
+        start(core, spec, Some(id), events, true)
     }
 
     fn past(&self, core: &AppState, spec: &Spec) -> Result<Vec<Past>> {
@@ -203,33 +203,22 @@ fn start_mode(spec: &Spec) -> Result<Mode> {
     }
 }
 
-fn developer_instructions(spec: &Spec) -> Option<String> {
-    let list = if spec.tools.is_some() {
-        crate::skills::selected(spec)
-    } else {
-        vec![]
-    };
-    let skills = (!list.is_empty()).then(|| {
-        let header = "Detached skills (read one before applying with \
-            detached_read { skills(name: \"<name>\") { body files } }):";
-        crate::skills::format_index(
-            header,
-            list.into_iter()
-                .map(|s| (s.name.as_str(), None, s.description.as_deref())),
-        )
+/// What Detached adds to a chat, with the skills Codex does not find itself.
+fn instructions(spec: &Spec) -> Option<String> {
+    let skills = (spec.tools.as_ref()).map(|_| crate::skills::selected(spec));
+    let skills = skills.filter(|all| !all.is_empty()).map(|all| {
+        let how = "read one with detached_read { skills(name: \"<name>\") { body files } } before \
+                   applying it";
+        crate::skills::index(how, all.into_iter().map(|s| (s.name.clone(), s)))
     });
     match (spec.instructions(), skills) {
-        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
-        (a, b) => a.or(b),
+        (Some(ours), Some(skills)) => Some(format!("{ours}\n{skills}")),
+        (ours, skills) => ours.or(skills),
     }
 }
 
-fn start(
-    core: &AppState,
-    spec: &Spec,
-    resume: Option<&str>,
-    events: Events,
-) -> Result<Box<dyn backend::Session>> {
+/// Where Codex may run the chat of `spec`.
+fn folder(spec: &Spec) -> Result<PathBuf> {
     if spec.kind == Kind::Chat && !spec.trusted {
         return Err(Error::Other(
             "Codex loads this repo's own agent settings itself, so it runs here only once you trust them".into(),
@@ -244,6 +233,18 @@ fn start(
     if cwd.to_str().is_none() {
         return Err(Error::Other("Codex needs a UTF-8 workspace path.".into()));
     }
+    Ok(cwd)
+}
+
+/// `replays`: whether Codex tells a resumed thread's past itself.
+fn start(
+    core: &AppState,
+    spec: &Spec,
+    resume: Option<&str>,
+    events: Events,
+    replays: bool,
+) -> Result<Box<dyn backend::Session>> {
+    let cwd = folder(spec)?;
     let deadline = deadline(spec);
     let mode = start_mode(spec)?;
     if spec.kind == Kind::Untrusted {
@@ -299,7 +300,7 @@ fn start(
         params["config"]["shell_environment_policy"] =
             json!({"set": {(crate::git::ALLOW_PROTOCOL): ""}});
     }
-    if let Some(instructions) = developer_instructions(spec) {
+    if let Some(instructions) = instructions(spec) {
         params["developerInstructions"] = json!(instructions);
     }
     let mut dirs = spec.extra_dirs.clone();
@@ -352,9 +353,14 @@ fn start(
         model: text(&opened["model"]).into(),
         effort: opened["reasoningEffort"].as_str().map(String::from),
     };
-    let replay = resume.map(|id| {
-        let result = replay(&mut client, id, deadline);
-        result.or_else(|_| history::transcript(core, id))
+    let past = (resume.filter(|_| replays)).map(|id| replay(&mut client, id, deadline));
+    if past.is_some() && client.closed() {
+        // A history too long for one line ended Codex: its file shows it instead.
+        return start(core, spec, resume, events, false);
+    }
+    let replay = resume.map(|id| match past {
+        Some(Ok(past)) => Ok(past),
+        _ => history::transcript(core, id),
     });
     let account = client
         .call(

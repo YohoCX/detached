@@ -175,7 +175,7 @@ pub fn again(s: &Subject) -> Start {
     }
 }
 
-/// What an agent's act asks for in `repo`; an issue, doc or question uses the current branch.
+/// What an agent's act asks for in `repo`: an issue, document or question reads the repo's current branch.
 pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
     fn given(t: &Option<String>) -> Option<&str> {
         t.as_deref().map(str::trim).filter(|t| !t.is_empty())
@@ -314,18 +314,12 @@ fn known(
                 )
             })
         }) {
-            let lines = [
-                f.finding.line,
-                f.finding.end_line.unwrap_or(0).max(f.finding.line),
-            ];
-            let Ok((Some((file, line, _)), false)) =
-                track::map_path(env, repo, from, &f.finding.file, lines)
-            else {
+            let Ok((Some(now), false)) = track::map(env, repo, from, &f.finding) else {
                 continue;
             };
             items.push((
                 f.at,
-                json!({"title": f.finding.title, "at": format!("{file}:{line}")}),
+                json!({"title": now.title, "at": format!("{}:{}", now.file, now.line)}),
             ));
         }
     }
@@ -561,6 +555,7 @@ impl Preview {
 
 /// The subject of `s` and its trust, its MR fetched when the repo lacks it.
 pub fn look(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
+    crate::knowledge::require_writable(core, Path::new(&s.repo))?;
     let subject = subject(core, s, Some(cancel))?;
     let p = marks::load(core);
     let trust = match s.untrusted {
@@ -633,6 +628,8 @@ pub fn id(mode: &str) -> String {
     format!("{mode}-{}", crate::utc::format_compact_ms(*last))
 }
 
+/// The task of what `s` asks for: its MR, issue, document, question or branch. `task` never makes a `_`, so
+/// the kinds' names cannot meet a branch's.
 pub fn task_of(s: &Start) -> String {
     match &s.over {
         Over::Branch => task(&s.branch),
@@ -640,19 +637,24 @@ pub fn task_of(s: &Start) -> String {
         Over::Issue(n) => format!("issue_{n}"),
         Over::Document(path) => format!("doc_{}", task(path)),
         Over::Question(q) => {
-            let slug = task(&q.chars().take(40).collect::<String>());
-            let h = (slug != *q).then(|| format!("-{}", &crate::hash::sha256_hex(q)[..8]));
-            format!("question_{slug}{}", h.unwrap_or_default())
+            let name = task(&q.chars().take(40).collect::<String>());
+            let rest = (name != *q).then(|| format!("-{}", &crate::hash::sha256_hex(q)[..8]));
+            format!("question_{name}{}", rest.unwrap_or_default())
         }
     }
 }
 
-/// A task's name: the subject's branch, as a folder name; Windows strips trailing dots.
+/// A task's name: the subject's branch, as a folder name. A trailing dot goes, since Windows
+/// strips it from a folder's name.
 pub fn task(branch: &str) -> String {
-    let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
-    let name: String = branch
-        .chars()
-        .map(|c| if ok(c) { c } else { '-' })
+    let name: String = (branch.chars())
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     name.trim_end_matches('.').into()
 }
@@ -670,7 +672,6 @@ pub fn prepare(
     let cancelled = &|| cancel.load(std::sync::atomic::Ordering::SeqCst);
     let env = core.env();
     let repo = Path::new(&s.repo);
-    crate::knowledge::require_writable(core, repo)?;
     let pv = look(core, s, cancel)?;
     let subject = pv.subject.clone();
     brief::sha(&subject.head_sha)?;

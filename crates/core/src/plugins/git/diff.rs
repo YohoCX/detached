@@ -1,10 +1,13 @@
+//! What an update changes in the plugin, for the person to read before it.
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::super::{inside, other};
 use crate::error::Result;
+use crate::git::files::slashed;
 use crate::store::Files;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,9 +35,9 @@ pub struct ManifestDiff {
     pub hooks: SectionDiff,
     pub mcp: SectionDiff,
     pub skills: SectionDiff,
-    #[serde(default, skip_serializing_if = "SectionDiff::is_empty")]
+    #[serde(default)]
     pub binaries: SectionDiff,
-    #[serde(default, skip_serializing_if = "SectionDiff::is_empty")]
+    #[serde(default)]
     pub playbooks: SectionDiff,
 }
 
@@ -74,12 +77,12 @@ pub(in crate::plugins) fn diff_plugin(
         secrets: diff_sets(extract_secrets(&old), extract_secrets(&new)),
         hooks: diff_sets(extract_hooks(&old), extract_hooks(&new)),
         mcp: diff_sets(extract_mcp(&old), extract_mcp(&new)),
-        skills: diff_blobs(
-            extract_skills(&old, old_files),
-            extract_skills(&new, new_files),
+        skills: diff_files(
+            &extract_skills(&old, old_files),
+            &extract_skills(&new, new_files),
         ),
         binaries: diff_sets(extract_binaries(&old), extract_binaries(&new)),
-        playbooks: diff_blobs(extract_playbooks(old_files), extract_playbooks(new_files)),
+        playbooks: diff_files(&extract_playbooks(old_files), &extract_playbooks(new_files)),
     })
 }
 
@@ -97,20 +100,6 @@ fn diff_sets(old: BTreeSet<String>, new: BTreeSet<String>) -> SectionDiff {
         removed: old.difference(&new).cloned().collect(),
         changed: Vec::new(),
     }
-}
-
-fn diff_blobs(old: BTreeMap<String, &[u8]>, new: BTreeMap<String, &[u8]>) -> SectionDiff {
-    let mut diff = SectionDiff::default();
-    for (k, v) in &new {
-        match old.get(k) {
-            None => diff.added.push(k.clone()),
-            Some(prev) if prev != v => diff.changed.push(k.clone()),
-            Some(_) => {}
-        }
-    }
-    diff.removed
-        .extend(old.keys().filter(|k| !new.contains_key(*k)).cloned());
-    diff
 }
 
 fn strs(v: Option<&toml::Value>) -> impl Iterator<Item = &str> {
@@ -259,37 +248,6 @@ fn extract_mcp(t: &toml::Table) -> BTreeSet<String> {
     out
 }
 
-fn extract_binaries(t: &toml::Table) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let top = t.get("binary").and_then(toml::Value::as_table);
-    let mcp = t
-        .get("mcp")
-        .and_then(toml::Value::as_table)
-        .and_then(|m| m.get("binary"))
-        .and_then(toml::Value::as_table);
-    for table in top.into_iter().chain(mcp) {
-        for (target, val) in table {
-            let Some(bin) = val.as_table() else {
-                continue;
-            };
-            let url = str_val(bin, "url").unwrap_or_default();
-            let sha = str_val(bin, "sha256").unwrap_or_default();
-            out.insert(format!("{target}: {url} ({sha})"));
-        }
-    }
-    out
-}
-
-fn join_components<'a>(comps: impl Iterator<Item = Component<'a>>) -> String {
-    comps
-        .filter_map(|c| match c {
-            Component::Normal(s) => s.to_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 fn extract_skills<'a>(t: &toml::Table, files: &'a Files) -> BTreeMap<String, &'a [u8]> {
     let mut out = BTreeMap::new();
     let explicit = str_val(t, "skills");
@@ -307,7 +265,15 @@ fn extract_skills<'a>(t: &toml::Table, files: &'a Files) -> BTreeMap<String, &'a
         let name = rel
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| join_components(p.components()))
+            .map(|p| {
+                p.components()
+                    .filter_map(|c| match c {
+                        Component::Normal(s) => s.to_str(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
             .unwrap_or_else(|| dir.to_string());
         out.insert(name, bytes.as_slice());
     }
@@ -318,19 +284,40 @@ fn extract_skills<'a>(t: &toml::Table, files: &'a Files) -> BTreeMap<String, &'a
 }
 
 fn extract_playbooks(files: &Files) -> BTreeMap<String, &[u8]> {
-    let mut out = BTreeMap::new();
-    for (path, bytes) in files {
-        let mut comps = path.components();
-        let Some(Component::Normal(first)) = comps.next() else {
-            continue;
-        };
-        if !first.eq_ignore_ascii_case("playbooks") {
-            continue;
-        }
-        let rel = join_components(comps);
-        if !rel.is_empty() {
-            out.insert(rel, bytes.as_slice());
+    let playbook = |(path, bytes): (&PathBuf, _)| {
+        let path = path.strip_prefix("playbooks").ok()?;
+        Some((slashed(&path.to_string_lossy()), bytes))
+    };
+    (files.iter().map(|(path, bytes)| (path, bytes.as_slice())))
+        .filter_map(playbook)
+        .collect()
+}
+
+fn extract_binaries(t: &toml::Table) -> BTreeSet<String> {
+    let mcp = t.get("mcp").and_then(|m| m.get("binary"));
+    let all = [t.get("binary"), mcp].into_iter().flatten();
+    (all.filter_map(toml::Value::as_table).flatten())
+        .filter_map(|(target, of)| {
+            let of = of.as_table()?;
+            Some(format!(
+                "{target}: {} ({})",
+                str_val(of, "url")?,
+                str_val(of, "sha256")?
+            ))
+        })
+        .collect()
+}
+
+fn diff_files(old: &BTreeMap<String, &[u8]>, new: &BTreeMap<String, &[u8]>) -> SectionDiff {
+    let mut diff = SectionDiff::default();
+    for (k, v) in new {
+        match old.get(k) {
+            None => diff.added.push(k.clone()),
+            Some(prev) if prev != v => diff.changed.push(k.clone()),
+            Some(_) => {}
         }
     }
-    out
+    diff.removed
+        .extend(old.keys().filter(|k| !new.contains_key(*k)).cloned());
+    diff
 }

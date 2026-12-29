@@ -413,6 +413,13 @@ fn owner_news(list: &List, edit: &Edit) -> Vec<String> {
     let mut news = vec![];
     for item in &edit.items {
         let Some(id) = item.id else {
+            if item
+                .receipt
+                .as_ref()
+                .is_some_and(|r| list.receipts.contains(r))
+            {
+                continue;
+            }
             let title = item.title.as_deref().unwrap_or_default().trim();
             news.push(format!("The owner added a task: {title}"));
             continue;

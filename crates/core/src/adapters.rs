@@ -27,7 +27,7 @@ mod providers;
 mod reach;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
-mod verify;
+pub(crate) mod verify;
 
 pub use probe::{
     LoginStatus, antigravity_usage, cli_version, cli_version_until, installer, login, login_probe,
@@ -252,18 +252,18 @@ pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
             catalog.serial, last.serial
         )));
     }
-    verify::save_catalog(data, key, &json, &signature)?;
+    verify::save(&data.join("adapters"), key, &json, &signature)?;
     Ok(catalog)
 }
 
 /// The last catalog `fetch` accepted, once its signature holds.
 pub fn stored(data: &Path) -> Option<Catalog> {
-    verify::stored(data)
+    verify::stored(&data.join("adapters"), CATALOG_KEY)
 }
 
 /// The stored catalog once its signature by `key` holds.
 pub fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
-    verify::stored_with_key(data, key)
+    verify::stored_with_key(&data.join("adapters"), key)
 }
 
 /// The version in use and the one kept for rollback.
@@ -965,7 +965,7 @@ mod tests {
         let d = data();
         let bin = d.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        fs::write(bin.join(cli_file(&CLAUDE)), "").unwrap();
+        crate::testutil::program(&bin.join(cli_file(&CLAUDE)));
         let mine = d.path().join("mine");
         fs::write(&mine, "").unwrap();
         let env = Env {
@@ -1001,9 +1001,9 @@ mod tests {
         let (relative, absolute) = (Path::new("relative"), data());
         let bin = cli_file(&CLAUDE);
         fs::create_dir(relative).unwrap();
-        fs::write(relative.join(&bin), "").unwrap();
+        crate::testutil::program(&relative.join(&bin));
         let installed = absolute.path().join(&bin);
-        fs::write(&installed, "").unwrap();
+        crate::testutil::program(&installed);
         let env = Env {
             path: std::env::join_paths([Path::new(""), relative, absolute.path()])
                 .unwrap()
@@ -1034,10 +1034,7 @@ mod tests {
         let cli = testutil::fake_cli(d.path(), "2.1.400");
         let env = Env::default();
         let found = find_cli(&CLAUDE, cli.to_str(), &env).unwrap();
-        // A busy macOS looks at a new script for a while before it runs.
-        let late =
-            std::time::Instant::now() + crate::testutil::scaled(std::time::Duration::from_secs(60));
-        let version = cli_version_until(&CLAUDE, &found, &env, Some(late)).unwrap();
+        let version = testutil::version_of(&CLAUDE, &found, &env);
         assert_eq!(check_own_cli(&CLAUDE, Some(&catalog), &version), Cli::Ok);
         assert!(login(&CLAUDE, &found).ends_with("/login"));
     }
@@ -1122,8 +1119,11 @@ mod tests {
         let f = Fixture::new();
         let d = data();
         let name = CODEX.adapter().unwrap();
-        let [one, two, three, four, five] =
-            ["0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0"].map(|v| f.entry(name, v));
+        let one = f.entry(name, "0.1.0");
+        let two = f.entry(name, "0.2.0");
+        let three = f.entry(name, "0.3.0");
+        let four = f.entry(name, "0.4.0");
+        let five = f.entry(name, "0.5.0");
         put(d.path(), &one).unwrap();
         let lock_path = d.path().join("adapters").join(format!(".{name}.lock"));
         let path = d.path();

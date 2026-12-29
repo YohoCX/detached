@@ -100,6 +100,7 @@ pub struct Task {
     pub at_once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// Of the call that made it, so a repeated one finds it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<String>,
 }
@@ -167,6 +168,17 @@ pub struct Run {
     /// Words for the worker it has not read yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+impl Run {
+    /// Takes out the notes that its worker has.
+    pub fn told(&mut self, notes: &[String]) {
+        for note in notes {
+            if let Some(at) = self.notes.iter().position(|n| n == note) {
+                self.notes.remove(at);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

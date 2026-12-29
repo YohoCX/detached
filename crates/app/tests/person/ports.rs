@@ -8,7 +8,7 @@ use detached_core::testutil::fake_pg;
 use detached_remote::Link;
 
 use crate::common::{self, echo_round_trip};
-use crate::hand::{Person, Place};
+use crate::hand::{Person, Place, pressable};
 
 /// A machine with a line whose ports come through a real link.
 fn at_a_machine(seed: impl FnOnce(&Sandbox)) -> (Person, [Link; 2]) {
@@ -142,4 +142,24 @@ fn links_of_a_machine_lead_to_it() {
     me.waits(15);
     me.press_words("The page");
     me.sees("Home is not connected, so");
+}
+
+#[test]
+fn the_port_of_a_process_is_opened_from_its_row() {
+    let (me, _links) = &mut at_a_machine(|sb| {
+        let api = common::pushed(sb, "api");
+        processes::save(&sb.state, &api, &listens("web")).unwrap();
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Processes");
+    me.press_by("web", "Start");
+    let port = me.until("no port on the row", |look| {
+        let mut named = look.things.iter().filter(|e| e.visible() && pressable(e));
+        named.find_map(|e| look.words(e).strip_prefix(':')?.parse::<u16>().ok())
+    });
+    me.press(&format!(":{port}"));
+    me.sees("⇄ 1");
+    let url = opened(me);
+    assert_eq!(echo_round_trip(port_of(&url), "from row"), "from row");
 }

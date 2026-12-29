@@ -223,11 +223,47 @@ pub fn create<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -
 
 /// Writes `def` over the one of its name, or as a new item where the repo's Sharing page puts them.
 pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> Result<()> {
-    let repo = repo.into();
+    put(state, repo.into(), None, def)
+}
+
+/// Writes `def`, made from `was`, unless somebody changed the definition since; when only `agents`
+/// is new, it is set on what stands now.
+pub fn change<'a>(
+    state: &AppState,
+    repo: impl Into<At<'a>>,
+    was: &Definition,
+    def: &Definition,
+) -> Result<()> {
+    put(state, repo.into(), Some(was), def)
+}
+
+fn put(state: &AppState, repo: At, was: Option<&Definition>, def: &Definition) -> Result<()> {
     crate::knowledge::require_writable(state, repo.path)?;
-    let files = definition_file(def)?;
     let store = RepoStore::open(state, repo.path)?;
     let name = format!("{}{EXT}", def.name);
+    let lock = state.locks.get(&store.local);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut def = def.clone();
+    if let Some(was) = was {
+        let agents = def.agents;
+        let with = |of: &Definition| Definition {
+            agents,
+            ..of.clone()
+        };
+        let only_agents = agents != was.agents && def == with(was);
+        match entry(state, repo, &def.name)?.map(|e| e.def) {
+            Some(Err(Unusable::NotAccepted)) => {}
+            Some(Ok(now)) if only_agents => def = with(&now),
+            Some(Ok(now)) if now == *was => {}
+            _ => {
+                return Err(Error::Other(format!(
+                    "{} changed meanwhile, so nothing was saved.",
+                    def.name
+                )));
+            }
+        }
+    }
+    let files = definition_file(&def)?;
     match find(state, &store, &def.name)? {
         Some(item) if !item.trusted => Err(Error::Other(format!(
             "Accept {} on the Sharing page before changing it.",
@@ -237,8 +273,8 @@ pub fn save<'a>(state: &AppState, repo: impl Into<At<'a>>, def: &Definition) -> 
             store::atomic(&item.path, &files[Path::new("")])?;
             store::remember(state, &item.path, &store::hash(&files, &Default::default()))
         }
-        None if repo_defaults::own_check(state, repo, &store, def)? => Ok(()),
-        None => store.write(state, Kind::Processes, &name, &files),
+        None if repo_defaults::own_check(state, repo, &store, &def)? => Ok(()),
+        None => store.write_locked(state, Kind::Processes, &name, &files),
     }
 }
 
@@ -301,7 +337,7 @@ pub fn check(def: &Definition) -> Result<()> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     Line(String),
-    /// The current line so far before its newline; a later `Open` or `Line` replaces it.
+    /// A line not ended yet, a question say; the next `Open` or `Line` takes its place.
     Open(String),
     /// A line matched the readiness pattern; once.
     Ready,
@@ -345,6 +381,8 @@ impl Given {
 pub struct Stopper {
     pid: u32,
     ended: Arc<(Mutex<bool>, Condvar)>,
+    #[cfg(unix)]
+    session: Arc<crate::os::Session>,
     #[cfg(windows)]
     job: Arc<crate::proc::job::Job>,
 }
@@ -387,6 +425,7 @@ fn start_run(
     if !cwd.is_dir() {
         return Err(Error::Other(format!("{} is not a folder.", cwd.display())));
     }
+    let env = state.env();
     // portable-pty quotes each argument as the C runtime reads it, which cmd does not: cmd runs
     // the command as a batch file's line, so it expands every variable itself. It starts in the
     // script's folder and gets its bare name, so no path reaches cmd's command line unquoted.
@@ -394,9 +433,10 @@ fn start_run(
     let script = {
         let mut f = tempfile::Builder::new().suffix(".cmd").tempfile()?;
         let folder = cwd.display().to_string().replace('%', "%%");
+        let lines = def.command.lines().map(|l| called(l, &cwd, &env.path));
+        let command = lines.collect::<Vec<_>>().join("\r\n");
         let text = format!(
-            "@chcp 65001 >nul\r\n@cd /d \"{folder}\"\r\n@echo off\r\n{}\r\n",
-            def.command
+            "@chcp 65001 >nul\r\n@cd /d \"{folder}\" || exit /b 1\r\n@echo off\r\n{command}\r\n"
         );
         std::io::Write::write_all(&mut f, text.as_bytes())?;
         f.into_temp_path()
@@ -414,7 +454,6 @@ fn start_run(
     let argv = vec!["sh".into(), "-c".into(), def.command.clone().into()];
     let mut cmd = CommandBuilder::from_argv(argv);
     cmd.cwd(cwd);
-    let env = state.env();
     for (k, v) in env.login.iter() {
         cmd.env(k, v);
     }
@@ -449,7 +488,6 @@ fn start_run(
     let lines = Lines {
         pending: vec![],
         skipping: false,
-        shown: false,
         redact: redactions(values.iter().map(|(_, v)| v.as_str())),
         ready,
     };
@@ -492,7 +530,7 @@ impl Stopper {
         self.pid
     }
 
-    /// Asks its process group to end, kills it after `proc::GRACE`; returns once all of it ended.
+    /// Asks its session to end, kills it after `proc::GRACE`; returns once all of it ended.
     /// On Windows its job is ended at once.
     pub fn stop(&self) {
         for term in [true, false] {
@@ -500,7 +538,7 @@ impl Stopper {
                 return;
             }
             #[cfg(unix)]
-            crate::os::kill(self.pid, term);
+            self.session.signal(term);
             #[cfg(windows)]
             let _ = (term, self.job.kill());
             if self.ended(crate::proc::GRACE) {
@@ -522,6 +560,36 @@ impl Drop for Run {
             pty.hangup();
         }
     }
+}
+
+/// `line` with `call` before each batch file it starts: without it, no later line of ours runs.
+#[cfg(windows)]
+fn called(line: &str, cwd: &Path, path: &str) -> String {
+    let is_batch = |word: &str| {
+        let dirs = std::iter::once(cwd.to_path_buf()).chain(std::env::split_paths(path));
+        let found = dirs
+            .flat_map(|d| {
+                ["", ".com", ".exe", ".bat", ".cmd"].map(|e| d.join(format!("{word}{e}")))
+            })
+            .find(|p| p.extension().is_some() && p.is_file());
+        let kind = found.and_then(|p| Some(p.extension()?.to_ascii_lowercase()));
+        kind.is_some_and(|k| k == "bat" || k == "cmd")
+    };
+    let mut in_quotes = false;
+    let parts = line.split("&&").map(|part| {
+        let command = !in_quotes;
+        in_quotes ^= part.matches('"').count() % 2 == 1;
+        let start = part.trim_start();
+        let word = match start.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next(),
+            None => start.split_whitespace().next(),
+        };
+        match command && word.is_some_and(is_batch) {
+            true => format!(" call {part}"),
+            false => part.to_string(),
+        }
+    });
+    parts.collect::<Vec<_>>().join("&&")
 }
 
 #[cfg(test)]

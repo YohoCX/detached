@@ -49,6 +49,7 @@ pub struct Finding {
     pub severity: String,
     pub title: String,
     pub body: String,
+    /// What the verifier wrote to its verdict.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub said: String,
     #[serde(default)]

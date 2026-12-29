@@ -11,7 +11,7 @@ pub use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use super::{Binary, MAX, Plugin, Scope};
-use crate::adapters;
+use crate::adapters::{self, verify};
 use crate::error::{Error, Result};
 use crate::hash::Sha256;
 use crate::state::{AppState, Cancel};
@@ -96,22 +96,24 @@ pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
     let signature = update::get(&format!("{url}.minisig"))?;
     update::verify(&json, &String::from_utf8_lossy(&signature), key)?;
     let catalog: Catalog = serde_json::from_slice(&json)?;
-    if let Some(last) = stored(data).filter(|c| c.serial > catalog.serial) {
+    if let Some(last) = stored_with_key(data, key).filter(|c| c.serial > catalog.serial) {
         return Err(Error::Other(format!(
             "The plugins catalog's serial {} is older than {}",
             catalog.serial, last.serial
         )));
     }
-    let dir = data.join("plugins");
-    fs::create_dir_all(&dir)?;
-    crate::store::atomic(&dir.join("catalog.json"), &json)?;
+    verify::save(&data.join("plugins"), key, &json, &signature)?;
     Ok(catalog)
 }
 
-/// The last catalog `fetch` accepted.
+/// The last catalog `fetch` accepted, once its signature holds.
 pub fn stored(data: &Path) -> Option<Catalog> {
-    let json = fs::read(data.join("plugins").join("catalog.json")).ok()?;
-    serde_json::from_slice(&json).ok()
+    verify::stored(&data.join("plugins"), CATALOG_KEY)
+}
+
+/// The stored catalog once its signature by `key` holds.
+pub fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
+    verify::stored_with_key(&data.join("plugins"), key)
 }
 
 /// A catalog archive downloaded, verified and unpacked into a temp dir.
@@ -240,7 +242,7 @@ fn stage_entry(data: &Path, entry: &Entry, cancel: &Cancel) -> Result<Staged> {
         return Err(Error::Other("The archive has no plugin.toml".into()));
     };
     let (files, links) = crate::store::read_capped(&folder, MAX)?;
-    let m = super::manifest(&files, &links)?;
+    let m = super::manifest_to_install(&files, &links)?;
     if m.id != entry.id {
         return Err(Error::Other(format!(
             "The archive holds plugin {}, expected {}",
@@ -323,7 +325,7 @@ pub fn binary_path(data: &Path, sha256: &str) -> Result<PathBuf> {
 mod binary;
 #[cfg(test)]
 use binary::ensure_binary;
-pub(super) use binary::{PendingBinary, ensure_binary_in};
+pub(super) use binary::{PendingBinary, ensure_binary_at};
 
 /// Removes cached `data/plugin-bins/*` entries that no installed plugin references.
 pub fn prune_binaries(state: &AppState) -> Result<()> {
@@ -754,12 +756,16 @@ mod tests {
         assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
         drop(release);
 
-        let left: Vec<_> = fs::read_dir(sb.state.data_dir.join("plugins"))
+        let mut left: Vec<_> = fs::read_dir(sb.state.data_dir.join("plugins"))
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(left, ["catalog.json"]);
+        left.sort();
+        assert_eq!(
+            left,
+            [".catalog.lock", "catalog.json", "catalog.json.minisig"]
+        );
         assert!(plugins::list(&sb.state, None).unwrap().is_empty());
 
         let mut archive_file = tempfile::tempfile().unwrap();

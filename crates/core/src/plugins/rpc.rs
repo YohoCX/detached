@@ -228,17 +228,8 @@ impl Daemon {
 
     #[cfg(test)]
     pub(super) fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        self.call_cancellable(method, params, timeout, &Cancel::default())
-    }
-
-    pub(super) fn call_cancellable(
-        &self,
-        method: &str,
-        params: Value,
-        timeout: Duration,
-        cancel: &Cancel,
-    ) -> Result<Value> {
-        self.call_with(RpcCall::new(method, params, timeout, cancel), None)
+        let cancel = Cancel::default();
+        self.call_with(RpcCall::new(method, params, timeout, &cancel), None)
     }
 
     pub(super) fn call_with(
@@ -274,7 +265,7 @@ impl Daemon {
         let broken = match reply {
             Ok(Ok(reply)) => {
                 pipe::refuse_rest(&rx, &self.outbox);
-                return reply;
+                return pipe::without_secrets(reply, &self.redact);
             }
             Ok(Err(broken)) => broken,
             Err(e) => return Err(Error::Other(format!("{}: {e}", call.method))),

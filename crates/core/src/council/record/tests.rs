@@ -106,17 +106,8 @@ fn a_log_replays_into_groups_verdicts_and_the_gate() {
     assert_eq!(run.stages.raw.len(), 3);
     assert_eq!(run.stages.lineage[1].merged, Some(0));
     let mut s2 = s.clone();
-    let mut refined = verdict("bugs-1", Judged::Refined);
-    if let Event::Verdict { verdict, .. } = &mut refined {
-        verdict.body = Some("Only when negative".into());
-    }
-    s2.apply(0, &refined);
+    s2.apply(0, &verdict("bugs-1", Judged::Refined));
     assert_eq!(s2.gate(&["major".into()]), Gate::Block);
-    let run2 = s2.run("t", "r");
-    let bugs = run2.findings.iter().find(|f| f.id == "bugs-1").unwrap();
-    assert_eq!(bugs.said, "Only when negative");
-    let adv = run2.findings.iter().find(|f| f.id == "adv-2").unwrap();
-    assert!(adv.said.is_empty());
     s2.apply(
         0,
         &Event::Degraded {

@@ -12,12 +12,9 @@ use tempfile::NamedTempFile;
 
 const LABEL: &str = "com.w-devs.detached.host";
 
-pub(crate) fn kickstart_args() -> [String; 3] {
-    [
-        "/bin/launchctl".into(),
-        "kickstart".into(),
-        format!("gui/{}/{LABEL}", os::uid()),
-    ]
+/// The host's job as launchctl names it.
+pub(crate) fn job() -> String {
+    format!("gui/{}/{LABEL}", os::uid())
 }
 
 fn login_file() -> Result<PathBuf> {

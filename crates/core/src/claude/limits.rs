@@ -45,40 +45,12 @@ pub(super) fn limits(r: &Value) -> Vec<Limit> {
         .collect()
 }
 
-pub(super) type TurnUsage = (Option<(u64, u64)>, Option<u64>, Option<u64>);
-
-pub(super) fn rejected_reset(info: &Value) -> Option<u64> {
-    if info["status"] != "rejected" {
-        return None;
-    }
-    let regular = info["resetsAt"].as_u64();
-    let overage = info["overageResetsAt"].as_u64();
-    regular
-        .into_iter()
-        .chain(overage)
-        .filter(|&at| at != 0)
-        .min()?
-        .checked_mul(1000)
-}
-
-pub(super) fn result_usage(usage: &Value) -> TurnUsage {
-    let tokens = usage["input_tokens"]
-        .as_u64()
-        .zip(usage["output_tokens"].as_u64());
-    let cache_read = usage["cache_read_input_tokens"].as_u64();
-    let cache_write = usage["cache_creation_input_tokens"].as_u64();
-    (tokens, cache_read, cache_write)
-}
-
-pub(super) fn add_usage(dst: &mut TurnUsage, add: TurnUsage) {
-    let sum = |a: Option<u64>, b: Option<u64>| match (a, b) {
-        (Some(x), Some(y)) => Some(x + y),
-        (a, b) => a.or(b),
-    };
-    dst.0 = match (dst.0, add.0) {
-        (Some((i1, o1)), Some((i2, o2))) => Some((i1 + i2, o1 + o2)),
-        (a, b) => a.or(b),
-    };
-    dst.1 = sum(dst.1, add.1);
-    dst.2 = sum(dst.2, add.2);
+/// Tokens in and out, read from and written to the cache, by the `usage` of a turn's results.
+pub(super) fn result_usage(all: &[Value]) -> (Option<(u64, u64)>, Option<u64>, Option<u64>) {
+    let sum = |key: &str| (all.iter().filter_map(|u| u[key].as_u64())).reduce(|a, b| a + b);
+    (
+        sum("input_tokens").zip(sum("output_tokens")),
+        sum("cache_read_input_tokens"),
+        sum("cache_creation_input_tokens"),
+    )
 }

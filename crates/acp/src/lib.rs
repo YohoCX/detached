@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::DeleteSessionRequest;
 use detached_core::adapters::{self, ANTIGRAVITY, BLOCK, CODEX, Cli, Launch, Provider, RepoTrust};
-use detached_core::backend::codex_isolation::{codex_home, isolate};
+use detached_core::backend::codex_isolation::{codex_home, home, isolate};
 use detached_core::backend::{
     self, Backend, Caps, Events, Kind, Mode, Opened, Past, Piece, Spec, Update,
 };
@@ -300,17 +300,13 @@ impl Acp {
             )),
         };
         if p.id == CODEX.id {
-            let var = |k: &str| {
-                let v = vars.iter().find(|(n, v)| n == k && !v.is_empty());
-                v.map(|(_, v)| PathBuf::from(v))
-            };
-            let owner = var("CODEX_HOME").or_else(|| Some(var("HOME")?.join(".codex")));
+            let owner = home(core);
             if spec.kind == Kind::Untrusted {
                 let tmp = spec.sandbox.as_ref().and_then(|s| s.tmp.as_deref());
                 let own = || Error::Other("An untrusted Codex runs in a folder of its own".into());
-                let home = codex_home(tmp.ok_or_else(own)?, owner.as_deref())?;
+                let private = codex_home(tmp.ok_or_else(own)?, owner.as_deref())?;
                 vars.retain(|(k, _)| k != "CODEX_HOME");
-                vars.push(("CODEX_HOME".into(), home.into()));
+                vars.push(("CODEX_HOME".into(), private.into()));
             } else if let Some(off) = mcp_off(owner.as_deref(), Path::new(&spec.repo)) {
                 vars.push(("CODEX_CONFIG".into(), off.into()));
             }
@@ -398,16 +394,24 @@ fn build_options(
             .chain(gradle)
             .chain(skills_dir.as_ref().map(|d| d.path().to_path_buf()))
             .collect(),
-        instructions: match (spec.instructions(), skill_text) {
-            (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
-            (a, b) => a.or(b),
-        },
+        instructions: join_instructions(spec.instructions(), skill_text),
         config: config_of(spec),
         server,
         validate_choices: spec.validate_choices,
         full_by_flag,
     };
     Ok((options, skills_dir))
+}
+
+fn join_instructions(base: Option<String>, extra: Option<String>) -> Option<String> {
+    match (base, extra) {
+        (Some(mut a), Some(b)) => {
+            a.push('\n');
+            a.push_str(&b);
+            Some(a)
+        }
+        (a, b) => a.or(b),
+    }
 }
 
 fn wants_full_flag(spec: &Spec) -> Option<&'static str> {

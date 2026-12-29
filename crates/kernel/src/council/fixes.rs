@@ -230,15 +230,8 @@ pub(crate) fn preview_in(
             move |core, op, _| {
                 core.op(op, |cancel| {
                     let s = load(core, &id)?;
-                    let (subject, found) = subject_and_finding(&s, &id)?;
-                    fix::preview(
-                        core,
-                        subject,
-                        &found.finding,
-                        found.said(),
-                        &subject.head_sha,
-                        cancel,
-                    )
+                    let (subject, finding) = subject_and_finding(&s, &id)?;
+                    fix::preview(core, subject, &finding, &subject.head_sha, cancel)
                 })
             },
             cx,
@@ -249,12 +242,21 @@ pub(crate) fn preview_in(
 fn subject_and_finding<'a>(
     s: &'a State,
     id: &FindingRef,
-) -> Result<(&'a record::Subject, &'a record::Found)> {
+) -> Result<(&'a record::Subject, detached_core::host::Finding)> {
     s.started
         .as_ref()
         .filter(|s| s.subject.repo == id.repo)
         .zip(s.found(&id.finding).filter(|f| record::verified(f)))
-        .map(|(s, f)| (&s.subject, f))
+        .map(|(s, f)| {
+            let body = f.told();
+            (
+                &s.subject,
+                detached_core::host::Finding {
+                    body,
+                    ..f.finding.clone()
+                },
+            )
+        })
         .ok_or_else(|| Error::Other("The verified finding is unavailable".into()))
 }
 

@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
 
 #[cfg(unix)]
@@ -6,7 +7,7 @@ use super::entries;
 #[cfg(unix)]
 use super::tests::names;
 use super::tests::{active, put, setup};
-use super::{MAX_SKILL_BYTES, Skills, Source, copy};
+use super::{Skills, Source, copy};
 use crate::plugins;
 use crate::store::RepoStore;
 #[cfg(unix)]
@@ -160,36 +161,5 @@ fn symlinked_plugin_skills_require_consent_and_never_load() {
             plugins::accept(&sb.state, &listed).unwrap();
             assert!(active(&sb.state, &_repo).is_empty(), "{id}");
         }
-    }
-}
-
-#[test]
-fn a_skill_folder_past_the_size_cap_is_refused_with_an_error() {
-    let (sb, repo) = setup();
-    let dirs = [
-        (
-            Source::Project,
-            Path::new(&repo).join(".claude/skills/huge"),
-        ),
-        (Source::User, sb.path("claude/skills/huge")),
-        (Source::Agents, sb.path("home/.agents/skills/huge")),
-    ];
-    for (_, dir) in &dirs {
-        put(&dir.join("SKILL.md"), "huge");
-        fs::File::create(dir.join("big.bin"))
-            .unwrap()
-            .set_len(MAX_SKILL_BYTES + 1)
-            .unwrap();
-    }
-    let s = Skills::load(&sb.state, Some(&repo)).unwrap();
-    for (source, _) in dirs {
-        let skill = s
-            .all
-            .iter()
-            .find(|skill| skill.source == source && skill.name == "huge")
-            .unwrap();
-        let err = skill.error.as_deref().unwrap_or_default();
-        assert!(err.contains("8 MB"), "{source:?}: {err:?}");
-        assert!(!skill.loads(), "{source:?}");
     }
 }

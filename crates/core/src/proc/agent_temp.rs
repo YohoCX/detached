@@ -7,7 +7,8 @@ const PREFIX: &str = "run-";
 
 /// Temporary files of a single provider process.
 pub struct AgentTemp {
-    // Dropped before `_dir` so `.lease` closes before `TempDir` removes the folder on Windows.
+    // First, so it closes before its folder goes: Windows keeps a folder with an open file. Only
+    // the Unix leash reads it.
     #[cfg_attr(windows, allow(dead_code))]
     pub(super) lease: File,
     _dir: tempfile::TempDir,
@@ -119,125 +120,117 @@ pub(crate) fn reap(data_dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
+#[test]
+fn the_folder_goes_with_its_process_or_at_the_next_start() {
+    let storage = tempfile::tempdir().unwrap();
+    let new = || AgentTemp::new(storage.path(), &mut vec![], false).unwrap();
+    let temp = new();
+    let dir = temp._dir.path().to_owned();
+    reap(storage.path()).unwrap();
+    assert!(dir.is_dir());
+    drop(temp);
+    assert!(!dir.exists());
+
+    let AgentTemp { lease, _dir, .. } = new();
+    let left = _dir.keep();
+    drop(lease);
+    reap(storage.path()).unwrap();
+    assert!(!left.exists());
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::Duration;
+
     use super::*;
+    use crate::proc::{Proc, Spec, leash};
 
-    #[test]
-    fn scratch_dir_is_removed_on_drop_and_reaped_when_abandoned() {
-        let storage = tempfile::tempdir().unwrap();
-        let root = storage.path();
-        let mut env = vec![];
-        let temp = AgentTemp::new(root, &mut env, false).unwrap();
-        let dir = temp.path().parent().unwrap().to_owned();
-        reap(root).unwrap();
-        assert!(temp.path().is_dir());
-        drop(temp);
-        assert!(!dir.exists());
-
-        let abandoned = AgentTemp::new(root, &mut env, false).unwrap();
-        let AgentTemp { lease, _dir, .. } = abandoned;
-        let kept = _dir.keep();
-        reap(root).unwrap();
-        assert!(kept.is_dir());
-        drop(lease);
-        reap(root).unwrap();
-        assert!(!kept.exists());
+    fn agent(root: &Path) -> (Spec, AgentTemp) {
+        let mut env = vec![("TMPDIR".into(), "/unused".into())];
+        let temp = AgentTemp::new(root, &mut env, true).unwrap();
+        let spec = Spec {
+            program: "/bin/sh".into(),
+            args: [
+                "-c",
+                "printf '%s\\n' \"$TMPDIR|$TMP|$TEMP|$CLAUDE_CODE_TMPDIR\"; read -r line; true",
+            ]
+            .map(OsString::from)
+            .to_vec(),
+            cwd: temp.path().into(),
+            env,
+            temporary_dir: None,
+        };
+        (spec, temp)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    mod unix {
-        use std::io::{BufRead, BufReader};
-        use std::process::Stdio;
-        use std::time::Duration;
-
-        use super::*;
-        use crate::proc::{Proc, Spec, leash};
-
-        fn agent(root: &Path) -> (Spec, AgentTemp) {
-            let mut env = vec![("TMPDIR".into(), "/unused".into())];
-            let temp = AgentTemp::new(root, &mut env, true).unwrap();
-            let spec = Spec {
-                program: "/bin/sh".into(),
-                args: [
-                    "-c",
-                    "printf '%s\\n' \"$TMPDIR|$TMP|$TEMP|$CLAUDE_CODE_TMPDIR\"; read -r line; true",
-                ]
-                .map(OsString::from)
-                .to_vec(),
-                cwd: temp.path().into(),
-                env,
-                temporary_dir: None,
-            };
-            (spec, temp)
-        }
-
-        #[test]
-        fn simultaneous_agents_use_separate_scratch_and_reap_on_exit() {
-            let storage = tempfile::tempdir().unwrap();
-            let root = storage.path();
-            let spawn = || {
-                let (spec, temp) = agent(root);
-                let path = temp.path().to_owned();
-                let mut proc = Proc::spawn_agent(&spec, None, Some(temp)).unwrap();
-                let mut output = String::new();
-                BufReader::new(proc.stdout.take().unwrap())
-                    .read_line(&mut output)
-                    .unwrap();
-                let vars: Vec<&str> = output.trim_end().split('|').collect();
-                assert_eq!(vars, [path.to_str().unwrap(); 4]);
-                assert!(path.starts_with(root.join("agent-tmp")));
-                (proc, path)
-            };
-            let (mut first, a) = spawn();
-            let (mut second, b) = spawn();
-            assert_ne!(a, b);
-            reap(root).unwrap();
-            assert!(a.is_dir() && b.is_dir());
-            drop(first.stdin.take());
-            assert!(first.wait(Duration::from_secs(10)).unwrap().success());
-            assert!(!a.exists() && b.is_dir());
-            drop(second.stdin.take());
-            assert!(second.wait(Duration::from_secs(10)).unwrap().success());
-            assert!(!b.exists());
-        }
-
-        #[test]
-        fn startup_reaps_abandoned_scratch_after_its_supervisor_exits() {
-            let storage = tempfile::tempdir().unwrap();
-            let root = storage.path();
+    #[test]
+    fn simultaneous_agents_use_separate_scratch_and_reap_on_exit() {
+        let storage = tempfile::tempdir().unwrap();
+        let root = storage.path();
+        let spawn = || {
             let (spec, temp) = agent(root);
-            let (mut cmd, control) = leash::command(&spec, Some(&temp.lease)).unwrap();
-            let mut child = cmd
-                .current_dir(&spec.cwd)
-                .env_clear()
-                .envs(spec.env.iter().cloned())
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
+            let path = temp.path().to_owned();
+            let mut proc = Proc::spawn_agent(&spec, None, Some(temp)).unwrap();
+            let mut output = String::new();
+            BufReader::new(proc.stdout.take().unwrap())
+                .read_line(&mut output)
                 .unwrap();
-            drop(cmd);
-            let mut ready = String::new();
-            BufReader::new(child.stdout.take().unwrap())
-                .read_line(&mut ready)
-                .unwrap();
-            assert!(!ready.is_empty());
+            let vars: Vec<&str> = output.trim_end().split('|').collect();
+            assert_eq!(vars, [path.to_str().unwrap(); 4]);
+            assert!(path.starts_with(root.join("agent-tmp")));
+            (proc, path)
+        };
+        let (mut first, a) = spawn();
+        let (mut second, b) = spawn();
+        assert_ne!(a, b);
+        reap(root).unwrap();
+        assert!(a.is_dir() && b.is_dir());
+        drop(first.stdin.take());
+        assert!(first.wait(Duration::from_secs(10)).unwrap().success());
+        assert!(!a.exists() && b.is_dir());
+        drop(second.stdin.take());
+        assert!(second.wait(Duration::from_secs(10)).unwrap().success());
+        assert!(!b.exists());
+    }
 
-            let AgentTemp {
-                _dir, path, lease, ..
-            } = temp;
-            let abandoned = _dir.keep();
-            drop(lease);
-            let owner = root.join("agent-tmp/run-unmanaged");
-            fs::create_dir(&owner).unwrap();
-            fs::write(owner.join("cache"), "keep").unwrap();
-            reap(root).unwrap();
-            assert!(path.is_dir());
-            drop(child.stdin.take());
-            drop(control);
-            assert!(child.wait().unwrap().success());
-            reap(root).unwrap();
-            assert!(!abandoned.exists());
-            assert!(owner.join("cache").exists());
-        }
+    #[test]
+    fn startup_reaps_abandoned_scratch_after_its_supervisor_exits() {
+        let storage = tempfile::tempdir().unwrap();
+        let root = storage.path();
+        let (spec, temp) = agent(root);
+        let (mut cmd, control) = leash::command(&spec, Some(&temp.lease)).unwrap();
+        let mut child = cmd
+            .current_dir(&spec.cwd)
+            .env_clear()
+            .envs(spec.env.iter().cloned())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(cmd);
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert!(!ready.is_empty());
+
+        let AgentTemp {
+            _dir, path, lease, ..
+        } = temp;
+        let abandoned = _dir.keep();
+        drop(lease);
+        let owner = root.join("agent-tmp/run-unmanaged");
+        fs::create_dir(&owner).unwrap();
+        fs::write(owner.join("cache"), "keep").unwrap();
+        reap(root).unwrap();
+        assert!(path.is_dir());
+        drop(child.stdin.take());
+        drop(control);
+        assert!(child.wait().unwrap().success());
+        reap(root).unwrap();
+        assert!(!abandoned.exists());
+        assert!(owner.join("cache").exists());
     }
 }

@@ -44,6 +44,9 @@ pub struct Workset {
     /// Its name is its first prompt's, until the agent or the owner names it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prompted: bool,
+    /// Its agent named it, not the owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_agent: bool,
     /// Unix milliseconds.
     #[serde(deserialize_with = "in_ms")]
     created: i64,
@@ -128,6 +131,7 @@ impl Workset {
             draft: false,
             awaiting_repos: false,
             prompted: false,
+            by_agent: false,
             created: crate::council::record::now(),
         }
     }
@@ -689,6 +693,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         draft: false,
         awaiting_repos: false,
         prompted: false,
+        by_agent: false,
         created: crate::council::record::now(),
     };
     let parent = root(core).join(workspace).join("sessions");

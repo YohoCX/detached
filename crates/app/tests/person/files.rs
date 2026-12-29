@@ -107,6 +107,12 @@ everywhere!(files_are_found_in_their_tree, |place| {
     me.menu_of(".cache");
     me.press("Hide .cache in every repository");
     me.sees_no("big.log");
+    me.writes("api", ".my notes", "mine\n");
+    me.menu_of(".my notes");
+    me.press("Hide .my notes in every repository");
+    me.comes_to("hidden", |look| look.called(".my notes").is_empty());
+    me.press_by(".my notes hidden in every repository", "Undo");
+    me.comes_to("shown", |look| look.called(".my notes").len() == 1);
     me.restarts();
     me.goes_to("Repositories");
     me.press("api");
@@ -284,3 +290,43 @@ fn a_file_read_late_leaves_the_keyboard_where_it_is() {
     me.types("in");
     me.finds_written("main");
 }
+
+everywhere!(non_utf8_and_symlinks_open_read_only_without_edit, |place| {
+    let mut linked = false;
+    let me = &mut Person::at(place, |sb| {
+        let api = seed(sb);
+        std::fs::write(api.join("cp1251.txt"), b"\xcf\xf0\xe8\xe2\xe5\xf2\n").unwrap();
+        linked = detached_core::testutil::symlink_file("notes.txt", api.join("alias.txt")).is_ok();
+    });
+    opens(me);
+    me.press("cp1251.txt");
+    me.finds_written("\u{FFFD}");
+    let look = me.stands_still();
+    assert_eq!(
+        look.buttons("Edit"),
+        0,
+        "non-UTF-8 file must not offer Edit{}",
+        look.describe()
+    );
+    assert!(
+        look.times("UTF-8") > 0,
+        "non-UTF-8 file must explain why it cannot be edited{}",
+        look.describe()
+    );
+    if linked {
+        me.press("alias.txt");
+        me.finds_written("notes.txt");
+        let look = me.stands_still();
+        assert_eq!(
+            look.buttons("Edit"),
+            0,
+            "symlink must not offer Edit{}",
+            look.describe()
+        );
+        assert!(
+            look.times("link") > 0,
+            "symlink must explain why it cannot be edited{}",
+            look.describe()
+        );
+    }
+});

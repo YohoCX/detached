@@ -69,6 +69,19 @@ everywhere!(
     }
 );
 
+everywhere!(two_names_are_hidden_one_right_after_the_other, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Repositories", "Hidden files");
+    me.press_field("A name to hide");
+    me.types("logs");
+    me.press_and_at_once("Hide", &["secondary-a", "t", "m", "p"]);
+    me.sees("Show again");
+    me.press("Hide");
+    me.comes_to("the second one is not hidden", |look| {
+        look.times("Show again") == 2
+    });
+});
+
 #[test]
 fn a_page_follows_what_is_set_at_the_other_machine() {
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
@@ -175,6 +188,23 @@ everywhere!(an_environment_says_where_its_variables_come_from, |place| {
     me.sees_no("TOKEN");
 });
 
+everywhere!(
+    a_value_not_saved_is_told_once_settings_are_closed,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        me.opens_settings("Connections", "Environments");
+        environment(me, "dev", &[("HOST", "a")]);
+        me.sees("HOST");
+        me.press("New");
+        me.press_field("Name");
+        me.types("dev");
+        me.press_field("Variable");
+        me.types("PORT");
+        me.press_and_at_once("Save", &["escape", "escape"]);
+        me.sees("dev is there already");
+    }
+);
+
 #[test]
 fn environments_begin_anew_when_their_key_is_gone() {
     let me = &mut Person::at(Place::Here, |sb| {
@@ -262,6 +292,35 @@ everywhere!(what_agents_may_do_in_one_repository_is_set_whole, |place| {
     me.press("api");
     me.press_by("Choose a setting to override", "Include forks");
     me.sees("Agents may work here (upstream)");
+});
+
+everywhere!(two_quick_changes_of_what_agents_may_do_both_stay, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    // So tall that the page needs no scrolling.
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Agents may work here");
+    me.has_set("Agents may work here", "on");
+    let mut busy = None;
+    match place {
+        Place::OtherMachine => me.over_there(|me| busy = Some(me.has_no_free_thread())),
+        _ => busy = Some(me.has_no_free_thread()),
+    }
+    me.press("Include forks");
+    me.press_field("Trusted remote");
+    me.types("upstream");
+    me.press("Save");
+    drop(busy);
+    me.has_set("Include forks", "on");
+    if place == Place::OtherMachine {
+        // One on 0.11.3 gets the whole of it.
+        me.is_older_there(Some(1));
+        me.press("Include forks");
+        me.has_set("Include forks", "off");
+    }
+    me.restarts();
+    me.opens_settings("Repositories", "Repositories");
+    me.finds_written("upstream");
 });
 
 everywhere!(

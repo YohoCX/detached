@@ -40,6 +40,24 @@ everywhere!(a_shell_at_its_prompt_does_not_hold_a_mission, |place| {
     me.sees("Finished: Retry payments");
 });
 
+#[cfg(unix)]
+everywhere!(a_shell_of_a_mission_holds_it_wherever_it_works, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
+    me.press("Retry payments");
+    me.press("Terminal");
+    me.types(&format!("cd /; {}; sleep 60", says_42("gone")));
+    me.key("enter");
+    me.sees("gone-42");
+    me.press_tab("sleep");
+    me.press("Search or run a command");
+    me.types("Finish the mission");
+    me.key("enter");
+    me.sees("This is still left:");
+    me.press("Finish");
+    me.sees("sleep is running in the terminal.");
+});
+
 everywhere!(
     finish_names_what_was_typed_in_a_tab_not_opened_since_a_restart,
     |place| {
@@ -95,6 +113,24 @@ everywhere!(what_was_typed_outlives_an_agent_that_finishes, |place| {
     me.sees("notes.txt is kept as a draft");
     me.press("Open");
     me.finds_written("Wait longer. ");
+});
+
+everywhere!(a_finish_that_goes_on_is_not_cut_off, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        fs::write(topic.trees[0].join("notes.md"), "Two services retry.\n").unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("1 file not committed");
+    me.press_and_at_once("Finish", &["escape"]);
+    me.sees("Finished: Retry payments");
+    me.sees_no("This is still left:");
+    me.press("History");
+    me.sees("Retry payments");
 });
 
 everywhere!(finish_says_what_is_left_and_keeps_it, |place| {

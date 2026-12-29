@@ -3,7 +3,7 @@
 //!   `stage` stages every change, `commit <message>` commits them with git, `merge <branch>` merges one, and `report-step <summary>` reports HEAD;
 //! - `in <repo>` does the steps after it in the mission's checkout of that repository;
 //! - `stall` runs a command until `interrupt`; `hang` ignores `interrupt` and stdin's EOF;
-//! - `die` exits with code 3 mid-turn;
+//! - `die` exits with code 3 mid-turn; `mute` closes its output, on Windows;
 //! - `ask [<tool> <json input>]` asks for the tool (Write notes.txt), offering a rule, and says
 //!   what it got; a rule handed back is written to `.claude/settings.local.json`, as the CLI does;
 //!   `bash <command>` runs at once in `auto` and `bypassPermissions` and asks for it in any other
@@ -13,7 +13,8 @@
 //!   `unsupported_request` from then on;
 //! - `spawn` starts a child in a process group of its own, which only this CLI's SIGTERM ends;
 //!   `deaf` one in this CLI's group that ignores SIGTERM;
-//! - `env [<text>]` says the names in its env, of the values with the text, `argv` its arguments, `model` its model and mode;
+//! - `env [<text>]` says the names in its env, of the values with the text, `argv` its arguments,
+//!   `repos` how many repositories it was given, `model` its model and mode;
 //!   `initialize` lists the skills it loads among the commands, as the CLI does, and `fake.json`'s
 //!   `commands`, by name or whole, and its `models` in place of its own;
 //! - `parts` says the kinds of the prompt's content blocks: `text`, `image:<mime>`, comma separated,
@@ -990,6 +991,13 @@ impl Turn<'_> {
             "hang" => loop {
                 std::thread::park();
             },
+            #[cfg(windows)]
+            "mute" => {
+                use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+                let out = std::io::stdout().as_raw_handle();
+                // SAFETY: nothing is written after this.
+                drop(unsafe { OwnedHandle::from_raw_handle(out) });
+            }
             "mcp-die" if self.shared.lock().unwrap().mcp => {
                 let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
                 self.send(json!({"type": "control_request", "request_id": "fake-die",
@@ -1141,6 +1149,12 @@ impl Turn<'_> {
             "argv" => {
                 let args = self.shared.lock().unwrap().args.clone();
                 self.say(&json!(args).to_string());
+            }
+            "repos" => {
+                let args = self.shared.lock().unwrap().args.clone();
+                let given = args.windows(2).filter(|w| w[0] == "--add-dir");
+                let repos = given.filter(|w| Path::new(&w[1]).join(".git").exists());
+                self.say(&format!("given {} repositories", repos.count()));
             }
             "model" => {
                 let s = self.shared.lock().unwrap();

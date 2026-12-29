@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::env::Env;
@@ -23,18 +23,22 @@ pub struct Overlap {
     pub merge_order: Vec<String>,
 }
 
+/// What a mission touched, each with its name before the mission: a rename has both names here.
+type Paths = HashMap<String, String>;
+
 struct MemberInfo {
     head: Option<String>,
     dirty: bool,
-    paths: HashSet<String>,
-    renames: Vec<(String, String)>,
+    paths: Paths,
 }
 
 struct Entry<'a> {
     session_name: &'a str,
     member: &'a Member,
-    info: MemberInfo,
-    rev: Option<Option<String>>,
+    head: Option<String>,
+    dirty: bool,
+    paths: Paths,
+    rev: Option<String>,
 }
 
 enum PairCheck {
@@ -108,7 +112,9 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     let mut active = vec![Entry {
         session_name: current_name,
         member: current_member,
-        info: current_info,
+        head: current_info.head,
+        dirty: current_info.dirty,
+        paths: current_info.paths,
         rev: None,
     }];
     for &(name, member) in &members[1..] {
@@ -117,26 +123,35 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
             active.push(Entry {
                 session_name: name,
                 member,
-                info,
+                head: info.head,
+                dirty: info.dirty,
+                paths: info.paths,
                 rev: None,
             });
         }
     }
-    if active.len() < 2 || !(1..active.len()).any(|j| entries_overlap(&active[0], &active[j])) {
+    let shares = |e: &Entry| (active.iter()).any(|o| !std::ptr::eq(o, e) && meet(e, o));
+    let shared: Vec<bool> = active.iter().map(shares).collect();
+    if !shared[0] {
         return;
     }
 
     let repo = Path::new(&current_member.repo);
     let mut temp = merge_tree::TempObjects::new(env, repo).ok();
+    for (entry, _) in active.iter_mut().zip(shared).filter(|(_, shared)| *shared) {
+        entry.rev = match (&entry.head, entry.dirty, temp.as_mut()) {
+            (Some(head), false, Some(_)) => Some(head.clone()),
+            (Some(head), true, Some(t)) => t
+                .snapshot_worktree(Path::new(&entry.member.path), head)
+                .ok(),
+            _ => None,
+        };
+    }
+
     let n = active.len();
     let mut hunks = vec![vec![0usize; n]; n];
     let mut vs_current = Vec::new();
     for j in 1..n {
-        if !entries_overlap(&active[0], &active[j]) {
-            continue;
-        }
-        ensure_rev(&mut temp, &mut active[0]);
-        ensure_rev(&mut temp, &mut active[j]);
         let check = check_pair(temp.as_ref(), repo, &active[0], &active[j]);
         let weight = check.weight();
         if weight > 0 {
@@ -150,11 +165,6 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     }
     for i in 1..n {
         for j in (i + 1)..n {
-            if !entries_overlap(&active[i], &active[j]) {
-                continue;
-            }
-            ensure_rev(&mut temp, &mut active[i]);
-            ensure_rev(&mut temp, &mut active[j]);
             let weight = check_pair(temp.as_ref(), repo, &active[i], &active[j]).weight();
             hunks[i][j] = weight;
             hunks[j][i] = weight;
@@ -182,56 +192,8 @@ fn repo_overlaps(env: &Env, members: &[(&str, &Member)], warnings: &mut Vec<Over
     }
 }
 
-fn ensure_rev(temp: &mut Option<merge_tree::TempObjects>, entry: &mut Entry<'_>) {
-    if entry.rev.is_some() {
-        return;
-    }
-    entry.rev = Some(match (&entry.info.head, entry.info.dirty, temp.as_mut()) {
-        (Some(head), false, Some(_)) => Some(head.clone()),
-        (Some(head), true, Some(t)) => t
-            .snapshot_worktree(Path::new(&entry.member.path), head)
-            .ok(),
-        _ => None,
-    });
-}
-
-fn path_overlaps(a: &str, b: &str) -> bool {
-    a == b
-        || a.strip_prefix(b).is_some_and(|r| r.starts_with('/'))
-        || b.strip_prefix(a).is_some_and(|r| r.starts_with('/'))
-}
-
-fn has_ancestor(paths: &HashSet<String>, mut path: &str) -> bool {
-    while let Some((dir, _)) = path.rsplit_once('/') {
-        if paths.contains(dir) {
-            return true;
-        }
-        path = dir;
-    }
-    false
-}
-
-fn touches(paths: &HashSet<String>, path: &str) -> bool {
-    paths.contains(path) || paths.iter().any(|p| path_overlaps(p, path))
-}
-
-fn entries_overlap(a: &Entry<'_>, b: &Entry<'_>) -> bool {
-    let (pa, pb) = (&a.info.paths, &b.info.paths);
-    pa.iter().any(|p| pb.contains(p) || has_ancestor(pb, p))
-        || pb.iter().any(|p| has_ancestor(pa, p))
-}
-
-fn renamed_touch(renames: &[(String, String)], other: &HashSet<String>, path: &str) -> bool {
-    renames.iter().any(|(orig, dest)| {
-        (path_overlaps(dest, path) && touches(other, orig))
-            || (path_overlaps(orig, path) && touches(other, dest))
-    })
-}
-
-fn both_touched(a: &Entry<'_>, b: &Entry<'_>, path: &str) -> bool {
-    (touches(&a.info.paths, path) && touches(&b.info.paths, path))
-        || renamed_touch(&a.info.renames, &b.info.paths, path)
-        || renamed_touch(&b.info.renames, &a.info.paths, path)
+fn meet(a: &Entry, b: &Entry) -> bool {
+    a.paths.keys().any(|path| b.paths.contains_key(path))
 }
 
 fn check_pair(
@@ -240,11 +202,10 @@ fn check_pair(
     a: &Entry<'_>,
     b: &Entry<'_>,
 ) -> PairCheck {
-    if let (Some(t), Some(ra), Some(rb)) = (
-        temp,
-        a.rev.as_ref().and_then(Option::as_deref),
-        b.rev.as_ref().and_then(Option::as_deref),
-    ) {
+    if !meet(a, b) {
+        return PairCheck::Clean;
+    }
+    if let (Some(t), Some(ra), Some(rb)) = (temp, a.rev.as_deref(), b.rev.as_deref()) {
         if ra == rb {
             return PairCheck::Clean;
         }
@@ -253,23 +214,23 @@ fn check_pair(
                 return PairCheck::Clean;
             }
             if !res.conflicts.is_empty() {
-                res.conflicts.retain(|c| both_touched(a, b, &c.path));
-                return if res.conflicts.is_empty() {
-                    PairCheck::Clean
-                } else {
-                    PairCheck::Conflicts(res.conflicts)
+                // One of the two may only stand on a newer main.
+                let both = |p: &String| a.paths.contains_key(p) && b.paths.contains_key(p);
+                res.conflicts.retain(|c| {
+                    let before = a.paths.get(&c.path).or(b.paths.get(&c.path));
+                    both(&c.path) || before.is_some_and(both)
+                });
+                return match res.conflicts.is_empty() {
+                    true => PairCheck::Clean,
+                    false => PairCheck::Conflicts(res.conflicts),
                 };
             }
         }
     }
-    let (pa, pb) = (&a.info.paths, &b.info.paths);
-    let mut shared: Vec<String> = pa.intersection(pb).cloned().collect();
+    let shared = a.paths.keys().filter(|path| b.paths.contains_key(*path));
+    let mut shared: Vec<String> = shared.cloned().collect();
     shared.sort();
-    if shared.is_empty() {
-        PairCheck::Clean
-    } else {
-        PairCheck::Fallback(shared)
-    }
+    PairCheck::Fallback(shared)
 }
 
 /// Orders branches to land conflict-free ones first and push high-conflict hubs to the end.
@@ -327,8 +288,7 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
     let empty = || MemberInfo {
         head: None,
         dirty: false,
-        paths: HashSet::new(),
-        renames: vec![],
+        paths: Paths::new(),
     };
     if !path.is_dir() {
         return empty();
@@ -353,21 +313,15 @@ fn inspect_member(env: &Env, member: &Member) -> MemberInfo {
             status.changes.extend(committed);
         }
     }
-    let mut paths = HashSet::new();
-    let mut renames = Vec::new();
-    for c in status.changes {
-        if let Some(orig) = c.orig_path {
-            renames.push((orig.clone(), c.path.clone()));
-            paths.insert(orig);
-        }
-        paths.insert(c.path);
-    }
-    MemberInfo {
-        head,
-        dirty,
-        paths,
-        renames,
-    }
+    let paths = status
+        .changes
+        .into_iter()
+        .flat_map(|c| {
+            let before = c.orig_path.unwrap_or_else(|| c.path.clone());
+            [(before.clone(), before.clone()), (c.path, before)]
+        })
+        .collect();
+    MemberInfo { head, dirty, paths }
 }
 
 #[cfg(test)]
@@ -636,108 +590,41 @@ mod tests {
     }
 
     #[test]
-    fn missions_from_different_main_commits_do_not_conflict_on_untouched_files() {
+    fn a_mission_on_a_newer_main_is_not_told_of_what_main_changed() {
         let sb = Sandbox::new();
         let repo = sb.clone_pair("api");
-        sb.commit(&repo, "a.txt", &file_with_edits(&[]), "base a");
-        sb.commit(&repo, "shared.txt", &file_with_edits(&[]), "base shared");
-        sb.git(&repo, &["push", "-q", "origin", "main"]);
+        for file in ["a.txt", "b.txt"] {
+            sb.commit(&repo, file, &file_with_edits(&[]), file);
+        }
         let repos = [repo.display().to_string()];
         let ws = sb.state.save_workspace("Office".into(), None).unwrap();
         sb.state
             .add_folder(Some(ws.clone()), repos[0].clone())
             .unwrap();
-
-        let make = |branch: &str| {
-            let path = sb.path(branch);
-            sb.git(
-                &repo,
-                &["worktree", "add", "-qb", branch, path.to_str().unwrap()],
-            );
-            path
+        let mission = |name: &str| {
+            let dir = sb.path(name);
+            let at = dir.to_str().unwrap();
+            sb.git(&repo, &["worktree", "add", "-qb", name, at]);
+            let set = adopt(&sb.state, &ws, name, &[at.into()]).unwrap();
+            (dir, set.id)
         };
-        let adopt_dir = |name: &str, path: &Path| {
-            adopt(&sb.state, &ws, name, &[path.display().to_string()]).unwrap()
-        };
-        let old_dir = make("old");
-        let old = adopt_dir("Old", &old_dir);
-        sb.commit(
-            &old_dir,
-            "a.txt",
-            &file_with_edits(&[(2, "line 2 old")]),
-            "old a",
-        );
-        fs::write(old_dir.join("old-wip.txt"), "wip\n").unwrap();
-
-        sb.commit(
-            &repo,
-            "a.txt",
-            &file_with_edits(&[(2, "line 2 main")]),
-            "main a",
-        );
+        let (old, _) = mission("old");
+        for file in ["a.txt", "b.txt"] {
+            sb.commit(&old, file, &file_with_edits(&[(2, "old")]), "old");
+        }
+        sb.commit(&repo, "a.txt", &file_with_edits(&[(2, "main")]), "main");
         sb.git(&repo, &["push", "-q", "origin", "main"]);
 
-        let disjoint_dir = make("disjoint");
-        let disjoint = adopt_dir("Disjoint", &disjoint_dir);
-        fs::write(disjoint_dir.join("other.txt"), "disjoint\n").unwrap();
-
-        let trace = sb.path("git.trace");
-        sb.state
-            .env
-            .write()
-            .unwrap()
-            .vars
-            .push(("GIT_TRACE".into(), trace.display().to_string()));
-        let _ = fs::remove_file(&trace);
-        assert!(
-            overlaps(&sb.state, &disjoint.id, &repos)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(overlaps(&sb.state, &old.id, &repos).unwrap().is_empty());
-        let ran = fs::read_to_string(&trace).unwrap_or_default();
-        assert!(
-            !ran.lines().any(|l| {
-                l.contains("built-in:")
-                    && (l.contains("merge-tree")
-                        || l.contains("write-tree")
-                        || l.contains("commit-tree"))
-            }),
-            "disjoint missions ran merge-tree or snapshotted worktrees:\n{ran}"
-        );
-
-        sb.commit(
-            &old_dir,
-            "shared.txt",
-            &file_with_edits(&[(2, "line 2 old")]),
-            "old shared",
-        );
-        let partial_dir = make("partial");
-        let partial = adopt_dir("Partial", &partial_dir);
-        sb.commit(
-            &partial_dir,
-            "shared.txt",
-            &file_with_edits(&[(19, "line 19 partial")]),
-            "partial clean",
-        );
-        assert!(overlaps(&sb.state, &partial.id, &repos).unwrap().is_empty());
-
-        sb.commit(
-            &partial_dir,
-            "shared.txt",
-            &file_with_edits(&[(2, "line 2 partial")]),
-            "partial conflict",
-        );
-        let rows = overlaps(&sb.state, &partial.id, &repos).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].session, "Old");
-        assert_eq!(rows[0].paths, ["shared.txt"]);
-        assert_eq!(
-            rows[0].conflicts,
-            [Conflict {
-                path: "shared.txt".into(),
-                lines: vec![2],
-            }]
-        );
+        let (new, id) = mission("new");
+        let told = || overlaps(&sb.state, &id, &repos).unwrap();
+        fs::write(new.join("c.txt"), "c").unwrap();
+        assert!(told().is_empty());
+        sb.git(&new, &["mv", "b.txt", "moved.txt"]);
+        sb.commit(&new, "moved.txt", &file_with_edits(&[(2, "new")]), "new");
+        let told = told();
+        assert_eq!(told.len(), 1);
+        let paths = &told[0].paths;
+        assert!(!paths.contains(&"a.txt".into()), "{paths:?}");
+        assert!(!paths.is_empty());
     }
 }

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
+use detached_core::state::AppState;
 use gpui_kit::base::test_support::{TextSnapshot, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -75,6 +76,9 @@ struct Host {
     workspace: String,
 }
 
+/// The keys that go to Home.
+pub const HOME: &[&str] = &["secondary-shift-space", "o"];
+
 /// Where git tells of each of its runs.
 const TRACE: &str = "git.trace";
 
@@ -133,6 +137,12 @@ pub struct Look {
 }
 
 impl Look {
+    /// Whether `words` are written in a field.
+    pub fn holds(&self, words: &str) -> bool {
+        let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
+        self.things.iter().any(holds)
+    }
+
     pub fn of(cx: &mut VisualTestContext) -> Self {
         cx.update(Self::drawn)
     }
@@ -316,6 +326,18 @@ pub(crate) fn goes_on(sb: &Sandbox, cx: &mut App) {
     detached_app::files::set_reveal_runner(finder, cx);
 }
 
+pub fn no_free_thread(cx: &mut VisualTestContext) -> impl Sized + use<> {
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
+    cx.update(|_, cx| {
+        for _ in 0..kernel::blocking::THREADS {
+            let gate = gate.clone();
+            kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
+        }
+    });
+    go
+}
+
 impl Person {
     /// The app over what `seed` has put on the disk at `place`, where the fake agent is.
     pub fn at(place: Place, seed: impl FnOnce(&Sandbox)) -> Self {
@@ -471,20 +493,60 @@ impl Person {
 
     /// All threads of the app are at work until what it gives is dropped.
     pub fn has_no_free_thread(&mut self) -> impl Sized + use<> {
+        no_free_thread(&mut self.cx)
+    }
+
+    /// Nothing is saved until what it gives is dropped.
+    pub fn saves_nothing(&mut self) -> impl Sized + use<> {
         let (go, gate) = std::sync::mpsc::channel::<()>();
-        let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
-        self.cx.update(|_, cx| {
-            for _ in 0..kernel::blocking::THREADS {
-                let gate = gate.clone();
-                kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
-            }
-        });
+        let save = move |cx: &mut App| kernel::blocking::save(cx, move || _ = gate.recv()).detach();
+        self.cx.update(|_, cx| save(cx));
         go
+    }
+
+    /// Meanwhile another window of the app that has the work saves something.
+    pub fn another_saves(&mut self, save: impl FnOnce(&AppState)) {
+        let app = self
+            .host
+            .as_mut()
+            .map_or(&mut self.cx, |host| &mut host.app);
+        app.update(|_, cx| {
+            save(kernel::core(cx));
+            // The settings are read again after any work.
+            kernel::blocking::run(cx, || ()).detach();
+        });
+        common::settle(&self.cx);
     }
 
     /// Whether a shell of the other machine keeps silent when it is asked for its screen.
     pub fn shells_keep_silent(&self, silent: bool) {
         self.host.as_ref().unwrap().line.mute.set(silent);
+    }
+
+    /// The other machine answers, and tells nothing of itself until `news_comes`.
+    pub fn news_is_late(&mut self) {
+        self.links_again(true);
+    }
+
+    pub fn news_comes(&mut self) {
+        self.links_again(false);
+    }
+
+    fn links_again(&mut self, late: bool) {
+        self.loses_the_line();
+        self.host.as_ref().unwrap().line.late.set(late);
+        self.has_the_line_again();
+        self.sees_no("Home is unreachable");
+    }
+
+    /// Whether the other machine gets nothing of what it is asked.
+    pub fn calls_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.deaf.set(lost);
+    }
+
+    /// Whether what the other machine answers is lost, though it does what it is asked.
+    pub fn answers_are_lost(&self, lost: bool) {
+        self.host.as_ref().unwrap().line.one_way.set(lost);
     }
 
     /// Quits the app of the window and starts it again over the same disk.
@@ -560,15 +622,18 @@ impl Person {
         let mut found = None;
         let started = Instant::now();
         while found.is_none() {
+            let began = Instant::now();
             let look = self.look();
             found = find(&look);
+            let looked = began.elapsed();
             if found.is_none() {
                 let late = started.elapsed() > patience();
                 assert!(!late, "{:?}: {what}{}", self.place, look.describe());
-                // The app's clock goes on only while the test waits by it, not while it looks.
+                // The app's clock goes on only while the test waits by it, not while it looks, which
+                // takes long on a loaded computer.
                 let pause = started.elapsed().as_millis() as u64 / 4;
                 let pause = Duration::from_millis(pause.clamp(5, 50));
-                let tick = self.cx.executor().timer(pause);
+                let tick = self.cx.executor().timer(pause.max(looked));
                 self.cx.foreground_executor().block_test(tick);
             }
         }
@@ -587,8 +652,7 @@ impl Person {
     #[track_caller]
     pub fn finds_written(&mut self, words: &str) {
         self.until(&format!("no field holds {words:?}"), |l| {
-            let holds = |e: &ElementSnapshot| e.value().is_some_and(|v| v.contains(words));
-            l.things.iter().any(holds).then_some(())
+            l.holds(words).then_some(())
         });
     }
 
@@ -898,18 +962,41 @@ impl Person {
     /// Drags what is called `what` to the middle of what is called `to`.
     #[track_caller]
     pub fn drags_to(&mut self, what: &str, to: &str) {
-        let ends = self.until(&format!("{what:?} or {to:?} is not there"), |look| {
+        let (from, to) = self.ends(what, to);
+        self.drags(from, to);
+    }
+
+    /// Drags it there and once more, before the app has done anything.
+    #[track_caller]
+    pub fn drags_twice_to(&mut self, what: &str, to: &str) {
+        let (from, to) = self.ends(what, to);
+        self.cx.update(|w, cx| {
+            w.drag(from, to, cx);
+            w.drag(from, to, cx);
+        });
+        common::settle(&self.cx);
+    }
+
+    #[track_caller]
+    fn ends(&mut self, what: &str, to: &str) -> (Point<Pixels>, Point<Pixels>) {
+        self.until(&format!("{what:?} or {to:?} is not there"), |look| {
             let at = |name| Some(look.called(name).first()?.bounds().center());
             Some((at(what)?, at(to)?))
-        });
-        self.drags(ends.0, ends.1);
+        })
     }
 
     /// Waits until the first of these words stands over the second.
     #[track_caller]
     pub fn sees_over(&mut self, first: &str, second: &str) {
         self.comes_to(&format!("{first:?} is not over {second:?}"), |look| {
-            let top = |name| Some(look.called(name).first()?.bounds().top());
+            let said = |name| {
+                let mut things = look.things.iter();
+                things.find(|e| e.visible() && e.label() == Some(name))
+            };
+            let top = |name| {
+                let found = look.called(name).first().copied().or_else(|| said(name));
+                Some(found?.bounds().top())
+            };
             top(first).zip(top(second)).is_some_and(|(a, b)| a < b)
         });
     }
@@ -1002,8 +1089,8 @@ impl Person {
     #[track_caller]
     pub fn finder_shows(&mut self, name: &str) {
         let shown = self.sb.path("shown");
-        let asked =
-            || std::fs::read_to_string(&shown).is_ok_and(|file| Path::new(&file).ends_with(name));
+        let ends = |file: String| file.replace('\\', "/").ends_with(name);
+        let asked = || std::fs::read_to_string(&shown).is_ok_and(ends);
         self.comes_to(&format!("the Finder does not show {name:?}"), |_| asked());
         std::fs::remove_file(shown).unwrap();
     }
@@ -1057,6 +1144,46 @@ impl Person {
     pub fn key(&mut self, key: &str) {
         self.cx.update(|w, cx| w.press(key, cx));
         common::settle(&self.cx);
+    }
+
+    /// Presses one key after the other before the app has done anything of what they ask.
+    pub fn keys_at_once(&mut self, keys: &[&str]) {
+        self.cx
+            .update(|w, cx| keys.iter().for_each(|key| w.press(key, cx)));
+        common::settle(&self.cx);
+    }
+
+    /// Presses what is called `name` and at once the `keys`, before the app has done it.
+    #[track_caller]
+    pub fn press_and_at_once(&mut self, name: &str, keys: &[&str]) {
+        self.press_at_once(name, 1);
+        self.keys_at_once(keys);
+    }
+
+    /// Presses what is called `name` again before the app has done it.
+    #[track_caller]
+    pub fn press_again_at_once(&mut self, name: &str) {
+        self.press_at_once(name, 2);
+        common::settle(&self.cx);
+    }
+
+    /// Several clicks that are no double one.
+    #[track_caller]
+    fn press_at_once(&mut self, name: &str, times: usize) {
+        let mut was = None;
+        let at = self.until(&format!("{name:?} cannot be pressed"), |look| {
+            let one = *look.called(name).first()?;
+            let at = one.bounds().center();
+            let still = was.replace(at) == Some(at) && one.visible();
+            (still && one.disabled() != Some(true)).then_some(at)
+        });
+        self.cx.update(|w, cx| {
+            w.pointer_move(at, None, cx);
+            for _ in 0..times {
+                w.pointer_down(at, MouseButton::Left, cx);
+                w.pointer_up(at, MouseButton::Left, cx);
+            }
+        });
     }
 
     /// Puts the keyboard into the field that is called `name`.
@@ -1221,9 +1348,27 @@ impl Person {
 
     /// The app of the other machine quits and starts again.
     pub fn starts_anew_there(&mut self) {
+        self.begins_again_there(|_| true);
+    }
+
+    /// The app of the other machine crashes before it has written `key` on the disk.
+    pub fn crashes_there_without(&mut self, key: &str) {
+        self.begins_again_there(|kept| !kept.starts_with(key));
+    }
+
+    fn begins_again_there(&mut self, keeps: impl Fn(&str) -> bool) {
         self.loses_the_line();
-        self.over_there(Self::restarts);
+        self.over_there(|me| {
+            let next = me.closes();
+            let file = me.sb.state.config_dir.join("ui.json");
+            let kept = std::fs::read_to_string(&file).unwrap_or("{}".into());
+            let mut kept: serde_json::Map<_, _> = serde_json::from_str(&kept).unwrap();
+            kept.retain(|key, _| keeps(key));
+            std::fs::write(&file, serde_json::Value::from(kept).to_string()).unwrap();
+            me.opens(next);
+        });
         let host = self.host.as_mut().unwrap();
+        host.line.late.set(false);
         host.line.leads_to(&mut host.app);
         self.has_the_line_again();
     }

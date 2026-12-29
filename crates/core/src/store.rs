@@ -15,7 +15,7 @@ mod private;
 mod tiers;
 mod tracked;
 mod trust;
-pub use disk::atomic;
+pub use disk::{atomic, fresh, under_free_name};
 pub(crate) use disk::{file_lock, flush, parent_dir, persist_atomic};
 pub use private::PrivateItem;
 pub use tiers::Tiers;
@@ -460,7 +460,7 @@ pub(crate) fn read_source(path: &Path, max: u64) -> Result<(Files, Links)> {
     walk_all(path, false, Some(max), true)
 }
 
-pub(crate) fn walk_all(p: &Path, out: bool, cap: Option<u64>, ig: bool) -> Result<(Files, Links)> {
+fn walk_all(path: &Path, out: bool, cap: Option<u64>, unignored: bool) -> Result<(Files, Links)> {
     #[derive(Default)]
     struct Walk {
         files: Files,
@@ -546,15 +546,15 @@ pub(crate) fn walk_all(p: &Path, out: bool, cap: Option<u64>, ig: bool) -> Resul
         Ok(())
     }
 
-    no_links(p)?;
-    let root = crate::os::canonical(p)?;
+    no_links(path)?;
+    let root = crate::os::canonical(path)?;
     let mut all = Walk {
         out,
         cap,
-        unignored: ig,
+        unignored,
         ..Walk::default()
     };
-    if ig {
+    if unignored {
         let (ignores, tracked) = tracked::source_filters(&root);
         all.ignores = ignores;
         all.tracked = tracked;

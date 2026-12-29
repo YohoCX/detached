@@ -14,7 +14,8 @@ use crate::store::{self, Kind, RepoStore, Scope};
 use crate::{claude, plugins, proc, trust};
 
 mod index;
-pub use index::{format_index, selected};
+use index::has_links;
+pub use index::{index, selected};
 
 pub const BLOCK: &str = "skills";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -214,18 +215,17 @@ impl Skills {
                     continue;
                 }
                 // Keep `entry.1` uncanonicalized so `store::read_capped` catches symlinked entries.
-                match store::read_capped(&entry.1, MAX_SKILL_BYTES) {
-                    Ok((files, links)) => {
-                        let hash = store::hash(&files, &links);
-                        s.add(
-                            (Source::Plugin, None, Some(plugin.clone())),
-                            entry,
-                            Some(hash),
-                            true,
-                            None,
-                            &config.disabled,
-                        );
-                    }
+                let checked = store::read_capped(&entry.1, MAX_SKILL_BYTES)
+                    .map(|(files, links)| store::hash(&files, &links));
+                match checked {
+                    Ok(hash) => s.add(
+                        (Source::Plugin, None, Some(plugin.clone())),
+                        entry,
+                        Some(hash),
+                        true,
+                        None,
+                        &config.disabled,
+                    ),
                     Err(e) => s.add(
                         (Source::Plugin, None, Some(plugin.clone())),
                         entry,
@@ -245,10 +245,11 @@ impl Skills {
             true,
             &config.disabled,
         );
+        let agents = home.map(|h| h.join(".agents"));
         s.load_folder(
             Source::Agents,
             None,
-            home.map(|h| h.join(".agents")),
+            agents,
             config.agents,
             true,
             &config.disabled,
@@ -280,9 +281,7 @@ impl Skills {
         }
         for entry in entries(&path) {
             if entry.1.join("SKILL.md").is_file() {
-                let read = |p: PathBuf| store::walk_all(&p, true, Some(MAX_SKILL_BYTES), false);
-                let error = entry.1.canonicalize().map_err(Error::from).and_then(read);
-                let error = error.err().map(|e| e.to_string());
+                let error = has_links(&entry.1).err().map(|e| e.to_string());
                 self.add(
                     (source, repo.clone(), None),
                     entry,
@@ -305,7 +304,7 @@ impl Skills {
         disabled_set: &BTreeSet<String>,
     ) {
         let copied = !matches!(source, Source::Project | Source::User);
-        if cfg!(windows) && copied && error.is_none() && linked(&path) {
+        if cfg!(windows) && copied && error.is_none() && has_links(&path).unwrap_or(false) {
             error = Some("A link inside: the plugin passes copies on Windows".into());
         }
         let key = skill_key(source, repo.as_deref(), plugin.as_ref(), &name);
@@ -387,12 +386,6 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
     all
 }
 
-fn linked(dir: &Path) -> bool {
-    let read = dir.canonicalize().map_err(Error::from);
-    read.and_then(|p| store::walk_all(&p, true, Some(MAX_SKILL_BYTES), false))
-        .is_ok_and(|(_, links)| !links.is_empty())
-}
-
 /// The SKILL.md front matter's `description`.
 fn description(dir: &Path) -> Option<String> {
     let mut buf = Vec::new();
@@ -421,7 +414,7 @@ fn read_checked(skill: &Skill) -> Result<(PathBuf, store::Files, store::Links)> 
         }
         None => {
             let from = skill.path.canonicalize()?;
-            let (files, links) = store::walk_all(&from, true, Some(MAX_SKILL_BYTES), false)?;
+            let (files, links) = store::read(&from, true)?;
             (from, files, links)
         }
     };
@@ -520,11 +513,13 @@ pub fn read_file(skill: &Skill, path: &str) -> Result<Option<String>> {
             Err(e) => return Err(e.into()),
         }
         let meta = fs::metadata(&target)?;
-        return match (meta.is_dir(), meta.is_file()) {
-            (true, _) => Ok(None),
-            (_, false) => Err(Error::Other("Items cannot contain special files".into())),
-            _ => read_bounded(&target, path).map(Some),
-        };
+        if meta.is_dir() {
+            return Ok(None);
+        }
+        if !meta.is_file() {
+            return Err(Error::Other("Items cannot contain special files".into()));
+        }
+        return read_bounded(&target, path).map(Some);
     }
     let (from, files, links) = read_checked(skill)?;
     if let Some(bytes) = files.get(&rel) {
@@ -544,11 +539,13 @@ pub fn read_file(skill: &Skill, path: &str) -> Result<Option<String>> {
             return Err(Error::Other(format!("{path} leaves the skill folder")));
         }
         let meta = fs::metadata(&target)?;
-        return match (meta.is_dir(), meta.is_file()) {
-            (true, _) => Ok(None),
-            (_, false) => Err(Error::Other("Items cannot contain special files".into())),
-            _ => read_bounded(&target, path).map(Some),
-        };
+        if meta.is_dir() {
+            return Ok(None);
+        }
+        if !meta.is_file() {
+            return Err(Error::Other("Items cannot contain special files".into()));
+        }
+        return read_bounded(&target, path).map(Some);
     }
     Ok(None)
 }

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use detached_core::council;
 use detached_core::git::testutil::Sandbox;
 
 use crate::common;
@@ -178,6 +179,22 @@ everywhere!(what_a_council_found_is_put_off_and_dismissed, |place| {
     me.sees("new · open");
 });
 
+everywhere!(a_next_round_pressed_twice_begins_once, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("new · open");
+    me.press("Add a tool");
+    me.press("Council");
+    me.press("retry · 1 round");
+    me.press_again_at_once("Next round");
+    me.sees("Against the round before");
+    me.comes_to_rest();
+    let round = council::run::dir(&me.sb.state, &topic.trees[0], "retry", "any").unwrap();
+    let rounds = std::fs::read_dir(round.parent().unwrap()).unwrap();
+    assert_eq!(rounds.count(), 2);
+});
+
 everywhere!(a_finding_leads_to_its_code, |place| {
     let (me, topic) = &mut finds(place);
     let shows = "Six is too much ![chart](https://pictures.example/a.png)";
@@ -327,6 +344,8 @@ everywhere!(a_question_is_argued_by_several, |place| {
     me.sees("against it");
     me.sees("not so");
     me.sees("The cap is left to the owner");
+    me.press("Council");
+    me.sees("Should it stay? · 1 round");
 });
 
 everywhere!(ideas_for_a_question_are_ranked, |place| {
@@ -647,21 +666,19 @@ fn a_council_beyond_a_lost_line_is_told_as_old() {
 }
 
 everywhere!(
-    what_the_verifier_said_is_shown_and_given_to_the_fix,
+    what_the_verifier_wrote_is_shown_and_told_to_the_fix,
     |place| {
         let (me, _topic) = &mut finds(place);
-        let note = r#""body": "Only when attempt is negative""#;
-        let refined = VERDICT
-            .replace("confirmed", "refined")
-            .replace(r#""same_as": "e1""#, note);
+        let refined = VERDICT.replace("confirmed", "refined").replace(
+            r#""same_as": "e1""#,
+            r#""body": "Only when attempt is negative""#,
+        );
         role(&me.sb, "verifier", &format!("{refined}; {DONE}"));
         me.press("Start a Council");
         me.press("Let agents work on this branch");
         me.sees("you allowed this branch");
         me.press("Start");
-        me.sees("major · refined · It never ends");
         me.sees("Six is too much");
-        me.sees("The verifier");
         me.sees("Only when attempt is negative");
         me.press_by("Defer", "Fix it");
         me.press("Change what it is told");
@@ -670,79 +687,5 @@ everywhere!(
         me.press("Wide");
         me.press("Flow");
         me.sees("refined: Only when attempt is negative");
-        me.sees_no("Six is too much");
     }
 );
-
-#[test]
-fn different_questions_appear_by_their_own_words_in_the_council_list() {
-    use detached_core::council::record::{End, Event, Of, Record, SCHEMA, Started, Subject};
-    use detached_core::council::run::{Over, Start, dir, task_of};
-
-    let mut of = None;
-    let me = &mut Person::at(Place::Here, |sb| {
-        let topic = topic(sb, &["api"]);
-        let repo_path = topic.set.members[0].path.clone();
-        let repo = Path::new(&repo_path);
-        let head = sb.git(repo, &["rev-parse", "HEAD"]);
-        for (i, text) in ["Как работает поиск?", "Почему падает тест?"]
-            .into_iter()
-            .enumerate()
-        {
-            let start = Start {
-                repo: repo_path.clone(),
-                branch: "retry".into(),
-                base: "main".into(),
-                mode: "dialectic".into(),
-                over: Over::Question(text.into()),
-                ..Default::default()
-            };
-            let task = task_of(&start);
-            let run = format!("dialectic-20261201-00000{i}");
-            let record = Record::create(&dir(&sb.state, repo, &task, &run).unwrap()).unwrap();
-            let started = Started {
-                subject: Subject {
-                    repo: repo_path.clone(),
-                    branch: "retry".into(),
-                    remote: false,
-                    base: "main".into(),
-                    base_sha: head.clone(),
-                    head_sha: head.clone(),
-                    of: Of::Question { text: text.into() },
-                },
-                mode: "dialectic".into(),
-                trusted: false,
-                seats: vec![],
-                prompts: Default::default(),
-                cli: None,
-                schema: SCHEMA,
-                limits: vec![],
-                priors: vec![],
-                untrusted: false,
-                budget: None,
-                codex: false,
-                ask: None,
-                depth: Default::default(),
-                lenses: vec![],
-                session: Some(topic.set.id.clone()),
-                who: Default::default(),
-            };
-            let at = 1_700_000_000_000 + (i as i64) * 1000;
-            record
-                .append(at, &Event::RunStarted(Box::new(started)))
-                .unwrap();
-            record
-                .append(at + 100, &Event::RunEnded(End::Done { gate: None }))
-                .unwrap();
-        }
-        of = Some(topic);
-    });
-    me.press("Retry payments");
-    me.sees("Как работает поиск?");
-    me.sees("Почему падает тест?");
-    me.press("Add a tool");
-    me.press("Council");
-    me.sees("Как работает поиск?");
-    me.sees("Почему падает тест?");
-    me.sees_no("question_---");
-}

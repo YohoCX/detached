@@ -345,13 +345,10 @@ impl RunView {
             rev: range.as_ref().map(|(_, head)| head.clone()),
         };
         let mut body = f.body.clone();
-        if !f.said.is_empty() {
-            body.push_str("\n\n### The verifier\n\n");
-            body.push_str(&f.said);
-        }
-        if !f.fix.is_empty() {
-            body.push_str("\n\n### Suggested fix\n\n");
-            body.push_str(&f.fix);
+        for (title, text) in [("The verifier", &f.said), ("Suggested fix", &f.fix)] {
+            if !text.is_empty() {
+                body += &format!("\n\n### {title}\n\n{text}");
+            }
         }
         let options = markdown_options_in(self.scope.clone(), links, false);
         self.markdown = Some(cx.new(|cx| Markdown::new(body, options, cx)));

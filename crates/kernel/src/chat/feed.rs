@@ -26,7 +26,7 @@ pub(super) struct Summary {
 
 impl Chat {
     pub fn prompt_state(&self, receipt: &str, cx: &App) -> Option<PromptState> {
-        let held = self.start.iter().flat_map(|s| &s.held);
+        let held = self.preparing.iter().flat_map(|p| &p.messages);
         if held
             .into_iter()
             .any(|s| s.receipt.as_deref() == Some(receipt))
@@ -37,6 +37,7 @@ impl Chat {
             .iter()
             .rev()
             .find_map(|s| s.read(cx).prompt_state(receipt))
+            .or_else(|| self.kept_state(receipt, cx))
     }
 
     pub fn busy(&self, cx: &App) -> bool {
@@ -190,16 +191,19 @@ impl Chat {
     /// The conversation this chat shows or goes on with: once something was said or a past one
     /// opened.
     pub fn conversation<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
-        let said = self.sessions.iter().any(|s| {
-            let s = s.read(cx);
-            s.history > 0 || s.items.iter().any(|i| matches!(i, Item::User(_)))
-        });
         let id = self
             .sessions
             .iter()
             .rev()
             .find_map(|s| s.read(cx).id.as_deref());
-        id.filter(|_| said || self.resumed)
+        id.filter(|_| self.resumed || self.said(cx))
+    }
+
+    pub(super) fn said(&self, cx: &App) -> bool {
+        self.sessions.iter().any(|s| {
+            let s = s.read(cx);
+            s.history > 0 || s.items.iter().any(Item::is_user_turn)
+        })
     }
 
     /// Nothing said and nothing loaded yet.
@@ -217,7 +221,7 @@ impl Chat {
     /// Its title, else the first thing the user said, to tell chats apart.
     pub fn topic<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
         self.title(cx)
-            .or(self.first_user(cx))
+            .or_else(|| self.feed(cx).find_map(|(_, i)| i.asked()))
             .or(self.topic.as_deref())
     }
 
@@ -234,10 +238,6 @@ impl Chat {
         self.title
             .as_deref()
             .or_else(|| title_of(self.conversation(cx)?, cx))
-    }
-
-    pub(super) fn first_user<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
-        self.feed(cx).find_map(|(_, i)| i.asked())
     }
 
     pub(super) fn summary(&self, cx: &App) -> Summary {

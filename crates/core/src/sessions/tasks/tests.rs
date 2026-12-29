@@ -660,51 +660,19 @@ fn a_plan_the_list_never_had_is_written_into_it() {
 }
 
 #[test]
-fn a_repeated_receipt_still_links_relative_dependencies() {
+fn a_call_made_again_links_to_the_task_it_made_before() {
     let sb = Sandbox::new();
     let (ws, set) = new_mission(&sb.state, None).unwrap();
-    let core = &sb.state;
-    let first = Item {
-        receipt: Some("r1".into()),
-        ..add("Parse")
+    let new = |title, receipt: &str, after: &[i64]| Item {
+        receipt: Some(receipt.into()),
+        after: Some(after.to_vec()),
+        ..add(title)
     };
-    let made = edit(core, &ws, &set.id, &items(vec![first.clone()])).unwrap();
-    assert_eq!(ids(&made.tasks), [1]);
-
-    let retry = items(vec![
-        Item {
-            before: Some(0),
-            ..first.clone()
-        },
-        Item {
-            receipt: Some("r2".into()),
-            after: Some(vec![-1]),
-            ..add("Test")
-        },
-    ]);
-    let after = edit(core, &ws, &set.id, &retry).unwrap();
-    let rows: Vec<_> = after
-        .tasks
-        .iter()
-        .map(|t| (t.id, t.title.as_str(), t.after.as_slice()))
-        .collect();
-    assert_eq!(rows, [(1, "Parse", &[][..]), (2, "Test", &[1][..])]);
-    let lead = serde_json::to_string(&after.for_lead()).unwrap();
-    assert!(!lead.contains("receipt"));
-
-    edit(core, &ws, &set.id, &Edit::place(2, Some(1))).unwrap();
-    let again = edit(core, &ws, &set.id, &retry).unwrap();
-    assert_eq!(ids(&again.tasks), [2, 1]);
-    assert_eq!(again.task(2).unwrap().after, [1]);
-
-    edit(core, &ws, &set.id, &Edit::drop_task(1)).unwrap();
-    let dropped = items(vec![
-        first,
-        Item {
-            after: Some(vec![-1]),
-            ..add("Orphan")
-        },
-    ]);
-    assert!(edit(core, &ws, &set.id, &dropped).is_err());
-    assert_eq!(ids(&list(core, &ws, &set.id).unwrap().tasks), [2]);
+    let first = new("Parse", "r1", &[]);
+    edit(&sb.state, &ws, &set.id, &items(vec![first.clone()])).unwrap();
+    let again = items(vec![first, new("Test", "r2", &[-1])]);
+    let list = edit(&sb.state, &ws, &set.id, &again).unwrap();
+    assert_eq!(ids(&list.tasks), [1, 2]);
+    assert_eq!(list.task(2).unwrap().after, [1]);
+    assert!(list.for_lead().tasks.iter().all(|t| t.receipt.is_none()));
 }

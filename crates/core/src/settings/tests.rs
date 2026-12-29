@@ -405,150 +405,106 @@ fn settings_lock_serializes_concurrent_writes() {
 }
 
 #[test]
-fn re_adding_or_cloning_lists_an_excluded_repo() {
-    let sb = crate::git::testutil::Sandbox::new();
-    let work = sb.path("work");
-    let init_repo = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
-        sb.git(path, &["init", "-q", "-b", "main"]);
-        sb.commit(path, "README.md", "hi\n", "init");
-    };
-    for name in ["a", "b"] {
-        init_repo(&work.join(name));
+fn malformed_forge_and_appearance_blocks_are_reported() {
+    for (raw, block) in [
+        (serde_json::json!({"forge": "bad"}), "forge"),
+        (
+            serde_json::json!({"forge": {"deleteSourceBranch": "yes"}}),
+            "forge",
+        ),
+        (serde_json::json!({"appearance": 7}), "appearance"),
+        (
+            serde_json::json!({"appearance": {"textSize": "big"}}),
+            "appearance",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE), raw.to_string()).unwrap();
+        assert!(
+            Settings::load(dir.path()).invalid_blocks().contains(&block),
+            "{raw}"
+        );
     }
-    let work_str = work.display().to_string();
-    let a_str = work.join("a").display().to_string();
-    let b_str = work.join("b").display().to_string();
-    let names = |l: Vec<RepoInfo>| l.into_iter().map(|r| r.name).collect::<Vec<_>>();
-    let (ws, repos) = sb
-        .state
-        .add_folder_in(None, work_str.clone(), false)
-        .unwrap();
-    assert_eq!(names(repos), ["a", "b"]);
-
-    crate::knowledge::set_read_only(&sb.state, &ws, b_str.clone(), true).unwrap();
-    sb.state.exclude_repo(ws.clone(), b_str.clone()).unwrap();
-    let repos = sb.state.include_repo(ws.clone(), b_str.clone()).unwrap();
-    assert!(repos.iter().find(|r| r.name == "b").unwrap().read_only);
-
-    sb.state.exclude_repo(ws.clone(), b_str.clone()).unwrap();
-    let repos = sb
-        .state
-        .add_folder(Some(ws.clone()), work_str.clone())
-        .unwrap();
-    assert_eq!(names(repos.clone()), ["a", "b"]);
-    assert!(repos.iter().find(|r| r.name == "b").unwrap().read_only);
-
-    sb.state.exclude_repo(ws.clone(), b_str.clone()).unwrap();
-    let repos = sb
-        .state
-        .add_folder(Some(ws.clone()), b_str.clone())
-        .unwrap();
-    assert!(repos.iter().find(|r| r.name == "b").unwrap().read_only);
-
-    sb.state.remove_folder(ws.clone(), b_str.clone()).unwrap();
-    sb.state.exclude_repo(ws.clone(), b_str.clone()).unwrap();
-    sb.state
-        .remove_folder(ws.clone(), work_str.clone())
-        .unwrap();
-    let saved = sb.state.get_settings();
-    assert!(saved.workspaces[0].excluded_repos.is_empty());
-    let repos = sb
-        .state
-        .add_folder(Some(ws.clone()), work_str.clone())
-        .unwrap();
-    assert!(!repos.iter().find(|r| r.name == "b").unwrap().read_only);
-
-    // Splitting a read-only folder keeps excluded siblings read-only when put back.
-    sb.state
-        .add_folder_in(Some(ws.clone()), work_str.clone(), true)
-        .unwrap();
-    sb.state.exclude_repo(ws.clone(), b_str.clone()).unwrap();
-    crate::knowledge::set_read_only(&sb.state, &ws, a_str, false).unwrap();
-    let repos = sb.state.include_repo(ws.clone(), b_str).unwrap();
-    assert!(!repos.iter().find(|r| r.name == "a").unwrap().read_only);
-    assert!(repos.iter().find(|r| r.name == "b").unwrap().read_only);
-
-    let origin = sb.path("origin.git");
-    init_repo(&origin);
-    let cloned = work.join("origin").display().to_string();
-    sb.state.exclude_repo(ws.clone(), cloned).unwrap();
-    let url = format!("file://{}", origin.display());
-    let (_, repos) =
-        crate::api::clone_repo(&sb.state, Some(ws), &url, &work_str, 1, &|_| {}).unwrap();
-    assert!(repos.iter().any(|r| r.name == "origin"));
+    let dir = tempfile::tempdir().unwrap();
+    let valid = serde_json::json!({
+        "forge": {"deleteSourceBranch": true},
+        "appearance": {"font": "Inter", "textSize": 120},
+    });
+    std::fs::write(dir.path().join(FILE), valid.to_string()).unwrap();
+    assert!(Settings::load(dir.path()).invalid_blocks().is_empty());
 }
 
 #[test]
-fn relocating_a_repo_moves_its_settings_in_one_write() {
+fn a_repository_taken_off_the_list_comes_back_as_it_was() {
     let sb = crate::git::testutil::Sandbox::new();
-    let init_repo = |path: &Path| {
-        std::fs::create_dir_all(path).unwrap();
-        sb.git(path, &["init", "-q", "-b", "main"]);
-        sb.commit(path, "README.md", "hi\n", "init");
+    let core = &sb.state;
+    let work = sb.path("work");
+    for name in ["a", "b"] {
+        std::fs::create_dir_all(work.join(name)).unwrap();
+        sb.git(&work.join(name), &["init", "-q"]);
+        sb.commit(&work.join(name), "a.txt", "a", "a");
+    }
+    let at = |name: &str| work.join(name).display().to_string();
+    let folder = work.display().to_string();
+    let (ws, _) = core.add_folder_in(None, folder.clone(), true).unwrap();
+    let listed = |repos: Vec<RepoInfo>| -> Vec<_> {
+        (repos.into_iter().map(|r| (r.name, r.read_only))).collect()
     };
-    let old = sb.path("work/b");
-    let moved = sb.path("moved");
-    init_repo(&old);
-    init_repo(&moved);
-    let work_str = sb.path("work").display().to_string();
-    let old_str = old.display().to_string();
-    let moved_str = moved.display().to_string();
-    let (ws, _) = sb.state.add_folder_in(None, work_str, false).unwrap();
-    crate::knowledge::set_read_only(&sb.state, &ws, old_str.clone(), true).unwrap();
-    sb.state
-        .set_repo_account(old_str.clone(), Some("acc-1".into()))
-        .unwrap();
-    sb.state
-        .set_forge_account(
-            old_str.clone(),
-            "gitlab.example".into(),
-            Some("fg-1".into()),
-        )
-        .unwrap();
-    sb.state
-        .set_mr_remote(old_str.clone(), Some("upstream".into()))
-        .unwrap();
-    repo_defaults::edit_exception(
-        &sb.state,
-        &ws,
-        &old_str,
-        repo_defaults::ExceptionEdit::Fetch(Some(false)),
-    )
-    .unwrap();
+    core.exclude_repo(ws.clone(), at("b")).unwrap();
+    crate::knowledge::set_read_only(core, &ws, at("a"), false).unwrap();
+    let both = [("a".to_owned(), false), ("b".to_owned(), true)];
+    let back = core.include_repo(ws.clone(), at("b")).unwrap();
+    assert_eq!(listed(back), both);
 
-    let repos = sb
-        .state
-        .relocate_repo(ws.clone(), old_str.clone(), moved_str.clone())
+    core.exclude_repo(ws.clone(), at("b")).unwrap();
+    let back = core.add_folder(Some(ws.clone()), folder.clone()).unwrap();
+    assert_eq!(listed(back), both);
+
+    let origin = sb.path("c");
+    std::fs::rename(work.join("b"), &origin).unwrap();
+    core.exclude_repo(ws.clone(), at("c")).unwrap();
+    let url = format!("file://{}", origin.display());
+    let (_, repos) = crate::api::clone_repo(core, Some(ws), &url, &folder, 1, &|_| {}).unwrap();
+    assert!(repos.iter().any(|r| r.name == "c"));
+}
+
+#[test]
+fn a_repository_found_elsewhere_keeps_what_is_set_for_it() {
+    use crate::secrets::{self, Place};
+    let sb = crate::git::testutil::Sandbox::new();
+    let core = &sb.state;
+    let [old, new] = ["work/b", "moved"].map(|p| sb.path(p));
+    for repo in [&old, &new] {
+        std::fs::create_dir_all(repo).unwrap();
+        sb.git(repo, &["init", "-q"]);
+        sb.commit(repo, "a.txt", "a", "a");
+    }
+    let [old, new] = [old, new].map(|p| p.display().to_string());
+    let work = sb.path("work").display().to_string();
+    let (ws, _) = core.add_folder_in(None, work, false).unwrap();
+    crate::knowledge::set_read_only(core, &ws, old.clone(), true).unwrap();
+    core.set_repo_account(old.clone(), Some("acc".into()))
         .unwrap();
-    assert!(
-        repos
-            .iter()
-            .find(|r| r.path == moved_str)
-            .unwrap()
-            .read_only
-    );
-    assert!(!repos.iter().any(|r| r.path == old_str));
-    let saved = sb.state.get_settings();
-    assert_eq!(
-        saved.repo_accounts.get(&moved_str).map(String::as_str),
-        Some("acc-1")
-    );
-    assert!(!saved.repo_accounts.contains_key(&old_str));
-    assert_eq!(
-        saved
-            .forge_accounts
-            .get(&moved_str)
-            .and_then(|h| h.get("gitlab.example"))
-            .map(String::as_str),
-        Some("fg-1")
-    );
-    assert!(!saved.forge_accounts.contains_key(&old_str));
-    assert_eq!(
-        saved.mr_remotes.get(&moved_str).map(String::as_str),
-        Some("upstream")
-    );
-    assert!(!saved.mr_remotes.contains_key(&old_str));
-    let eff = repo_defaults::effective(&saved, &ws, &moved_str);
-    assert!(eff.fetch.is_own() && !eff.fetch.value);
+    core.set_forge_account(old.clone(), "forge.test".into(), Some("bot".into()))
+        .unwrap();
+    core.set_mr_remote(old.clone(), Some("upstream".into()))
+        .unwrap();
+    let fetch = repo_defaults::ExceptionEdit::Fetch(Some(false));
+    repo_defaults::edit_exception(core, &ws, &old, fetch).unwrap();
+    let place = |path: &str| Place::Repository(ws.clone(), path.into());
+    let vars = [("KEY".to_owned(), "value".to_owned())];
+    secrets::save_in(core, &place(&old), "dev", &vars, true).unwrap();
+
+    let repos = core
+        .relocate_repo(ws.clone(), old.clone(), new.clone())
+        .unwrap();
+    let listed: Vec<_> = repos.iter().map(|r| (&r.path, r.read_only)).collect();
+    assert_eq!(listed, [(&new, true)]);
+    let now = core.get_settings();
+    assert_eq!(now.repo_accounts[&new], "acc");
+    assert_eq!(now.forge_accounts[&new]["forge.test"], "bot");
+    assert_eq!(now.mr_remotes[&new], "upstream");
+    assert!(!repo_defaults::effective(&now, &ws, &new).fetch.value);
+    let kept = secrets::values_for(core, "dev", (&*ws, Path::new(&new))).unwrap();
+    assert_eq!(kept, vars);
 }

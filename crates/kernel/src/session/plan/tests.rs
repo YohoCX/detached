@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use detached_core::adapters::CLAUDE;
-use detached_core::backend::{Kind, Mode, Setting, Spec};
+use detached_core::backend::{self, Kind, Mode, Prompt, Setting, Spec, SteerAck, SteerOutcome};
 use detached_core::chat_settings::Preset;
 use detached_core::git::runner::{Kind as Git, out};
 use detached_core::sessions;
@@ -223,6 +223,90 @@ fn a_question_waits_for_the_lead_alone(cx: &mut TestAppContext) {
     );
     m.until(1, TaskState::Done, cx);
     assert!(m.has("paint"));
+}
+
+/// An agent that takes no message into its turn.
+struct Refuses(Box<dyn backend::Session>);
+
+impl backend::Session for Refuses {
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        self.0.process_tree()
+    }
+    fn prompt(&self, prompt: &Prompt) -> detached_core::error::Result<()> {
+        self.0.prompt(prompt)
+    }
+    fn steer(&self, _: &Prompt, ack: SteerAck) -> detached_core::error::Result<bool> {
+        ack(SteerOutcome::Rejected);
+        Ok(true)
+    }
+    fn cancel(&self) {
+        self.0.cancel();
+    }
+    fn kill(&self) {
+        self.0.kill();
+    }
+    fn set_with_ack(
+        &self,
+        setting: Setting,
+        ack: Option<backend::SettingAck>,
+    ) -> detached_core::error::Result<()> {
+        self.0.set_with_ack(setting, ack)
+    }
+    fn stop_task(&self, id: &str) {
+        self.0.stop_task(id);
+    }
+}
+
+/// The worker of task 1 once its turn runs.
+fn worker_at_work(m: &Mission, cx: &mut TestAppContext) -> Entity<Session> {
+    let worker = |cx: &App| {
+        let run = plans(cx).runs.get(&(m.owner.1.clone(), 1))?;
+        let worker = run.worker.as_ref()?.upgrade()?;
+        worker.read(cx).turn_at().is_some().then_some(worker)
+    };
+    wait_until(cx, |cx| worker(cx).is_some());
+    cx.read(worker).unwrap()
+}
+
+#[gpui::test]
+fn a_note_that_a_running_worker_does_not_take_goes_in_its_next_turn(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let script = "wait go; write one 1; commit one; report-step One";
+    m.track(json!({"items": [item("Paint", "one", script)]}), cx);
+    let worker = worker_at_work(&m, cx);
+    worker.update(cx, |s, _| {
+        let open = s.open.take().unwrap();
+        s.open = Some(Box::new(Refuses(open)));
+    });
+    let note = "fake: write two 2; commit two; report-step Two";
+    m.track(json!({"items": [{"id": 1, "note": note}]}), cx);
+    cx.run_until_parked();
+    m.release("go");
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("one") && m.has("two"));
+}
+
+#[gpui::test]
+fn a_worker_gets_each_note_once(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let ask = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    m.track(json!({"items": [item("Paint", "paint", &ask)]}), cx);
+    wait_until(cx, |cx| m.woken("Red or blue?", cx) == 1);
+    let note = |note: &str| json!({"items": [{"id": 1, "note": note}]});
+    m.track(note("fake: wait go; write paint blue; commit p"), cx);
+    let worker = worker_at_work(&m, cx);
+    m.track(note("fake: write more 1; commit m; report-step Blue"), cx);
+    let said = |worker: &Entity<Session>, text: &str, cx: &App| {
+        let items = worker.read(cx).items.iter();
+        items
+            .filter(|i| matches!(i, Item::User(said) if said.contains(text)))
+            .count()
+    };
+    m.release("go");
+    wait_until(cx, |cx| said(&worker, "write more", cx) == 1);
+    assert_eq!(cx.read(|cx| said(&worker, "write paint", cx)), 1);
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("paint") && m.has("more"));
 }
 
 #[gpui::test]

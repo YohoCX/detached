@@ -366,12 +366,9 @@ mod tests {
         );
         assert_eq!(root.symlink_metadata().unwrap().mode() & 0o077, 0);
 
-        let staged = stage(ShellScripts {
-            zsh: "# canonical-test-zsh\n",
-            bash: "# canonical-test-bash\n",
-            fish: "# canonical-test-fish\n",
-        })
-        .unwrap();
+        // Another run of the tests removes a folder of the same scripts.
+        let zsh = Box::leak(format!("# {}\n", std::process::id()).into_boxed_str());
+        let staged = stage(ShellScripts { zsh, ..scripts }).unwrap();
         assert_eq!(staged, staged.canonicalize().unwrap());
         let _ = fs::remove_dir_all(&staged);
     }

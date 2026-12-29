@@ -12,7 +12,8 @@ use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::chat::{
-    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, OpenChat,
+    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, Earlier, HistoryEdit,
+    OpenChat,
 };
 use super::council::{CouncilAction, CouncilRef};
 use super::files::{FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
@@ -121,6 +122,9 @@ pub enum Call {
     },
     Skills {
         repo: Option<String>,
+    },
+    Docs {
+        repo: String,
     },
     Plugins,
     PluginCatalog {
@@ -413,6 +417,7 @@ impl Call {
     /// The first level of `Version` that knows the call.
     pub(super) fn level(&self) -> u32 {
         match self {
+            Self::Docs { .. } | Self::EditWorkspace(WorkspaceEdit::Relocate { .. }) => 2,
             Self::CouncilAction {
                 action: CouncilAction::Seen,
                 ..
@@ -421,7 +426,6 @@ impl Call {
                 WorksetQuery::Models | WorksetQuery::Plan(_) | WorksetQuery::Load(_),
             )
             | Self::OpenChat(OpenChat::Tab { .. })
-            | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
             | Self::OwnCommits { .. } => 1,
             Self::EditSettings(edit) => edit.level(),
             _ => 0,
@@ -454,6 +458,7 @@ impl Call {
                 | Self::SessionsForMr { .. }
                 | Self::ReadSettings { .. }
                 | Self::Skills { .. }
+                | Self::Docs { .. }
                 | Self::Plugins
                 | Self::PluginCatalog { .. }
                 | Self::PluginRows(_)
@@ -618,6 +623,7 @@ pub(crate) enum Reply {
     WorktreeRecipe(Option<WorktreeRecipe>),
     SettingsPage(Box<SettingsPage>),
     Skills(detached_core::skills::Skills),
+    Docs(detached_core::docs::Docs),
     Plugins(Vec<detached_core::plugins::Plugin>),
     PluginCatalog(Option<detached_core::plugins::catalog::Catalog>),
     PluginRows(Vec<detached_core::plugins::Row>),
@@ -664,6 +670,7 @@ pub(crate) enum Reply {
     Limits(detached_core::limits::Snapshot),
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
+    ChatGone(Earlier),
     ChatHistory(Vec<detached_core::backend::Past>),
     PromptReceipt(Option<crate::session::PromptState>),
     ChatArchive(ArchiveHistory),

@@ -84,19 +84,13 @@ fn the_way_of_working_says_whether_a_chat_waits(cx: &mut TestAppContext) {
         chat.update(cx, |c, cx| c.set(Setting::Mode(mode.as_str().into()), cx))
             .unwrap();
     };
-    let returned = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-    let seen = returned.clone();
-    cx.update(|cx| {
-        cx.subscribe(&chat, move |_, back: &crate::chat::Returned, _| {
-            *seen.borrow_mut() = back.0.text.clone();
-        })
-        .detach();
-    });
+    chat.update(cx, |c, _| c.has_box = true);
     way(&chat, Mode::Ask, cx);
     cx.run_until_parked();
     assert!(!waits(&chat, cx) && !chat.read_with(cx, |c, cx| c.busy(cx)));
     assert_eq!(cx.read(|cx| out_until(&chat, cx)), Some(until));
-    assert_eq!(*returned.borrow(), "say later");
+    let back = chat.update(cx, |c, cx| c.take_returned(cx)).unwrap();
+    assert_eq!(back.text, "say later");
     way(&chat, Mode::Auto, cx);
     assert!(waits(&chat, cx));
 }
