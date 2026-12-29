@@ -32,6 +32,7 @@ pub fn keep<'a>(
     if environment.is_empty() && to != Keep::Once {
         return Err(Error::Other("Choose an environment first".into()));
     }
+    let mut left = Ok(());
     match to {
         Keep::File => save_to_file(state, at, environment, (name, value))?,
         Keep::Secret => {
@@ -44,7 +45,7 @@ pub fn keep<'a>(
                 (Some((ws, repo)), _) => Place::Repository(ws, repo),
             };
             secrets::change(state, &place, environment, &set, &[])?;
-            take_from_files(state, at.path, environment, name)?;
+            left = take_from_files(state, at.path, environment, name);
         }
         Keep::Once => {}
     }
@@ -52,32 +53,36 @@ pub fn keep<'a>(
     let once = (to == Keep::Once).then_some(value);
     let repo = env::repo_key(state, at.path);
     (state.plugin_files).keep_once(repo, environment, name, once);
-    Ok(())
+    left
 }
 
-/// Takes the plain value of what is a secret from now on out of the files that go into commits.
+/// Takes the plain value of what is a secret from now on out of the files that go into commits, and
+/// fails with where one stays.
 fn take_from_files(state: &AppState, path: &Path, environment: &str, name: &str) -> Result<()> {
+    let mut shared = vec![];
     for dir in dirs_of(path) {
         let file = dir.join(PUBLIC_FILE);
         let stays = |why: String| {
             let file = file.display();
             Error::Other(format!(
-                "`{name}` is kept in Detached, but {file} still has its old value: {why}"
+                "`{name}` is kept in Detached, but {file} still has a value of it: {why}"
             ))
         };
-        let Some((text, _)) = env::read_file(&file).map_err(|e| stays(e.to_string()))? else {
+        let Some((text, json)) = env::read_file(&file).map_err(|e| stays(e.to_string()))? else {
             continue;
         };
-        let Some(left) = without_variable(&text, environment, name) else {
-            continue;
-        };
-        match save_text_in(state, &file, &left, Some(Some(text_version(&text)))) {
-            Ok(TextWrite::Saved(_)) => {}
-            Ok(TextWrite::Conflict(_)) => return Err(stays("it has just changed".into())),
-            Err(e) => return Err(stays(e.to_string())),
+        if let Some(left) = without_variable(&text, environment, name) {
+            match save_text_in(state, &file, &left, Some(Some(text_version(&text)))) {
+                Ok(TextWrite::Saved(_)) => {}
+                Ok(TextWrite::Conflict(_)) => return Err(stays("it has just changed".into())),
+                Err(e) => return Err(stays(e.to_string())),
+            }
+        }
+        if json[env::SHARED_ENV].get(name).is_some() {
+            shared.push(stays("other environments use it from `$shared`".into()));
         }
     }
-    Ok(())
+    shared.into_iter().next().map_or(Ok(()), Err)
 }
 
 /// The folders whose env files `path` reads, from the root of its repository down.

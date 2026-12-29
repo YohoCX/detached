@@ -1208,23 +1208,32 @@ fn a_value_kept_as_a_secret_leaves_the_files_that_are_committed() {
         "{\"dev\": {\"a\": 1, \"token\": \"old\", \"token\": \"older\"}, \"x\": 1}",
     )
     .unwrap();
-    let keep = |name: &str| {
-        let file = sub.join("x.http");
-        keep_variable(
-            &sb.state,
-            &file,
-            Some("dev"),
-            (name, "s3cret"),
-            Keep::Secret,
-        )
-        .unwrap();
+    let try_keep = |name: &str| {
+        let (file, to) = (sub.join("x.http"), Keep::Secret);
+        keep_variable(&sb.state, &file, Some("dev"), (name, "s3cret"), to)
     };
-    keep("token");
+    let keep = |name: &str| try_keep(name).unwrap();
     let text = |dir: &Path| fs::read_to_string(env(dir)).unwrap();
+    let store = sb.state.data_dir.join("secrets");
+    keep("first");
+    fs::write(&store, "broken").unwrap();
+    try_keep("token").unwrap_err();
+    assert_eq!(text(&repo), root);
+    fs::remove_file(&store).unwrap();
+    keep("token");
     assert_eq!(text(&repo), root.replace("\"token\": \"old\",\n    ", ""));
     assert_eq!(text(&sub), "{\"dev\": {\"a\": 1}, \"x\": 1}");
     keep("a");
     assert_eq!(text(&sub), "{\"dev\": {}, \"x\": 1}");
+
+    let shared = "{\"$shared\": {\"key\": \"old\"}, \"dev\": {}}";
+    fs::write(env(&sub), shared).unwrap();
+    let told = try_keep("key").unwrap_err().to_string();
+    assert!(
+        told.contains("is kept in Detached") && told.contains("$shared"),
+        "{told}"
+    );
+    assert_eq!(text(&sub), shared);
 }
 
 #[test]

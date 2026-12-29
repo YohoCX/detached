@@ -17,7 +17,7 @@ pub(super) const PUBLIC_FILE: &str = "http-client.env.json";
 const PRIVATE_FILE: &str = "http-client.private.env.json";
 const IN_STORE: &str = "Kept in Detached";
 const IN_MEMORY: &str = "Until Detached closes";
-const SHARED_ENV: &str = "$shared";
+pub(super) const SHARED_ENV: &str = "$shared";
 const MAX_ENV_FILE_BYTES: u64 = 1 << 20;
 
 #[derive(Default)]
