@@ -498,7 +498,8 @@ mod tests {
             mr_res.update(cx, |r, _| {
                 r.value = Some(crate::forge::Listed::Mrs(vec![mr.clone()]));
             });
-            let pipe_res = crate::forge::pipelines(cx, scope.clone(), &checkout, Some(42), false);
+            let pipe_res =
+                crate::forge::pipelines(cx, scope.clone(), &checkout, Some(42), false, None);
             pipe_res.update(cx, |r, _| {
                 r.value = Some(vec![pipe(PipelineStatus::Running)])
             });

@@ -421,7 +421,7 @@ impl Tasks {
         let wait = waiting_entry(task, cx);
         let row = line(task, list, wait.as_ref(), cx);
         let row = match (wait, &task.by) {
-            (Some(entry), _) => row.on_click(move |_, _, cx| waiting::open(&entry, cx)),
+            (Some(entry), _) => row.on_click(move |_, w, cx| waiting::open(&entry, Some(w), cx)),
             (None, Some(by)) => {
                 let by = by.clone();
                 row.on_click(move |_, _, cx| open_worker(&by, cx))
