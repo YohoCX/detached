@@ -121,16 +121,20 @@ fn rebinding_or_restarting_a_forward_waits_for_the_old_listener_to_close(cx: &mu
     };
     let local_of = |cx: &TestAppContext, r| cx.read(|cx| get(&host_id, r, cx).unwrap().local);
 
+    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let first = free.local_addr().unwrap().port();
+    drop(free);
+
     // Initial bind picks a free local port on both IPv4 and IPv6 loopback.
-    cx.update(|cx| start(host_id.clone(), 18080, 0, false, cx));
-    wait_bound(cx, 18080, "initial forward did not bind");
-    let port = local_of(cx, 18080);
-    let other_remote = if port == 18080 { 18081 } else { 18080 };
+    cx.update(|cx| start(host_id.clone(), first, 0, false, cx));
+    wait_bound(cx, first, "initial forward did not bind");
+    let port = local_of(cx, first);
+    let other_remote = if port == first { first ^ 1 } else { first };
     *probe_free.borrow_mut() = true;
 
     // 1. Stopping one remote and immediately forwarding another on the same local port.
     cx.update(|cx| {
-        stop(&host_id, 18080, cx);
+        stop(&host_id, first, cx);
         start(host_id.clone(), other_remote, port, false, cx);
     });
     wait_bound(cx, other_remote, "replacement forward did not bind");
