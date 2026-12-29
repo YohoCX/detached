@@ -44,11 +44,13 @@ fn open(
 }
 
 fn group(ids: &[&str], wake: &[&str], cx: &mut TestAppContext) {
-    cx.update(|cx| {
+    let done = cx.update(|cx| {
         ids.iter()
             .for_each(|id| join(cx, id, Some("Group 1".into())));
         wake.iter().for_each(|id| set_wake(cx, id, true));
+        written(cx)
     });
+    finish(cx, done);
 }
 
 fn send(to: &str, text: &str) -> String {
