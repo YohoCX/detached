@@ -3,7 +3,6 @@
 use gpui_kit::test::TestWindowExt;
 
 use crate::hand::{Place, everywhere};
-use crate::machines::comes_home;
 use crate::work::{begins_over, begins_to};
 
 const WORDS: &str = "Retry payments\nfake: say Payments wait";
@@ -132,7 +131,7 @@ everywhere!(what_is_typed_and_waits_outlives_the_app, |place| {
 });
 
 #[test]
-fn a_file_goes_though_its_chat_was_left_as_it_was_read() {
+fn a_file_goes_though_its_machine_began_anew_as_it_was_read() {
     let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
     me.sees("Payments wait");
     let notes = me.sb.path("notes.txt");
@@ -140,10 +139,9 @@ fn a_file_goes_though_its_chat_was_left_as_it_was_read() {
     let busy = me.has_no_free_thread();
     me.pastes_files(&[notes]);
     me.sees("notes.txt");
-    comes_home(me);
+    me.starts_anew_there();
     drop(busy);
-    me.press("Open");
-    me.goes_to("Retry payments");
+    me.sees("Payments wait");
     me.says("Look\nfake: parts");
     me.hears("text,text,text");
 }

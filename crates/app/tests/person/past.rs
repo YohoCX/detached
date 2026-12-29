@@ -301,7 +301,7 @@ fn old_chats_go_for_good_though_another_workspace_is_opened() {
     });
     let opens = |me: &mut Person| {
         me.goes_to("History");
-        me.press_by("Repository", "More");
+        me.press_by("Search or run a command", "More");
         me.press("Chats without a mission");
     };
     opens(me);
