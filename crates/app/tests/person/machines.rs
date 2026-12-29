@@ -608,3 +608,22 @@ fn a_page_opened_while_its_machine_is_away_is_read_when_it_is_back() {
         me.sees_no("Home cannot be reached now");
     }
 }
+
+#[test]
+fn finished_work_is_not_listed_when_a_machine_goes_offline() {
+    let words = "Send letters\nfake: wait go; say Sent";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.sees("Thinking");
+    me.loses_the_line();
+    me.sees("Reconnecting to Home");
+    me.has_the_line_again();
+    me.sees_no("Reconnecting to Home");
+    std::fs::write(me.sb.path("claude/go"), "").unwrap();
+    me.hears("Sent");
+    me.sees_no("Thinking");
+    me.stands_still();
+    me.loses_the_line();
+    me.waits(60);
+    me.sees("Home is unreachable");
+    assert_eq!(me.stands_still().times("What was running there"), 0);
+}

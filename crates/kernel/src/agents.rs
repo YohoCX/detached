@@ -163,26 +163,22 @@ fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
         let setting = config.cli.get(p.id).map(String::as_str);
         let mut limits_updated = false;
         let cli = adapters::find_cli(p, setting, &env).map(|path| {
-            if !config.shows(p) {
-                return CliInfo {
-                    path,
-                    version: None,
-                    login: LoginStatus::Unknown,
-                };
-            }
-            let version = core.cli_version(p, &path, &env, None, fresh).ok();
-            let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
-                let (status, limits) = adapters::login_probe(p, &path, &env);
-                if !limits.is_empty() {
-                    let preset = detached_core::chat_settings::Preset::read(&settings);
-                    let account = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
-                    let _ = detached_core::limits::select(core, p.id, account);
-                    if detached_core::limits::record(core, p.id, account, &limits).is_ok() {
-                        limits_updated = true;
+            let (version, login) = if !config.shows(p) {
+                (None, LoginStatus::Unknown)
+            } else {
+                let version = core.cli_version(p, &path, &env, None, fresh).ok();
+                let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
+                    let (status, limits) = adapters::login_probe(p, &path, &env);
+                    if !limits.is_empty() {
+                        let preset = Preset::read(&settings);
+                        let account = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
+                        let _ = limits::select(core, p.id, account);
+                        limits_updated |= limits::record(core, p.id, account, &limits).is_ok();
                     }
-                }
-                status
-            });
+                    status
+                });
+                (version, login)
+            };
             CliInfo {
                 path,
                 version,
@@ -194,27 +190,16 @@ fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
         });
         ((installed, cli), limits_updated)
     };
-    let probe_ref = &probe;
+    let probe = &probe;
     let results: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = PROVIDERS
-            .iter()
-            .map(|&p| scope.spawn(move || probe_ref(p)))
-            .collect();
+        let handles = PROVIDERS.map(|p| scope.spawn(move || probe(p)));
         handles
             .into_iter()
-            .map(|h| match h.join() {
-                Ok(row) => row,
-                Err(panic) => std::panic::resume_unwind(panic),
-            })
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
             .collect()
     });
-    let mut rows = Vec::with_capacity(results.len());
-    let mut limits_updated = false;
-    for (row, updated) in results {
-        rows.push(row);
-        limits_updated |= updated;
-    }
-    (rows, limits_updated)
+    let (rows, updated): (Vec<_>, Vec<_>) = results.into_iter().unzip();
+    (rows, updated.into_iter().any(|u| u))
 }
 
 impl Agents {
@@ -297,10 +282,24 @@ impl Agents {
         newest.into_iter().next()
     }
 
-    fn apply(&mut self, rows: Scan, puts: usize) {
+    fn apply(&mut self, rows: Scan, puts: usize, probe: Option<&'static Provider>, cx: &App) {
+        let was_loaded = self.loaded;
         self.loaded = true;
         let (installed, clis): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        (self.rows.iter_mut().zip(clis)).for_each(|(row, cli)| row.cli = cli);
+        fn ready(c: Option<&CliInfo>) -> Option<&CliInfo> {
+            c.filter(|c| c.version.is_some() && c.login != LoginStatus::LoggedOut)
+        }
+        for (row, cli) in self.rows.iter_mut().zip(clis) {
+            let was = std::mem::replace(&mut row.cli, cli);
+            let became = was_loaded
+                && ready(row.cli.as_ref()).is_some_and(|now| {
+                    ready(was.as_ref())
+                        .is_none_or(|w| w.path != now.path || w.version != now.version)
+                });
+            if became || probe.is_some_and(|p| p.id == row.provider.id) {
+                crate::session::probe::start_provider(cx, row.provider).detach();
+            }
+        }
         self.found(installed, puts);
     }
 
@@ -344,7 +343,7 @@ impl Agents {
             let (scan, limits_updated, stored) = done.await;
             this.update(cx, |a, cx| {
                 a.loading = false;
-                a.apply(scan, puts);
+                a.apply(scan, puts, None, cx);
                 if a.catalog.is_none() {
                     a.catalog = stored;
                 }
@@ -500,6 +499,7 @@ impl Agents {
 
     fn save(
         &mut self,
+        probe: Option<&'static Provider>,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Config) + Send + 'static,
     ) -> Task<Result<Reply>> {
@@ -517,7 +517,7 @@ impl Agents {
                 this.update(cx, |a, cx| {
                     let result = match done {
                         Ok((scan, limits_updated)) => {
-                            a.apply(scan, puts);
+                            a.apply(scan, puts, probe, cx);
                             if limits_updated {
                                 crate::invalidate::limits_changed(cx);
                             }
@@ -589,22 +589,23 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
                 }
                 Edit::Rollback(id) => agents.rollback(provider(&id)?.id, cx),
                 Edit::Cli(id, path) => {
-                    let id = provider(&id)?.id;
-                    return Ok(agents.save(cx, move |config| {
-                        if path.trim().is_empty() {
-                            config.cli.remove(id);
+                    let p = provider(&id)?;
+                    return Ok(agents.save(Some(p), cx, move |config| {
+                        let path = path.trim();
+                        if path.is_empty() {
+                            config.cli.remove(p.id);
                         } else {
-                            config.cli.insert(id.into(), path.trim().into());
+                            config.cli.insert(p.id.into(), path.into());
                         }
                     }));
                 }
                 Edit::Enabled(id, on) => {
-                    let provider = provider(&id)?;
-                    return Ok(agents.save(cx, move |config| config.set_enabled(provider, on)));
+                    let p = provider(&id)?;
+                    return Ok(agents.save(on.then_some(p), cx, move |c| c.set_enabled(p, on)));
                 }
                 Edit::AltAdapter(id, on) => {
-                    let provider = provider(&id)?;
-                    return Ok(agents.save(cx, move |config| config.set_alt_adapter(provider, on)));
+                    let p = provider(&id)?;
+                    return Ok(agents.save(Some(p), cx, move |c| c.set_alt_adapter(p, on)));
                 }
                 Edit::KeepAwake(mode) => {
                     let core = crate::core(cx).clone();

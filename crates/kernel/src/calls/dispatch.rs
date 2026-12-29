@@ -57,8 +57,8 @@ pub(super) fn dispatch_write(
             })
         }
         Call::EditFinish(edit) => {
-            let core = crate::core(cx).clone();
-            let workspace = scope.workspace.clone();
+            let (core, workspace) = (crate::core(cx).clone(), scope.workspace.clone());
+            let notify = !matches!(edit, detached_core::sessions::finish::Edit::Begin { .. });
             let done = blocking::run(cx, move || {
                 detached_core::sessions::finish::edit(&core, &workspace, edit)
             });
@@ -68,8 +68,8 @@ pub(super) fn dispatch_write(
                 || Err(crate::app_closed()),
                 async move |cx| {
                     let record = done.await?;
-                    if record.completed.is_some() {
-                        cx.update(|cx| crate::hooks::finish_completed(&ws, &record, cx));
+                    if notify || record.completed.is_some() {
+                        cx.update(|cx| finish_saved(&ws, &record, cx));
                     }
                     Ok(Reply::FinishRecord(record))
                 },
@@ -150,6 +150,13 @@ pub(super) fn dispatch_write(
         }
         _ => unreachable!("a write call was checked before dispatch"),
     }
+}
+
+fn finish_saved(ws: &str, record: &detached_core::sessions::finish::Record, cx: &mut App) {
+    if record.completed.is_some() {
+        crate::hooks::finish_completed(ws, record, cx);
+    }
+    crate::session::history_changed(cx);
 }
 
 fn edit_sharing(

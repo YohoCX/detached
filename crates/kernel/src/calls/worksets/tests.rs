@@ -503,3 +503,128 @@ fn a_connected_host_sends_its_ledger_and_usage_and_erases_a_line(cx: &mut TestAp
     executor.block_test(erase).unwrap();
     assert_eq!(ids(cx), [live.id]);
 }
+
+#[gpui::test]
+fn adopt_rename_and_finish_record_invalidate_history_resources(cx: &mut TestAppContext) {
+    use crate::resource::{self, Interest, On};
+
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let tree = sb.path("topic").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "topic", &tree]);
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let scope = Scope::local(ws);
+    let exec = cx.foreground_executor().clone();
+
+    let (ledger, notes) = cx.update(|cx| {
+        let on = vec![On::ChatHistory];
+        let l = resource::named_for_view(
+            cx,
+            scope.clone(),
+            "ledger".into(),
+            session::history_policy(),
+            on.clone(),
+            |s, cx| s.ledger(cx),
+        );
+        let n = resource::named_for_view(
+            cx,
+            scope.clone(),
+            "work.history".into(),
+            session::history_policy(),
+            on,
+            |s, cx| s.work_history(cx),
+        );
+        (Interest::new(l, cx), Interest::new(n, cx))
+    });
+    wait_until(cx, |cx| {
+        ledger.loaded(cx).is_some() && notes.loaded(cx).is_some()
+    });
+
+    let edit = |cx: &TestAppContext, edit| {
+        exec.block_test(cx.read(|cx| scope.edit_session(cx, edit)))
+            .unwrap()
+    };
+    let set = edit(
+        cx,
+        EditSession::Adopt {
+            name: "First".into(),
+            paths: vec![tree],
+        },
+    )
+    .unwrap();
+    wait_until(cx, |cx| {
+        ledger
+            .read(cx)
+            .value
+            .as_ref()
+            .is_some_and(|lines| lines.iter().any(|l| l.id == set.id && l.name == "First"))
+    });
+
+    edit(
+        cx,
+        EditSession::Rename {
+            id: set.id.clone(),
+            name: "Renamed".into(),
+        },
+    );
+    wait_until(cx, |cx| {
+        ledger
+            .read(cx)
+            .value
+            .as_ref()
+            .is_some_and(|lines| lines.iter().any(|l| l.id == set.id && l.name == "Renamed"))
+    });
+
+    let job = finish::Job::Archive {
+        session: set.id.clone(),
+        name: "Renamed".into(),
+    };
+    let finish_edit = |cx: &TestAppContext, edit| {
+        exec.block_test(cx.read(|cx| scope.edit_finish(cx, edit)))
+            .unwrap()
+    };
+    let rec = finish_edit(
+        cx,
+        finish::Edit::Begin {
+            target: finish::Target::Session(set.id.clone()),
+            summary: finish::Summary {
+                outcome: "Shipped it".into(),
+                ..Default::default()
+            },
+            jobs: vec![job.clone()],
+        },
+    );
+    edit(cx, EditSession::Archive(set.id.clone()));
+    wait_until(cx, |cx| {
+        let r = notes.read(cx);
+        !r.loading()
+            && r.value
+                .as_ref()
+                .is_some_and(|all| all.iter().any(|r| r.id == rec.id))
+    });
+    finish_edit(
+        cx,
+        finish::Edit::Record {
+            id: rec.id.clone(),
+            key: job.key(),
+            outcome: finish::Outcome::Confirmed("Archived".into()),
+        },
+    );
+    wait_until(cx, |cx| {
+        notes.read(cx).value.as_ref().is_some_and(|all| {
+            all.iter().any(|r| {
+                r.id == rec.id
+                    && matches!(
+                        r.results.get(&job.key()),
+                        Some(finish::Outcome::Confirmed(_))
+                    )
+            })
+        })
+    });
+}

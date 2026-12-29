@@ -59,7 +59,7 @@ fn rollout(id: &str) -> String {
 }
 
 /// A past chat of Codex in the folder `at`; a later one has a greater `n`.
-fn said(sb: &Sandbox, n: u64, at: &Path, words: &str) -> String {
+pub(crate) fn said(sb: &Sandbox, n: u64, at: &Path, words: &str) -> String {
     let id = format!("00000000-0000-0000-0000-{n:012}");
     let file = sb.path(&format!("codex/archived_sessions/{}", rollout(&id)));
     let meta = json!({"type": "session_meta", "payload": {"cwd": at}});

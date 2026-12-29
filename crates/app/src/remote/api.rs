@@ -410,7 +410,7 @@ pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
         hosts.removed.insert(host_id.to_owned());
         if let Some(rec) = hosts.entries.remove(host_id) {
             let links = rec.links.iter();
-            scopes.extend(links.map(|(link, _)| link.read(cx).scope().id().clone()));
+            scopes.extend(links.map(|(link, _, _)| link.read(cx).scope().id().clone()));
         }
         cx.notify();
     });

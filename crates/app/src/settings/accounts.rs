@@ -13,6 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 use kernel::calls::{JiraEdit, Scope, ScopeId, SettingsEdit, SettingsPage};
+use kernel::remote::{LinkState, Remote};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -162,9 +163,14 @@ pub(super) fn register(cx: &mut App) {
 fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let scope = Workspace::get(cx).scope().clone();
-        if let Some(settings) = Settings::entity_in(cx, scope.id()) {
-            cx.observe(&settings, |page: &mut Page, _, cx| page.reload(cx))
-                .detach();
+        Settings::observe_shown(cx, |page: &mut Page, cx| page.reload(cx)).detach();
+        if let Some(remote) = Remote::get(scope.id(), cx) {
+            cx.observe(&remote, |page: &mut Page, remote, cx| {
+                if remote.read(cx).state() == &LinkState::Online {
+                    page.reload(cx);
+                }
+            })
+            .detach();
         }
         let focus = cx.focus_handle();
         cx.observe_window_activation(window, |page: &mut Page, window, cx| {

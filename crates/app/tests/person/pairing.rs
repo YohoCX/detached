@@ -225,3 +225,76 @@ fn history_keeps_the_missions_of_a_machine_that_is_off() {
     lets_in(me, true);
     me.hears("Rounded");
 }
+
+#[test]
+fn offline_remote_worktree_mission_loads_its_chats_after_reconnect() {
+    let mut me = Person::by_a_new_computer(|sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let (_, tree) = crate::past::past(sb, "api");
+        crate::past::said(sb, 1, &tree, "How do we ship it?");
+
+        let other_dir = sb.path("other");
+        std::fs::create_dir(&other_dir).unwrap();
+        let web = other_dir.join("web");
+        std::fs::rename(common::pushed(sb, "web"), &web).unwrap();
+        let other = detached_core::api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        detached_core::api::add_folder(
+            &sb.state,
+            Some(other.clone()),
+            other_dir.display().to_string(),
+        )
+        .unwrap();
+        let web_tree = sb.path("trees/web");
+        let at = web_tree.display().to_string();
+        sb.git(&web, &["worktree", "add", "-qb", "topic-web", &at]);
+        let set = detached_core::sessions::adopt(&sb.state, &other, "web work", &[at]).unwrap();
+        detached_core::sessions::archive(&sb.state, &other, &set.id).unwrap();
+        crate::past::said(sb, 2, &web_tree, "In another workspace");
+    });
+    let me = &mut me;
+    me.over_there(|me| {
+        me.goes_to("Machines");
+        me.press("Connect a machine");
+        me.press("Let one connect to this computer");
+        me.sees("Other computers cannot connect to it now");
+        me.press("Let them in");
+        me.press("Copy the code");
+        me.key("escape");
+    });
+    let first = code(me);
+    gives(me, &first);
+    agree(me);
+    me.goes_to("History");
+    me.sees("api work");
+    me.sees("web work");
+    lets_in(me, false);
+    me.sees("Not connected: ");
+    me.cx.update(|_, cx| {
+        kernel::core(cx)
+            .change_block::<serde_json::Value>("remote_hosts", |hosts| {
+                if let Some(map) = hosts.as_object_mut() {
+                    for host in map.values_mut() {
+                        if let Some(obj) = host.as_object_mut() {
+                            obj.remove("workspaces");
+                        }
+                    }
+                }
+            })
+            .unwrap();
+    });
+    restarts(me);
+    me.goes_to("History");
+    me.sees("Not connected: ");
+    me.press("web work");
+    assert_eq!(me.stands_still().times("another workspace"), 0);
+    me.sees("is not connected, so its chats cannot be read now");
+    me.press("Back");
+    me.press("api work");
+    me.sees("is not connected, so its chats cannot be read now");
+    lets_in(me, true);
+    me.sees("How do we ship it?");
+    me.press("Back");
+    me.press("web work");
+    me.sees("In another workspace");
+}

@@ -255,3 +255,101 @@ fn an_agent_that_is_off_is_found_and_not_run(cx: &mut TestAppContext) {
         assert_eq!((&found.path, &found.version), (&cli, &None));
     });
 }
+
+#[gpui::test]
+fn enabling_changing_cli_installing_or_switching_backend_probes_the_agent(cx: &mut TestAppContext) {
+    use detached_core::adapters::ANTIGRAVITY;
+
+    use crate::calls::Scope;
+
+    let claude_fake = detached_core::testutil::claude::fake();
+    let codex_fake = detached_core::testutil::codex::fake();
+    let acp_fake = detached_acp::testutil::fake();
+    let f = crate::session::tests::boot_on(cx, &acp_fake, &[], &ANTIGRAVITY, |core| {
+        let codex_home = core.data_dir.join("codex-home");
+        let claude_cfg = core.data_dir.join("claude-config");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::create_dir_all(&claude_cfg).unwrap();
+        let mut env = core.env.write().unwrap();
+        env.vars
+            .retain(|(k, _)| k != "CODEX_HOME" && k != "CLAUDE_CONFIG_DIR");
+        env.vars
+            .push(("CODEX_HOME".into(), codex_home.display().to_string()));
+        env.vars
+            .push(("CLAUDE_CONFIG_DIR".into(), claude_cfg.display().to_string()));
+        drop(env);
+        let config = Config {
+            claude: false,
+            codex: true,
+            antigravity: false,
+            cli: [
+                (ANTIGRAVITY.id.into(), acp_fake.display().to_string()),
+                (CODEX.id.into(), "/nowhere/codex".into()),
+                (CLAUDE.id.into(), "/nowhere/claude".into()),
+            ]
+            .into(),
+            ..Config::default()
+        };
+        core.set_block(BLOCK, config).unwrap();
+    });
+    cx.executor().allow_parking();
+    let scope = Scope::local(String::new());
+    let foreground = cx.foreground_executor().clone();
+    let edit = |cx: &mut TestAppContext, edit: Edit| {
+        let task = cx.read(|cx| scope.edit_agents(cx, edit));
+        foreground.block_test(task).unwrap();
+    };
+    let choices = |id: &'static str, cx: &App| {
+        Preset::read(&crate::core(cx).get_settings())
+            .providers
+            .get(id)
+            .cloned()
+    };
+
+    edit(cx, Edit::Enabled(ANTIGRAVITY.id.into(), true));
+    wait_until(cx, |cx| {
+        choices(ANTIGRAVITY.id, cx)
+            .is_some_and(|c| c.models.iter().any(|m| m.value == "gemini-4-neon"))
+    });
+
+    edit(
+        cx,
+        Edit::Cli(CODEX.id.into(), codex_fake.display().to_string()),
+    );
+    wait_until(cx, |cx| {
+        choices(CODEX.id, cx)
+            .is_some_and(|c| c.cli.as_deref() == Some("0.166.0") && !c.models.is_empty())
+    });
+
+    detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &acp_fake, "1.0.0");
+    edit(cx, Edit::AltAdapter(CODEX.id.into(), true));
+    wait_until(cx, |cx| {
+        choices(CODEX.id, cx).is_some_and(|c| {
+            c.cli.as_deref() == Some("0.166.0:1.0.0")
+                && c.commands
+                    .as_ref()
+                    .is_some_and(|cmds| cmds.iter().any(|cmd| cmd.name == "compact"))
+        })
+    });
+
+    let installed_claude = f
+        .dir
+        .path()
+        .join(format!("claude-cli{}", std::env::consts::EXE_SUFFIX));
+    edit(
+        cx,
+        Edit::Cli(CLAUDE.id.into(), installed_claude.display().to_string()),
+    );
+    edit(cx, Edit::Enabled(CLAUDE.id.into(), true));
+    edit(cx, Edit::Scan);
+    wait_until(cx, |cx| {
+        let a = Agents::global(cx).read(cx);
+        a.loaded() && !a.loading
+    });
+    assert!(cx.read(|cx| choices(CLAUDE.id, cx).is_none_or(|c| c.models.is_empty())));
+    std::fs::copy(&claude_fake, &installed_claude).unwrap();
+    edit(cx, Edit::Scan);
+    wait_until(cx, |cx| {
+        choices(CLAUDE.id, cx).is_some_and(|c| !c.models.is_empty())
+    });
+}

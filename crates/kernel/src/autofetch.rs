@@ -171,22 +171,7 @@ fn finish(scope: &ScopeId, repo: &str, result: Result<Option<pull::AutoFetch>>, 
     if !moved {
         return;
     }
-    let w = Workspace::get(cx);
-    let family = w.listed_repos_in(scope).find(|r| r.path == repo);
-    let key = w.path_key_in(
-        scope,
-        family
-            .and_then(|r| r.worktree_of.as_deref())
-            .unwrap_or(repo),
-    );
-    let paths: Vec<_> = w
-        .listed_repos_in(scope)
-        .filter(|r| w.path_key_in(scope, r.worktree_of.as_deref().unwrap_or(&r.path)) == key)
-        .map(|r| r.path.clone())
-        .collect();
-    for path in paths {
-        crate::invalidate::fetched(cx, scope, &path);
-    }
+    crate::invalidate::fetched_family(cx, scope, repo);
 }
 
 #[cfg(test)]

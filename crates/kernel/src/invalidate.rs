@@ -205,6 +205,52 @@ pub(crate) fn fetched(cx: &mut App, scope: &ScopeId, repo: &str) {
     publish(cx, scope, [On::Fetched(repo.into())].into());
 }
 
+pub(crate) fn fetched_family(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let w = Workspace::get(cx);
+    let path = w.path_key_in(scope, repo);
+    let main = w
+        .listed_repos_in(scope)
+        .find(|r| w.path_key_in(scope, &r.path) == path)
+        .and_then(|r| r.worktree_of.as_deref())
+        .or_else(|| {
+            w.sessions_in(scope)
+                .iter()
+                .flat_map(|s| &s.members)
+                .find(|m| w.path_key_in(scope, &m.path) == path)
+                .map(|m| m.repo.as_str())
+        });
+    let key = w.path_key_in(scope, main.unwrap_or(path));
+    let mut paths: Vec<_> = w
+        .listed_repos_in(scope)
+        .filter(|r| w.path_key_in(scope, r.worktree_of.as_deref().unwrap_or(&r.path)) == key)
+        .map(|r| r.path.clone())
+        .collect();
+    let mut seen: HashSet<_> = paths
+        .iter()
+        .map(|p| w.path_key_in(scope, p).to_owned())
+        .collect();
+    if paths.is_empty() {
+        seen.insert(path.to_owned());
+        paths.push(repo.to_owned());
+    }
+    let extra: Vec<_> = w
+        .sessions_in(scope)
+        .iter()
+        .flat_map(|s| &s.members)
+        .filter(|m| w.path_key_in(scope, &m.repo) == key)
+        .filter(|m| seen.insert(w.path_key_in(scope, &m.path).to_owned()))
+        .map(|m| m.path.clone())
+        .collect();
+    for path in paths {
+        fetched(cx, scope, &path);
+    }
+    for path in extra {
+        let on = On::Fetched(path);
+        resource::input(cx, Input::On(on.clone()));
+        publish(cx, scope, [on].into());
+    }
+}
+
 pub(crate) fn mr_remote(cx: &mut App, repo: String) {
     let path = WatchPath::Repo(repo.clone());
     let on = On::MrRemote(repo);
