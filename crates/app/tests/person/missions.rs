@@ -4,7 +4,7 @@ use std::fs;
 
 use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
-use detached_core::store::{Kind, RepoStore, Scope};
+use detached_core::store::{Kind, RepoStore};
 use detached_core::{api, sessions};
 use detached_forge_fake::Status;
 use kernel::workspace::Workspace;
@@ -238,7 +238,8 @@ everywhere!(
             let wait = format!("while [ -e {} ]; do sleep 0.05; done", held.display());
             fs::write(recipe.join(RECIPE), format!("install = '{wait}'\n")).unwrap();
             let store = RepoStore::open(&sb.state, &web).unwrap();
-            let item = store.item(&sb.state, Kind::Recipes, Scope::Shared, RECIPE);
+            let shared = detached_core::store::Scope::Shared;
+            let item = store.item(&sb.state, Kind::Recipes, shared, RECIPE);
             store.accept(&sb.state, &item.unwrap()).unwrap();
             let other = sb.path("other");
             fs::create_dir(&other).unwrap();
