@@ -105,7 +105,7 @@ everywhere!(
             set["members"][1]["error"] = "The branch is taken".into();
             fs::write(kept.join("manifest.json"), set.to_string()).unwrap();
             let api = topic.repos[0].display().to_string();
-            sb.state.remove_folder(topic.ws.clone(), api).unwrap();
+            sb.state.exclude_repo(topic.ws.clone(), api).unwrap();
             of = Some(topic);
         });
         me.press("Retry payments");
