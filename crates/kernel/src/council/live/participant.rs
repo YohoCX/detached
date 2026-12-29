@@ -137,7 +137,7 @@ impl Council {
             return;
         };
         let read = self.live[i].read;
-        let (state, id, record, failure, items, pulse, mut text) = {
+        let (state, id, record, failure, items, pulse, text) = {
             let s = s.read(cx);
             let new: Vec<Item> = s.items.iter().skip(read).cloned().collect();
             let text = s.items.iter().take(read).rev().find_map(|i| match i {
@@ -167,6 +167,51 @@ impl Council {
             l.sid = Some(id.clone());
             self.pointer(name, &id, cx);
         }
+        let (ended, error) = self.read_items(name, &s, items, text, cx);
+        let Some(i) = self.find(name) else { return };
+        if self.live[i].status != Status::Running {
+            return;
+        }
+        self.record_turn(i, record, cx);
+        if ended {
+            return self.turn_ended(name, failure, cx);
+        }
+        match state {
+            session::State::Idle if !self.live[i].prompted && self.state.paused.is_none() => {
+                let text = self.prompt_text(i, name);
+                let l = &mut self.live[i];
+                (l.prompted, l.briefed, l.restart, l.last) = (true, true, false, now);
+                s.update(cx, |s, cx| s.prompt(text, cx));
+            }
+            session::State::Idle if self.live[i].prompted && failure.is_none() => {
+                self.fail(name, prompt_cause(error, s.read(cx)), cx);
+            }
+            session::State::Ended(end) => {
+                let cause = match end {
+                    session::End::Crashed(e) => e,
+                    session::End::Trust => "Its tree's agent settings changed.".into(),
+                    session::End::Failed(e) => {
+                        // A resume that cannot start starts over with the brief.
+                        let l = &mut self.live[i];
+                        l.restart |= l.briefed && !l.prompted && l.sid.is_some();
+                        e
+                    }
+                    session::End::Closed | session::End::Hibernated => "Its session closed.".into(),
+                };
+                self.fail(name, cause, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn read_items(
+        &mut self,
+        name: &str,
+        s: &Entity<Session>,
+        items: Vec<Item>,
+        mut text: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> (bool, Option<String>) {
         let (mut ended, mut error) = (false, None);
         for item in items {
             match item {
@@ -215,40 +260,7 @@ impl Council {
                 _ => {}
             }
         }
-        let Some(i) = self.find(name) else { return };
-        if self.live[i].status != Status::Running {
-            return;
-        }
-        self.record_turn(i, record, cx);
-        if ended {
-            return self.turn_ended(name, failure, cx);
-        }
-        match state {
-            session::State::Idle if !self.live[i].prompted && self.state.paused.is_none() => {
-                let text = self.prompt_text(i, name);
-                let l = &mut self.live[i];
-                (l.prompted, l.briefed, l.restart, l.last) = (true, true, false, now);
-                s.update(cx, |s, cx| s.prompt(text, cx));
-            }
-            session::State::Idle if self.live[i].prompted && failure.is_none() => {
-                self.fail(name, prompt_cause(error, s.read(cx)), cx);
-            }
-            session::State::Ended(end) => {
-                let cause = match end {
-                    session::End::Crashed(e) => e,
-                    session::End::Trust => "Its tree's agent settings changed.".into(),
-                    session::End::Failed(e) => {
-                        // A resume that cannot start starts over with the brief.
-                        let l = &mut self.live[i];
-                        l.restart |= l.briefed && !l.prompted && l.sid.is_some();
-                        e
-                    }
-                    session::End::Closed | session::End::Hibernated => "Its session closed.".into(),
-                };
-                self.fail(name, cause, cx);
-            }
-            _ => {}
-        }
+        (ended, error)
     }
 
     fn prompt_text(&mut self, i: usize, name: &str) -> String {

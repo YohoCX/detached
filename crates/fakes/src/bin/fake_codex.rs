@@ -366,16 +366,12 @@ impl Fake {
                 }));
                 let (home, thread, turn) = (self.home.clone(), self.id.clone(), self.turn.clone());
                 std::thread::spawn(move || {
-                    while !home.join("resolve").exists() {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
+                    wait_lock(&home.join("resolve"));
                     send(json!({
                         "method": "serverRequest/resolved",
                         "params": {"threadId": thread, "requestId": "permission"}
                     }));
-                    while !home.join("done").exists() {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
+                    wait_lock(&home.join("done"));
                     let msg = json!({"type": "agentMessage", "id": "msg", "text": "resolved"});
                     send(json!({"method": "item/completed", "params": {"item": msg}}));
                     let done = json!({"id": turn, "status": "completed", "items": []});
@@ -583,6 +579,12 @@ impl Fake {
         );
         let body: Value = serde_json::from_str(&reply).unwrap();
         assert_ne!(body["result"]["isError"], true);
+    }
+}
+
+fn wait_lock(path: &Path) {
+    if let Ok(gate) = OpenOptions::new().read(true).write(true).open(path) {
+        let _ = gate.lock();
     }
 }
 
