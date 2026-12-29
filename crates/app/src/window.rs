@@ -160,7 +160,7 @@ pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     let (all, id) = (mains(cx), workspace::window(cx));
     let here = all.iter().find(|w| Some(w.window_id()) == id);
     let bare = || {
-        let ask = crate::shell::popups::alerts::window_id(cx);
+        let ask = cx.try_global::<AskWindowHook>().and_then(|h| (h.0)(cx));
         cx.windows()
             .into_iter()
             .find(|w| Some(w.window_id()) != ask && w.downcast::<Root>().is_some())
@@ -208,6 +208,16 @@ pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
     if let Some(c) = cx.try_global::<Controls>().copied() {
         (c.enter_session)(window, cx);
     }
+}
+
+type AskWindow = fn(&App) -> Option<WindowId>;
+
+struct AskWindowHook(AskWindow);
+
+impl Global for AskWindowHook {}
+
+pub(crate) fn register_ask_window(cx: &mut App, ask: AskWindow) {
+    cx.set_global(AskWindowHook(ask));
 }
 
 type QuickLookFiles = fn(String, Vec<String>, usize, &mut Window, &mut App);

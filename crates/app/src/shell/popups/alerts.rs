@@ -21,7 +21,7 @@ use crate::sessions::attention::{self, Attention};
 use crate::settings::{Tell, answers_over_apps, tell};
 use crate::shell::{main_active, main_window};
 use crate::today::What;
-use crate::{chat, owner, pages, today, waiting};
+use crate::{chat, owner, pages, today, waiting, window};
 
 const NOTIFICATION: &str = "needs-you";
 const NOTICE: &str = "toast:";
@@ -92,6 +92,7 @@ impl Desktop {
 pub(crate) fn start(cx: &mut App) {
     let desktop = cx.new(Desktop::new);
     cx.set_global(GlobalDesktop(desktop));
+    window::register_ask_window(cx, window_id);
     refresh(cx);
 }
 

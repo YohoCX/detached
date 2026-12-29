@@ -42,7 +42,7 @@ use crate::notices::Notices;
 use crate::sessions::keep_of_ended;
 use crate::terminal::catch_up;
 use crate::{appearance, dock, keymap, pages, repos, window};
-use dock::{HostView, ShellHost, can_hide_panel};
+use dock::{ClosePolicy, HostView, ShellHost, StripEnds, can_hide_panel};
 use kit::frame::Labels;
 
 pub use crate::window::{Foot, ShellView, foot, main_window, overlay};
@@ -85,7 +85,7 @@ fn register_hosts(cx: &mut App) {
     );
     dock::register_close_policy(
         cx,
-        dock::ClosePolicy {
+        ClosePolicy {
             quits_on_close: crate::owner::quits_on_close,
             stay_on_close: crate::owner::stay_on_close,
         },
@@ -129,7 +129,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     popups::quick_look::register(cx);
     dock::register_strip_ends(
         cx,
-        dock::StripEnds {
+        StripEnds {
             lead: |window, cx| {
                 mission::chat_is_behind(window, cx).then(|| head::back_to_chat().into_any_element())
             },
