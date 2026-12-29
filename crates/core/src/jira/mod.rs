@@ -686,8 +686,26 @@ pub fn extract_keys(text: &str, known_projects: &HashSet<String>) -> Vec<String>
     out
 }
 
+fn sanitize_key(key: &str) -> String {
+    let mut out = String::new();
+    let mut sep = false;
+    for ch in key.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            if sep && !out.is_empty() {
+                out.push('-');
+            }
+            out.push(ch);
+            sep = false;
+        } else {
+            sep = true;
+        }
+    }
+    out
+}
+
 /// Branch name `<KEY>-<slug of summary>`.
 pub fn branch_name(key: &str, summary: &str) -> String {
+    let key = sanitize_key(key);
     let mut slug = String::new();
     let mut dash = false;
     for ch in summary.chars() {
@@ -705,10 +723,11 @@ pub fn branch_name(key: &str, summary: &str) -> String {
         }
     }
     let slug = slug.trim_matches('-');
-    if slug.is_empty() {
-        key.to_string()
-    } else {
-        format!("{key}-{slug}")
+    match (key.is_empty(), slug.is_empty()) {
+        (true, true) => "issue".into(),
+        (true, false) => slug.to_string(),
+        (false, true) => key,
+        (false, false) => format!("{key}-{slug}"),
     }
 }
 

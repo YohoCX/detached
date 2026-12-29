@@ -1,5 +1,6 @@
 //! What the mission's next step is, from how each of its repositories stands.
 
+use detached_core::types::PipelineStatus;
 use gpui_kit::SharedString;
 use kit::fmt::{capitalize, count};
 
@@ -17,6 +18,8 @@ pub(in crate::sessions) enum Checks {
     },
     /// The name of a check that failed.
     Failed(String),
+    /// Cancelled or waiting for a person's approval.
+    Stopped(PipelineStatus),
     Passed,
 }
 
@@ -106,7 +109,7 @@ fn act(at: &At) -> Option<Act> {
         } => Act::Run,
         At::Open { review: true, .. } => Act::Review,
         At::Open {
-            checks: Checks::Unknown,
+            checks: Checks::Unknown | Checks::Stopped(_),
             ..
         }
         | At::Open {
@@ -201,6 +204,17 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
                 blocked: Some(why), ..
             },
         ) => place(capitalize(why)),
+        (
+            Act::Blocked,
+            At::Open {
+                checks: Checks::Stopped(status),
+                ..
+            },
+        ) => place(match status {
+            PipelineStatus::Cancelled => "Checks were cancelled".into(),
+            PipelineStatus::Manual => "Checks start by hand".into(),
+            other => format!("Checks {}", crate::forge::name(other)),
+        }),
         (
             Act::Blocked,
             At::Open {
@@ -320,6 +334,14 @@ mod tests {
         assert_eq!(
             one(open(Checks::Unknown)),
             is("The checks could not be read", Act::Blocked)
+        );
+        assert_eq!(
+            one(open(Checks::Stopped(PipelineStatus::Cancelled))),
+            is("Checks were cancelled", Act::Blocked)
+        );
+        assert_eq!(
+            one(open(Checks::Stopped(PipelineStatus::Manual))),
+            is("Checks start by hand", Act::Blocked)
         );
         assert_eq!(one(At::Merged), is("Merged", Act::Finish));
         let unpushed = At::Unpushed {

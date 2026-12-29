@@ -263,6 +263,26 @@ pub(super) fn opening(
     draft: Option<String>,
     cx: &mut App,
 ) -> Task<bool> {
+    let task = open_task(scope, open, draft, cx);
+    cx.spawn(async move |_| task.await.0)
+}
+
+pub(super) fn opening_chat(
+    scope: Scope,
+    open: OpenChat,
+    draft: Option<String>,
+    cx: &mut App,
+) -> Task<Option<Entity<Chat>>> {
+    let task = open_task(scope, open, draft, cx);
+    cx.spawn(async move |_| task.await.1)
+}
+
+fn open_task(
+    scope: Scope,
+    open: OpenChat,
+    draft: Option<String>,
+    cx: &mut App,
+) -> Task<(bool, Option<Entity<Chat>>)> {
     let mission = matches!(open, OpenChat::GoOn(_));
     let past = match &open {
         OpenChat::Resume {
@@ -293,26 +313,28 @@ pub(super) fn opening(
                 }
             }
         });
-        let Some(opened) = opened else { return false };
+        let Some(opened) = opened else {
+            return (false, None);
+        };
         let target = ScopeId {
             workspace: opened.workspace,
             ..scope.id().clone()
         };
         if scope.id().is_local() {
-            cx.update(|cx| {
-                if let Some(chat) = model::by_id(&target, &opened.id, cx) {
-                    super::session::track(&chat, cx);
-                    if let Some(draft) = draft {
-                        super::session::seed_draft(&chat, draft, cx);
-                    }
-                    let now = place(cx);
-                    let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
-                    let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
-                    let shows = now.2.as_ref().is_none_or(shows) && (was_over || !is_over(cx));
-                    come(&chat, shows, &from, &now, cx);
+            let chat = cx.update(|cx| {
+                let chat = model::by_id(&target, &opened.id, cx)?;
+                super::session::track(&chat, cx);
+                if let Some(draft) = draft {
+                    super::session::seed_draft(&chat, draft, cx);
                 }
+                let now = place(cx);
+                let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
+                let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
+                let shows = now.2.as_ref().is_none_or(shows) && (was_over || !is_over(cx));
+                come(&chat, shows, &from, &now, cx);
+                Some(chat)
             });
-            return true;
+            return (true, chat);
         }
         let (coming, late) = cx.update(|cx| {
             let coming = comes(target.clone(), opened.id, cx);
@@ -328,21 +350,27 @@ pub(super) fn opening(
             come(&chat, shows, &from, &now, cx);
         };
         match select(coming, late).await {
-            Either::Left((chat, _)) => cx.update(|cx| shows(chat, cx)),
-            Either::Right((_, coming)) => cx.update(|cx| {
-                let there = crate::remote::machine_name(&target.machine, cx);
-                let text = format!("{what} has started on {there}. It opens here once it comes.");
-                kernel::activity::say(text, false, cx);
-                kernel::spawn(cx, async move |cx| {
-                    let chat = coming.await;
-                    cx.update(|cx| shows(chat, cx));
-                })
-                .detach();
-            }),
+            Either::Left((chat, _)) => {
+                cx.update(|cx| shows(chat.clone(), cx));
+                (true, chat)
+            }
+            Either::Right((_, coming)) => {
+                cx.update(|cx| {
+                    let there = crate::remote::machine_name(&target.machine, cx);
+                    let text =
+                        format!("{what} has started on {there}. It opens here once it comes.");
+                    kernel::activity::say(text, false, cx);
+                    kernel::spawn(cx, async move |cx| {
+                        let chat = coming.await;
+                        cx.update(|cx| shows(chat, cx));
+                    })
+                    .detach();
+                });
+                (true, None)
+            }
         }
-        true
     };
-    kernel::spawn_or(cx, || false, open)
+    kernel::spawn_or(cx, || (false, None), open)
 }
 
 /// The chat `id`, once its machine has sent it.

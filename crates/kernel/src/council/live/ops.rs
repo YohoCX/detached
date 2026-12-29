@@ -145,6 +145,11 @@ fn close_locked(
         dir: dir.to_path_buf(),
     };
     let root = tree::trusted_root(core, run);
+    let sha = state
+        .started
+        .as_ref()
+        .map(|s| s.subject.head_sha.clone())
+        .unwrap_or_default();
     for f in std::fs::read_dir(root.join("finders"))
         .into_iter()
         .flatten()
@@ -152,13 +157,10 @@ fn close_locked(
     {
         let name = f.file_name().to_string_lossy().into_owned();
         let branch = format!("{}/{run}/{name}", tree::PREFIX);
-        let sha = state
-            .started
-            .as_ref()
-            .map(|s| s.subject.head_sha.clone())
-            .unwrap_or_default();
         if let Some(kept) = tree::leave(core, path, (&f.path(), &name), &branch, &sha) {
-            r.append(record::now(), &kept)?;
+            let at = record::now();
+            r.append(at, &kept)?;
+            state.apply(at, &kept);
         }
     }
     _ = tree::remove(core, path, &root.join("pinned"));

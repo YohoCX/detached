@@ -83,8 +83,10 @@ pub(crate) fn start(
                 Ok::<_, String>((op, done))
             })?;
             let outcome = done.await;
-            let cancelled = outcome.as_ref().is_ok_and(|(_, cancelled)| *cancelled);
-            let result = outcome.map(|(set, _)| set);
+            let (result, cancelled, notes) = match outcome {
+                Ok((set, cancelled, notes)) => (Ok(set), cancelled, notes),
+                Err(e) => (Err(e), false, vec![]),
+            };
             let worktrees: Vec<_> = result
                 .as_ref()
                 .into_iter()
@@ -108,6 +110,9 @@ pub(crate) fn start(
                         s.fail(format!("{message}. {error}"));
                     } else {
                         s.note(format!("{message}."));
+                    }
+                    for note in notes {
+                        s.note(note);
                     }
                     cx.notify();
                 });
@@ -138,7 +143,7 @@ pub(crate) fn apply(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let result = done.await.map(|(set, _)| set);
+            let result = done.await.map(|(set, _, _)| set);
             cx.update(|cx| publish(&scope, result.as_ref().ok(), cx));
             result
         },
@@ -146,13 +151,15 @@ pub(crate) fn apply(
     (op, done)
 }
 
+type Assembled = (Workset, bool, Vec<String>);
+
 fn run(
     scope: ScopeId,
     id: String,
     act: AssembleAct,
     approved: Assembly,
     cx: &mut App,
-) -> (u64, Task<CoreResult<(Workset, bool)>>) {
+) -> (u64, Task<CoreResult<Assembled>>) {
     let Some(row) = approved.worktrees.first() else {
         return (
             0,
@@ -170,7 +177,14 @@ fn run(
                 core.op(op, |cancel| {
                     let set =
                         sessions::assemble(core, &ws, &id, &act, &approved, cancel, progress)?;
-                    Ok((set, cancel.load(Ordering::SeqCst)))
+                    let added: Vec<_> = approved
+                        .worktrees
+                        .iter()
+                        .filter(|w| !w.decision.starts_with("Starts again"))
+                        .map(|w| w.request.repo.clone())
+                        .collect();
+                    let notes = sessions::fetch_warnings(core, &set, &added);
+                    Ok((set, cancel.load(Ordering::SeqCst), notes))
                 })
             },
             cx,

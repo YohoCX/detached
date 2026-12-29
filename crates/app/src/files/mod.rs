@@ -35,7 +35,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock;
+use crate::dock::{self, doc_visible, on_forget, register_doc, tabs_in};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
@@ -103,7 +103,7 @@ pub(super) fn shown_on_screen(doc: &Doc, window: Option<&Window>, cx: &App) -> b
     }
     pages::is_open(pages::MISSION, window, cx)
         && !pages::is_floating(window, cx)
-        && dock::doc_visible(doc, cx)
+        && doc_visible(doc, cx)
 }
 
 fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {
@@ -198,9 +198,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     dock::register_file_page(cx, view::on_page);
-    dock::register_doc(cx, "file", ViewerDocs);
-    dock::register_doc(cx, "diff", ViewerDocs);
-    dock::register_doc(cx, "loose", LooseDocs);
+    on_forget(result::forget_workspace, cx);
+    register_doc(cx, "file", ViewerDocs);
+    register_doc(cx, "diff", ViewerDocs);
+    register_doc(cx, "loose", LooseDocs);
+    crate::seen::on::<Files>(Files::set_seen, cx);
     dock::register_path_reveal(
         cx,
         dock::PathReveal {

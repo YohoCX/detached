@@ -141,7 +141,8 @@ pub fn start(cx: &mut App) {
         loop {
             cx.background_executor().timer(VERSIONS).await;
             versions.update(cx, |a, cx| {
-                if crate::session::all(cx).any(|s| s.read(cx).can_renew()) {
+                let logged_out = PROVIDERS.into_iter().any(|p| a.logged_out(p));
+                if logged_out || crate::session::all(cx).any(|s| s.read(cx).can_renew()) {
                     a.load_with(true, cx);
                 }
             });
@@ -206,11 +207,24 @@ impl Agents {
         self.rows.iter().find(ready).map(|r| r.provider)
     }
 
-    /// Whether `provider` is on, looked for and not found.
+    /// What keeps `provider` from starting here when it is on and looked for.
+    pub fn hindrance(&self, provider: &Provider, config: &Config) -> Option<&'static str> {
+        if !self.loaded || !config.shows(provider) {
+            return None;
+        }
+        let row = self.row(provider.id)?;
+        if row.cli.is_none() {
+            Some("not installed")
+        } else if config.adapter(provider).is_some() && row.installed.current.is_none() {
+            Some("no adapter")
+        } else {
+            None
+        }
+    }
+
+    /// Whether `provider` is on, looked for and cannot start for lack of a CLI or adapter.
     pub fn missing(&self, provider: &Provider, config: &Config) -> bool {
-        self.loaded
-            && config.shows(provider)
-            && self.row(provider.id).is_some_and(|r| r.cli.is_none())
+        self.hindrance(provider, config).is_some()
     }
 
     /// The agents found here that are off.
@@ -225,6 +239,18 @@ impl Agents {
         self.row(provider.id)
             .and_then(|r| r.cli.as_ref())
             .is_some_and(|c| c.login == LoginStatus::LoggedOut)
+    }
+
+    /// Rescans login state after an auth-failed turn, or a turn that succeeded while marked logged out.
+    pub(crate) fn note_turn(provider: &Provider, failed: Option<&str>, cx: &mut App) {
+        let agents = Self::global(cx);
+        let rescan = match failed {
+            None => agents.read(cx).logged_out(provider),
+            Some(text) => scan::auth_failure(text),
+        };
+        if rescan {
+            agents.update(cx, |a, cx| a.load(cx));
+        }
     }
 
     /// The newest entry the provider's adapter can install by hand, cool-down or not.

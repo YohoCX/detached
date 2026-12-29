@@ -249,8 +249,12 @@ impl Acp {
         let p = spec.provider;
         let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
         let env = core.env();
-        let missing =
-            |what: &str| Error::Other(format!("{} has no {what}: see the Agents page", p.name));
+        let missing = |what: &str| {
+            Error::Other(format!(
+                "{} has no {what}: see Installed agents in Settings",
+                p.name
+            ))
+        };
         let setting = config.cli.get(p.id).map(String::as_str);
         let cli = adapters::find_cli(p, setting, &env).ok_or_else(|| missing("CLI"))?;
         let catalog = adapters::stored(&core.data_dir);

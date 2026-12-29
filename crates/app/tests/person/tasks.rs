@@ -47,6 +47,59 @@ fake: act {"action": "track", "args": {"items": [{"title": "Mend the page", "bri
     me.sees_no("Step by step");
 });
 
+everywhere!(a_waiting_next_task_names_the_task_it_waits_for, |place| {
+    let words = concat!(
+        "Ship it\n",
+        r#"fake: act {"action": "track", "args": {"items": ["#,
+        r#"{"title": "Parse the input", "paths": ["src/parse/**"], "brief": "fake: wait never"},"#,
+        r#"{"title": "Write the docs", "paths": ["docs"], "brief": "fake: wait never"},"#,
+        r#"{"title": "Scan tokens", "paths": ["src/parse/lex.rs"], "brief": "fake: say Done"},"#,
+        r#"{"title": "Test both", "paths": ["tests"], "after": [-1, -2], "brief": "fake: say Done"}"#,
+        r#"]}}; say Tracked"#,
+    );
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("both change src/parse/lex.rs");
+    let look = me.stands_still();
+    assert!(
+        look.times("After Parse the input: both change src/parse/lex.rs") > 0,
+        "{}",
+        look.describe()
+    );
+    assert!(
+        look.times("After Parse the input, Write the docs") > 0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.times("After 1"), 0, "{}", look.describe());
+});
+
+everywhere!(
+    forbidden_workers_speak_to_the_person_and_offer_the_setting,
+    |place| {
+        let words = r#"Ship it
+fake: act {"action": "track", "args": {"items": [{"title": "Look around", "brief": "fake: write done.txt ok\u003b commit done\u003b report-step Looked"}]}}; say Tracked"#;
+        let me = &mut begins_over(place, words, "{}", |sb, api| {
+            common::mark_trusted(sb, api);
+            detached_core::settings::WorkLimit::None
+                .save(&sb.state)
+                .unwrap();
+        });
+        me.sees("Look around");
+        me.sees("You do not let agents start workers");
+        me.sees_no("The user does not let agents start workers");
+        me.cannot_as("Start now", "You do not let agents start workers");
+        me.press("Limits and prices");
+        me.sees("Workers and Councils");
+        me.press("No limit");
+        me.has_set("Workers and Councils", "No limit");
+        me.key("escape");
+        me.sees_no("Limits and prices");
+        me.press("Start now");
+        me.sees("1 of 1");
+        me.sees("done.txt");
+    }
+);
+
 everywhere!(words_for_a_task_stay_until_it_has_them, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {

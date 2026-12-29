@@ -94,6 +94,10 @@ impl Reviews {
         let rounds = self.rounds.read(cx);
         rounds.value.is_some() || rounds.error.is_some()
     }
+
+    pub fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        self.rounds.hold(seen, cx);
+    }
 }
 
 fn pct(a: usize, n: usize) -> String {

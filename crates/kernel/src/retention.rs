@@ -284,4 +284,37 @@ mod tests {
         assert!(!has_turn(&id_a));
         assert!(has_turn(&id_b));
     }
+
+    #[gpui::test]
+    fn prune_sweeps_expired_gate_logs_and_keeps_latest(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let dir = cx
+            .read(|cx| crate::core(cx).data_dir.clone())
+            .join("gate-logs")
+            .join("repo-hash");
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("gate-aaaaaaaaaaaaaaaa");
+        let fresh = dir.join("gate-bbbbbbbbbbbbbbbb");
+        let kept = dir.join("gate-cccccccccccccccc");
+        let latest = dir.join("latest.json");
+        fs::write(&old, "old\n").unwrap();
+        fs::write(&fresh, "fresh\n").unwrap();
+        fs::write(&kept, "kept\n").unwrap();
+        fs::write(&latest, r#"{"log_id":"gate-cccccccccccccccc"}"#).unwrap();
+        let now = SystemTime::now();
+        let ancient = now - Duration::from_secs(100 * 86_400);
+        for path in [&old, &kept, &latest] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(ancient)
+                .unwrap();
+        }
+        let _ = finish(cx, cx.update(|cx| prune_at(cx, now)));
+        assert!(!old.exists(), "expired gate log should be pruned");
+        assert!(fresh.exists(), "fresh gate log should stay");
+        assert!(latest.exists(), "latest.json should stay");
+        assert!(kept.exists(), "log referenced by latest.json should stay");
+    }
 }

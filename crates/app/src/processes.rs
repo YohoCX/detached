@@ -74,6 +74,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     crate::repos::register_tab(cx, tab);
     dock::register_doc(cx, "process", ProcessDoc);
+    crate::seen::on::<Processes>(Processes::set_seen, cx);
     vec![actions::register(cx, "room.processes", |w, cx| {
         pages::over(pages::Page::new(pages::PROCESSES), w, cx)
     })]
@@ -92,6 +93,10 @@ impl DocKind for ProcessDoc {
             Some(repo) => format!("doc.process.{repo}").into(),
             None => "doc.process".into(),
         }
+    }
+
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
     }
 
     fn title(&self, doc: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
@@ -163,6 +168,7 @@ struct Processes {
     preview: Option<Candidate>,
     env_overrides: Option<Interest<[Profiles; 2]>>,
     ports: Option<Interest<Vec<Port>>>,
+    seen: bool,
     focus: FocusHandle,
     at: Option<String>,
     selected: Option<String>,
@@ -198,6 +204,7 @@ impl Processes {
             preview: None,
             env_overrides: None,
             ports: None,
+            seen: true,
             focus: cx.focus_handle().tab_stop(true),
             at: None,
             selected: None,
@@ -227,7 +234,30 @@ impl Processes {
         }
     }
 
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.follow(cx);
+        }
+        if let Some(defs) = &mut self.defs {
+            defs.hold(seen, cx);
+        }
+        if let Some(env) = &mut self.env_overrides {
+            env.hold(seen, cx);
+        }
+        if let Some(scripts) = &mut self.scripts {
+            scripts.hold(seen, cx);
+        }
+        self.sync_ports(cx);
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let workspace = Workspace::get(cx);
         let scope = if self.fixed.is_some() {
             workspace.scope_in(self.scope.id()).unwrap_or(&self.scope)
@@ -267,13 +297,17 @@ impl Processes {
         let any_running = self.repo.as_deref().is_some_and(|repo| {
             procs::runs_in(cx, self.scope.id(), repo).any(|p| p.read(cx).running())
         });
-        if any_running {
-            if self.ports.is_none() {
+        if self.seen && any_running {
+            if let Some(ports) = &mut self.ports {
+                ports.hold(true, cx);
+            } else {
                 let res = kports::listening(cx, self.scope.clone());
                 self.ports = Some(Interest::view(res, cx));
             }
-        } else {
+        } else if !any_running {
             self.ports = None;
+        } else if let Some(ports) = &mut self.ports {
+            ports.hold(false, cx);
         }
     }
 

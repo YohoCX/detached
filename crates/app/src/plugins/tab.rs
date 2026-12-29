@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use kit::markdown::Markdown;
 
 use crate::actions::{self, Registration};
-use crate::dock::DocKind;
+use crate::dock::{DocKind, doc_visible, open_views};
 use crate::terminal;
 use crate::util::Chosen;
 
@@ -162,6 +162,8 @@ impl DocKind for Docs {
     fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
         if let Ok(v) = view.clone().downcast::<View>() {
             v.update(cx, |v, cx| v.set_visible(visible, cx));
+        } else {
+            crate::seen::tell(view, visible, cx);
         }
     }
 
@@ -225,7 +227,7 @@ struct View {
 
 pub(super) fn open_tuis(plugin: &Plugin, machine: &Machine, cx: &App) -> Vec<String> {
     let workspace = Workspace::get(cx);
-    let mut titles: Vec<_> = crate::dock::open_views(cx)
+    let mut titles: Vec<_> = open_views(cx)
         .into_iter()
         .filter_map(|(session, view)| {
             let view = view.downcast::<View>().ok()?;
@@ -431,7 +433,7 @@ impl View {
         let workspace = Workspace::get(cx);
         crate::shell::active_view(cx) == Some(crate::shell::ShellView::Session)
             && workspace.scope().id() == self.scope.id()
-            && crate::dock::doc_visible(&self.doc, cx)
+            && doc_visible(&self.doc, cx)
     }
 
     fn stop_tui(&mut self, cx: &App) {

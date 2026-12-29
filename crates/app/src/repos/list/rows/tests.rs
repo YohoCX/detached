@@ -30,7 +30,7 @@ fn status() -> RepoStatus {
 #[test]
 fn state_words_and_tones_follow_the_rules() {
     let desc = |s: RepoStatus, wt: bool, name: &str, merged: bool| {
-        describe_status(Some(Ok(&s)), None, None, wt, name, merged, false)
+        describe_status(Some(Ok(&s)), None, wt, name, merged, false)
     };
 
     let clean = desc(status(), false, "cli", false);
@@ -156,8 +156,7 @@ fn state_words_and_tones_follow_the_rules() {
 
     let fetch_err = describe_status(
         Some(Ok(&status())),
-        None,
-        Some("remote unreachable"),
+        Some(&SyncError::AutoFetch("remote unreachable".into())),
         false,
         "api",
         false,
@@ -304,4 +303,72 @@ fn can_fast_forward_excludes_diverged_in_progress_detached_and_gone() {
         upstream_gone: true,
         ..status()
     }));
+}
+
+#[test]
+fn error_label_matches_source_and_shows_on_busy_or_dirty_repos() {
+    let pull_err = SyncError::Diverged("Diverged (↑1 ↓1), not updated".into());
+    let fetch_err = SyncError::AutoFetch("remote unreachable".into());
+    let dirty = RepoStatus {
+        behind: 2,
+        changes: vec![FileChange {
+            path: "a".into(),
+            orig_path: None,
+            index: 'M',
+            worktree: '.',
+            conflicted: false,
+        }],
+        ..status()
+    };
+    let rebase = RepoStatus {
+        in_progress: Some(InProgress::Rebase),
+        ..status()
+    };
+    let conflict = RepoStatus {
+        changes: vec![FileChange {
+            path: "a".into(),
+            orig_path: None,
+            index: 'U',
+            worktree: 'U',
+            conflicted: true,
+        }],
+        ..status()
+    };
+    let clean = status();
+
+    let cases = [
+        (
+            Some(Err("fatal: not a git repository")),
+            Some(&fetch_err),
+            error_summary("fatal: not a git repository"),
+        ),
+        (
+            Some(Ok(&clean)),
+            Some(&pull_err),
+            error_summary(pull_err.text()),
+        ),
+        (
+            Some(Ok(&dirty)),
+            Some(&pull_err),
+            error_summary(pull_err.text()),
+        ),
+        (
+            Some(Ok(&rebase)),
+            Some(&pull_err),
+            error_summary(pull_err.text()),
+        ),
+        (Some(Ok(&rebase)), Some(&fetch_err), "fetch failed".into()),
+        (
+            Some(Ok(&conflict)),
+            Some(&pull_err),
+            "1 file has conflicts".into(),
+        ),
+    ];
+    for (st, sync, expected) in cases {
+        let badge = describe_status(st, sync, false, "api", false, false)
+            .state
+            .unwrap();
+        assert_eq!(badge.text, expected);
+        assert_eq!(badge.tone, Tone::Bad);
+    }
 }

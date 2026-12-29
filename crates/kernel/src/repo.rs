@@ -1,18 +1,14 @@
 //! One listed repo: its status, branch names, compare base, tree ref and last sync's outcome.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use detached_core::error::Error;
-use detached_core::types::{Branches, RepoStatus, WorkingLineCounts};
+use detached_core::types::{Branches, PullResult, RepoStatus, WorkingLineCounts};
 use gpui::{App, Context, Entity};
 
 use crate::calls::{FileStamp, Scope, ScopeId};
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
-
-/// How long a successful sync's outcome stays.
-const FADE: Duration = Duration::from_secs(6);
 
 pub fn compare_line_counts(
     cx: &mut App,
@@ -76,11 +72,27 @@ pub fn branches(cx: &mut App, scope: &Scope, repo: &str) -> Entity<Resource<Bran
     })
 }
 
-/// A sync's result.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Outcome {
-    pub ok: bool,
-    pub text: String,
+/// How the last manual or automatic sync failed; none when it succeeded or has not run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncError {
+    /// A pull found diverged branches; cleared once ahead or behind is 0.
+    Diverged(String),
+    /// A manual fetch, pull or prune failed.
+    Failed(String),
+    /// A background auto-fetch failed.
+    AutoFetch(String),
+}
+
+impl SyncError {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Diverged(text) | Self::Failed(text) | Self::AutoFetch(text) => text,
+        }
+    }
+
+    pub fn is_auto_fetch(&self) -> bool {
+        matches!(self, Self::AutoFetch(_))
+    }
 }
 
 pub struct Repo {
@@ -94,10 +106,7 @@ pub struct Repo {
     pub compare: Option<String>,
     /// The ref the tree browses; None is the working tree.
     pub tree_ref: Option<String>,
-    pub outcome: Option<Outcome>,
-    pub auto_fetch_error: Option<String>,
-    /// Bumped by each outcome, so a fade clears only the one it was set for.
-    outcomes: u64,
+    pub last_sync: Option<SyncError>,
     /// How many times the branch names were asked for; only the last answer counts.
     names_asked: u64,
     #[cfg(test)]
@@ -115,9 +124,7 @@ impl Repo {
             branch_names: None,
             compare: None,
             tree_ref: None,
-            outcome: None,
-            auto_fetch_error: None,
-            outcomes: 0,
+            last_sync: None,
             names_asked: 0,
             #[cfg(test)]
             branches_loading: 0,
@@ -183,24 +190,40 @@ impl Repo {
         self.status()?.branch.clone()
     }
 
-    /// A failure stays until the next outcome; a success fades unless another replaced it.
-    pub fn set_outcome(&mut self, o: Outcome, cx: &mut Context<Self>) {
-        self.outcomes += 1;
-        let (n, ok) = (self.outcomes, o.ok);
-        self.outcome = Some(o);
-        cx.notify();
-        if ok {
-            crate::spawn_entity(cx, async move |this, cx| {
-                cx.background_executor().timer(FADE).await;
-                this.update(cx, |r, cx| {
-                    if r.outcomes == n {
-                        r.outcome = None;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
+    pub(crate) fn set_status(&mut self, status: Option<Result<RepoStatus, String>>) {
+        if let Some(Ok(s)) = &status
+            && (s.ahead == 0 || s.behind == 0)
+            && matches!(self.last_sync, Some(SyncError::Diverged(_)))
+        {
+            self.last_sync = None;
+        }
+        self.status = status;
+    }
+
+    pub(crate) fn record_sync(
+        &mut self,
+        result: &detached_core::error::Result<Option<PullResult>>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = match result {
+            Err(Error::Cancelled) => return,
+            Ok(Some(PullResult::Diverged { ahead, behind })) => Some(SyncError::Diverged(format!(
+                "Diverged (↑{ahead} ↓{behind}), not updated"
+            ))),
+            Ok(_) => None,
+            Err(e) => Some(SyncError::Failed(e.to_string())),
+        };
+        if self.last_sync != next {
+            self.last_sync = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn record_auto_fetch(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        let next = error.map(SyncError::AutoFetch);
+        if self.last_sync != next {
+            self.last_sync = next;
+            cx.notify();
         }
     }
 

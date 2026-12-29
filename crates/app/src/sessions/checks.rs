@@ -41,6 +41,7 @@ pub(super) fn register(cx: &mut App) {
         repo: None,
     };
     panel::register_tool(cx, tool);
+    crate::seen::on::<ChecksTool>(ChecksTool::set_seen, cx);
 }
 
 /// Whether a check failed or runs, and where.
@@ -65,12 +66,25 @@ fn job(id: String, repo: &str, check: &Check, cx: &App) -> ListRow {
         .on_click(move |_, w, cx| open(w, cx))
 }
 
+/// Last failed `Action::Check` error for `row` in the active mission.
+fn check_failure(row: &Row, cx: &App) -> Option<String> {
+    let w = kernel::workspace::Workspace::get(cx);
+    let run = kernel::workset::acceptance::peek(cx, w.scope().id(), w.session_id())?;
+    run.check_failure(row).map(str::to_owned)
+}
+
 /// The repository's own check on this disk, when it has one for this commit.
 fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<ListRow> {
     if matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged)) {
         return None;
     }
+    let failed_run = matches!(row.gate, Ok(Status::Needed))
+        .then(|| check_failure(row, cx))
+        .flatten();
     let (lead, tone, words) = match &row.gate {
+        Ok(Status::Needed) if failed_run.is_some() => {
+            (forge::mark(&PipelineStatus::Failed, cx), Tone::Ink, "here")
+        }
         Ok(Status::Needed) => (
             dot(Tone::Dim, "Not run").into_any_element(),
             Tone::Dim,
@@ -106,10 +120,11 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
     let id = SharedString::from(format!("checks.allow.{}", row.repo));
     let allow = settings::let_agents_work(id, &row.repo, |cx| cx.refresh_windows(), cx);
     let allow = allow.filter(|_| !matches!(row.gate, Ok(Status::Passed)));
-    let own = match (&row.gate, &row.barred) {
-        (Ok(Status::Failed(why)), _) => own.under(why.clone()),
+    let own = match (&row.gate, failed_run, &row.barred) {
+        (Ok(Status::Failed(why)), ..) => own.under(why.clone()),
+        (Ok(Status::Needed), Some(why), _) => own.under(why),
         _ if allow.is_some() => own.under("Agents may not work here yet"),
-        (Ok(Status::Needed), Some(why)) => own.under(why.clone()),
+        (Ok(Status::Needed), None, Some(why)) => own.under(why.clone()),
         _ => own,
     };
     if let Some(allow) = allow {
@@ -227,6 +242,13 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
             continue;
         }
         match &row.gate {
+            Ok(Status::Needed) if check_failure(row, cx).is_some() => {
+                if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
+                    let key = ("repository's check".into(), repo.name.to_lowercase());
+                    out.failed.push((key, label_repo(el, repo)));
+                    out.open.insert(at);
+                }
+            }
             Ok(Status::Needed)
                 if row.barred.is_none() && settings::agents_may_work(&row.repo, cx) =>
             {
@@ -365,11 +387,18 @@ struct ChecksTool {
 
 impl ChecksTool {
     fn new(cx: &mut Context<Self>) -> Self {
+        let id = cx.entity_id();
         let facts = Facts::shared(cx);
+        facts.update(cx, |f, cx| f.hold_by(id, true, cx));
         Self {
             _facts: cx.observe(&facts, |_, _, cx| cx.notify()),
             facts,
         }
+    }
+
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        self.facts.update(cx, |f, cx| f.hold_by(id, seen, cx));
     }
 
     fn repo(&self, at: usize, repo: &RepoFacts, cx: &Context<Self>) -> Option<Section> {

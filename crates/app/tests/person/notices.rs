@@ -105,6 +105,24 @@ fn a_crash_is_told_of_once() {
 }
 
 #[test]
+fn a_click_on_the_words_of_a_notice_leaves_the_keyboard_alone() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.cx.update(|w, _| w.activate_window());
+    me.press_field("Message");
+    me.types("hello ");
+    me.finds_written("hello ");
+    me.cx
+        .update(|_, cx| activity::say("Saved the notes", false, cx));
+    me.sees("Saved the notes");
+    me.press_words("Saved the notes");
+    me.points_at("Home");
+    me.types("world");
+    me.finds_written("hello world");
+    me.waits(11);
+    me.sees_no("Saved the notes");
+}
+
+#[test]
 fn a_failed_load_shows_no_empty_state_beneath_its_error() {
     let mut of = None;
     let me = &mut Person::at(Place::OtherMachine, |sb| {

@@ -84,7 +84,7 @@ pub enum ForgeView {
     Hunks(Vec<Hunk>),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ForgeEdit {
     Review {

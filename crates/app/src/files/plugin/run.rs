@@ -38,10 +38,9 @@ impl Run {
         if let Some((by, window)) = self.asks {
             let lacks = missing_for(&read, line);
             if !lacks.is_empty() {
+                let mark = MarkId::at(&marks, line);
                 let _ = window.update(cx, |_, window, cx| {
-                    shown.update(cx, |p, cx| {
-                        p.ask(&read, &lacks, (by, Some(line)), window, cx)
-                    })
+                    shown.update(cx, |p, cx| p.ask(&read, &lacks, (by, mark), window, cx))
                 });
                 return Err(Error::Cancelled);
             }

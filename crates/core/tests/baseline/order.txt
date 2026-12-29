@@ -22,7 +22,6 @@ plugins terminal 1
 repos jira 2
 repos remote 3
 repos shell 1
-repos terminal 1
 search chat 6
 search sessions 2
 search shell 3
@@ -31,7 +30,7 @@ settings remote 1
 settings repos 1
 settings sessions 1
 settings shell 1
-settings terminal 2
+settings terminal 1
 terminal remote 2
 tour settings 2
 tour shell 2

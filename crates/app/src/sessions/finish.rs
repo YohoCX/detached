@@ -327,7 +327,7 @@ impl Sheet {
                         also.insert(0, done_words(&record));
                         activity::say(also.join(" "), false, cx);
                         for file in kept {
-                            drafts::say_kept(file, cx);
+                            drafts::say_kept(sheet.scope.id(), file, cx);
                         }
                         sheet.close(cx);
                     }

@@ -261,3 +261,122 @@ fn a_local_service_update_names_running_work_and_asks_about_unsaved_files() {
     });
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "My hello\n");
 }
+
+#[test]
+fn a_failed_update_install_from_the_menu_tells_the_person() {
+    let me = &mut Person::at(Place::Here, |_| {});
+    let _served = installed(me);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    me.sees("Restart now");
+    me.press("Back");
+    me.sees("Version 9.9.9 is ready");
+    me.press("Restart");
+    me.sees("Update to 9.9.9 failed");
+    me.sees("Update failed:");
+    me.sees("Stays until dismissed");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_names_a_running_terminal_command_and_not_an_idle_prompt() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types(&crate::terminals::says_42("ok"));
+    me.key("enter");
+    me.sees("ok-42");
+    let _served = installed(me);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    me.sees("Detached 9.9.9 is ready and installs on Restart now.");
+    me.press("Restart now");
+    // Idle prompt asks nothing; the fake zip fails to install and offers Download again.
+    me.sees("Download");
+    me.sees_no("Restarting ends");
+    me.press("Download");
+    me.sees("Detached 9.9.9 is ready and installs on Restart now.");
+    me.press("Back");
+    me.press_tab("api");
+    me.types("sleep 60");
+    me.key("enter");
+    me.press_tab("sleep");
+    me.opens_settings("General", "Updates");
+    me.press("Restart now");
+    me.sees("Restarting ends");
+    me.sees("sleep");
+    me.press("Not now");
+    me.press("Back");
+    me.press_tab("sleep");
+    me.key("ctrl-c");
+    me.press_tab("api");
+}
+
+#[test]
+fn work_and_edits_begun_during_an_update_are_asked_about() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        common::write(&api, [("notes.txt", "orig\n"), ("other.txt", "other\n")]);
+        sb.git(&api, &["add", "-A"]);
+        sb.git(&api, &["commit", "-qm", "Add files"]);
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("notes.txt");
+    me.press("Edit");
+    me.types("A");
+    me.finds_written("Aorig");
+
+    let (tx, rx) = futures::channel::oneshot::channel::<bool>();
+    me.cx.update(|w, cx| {
+        detached_app::dock::confirm_restart(
+            move |_, cx| cx.spawn(async move |_| rx.await.unwrap_or(false)),
+            w,
+            cx,
+        );
+    });
+    me.sees("Save changes before closing?");
+    me.press("Discard");
+
+    // More typing in the discarded file and a newly edited file while the update installs.
+    me.press_field("Text of the file");
+    me.types("MORE ");
+    me.finds_written("MORE");
+    me.press("other.txt");
+    me.press("Edit");
+    me.types("NEW ");
+    me.finds_written("NEW");
+
+    tx.send(true).unwrap();
+    me.sees("Save changes before closing?");
+    me.sees("notes.txt");
+    me.sees("other.txt");
+    me.press("Cancel");
+    me.press_tab("notes.txt");
+    me.finds_written("MORE");
+
+    me.key("secondary-s");
+    me.sees_no("notes.txt, not saved");
+    me.press_tab("other.txt");
+    me.key("secondary-s");
+    me.sees_no("other.txt, not saved");
+
+    let (tx, rx) = futures::channel::oneshot::channel::<bool>();
+    me.cx.update(|w, cx| {
+        detached_app::dock::confirm_restart(
+            move |_, cx| cx.spawn(async move |_| rx.await.unwrap_or(false)),
+            w,
+            cx,
+        );
+    });
+    me.key("secondary-n");
+    me.types("Work during update\nfake: wait gate; say Done");
+    me.key("enter");
+    me.sees("Working 1");
+    tx.send(true).unwrap();
+    me.sees("Restart");
+    me.press("Cancel");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees("Done");
+}

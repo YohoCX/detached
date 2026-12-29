@@ -19,6 +19,8 @@ use kit::patterns::{banner, col, empty, tab, table, tabs};
 use kit::tokens::{ICON_SMALL, height, radius, space};
 use kit::{TestSupportExt, Tone};
 
+use super::tabs_in;
+
 /// A mark by its title and its number among those with the same title: lines move with each edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MarkId {
@@ -78,6 +80,36 @@ impl Last {
 struct Results(HashMap<FileKey, Vec<(MarkId, Rc<RunResult>)>>);
 
 impl Global for Results {}
+
+fn doc_path(doc: &kernel::doc::Doc) -> Option<String> {
+    match doc {
+        kernel::doc::Doc::File(loc) if loc.rev.is_none() => {
+            Some(crate::util::checkout_path(&loc.repo, &loc.path))
+        }
+        kernel::doc::Doc::Loose(path) => Some(path.clone()),
+        _ => None,
+    }
+}
+
+/// Drops cached run results for `path` once no open tab shows it in `scope`.
+pub(super) fn forget_file(scope: &ScopeId, path: &str, cx: &mut App) {
+    let still_open = tabs_in(scope, cx).into_iter().any(|tab| {
+        let tab = tab.read(cx);
+        !tab.archived() && doc_path(&tab.doc).as_deref() == Some(path)
+    });
+    if !still_open {
+        cx.default_global::<Results>()
+            .0
+            .retain(|(s, p, _), _| s != scope || p != path);
+    }
+}
+
+/// Drops all cached run results belonging to `scope`.
+pub(super) fn forget_workspace(scope: &ScopeId, cx: &mut App) {
+    cx.default_global::<Results>()
+        .0
+        .retain(|(s, _, _), _| s != scope);
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum PaneEvent {
@@ -467,9 +499,21 @@ fn render_part(ix: usize, part: &mut ShownPart, window: &mut Window, cx: &mut Ap
         let rows = part.rows.clone();
         let id = SharedString::from(format!("plugin.result.table.{ix}"));
         let draw = move |row: usize, _: &mut Window, _: &mut App| {
-            let cells = rows.get(row).into_iter().flatten();
+            let cells = rows.get(row).into_iter().flatten().enumerate();
             cells
-                .map(|cell| small(cell.clone()).into_any_element())
+                .map(|(n, cell)| {
+                    let id = SharedString::from(format!("plugin.result.cell.{ix}.{row}.{n}"));
+                    let mut place = div()
+                        .id(id)
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .child(small(cell.clone()));
+                    if !cell.is_empty() {
+                        place = place.tooltip(tip(cell.clone()));
+                    }
+                    place.into_any_element()
+                })
                 .collect()
         };
         return table(id, part.title.clone(), columns, part.rows.len(), draw).into_any_element();
@@ -523,5 +567,76 @@ mod tests {
         assert_eq!([find(1), find(3), find(5)], [Some(2), None, Some(9)]);
         assert_eq!(MarkId::at(&before, 5).unwrap().label(), "GET a (2)");
         assert_eq!(MarkId::at(&before, 2), None);
+    }
+
+    #[gpui_kit::test]
+    fn table_result_cells_show_their_full_text_in_a_tip(cx: &mut gpui_kit::TestAppContext) {
+        use std::time::Duration;
+
+        use gpui_kit::base::test_support::texts;
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{VisualTestContext, WindowOptions};
+
+        let long = "expected status 200 OK but received 503 Service Unavailable from upstream";
+        let window = cx.update(|cx| {
+            gpui_kit::init(cx);
+            kit::init(cx);
+            let pane = cx.new(|cx| {
+                let mut pane = ResultPane::new();
+                let key = (
+                    ScopeId::local("ws".into()),
+                    "api.http".into(),
+                    "http".into(),
+                );
+                let mark = MarkId {
+                    title: "GET api".into(),
+                    nth: 0,
+                };
+                pane.open(key, cx);
+                pane.start(Some(mark), cx);
+                pane.finish(
+                    Ok(RunResult {
+                        title: "503".into(),
+                        state: RunState::Bad,
+                        parts: vec![Part {
+                            title: "Tests".into(),
+                            kind: PartKind::Table,
+                            text: None,
+                            columns: vec!["Test".into(), "Details".into()],
+                            rows: vec![vec!["status".into(), long.into()]],
+                            truncated: None,
+                        }],
+                        truncated: None,
+                    }),
+                    cx,
+                );
+                pane
+            });
+            let opts = WindowOptions::default();
+            cx.open_window(opts, |_, _| pane).unwrap()
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|w, cx| {
+            w.activate_window();
+            w.render_frame(cx);
+            w.render_frame(cx);
+        });
+        let count = |vcx: &mut VisualTestContext| {
+            vcx.update(|w, _| {
+                texts(w)
+                    .into_iter()
+                    .filter(|t| t.visible() && t.text() == long)
+                    .count()
+            })
+        };
+        assert_eq!(count(&mut vcx), 1);
+        vcx.update(|w, cx| w.hover("plugin.result.cell.0.0.1", cx));
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+        vcx.update(|w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+        });
+        assert_eq!(count(&mut vcx), 2);
     }
 }

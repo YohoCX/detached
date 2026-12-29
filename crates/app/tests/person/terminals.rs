@@ -389,3 +389,34 @@ fn a_command_that_fails_keeps_its_tab_open_while_a_clean_exit_closes_it() {
     me.until("good-cli ran", |_| done.exists().then_some(()));
     me.sees_no("Close good-cli");
 }
+
+#[cfg(unix)]
+everywhere!(a_large_paste_arrives_whole_and_in_order, |place| {
+    let body = "0123456789abcdef".repeat(19 * 1024);
+    let total = 6 + body.len() + 6 + 5;
+    let script = format!(
+        "stty raw -echo\n\
+         printf '\\033[?2004hREADY\\r\\n'\n\
+         head -c {total} > \"$1\"\n\
+         stty sane\n\
+         printf '\\033[?2004lPASTE-DONE\\r\\n'\n"
+    );
+    let me = &mut Person::at(place, |sb| {
+        _ = common::pushed(sb, "api");
+        std::fs::write(sb.path("recv.sh"), script).unwrap();
+    });
+    let sh = me.sb.path("recv.sh");
+    let out = me.sb.path("pasted.bin");
+    me.press("Terminal");
+    me.types(&format!("/bin/sh '{}' '{}'", sh.display(), out.display()));
+    me.key("enter");
+    me.sees("READY");
+    me.pastes_in_a_shell(&body);
+    me.types("after");
+    me.sees("PASTE-DONE");
+    assert_eq!(me.stands_still().times("Terminal input queue is full"), 0);
+    let got = std::fs::read(&out).unwrap();
+    assert!(got.starts_with(b"\x1b[200~"));
+    assert!(got.ends_with(b"\x1b[201~after"));
+    assert_eq!(&got[6..got.len() - 11], body.as_bytes());
+});

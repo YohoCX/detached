@@ -289,6 +289,36 @@ fn a_poll_ticks_while_an_interest_is_held_and_the_window_shows(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn holding_false_pauses_polling_while_keeping_the_value(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let policy = Policy {
+        fresh_for: None,
+        poll: Some((Duration::from_secs(5), |_| true)),
+    };
+    let (r, n, _) = counter(cx, policy);
+    let mut held = interest(cx, &r);
+    assert_eq!(value(cx, &r), Some(1));
+    cx.update(|cx| held.hold(false, cx));
+    for _ in 0..3 {
+        assert!(!advance(cx, &r, 5), "paused interest must not poll");
+    }
+    assert_eq!(n.load(SeqCst), 1);
+    assert_eq!(value(cx, &r), Some(1));
+    cx.update(|cx| held.hold(true, cx));
+    cx.read(|cx| {
+        assert_eq!(
+            held.known(cx),
+            Known::Is(&1, None),
+            "returning view keeps its last value immediately"
+        )
+    });
+    settle(cx, &r);
+    assert_eq!(n.load(SeqCst), 2);
+    assert_eq!(value(cx, &r), Some(2));
+    assert!(advance(cx, &r, 5), "resumed interest polls again");
+}
+
+#[gpui::test]
 fn a_failed_refresh_keeps_the_last_value_and_the_error_beside_it(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let policy = Policy {

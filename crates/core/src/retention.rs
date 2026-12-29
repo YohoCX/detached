@@ -15,6 +15,7 @@ use crate::store;
 pub const LOOP_REF_TTL: Duration = Duration::from_secs(7 * 86_400);
 pub const COUNCIL_RUN_TTL: Duration = Duration::from_secs(90 * 86_400);
 pub const PLUGIN_TMP_TTL: Duration = Duration::from_secs(24 * 3600);
+pub const GATE_LOG_TTL: Duration = Duration::from_secs(7 * 86_400);
 
 const LOOP_REFS: &str = "refs/detached/loop/";
 
@@ -24,6 +25,7 @@ pub struct Report {
     pub council_runs: usize,
     pub avatars: usize,
     pub plugin_temps: usize,
+    pub gate_logs: usize,
 }
 
 fn expired(mtime: SystemTime, now: SystemTime, ttl: Duration) -> bool {
@@ -35,6 +37,7 @@ pub fn prune_at(core: &AppState, now: SystemTime) -> Report {
     let mut report = Report {
         avatars: prune_avatars(&core.cache_dir, now),
         plugin_temps: prune_plugin_temps(&core.cache_dir, now),
+        gate_logs: prune_gate_logs(&core.data_dir, now),
         ..Report::default()
     };
     let env = core.env();
@@ -106,6 +109,56 @@ fn prune_plugin_temps(cache_dir: &Path, now: SystemTime) -> usize {
         {
             removed += 1;
         }
+    }
+    removed
+}
+
+fn prune_gate_logs(data_dir: &Path, now: SystemTime) -> usize {
+    let root = data_dir.join("gate-logs");
+    if store::no_links(&root).is_err() {
+        return 0;
+    }
+    let Ok(repos) = fs::read_dir(&root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for repo in repos.flatten() {
+        if !repo.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let dir = repo.path();
+        let keep = fs::read(dir.join("latest.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["log_id"].as_str().map(str::to_owned));
+        let Ok(files) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for file in files.flatten() {
+            if !file.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if name == "latest.json" || keep.as_deref() == Some(name.as_ref()) {
+                continue;
+            }
+            if !["gate-", ".gate-", "dispatch-"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                continue;
+            }
+            if file
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|mtime| expired(mtime, now, GATE_LOG_TTL))
+                && fs::remove_file(file.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        let _ = fs::remove_dir(&dir);
     }
     removed
 }

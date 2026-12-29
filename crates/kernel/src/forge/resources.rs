@@ -78,8 +78,10 @@ pub fn urgency(run: &Pipeline) -> impl Ord + use<> {
         PipelineStatus::Failed => 0,
         PipelineStatus::Running => 1,
         PipelineStatus::Pending => 2,
-        PipelineStatus::Success => 3,
-        _ => 4,
+        PipelineStatus::Cancelled => 3,
+        PipelineStatus::Manual => 4,
+        PipelineStatus::Success => 5,
+        PipelineStatus::Skipped => 6,
     };
     (rank, Reverse(run.created))
 }
@@ -325,5 +327,50 @@ mod tests {
         drop(branch_held);
         cx.update(|_| {});
         assert!(cx.read(|cx| loaded_pipelines_in(cx, scope.id(), repo, None).is_some()));
+    }
+
+    #[test]
+    fn urgency_ranks_cancelled_and_manual_above_success_and_skipped_below() {
+        use PipelineStatus::*;
+        let run = |status| Pipeline {
+            id: 1,
+            workflow_id: None,
+            project: Project {
+                host: "forge.test".into(),
+                path: "team/api".into(),
+            },
+            status,
+            ref_: "topic".into(),
+            sha: "new".into(),
+            source: "push".into(),
+            created: 1,
+            started: None,
+            finished: None,
+            web_url: String::new(),
+            cancellable: false,
+            retryable: false,
+        };
+        let order = [
+            Failed, Running, Pending, Cancelled, Manual, Success, Skipped,
+        ];
+        for pair in order.windows(2) {
+            assert!(
+                urgency(&run(pair[0].clone())) < urgency(&run(pair[1].clone())),
+                "{:?} should outrank {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        let (passed, cancelled, manual, skipped) =
+            (run(Success), run(Cancelled), run(Manual), run(Skipped));
+        assert_eq!(
+            worst(&[&passed, &cancelled]).map(|p| &p.status),
+            Some(&Cancelled)
+        );
+        assert_eq!(worst(&[&passed, &manual]).map(|p| &p.status), Some(&Manual));
+        assert_eq!(
+            worst(&[&passed, &skipped]).map(|p| &p.status),
+            Some(&Success)
+        );
     }
 }

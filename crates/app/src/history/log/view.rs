@@ -313,6 +313,7 @@ impl Log {
 
 impl Render for Log {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.catch_up(window, cx);
         if self.filters.repo.is_none() {
             return message("log.message", "No repository", Tone::Dim).into_any_element();
         }

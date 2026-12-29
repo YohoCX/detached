@@ -9,4 +9,4 @@ pub use detached_server::{
 pub use forward::{Forward, TcpRequest};
 pub use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
 pub use link::{BytePipe, Incoming, Link, NetworkReport, Path, PathKind, SavedMapping};
-pub use relay::{OwnedRelay, Relays, Roster};
+pub use relay::{OwnedRelay, RelaySync, Relays, Roster};

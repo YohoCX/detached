@@ -12,7 +12,7 @@ use kit::tokens::space;
 
 use super::super::super::{live_path, switch_to_host, work_on};
 use super::super::{Invitation, countdown, sheet_page, words_shown};
-use super::{ConnectSheet, ConnectStep, Failure, WaitStatus, Way};
+use super::{After, ConnectSheet, ConnectStep, Failure, WaitStatus, Way};
 use crate::window;
 
 const PAIR: &str = "detached-cli pair";
@@ -190,19 +190,30 @@ impl ConnectSheet {
     }
 
     fn failed(&self, failure: &Failure, cx: &Context<Self>) -> (AnyElement, Vec<Button>) {
+        let tone = match failure.after {
+            After::Done => Tone::Waits,
+            _ => Tone::Bad,
+        };
         let body = column()
-            .child(said("remote.connect.error", failure.what, Tone::Bad))
+            .child(said("remote.connect.error", failure.what, tone))
             .child(small(failure.check.clone()).wraps());
         let retry = |id: &'static str, label: &'static str, same: bool| {
             button(id, label).on_click(cx.listener(move |this, _, window, cx| {
                 this.retry(same, window, cx);
             }))
         };
-        let mut acts = vec![retry("remote.connect.newInvite", "Another code", false)];
-        match failure.again {
-            true => acts.push(retry("remote.connect.again", "Try again", true).main()),
-            false => acts = vec![acts.remove(0).main()],
-        }
+        let acts = match failure.after {
+            After::Retry => vec![
+                retry("remote.connect.newInvite", "Another code", false),
+                retry("remote.connect.again", "Try again", true).main(),
+            ],
+            After::Another => vec![retry("remote.connect.newInvite", "Another code", false).main()],
+            After::Done => vec![
+                button("remote.connect.done", "Done")
+                    .main()
+                    .on_click(|_, window, cx| window::sink(window, cx)),
+            ],
+        };
         (body.into_any_element(), acts)
     }
 }

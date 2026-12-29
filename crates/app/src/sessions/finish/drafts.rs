@@ -13,7 +13,7 @@ use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::dock::{DocTab, remove_doc, tabs_in};
+use crate::dock::{DocTab, forget_session, remove_doc, tabs_in};
 use crate::util::base_name;
 
 pub(in crate::sessions) use crate::dock::{Unseen, unseen};
@@ -102,23 +102,30 @@ pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
                     for tab in tabs {
                         remove_doc(tab, window, cx);
                     }
-                    files.into_iter().for_each(|file| say_kept(file, cx));
+                    files
+                        .into_iter()
+                        .for_each(|file| say_kept(&scope, file, cx));
                 }
                 Err(e) => {
                     let e = format!("Could not keep what is not saved in a finished mission: {e}");
                     kernel::activity::say(e, true, cx);
                 }
             }
-            unseen.into_iter().for_each(|d| say_kept(d.file, cx));
+            for id in &ended {
+                forget_session(&scope, id, cx);
+            }
+            unseen
+                .into_iter()
+                .for_each(|d| say_kept(&scope, d.file, cx));
         });
     })
     .detach();
 }
 
-pub(in crate::sessions) fn say_kept(file: PathBuf, cx: &mut App) {
+pub(in crate::sessions) fn say_kept(scope: &ScopeId, file: PathBuf, cx: &mut App) {
     let path = file.display().to_string();
     let open = ToastAction::Doc {
-        scope: Workspace::get(cx).scope().id().clone(),
+        scope: scope.clone(),
         // Its own mission is over.
         session: MAIN.into(),
         doc: Doc::Loose(path.clone()),

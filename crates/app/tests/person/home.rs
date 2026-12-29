@@ -201,6 +201,7 @@ everywhere!(
         me.sb
             .commit(&repos[2], "other.txt", "other", "Another mission");
         me.sees("main, 1 to push");
+        me.comes_to_rest();
         me.press("Merge");
         me.sees("Merge into the main branch of api, ui?");
         me.press("Not now");
@@ -490,6 +491,64 @@ everywhere!(
         me.cannot_as("Start", "no commits to start from");
     }
 );
+
+everywhere!(
+    a_fixed_merge_conflict_clears_from_home_and_merge_spins_cleanly,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            Goes::Main
+                .set(&sb.state, topic.repos[0].display().to_string())
+                .unwrap();
+            sb.commit(&topic.repos[0], "src/retry.rs", "other\n", "Conflict");
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.sees("api · can be merged");
+        let lock = match place {
+            Place::OtherMachine => {
+                let mut lock = None;
+                me.over_there(|me| {
+                    lock = Some(me.cx.read(|cx| kernel::core(cx).locks.get(&topic.repos[0])));
+                });
+                lock.unwrap()
+            }
+            _ => me.cx.read(|cx| kernel::core(cx).locks.get(&topic.repos[0])),
+        };
+        let held = lock.lock().unwrap();
+        me.press("Merge");
+        me.cannot_as("Merge", "Busy");
+        drop(held);
+        me.sees("Rebase conflict in src/retry.rs");
+        if place != Place::OtherMachine {
+            me.press("Dismiss");
+        }
+        me.sees("Rebase conflict in src/retry.rs");
+        me.sb
+            .git(&topic.trees[0], &["reset", "--hard", "-q", "main"]);
+        me.sb
+            .commit(&topic.trees[0], "src/retry.rs", "resolved\n", "Resolved");
+        me.sees("api · can be merged");
+        me.sees_no("Rebase conflict");
+        me.press("Merge");
+        me.sees("Merged retry into main");
+    }
+);
+
+everywhere!(a_mission_begun_offline_says_what_it_started_from, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let gone = sb.path("gone.git").display().to_string();
+        sb.git(&api, &["remote", "set-url", "origin", &gone]);
+    });
+    me.press("api");
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.key("enter");
+    me.hears("Looked");
+    me.sees("api: could not fetch, started from main as of ");
+});
 
 everywhere!(
     base_picker_lists_local_branches_beside_remote_and_keeps_manual_pick,

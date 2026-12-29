@@ -204,7 +204,7 @@ impl Forwards {
                 LinkState::Connecting
                 | LinkState::Reconnecting
                 | LinkState::Down
-                | LinkState::Refused(Access::Off)
+                | LinkState::Refused(Access::Off | Access::Gone)
                 | LinkState::Incompatible { .. } => {
                     for ((id, _), entry) in &mut self.entries {
                         if id == &host_id

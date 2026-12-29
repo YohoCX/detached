@@ -131,6 +131,7 @@ impl Palette {
         if Workspace::get(cx).scope().id() != &self.scope {
             return;
         }
+        self.restore_focus(window, cx);
         let scope = Workspace::get(cx).scope().clone();
         close(cx);
         crate::plugins::attach_ext_doc_hit(scope, hit, window, cx);

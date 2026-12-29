@@ -14,8 +14,8 @@ use kit::patterns::sheet;
 
 use super::super::workspace_then;
 use super::{host_by_id, list, machine_name, open, remote};
+use crate::dock;
 use crate::window::{self, confirm};
-use crate::{dock, terminal};
 
 const NAME: &str = "places.name";
 
@@ -222,48 +222,44 @@ pub(crate) fn delete_workspace(
 }
 
 fn delete(target: ScopeId, window: &mut Window, cx: &mut App) {
-    let Some(scope) = edit_scope(&target.machine, cx) else {
-        return;
-    };
-    let runs = |doc: &kernel::doc::Doc| matches!(doc, kernel::doc::Doc::Terminal { id, .. } if terminal::docked(*id, cx));
-    let tabs = dock::tabs_in(&target, cx).into_iter();
-    let tabs = tabs.map(|t| t.read(cx));
-    let terminals: Vec<_> = tabs
-        .filter(|t| target.is_local() && !t.archived() && runs(&t.doc))
-        .map(|t| t.title(cx).to_string())
-        .collect();
-    if !terminals.is_empty() {
-        let names = terminals.join(", ");
-        kernel::activity::say(format!("Close its terminals first: {names}"), true, cx);
-        return;
-    }
-    let id = target.workspace.clone();
-    let settings = Settings::in_scope(cx, scope.id());
-    let other = settings.and_then(|s| {
-        s.workspaces
-            .iter()
-            .find(|w| w.id != id)
-            .map(|w| w.id.clone())
-    });
-    let handle = window.window_handle();
-    let shown = !target.is_local() && Workspace::get(cx).scope().id() == &target;
-    workspace_then(&scope, WorkspaceEdit::Remove(id), cx, move |_, cx| {
-        handle
-            .update(cx, |_, window, cx| {
-                dock::forget_workspace_in(&target, window, cx);
-                // Its machine may have told of it already, which sent the window home.
-                let at = Workspace::get(cx).scope().id();
-                if shown && (at == &target || at.is_local()) {
-                    let next = ScopeId {
-                        machine: target.machine.clone(),
-                        workspace: other.unwrap_or_default(),
-                    };
-                    open(next, None, window, cx);
-                }
+    dock::confirm_leave(
+        vec![target.clone()],
+        Some(("Delete workspace and stop live work?", "Delete")),
+        move |window, cx| {
+            let Some(scope) = edit_scope(&target.machine, cx) else {
+                return;
+            };
+            let id = target.workspace.clone();
+            let settings = Settings::in_scope(cx, scope.id());
+            let other = settings.and_then(|s| {
+                s.workspaces
+                    .iter()
+                    .find(|w| w.id != id)
+                    .map(|w| w.id.clone())
+            });
+            let handle = window.window_handle();
+            let shown = !target.is_local() && Workspace::get(cx).scope().id() == &target;
+            workspace_then(&scope, WorkspaceEdit::Remove(id), cx, move |_, cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        dock::forget_workspace_in(&target, window, cx);
+                        // Its machine may have told of it already, which sent the window home.
+                        let at = Workspace::get(cx).scope().id();
+                        if shown && (at == &target || at.is_local()) {
+                            let next = ScopeId {
+                                machine: target.machine.clone(),
+                                workspace: other.unwrap_or_default(),
+                            };
+                            open(next, None, window, cx);
+                        }
+                    })
+                    .ok();
             })
-            .ok();
-    })
-    .detach();
+            .detach();
+        },
+        window,
+        cx,
+    );
 }
 
 pub(super) fn remove_host(id: String, name: String, window: &mut Window, cx: &mut App) {
