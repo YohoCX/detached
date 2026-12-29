@@ -7,7 +7,6 @@ use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::backend::random;
 use detached_core::chat_settings::Preset;
 use detached_core::limits::Snapshot;
-use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement,
@@ -30,12 +29,13 @@ use serde::{Deserialize, Serialize};
 
 use super::branch::Plan;
 use super::first;
+use super::issues::Issues;
 use crate::chat;
 use crate::pages::{self, Work};
 use crate::util::{folder_name, repo_folders};
 use crate::who::{Chosen, OnPick, Picked, Who};
 use crate::window::elsewhere;
-use crate::{jira, remote, settings, util};
+use crate::{remote, settings, util};
 
 const ASK: &str = "What should we work on?";
 const NO_AGENT: &str = "No agent here yet";
@@ -60,8 +60,7 @@ pub(super) struct Field {
     /// Start was pressed before all it needs was read.
     asked: bool,
     starting: bool,
-    trackers: Interest<Vec<TrackerInfo>>,
-    issues: Option<Interest<SearchPage>>,
+    issues: Issues,
     seen: bool,
     _watch: [Subscription; 6],
 }
@@ -167,7 +166,7 @@ impl Field {
         ];
         let here = Workspace::get(cx).scope().clone();
         let quota = kernel::session::limits::get(cx, here.clone());
-        let trackers = kernel::jira::sources(cx, here);
+        let issues = Issues::new(here, cx);
         let plan = Plan::saved(&scope, cx);
         let mut field = Self {
             me: cx.weak_entity(),
@@ -186,13 +185,11 @@ impl Field {
             window: window.window_handle(),
             asked,
             starting: false,
-            trackers: Interest::observe_view(trackers, false, Self::find_issues, cx),
-            issues: None,
+            issues,
             seen: true,
             _watch: watch,
         };
         field.follow(cx);
-        field.find_issues(cx);
         field.take(window, cx);
         field.go_on(window, cx);
         field
@@ -316,30 +313,11 @@ impl Field {
         }
         self.seen = seen;
         self.quota.hold(seen, cx);
-        self.trackers.hold(seen, cx);
-        if let Some(issues) = &mut self.issues {
-            issues.hold(seen, cx);
-        }
-        if seen {
-            self.find_issues(cx);
-        }
+        self.issues.set_seen(seen, cx);
     }
 
-    fn find_issues(&mut self, cx: &mut Context<Self>) {
-        if !self.seen {
-            return;
-        }
-        let all = self.trackers.read(cx).value.as_ref();
-        let first = all.and_then(|all| Some(all.first()?.source.clone()));
-        let found = first.map(|source| {
-            let scope = Workspace::get(cx).scope().clone();
-            let query = source.default_query().to_owned();
-            kernel::jira::search(cx, scope, Some(source), query, None)
-        });
-        let cur = self.issues.as_ref().map(|i| i.resource().entity_id());
-        if cur != found.as_ref().map(Entity::entity_id) {
-            self.issues = found.map(|f| Interest::shared_view(f, cx));
-        }
+    pub(super) fn sync_issues(&mut self, cx: &mut Context<Self>) {
+        self.issues.sync(cx);
     }
 
     fn toggle(&mut self, repo: &str, cx: &mut Context<Self>) {
@@ -599,37 +577,7 @@ impl Field {
     }
 
     fn issue_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let trackers = self.trackers.read(cx);
-        match &trackers.value {
-            Some(all) if !all.is_empty() => {}
-            None if trackers.loading() && kernel::jira::has_sources(cx, &self.scope) => {}
-            _ => return None,
-        }
-        let found = self.issues.as_ref().map(|f| f.read(cx));
-        let busy = found.is_none_or(|f| f.value.is_none() && f.loading());
-        let issues: Vec<Issue> = found
-            .and_then(|f| f.value.as_ref())
-            .map_or_else(Vec::new, |page| page.issues.clone());
-        let this = self.me.clone();
-        let face = button("today.issue", "From an issue").quiet().busy(busy);
-        Some(menu_button(face, move |_| {
-            let mut out = menu();
-            for issue in &issues {
-                let id = SharedString::from(format!("today.issue.{}", issue.key));
-                let (this, issue) = (this.clone(), issue.clone());
-                let words = format!("{} {}", issue.key, issue.summary);
-                out = out.item(item(id, words).on_click(move |window, cx| {
-                    pages::new_work(jira::new_work(&issue), window, cx);
-                    this.update(cx, |_, cx| cx.notify()).ok();
-                }));
-            }
-            let out = if issues.is_empty() { out } else { out.line() };
-            out.item(
-                item("today.issue.all", "All issues").on_click(|window, cx| {
-                    pages::open(pages::ISSUES, window, cx);
-                }),
-            )
-        }))
+        self.issues.button(&self.scope, self.me.clone(), cx)
     }
 
     /// The chat's own choice of who answers, for what is not started yet.

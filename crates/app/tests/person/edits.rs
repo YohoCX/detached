@@ -573,7 +573,7 @@ fn quitting_names_running_processes_once_and_asks_about_ops_and_terminals() {
         me.goes_to_the_window_of("Other");
         me.closes_the_window();
         me.goes_to_the_window_of("Default");
-        me.press("Terminal");
+        me.key("secondary-t");
         me.types(&crate::terminals::says_42("ok"));
         me.key("enter");
         me.sees("ok-42");
