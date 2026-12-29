@@ -564,27 +564,25 @@ everywhere!(new_missions_say_the_exact_way_that_is_kept, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
         let kept = |p: &mut Preset| {
-            p.choices("claude").mode = Some("plan".into());
-            p.choices("codex").mode = Some("full".into());
+            for agent in ["claude", "codex"] {
+                p.choices(agent).mode = Some("full".into());
+            }
         };
         Preset::save(&sb.state, kept).unwrap();
         let on = |c: &mut adapters::Config| c.codex = true;
         sb.state.change_block(adapters::BLOCK, on).unwrap();
     });
     me.opens_settings("Agents", "New missions");
-    // New missions never begin with `Never asks`.
-    me.press_by("Agent", "Agent");
-    me.press("Codex");
+    // Claude begins no new mission so.
     me.has_set("Works", "On its own");
     me.sees("Asks only before what is dangerous");
     me.press_by("Agent", "Agent");
-    me.press("Claude Agent");
-    me.sees("Plans first: shows a plan, changes nothing until you agree");
-    me.press("Step by step");
-    me.has_set("Works", "Step by step");
-    me.sees_no("Plans first");
+    me.press("Codex");
+    me.sees("Never asks: runs everything without asking");
+    me.press("On its own");
+    me.has_set("Works", "On its own");
+    me.sees_no("Never asks");
 });
-
 everywhere!(a_mission_goes_by_the_account_of_its_repository, |place| {
     let me = &mut Person::at(place, |sb| {
         let at = common::repo(sb, "web");
