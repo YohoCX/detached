@@ -111,8 +111,10 @@ impl Transcript {
         let rows = self.said.read(cx).value.as_ref().map_or(0, Vec::len);
         let had = self.list.item_count();
         if rows >= had {
-            // It only grows, its last run of work too, and the reader stays where they are.
-            self.list.remeasure_items(had.saturating_sub(1)..had);
+            // It only grows, its last message or run of work too, and the reader stays where they are.
+            let last = had.saturating_sub(1);
+            self.texts.remove(&last);
+            self.list.remeasure_items(last..had);
             self.list.splice(had..had, rows - had);
         } else if rows < had {
             self.list.reset(rows);

@@ -142,8 +142,7 @@ impl Chats {
     }
 
     pub(super) fn loading(&self, cx: &App) -> bool {
-        let mut past = self.past.iter();
-        past.any(|(_, h)| h.read(cx).value.is_none() && h.read(cx).loading())
+        self.past.iter().any(|(_, h)| h.read(cx).loading())
     }
 }
 

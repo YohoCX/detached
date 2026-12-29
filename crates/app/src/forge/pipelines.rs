@@ -365,7 +365,11 @@ impl Pipelines {
                 let changed = *prev_status != p.status;
                 *prev_status = p.status.clone();
                 let retry = self.expanded.contains(&key) && jobs.read(cx).error.is_some();
-                if forge::active(&p.status) || changed || retry {
+                if changed {
+                    let active = forge::active(&p.status);
+                    forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id, active);
+                }
+                if changed || retry {
                     jobs.refresh(cx);
                 }
             }
@@ -396,7 +400,8 @@ impl Pipelines {
         for p in visible {
             let key = (repo.clone(), p.id);
             self.jobs.entry(key).or_insert_with(|| {
-                let jobs = forge::jobs(cx, self.scope.clone(), &repo, &p.project, p.id);
+                let active = forge::active(&p.status);
+                let jobs = forge::jobs(cx, self.scope.clone(), &repo, &p.project, p.id, active);
                 (
                     p.project.clone(),
                     p.status.clone(),
@@ -508,7 +513,8 @@ impl Pipelines {
         if !self.expanded.remove(&key) {
             self.expanded.insert(key.clone());
             self.jobs.entry(key).or_insert_with(|| {
-                let jobs = forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id);
+                let active = forge::active(&p.status);
+                let jobs = forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id, active);
                 (
                     p.project.clone(),
                     p.status.clone(),

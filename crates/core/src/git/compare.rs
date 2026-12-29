@@ -10,27 +10,25 @@ use crate::git::runner::{Kind, Opts, out, run};
 use crate::said::Refusal;
 use crate::types::CompareBase;
 
+pub const DEFAULT_BRANCHES: [&str; 3] = ["dev", "main", "master"];
+
 pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
     const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
-    const CANDIDATES: [&str; 6] = [
-        "refs/remotes/origin/dev",
-        "refs/remotes/origin/main",
-        "refs/remotes/origin/master",
-        "refs/heads/dev",
-        "refs/heads/main",
-        "refs/heads/master",
-    ];
-    let args = [
+    let candidates: Vec<String> = DEFAULT_BRANCHES
+        .into_iter()
+        .map(|b| format!("refs/remotes/origin/{b}"))
+        .chain(
+            DEFAULT_BRANCHES
+                .into_iter()
+                .map(|b| format!("refs/heads/{b}")),
+        )
+        .collect();
+    let mut args = vec![
         "for-each-ref",
         "--format=%(refname) %(objectname) %(symref)",
         ORIGIN_HEAD,
-        CANDIDATES[0],
-        CANDIDATES[1],
-        CANDIDATES[2],
-        CANDIDATES[3],
-        CANDIDATES[4],
-        CANDIDATES[5],
     ];
+    args.extend(candidates.iter().map(String::as_str));
     let text = out(env, repo, &args, Kind::Read)?;
     let mut found = Vec::new();
     for line in text.lines() {
@@ -47,10 +45,9 @@ pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
         }
         found.push(name);
     }
-    CANDIDATES
+    candidates
         .into_iter()
-        .find(|c| found.contains(c))
-        .map(String::from)
+        .find(|c| found.contains(&c.as_str()))
         .ok_or_else(|| Error::Other("no default branch found; type one to compare with".into()))
 }
 
