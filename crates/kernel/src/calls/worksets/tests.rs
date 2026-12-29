@@ -4,7 +4,7 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::git::worktree::RECIPE;
 use detached_core::host::AssembleRepo;
 use detached_core::store::{Kind, RepoStore};
-use detached_core::testutil::alive;
+use detached_core::testutil::{alive, eventually};
 use gpui::TestAppContext;
 
 use super::*;
@@ -441,7 +441,9 @@ fn a_worktree_in_the_making_stops_with_the_app(cx: &mut TestAppContext) {
     let pid = || std::fs::read_to_string(&file).ok()?.trim().parse().ok();
     wait_until(cx, |_| pid().is_some());
     cx.update(|cx| cx.shutdown());
-    assert!(!alive(pid().unwrap()), "the preparation outlived the app");
+    // Windows ends what a killed shell started a moment after the shell.
+    let pid = pid().unwrap();
+    eventually("the preparation outlived the app", || !alive(pid));
 }
 
 #[gpui::test]
