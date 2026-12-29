@@ -16,25 +16,24 @@ use kernel::ui_state;
 #[cfg(debug_assertions)]
 mod session_cli;
 
+struct Launch {
+    smoke: bool,
+    service: bool,
+    headless: bool,
+    paths: Vec<PathBuf>,
+    bound: Option<Bound>,
+    core: Arc<AppState>,
+    #[cfg(unix)]
+    terminal_broker: Result<Option<kernel::pty::Ptys>, String>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    signals: Option<detached_core::os::Sigterm>,
+}
+
 fn main() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     detached_core::proc::run_agent_leash();
     #[cfg(target_os = "linux")]
-    if std::env::var_os("APPIMAGE").is_some()
-        && std::env::var_os("ARGV0").is_some_and(|arg| {
-            std::path::Path::new(&arg).file_name() == Some("detached-cli".as_ref())
-        })
-    {
-        use std::os::unix::process::CommandExt;
-
-        let exe = std::env::current_exe().unwrap_or_else(|e| fail(e));
-        fail(
-            std::process::Command::new(exe.with_file_name("detached-cli"))
-                .args(std::env::args_os().skip(1))
-                .env_remove("ARGV0")
-                .exec(),
-        );
-    }
+    exec_appimage_cli();
     install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(unix)]
@@ -113,6 +112,52 @@ fn main() {
     } else {
         Ok(None)
     };
+    run(Launch {
+        smoke,
+        service,
+        headless,
+        paths,
+        bound,
+        core,
+        #[cfg(unix)]
+        terminal_broker,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        signals,
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn exec_appimage_cli() {
+    if std::env::var_os("APPIMAGE").is_some()
+        && std::env::var_os("ARGV0").is_some_and(|arg| {
+            std::path::Path::new(&arg).file_name() == Some("detached-cli".as_ref())
+        })
+    {
+        use std::os::unix::process::CommandExt;
+
+        let exe = std::env::current_exe().unwrap_or_else(|e| fail(e));
+        fail(
+            std::process::Command::new(exe.with_file_name("detached-cli"))
+                .args(std::env::args_os().skip(1))
+                .env_remove("ARGV0")
+                .exec(),
+        );
+    }
+}
+
+fn run(launch: Launch) {
+    let Launch {
+        smoke,
+        service,
+        headless,
+        paths,
+        bound,
+        core,
+        #[cfg(unix)]
+        terminal_broker,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        signals,
+    } = launch;
     let (ui, ui_problem) = ui_state::load(&core.config_dir);
     let text_size = core.get_settings().text_size();
     let app = application(headless, smoke);
