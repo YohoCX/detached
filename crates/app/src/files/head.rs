@@ -2,15 +2,17 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kit::Tone;
 use kit::basis::{row, small};
 use kit::controls::{Segmented, segmented, tag, tip};
+use kit::markdown::Markdown;
 use kit::patterns::{Banner, banner, empty};
 use kit::tokens::{height, space};
 
+use super::goto::GotoLine;
 use crate::util::{base_name, dir_name};
 
 /// Where the file is, dim, and optionally its name; what is put in after them stands at the right.
@@ -109,4 +111,18 @@ pub(super) fn loading() -> AnyElement {
         .test_support()
         .child(empty("Reading the file…"))
         .into_any_element()
+}
+
+/// Replaces a file's body with non-text content, dropping text overlays.
+pub(super) fn show_body<B, V: 'static>(
+    slot: &mut B,
+    body: B,
+    goto: &mut Option<(Entity<GotoLine>, Subscription)>,
+    preview: &mut Option<Entity<Markdown>>,
+    cx: &mut Context<V>,
+) {
+    *slot = body;
+    *goto = None;
+    *preview = None;
+    cx.notify();
 }

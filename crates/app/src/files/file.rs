@@ -461,10 +461,7 @@ impl FileView {
     }
 
     fn show_body(&mut self, body: Body, cx: &mut Context<Self>) {
-        self.body = body;
-        self.goto = None;
-        self.preview = None;
-        cx.notify();
+        head::show_body(&mut self.body, body, &mut self.goto, &mut self.preview, cx);
     }
 
     /// Shows the source and finds words there.

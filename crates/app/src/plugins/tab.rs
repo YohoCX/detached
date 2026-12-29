@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use kit::markdown::Markdown;
 
 use crate::actions::{self, Registration};
-use crate::dock::DocKind;
+use crate::dock::{DocKind, doc_visible};
 use crate::terminal;
 use crate::util::Chosen;
 
@@ -431,7 +431,7 @@ impl View {
         let workspace = Workspace::get(cx);
         crate::shell::active_view(cx) == Some(crate::shell::ShellView::Session)
             && workspace.scope().id() == self.scope.id()
-            && crate::dock::doc_visible(&self.doc, cx)
+            && doc_visible(&self.doc, cx)
     }
 
     fn stop_tui(&mut self, cx: &App) {

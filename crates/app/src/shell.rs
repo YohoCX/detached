@@ -58,7 +58,7 @@ fn register_hosts(cx: &mut App) {
         tour: crate::tour::runs(w, cx),
         mission: pages::is_open(pages::MISSION, w, cx),
         file_tabs: pages::is_open(pages::FILE, w, cx)
-            || repos::showing(w, cx).is_some_and(|(_, tab)| tab == "files"),
+            || repos::shown(w, cx).is_some_and(|(_, tab)| tab == "files"),
     });
     window::register_controls(cx, window::Controls { enter_session });
     dock::register_shell_host(
