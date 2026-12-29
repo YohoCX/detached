@@ -563,3 +563,117 @@ fn escape_closes_the_find_bar_before_stopping_the_agent() {
     me.key("escape");
     me.sees_no("Working 1");
 }
+
+#[test]
+fn escaped_commands_stay_closed_and_shift_enter_adds_a_line() {
+    let me = &mut begins_to(
+        Place::Here,
+        "Retry payments\nfake: say Payments wait; wait gate; say More; wait done",
+        "{}",
+    );
+    me.sees("Payments wait");
+    me.types("/sec");
+    me.sees("/security-check");
+    me.key("shift-enter");
+    me.sees_no("/security-check");
+    me.finds_written("/sec\n");
+    me.key("backspace");
+    me.sees("/security-check");
+    me.key("escape");
+    me.sees_no("/security-check");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.hears("More");
+    let look = me.stands_still();
+    assert!(
+        !look.says("/security-check"),
+        "escaped command list came back on chat update{}",
+        look.describe()
+    );
+    me.key("enter");
+    me.sees("/sec");
+    assert_eq!(me.stands_still().times("/security-check"), 0);
+    std::fs::write(me.sb.path("claude/done"), "").unwrap();
+    me.hears("said /sec");
+    me.types("/sec");
+    me.sees("/security-check");
+}
+
+#[test]
+fn composer_suggestions_leave_queued_edits_and_moved_carets_alone() {
+    let me = &mut begins_over(
+        Place::Here,
+        "Retry payments\nfake: say Payments wait; wait gate",
+        "{}",
+        |sb, api| {
+            std::fs::create_dir(api.join("src")).unwrap();
+            sb.commit(api, "src/payments.rs", "", "payments");
+            sb.git(api, &["push", "-q"]);
+        },
+    );
+    me.sees("Payments wait");
+    me.types("first line");
+    me.key("shift-enter");
+    me.types("second line");
+    me.key("enter");
+    me.sees("first line");
+
+    me.types("/sec");
+    me.sees("/security-check");
+    me.key("left");
+    me.sees_no("/security-check");
+    me.key("tab");
+    assert!(!me.stands_still().holds("/security-check"));
+    me.key("secondary-a");
+    me.key("backspace");
+
+    me.types("@paym");
+    me.sees("payments.rs");
+    me.key("left");
+    me.sees_no("payments.rs");
+    me.key("tab");
+    assert!(!me.stands_still().holds("src/payments.rs"));
+    me.key("secondary-a");
+    me.key("backspace");
+
+    me.types("/sec");
+    me.sees("/security-check");
+    me.press("first line");
+    me.sees("Edit queued message");
+    me.sees_no("/security-check");
+    me.key("up");
+    me.types("!");
+    me.key("down");
+    me.types("?");
+    me.finds_written("first line!\nsecond line?");
+    me.key("tab");
+    let look = me.stands_still();
+    assert!(
+        look.holds("/sec") && !look.holds("/security-check"),
+        "Tab in queued editor accepted main composer suggestion{}",
+        look.describe()
+    );
+    me.key("escape");
+    me.sees_no("Edit queued message");
+    me.finds_written("/sec");
+
+    me.key("secondary-a");
+    me.key("backspace");
+    let queued_at = me.place_of("first line");
+    me.cx.update(|w, cx| {
+        w.input("@paym", cx);
+        w.pointer_move(queued_at, None, cx);
+        w.pointer_down(queued_at, gpui_kit::MouseButton::Left, cx);
+        w.pointer_up(queued_at, gpui_kit::MouseButton::Left, cx);
+    });
+    me.sees("Edit queued message");
+    me.waits(1);
+    let look = me.stands_still();
+    assert!(
+        !look.says("payments.rs"),
+        "late @-mention appeared while editing queued message{}",
+        look.describe()
+    );
+    me.key("escape");
+    me.sees_no("Edit queued message");
+    me.finds_written("@paym");
+}

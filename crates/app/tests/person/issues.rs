@@ -887,3 +887,68 @@ everywhere!(
         me.sees("Could not move DET-101");
     }
 );
+
+#[test]
+fn board_filter_keys_clear_with_escape_and_return_to_cards_on_backspace() {
+    let (me, _tracker) = &mut issues(Place::Here, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.comes_to("DET-102 is not marked", |look| {
+        look.called("DET-102")
+            .into_iter()
+            .next()
+            .is_some_and(|card| card.selected() == Some(true))
+    });
+    me.key("/");
+    me.types("shortcut");
+    me.sees_no("DET-101");
+    me.key("escape");
+    me.sees("DET-101");
+    me.key("backspace");
+    me.key("right");
+    me.comes_to(
+        "DET-101 is not marked after returning from filter",
+        |look| {
+            look.called("DET-101")
+                .into_iter()
+                .next()
+                .is_some_and(|card| card.selected() == Some(true))
+        },
+    );
+}
+
+#[test]
+fn a_context_menu_on_the_board_blocks_board_shortcuts() {
+    let (me, tracker) = &mut issues(Place::Here, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.key("left");
+    me.comes_to("DET-102 is not marked", |look| {
+        look.called("DET-102")
+            .into_iter()
+            .next()
+            .is_some_and(|card| card.selected() == Some(true))
+    });
+    me.menu_of("DET-102");
+    me.sees("Move to");
+    me.key("shift-right");
+    me.key("shift-left");
+    let look = me.stands_still();
+    assert!(
+        look.says("Move to"),
+        "board shortcut closed the menu{}",
+        look.describe()
+    );
+    assert!(
+        sent(tracker, "/transitions").is_empty(),
+        "board shortcut moved a card behind the open menu"
+    );
+    me.sees("issue search (To Do)");
+    me.key("escape");
+    me.sees_no("Move to");
+    me.key("shift-right");
+    me.comes_to("DET-102 did not move once the menu closed", |_| {
+        !sent(tracker, "/DET-102/transitions").is_empty()
+    });
+}

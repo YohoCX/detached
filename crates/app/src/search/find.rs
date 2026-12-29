@@ -7,9 +7,9 @@ use std::time::Duration;
 use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseMoveEvent,
-    ParentElement, Pixels, Point, Render, ScrollStrategy, StatefulInteractiveElement, Styled,
-    Subscription, Task, UniformListScrollHandle, Window, div,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div,
 };
 use kit::basis::{Icon, tiny};
 use kit::controls::{FieldEvent as InputEvent, FieldState as InputState, button, field};
@@ -372,6 +372,11 @@ impl Find {
     fn typed(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
+
+    fn own_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+            || self.glob.focus_handle(cx).is_focused(window)
+    }
 }
 
 /// `text` without its indentation, in runs that say whether they are a hit. `ranges` are byte
@@ -478,25 +483,33 @@ impl Render for Find {
             false => face,
         };
         div()
-            .capture_action(cx.listener(|_, _: &Escape, _, cx| {
-                show(false, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &Enter, _, cx| {
-                if this.wait.is_some() {
-                    this.start(cx);
-                } else if let Some(sel) = this.sel {
-                    this.choose(sel, cx);
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.own_focus(window, cx) {
+                    show(false, cx);
+                    cx.stop_propagation();
                 }
-                cx.stop_propagation();
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.step(false, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                if this.own_focus(window, cx) {
+                    if this.wait.is_some() {
+                        this.start(cx);
+                    } else if let Some(sel) = this.sel {
+                        this.choose(sel, cx);
+                    }
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.step(true, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.own_focus(window, cx) {
+                    this.step(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.own_focus(window, cx) {
+                    this.step(true, cx);
+                    cx.stop_propagation();
+                }
             }))
             .child(face)
     }

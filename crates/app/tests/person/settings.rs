@@ -873,3 +873,29 @@ fn a_search_reaches_every_setting_with_the_keys() {
     me.sees("New worktree");
     me.sees_no("Workspaces");
 }
+
+#[test]
+fn a_context_menu_in_settings_blocks_page_navigation() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.key("secondary-,");
+    me.sees("System follows the computer");
+    let filter = me.place_of("Search settings");
+    me.clicks(filter, true);
+    me.sees("Select all");
+    me.key("j");
+    let look = me.stands_still();
+    assert!(
+        look.says("System follows the computer"),
+        "j switched settings pages behind the open menu{}",
+        look.describe()
+    );
+    assert!(
+        look.says("Select all"),
+        "j closed the menu{}",
+        look.describe()
+    );
+    me.key("escape");
+    me.sees_no("Select all");
+    me.key("j");
+    me.sees("While Detached is in the background");
+}

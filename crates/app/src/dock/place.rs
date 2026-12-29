@@ -156,7 +156,7 @@ pub(crate) fn columns(room: Pixels, cx: &App) -> Columns {
 }
 
 /// What is on screen since the page was last drawn.
-fn shown(cx: &App) -> Columns {
+pub(super) fn shown(cx: &App) -> Columns {
     let room = owned::<Layouts>(cx).map(|l| l.room.get());
     columns(room.unwrap_or_default(), cx)
 }

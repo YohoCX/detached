@@ -382,17 +382,27 @@ fn next(by: isize, w: &mut Window, cx: &mut App) {
         return;
     };
     let a = area.read(cx);
-    let halves = groups(a);
-    let chat = usize::from(super::chat(cx).is_some());
+    let cols = super::place::shown(cx);
+    let chat = usize::from(cols.chat && super::chat(cx).is_some());
     let term = usize::from(super::terminal_open(cx));
-    let at = if super::terminals::focused(cx) {
-        chat
-    } else if super::chat_focused(cx) {
-        0
+    let halves = if cols.panel.is_some() {
+        groups(a).len()
     } else {
-        chat + term + focus_index(a, cx)
+        0
     };
-    let total = (chat + term + halves.len()).max(1);
+    let total = chat + term + halves;
+    if total == 0 {
+        return;
+    }
+    let at = if term > 0 && super::terminals::focused(cx) {
+        chat
+    } else if chat > 0 && super::chat_focused(cx) {
+        0
+    } else if halves > 0 {
+        chat + term + focus_index(a, cx)
+    } else {
+        0
+    };
     let to = (at as isize + by).rem_euclid(total as isize) as usize;
     if to < chat {
         super::focus_chat(w, cx);
@@ -404,6 +414,9 @@ fn next(by: isize, w: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn focus_half(at: usize, w: &mut Window, cx: &mut App) {
+    if super::place(cx).hidden && super::place::shown(cx).panel.is_none() {
+        return;
+    }
     super::with(cx, |a, cx| {
         if let Some((node, tabs, ix)) = groups(a).get(at)
             && let Some(id) = tabs.get(*ix)
@@ -620,7 +633,9 @@ const ACTIONS: [(&str, Run); 16] = [
     ("pane.next", |w, cx| next(1, w, cx)),
     ("pane.prev", |w, cx| next(-1, w, cx)),
     ("pane.focusLeft", |w, cx| {
-        super::focus_chat(w, cx);
+        if super::chat(cx).is_some() {
+            super::to_chat(w, cx);
+        }
     }),
     ("pane.focusRight", |w, cx| focus_half(0, w, cx)),
     ("pane.focusUp", |w, cx| focus_half(0, w, cx)),
