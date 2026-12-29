@@ -136,7 +136,7 @@ impl<S: Searched> Find<S> {
     }
 
     /// Shows the bar, for the words selected in the text if there are some.
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let selected = state.selected_words(cx);
         let from_text = state.focus_handle(cx).is_focused(window)

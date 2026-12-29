@@ -167,6 +167,20 @@ immediately (would alert Home). Holds: `ChatView::reply` (`ask/review.rs`), `wai
 `asks::own_words_and_digits_work_across_multi_and_two_questions`.
 To look at: `ChatView::refuse` keeps its "Refused by you" note for owner refusals.
 
+## Withdrawn asks clear through AskGone and guard ordering
+An ask withdrawn by Claude or resolved server-side by Codex stayed stuck in Waiting until turn end; slow safety
+checks in `guard.rs` could also deliver an ask after `Ended`, leaving a zombie prompt.
+Decided: add `Event::AskGone(String)` (by tool id), emitted by Claude on `control_cancel_request` and Codex on
+`serverRequest/resolved`, handled once in `Session::ask_gone` (marks `Answer::Gone`, drops the reply without wire
+echo, removes from `Waiting`); in `guard::guarded`, join any pending ask check before `Ended`, `Closed`, `Exited`,
+or `AskGone`, and bound `asks::git` `ls-remote` checks to 3 s so `Stop` stays under `STOP_WAIT`. Rejected: refusing
+asks on idle sessions (background agents ask while idle). Holds: `Event::AskGone` (`backend.rs`), `Client::cancel_ask`
+(`claude/asks.rs`), `Live::notification` (`codex/session.rs`), `Session::ask_gone` (`session/asks.rs`),
+`guard::guarded` (`session/guard.rs`). Watched: `claude::tests::a_cancelled_control_request_*`,
+`codex::tests::server_request_resolved_*`, `owner_asks::terminal_and_cancel_events_*`,
+`owner_asks::codex_server_request_resolved_*`, `asks::an_ask_the_agent_takes_back_leaves_the_chat_and_home`.
+To look at: Claude's `control_cancel_request` frame format comes from its CLI protocol rather than this repo.
+
 ## Small ones
 - Call `session::plan::look` from `workset::publish` for local unarchived missions so tasks waiting on a worktree or
   archived mission start when ready, with read-only early exits in `tasks::claim` and `tasks::idle_news`
@@ -183,3 +197,15 @@ To look at: `ChatView::refuse` keeps its "Refused by you" note for owner refusal
 - Format `council::launch::KIND` in `ask_input` with `council_lines` as whole text and show `COUNCIL_BLOCKED` as the
   card reason on Home (`format::tests::ask_input_formats_blocked_council_without_raw_json`,
   `asks::questions_answered_on_home_keep_answers_and_blocked_council_says_why`).
+- Observe `Hosts` and `Workspace` in `AskWindow::open`, and have Escape call `AskPicks::leave_field` before closing
+  the popup (`ask_window::tests::ask_window_notifies_*`, `asks::the_small_window_keeps_typing_on_escape_*`).
+  `alerts.rs` already fires notifications with all main windows closed.
+- Fail turns in `Council::watch` and `Fix::watch` when `Session::prompt` drops back to `State::Idle` without
+  `Item::End` (`council::tests::a_prompt_failure_fails_the_participant_attempt_instead_of_stalling`,
+  `council::tests::fixes::a_fix_fails_when_its_prompt_does_not_reach_the_agent`).
+- Count `Item::PastTurn` as a completed turn in `Chat::cleared` and fall back to `Chat::commands_for` via shared
+  `Chat::lists_clear` (also used by `transcript::session_stamp`) so `/clear` folds survive restart
+  (`chat::tests::cleared_folds_past_turns_*`, `answers::what_came_before_a_clear_is_folded`).
+- Persist paired-device `last_seen` timestamps in `devices/seen.rs` on disconnect (and merge on roster saves) without
+  bumping `Stored::revision` (`remote::tests::peer_last_seen_persists_on_disconnect_without_bumping_revision`). To
+  look at: an abrupt host crash while a peer is still connected does not run `peer_disconnected`.

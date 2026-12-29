@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use kit::markdown::Markdown;
 
 use crate::actions::{self, Registration};
-use crate::dock::{DocKind, doc_visible, focus_blocked, open_views};
+use crate::dock::{DocKind, doc_visible, focus_blocked, open_views, set_view_doc};
 use crate::terminal;
 use crate::util::Chosen;
 
@@ -32,7 +32,7 @@ impl DocKind for Docs {
             workspace,
             plugin,
             tab,
-            cwd,
+            ..
         } = doc.clone()
         else {
             unreachable!();
@@ -61,18 +61,11 @@ impl DocKind for Docs {
             let sub = cx.observe_in(list.resource(), window, |v: &mut View, _, window, cx| {
                 v.sync(window, cx);
             });
-            let repo_scope = if cwd.is_empty() {
-                crate::repos::RepoScope::Follow
-            } else {
-                crate::repos::RepoScope::Pinned(cwd.clone())
-            };
             let mut view = View {
                 doc: doc.clone(),
                 scope,
                 plugin,
                 tab,
-                cwd,
-                repo_scope,
                 readonly,
                 visible: false,
                 list,
@@ -126,17 +119,12 @@ impl DocKind for Docs {
                 .map_or_else(|| format!("{plugin} · Logs"), |v| v.read(cx).title(cx))
                 .into();
         }
-        let view = view.and_then(|v| v.clone().downcast::<View>().ok());
         // One that is off keeps the names of its tabs.
         let scope = Workspace::get(cx).scope().id();
         let mut all = kernel::plugins::loaded(cx, scope).into_iter().flatten();
         let of = all.find(|p| !p.shadowed && p.manifest.id == *plugin);
         let named = of.and_then(|p| p.manifest.tabs.iter().find(|t| t.id == *tab));
         let name = named.map_or(tab.as_str(), |t| t.title.as_str());
-        let cwd = view
-            .as_ref()
-            .map(|v| v.read(cx).cwd.as_str())
-            .unwrap_or(cwd.as_str());
         let w = Workspace::get(cx);
         if w.session_repos().len() >= 2 && !cwd.is_empty() {
             format!("{name} · {}", w.name_of(cwd)).into()
@@ -145,9 +133,45 @@ impl DocKind for Docs {
         }
     }
 
+    fn replace(
+        &self,
+        view: &AnyView,
+        old: &Doc,
+        new: &Doc,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let (
+            Doc::Plugin {
+                workspace: ow,
+                plugin: op,
+                tab: ot,
+                ..
+            },
+            Doc::Plugin {
+                workspace: nw,
+                plugin: np,
+                tab: nt,
+                ..
+            },
+        ) = (old, new)
+        else {
+            return false;
+        };
+        if (ow, op, ot) != (nw, np, nt) {
+            return false;
+        }
+        let Ok(view) = view.clone().downcast::<View>() else {
+            return false;
+        };
+        view.update(cx, |v, cx| v.switch_doc(new.clone(), window, cx));
+        true
+    }
+
     fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
-        let cwd = view.clone().downcast::<View>().ok()?.read(cx).cwd.clone();
-        (!cwd.is_empty()).then_some(cwd)
+        let view = view.clone().downcast::<View>().ok()?;
+        let cwd = view.read(cx).cwd();
+        (!cwd.is_empty()).then(|| cwd.to_owned())
     }
 
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
@@ -202,8 +226,6 @@ struct View {
     scope: Scope,
     plugin: String,
     tab: String,
-    cwd: String,
-    repo_scope: crate::repos::RepoScope,
     readonly: bool,
     visible: bool,
     list: Interest<Vec<Plugin>>,
@@ -248,7 +270,11 @@ pub(super) fn open_tuis(plugin: &Plugin, machine: &Machine, cx: &App) -> Vec<Str
                     .find(|session| session.id == id)
                     .map_or(id, |session| session.name.as_str()),
             };
-            Some(format!("{} · session {session} · {}", tab.title, view.cwd))
+            Some(format!(
+                "{} · session {session} · {}",
+                tab.title,
+                view.cwd()
+            ))
         })
         .collect();
     titles.sort();
@@ -400,12 +426,18 @@ impl View {
         }
     }
 
-    fn switch_cwd(&mut self, cwd: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cwd == cwd || self.readonly {
+    pub(super) fn cwd(&self) -> &str {
+        match &self.doc {
+            Doc::Plugin { cwd, .. } => cwd,
+            _ => "",
+        }
+    }
+
+    fn switch_doc(&mut self, doc: Doc, window: &mut Window, cx: &mut Context<Self>) {
+        if self.doc == doc || self.readonly {
             return;
         }
-        self.cwd = cwd.clone();
-        self.repo_scope = crate::repos::RepoScope::Pinned(cwd);
+        self.doc = doc;
         self.selected = None;
         self.detail_md = None;
         self.scroll = UniformListScrollHandle::new();
@@ -425,7 +457,7 @@ impl View {
         TabRef {
             install: plugin.into(),
             tab: self.tab.clone(),
-            cwd: self.cwd.clone(),
+            cwd: self.cwd().to_owned(),
         }
     }
 
@@ -540,7 +572,7 @@ impl View {
                 }
                 let result = result.and_then(|pty| {
                     let session = terminal::hosted_plugin(
-                        PathBuf::from(&v.cwd),
+                        PathBuf::from(v.cwd()),
                         scope.clone(),
                         pty.clone(),
                         cx,

@@ -132,6 +132,7 @@ fn host_menu(host: &HostView) -> Menu {
                 .icon(Icon::Chat)
                 .on_click(move |w, cx| {
                     window::sink(w, cx);
+                    crate::settings::close(cx);
                     remote::set_browse_cached(&id, true, cx);
                     remote::switch_to_host(kept.clone(), cx);
                 }),
@@ -147,6 +148,7 @@ fn host_menu(host: &HostView) -> Menu {
                 .icon(Icon::External)
                 .on_click(move |w, cx| {
                     window::sink(w, cx);
+                    crate::settings::close(cx);
                     remote::switch_to_host(shown.clone(), cx);
                 }),
         );
@@ -222,6 +224,7 @@ fn host_actions(host: &HostView, rank: usize, cx: &App) -> AnyElement {
                 "Connect",
                 move |w, cx| {
                     window::sink(w, cx);
+                    crate::settings::close(cx);
                     remote::retry_host(&id, cx);
                     remote::switch_to_host(again.clone(), cx);
                 },
@@ -235,6 +238,7 @@ fn host_actions(host: &HostView, rank: usize, cx: &App) -> AnyElement {
                 "Open",
                 move |w, cx| {
                     window::sink(w, cx);
+                    crate::settings::close(cx);
                     remote::switch_to_host(shown.clone(), cx);
                 },
                 cx,
@@ -500,11 +504,13 @@ fn host_acts(host: HostView) -> Level {
         if host.state == LinkState::Down {
             let (again, id) = (host.remote.clone(), host.id.clone());
             lines.push(act("Try now", Icon::Refresh, move |_, cx| {
+                crate::settings::close(cx);
                 remote::retry_host(&id, cx);
                 remote::switch_to_host(again.clone(), cx);
             }));
             let (kept, id) = (host.remote.clone(), host.id.clone());
             lines.push(act("Read the chats kept here", Icon::Chat, move |_, cx| {
+                crate::settings::close(cx);
                 remote::set_browse_cached(&id, true, cx);
                 remote::switch_to_host(kept.clone(), cx);
             }));
@@ -515,6 +521,7 @@ fn host_acts(host: HostView) -> Level {
         ) {
             let shown = host.remote.clone();
             lines.push(act("Open", Icon::External, move |_, cx| {
+                crate::settings::close(cx);
                 remote::switch_to_host(shown.clone(), cx);
             }));
         }

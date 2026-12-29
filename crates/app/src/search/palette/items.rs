@@ -225,6 +225,16 @@ impl Palette {
         {
             there.append(&mut about);
         }
+        let mut branches = few(hits(&self.branches, query));
+        for repo in &self.branch_errors {
+            branches.push(Row {
+                item: Item::Notice {
+                    text: format!("Branches of {} could not be read", w.name_of(repo)),
+                    error: true,
+                },
+                indices: vec![],
+            });
+        }
         let mut rows = listed(vec![
             ("Missions", missions),
             ("Repositories", repositories),
@@ -232,7 +242,7 @@ impl Palette {
             ("Actions", few(hits(&actions, query))),
             ("Settings", few(about)),
             ("Files", self.files.clone()),
-            ("Branches", few(hits(&self.branches, query))),
+            ("Branches", branches),
             ("Merge requests", self.merge_requests(query, cx)),
             ("Plugins", few(hits(&plugins, query))),
         ]);
@@ -389,6 +399,16 @@ impl Palette {
         let checkout = own::<Search>(cx).checkout.take();
         self.restore_focus(window, cx);
         close(cx);
+        let stays_in_settings = matches!(
+            &item,
+            Item::Settings { .. } | Item::Group(_) | Item::Notice { .. }
+        ) || matches!(
+            &item,
+            Item::Action(a, _) if matches!(a.id, "app.settings" | "settings.project")
+        );
+        if !stays_in_settings {
+            settings::close(cx);
+        }
         match item {
             Item::Checkout { path, .. } => match checkout {
                 Some(run) => run(path, window, cx),
@@ -426,9 +446,9 @@ impl Palette {
             }
             Item::Tab(_, id) => dock::select_tab(id, window, cx),
             Item::Recent(tab) => {
-                crate::shell::enter_session(window, cx);
                 let w = Workspace::get(cx);
                 if w.session_id() == tab.session {
+                    crate::shell::enter_session(window, cx);
                     dock::select_tab(tab.panel, window, cx);
                 } else if w.id().is_some() {
                     let scope = w.scope().id().clone();

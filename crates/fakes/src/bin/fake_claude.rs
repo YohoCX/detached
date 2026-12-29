@@ -313,6 +313,12 @@ fn main() {
                 if v["response"]["response"].get("mcp_response").is_some() {
                     log("mcp_response");
                 }
+                if let Some(id) = v["response"]["request_id"]
+                    .as_str()
+                    .filter(|id| id.starts_with("fake-cancel-"))
+                {
+                    log(&format!("control_response:{id}"));
+                }
                 if let Some((_, answer, _)) = &turn {
                     let _ = answer.send(v["response"].clone());
                 }
@@ -1078,6 +1084,36 @@ impl Turn<'_> {
                 self.message("user", json!([result]));
                 let rules = if given { " with rules" } else { "" };
                 self.say(&format!("picked {behavior}{rules}"));
+            }
+            "cancel-ask" => {
+                let mut s = self.shared.lock().unwrap();
+                s.lines += 1;
+                let n = s.lines;
+                drop(s);
+                let (req_id, tool_id) = (format!("fake-cancel-{n}"), format!("t-cancel-{n}"));
+                let input = json!({"command": "echo cancel"});
+                let call =
+                    json!({"type": "tool_use", "id": tool_id, "name": "Bash", "input": input});
+                self.message("assistant", json!([call]));
+                self.send(json!({
+                    "type": "control_request",
+                    "request_id": req_id,
+                    "request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                        "input": input, "tool_use_id": tool_id}
+                }));
+                if !rest.is_empty() {
+                    let file = config_dir().join(rest);
+                    while !file.exists() {
+                        match self.cancelled.recv_timeout(Duration::from_millis(10)) {
+                            Err(RecvTimeoutError::Timeout) => {}
+                            _ => return Err(Stop::Cancelled),
+                        }
+                    }
+                }
+                self.send(json!({"type": "control_cancel_request", "request_id": req_id}));
+                let result = json!({"type": "tool_result", "tool_use_id": tool_id,
+                    "is_error": true, "content": "Cancelled"});
+                self.message("user", json!([result]));
             }
             "bash" => {
                 let mode = self.shared.lock().unwrap().mode.clone();

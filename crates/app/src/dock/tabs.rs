@@ -1,4 +1,4 @@
-use gpui_kit::{AnyView, App, Entity, Window};
+use gpui_kit::{AnyView, App, Entity, EntityId, Window};
 
 use super::{DocTab, PanelId, PanelView};
 use crate::actions::{self, Registration};
@@ -48,6 +48,27 @@ pub(crate) fn open_terminals(id: &ScopeId, cx: &App) -> Vec<String> {
                 .then(|| tab.title(cx).to_string())
         })
         .collect()
+}
+
+/// Updates the document of the tab showing `view` and persists the layout.
+pub(crate) fn set_view_doc(view: EntityId, doc: Doc, window: &mut Window, cx: &mut App) {
+    let Some(kind) = super::doc_kind(doc.kind(), cx) else {
+        return;
+    };
+    let tab = super::all_tabs(cx).into_iter().find(|t| {
+        t.read(cx)
+            .view
+            .as_ref()
+            .is_some_and(|v| v.entity_id() == view)
+    });
+    let Some(tab) = tab else {
+        return;
+    };
+    tab.update(cx, |t, cx| t.set_doc(doc, kind, window, cx));
+    if let Some(area) = super::current_area(cx) {
+        super::panes::changed(&area, cx);
+    }
+    super::save_current(cx);
 }
 
 /// Drops the built views `stale` names; their tabs build them again when next shown.

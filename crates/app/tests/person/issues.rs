@@ -1031,8 +1031,8 @@ fn a_context_menu_on_the_board_blocks_board_shortcuts() {
 }
 
 everywhere!(paging_keeps_prev_and_updates_detail, |place| {
-    let (me, tracker) = &mut issues(place, |seed| {
-        for n in 1..=105 {
+    let add = |seed: &mut JiraSeed, count: usize| {
+        for n in 1..=count {
             let mut more = seed.issues[1].clone();
             (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Small thing {n}."));
             more.updated = "2026-11-15T14:00:00.000+0000".into();
@@ -1048,13 +1048,16 @@ everywhere!(paging_keeps_prev_and_updates_detail, |place| {
             }
             seed.issues.push(more);
         }
-    });
+    };
+    let (me, tracker) = &mut issues(place, |seed| add(seed, 105));
     me.sees("Raise timeout");
     me.press("Next");
     me.sees("On the second page.");
     me.sees_no("Raise timeout");
 
-    tracker.seed_jira(JiraSeed::sample());
+    let mut two_pages = JiraSeed::sample();
+    add(&mut two_pages, 55);
+    tracker.seed_jira(two_pages);
     me.press("Next");
     me.sees("No issues found");
     me.sees_no("On the second page.");
@@ -1319,3 +1322,28 @@ fn a_wide_board_can_scroll_back_to_earlier_columns() {
     me.sees_no("Earlier columns");
     me.sees("DET-102");
 }
+
+everywhere!(
+    a_failed_transition_lookup_shows_its_error_instead_of_none_available,
+    |place| {
+        let (me, tracker) = &mut tracked(place, |_, tracker, _| tracker.fail("/transitions"));
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.sees("Raise timeout");
+        me.sees("Transitions could not be read");
+        me.sees("500");
+
+        me.press("Board");
+        me.sees("DET-101");
+        me.drags_to("DET-101", "DET-102");
+        me.sees("Could not move DET-101");
+        me.sees("500");
+        assert_eq!(me.stands_still().times("No available transition"), 0);
+
+        tracker.fail("");
+        me.press("List");
+        me.press("Refresh");
+        me.sees_no("Transitions could not be read");
+    }
+);

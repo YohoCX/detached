@@ -944,6 +944,7 @@ fn a_context_menu_in_settings_blocks_page_navigation() {
     );
     me.key("escape");
     me.sees_no("Select all");
+    me.key("backspace");
     me.key("j");
     me.sees("While Detached is in the background");
 }
@@ -1068,4 +1069,45 @@ fn escape_in_settings_sheets_leaves_settings_open() {
 
     me.key("escape");
     me.sees_no("Open the log");
+}
+
+#[test]
+fn repository_check_waits_for_its_definitions_and_retries_errors() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+        let bad = sb.path("repos/api/.detached");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("processes"), "not a folder").unwrap();
+    });
+    me.sizes(1200., 2000.);
+    me.opens_settings("Repositories", "Repositories");
+    me.press("Set up");
+    me.types("make check");
+    me.key("enter");
+    me.has_set("Check", "make check");
+
+    let held = me.has_no_free_thread();
+    me.press("Add an exception…");
+    me.press("web");
+    me.sees("Reading…");
+    assert_eq!(me.stands_still().buttons("Change"), 1);
+    drop(held);
+    me.comes_to("web check became editable after reading", |look| {
+        look.buttons("Change") == 2
+    });
+
+    me.press("Add an exception…");
+    me.press("api");
+    me.sees("Try again");
+    assert_eq!(me.stands_still().buttons("Change"), 2);
+
+    let procs = me.sb.path("repos/api/.detached/processes");
+    std::fs::remove_file(&procs).unwrap();
+    std::fs::create_dir_all(&procs).unwrap();
+    std::fs::write(procs.join("check.toml"), "command = \"cargo test\"\n").unwrap();
+    me.press("Try again");
+    me.sees("Accept it on the Sharing page first.");
+    me.sees_no("Try again");
+    assert_eq!(me.stands_still().buttons("Change"), 2);
 }

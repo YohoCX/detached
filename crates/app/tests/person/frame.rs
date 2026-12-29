@@ -14,7 +14,7 @@ use kernel::ui_state;
 use kit::frame::{Chrome, set_chrome};
 
 use crate::common::{self, mission::workspace};
-use crate::files::BACK;
+use crate::files::{BACK, FORWARD};
 use crate::hand::{Look, Person, Place, everywhere};
 use crate::past;
 
@@ -315,7 +315,7 @@ fn all_repositories_without_a_chat_hides_the_panel_toggle_and_keeps_the_panel() 
     assert_eq!(look.buttons("Hide the panel"), 0, "{}", look.describe());
     assert_eq!(look.buttons("Show the panel"), 0, "{}", look.describe());
 
-    me.press("This half");
+    me.press("Add a tool");
     me.cannot_as("Close", "no chat to show instead");
     me.key("escape");
     me.key("secondary-shift-w");
@@ -326,4 +326,86 @@ fn all_repositories_without_a_chat_hides_the_panel_toggle_and_keeps_the_panel() 
         l.buttons("Hide the panel") == 1
     });
     me.sees("Files");
+}
+
+everywhere!(
+    back_and_forward_return_between_missions_and_skip_archived,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            past::mission(sb, "api");
+            past::mission(sb, "web");
+            past::mission(sb, "docs");
+        });
+        me.sees("Nothing needs you");
+        me.goes_to("api work");
+        me.sees("What should we work on in api work?");
+        me.goes_to("web work");
+        me.sees("What should we work on in web work?");
+        me.goes_to("docs work");
+        me.sees("What should we work on in docs work?");
+
+        me.key(BACK);
+        me.sees("What should we work on in web work?");
+        me.key(BACK);
+        me.sees("What should we work on in api work?");
+        me.key(BACK);
+        me.sees("Nothing needs you");
+        me.key(FORWARD);
+        me.sees("What should we work on in api work?");
+        me.key(FORWARD);
+        me.sees("What should we work on in web work?");
+
+        me.menu_of("api work");
+        me.press("Archive");
+        me.sees("api work is in History");
+        me.press("Dismiss");
+        me.sees_no("api work");
+
+        me.key(BACK);
+        me.sees("Nothing needs you");
+    }
+);
+
+#[test]
+fn choosing_the_already_open_page_hides_the_narrow_menu() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        past::mission(sb, "api");
+        let week = detached_core::backend::Limit {
+            name: "Week".into(),
+            used: 72.,
+            resets: None,
+            read_at: detached_core::os::now_ms(),
+            of: vec![],
+            disabled: false,
+        };
+        detached_core::limits::record(&sb.state, detached_core::adapters::CLAUDE.id, None, &[week])
+            .unwrap();
+    });
+    me.goes_to("History");
+    me.sizes(860., 640.);
+    me.sees("Show the menu");
+
+    me.press("Show the menu");
+    me.sees("Machines");
+    me.press_page("History");
+    me.sees_no("Machines");
+
+    me.press("Show the menu");
+    me.sees("Machines");
+    me.press("Usage");
+    me.sees_no("Machines");
+    me.press("Show the menu");
+    me.sees("Machines");
+    me.press("Claude 28% left");
+    me.sees_no("Machines");
+
+    me.press("Show the menu");
+    me.sees("Machines");
+    me.press_page("api work");
+    me.sees("What should we work on in api work?");
+    me.sees_no("Machines");
+    me.press("Show the menu");
+    me.sees("Machines");
+    me.press_page("api work");
+    me.sees_no("Machines");
 }

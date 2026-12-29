@@ -1,5 +1,9 @@
 use gpui_kit::{App, Window};
-use kernel::{doc::Location, nav, workspace::Workspace};
+use kernel::{
+    doc::{DocRef, Location},
+    nav,
+    workspace::Workspace,
+};
 
 use crate::actions::{self, Registration};
 use crate::dock::{focus_seen, open_history};
@@ -18,8 +22,20 @@ fn visible(loc: &Location, repo: Option<&str>, cx: &App) -> bool {
     if let Some(repo) = repo {
         return loc.doc.is_none() && loc.repo == repo;
     }
-    let work = Workspace::get(cx);
-    loc.doc.is_some() || work.session_repos().iter().any(|r| r.path == loc.repo)
+    let repo = match &loc.doc {
+        _ if !loc.repo.is_empty() => loc.repo.as_str(),
+        Some(
+            DocRef::Mr { repo, .. } | DocRef::Job { repo, .. } | DocRef::CheckLog { repo, .. },
+        ) => repo.as_str(),
+        None => "",
+    };
+    if loc.doc.is_some() && repo.is_empty() {
+        return true;
+    }
+    Workspace::get(cx)
+        .session_repos()
+        .iter()
+        .any(|r| r.path == repo)
 }
 
 /// Out of the peek first, then among the places of the mission or repository, then among the pages.

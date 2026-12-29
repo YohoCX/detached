@@ -256,6 +256,9 @@ everywhere!(an_answer_cut_off_says_why_and_goes_on, |place| {
     me.sees("1 agent");
     std::fs::write(me.sb.path("claude/gate"), "").unwrap();
     me.sees_no("1 agent");
+    if place == Place::OtherMachine {
+        me.starts_anew_there();
+    }
     me.restarts();
     me.goes_to("Retry payments");
     me.sees("The answer was cut off at the limit of its length");
@@ -323,6 +326,10 @@ everywhere!(what_came_before_a_clear_is_folded, |place| {
     me.press("Show earlier");
     me.sees("Payments wait");
     me.press("Hide earlier");
+    me.sees_no("Payments wait");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("Fresh start");
     me.sees_no("Payments wait");
 });
 

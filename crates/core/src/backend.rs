@@ -449,6 +449,8 @@ pub enum Event {
     Opened(Opened),
     Update(Update),
     Ask(Box<Ask>, Reply),
+    /// The agent withdrew or resolved a pending ask, by its tool id.
+    AskGone(String),
     /// A prompt's answer: the turn ended.
     Ended(std::result::Result<Turn, Failure>, TurnConfig),
     /// Closed, also by an exit the backend asked for: nothing more comes.

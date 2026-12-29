@@ -37,6 +37,17 @@ pub(crate) struct OpenPlace(pub fn(ScopeId, Option<String>, &mut Window, &mut Ap
 
 impl Global for OpenPlace {}
 
+/// Leaves Settings when a notice takes the person elsewhere; `settings` fills it in.
+pub(crate) struct LeaveSettings(pub fn(&mut App));
+
+impl Global for LeaveSettings {}
+
+fn leave_settings(cx: &mut App) {
+    if let Some(leave) = cx.try_global::<LeaveSettings>() {
+        (leave.0)(cx);
+    }
+}
+
 type Open = fn(&str, &mut Window, &mut App);
 
 /// What notices open, by the feature that has it.
@@ -206,16 +217,36 @@ fn card(n: Notice, focus: &FocusHandle, cx: &App) -> impl IntoElement + use<> {
 
 fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
     match action {
-        ToastAction::Command(cmd) => actions::dispatch(window, cx, &cmd),
+        ToastAction::Command(cmd) => {
+            if !matches!(cmd.as_str(), "app.settings" | "settings.project") {
+                leave_settings(cx);
+            }
+            actions::dispatch(window, cx, &cmd);
+        }
         ToastAction::Url(url) => crate::util::open_link(&url, cx),
         ToastAction::Doc {
             scope,
             session,
             doc,
         } => {
-            if !scope.is_local() && Workspace::get(cx).scope_in(&scope).is_none() {
+            if scope.is_local() {
+                if !scope.workspace.is_empty()
+                    && kernel::settings::Settings::ready(cx)
+                    && !kernel::settings::Settings::get(cx)
+                        .workspaces
+                        .iter()
+                        .any(|w| w.id == scope.workspace)
+                {
+                    return kernel::activity::say(
+                        "That workspace is no longer available",
+                        true,
+                        cx,
+                    );
+                }
+            } else if Workspace::get(cx).scope_in(&scope).is_none() {
                 return kernel::activity::say("Host workspace is unavailable", true, cx);
             }
+            leave_settings(cx);
             Workspace::global(cx).update(cx, |w, cx| {
                 w.show_in_scope(scope, session, doc, true, cx);
             });

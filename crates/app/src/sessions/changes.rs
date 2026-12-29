@@ -185,6 +185,10 @@ fn place(file: &ChangedFile) -> String {
 impl Changes {
     fn of_repo(repo: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::empty(window, cx);
+        this.at = Workspace::get(cx)
+            .scope()
+            .id()
+            .ui_key("changes", &[detached_core::sessions::MAIN]);
         // An empty name is the ask to compare with the main branch, once.
         let asked = Repo::update(cx, &repo, |r, _| r.compare.take_if(|name| name.is_empty()));
         this.from = asked.flatten().map_or(From::Commit, |_| From::Base);
@@ -361,8 +365,8 @@ impl Changes {
             .all(cx)
             .into_iter()
             .find(|f| Some(&f.doc) == doc.as_ref());
-        if let Some(file) = &file {
-            files::select_change(&file.doc.repo, file.change.clone(), cx);
+        if self.at == mission_key(cx) {
+            files::select_change(doc.clone(), cx);
         }
         let already = mark && doc.is_some() && self.pane.read(cx).shown(cx) == doc.as_ref();
         self.auto_see = if mark && !already { doc.clone() } else { None };
@@ -417,7 +421,7 @@ impl Changes {
                 .passing(self.passing.as_ref() == Some(doc))
         });
         let (view_pick, view_close, view_keep) = (cx.entity(), cx.entity(), cx.entity());
-        let view_move = cx.entity();
+        let (view_move, view_menu) = (cx.entity(), cx.entity());
         let strip = tabs("changes.tabs", faces)
             .picked(at)
             .on_pick(move |ix, _, cx| {
@@ -440,7 +444,8 @@ impl Changes {
             })
             .on_move(move |from, to, _, cx| {
                 view_move.update(cx, |this, cx| this.move_tab(from, to, cx));
-            });
+            })
+            .menu(move |ix, cx| view_menu.read(cx).tab_menu(ix, cx));
         row()
             .flex_none()
             .w_full()

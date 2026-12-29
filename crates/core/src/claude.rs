@@ -636,21 +636,19 @@ struct Client {
     proc: Proc,
     /// To the writer thread; taken at close, which closes stdin once what was sent is written.
     out: Mutex<Option<mpsc::Sender<Frame>>>,
-    /// The host's control requests waiting for their answer.
     pending: Mutex<HashMap<String, Then>>,
+    asks: Mutex<HashMap<String, Option<String>>>,
     next: AtomicU64,
     state: Mutex<State>,
     closing: AtomicBool,
     /// Stdout ended: the host's tool calls still waiting give up.
     ended: Arc<AtomicBool>,
-    /// Stdout carried a line that is not JSON.
     stray: AtomicBool,
     tools: Option<backend::Tools>,
     guard: Option<Arc<Guard>>,
     tools_sub: OnceLock<crate::host::Subscription>,
     full: bool,
     replay: bool,
-    /// Removed once the CLI is gone and the session dropped.
     _plugin: Option<TempDir>,
 }
 
@@ -666,7 +664,6 @@ struct Ending {
 struct State {
     /// Set once `Opened` went out; taken by the exit.
     sink: Option<Events>,
-    /// Stdout ended before the open was handed over.
     gone: bool,
     exit_error: Option<String>,
     busy: bool,
@@ -721,6 +718,7 @@ impl Live {
             proc,
             out: Mutex::new(Some(out)),
             pending: Default::default(),
+            asks: Default::default(),
             next: AtomicU64::new(1),
             state: Default::default(),
             closing: AtomicBool::new(false),
@@ -1136,6 +1134,7 @@ impl Client {
             self.proc.kill();
         }
         self.pending.lock().unwrap().clear();
+        self.asks.lock().unwrap().clear();
         for (_, ack) in std::mem::take(&mut self.state.lock().unwrap().steers) {
             ack(SteerOutcome::Unknown);
         }
@@ -1186,6 +1185,7 @@ impl Client {
                 );
             }
             "control_request" => self.asked(v),
+            "control_cancel_request" => self.cancel_ask(v),
             // Subagents show as their parent's tool call.
             _ if v["parent_tool_use_id"].is_string() => {}
             "stream_event" => {
