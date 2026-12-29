@@ -192,8 +192,8 @@ pub fn finish_session(
     let set = load(&path(core, ws, id)?)?;
     let plan = check_finish(core, ws, &set, force)?;
     let (mut removed, mut kept) = (vec![], vec![]);
-    for (member, _) in plan.remove {
-        worktree::cancelled(cancel)?;
+    let going: Vec<_> = plan.remove.into_iter().map(|(m, _)| m).collect();
+    for (at, member) in going.iter().enumerate() {
         let job = Job {
             ws,
             id,
@@ -201,19 +201,13 @@ pub fn finish_session(
             cancel,
             progress,
         };
-        let (after, stay) = remove_checked(core, job, force, false, Some(&member))?;
-        kept.extend(stay);
-        if let Some(err) = after
-            .members
-            .iter()
-            .find(|m| m.repo == member.repo)
-            .and_then(|m| m.error.clone())
-        {
-            return Err(Error::Other(err));
+        match remove_whole(core, job, force, member) {
+            Ok(stay) => kept.extend(stay),
+            Err(e) => return Err(half_done(e, &removed, &going[at..], &kept)),
         }
-        removed.push(member.path);
+        removed.push(member.path.clone());
     }
-    let set = archive(core, ws, id)?;
+    let set = archive(core, ws, id).map_err(|e| half_done(e, &removed, &[], &kept))?;
     logger::info("mission", format!("{} is finished", told(&set)));
     Ok(FinishOutcome {
         set,
@@ -222,6 +216,39 @@ pub fn finish_session(
         goes: plan.goes,
         kept,
     })
+}
+
+/// Removes one worktree of a finish; returns the branches with work of its tasks.
+fn remove_whole(
+    core: &AppState,
+    job: Job<'_>,
+    force: bool,
+    member: &Member,
+) -> Result<Vec<String>> {
+    worktree::cancelled(job.cancel)?;
+    let (after, kept) = remove_checked(core, job, force, false, Some(member))?;
+    let now = after.members.into_iter().find(|m| m.repo == member.repo);
+    match now.and_then(|m| m.error) {
+        Some(e) => Err(Error::Other(e)),
+        None => Ok(kept),
+    }
+}
+
+/// Says what a finish did before `e` stopped it; the next one goes on from there.
+fn half_done(e: Error, removed: &[String], left: &[Member], kept: &[String]) -> Error {
+    if removed.is_empty() {
+        return e;
+    }
+    let mut text = format!("{e}\nAlready removed: {}.", removed.join(", "));
+    if !left.is_empty() {
+        let left: Vec<_> = left.iter().map(|m| m.path.as_str()).collect();
+        text += &format!(" Still there: {}.", left.join(", "));
+    }
+    if !kept.is_empty() {
+        let kept = kept.join(", ");
+        text += &format!(" Work of tasks that was not brought in is on {kept}.");
+    }
+    Error::Other(text + " The mission stays open; finish it again to go on.")
 }
 
 pub fn cleanup_preview(

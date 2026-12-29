@@ -1676,6 +1676,41 @@ fn finish_session_removes_clean_worktree_refuses_dirty_until_forced_and_archives
 }
 
 #[test]
+fn a_finish_that_stops_halfway_says_what_is_done_and_goes_on_from_there() {
+    use crate::store::{Kind, RepoStore};
+    let (sb, ws, _, api) = setup();
+    let repo = sb.clone_pair("web");
+    let folder = repo.display().to_string();
+    sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+    let web = sb.path("web tree").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "renewal", &web]);
+    // It fails until the branch is there.
+    let recipe = b"teardown = \"git rev-parse --verify ready\"\n".to_vec();
+    let store = RepoStore::open(&sb.state, &repo).unwrap();
+    let files = [(PathBuf::new(), recipe)].into();
+    store
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
+    let set = adopt(&sb.state, &ws, "Two", &[api.clone(), web.clone()]).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let finish = || finish_session(&sb.state, &ws, &set.id, false, &cancel, &|_| {});
+
+    let why = finish().unwrap_err().to_string();
+    let told = format!("Already removed: {api}. Still there: {web}.");
+    assert!(
+        why.contains("--verify ready") && why.contains(&told),
+        "{why}"
+    );
+    assert!(!Path::new(&api).exists() && Path::new(&web).exists());
+    assert!(get(&sb.state, &ws, &set.id).unwrap().archived.is_none());
+
+    sb.git(&repo, &["branch", "ready"]);
+    let done = finish().unwrap();
+    assert_eq!(done.removed, [web.as_str()]);
+    assert!(!Path::new(&web).exists() && done.set.archived.is_some());
+}
+
+#[test]
 fn archiving_a_session_whose_worktree_is_already_gone_releases_the_claim() {
     let (sb, ws, _, path) = setup();
     let set = adopt(&sb.state, &ws, "Gone", std::slice::from_ref(&path)).unwrap();
