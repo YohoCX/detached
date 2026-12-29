@@ -41,6 +41,14 @@ pub struct Release {
     pub signature: String,
 }
 
+/// Whether `candidate` and `current` are valid versions with `candidate > current`.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    matches!(
+        (Version::parse(candidate), Version::parse(current)),
+        (Ok(a), Ok(b)) if a > b
+    )
+}
+
 /// The release `{base}/latest.json` has for this platform, when it is newer than `current` and the
 /// file's signature by `key` holds.
 pub fn check(base: &str, current: &str, key: &str) -> Result<Option<Release>> {
@@ -412,7 +420,14 @@ impl Install {
                 Ok(())
             }
             Install::Deb | Install::Rpm => {
-                Err(Error::Other("the package manager updates it".into()))
+                let path = Path::new("/usr/bin/detached");
+                let exe = if path.exists() {
+                    path.to_path_buf()
+                } else {
+                    env::current_exe()?
+                };
+                let host = is_host().then_some(HOST.as_ref());
+                relaunch(&[&[exe.as_os_str()], host.as_slice()].concat())
             }
         }
     }
@@ -483,6 +498,10 @@ mod tests {
         assert!(!newer("0.3.0", "0.3.0").unwrap());
         assert!(!newer("0.2.9", "0.3.0").unwrap());
         assert!(newer("v1.0.0", "0.3.0").is_err());
+        assert!(is_newer("0.12.0", "0.11.4"));
+        assert!(!is_newer("0.11.4", "0.11.4"));
+        assert!(!is_newer("0.11.3", "0.11.4"));
+        assert!(!is_newer("bad", "0.11.4"));
     }
 
     #[test]

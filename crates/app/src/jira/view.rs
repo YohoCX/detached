@@ -698,7 +698,11 @@ impl Render for JiraView {
         } else {
             root
         };
-        filter_keys(root, &self.jql_input, &self.focus)
+        let (filter, back) = match self.mode {
+            ViewMode::Board => (&self.board.filter_input, &self.board.focus),
+            ViewMode::List => (&self.jql_input, &self.focus),
+        };
+        filter_keys(root, filter, back)
     }
 }
 

@@ -21,6 +21,29 @@ everywhere!(a_stuck_task_says_why_in_words_for_a_person, |place| {
     me.sees("Its agent stopped without saying whether it is done");
 });
 
+everywhere!(a_stuck_task_can_be_retried_or_left_for_later, |place| {
+    let words = concat!(
+        "Retry failed payments\n",
+        r#"fake: act {"action": "track", "args": {"items": ["#,
+        r#"{"title": "Look around", "brief": "fake: write kept.txt ok\u003b say Looked\nfake-resume: commit kept\u003b report-step Looked"},"#,
+        r#"{"title": "Put aside", "brief": "fake: say Looked"}"#,
+        r#"]}}; say Tracked"#,
+    );
+    let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+    me.sees("Look around");
+    me.sees("Put aside");
+    me.comes_to("not both stuck", |look| look.times("stuck") == 2);
+
+    me.menu_of("Put aside");
+    me.press("Leave it for later");
+    me.sees("later");
+
+    me.menu_of("Look around");
+    me.press("Try again");
+    me.sees("1 of 2");
+    me.sees("kept.txt");
+});
+
 everywhere!(
     a_worker_that_did_not_hear_its_task_is_told_it_again,
     |place| {

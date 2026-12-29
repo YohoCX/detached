@@ -517,7 +517,6 @@ everywhere!(agents_say_what_they_use_and_one_is_stopped, |place| {
     me.sees(if cfg!(windows) { "not known" } else { "Memory" });
     me.sees("Index the files waits");
     me.press_by("Lead", "Stop");
-    me.press("Stop all");
     me.sees("stopped");
     me.sees("Index the files to Retry payments");
     me.sees("The worker stopped before it completed");
@@ -922,3 +921,176 @@ fn fix_it_sends_every_failed_check_of_every_repository() {
     }
     assert!(!sent.contains("fmt"), "{sent}");
 }
+
+everywhere!(
+    fix_it_sends_the_clean_tail_of_large_logs_and_guards_repeats,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = asked(sb, &[("lint", Status::Failed)]);
+            let mut big = String::with_capacity(4_500_000);
+            big.push_str("MIDDLE_MARKER_BEFORE_4MB\n");
+            let pad = "\x1b[31mnoise padding line 0123456789abcdef0123456789abcdef\x1b[0m\n";
+            while big.len() < 4_300_000 {
+                big.push_str(pad);
+            }
+            big.push_str("\x1b[1;31merror: FINAL_TAIL_FAILURE\x1b[0m\n");
+            topic
+                .forge
+                .append(Kind::Gitlab, "group/api", 14200, &big, None);
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.press("Retry payments");
+        me.sees("lint failed");
+
+        topic.forge.fail("/trace");
+        me.press("Fix it");
+        me.sees("Could not read the log of lint in api");
+        assert_eq!(
+            me.stands_still().times("Find out why, repair it and push"),
+            0
+        );
+        topic.forge.fail("");
+
+        topic.forge.holds(Some("/trace"));
+        me.press("Fix it");
+        me.cannot("Fix it");
+        topic.forge.holds(None);
+
+        me.sees("FINAL_TAIL_FAILURE");
+        let look = me.stands_still();
+        let mut said = look.things.iter().filter(|e| e.visible());
+        let sent = said.find_map(|e| e.label()?.strip_prefix("You: ")).unwrap();
+        assert!(sent.contains("FINAL_TAIL_FAILURE"), "{sent}");
+        assert!(!sent.contains("MIDDLE_MARKER_BEFORE_4MB"), "{sent}");
+        assert!(!sent.contains('\x1b'), "raw ANSI escape in {sent:?}");
+    }
+);
+
+everywhere!(
+    a_repository_check_shows_when_dirty_or_running_and_opens_its_log,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            common::mark_trusted(sb, &topic.repos[0]);
+            let gate = sb.path("check-go");
+            let path = gate.display().to_string();
+            let command = if cfg!(windows) {
+                format!(
+                    "powershell -NoProfile -Command \"while (-not (Test-Path '{path}')) \
+                     {{ Start-Sleep -Milliseconds 50 }}; Write-Output 'CHECK_LOG_FIRST_LINE'; \
+                     Write-Output 'error: CHECK_LOG_FAIL_REASON'; exit 1\""
+                )
+            } else {
+                format!(
+                    "while [ ! -f '{path}' ]; do sleep 0.05; done; \
+                     echo 'CHECK_LOG_FIRST_LINE'; echo 'error: CHECK_LOG_FAIL_REASON'; exit 1"
+                )
+            };
+            let check = Definition {
+                name: gate::NAME.into(),
+                command,
+                agents: Agents::Closed,
+                ..Definition::default()
+            };
+            processes::save(&sb.state, &topic.trees[0], &check).unwrap();
+            fs::write(topic.trees[0].join("dirty.txt"), "wip\n").unwrap();
+            of = Some((topic, gate));
+        });
+        let (topic, gate) = of.unwrap();
+        me.sizes(1600., 1000.);
+        me.press("Retry payments");
+        me.sees("Commit or stash changes before running the check.");
+        me.sees_no("Run all");
+
+        fs::remove_file(topic.trees[0].join("dirty.txt")).unwrap();
+        me.sees("Run all");
+        me.press("Run all");
+        me.sees("running");
+        me.sees_no("Run all");
+
+        me.press("Add a tool");
+        me.press_item("Checks");
+        me.sees("running");
+        me.sees_no("Run it");
+
+        fs::write(&gate, "").unwrap();
+        me.sees("CHECK_LOG_FAIL_REASON");
+        me.press("Repository's check");
+        me.sees("CHECK_LOG_FIRST_LINE");
+        me.sees("CHECK_LOG_FAIL_REASON");
+
+        me.press_tab("Mission");
+        me.sees("Repository's check failed");
+        me.press("Fix it");
+        me.sees("The check `Repository's check` failed in api.");
+        let look = me.stands_still();
+        let mut said = look.things.iter().filter(|e| e.visible());
+        let sent = said.find_map(|e| e.label()?.strip_prefix("You: ")).unwrap();
+        assert!(sent.contains("CHECK_LOG_FIRST_LINE"), "{sent}");
+        assert!(sent.contains("CHECK_LOG_FAIL_REASON"), "{sent}");
+    }
+);
+
+everywhere!(
+    agents_messages_keep_the_leads_inbox_and_name_task_workers,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            topic.open_mr(sb, 0, 142, &[("test", Status::Running)]);
+            common::mark_trusted(sb, &topic.repos[0]);
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.goes_to("Retry payments");
+        me.sees("What should we work on");
+        let repo = topic.trees[0].display().to_string();
+        let act = |action: &str, args| {
+            let act = json!({"action": action, "args": args}).to_string();
+            format!("act {}", act.replace(';', "\\u003b"))
+        };
+        let watch = act("watch", json!({"repo": repo}));
+        let track = act(
+            "track",
+            json!({"items": [{
+                "title": "Parse invoices",
+                "brief": format!("fake: {watch}; wait never"),
+            }]}),
+        );
+        let work = act(
+            "work",
+            json!({"repo": repo, "brief": "Index the files\nfake: wait never"}),
+        );
+        me.says(&format!("Start both\nfake: {track}; {work}; say Started"));
+        me.hears("Started");
+
+        let file = me.sb.state.data_dir.join("messages.json");
+        let worker = me.until("the worker is not written down", |_| {
+            let saved: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+            saved["dispatches"].as_object()?.keys().next().cloned()
+        });
+        let sends: Vec<String> = (1..=9)
+            .map(|n| act("send", json!({"to": worker, "text": format!("Note {n}")})))
+            .collect();
+        me.says(&format!("Send notes\nfake: {}; say Sent", sends.join("; ")));
+        me.hears("Sent");
+
+        let audit = act(
+            "work",
+            json!({"repo": repo, "brief": "Audit rates\nfake: say All rates verified"}),
+        );
+        me.says(&format!(
+            "Audit\nfake: {audit}; say Auditing\nfake-wake: say Noted"
+        ));
+        me.sees("Noted");
+
+        me.press("Add a tool");
+        me.press_by("Checks", "Agents");
+        me.sees("Parse invoices waits");
+        assert_eq!(me.stands_still().times("Your task"), 0);
+        me.sees("Audit rates to Retry payments");
+    }
+);

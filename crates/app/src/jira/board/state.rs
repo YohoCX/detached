@@ -52,11 +52,7 @@ pub(in super::super) struct BoardState {
 
 impl BoardState {
     pub(in super::super) fn new(window: &mut Window, cx: &mut Context<JiraView>) -> Self {
-        let filter_input = cx.new(|cx| {
-            FieldState::new(window, cx)
-                .placeholder("Filter cards")
-                .clean_on_escape()
-        });
+        let filter_input = cx.new(|cx| FieldState::new(window, cx).placeholder("Filter cards"));
         let own = OwnCommits::global(cx);
         let _filter_sub = Subscription::join(
             cx.subscribe(&filter_input, |_, _, e: &FieldEvent, cx| {

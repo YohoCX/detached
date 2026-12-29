@@ -1405,6 +1405,7 @@ fn mark_read_prunes_oldest_read_messages_past_100_and_never_prunes_unread(cx: &m
                         read_bytes: 0,
                         report: false,
                         worker: None,
+                        at: None,
                     });
                 }
                 for i in 0..5 {
@@ -1417,6 +1418,7 @@ fn mark_read_prunes_oldest_read_messages_past_100_and_never_prunes_unread(cx: &m
                         read_bytes: 0,
                         report: false,
                         worker: None,
+                        at: None,
                     });
                 }
                 Ok(true)
@@ -1737,6 +1739,7 @@ fn loading_messages_prunes_empty_and_dead_groups(cx: &mut TestAppContext) {
         read_bytes: 8,
         report: true,
         worker: None,
+        at: None,
     });
     for i in 0..detached_core::inbox::READ_CAP {
         inbox.messages.push(Message {
@@ -1748,6 +1751,7 @@ fn loading_messages_prunes_empty_and_dead_groups(cx: &mut TestAppContext) {
             read_bytes: 2,
             report: false,
             worker: None,
+            at: None,
         });
     }
     let store = Store::open(&core).unwrap();
