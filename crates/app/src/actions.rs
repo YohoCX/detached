@@ -7,7 +7,7 @@ use std::sync::{LazyLock, Mutex};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedSender};
-use gpui_kit::{App, Global, Task, Window, WindowId};
+use gpui_kit::{App, EntityId, Global, Task, Window, WindowId};
 use kernel::workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +265,8 @@ struct Entry {
     key: u64,
     /// That of the view it came with; one without a window is of all.
     window: Option<WindowId>,
+    /// `None` is always active; `Some(true)` is drawn now; `Some(false)` is hidden.
+    drawn: Option<bool>,
     handler: Handler,
     disabled: Available,
     silent: bool,
@@ -368,6 +370,7 @@ fn add_entry(
         action,
         key,
         window: workspace::window(cx),
+        drawn: None,
         handler: Rc::new(handler),
         disabled: Rc::new(disabled),
         silent,
@@ -400,6 +403,46 @@ pub fn raise(regs: &[Registration], cx: &App) {
     }
 }
 
+struct Drawn {
+    keys: Vec<u64>,
+    handlers: Weak<RefCell<Handlers>>,
+}
+
+impl Drop for Drawn {
+    fn drop(&mut self) {
+        if let Some(h) = self.handlers.upgrade() {
+            let mut h = h.borrow_mut();
+            for entry in &mut h.stack {
+                if self.keys.contains(&entry.key) {
+                    entry.drawn = Some(false);
+                }
+            }
+        }
+    }
+}
+
+/// Keeps `all` active while the view `id` is drawn, over any registration that is not.
+pub fn while_drawn(all: &[Registration], id: EntityId, window: &mut Window, cx: &mut App) {
+    let keys: Vec<u64> = all.iter().map(|r| r.key).collect();
+    let handlers = cx.default_global::<Registry>().0.clone();
+    window.use_keyed_state(("actions.drawn", id), cx, |_, _| {
+        {
+            let mut h = handlers.borrow_mut();
+            for &key in &keys {
+                if let Some(i) = h.stack.iter().position(|e| e.key == key) {
+                    let mut entry = h.stack.remove(i);
+                    entry.drawn = Some(true);
+                    h.stack.push(entry);
+                }
+            }
+        }
+        Drawn {
+            keys,
+            handlers: Rc::downgrade(&handlers),
+        }
+    });
+}
+
 /// Runs `changed` whenever a plugin action is registered, raised or dropped.
 pub fn observe_plugins(cx: &mut App, mut changed: impl FnMut(&mut App) + 'static) -> Task<()> {
     let (tx, mut rx) = mpsc::unbounded();
@@ -422,11 +465,103 @@ fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available, bool)> 
     Some((e.action, e.handler.clone(), e.disabled.clone(), e.silent))
 }
 
-/// Those that the window at hand can run, the latest first.
+/// Those that the window at hand can run, drawn views first, then the rest, latest first.
 fn here<'a>(handlers: &'a Handlers, cx: &App) -> impl Iterator<Item = &'a Entry> {
     let window = workspace::window(cx);
     let own = move |e: &&Entry| e.window.is_none() || e.window == window;
-    handlers.stack.iter().rev().filter(own)
+    let drawn = handlers
+        .stack
+        .iter()
+        .rev()
+        .filter(move |e| own(e) && e.drawn == Some(true));
+    let always = handlers
+        .stack
+        .iter()
+        .rev()
+        .filter(move |e| own(e) && e.drawn.is_none());
+    drawn.chain(always)
+}
+
+#[derive(Clone, Copy)]
+enum Works {
+    Anywhere,
+    Uncovered,
+    WithTabs,
+}
+
+fn scope(id: &str) -> Works {
+    if id.starts_with("tab.")
+        || id.starts_with("pane.")
+        || matches!(id, "tabs.next" | "tabs.prev" | "chat.stop")
+    {
+        Works::WithTabs
+    } else if id.starts_with("tabs.switcher")
+        || id.starts_with("session.")
+        || id.starts_with("panel.")
+        || id.starts_with("nav.")
+        || matches!(id, "hints.open" | "find.here" | "menu.customize")
+    {
+        Works::Uncovered
+    } else {
+        Works::Anywhere
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GateState {
+    pub covered: bool,
+    pub tour: bool,
+    pub mission: bool,
+    pub file_tabs: bool,
+}
+
+struct Gate(fn(&Window, &App) -> GateState);
+
+impl Global for Gate {}
+
+pub(crate) fn set_gate(cx: &mut App, gate: fn(&Window, &App) -> GateState) {
+    cx.set_global(Gate(gate));
+}
+
+fn gate(window: &Window, cx: &App) -> Option<GateState> {
+    Some((cx.try_global::<Gate>()?.0)(window, cx))
+}
+
+pub(crate) fn on_file_tabs(window: &Window, cx: &App) -> bool {
+    gate(window, cx).is_some_and(|s| s.file_tabs)
+}
+
+fn allows(id: &str, state: GateState, held: bool) -> bool {
+    if state.tour {
+        return id == "app.quit";
+    }
+    match scope(id) {
+        Works::Anywhere => true,
+        Works::Uncovered => !state.covered,
+        Works::WithTabs => {
+            !state.covered
+                && !held
+                && (state.mission
+                    || (state.file_tabs
+                        && (id.starts_with("tab.") || matches!(id, "tabs.next" | "tabs.prev"))))
+        }
+    }
+}
+
+/// Whether a shortcut for `id` may run in `window` right now.
+pub fn works(window: &Window, cx: &App, id: &str) -> bool {
+    let Some(state) = gate(window, cx) else {
+        return true;
+    };
+    let held = kit::basis::held(window.window_handle().window_id(), 0, cx);
+    allows(id, state, held)
+}
+
+/// Runs `id` from a key binding or menu bar item when this window allows it.
+pub fn press(window: &mut Window, cx: &mut App, id: &str) {
+    if works(window, cx, id) {
+        dispatch(window, cx, id);
+    }
 }
 
 /// Every action in list order and whether one is registered.
@@ -438,7 +573,12 @@ pub fn all(cx: &App) -> Vec<(Action, bool)> {
 }
 
 pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, Option<&'static str>)> {
+    let state = window.and_then(|w| gate(w, cx));
+    let allowed = |id: &str| state.is_none_or(|s| allows(id, s, false));
     let shown = |a: &Action| {
+        if !allowed(a.id) {
+            return (*a, Some(UNAVAILABLE));
+        }
         registered(cx, a.id).map_or((*a, Some(UNAVAILABLE)), |(r, _, disabled, _)| {
             (r, disabled(window, cx))
         })
@@ -450,7 +590,12 @@ pub(crate) fn all_in(window: Option<&Window>, cx: &App) -> Vec<(Action, Option<&
         all.extend(
             here(&h, cx)
                 .filter(|e| e.action.group == Group::Plugins && seen.insert(e.action.id))
-                .map(|e| (e.action, (e.disabled)(window, cx))),
+                .map(|e| {
+                    let off = (!allowed(e.action.id))
+                        .then_some(UNAVAILABLE)
+                        .or_else(|| (e.disabled)(window, cx));
+                    (e.action, off)
+                }),
         );
     }
     all
@@ -481,7 +626,7 @@ pub fn dispatch(window: &mut Window, cx: &mut App, id: &str) {
     }
 }
 
-/// Lets key bindings and menu items reach `dispatch` through `Run`.
+/// Lets key bindings and menu items reach `press` through `Run`.
 pub fn init(cx: &mut App) {
     cx.on_action(|a: &Run, cx| {
         let id = a.0;
@@ -489,7 +634,7 @@ pub fn init(cx: &mut App) {
             // The window is still dispatching the key: run once it is free.
             cx.defer(move |cx| {
                 window
-                    .update(cx, |_, window, cx| dispatch(window, cx, id))
+                    .update(cx, |_, window, cx| press(window, cx, id))
                     .ok();
             });
         }

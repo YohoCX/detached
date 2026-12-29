@@ -510,9 +510,18 @@ impl Run {
         done.await
     }
 
+    pub(super) fn lead(&self, cx: &mut App, list: &List) -> Option<String> {
+        self.control(cx)
+            .lead
+            .clone()
+            .or_else(|| list.lead.as_ref().map(|lead| lead.id.clone()))
+    }
+
     fn wake(&self, cx: &mut AsyncApp, list: &List, text: String) {
-        if let Some(lead) = &list.lead {
-            cx.update(|cx| wake(cx, &self.owner, &lead.id, text));
-        }
+        cx.update(|cx| {
+            if let Some(lead) = self.lead(cx, list) {
+                wake(cx, &self.owner, &lead, text);
+            }
+        });
     }
 }

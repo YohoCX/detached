@@ -62,7 +62,7 @@ fn managed_path(core: &AppState, repo: &RepoInfo, branch: &str) -> Result<PathBu
 
 pub(super) fn repository(core: &AppState, ws: &str, path: &str) -> Result<RepoInfo> {
     let path = real(Path::new(path));
-    core.repos_of(&require_workspace(core, ws)?)
+    core.main_repos_of(&require_workspace(core, ws)?)
         .into_iter()
         .find(|r| r.worktree_of.is_none() && real(Path::new(&r.path)) == path)
         .ok_or_else(|| Error::Other(format!("{} is outside this workspace", path.display())))
@@ -85,36 +85,78 @@ pub fn get(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
 }
 
 pub fn chat_repos(core: &AppState, workspace: &str, session: &str) -> Result<Vec<RepoInfo>> {
+    let ws = require_workspace(core, workspace)?;
     let set = load(&path(core, workspace, session)?)?;
     active(&set)?;
     if set.members.is_empty() {
         return Ok(vec![]);
     }
-    let attached = core.repos_of(&require_workspace(core, workspace)?);
-    let listing = list_worksets(core, workspace, &attached, false)?;
-    let Some(set) = listing
-        .sets
-        .into_iter()
-        .find(|s| s.id == session && s.visible())
-    else {
+    let main_repos = core.main_repos_of(&ws);
+    let mut problems = vec![];
+    let manifests = collect_manifests(core, &mut problems)?;
+    let mut claimed = HashSet::new();
+    let mut found = None;
+    for (dir, s) in manifests {
+        if s.id == session && dir.file_name().is_some_and(|n| n == workspace) {
+            found = Some((dir, s));
+            break;
+        }
+        let manifest_path = dir.join("sessions").join(&s.id).join(MANIFEST);
+        for m in &s.members {
+            if holds_claim(core, &manifest_path, m) {
+                claimed.insert(real(Path::new(&m.path)));
+            }
+        }
+    }
+    let Some((dir, set)) = found else {
         return Ok(vec![]);
     };
-    Ok(set
-        .members
-        .into_iter()
-        .filter(|m| m.state.usable())
-        .filter_map(|m| {
-            let main = attached.iter().find(|r| {
-                r.worktree_of.is_none()
-                    && (r.path == m.repo || real(Path::new(&r.path)) == real(Path::new(&m.repo)))
-            })?;
-            Some(RepoInfo {
+    let manifest_path = dir.join("sessions").join(&set.id).join(MANIFEST);
+    let env = core.env();
+    let mut out = vec![];
+    for m in set.members {
+        let path = real(Path::new(&m.path));
+        if !holds_claim(core, &manifest_path, &m)
+            || !claimed.insert(path.clone())
+            || !present(&path)
+        {
+            continue;
+        }
+        let repo_key = real(Path::new(&m.repo));
+        let Some(main) = main_repos
+            .iter()
+            .find(|r| r.worktree_of.is_none() && real(Path::new(&r.path)) == repo_key)
+        else {
+            continue;
+        };
+        let Ok(common) = run::common(core, Path::new(&m.repo)) else {
+            continue;
+        };
+        let common = real(&common);
+        let ok = if let Some(id) = &m.generation {
+            registration(&env, &common, &path).is_some_and(|reg| {
+                m.registration.as_ref().is_none_or(|r| r == &reg)
+                    && worktree::generation(&reg).as_ref() == Some(id)
+            })
+        } else {
+            worktree::linked(&env, Path::new(&m.repo)).is_ok_and(|trees| {
+                trees
+                    .iter()
+                    .find(|t| t.prunable.is_none() && real(&t.path) == path)
+                    .is_some_and(|tree| {
+                        member_registration(&env, &common, &path, &m, tree).is_some()
+                    })
+            })
+        };
+        if ok {
+            out.push(RepoInfo {
                 path: m.path,
                 worktree_of: Some(m.repo),
                 ..main.clone()
-            })
-        })
-        .collect())
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub fn worker_checkout(
@@ -376,6 +418,14 @@ pub(super) fn adding_checkout(
 }
 
 pub(super) fn checkout(core: &AppState, member: &Member) -> Option<(worktree::Linked, PathBuf)> {
+    checkout_in(core, member, None)
+}
+
+pub(super) fn checkout_in(
+    core: &AppState,
+    member: &Member,
+    all_trees: Option<&[worktree::Linked]>,
+) -> Option<(worktree::Linked, PathBuf)> {
     let path = Path::new(&member.path);
     if !present(path) {
         return None;
@@ -383,10 +433,18 @@ pub(super) fn checkout(core: &AppState, member: &Member) -> Option<(worktree::Li
     let repo = Path::new(&member.repo);
     let common = real(&run::common(core, repo).ok()?);
     let env = core.env();
-    let tree = worktree::linked(&env, repo)
-        .ok()?
-        .into_iter()
-        .find(|t| t.prunable.is_none() && real(&t.path) == real(path))?;
+    let target = real(path);
+    let tree = match all_trees {
+        Some(trees) => trees
+            .iter()
+            .skip(1)
+            .find(|t| t.prunable.is_none() && real(&t.path) == target)
+            .cloned()?,
+        None => worktree::linked(&env, repo)
+            .ok()?
+            .into_iter()
+            .find(|t| t.prunable.is_none() && real(&t.path) == target)?,
+    };
     let registration = member_registration(&env, &common, path, member, &tree)?;
     Some((tree, registration))
 }

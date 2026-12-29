@@ -493,10 +493,8 @@ pub(crate) fn shown_in(window: WindowId, cx: &App) -> Option<EntityId> {
 
 /// The built view of the page open in `window`, without creating one.
 pub(crate) fn shown_view(window: &Window, cx: &App) -> Option<AnyView> {
-    let open = cx
-        .try_global::<Pages>()?
-        .windows
-        .get(&window.window_handle().window_id())?;
+    let id = window.window_handle().window_id();
+    let open = cx.try_global::<Pages>()?.windows.get(&id)?;
     open.views.get(&open.now).cloned()
 }
 

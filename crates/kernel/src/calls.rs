@@ -255,8 +255,14 @@ impl Scope {
 
     /// The host runs a Detached before 0.11.3. What came later is refused call by call, see `known`.
     pub fn is_older(&self) -> bool {
-        let connection = self.connection().ok().flatten();
-        connection.is_some_and(|c| c.version.level < 1)
+        self.host_level() < 1
+    }
+
+    pub(crate) fn host_level(&self) -> u32 {
+        self.connection()
+            .ok()
+            .flatten()
+            .map_or(Version::current().level, |c| c.version.level)
     }
 
     /// The version of Detached on this scope's machine; this one's while that is not known.
@@ -314,6 +320,17 @@ impl Scope {
         })
     }
 
+    pub fn secret_hosts(
+        &self,
+        cx: &App,
+        repo: Option<String>,
+    ) -> Task<Result<Vec<detached_core::plugins::host::SecretHost>>> {
+        self.query(cx, Call::SecretHosts { repo }, |reply| match reply {
+            Reply::SecretHosts(hosts) => Ok(hosts),
+            _ => Err(invalid()),
+        })
+    }
+
     pub fn edit_env(&self, cx: &App, edit: EnvEdit) -> Task<Result<()>> {
         self.edit(cx, Call::EditEnv(edit), written)
     }
@@ -352,11 +369,17 @@ impl Scope {
         cx: &App,
         repo: String,
         name: String,
-    ) -> Task<Result<Vec<String>>> {
-        self.query(cx, Call::ProcessLog { repo, name }, |reply| match reply {
-            Reply::ProcessLog(lines) => Ok(lines),
-            _ => Err(invalid()),
-        })
+        since: Option<u64>,
+    ) -> Task<Result<proc::LogReply>> {
+        let since = since.filter(|_| self.host_level() >= 2);
+        self.query(
+            cx,
+            Call::ProcessLog { repo, name, since },
+            |reply| match reply {
+                Reply::ProcessLog(lines) => Ok(lines),
+                _ => Err(invalid()),
+            },
+        )
     }
 
     pub fn edit_process(&self, cx: &App, repo: String, edit: proc::Edit) -> Task<Result<()>> {

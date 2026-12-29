@@ -269,11 +269,19 @@ impl Session {
     }
 
     fn host_banner(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let label = match self.host_link(cx) {
-            Some((pty, link)) => format!("{pty} · {link}"),
-            None if self.viewing_host() => "Another window or computer types here".into(),
-            None => return None,
-        };
+        let mut parts = Vec::new();
+        if let Some((pty, link)) = self.host_link(cx) {
+            parts.push(format!("{pty} · {link}"));
+        } else if self.viewing_host() {
+            parts.push("Another window or computer types here".into());
+        }
+        if self.older_omitted() {
+            parts.push("Older output is not shown".into());
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let label = parts.join(" · ");
         Some(
             div()
                 .flex()

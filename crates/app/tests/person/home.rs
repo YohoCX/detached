@@ -682,6 +682,43 @@ everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
     });
 });
 
+everywhere!(
+    a_branch_without_a_repository_says_when_it_is_used,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::pushed(sb, "web");
+        });
+        me.sees("Choose a repository first");
+        assert_eq!(
+            me.stands_still()
+                .times("The branch is used when a repository is picked"),
+            0
+        );
+        me.press("api");
+        me.press("New branch from main");
+        me.types("fix/search");
+        me.press("Done");
+        me.sees("fix/search from main");
+        me.press("api");
+        me.sees("Choose a repository first");
+        let look = me.stands_still();
+        assert!(look.times("fix/search") > 0, "{}", look.describe());
+        assert!(
+            look.times("The branch is used when a repository is picked") > 0,
+            "{}",
+            look.describe()
+        );
+        me.press("web");
+        me.sees("fix/search from main");
+        assert_eq!(
+            me.stands_still()
+                .times("The branch is used when a repository is picked"),
+            0
+        );
+    }
+);
+
 everywhere!(work_does_not_begin_on_a_branch_git_refuses, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     me.sees("New branch from main");

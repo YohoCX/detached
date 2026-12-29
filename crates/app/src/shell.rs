@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId};
-use kernel::council::{Rounds, fixes, live};
+use kernel::council::{fixes, live};
 use kernel::pty::Shells;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -53,6 +53,13 @@ pub(crate) use controls::{
 use controls::{menu_beside, shell, toggle_chat_alone, toggle_menu, toggle_panel};
 
 fn register_hosts(cx: &mut App) {
+    actions::set_gate(cx, |w, cx| actions::GateState {
+        covered: window::covered(w, cx),
+        tour: crate::tour::runs(w, cx),
+        mission: pages::is_open(pages::MISSION, w, cx),
+        file_tabs: pages::is_open(pages::FILE, w, cx)
+            || repos::showing(w, cx).is_some_and(|(_, tab)| tab == "files"),
+    });
     window::register_controls(cx, window::Controls { enter_session });
     dock::register_shell_host(
         cx,
@@ -188,8 +195,19 @@ pub fn window_options(cx: &mut App) -> WindowOptions {
     }
 }
 
-/// Opens the windows that were open last; the kernel must be booted.
+/// Opens the windows that were open last and checks for an unshown crash report.
 pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
+    let front = open_windows(cx)?;
+    kernel::crash::check(cx).detach();
+    Ok(front)
+}
+
+/// Opens the windows for a `--smoke` run without consuming a pending crash notice.
+pub fn open_smoke(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
+    open_windows(cx)
+}
+
+fn open_windows(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
     let last = workspace::last(cx);
     let front = open_one(cx)?;
     // One alone comes back to this computer.
@@ -294,7 +312,6 @@ pub struct Shell {
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
-    remote_rounds: HashMap<(ScopeId, String), Interest<Rounds>>,
     jobs: Entity<jobs::Jobs>,
     notices: Entity<Notices>,
     focus: FocusHandle,
@@ -492,7 +509,6 @@ impl Shell {
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
-            remote_rounds: HashMap::new(),
             jobs: jobs::jobs(cx),
             notices: cx.new(Notices::new),
             focus,

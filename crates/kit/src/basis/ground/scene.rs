@@ -212,7 +212,7 @@ impl Wanted {
     fn draw(&self) -> Result<Vec<Frame>, (Arc<Path>, String)> {
         let (width, height) = self.size;
         match &self.kind {
-            Ground::Picture(path) => picture::load(path, width, height)
+            Ground::Picture(path) => picture::load(path, width, height, self.dark)
                 .map(|frame| vec![frame])
                 .map_err(|e| (path.clone(), e.to_string())),
             kind => Ok(Sky::of(kind, self.dark)

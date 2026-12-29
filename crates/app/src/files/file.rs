@@ -549,6 +549,8 @@ impl FileView {
 
 impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = cx.entity_id();
+        actions::while_drawn(&self._actions, id, window, cx);
         let resource = self._load.as_ref().map(|(load, _)| load.resource());
         let body = match (&self.body, &self.preview) {
             (Body::Loading, _) => head::loading(),

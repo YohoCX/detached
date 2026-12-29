@@ -1,5 +1,8 @@
 //! The tour's card beside the control it speaks of, over a veil that leaves the control clear.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gpui_kit::base::{ElementExt, FocusTrapElement, POPUP_PRIORITY, TestSupportExt};
@@ -36,6 +39,17 @@ struct GlobalController(Entity<Controller>);
 
 impl Global for GlobalController {}
 
+#[derive(Default)]
+struct Running(Rc<RefCell<HashSet<WindowId>>>);
+
+impl Global for Running {}
+
+pub(super) fn runs(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    cx.try_global::<Running>()
+        .is_some_and(|r| r.0.borrow().contains(&id))
+}
+
 pub(super) fn init(cx: &mut App) {
     let controller = cx.new(|_| Controller);
     cx.set_global(GlobalController(controller));
@@ -59,6 +73,7 @@ pub(super) fn start(guide: &'static str, steps: Vec<Step>, window: &mut Window, 
 }
 
 pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
+    let running = Rc::downgrade(&cx.default_global::<Running>().0);
     cx.new(|cx| {
         let id = window.window_handle().window_id();
         let ctrl = cx.global::<GlobalController>().0.clone();
@@ -84,6 +99,8 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
             }
         });
         TourOverlay {
+            window: id,
+            running,
             focus: cx.focus_handle(),
             return_focus: None,
             began: None,
@@ -107,6 +124,8 @@ struct Active {
 }
 
 struct TourOverlay {
+    window: WindowId,
+    running: Weak<RefCell<HashSet<WindowId>>>,
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     /// The page the tour began on, and whether the menu was shown.
@@ -114,6 +133,14 @@ struct TourOverlay {
     active: Option<Active>,
     _start: Subscription,
     _bounds: Subscription,
+}
+
+impl Drop for TourOverlay {
+    fn drop(&mut self) {
+        if let Some(running) = self.running.upgrade() {
+            running.borrow_mut().remove(&self.window);
+        }
+    }
 }
 
 impl TourOverlay {
@@ -141,6 +168,9 @@ impl TourOverlay {
             waits: None,
             card_size: size(width::notice(), height::menu() / 2.),
         });
+        if let Some(running) = self.running.upgrade() {
+            running.borrow_mut().insert(self.window);
+        }
         self.enter_step(0, 1, window, cx);
     }
 
@@ -210,6 +240,9 @@ impl TourOverlay {
         let Some(active) = self.active.take() else {
             return;
         };
+        if let Some(running) = self.running.upgrade() {
+            running.borrow_mut().remove(&self.window);
+        }
         record_finished(active.guide, cx);
         settings::close(cx);
         crate::window::sink(window, cx);

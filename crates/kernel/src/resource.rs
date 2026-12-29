@@ -72,6 +72,15 @@ pub enum On {
 }
 
 impl On {
+    /// `Changed` on this machine; `Status` on a host, as older versions do not send `Changed`.
+    pub fn status_changed(scope: &ScopeId, repo: impl Into<String>) -> Self {
+        if scope.is_local() {
+            Self::Changed(repo.into())
+        } else {
+            Self::Status(repo.into())
+        }
+    }
+
     pub(crate) fn watch(&self) -> Option<WatchPath> {
         match self {
             Self::Status(path)
@@ -98,6 +107,12 @@ impl On {
             | Self::Jira
             | Self::JiraIssue(_) => None,
         }
+    }
+    pub(crate) fn watches_tree(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(_) | Self::Changed(_) | Self::RepoWatched(_)
+        )
     }
 }
 
@@ -236,8 +251,9 @@ impl<T: Send + 'static> Resource<T> {
     }
 
     fn stale(&self, cx: &App) -> bool {
-        let fresh = self.policy.fresh_for;
-        fresh.is_some_and(|fresh| self.older(fresh, cx))
+        self.policy
+            .fresh_for
+            .is_some_and(|fresh| self.value.is_none() || self.older(fresh, cx))
     }
 
     fn older(&self, than: Duration, cx: &App) -> bool {
@@ -294,12 +310,17 @@ impl<T: Send + 'static> Resource<T> {
     }
 
     fn input(&mut self, input: &Input<'_>, cx: &mut Context<Self>) {
+        let matches_on = |on: &On, inputs: &BTreeSet<On>| {
+            inputs.contains(on)
+                || matches!(on, On::JiraIssue(k) if k.is_empty())
+                    && inputs.iter().any(|i| matches!(i, On::JiraIssue(_)))
+        };
         let stale =
             match input {
                 Input::Activated => self.stale(cx),
                 Input::On(on) => self.on.contains(on),
                 Input::Machine(_, inputs) => {
-                    let stale = self.on.iter().any(|on| inputs.contains(on));
+                    let stale = self.on.iter().any(|on| matches_on(on, inputs));
                     self.discard_load |= stale && self.loading() && !self.thrown;
                     stale
                 }
@@ -314,7 +335,7 @@ impl<T: Send + 'static> Resource<T> {
                 }
                 Input::Scoped(_, inputs) => {
                     let changed = |on: &On| {
-                        inputs.contains(on)
+                        matches_on(on, inputs)
                             || on.watch().is_some_and(|path| match path {
                                 WatchPath::Repo(repo) => inputs.contains(&On::RepoWatched(repo)),
                                 WatchPath::File(_) => false,
@@ -391,7 +412,16 @@ impl<T: Send + 'static> Interest<T> {
         let (held, due, watch) = resource.update(cx, |r, cx| {
             let watch = r.scope.as_ref().and_then(|scope| {
                 let paths: BTreeSet<_> = r.on.iter().filter_map(On::watch).collect();
-                (!paths.is_empty()).then(|| invalidate::hold(scope.id().clone(), paths, cx))
+                let trees: BTreeSet<_> =
+                    r.on.iter()
+                        .filter(|on| on.watches_tree())
+                        .filter_map(|on| match on.watch()? {
+                            WatchPath::Repo(path) => Some(path),
+                            WatchPath::File(_) => None,
+                        })
+                        .collect();
+                (!paths.is_empty())
+                    .then(|| invalidate::hold_for(scope.id().clone(), paths, trees, cx))
             });
             if refresh || !r.held() || !r.loading() && r.stale(cx) {
                 r.refresh(cx);

@@ -7,7 +7,8 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use detached_core::{api, settings};
-use gpui::{App, AppContext, Context, Entity, Global, Subscription};
+use futures::StreamExt;
+use gpui::{App, AppContext, AsyncApp, Context, Entity, Global, Subscription};
 use serde::de::DeserializeOwned;
 
 use crate::activity::{Activity, Level, Notice};
@@ -215,6 +216,25 @@ impl Settings {
 
     pub fn ready(cx: &App) -> bool {
         cx.global::<Snapshot>().0.read(cx).revision.is_some()
+    }
+
+    /// Waits until the local settings snapshot has loaded once.
+    pub(crate) async fn when_ready(cx: &AsyncApp) {
+        let mut wait = cx.update(|cx| {
+            if Self::ready(cx) {
+                return None;
+            }
+            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let sub = cx.observe(&Self::global(cx), move |_, _| _ = tx.unbounded_send(()));
+            Some((rx, sub))
+        });
+        if let Some((ref mut rx, _sub)) = wait {
+            while !cx.update(|cx| Self::ready(cx)) {
+                if rx.next().await.is_none() {
+                    return;
+                }
+            }
+        }
     }
 
     /// Core's settings as last loaded.

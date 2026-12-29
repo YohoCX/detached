@@ -137,9 +137,16 @@ pub(super) fn edit_worktree(
         }
     };
     let repos = Workspace::get(cx).repos_in(scope);
-    // The main checkout itself may lie outside the folders of the workspace.
-    let of_main = || (repos.iter()).find(|r| r.worktree_of.as_ref() == Some(&repo));
-    let Some(info) = repos.iter().find(|r| r.path == repo).or_else(of_main) else {
+    let info = repos
+        .iter()
+        .find(|r| r.path == repo)
+        .or_else(|| match &edit {
+            WorktreeEdit::Remove { path, .. } => repos
+                .iter()
+                .find(|r| r.path == *path && r.worktree_of.as_deref() == Some(repo.as_str())),
+            WorktreeEdit::Create { .. } => None,
+        });
+    let Some(info) = info else {
         return Task::ready(Err(Error::Other(
             "The repository is no longer listed".into(),
         )));
@@ -320,6 +327,78 @@ mod tests {
             assert!(Activity::global(cx).read(cx).ops.is_empty());
         });
         host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(other.as_str())));
+    }
+
+    #[gpui::test]
+    fn an_unlisted_repository_is_refused_except_removing_its_listed_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let sb = Sandbox::new();
+        let outside = sb.clone_pair("outside");
+        let other = sb.clone_pair("other");
+        let repos = sb.path("repos");
+        std::fs::create_dir_all(&repos).unwrap();
+        let listed = repos.join("orphan");
+        let unlisted = sb.path("unlisted");
+        let listed_path = listed.display().to_string();
+        let unlisted_path = unlisted.display().to_string();
+        sb.git(
+            &outside,
+            &["worktree", "add", "-qb", "orphan", &listed_path],
+        );
+        sb.git(
+            &outside,
+            &["worktree", "add", "-qb", "unlisted", &unlisted_path],
+        );
+        sb.state
+            .add_folder(None, repos.display().to_string())
+            .unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        let foreground = cx.foreground_executor().clone();
+        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let (main, tree) = cx.read(|cx| {
+            let repos = Workspace::get(cx).repos_in(scope.id());
+            let wt = repos.iter().find(|r| r.worktree_of.is_some()).unwrap();
+            (wt.worktree_of.clone().unwrap(), wt.path.clone())
+        });
+        let run = |repo: String, edit: WorktreeEdit| {
+            foreground.block_test(cx.read(|cx| scope.edit_worktree(cx, repo, edit)))
+        };
+        let refused = |outcome: WriteOutcome<String>| matches!(outcome, WriteOutcome::Refused(e) if e.to_string().contains("no longer listed"));
+        assert!(refused(run(
+            main.clone(),
+            WorktreeEdit::Create {
+                branch: "nope".into(),
+            },
+        )));
+        assert!(refused(run(
+            main.clone(),
+            WorktreeEdit::Remove {
+                path: unlisted_path,
+                force: false,
+            },
+        )));
+        assert!(refused(run(
+            other.display().to_string(),
+            WorktreeEdit::Remove {
+                path: tree.clone(),
+                force: false,
+            },
+        )));
+        assert!(matches!(
+            run(
+                main,
+                WorktreeEdit::Remove {
+                    path: tree,
+                    force: false,
+                },
+            ),
+            WriteOutcome::Confirmed(_)
+        ));
+        assert!(!listed.exists());
+        assert!(unlisted.exists());
     }
 
     #[gpui::test]

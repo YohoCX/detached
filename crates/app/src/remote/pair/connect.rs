@@ -233,8 +233,13 @@ impl ConnectSheet {
 
     fn knock(&mut self, invitation: Invitation, device_name: String, cx: &mut Context<Self>) {
         let deadline = invitation
-            .expires_at
-            .map(|secs| deadline_from(UNIX_EPOCH + Duration::from_secs(secs), cx));
+            .ttl
+            .map(|secs| deadline_from(Some(secs), UNIX_EPOCH, cx))
+            .or_else(|| {
+                invitation
+                    .expires_at
+                    .map(|secs| deadline_from(None, UNIX_EPOCH + Duration::from_secs(secs), cx))
+            });
         self.faults = [None, None];
         self.step = ConnectStep::Waiting {
             invitation: Box::new(invitation.clone()),
@@ -265,11 +270,12 @@ impl ConnectSheet {
                     return;
                 }
             };
+            let ttl = pairing.knock.ttl;
             let expires_at = pairing.knock.expires_at;
             let both = pairing.knock.host.is_some();
             let (say, said) = oneshot::channel();
             _ = this.update(cx, |this, cx| {
-                let next = deadline_from(expires_at, cx);
+                let next = deadline_from(ttl, expires_at, cx);
                 let own = client_id(cx).unwrap_or_default();
                 if let ConnectStep::Waiting {
                     deadline, status, ..

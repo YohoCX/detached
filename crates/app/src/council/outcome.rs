@@ -22,7 +22,10 @@ pub(super) fn has(state: &State) -> bool {
         || state.synthesis.is_some()
         || !state.ideas.is_empty()
         || state.outcome.is_some()
-        || matches!(started.mode.as_str(), "dialectic" | "brainstorm" | "triage")
+        || matches!(
+            started.mode.as_str(),
+            "dialectic" | "brainstorm" | "triage" | "self-check"
+        )
 }
 
 pub(super) fn render(state: &State, run: &Run) -> Option<AnyElement> {
@@ -36,7 +39,10 @@ pub(super) fn render(state: &State, run: &Run) -> Option<AnyElement> {
     if !state.ideas.is_empty() || started.mode == "brainstorm" {
         return Some(brainstorm(state));
     }
-    (state.outcome.is_some() || started.mode == "triage").then(|| triage(state))
+    if state.outcome.is_some() || started.mode == "triage" {
+        return Some(triage(state));
+    }
+    (started.mode == "self-check").then(|| self_check(state))
 }
 
 fn block(
@@ -95,6 +101,23 @@ fn waits(state: &State, what: &str, comes: &str) -> AnyElement {
         None => format!("{} {comes}.", kit::fmt::capitalize(what)),
     };
     empty(words).into_any_element()
+}
+
+fn self_check(state: &State) -> AnyElement {
+    let cases = state.cases();
+    if cases.is_empty() {
+        let waits = waits(state, "the answer", "comes once the reviewer reports");
+        return block("council.outcome", String::new(), [waits]);
+    }
+    let many = cases.len() > 1;
+    let answers = cases.into_iter().map(|(by, words)| {
+        let label = match many {
+            true => format!("{by}'s answer"),
+            false => "Answer".into(),
+        };
+        part(format!("council.case.{by}"), label, words, true)
+    });
+    block("council.outcome", "Answer".into(), answers)
 }
 
 fn triage(state: &State) -> AnyElement {
