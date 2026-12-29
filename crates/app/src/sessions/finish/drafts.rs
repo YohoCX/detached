@@ -118,10 +118,16 @@ pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
 
 pub(in crate::sessions) fn say_kept(file: PathBuf, cx: &mut App) {
     let path = file.display().to_string();
+    let w = Workspace::get(cx);
+    let open = ToastAction::Doc {
+        scope: w.scope().id().clone(),
+        session: w.session_id().into(),
+        doc: Doc::Loose(path.clone()),
+    };
     let notice = Notice {
         title: format!("{} is kept as a draft", base_name(&path)),
         body: Some("It was not saved when its mission ended.".into()),
-        action: Some(("Open".into(), ToastAction::Doc(Doc::Loose(path)))),
+        action: Some(("Open".into(), open)),
         duration_ms: Some(0),
         ..Default::default()
     };

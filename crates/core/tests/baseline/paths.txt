@@ -160,7 +160,6 @@ path_dock crates/app/src/history/mod.rs 5
 path_dock crates/app/src/lib.rs 1
 path_dock crates/app/src/main.rs 1
 path_dock crates/app/src/nav.rs 1
-path_dock crates/app/src/notices.rs 1
 path_dock crates/app/src/plugins/api.rs 2
 path_dock crates/app/src/plugins/ext_doc.rs 1
 path_dock crates/app/src/plugins/mod.rs 8

@@ -47,7 +47,12 @@ pub enum ToastSignal {
 pub enum ToastAction {
     Command(String),
     Url(String),
-    Doc(Doc),
+    /// Shows a document in its mission, wherever the window is by then.
+    Doc {
+        scope: crate::calls::ScopeId,
+        session: String,
+        doc: Doc,
+    },
     Session(String),
     /// Takes the mission back out of History.
     BringBack {
@@ -505,11 +510,6 @@ impl Activity {
         }
     }
 
-    pub fn config_problem(problem: &detached_core::settings::FileProblem, cx: &mut App) {
-        let file = problem
-            .file
-            .file_name()
-            .unwrap_or_default()
     /// The cards of `ids` left the screen, and with them the pointer and the keyboard.
     pub fn let_go(&mut self, ids: &[u64], cx: &mut Context<Self>) {
         for id in ids {
@@ -525,6 +525,11 @@ impl Activity {
         self.let_go(&its, cx);
     }
 
+    pub fn config_problem(problem: &detached_core::settings::FileProblem, cx: &mut App) {
+        let file = problem
+            .file
+            .file_name()
+            .unwrap_or_default()
             .to_string_lossy();
         let (title, body, reveal) = match &problem.backup {
             Some(backup) => (

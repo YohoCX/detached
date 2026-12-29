@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use kernel::activity::{Activity, Level, Notice, NoticeTick, ToastAction, ToastSignal};
 use kernel::calls::{HistoryEdit, ScopeId};
-use kernel::workspace;
+use kernel::workspace::{self, Workspace};
 use kit::Tone;
 use kit::basis::{appear, code};
 use kit::controls::{Button, button};
@@ -20,7 +20,7 @@ use kit::fmt::took_ms;
 use kit::patterns::{more_notices, notice, notices};
 use kit::tokens::{space, text};
 
-use crate::{actions, dock, sessions, shell};
+use crate::{actions, sessions};
 
 /// The last ones, which have their cards.
 const SHOWN: usize = 3;
@@ -192,10 +192,13 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
     match action {
         ToastAction::Command(cmd) => actions::dispatch(window, cx, &cmd),
         ToastAction::Url(url) => crate::util::open_link(&url, cx),
-        ToastAction::Doc(doc) => {
-            shell::enter_session(window, cx);
-            dock::open_doc(doc, true, window, cx);
-        }
+        ToastAction::Doc {
+            scope,
+            session,
+            doc,
+        } => Workspace::global(cx).update(cx, |w, cx| {
+            w.show_in_scope(scope, session, doc, true, cx);
+        }),
         ToastAction::Session(sid) => {
             sessions::select(&sid, window, cx);
             sessions::open_mission(window, cx);

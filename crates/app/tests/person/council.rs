@@ -147,6 +147,28 @@ pub(crate) fn finds(place: Place) -> (Person, Topic) {
 }
 
 #[test]
+fn a_council_one_began_tells_that_it_ended_wherever_one_is() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        common::live_mode(sb, &format!("wait gate; {DONE}"), DONE);
+        sb.state.save_workspace("Other".into(), None).unwrap();
+        of = Some(topic);
+    });
+    me.press("Retry payments");
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("1 reviewer at work");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.sees("Add a repository");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.press("Open Council");
+    me.sees("Nothing found in this round.");
+}
+
+#[test]
 fn findings_nobody_has_seen_wait_at_home() {
     let (me, _topic) = &mut finds(Place::Here);
     me.press("Start a Council");

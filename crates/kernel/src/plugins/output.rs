@@ -1,10 +1,19 @@
+use std::collections::HashSet;
+
 use detached_core::error::{Error, Result};
 use detached_core::plugins;
-use gpui::App;
+use gpui::{App, Global};
 
 use super::ActionResult;
 use crate::activity::{Activity, Level, Notice, ToastAction};
 
+/// The schedules whose last run failed, by their workspace and name.
+#[derive(Default)]
+struct Failed(HashSet<(String, String)>);
+
+impl Global for Failed {}
+
+/// Tells how a run ended; of failures one after another only the first, the log has them all.
 pub(super) fn finish_schedule(
     workspace: &str,
     repo: &str,
@@ -13,8 +22,11 @@ pub(super) fn finish_schedule(
     result: Result<plugins::PluginOutput>,
     cx: &mut App,
 ) -> bool {
+    let failed = &mut cx.default_global::<Failed>().0;
+    let key = (workspace.to_owned(), label.to_owned());
     match result {
         Ok(parsed) => {
+            failed.remove(&key);
             if let Some(notice) = parsed.notice {
                 crate::activity::notify(plugin_notice(notice, label), cx);
             }
@@ -30,9 +42,15 @@ pub(super) fn finish_schedule(
         }
         Err(Error::Cancelled) => false,
         Err(error) => {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.record(Level::Error, format!("{label}: {error}"), cx);
-            });
+            let first = failed.insert(key);
+            let text = format!("{label}: {error}");
+            match first {
+                true => crate::activity::say(text, true, cx),
+                false => {
+                    let log = Activity::global(cx);
+                    log.update(cx, |a, cx| a.record(Level::Error, text, cx));
+                }
+            }
             true
         }
     }

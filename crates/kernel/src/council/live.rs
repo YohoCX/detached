@@ -14,13 +14,15 @@ use detached_core::council::mode::Stage;
 use detached_core::council::record::{self, Ending, Event, State};
 use detached_core::council::run::{Over, Prepared, Start};
 use detached_core::error::Result;
+use detached_core::sessions::MAIN;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity};
 
-use crate::activity::{Activity, Level};
+use crate::activity::{Activity, Level, Notice, ToastAction};
 use crate::blocking;
 use crate::calls::{CouncilRef, ScopeId};
+use crate::doc::Doc;
 use crate::session::Session;
 use crate::session::resources::Usage;
 use crate::workspace::Workspace;
@@ -499,7 +501,25 @@ impl Council {
         };
         let title = summary::title_parts(&self.start.mode, &self.start.branch, over);
         let text = format!("{title} {how}");
-        Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
+        if agent_asked || matches!(ending, None | Some(Ending::Cancelled)) {
+            return Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
+        }
+        let open = ToastAction::Doc {
+            scope: self.scope.clone(),
+            session: self.start.session.clone().unwrap_or_else(|| MAIN.into()),
+            doc: Doc::Council {
+                repo: self.repo.clone(),
+                task: self.task.clone(),
+                round: self.run.clone(),
+            },
+        };
+        let notice = Notice {
+            level,
+            title: text,
+            action: Some(("Open Council".into(), open)),
+            ..Notice::default()
+        };
+        crate::activity::notify(notice, cx);
     }
 
     fn record_event(

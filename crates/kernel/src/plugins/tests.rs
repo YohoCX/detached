@@ -512,6 +512,19 @@ run = ["pg-dev", "sleep"]
         1
     );
 
+    // Its first failure is told, the next ones stand in the log.
+    fs::write(&dbs, "nonsense").unwrap();
+    let failures = |cx: &App| {
+        let a = Activity::global(cx).read(cx);
+        let told = a.notices.iter().filter(|n| n.level == Level::Error);
+        let log = a.log.iter().filter(|e| e.level == Level::Error);
+        (told.count(), log.map(|e| e.count).sum::<u32>())
+    };
+    for times in 1..3 {
+        cx.executor().advance_clock(Duration::from_secs(60));
+        crate::wait_until(cx, |cx| failures(cx) == (1, times));
+    }
+
     // Turning the plugin off cancels the running schedule process and stops future ticks.
     let disable =
         cx.update(|cx| Scope::local(String::new()).edit_plugin(cx, Edit::Enable(install, false)));
