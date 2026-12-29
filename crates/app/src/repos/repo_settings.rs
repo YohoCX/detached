@@ -161,7 +161,13 @@ impl SettingsTab {
         let hosts = data.map_or(&[][..], |d| &d.hosts);
         let git: Vec<_> = (hosts.iter().enumerate())
             .map(|(n, h)| {
-                let fits = accounts.iter().filter(|a| a.base_url.contains(&h.host));
+                let fits = accounts.iter().filter(|a| {
+                    h.fits.contains(&a.id)
+                        || (h.fits.is_empty()
+                            && (h.account_id.is_some() || h.ambiguous)
+                            && detached_core::accounts::parse_remote(&a.base_url)
+                                .is_some_and(|b| !b.ssh && b.host == h.host))
+                });
                 let first = if h.ambiguous {
                     "Choose an account"
                 } else {
@@ -169,7 +175,7 @@ impl SettingsTab {
                 };
                 let set = |repo, _, account| SettingsEdit::RepoAccount { repo, account };
                 let id = ("settings.account", n);
-                let chosen = h.account_id.as_ref();
+                let chosen = data.and_then(|d| d.settings.repo_accounts.get(repo));
                 let select = pick(id, &h.host, first.into(), fits.collect(), chosen, set);
                 setting(("settings.host", n), format!("Git over https, {}", h.host))
                     .about(h.remotes.join(", "))
@@ -225,17 +231,19 @@ impl SettingsTab {
                     .control(select)
             }));
         }
-        let none = data.is_some() && git.is_empty() && mrs.is_empty();
-        let none = none.then(|| {
-            said(
+        let error = data.and_then(|d| d.accounts_error.as_deref().or(d.repo_error.as_deref()));
+        let note = match error {
+            Some(error) => Some(said("settings.repo.error", error.to_owned(), Tone::Bad)),
+            None if data.is_some() && git.is_empty() && mrs.is_empty() => Some(said(
                 "settings.repo.none",
                 "Git uses its own keys here, and no remote is on GitLab or GitHub",
                 Tone::Dim,
-            )
-        });
+            )),
+            None => None,
+        };
         settings()
             .title("Accounts")
-            .children(none)
+            .children(note)
             .children(git)
             .children(mrs)
     }

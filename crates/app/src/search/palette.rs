@@ -348,19 +348,18 @@ impl Palette {
             self.mr = None;
             self.sel = 0;
         }
+        let (repos, rev) = super::source(&repo_scope, cx);
         if matches!(
             self.mode,
             Some(Mode::File | Mode::Recent | Mode::Everywhere)
         ) {
-            let repo = (self.mode == Some(Mode::File))
-                .then(|| repo_scope.resolve(Workspace::get(cx)).map(String::from))
-                .flatten();
+            let only = (self.mode == Some(Mode::File)).then(|| repos.clone());
             let recent = nav::recent(cx);
             self.recent_load = Some(cx.spawn(async move |this, cx| {
                 let recent = recent
                     .await
                     .into_iter()
-                    .filter(|l| repo.as_ref().is_none_or(|r| r == &l.repo))
+                    .filter(|l| only.as_ref().is_none_or(|rs| rs.contains(&l.repo)))
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
@@ -370,12 +369,14 @@ impl Palette {
             }));
         }
         let w = Workspace::get(cx);
-        let placeholder = match (self.mode, repo_scope.resolve(w)) {
-            (Some(Mode::File), Some(repo)) => {
-                let (_, rev) = super::source(&repo_scope, cx);
+        let placeholder = match (self.mode, repos.as_slice()) {
+            (Some(Mode::File), [repo]) => {
                 format!("Files in {}", at_rev(w.name_of(repo), rev.as_deref()))
             }
-            (Some(Mode::File), None) => format!("Files in {}", w.session_name()),
+            (Some(Mode::File), _) if repo_scope.is_workspace() => {
+                "Files in all repositories".into()
+            }
+            (Some(Mode::File), _) => format!("Files in {}", w.session_name()),
             (Some(Mode::Recent), _) => "Recent files".into(),
             (Some(Mode::Everywhere), _) => format!("Search in {}", w.session_name()),
             (Some(Mode::Action), _) => "Find an action".into(),

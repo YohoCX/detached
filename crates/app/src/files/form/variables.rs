@@ -18,10 +18,6 @@ pub(super) fn find<'a>(read: &'a ReadResult, name: &str) -> Option<&'a Variable>
     read.variables.iter().find(|v| v.name == name)
 }
 
-pub(super) fn is_missing(read: &ReadResult, name: &str) -> bool {
-    find(read, name).is_none_or(|v| v.state == VariableState::Missing)
-}
-
 pub(in crate::files) fn is_known(read: &ReadResult, name: &str) -> bool {
     find(read, name).is_some()
 }
@@ -106,6 +102,14 @@ pub(in crate::files) fn missing_for(read: &ReadResult, line: u32) -> Vec<String>
     let first = card.first.iter().filter_map(|line| card_at(read, *line));
     let mut names: Vec<String> = Vec::new();
     for card in first.chain([card]) {
+        if let Some(lacks) = &card.lacks {
+            for name in lacks {
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.clone());
+                }
+            }
+            continue;
+        }
         let values = card.rows.iter().map(|row| &row.value);
         let pieces = values.chain([&card.head]).flatten();
         let used = pieces.filter_map(|piece| match piece {
@@ -183,6 +187,11 @@ mod tests {
         assert_eq!(missing_for(&read(), 1), ["id"]);
         assert_eq!(missing_for(&read(), 9), ["id", "size"]);
         assert!(missing_for(&read(), 5).is_empty());
+
+        let mut with_lacks = read();
+        with_lacks.cards[0].lacks = Some(vec!["auth".into(), "host".into()]);
+        with_lacks.cards[1].lacks = Some(vec!["host".into(), "note".into()]);
+        assert_eq!(missing_for(&with_lacks, 9), ["auth", "host", "note"]);
     }
 
     #[test]

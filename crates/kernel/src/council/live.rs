@@ -210,9 +210,11 @@ pub fn find_in(
     task: &str,
     run: &str,
 ) -> Option<Entity<Council>> {
+    let w = Workspace::get(cx);
+    let key = w.path_key_in(scope, repo);
     all_in(scope, cx).into_iter().find(|p| {
         let p = p.read(cx);
-        p.repo == repo && p.task == task && p.run == run
+        w.path_key_in(scope, &p.repo) == key && p.task == task && p.run == run
     })
 }
 

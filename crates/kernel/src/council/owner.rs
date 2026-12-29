@@ -21,8 +21,13 @@ pub fn session_name_in(scope: &ScopeId, id: &str, cx: &App) -> String {
 
 fn repo_session_in(scope: &ScopeId, repo: &str, cx: &App) -> (String, String) {
     let w = Workspace::get(cx);
+    let key = w.path_key_in(scope, repo);
     for set in w.sessions_in(scope).iter().filter(|s| s.visible()) {
-        if set.members.iter().any(|m| m.path == repo) {
+        if set
+            .members
+            .iter()
+            .any(|m| w.path_key_in(scope, &m.path) == key)
+        {
             return (set.id.clone(), set.name.clone());
         }
     }

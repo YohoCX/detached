@@ -27,11 +27,11 @@ use crate::resource::{self, Input, On, Policy, Resource, When};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
-const LIST: &str = "plugins";
+pub(crate) const LIST: &str = "plugins";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
-pub(crate) struct DevDirs(BTreeSet<String>);
+pub struct DevDirs(BTreeSet<String>);
 
 impl Global for DevDirs {}
 
@@ -41,10 +41,11 @@ pub(crate) fn dev_dirs(cx: &App) -> BTreeSet<String> {
 }
 
 fn sync_dev_dirs(dirs: BTreeSet<String>, cx: &mut App) {
-    if dev_dirs(cx) != dirs {
+    if !dirs.is_empty() || dev_dirs(cx) != dirs {
         cx.set_global(DevDirs(dirs));
     }
 }
+
 pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
     resource::named(
         cx,
@@ -1100,17 +1101,15 @@ pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<
         if !dir.is_absolute() {
             return Err(Error::Other("Choose an absolute folder path".into()));
         }
-        let plugin = plugins::add_dev(&core, &dir, &scope)?;
-        let dirs = plugins::dev_dirs(&core);
-        Ok((plugin, dirs))
+        plugins::add_dev(&core, &dir, &scope)
     });
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let (plugin, dirs) = run.await?;
+            let plugin = run.await?;
             cx.update(|cx| {
-                sync_dev_dirs(dirs, cx);
+                sync_dev_dirs(plugins::dev_dirs(crate::core(cx)), cx);
                 sync_schedules(true, cx);
                 resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
             });
@@ -1125,6 +1124,7 @@ pub(crate) fn dev_changed(cx: &mut App, dirs: BTreeSet<String>) {
     crate::spawn(cx, async move |cx| {
         if run.await {
             cx.update(|cx| {
+                sync_dev_dirs(plugins::dev_dirs(crate::core(cx)), cx);
                 sync_schedules(true, cx);
                 resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
             });

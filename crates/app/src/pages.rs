@@ -195,14 +195,20 @@ pub fn focus_of(id: &str, view: &AnyView, cx: &App) -> Option<FocusHandle> {
 pub fn picked_repo(window: WindowId, cx: &App) -> Option<Option<String>> {
     let pages = cx.try_global::<Pages>()?;
     let open = pages.windows.get(&window)?;
-    if let Some(shown) = pages.over.and_then(|h| (h.shown)(window, cx))
-        && let Some(repo) = pages.picks.get(shown.id.as_ref())
-        && let Some(view) = open.views.get(&shown)
-    {
-        return Some(repo(view, cx));
+    if let Some(shown) = pages.over.and_then(|h| (h.shown)(window, cx)) {
+        if let Some(repo) = pages.picks.get(shown.id.as_ref())
+            && let Some(view) = open.views.get(&shown)
+        {
+            return Some(repo(view, cx));
+        }
+        if let Some(repo) = shown.repo() {
+            return Some(Some(repo.to_owned()));
+        }
     }
-    let repo = pages.picks.get(open.now.id.as_ref())?;
-    Some(repo(open.views.get(&open.now)?, cx))
+    if let Some(repo) = pages.picks.get(open.now.id.as_ref()) {
+        return Some(repo(open.views.get(&open.now)?, cx));
+    }
+    open.now.repo().map(|repo| Some(repo.to_owned()))
 }
 
 /// Drops the pages `keep` refuses, as those of a plugin that was turned off.
@@ -582,6 +588,19 @@ mod tests {
             while step(false, w, cx) {
                 assert_eq!(current(w, cx).repo(), None);
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn picked_repo_follows_repository_and_mr_pages(cx: &mut TestAppContext) {
+        window(cx).update(|w, cx| {
+            let id = w.window_handle().window_id();
+            open_page(Page::of(REPOSITORY, "/wt/side"), w, cx);
+            assert_eq!(picked_repo(id, cx), Some(Some("/wt/side".into())));
+            open_page(Page::of(MERGE_REQUEST, "7 /wt/side"), w, cx);
+            assert_eq!(picked_repo(id, cx), Some(Some("/wt/side".into())));
+            open(TODAY, w, cx);
+            assert_eq!(picked_repo(id, cx), None);
         });
     }
 

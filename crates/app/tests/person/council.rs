@@ -645,3 +645,38 @@ fn a_council_beyond_a_lost_line_is_told_as_old() {
     me.has_the_line_again();
     me.sees("Nothing found in this round.");
 }
+
+everywhere!(
+    a_council_fix_and_its_ask_wait_under_their_mission,
+    |place| {
+        let (me, _topic) = &mut finds(place);
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.press("Start");
+        me.sees("Six is too much");
+        role(&me.sb, "f1", DONE);
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.types("\nfake: question multi; write src/retry.rs mended; commit Mend it\n");
+        me.press("Start");
+        me.goes_to("Home");
+        me.sees("Which one?");
+        me.sees("Needs you 1");
+        me.sees_no("All repositories");
+        me.press_by("Which one?", "Retry payments");
+        me.sees("Review · retry");
+        me.goes_to("Home");
+        me.press("Left");
+        me.press("Send answer");
+        me.sees("Take this fix?");
+        me.sees("Needs you 1");
+        me.sees("Fix ready");
+        me.sees_no("All repositories");
+        me.press("Open");
+        me.sees("api, web · retry");
+        me.sees("retry.rs (diff)");
+        me.press_tab("Review · retry");
+        me.sees("re-check passed: fix ready");
+    }
+);

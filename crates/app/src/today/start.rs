@@ -55,7 +55,7 @@ pub(super) struct Field {
     asked: bool,
     starting: bool,
     issues: Issues,
-    _watch: [Subscription; 7],
+    _watch: [Subscription; 9],
 }
 
 /// What was typed before the window's workspace was read.
@@ -107,6 +107,8 @@ impl Field {
             fill(&mut text, draft, window, cx);
             text
         });
+        let here = Workspace::get(cx).scope().clone();
+        let plugins = kernel::plugins::list(cx, here.clone());
         let agents = Agents::in_scope(cx, &scope);
         let watch = [
             cx.observe_in(&agents, window, |this, _, window, cx| {
@@ -123,6 +125,8 @@ impl Field {
                 this.go_on(window, cx);
             }),
             Settings::observe_shown(cx, Self::load_issues),
+            cx.observe_global::<kernel::plugins::DevDirs>(Self::load_issues),
+            cx.observe(&plugins, |this, _, cx| this.load_issues(cx)),
             cx.observe_in(&Settings::global(cx), window, |this, _, window, cx| {
                 this.go_on(window, cx);
             }),
@@ -136,7 +140,6 @@ impl Field {
                 _ => {}
             }),
         ];
-        let here = Workspace::get(cx).scope().clone();
         let quota = kernel::session::limits::get(cx, here);
         let plan = Plan::saved(&scope, cx);
         let mut field = Self {
@@ -242,7 +245,10 @@ impl Field {
 
     fn load_issues(&mut self, cx: &mut Context<Self>) {
         if !kernel::jira::has_sources(cx, &self.scope) {
-            self.issues = Issues::default();
+            if self.issues.sources.is_some() || self.issues.found.is_some() {
+                self.issues = Issues::default();
+                cx.notify();
+            }
             return;
         }
         if self.issues.sources.is_none() {
@@ -267,6 +273,7 @@ impl Field {
             let found = kernel::jira::search(cx, scope, Some(source), query, None);
             Interest::shared_view(found, cx)
         });
+        cx.notify();
     }
 
     fn toggle(&mut self, repo: &str, cx: &mut Context<Self>) {
@@ -460,9 +467,13 @@ impl Field {
     }
 
     fn issue_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.issues.sources.as_ref()?;
+        let sources = self.issues.sources.as_ref()?.read(cx);
+        if sources.value.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
         let found = self.issues.found.as_ref().map(|f| f.read(cx));
-        let busy = found.is_none_or(|f| f.value.is_none() && f.loading());
+        let busy = (sources.value.is_none() && sources.loading())
+            || found.is_some_and(|f| f.value.is_none() && f.loading());
         let issues: Vec<Issue> = found
             .and_then(|f| f.value.as_ref())
             .map_or_else(Vec::new, |page| page.issues.clone());

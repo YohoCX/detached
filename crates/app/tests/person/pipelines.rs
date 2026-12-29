@@ -4,6 +4,7 @@ use detached_forge_fake::{Forge, Job, Kind, Pipeline, Seed, Status};
 use gpui_kit::{point, px};
 use serde_json::json;
 
+use crate::common;
 use crate::hand::{Person, Place, everywhere};
 use crate::reviews::{self, sent};
 
@@ -330,3 +331,32 @@ fn a_log_one_reads_stays_where_it_is() {
     me.rolls(at, point(px(0.), px(-900.)));
     me.sees("line 201");
 }
+
+everywhere!(
+    run_form_opens_on_an_unpushed_branch_or_detached_head,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let (forge, mut seed) = common::make_forge(sb, &sb.path("repos"));
+            seed.projects.iter_mut().for_each(|p| p.pipelines.clear());
+            forge.reset(seed);
+            sb.git(&sb.path("repos/gitlab"), &["switch", "-qc", "local-only"]);
+            sb.git(&sb.path("repos/github"), &["checkout", "-q", "--detach"]);
+            of = Some(forge);
+        });
+        let forge = of.unwrap();
+        me.goes_to("More");
+        me.goes_to("Pipelines");
+        me.press("Run…");
+        me.sees("Run pipeline");
+        me.press("Repository");
+        me.press("gitlab");
+        me.sees("Add variable");
+        me.press_by("Add variable", "local-only");
+        me.press_line("main");
+        me.press("Run");
+        me.sees_no("Run pipeline");
+        let run = json!({ "ref": "main", "variables": [] });
+        assert_eq!(sent(&forge, "/pipeline"), [run]);
+    }
+);

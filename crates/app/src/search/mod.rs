@@ -75,15 +75,20 @@ fn scope(cx: &App) -> RepoScope {
     owned::<Search>(cx).map_or(RepoScope::All, |s| s.scope.clone())
 }
 
-/// Go to File while it is open toggles between All repos and the current repo.
+/// Go to File while it is open toggles between the active multi-repo scope and the current repo.
 fn open(mode: Mode, cx: &mut App) {
+    let w = kernel::workspace::Workspace::get(cx);
+    let in_mission =
+        w.session_id() != detached_core::sessions::MAIN && !w.session_repos().is_empty();
+    let many = scope(cx).mission_repos(w).len() > 1;
+    let current = w.session_current().map(String::from);
     let s = own::<Search>(cx);
     s.checkout = None;
     if s.mode == Some(mode) && mode == Mode::File {
-        s.scope = if s.scope.is_all() {
-            RepoScope::Follow
-        } else {
-            RepoScope::All
+        s.scope = match (many, in_mission, current) {
+            (true, true, Some(repo)) => RepoScope::Pinned(repo),
+            (true, false, Some(_)) => RepoScope::Follow,
+            _ => RepoScope::All,
         };
     } else if s.mode == Some(mode) && mode == Mode::Session {
         s.mode = None;
@@ -138,7 +143,11 @@ fn find(window: &mut Window, cx: &mut App) -> AnyView {
 /// The checkouts quick search reads, and the historical tree when it reads a single checkout.
 fn source(scope: &RepoScope, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
     let w = kernel::workspace::Workspace::get(cx);
-    let repos: Vec<_> = scope.repos(w).into_iter().map(String::from).collect();
+    let repos: Vec<_> = scope
+        .mission_repos(w)
+        .into_iter()
+        .map(String::from)
+        .collect();
     let revision = match repos.as_slice() {
         [repo] => kernel::repo::Repo::get(cx, repo).and_then(|r| r.tree_ref.clone()),
         _ => None,

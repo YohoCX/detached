@@ -325,8 +325,9 @@ impl Find {
             Row::File(f) => {
                 let file = &self.files[f];
                 let hits = file.hits.len();
-                let count = match scope(cx).is_all() {
-                    true => format!("{} {hits}", Workspace::get(cx).name_of(&file.repo)),
+                let w = Workspace::get(cx);
+                let count = match scope(cx).mission_repos(w).len() > 1 {
+                    true => format!("{} {hits}", w.name_of(&file.repo)),
                     false => hits.to_string(),
                 };
                 return found(("find.file", i), base_name(&file.path).to_owned(), &[])

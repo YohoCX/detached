@@ -78,6 +78,8 @@ impl Rounds {
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
+        let w = Workspace::get(cx);
+        let want = w.path_key(repo);
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -91,7 +93,8 @@ impl Rounds {
                                 let state = self.records.get(&(task.clone(), round.clone()))?;
                                 let fix = state.fixes.get(finding)?;
                                 let subject = &state.started.as_ref()?.subject;
-                                if fix.merged || fix.discarded || subject.repo != repo {
+                                if fix.merged || fix.discarded || w.path_key(&subject.repo) != want
+                                {
                                     return None;
                                 }
                                 let status = entry.fixing.get(&(round.clone(), finding.into()))?;

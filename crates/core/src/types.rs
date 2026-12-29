@@ -216,6 +216,9 @@ pub struct HostAccount {
     pub account_id: Option<String>,
     /// Several accounts on this host and no override.
     pub ambiguous: bool,
+    /// Account ids that fit this host; empty from an older host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fits: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -371,3 +371,54 @@ fn a_board_rolls_one_way_at_a_time() {
     me.press("More columns");
     me.sees("Extra 4");
 }
+
+everywhere!(
+    a_non_tracker_plugin_does_not_show_from_an_issue_on_home,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let dir = sb.path("plain");
+            let toml = "detached = 3\nid = \"plain\"\nname = \"Plain\"\n\n[[files]]\nextensions = [\"demo\"]\nrun = [\"true\"]\n";
+            common::write(&dir, [("plugin.toml", toml)]);
+            let p = plugins::install(&sb.state, &dir, &Scope::Global).unwrap();
+            plugins::accept(&sb.state, &p).unwrap();
+            plugins::set_on(&sb.state, &p, true).unwrap();
+        });
+        let look = me.stands_still();
+        assert_eq!(
+            look.buttons("From an issue"),
+            0,
+            "non-tracker plugin must not show From an issue{}",
+            look.describe()
+        );
+    }
+);
+
+#[test]
+fn a_dev_tracker_plugin_shows_on_home_and_on_branches() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        on_branch(sb, "api", "ENG-1-pty");
+        let dir = sb.path("dev-tracker");
+        let bin = format!("fake_tracker{EXE_SUFFIX}");
+        let toml = format!(
+            "detached = 2\nid = \"dev-tracker\"\nname = \"Dev Tracker\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        );
+        common::write(&dir, [("plugin.toml", toml)]);
+        fs::copy(fake_tracker(), dir.join(&bin)).unwrap();
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Open the Catalog");
+    me.press("Choose its folder");
+    me.picks_file(me.sb.path("dev-tracker"));
+    me.sees("On, 0.1.0, works from its folder");
+    me.press("Back");
+    me.goes_to("Home");
+    me.sees("From an issue");
+    me.press("From an issue");
+    me.sees("ENG-1 Fix PTY leak");
+    me.key("escape");
+    me.press("New chat");
+    me.sees("ENG-1 In Progress");
+}

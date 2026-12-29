@@ -74,8 +74,7 @@ pub(super) struct BranchState {
     pub(super) next: VecDeque<Next>,
     /// Its list was shown, to come back to.
     pub(super) listed: bool,
-    _workspace: Subscription,
-    _settings: Subscription,
+    _watch: [Subscription; 4],
 }
 
 pub(super) fn head_branch(scope: &Scope, repo: Option<&str>, cx: &App) -> String {
@@ -93,23 +92,24 @@ impl BranchState {
         };
         let repo = repo_scope.resolve(w).map(String::from);
         let head = head_branch(&scope, repo.as_deref(), cx);
-        let _workspace = Workspace::observe(cx, |this: &mut Self, cx| {
-            let w = Workspace::get(cx);
-            if w.scope().id() != this.scope.id() {
-                this.forget();
-                this.repo = None;
-                this.commits.clear();
-            } else {
-                this.head = head_branch(&this.scope, this.repo.as_deref(), cx);
-                this.follow_missions(cx);
-            }
-            cx.notify();
-        });
-        let _settings = Settings::observe_shown(cx, |this: &mut Self, cx| {
-            let scope = this.scope.clone();
-            this.jira.sync(&scope, cx);
-            cx.notify();
-        });
+        let plugins = kernel::plugins::list(cx, scope.clone());
+        let _watch = [
+            Workspace::observe(cx, |this: &mut Self, cx| {
+                let w = Workspace::get(cx);
+                if w.scope().id() != this.scope.id() {
+                    this.forget();
+                    this.repo = None;
+                    this.commits.clear();
+                } else {
+                    this.head = head_branch(&this.scope, this.repo.as_deref(), cx);
+                    this.follow_missions(cx);
+                }
+                cx.notify();
+            }),
+            Settings::observe_shown(cx, Self::sync_jira),
+            cx.observe_global::<kernel::plugins::DevDirs>(Self::sync_jira),
+            cx.observe(&plugins, |this, _, cx| this.sync_jira(cx)),
+        ];
         let mut this = Self {
             scope,
             repo_scope,
@@ -126,12 +126,17 @@ impl BranchState {
             busy: false,
             next: VecDeque::new(),
             listed: false,
-            _workspace,
-            _settings,
+            _watch,
         };
         this.jira.sync(&this.scope.clone(), cx);
         this.follow(cx);
         this
+    }
+
+    fn sync_jira(&mut self, cx: &mut Context<Self>) {
+        let scope = self.scope.clone();
+        self.jira.sync(&scope, cx);
+        cx.notify();
     }
 
     pub(super) fn switch_repo(&mut self, next: RepoScope, cx: &mut Context<Self>) {

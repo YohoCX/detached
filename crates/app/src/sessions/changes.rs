@@ -182,9 +182,13 @@ impl Changes {
         let mut this = Self::empty(window, cx);
         // An empty name is the ask to compare with the main branch, once.
         let asked = Repo::update(cx, &repo, |r, _| r.compare.take_if(|name| name.is_empty()));
-        this.from = asked.flatten().map_or(From::Commit, |_| From::Base);
+        let compare = asked.flatten().is_some();
+        this.from = if compare { From::Base } else { From::Commit };
         (this.only, this.fixed) = (Some(repo), true);
         this.follow(cx);
+        if compare {
+            this.pick(None, cx);
+        }
         this
     }
 
@@ -229,19 +233,15 @@ impl Changes {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        let of = w.scope().id().ui_key("changes", &[w.session_id()]);
+        let of = self.scope_key(cx);
         if self.of != of {
             self.of = of;
             self.anew = true;
             self.repos.clear();
             self.only = self.only.take().filter(|_| self.fixed);
-            self.pick(None, cx);
+            self.restore_opened(cx);
         }
-        let listed: Vec<_> = (Workspace::get(cx).session_checkouts())
-            .filter(|r| !self.fixed || self.only.as_ref() == Some(&r.path))
-            .map(|r| (r.path.clone(), r.name.clone()))
-            .collect();
+        let listed = self.listed(cx);
         let mut old = std::mem::take(&mut self.repos);
         for (path, name) in listed {
             let mut repo = match old.iter().position(|r| r.path == path) {
@@ -325,7 +325,7 @@ impl Changes {
     }
 
     fn shows(&self, repo: &RepoChanges) -> bool {
-        self.only.as_ref().is_none_or(|only| *only == repo.path)
+        self.fixed || self.only.as_ref().is_none_or(|only| *only == repo.path)
     }
 
     fn all(&self, cx: &App) -> Vec<ChangedFile> {
@@ -367,6 +367,7 @@ impl Changes {
             self.see(file, true, cx);
         }
         self.pane.update(cx, |pane, cx| pane.show(doc, cx));
+        self.save_opened(cx);
         if was_open != self.picked.is_some() {
             self.width = px(0.);
             cx.refresh_windows();
@@ -425,6 +426,7 @@ impl Changes {
                 view_keep.update(cx, |this, cx| {
                     if this.passing.as_ref() == this.opened.get(ix) {
                         this.passing = None;
+                        this.save_opened(cx);
                         cx.notify();
                     }
                 });
@@ -685,7 +687,9 @@ impl Render for Changes {
             let find = search("changes.find", &self.find, files::FIND, cx);
             div().flex_none().pb(space::SM).child(find)
         });
-        let known = self.repos.iter().all(|r| self.files(r, cx).is_some());
+        let known = Workspace::get(cx).loaded()
+            && (!self.fixed || !self.repos.is_empty())
+            && self.repos.iter().all(|r| self.files(r, cx).is_some());
         let words = match (known, self.from) {
             (false, _) => "Reading the changes…",
             _ if looks => "No changed file has these words.",

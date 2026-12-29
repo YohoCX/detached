@@ -541,3 +541,53 @@ everywhere!(a_repository_may_have_an_account_of_its_own, |place| {
     me.press("Settings…");
     me.has_set("Merge requests, git.example", "Choose an account");
 });
+
+everywhere!(
+    https_accounts_match_by_host_show_automatic_and_report_read_errors,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            for (name, url) in [
+                ("api", "https://git.example/shop/api.git"),
+                ("web", "https://sub.example/shop/web.git"),
+                ("docs", "https://git.example/shop/docs.git"),
+            ] {
+                let at = common::repo(sb, name);
+                sb.git(&at, &["remote", "add", "origin", url]);
+            }
+            for (label, base_url) in [
+                ("Upper", "https://GIT.EXAMPLE"),
+                ("Other", "https://mygit.example"),
+                ("Exact", "https://sub.example"),
+            ] {
+                let account = AccountInput {
+                    id: None,
+                    provider: Provider::GitlabSelfHosted,
+                    label: label.into(),
+                    base_url: base_url.into(),
+                    username: "dev".into(),
+                    token: Some("t".into()),
+                };
+                api::save_account(&sb.state, account).unwrap();
+            }
+        });
+        me.goes_to("Repositories");
+        me.menu_of("web");
+        me.press("Settings…");
+        me.has_set("Git over https, sub.example", "Automatic");
+        me.goes_to("Repositories");
+        me.menu_of("api");
+        me.press("Settings…");
+        me.has_set("Git over https, git.example", "Automatic");
+        me.press_by("Git over https, git.example", "Account");
+        me.sees("Upper");
+        me.sees_no("Other");
+        me.press("Upper");
+        me.has_set("Git over https, git.example", "Upper");
+        std::fs::write(me.sb.state.config_dir.join("accounts.json"), "{bad").unwrap();
+        me.goes_to("Repositories");
+        me.menu_of("docs");
+        me.press("Settings…");
+        me.sees("accounts.json cannot be read");
+        me.sees_no("no remote is on GitLab or GitHub");
+    }
+);

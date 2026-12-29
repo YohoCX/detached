@@ -66,7 +66,7 @@ pub struct FixReview {
     pub file: Option<String>,
 }
 
-type Place = (String, String);
+pub type Place = (String, String);
 pub(crate) type Checkouts = Vec<(RepoInfo, Place)>;
 
 struct Checkout {
@@ -234,46 +234,94 @@ pub fn asks_in<'a>(
     waits_in(workspace, session, cx).filter(|entry| matches!(entry.kind, Kind::Ask { .. }))
 }
 
-fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
-    let w = Workspace::get(cx);
+/// Every `(workspace, mission)` that owns `entry`.
+pub fn missions(entry: &Entry, cx: &App) -> Vec<Place> {
     if let Some(scope) = &entry.scope {
-        return w.scope().id() == scope
-            && scope.workspace == workspace
-            && entry.worksets.iter().any(|id| id == session_id);
-    }
-    if !w.scope().id().is_local() {
-        return false;
-    }
-    let contains = |repo: &str| {
-        (w.id() == Some(workspace)
-            && w.session_id() == session_id
-            && w.session_repos().iter().any(|r| r.path == repo))
-            || Waiting::get(cx)
-                .places(repo)
+        return if entry.worksets.is_empty() {
+            vec![(scope.workspace.clone(), MAIN.into())]
+        } else {
+            entry
+                .worksets
                 .iter()
-                .any(|(ws, session)| ws == workspace && session == session_id)
-    };
+                .map(|id| (scope.workspace.clone(), id.clone()))
+                .collect()
+        };
+    }
     if let Kind::Ask { session, .. } = &entry.kind {
         let id = session.entity_id();
-        if let Some(chat) = owning_chat(entry, id, cx) {
-            return chat.read(cx).owned_by(workspace, session_id);
-        }
-        if let Some(run) = session.upgrade()
-            && let Some((ws, sid)) = &run.read(cx).who.workset
+        if let Some(chat) = owning_chat(entry, id, cx)
+            && let Some((ws, sid)) = chat.read(cx).owner()
         {
-            return ws == workspace && sid == session_id;
+            return vec![(ws.into(), sid.into())];
         }
-        if let Some((ws, sid)) = run_mission(id, cx) {
-            return ws == workspace && sid == session_id;
+        let run = session.upgrade();
+        if let Some(place) = run.as_ref().and_then(|r| r.read(cx).who.workset.as_ref()) {
+            return vec![place.clone()];
+        }
+        if let Some(place) = run_mission(id, cx) {
+            return vec![place];
+        }
+        if let Some(run) = run {
+            let ws = run.read(cx).workspace().workspace.clone();
+            let here: Vec<_> = Waiting::get(cx)
+                .places(&entry.repo)
+                .iter()
+                .filter(|(w, _)| *w == ws)
+                .cloned()
+                .collect();
+            return if here.is_empty() {
+                vec![(ws, MAIN.into())]
+            } else {
+                here
+            };
         }
     }
-    if let Kind::Council { task, round, .. } = &entry.kind
-        && let scope = ScopeId::local(workspace.into())
-        && let Some((id, _)) = round_mission(&scope, &entry.repo, task, round, cx)
+    let places = Waiting::get(cx).places(&entry.repo);
+    if let Kind::Council { task, round, .. } | Kind::Fix { task, round, .. } = &entry.kind
+        && !places.is_empty()
     {
-        return id == session_id;
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for (ws, _) in places {
+            if !seen.insert(ws.as_str()) {
+                continue;
+            }
+            let scope = ScopeId::local(ws.clone());
+            if let Some((id, _)) = round_mission(&scope, &entry.repo, task, round, cx) {
+                out.push((ws.clone(), id));
+            } else {
+                out.extend(places.iter().filter(|(w, _)| w == ws).cloned());
+            }
+        }
+        out.sort();
+        out.dedup();
+        return out;
     }
-    contains(&entry.repo)
+    if !places.is_empty() {
+        return places.to_vec();
+    }
+    let w = Workspace::get(cx);
+    if let Some(ws) = w.id()
+        && w.scope().id().is_local()
+        && w.session_repos()
+            .iter()
+            .any(|r| w.path_key(&r.path) == w.path_key(&entry.repo))
+    {
+        return vec![(ws.into(), w.session_id().into())];
+    }
+    vec![]
+}
+
+fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    match &entry.scope {
+        Some(scope) if w.scope().id() != scope => return false,
+        None if !w.scope().id().is_local() => return false,
+        _ => {}
+    }
+    missions(entry, cx)
+        .iter()
+        .any(|(ws, sid)| ws == workspace && sid == session_id)
 }
 
 pub fn owning_chat(entry: &Entry, id: EntityId, cx: &App) -> Option<Entity<chat::Chat>> {
@@ -462,48 +510,16 @@ pub(crate) fn ask_session(
 }
 
 pub(crate) fn session_wait_counts(scope: &ScopeId, cx: &App) -> HashMap<String, usize> {
-    let waiting = Waiting::get(cx);
     let mut counts = HashMap::new();
-    if scope.is_local() {
-        for entry in waiting.asks.values() {
-            let Kind::Ask { session, .. } = &entry.kind else {
-                continue;
-            };
-            let Some(s) = session.upgrade() else { continue };
-            let run = s.read(cx);
-            if run.workspace() != scope {
-                continue;
-            }
-            let id = owning_chat(entry, session.entity_id(), cx)
-                .and_then(|c| c.read(cx).owner().map(|(_, id)| id.to_owned()))
-                .or_else(|| run.who.workset.as_ref().map(|(_, id)| id.clone()))
-                .or_else(|| run_mission(session.entity_id(), cx).map(|(_, id)| id))
-                .unwrap_or_else(|| MAIN.into());
-            *counts.entry(id).or_default() += 1;
+    for entry in Waiting::get(cx).entries() {
+        match &entry.scope {
+            Some(s) if s != scope => continue,
+            None if !scope.is_local() => continue,
+            _ => {}
         }
-        for (repo, checkout) in &waiting.repos {
-            let here = |(ws, _): &&Place| ws == &scope.workspace;
-            let places: Vec<_> = checkout.places.iter().filter(here).collect();
-            for entry in checkout.entries.iter().filter(|_| !places.is_empty()) {
-                if let Kind::Council { task, round, .. } = &entry.kind
-                    && let Some((id, _)) = round_mission(scope, repo, task, round, cx)
-                {
-                    *counts.entry(id).or_default() += 1;
-                    continue;
-                }
-                for (_, id) in &places {
-                    *counts.entry(id.clone()).or_default() += 1;
-                }
-            }
-        }
-    } else if let Some(entries) = waiting.mirrors.get(scope) {
-        for entry in entries.values() {
-            if entry.worksets.is_empty() {
-                *counts.entry(MAIN.to_owned()).or_default() += 1;
-            } else {
-                for id in &entry.worksets {
-                    *counts.entry(id.clone()).or_default() += 1;
-                }
+        for (ws, id) in missions(entry, cx) {
+            if ws == scope.workspace {
+                *counts.entry(id).or_default() += 1;
             }
         }
     }
@@ -585,11 +601,19 @@ pub(crate) fn capture(
                 .entry(run.entry_id().to_owned())
                 .or_insert_with(|| transcripts.capture("waiting", run, cx));
         }
+        let mut worksets: Vec<_> = missions(entry, cx)
+            .into_iter()
+            .filter(|(ws, _)| ws == &scope.workspace)
+            .map(|(_, id)| id)
+            .collect();
+        if worksets.is_empty() {
+            worksets.push(MAIN.into());
+        }
         entries.insert(
             id.clone(),
             Row {
                 repo: entry.repo.clone(),
-                worksets: vec![run.who.workset.as_ref().map_or(MAIN, |(_, id)| id).into()],
+                worksets,
                 kind: RowKind::Ask {
                     entry: run.entry_id().into(),
                     title: title.clone(),
@@ -599,16 +623,18 @@ pub(crate) fn capture(
         );
     }
     for (repo, checkout) in &waiting.repos {
-        let worksets: Vec<_> = checkout
-            .places
-            .iter()
-            .filter(|(ws, _)| ws == &scope.workspace)
-            .map(|(_, id)| id.clone())
-            .collect();
-        if worksets.is_empty() {
+        if !checkout.places.iter().any(|(ws, _)| ws == &scope.workspace) {
             continue;
         }
         for entry in &checkout.entries {
+            let worksets: Vec<_> = missions(entry, cx)
+                .into_iter()
+                .filter(|(ws, _)| ws == &scope.workspace)
+                .map(|(_, id)| id)
+                .collect();
+            if worksets.is_empty() {
+                continue;
+            }
             let (id, kind) = match &entry.kind {
                 Kind::Fix {
                     task,
@@ -646,7 +672,7 @@ pub(crate) fn capture(
                 id,
                 Row {
                     repo: repo.clone(),
-                    worksets: worksets.clone(),
+                    worksets,
                     kind,
                 },
             );
@@ -755,34 +781,4 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Resu
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn an_older_hosts_stale_doc_row_still_decodes() {
-        let row = r#"{"Doc":{"path":"docs/a.md","title":"a","details":{"covers":[],"newer":1,"latest":"x"}}}"#;
-        assert!(matches!(
-            serde_json::from_str(row),
-            Ok(super::RowKind::Doc(_))
-        ));
-    }
-
-    #[test]
-    fn fix_review_decodes_with_and_without_optional_range_fields() {
-        let legacy: super::FixReview =
-            serde_json::from_str(r#"{"branch":"fix/a","head":"abc","mergeable":true}"#).unwrap();
-        assert_eq!(legacy.oldest, None);
-        assert_eq!(legacy.file, None);
-
-        let full = super::FixReview {
-            branch: "fix/a".into(),
-            head: "def".into(),
-            mergeable: false,
-            oldest: Some("abc".into()),
-            file: Some("src/lib.rs".into()),
-        };
-        let encoded = serde_json::to_string(&full).unwrap();
-        assert_eq!(
-            serde_json::from_str::<super::FixReview>(&encoded).unwrap(),
-            full
-        );
-    }
-}
+mod tests;

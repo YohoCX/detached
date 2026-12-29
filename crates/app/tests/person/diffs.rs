@@ -11,6 +11,7 @@ use gpui_kit::test::ElementSnapshot;
 use crate::common;
 use crate::common::mission::topic;
 use crate::hand::{Look, Person, Place, everywhere};
+use crate::past;
 
 /// A picture of one dot.
 fn dot(color: [u8; 3]) -> Vec<u8> {
@@ -379,5 +380,49 @@ everywhere!(
         commits(me, "part_10.txt");
         me.key("k");
         me.sees("api / new.txt, was old.txt");
+    }
+);
+
+everywhere!(
+    linked_worktree_shows_changes_and_opened_files_stay_open,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let t = topic(sb, &["api"]);
+            past::mission(sb, "web");
+            let side = sb.path("side");
+            sb.git(
+                &t.repos[0],
+                &[
+                    "worktree",
+                    "add",
+                    "-qb",
+                    "side",
+                    &side.display().to_string(),
+                ],
+            );
+            sb.commit(&side, "ahead.txt", "ahead\n", "Ahead");
+            common::write(&side, [("wip.txt", "wip\n")]);
+        });
+        me.goes_to("Repositories");
+        me.press("2 worktrees");
+        me.press("side");
+        me.press_tab("Changes");
+        me.sees("wip.txt");
+        me.press("Against main");
+        me.sees("ahead.txt");
+        me.press("ahead.txt");
+        me.sees("ahead.txt, 1 added, 0 removed");
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.press_tab("Changes");
+        me.press("src/retry.rs");
+        me.sees("100 << attempt.min(6)");
+        me.goes_to("web work");
+        me.goes_to("Retry payments");
+        me.press_tab("Changes");
+        me.sees("100 << attempt.min(6)");
+        me.goes_to("Repositories");
+        me.press("side");
+        me.sees("ahead.txt, 1 added, 0 removed");
     }
 );

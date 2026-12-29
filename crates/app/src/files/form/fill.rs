@@ -1,5 +1,7 @@
 //! The small place where variables get their values.
 
+use std::rc::Rc;
+
 use detached_core::plugins::files::{Keep, ReadResult, VariableState};
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement,
@@ -12,7 +14,7 @@ use kit::fmt::count;
 use kit::tokens::{TIP, height, space};
 
 use super::environments;
-use super::variables::{find, is_missing, maker, sounds_secret};
+use super::variables::{find, maker, missing_for, sounds_secret};
 
 pub(in crate::files) enum FillEvent {
     Close,
@@ -53,6 +55,8 @@ struct Shown {
 pub(in crate::files) struct Fill {
     at: Bounds<Pixels>,
     entries: Vec<Entry>,
+    /// Variables revealed by a new read, built into fields on the next render.
+    more: Option<(Rc<ReadResult>, Vec<String>)>,
     shown: Option<Shown>,
     environment: Option<String>,
     environments: Vec<String>,
@@ -99,6 +103,7 @@ impl Fill {
         Self {
             at,
             entries,
+            more: None,
             shown,
             environment: None,
             environments: Vec::new(),
@@ -126,18 +131,24 @@ impl Fill {
     /// false when a run waits for nothing more.
     pub(in crate::files) fn still_lacks(
         &mut self,
-        read: &ReadResult,
+        read: &Rc<ReadResult>,
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(shown) = &mut self.shown {
             shown.value = find(read, &shown.name).and_then(|v| v.text.clone());
             cx.notify();
         }
-        if self.then.is_some() && !self.saving {
-            self.entries.retain(|entry| is_missing(read, &entry.name));
+        if let Some(line) = self.then.filter(|_| !self.saving) {
+            let missing = missing_for(read, line);
+            self.entries.retain(|entry| missing.contains(&entry.name));
+            let add: Vec<_> = missing
+                .into_iter()
+                .filter(|name| !self.entries.iter().any(|e| e.name == *name))
+                .collect();
+            self.more = (!add.is_empty()).then(|| (read.clone(), add));
             cx.notify();
         }
-        self.then.is_none() || !self.entries.is_empty()
+        self.then.is_none() || !self.entries.is_empty() || self.more.is_some()
     }
 
     pub(in crate::files) fn fail(&mut self, fault: String, cx: &mut Context<Self>) {
@@ -338,6 +349,13 @@ impl Entry {
 
 impl Render for Fill {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((read, add)) = self.more.take() {
+            for name in add {
+                if !self.entries.iter().any(|e| e.name == name) {
+                    self.entries.push(Entry::new(&read, &name, window, cx));
+                }
+            }
+        }
         let first = self.entries.first().map(|e| e.typed.focus_handle(cx));
         let fill = cx.weak_entity();
         let close = move |cx: &mut gpui_kit::App| {

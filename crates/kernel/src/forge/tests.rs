@@ -507,6 +507,7 @@ fn names_what_is_missing_to_load_mrs() {
             remotes: vec!["origin".into()],
             account_id: account.map(String::from),
             ambiguous,
+            fits: vec![],
         }],
     };
     let says = |h: ForgeHosts| setup_problem(&h).unwrap();

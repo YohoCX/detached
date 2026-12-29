@@ -726,7 +726,10 @@ pub fn active_repo(cx: &App) -> Option<String> {
         }
     }
     (page_repo(cx).flatten())
-        .filter(|path| w.repos_at_hand().iter().any(|r| r.path == *path))
+        .filter(|path| {
+            w.repos_at_hand().iter().any(|r| r.path == *path)
+                || w.repos().iter().any(|r| r.path == *path)
+        })
         .or_else(|| w.session_current().map(String::from))
 }
 

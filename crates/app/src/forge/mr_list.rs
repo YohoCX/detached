@@ -160,6 +160,7 @@ impl MrList {
                 this.sync(cx);
                 cx.notify();
             }),
+            cx.observe_global::<kernel::plugins::DevDirs>(|_, cx| cx.notify()),
             cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
             cx.observe(&query, |this, query, cx| {

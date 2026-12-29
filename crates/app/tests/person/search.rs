@@ -5,6 +5,7 @@ use gpui_kit::Role;
 use kernel::workspace::Workspace;
 
 use crate::common;
+use crate::common::mission::topic;
 use crate::hand::{Person, Place, everywhere};
 use crate::past;
 use crate::work::begins_to;
@@ -211,4 +212,39 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
     me.sees("Done");
     me.types("nd");
     me.finds_written("mend");
+});
+
+everywhere!(search_in_a_mission_matches_its_repo_picker, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let t = topic(sb, &["api", "web"]);
+        sb.commit(&t.trees[0], "alpha.txt", "needle-alpha\n", "Alpha");
+        sb.commit(&t.trees[1], "beta.txt", "needle-beta\n", "Beta");
+        let docs = common::pushed(sb, "docs");
+        sb.commit(&docs, "gamma.txt", "needle-gamma\n", "Gamma");
+    });
+    me.press("Retry payments");
+    me.key("secondary-p");
+    me.sees("Mission repos");
+    me.types("beta");
+    me.sees("beta.txt");
+    me.key("secondary-p");
+    me.sees("Nothing found");
+    me.key("secondary-a");
+    me.types("alpha");
+    me.sees("alpha.txt");
+    me.key("secondary-p");
+    me.sees("Mission repos");
+    me.key("secondary-a");
+    me.types("gamma");
+    me.sees("Nothing found");
+    me.press("Mission repos");
+    me.press("All repos");
+    me.sees("gamma.txt");
+    me.key("escape");
+    me.key("secondary-shift-f");
+    me.types("needle-");
+    me.sees("3 matches in 3 files");
+    me.press("All repos");
+    me.press("Mission repos");
+    me.sees("2 matches in 2 files");
 });
