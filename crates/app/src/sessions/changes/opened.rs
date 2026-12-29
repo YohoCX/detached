@@ -9,6 +9,7 @@ use kernel::own::take_own;
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
+use kit::controls::{Menu, menu};
 use kit::fmt::natural;
 use serde::{Deserialize, Serialize};
 
@@ -257,5 +258,17 @@ impl Changes {
             self.opened.insert(to, doc);
             cx.notify();
         }
+    }
+
+    pub(super) fn tab_menu(&self, ix: usize, cx: &App) -> Menu {
+        let Some(doc) = self.opened.get(ix) else {
+            return menu();
+        };
+        let Some(file) = self.all(cx).into_iter().find(|f| f.doc == *doc) else {
+            return menu();
+        };
+        let picked = self.picked.as_ref() == Some(doc);
+        let text = self.pane.read(cx).text(cx).filter(|_| picked);
+        files::changed_menu(doc, &file.change, text, cx)
     }
 }

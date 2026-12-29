@@ -417,7 +417,7 @@ impl Changes {
                 .passing(self.passing.as_ref() == Some(doc))
         });
         let (view_pick, view_close, view_keep) = (cx.entity(), cx.entity(), cx.entity());
-        let view_move = cx.entity();
+        let (view_move, view_menu) = (cx.entity(), cx.entity());
         let strip = tabs("changes.tabs", faces)
             .picked(at)
             .on_pick(move |ix, _, cx| {
@@ -440,7 +440,8 @@ impl Changes {
             })
             .on_move(move |from, to, _, cx| {
                 view_move.update(cx, |this, cx| this.move_tab(from, to, cx));
-            });
+            })
+            .menu(move |ix, cx| view_menu.read(cx).tab_menu(ix, cx));
         row()
             .flex_none()
             .w_full()

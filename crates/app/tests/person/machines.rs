@@ -989,8 +989,8 @@ fn machines_waits_for_listing_sums_workspaces_and_skips_archived_missions() {
         .cx
         .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
     comes_home(me);
-    me.sees("1 repository");
-    assert_eq!(me.stands_still().times("1 mission"), 0);
+    me.sees("1 mission, 2 repositories");
+    assert_eq!(me.stands_still().times("2 missions"), 0);
 
     me.key("secondary-o");
     me.press_line("Extra");
