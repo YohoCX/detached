@@ -630,6 +630,7 @@ mod tests {
             sessions::adopt(&sb.state, &ws, "Retry", std::slice::from_ref(&checkout)).unwrap();
         let clean = api::repo_status(&sb.state, &checkout).unwrap();
         let main_status = api::repo_status(&sb.state, &repo.display().to_string()).unwrap();
+        let compared = api::compare_session_base(&sb.state, &set.members[0]).unwrap();
 
         cx.update(|cx| {
             kernel::init(Arc::new(sb.state), cx);
@@ -653,6 +654,9 @@ mod tests {
                 w.project_status(scope.id(), &checkout, Ok(clean.clone()), cx);
                 w.project_status(scope.id(), &repo.display().to_string(), Ok(main_status), cx);
             });
+            let session_base = kernel::workset::compare_base(cx, &set.members[0]);
+            session_base.update(cx, |r, _| r.value = Some(compared));
+            assert!(super::has_commits_ahead(&set, cx));
             // Without any preview loaded or kept, the mission is Quiet, not Ready.
             assert_eq!(
                 super::mission_state(Some(&set), &set.id, cx),
