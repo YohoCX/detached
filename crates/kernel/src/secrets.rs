@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::calls::Scope;
 use crate::resource::{self, Policy, Resource};
 
-/// A `new` environment replaces none of its name.
+/// A `new` environment replaces none of its name; of one that `was` there, a variable added since stays.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum EnvEdit {
     SaveProfile {
@@ -17,6 +17,8 @@ pub enum EnvEdit {
         vars: Vec<(String, String)>,
         #[serde(default)]
         new: bool,
+        #[serde(default)]
+        was: Option<Vec<String>>,
     },
     RemoveProfile(String),
     /// Of 0.11.3 alone, which had one for a repository in all workspaces and one for a checkout.
@@ -33,6 +35,8 @@ pub enum EnvEdit {
         vars: Vec<(String, String)>,
         #[serde(default)]
         new: bool,
+        #[serde(default)]
+        was: Option<Vec<String>>,
     },
     /// Of one repository alone; without variables it goes.
     SaveOwn {
@@ -42,6 +46,8 @@ pub enum EnvEdit {
         vars: Vec<(String, String)>,
         #[serde(default)]
         new: bool,
+        #[serde(default)]
+        was: Option<Vec<String>>,
     },
 }
 
@@ -52,14 +58,27 @@ pub enum OldScope {
 }
 
 impl EnvEdit {
-    pub fn save(place: Place, profile: String, vars: Vec<(String, String)>, new: bool) -> Self {
+    /// `was` are the names it had when the person began; None makes a new one.
+    pub fn save(
+        place: Place,
+        profile: String,
+        vars: Vec<(String, String)>,
+        was: Option<Vec<String>>,
+    ) -> Self {
+        let new = was.is_none();
         match place {
-            Place::Everywhere => Self::SaveProfile { profile, vars, new },
+            Place::Everywhere => Self::SaveProfile {
+                profile,
+                vars,
+                new,
+                was,
+            },
             Place::Workspace(workspace) => Self::SaveShared {
                 workspace,
                 profile,
                 vars,
                 new,
+                was,
             },
             Place::Repository(workspace, repo) => Self::SaveOwn {
                 workspace,
@@ -67,6 +86,7 @@ impl EnvEdit {
                 profile,
                 vars,
                 new,
+                was,
             },
         }
     }
@@ -74,19 +94,22 @@ impl EnvEdit {
     pub fn remove(place: Place, profile: String) -> Self {
         match place {
             Place::Everywhere => Self::RemoveProfile(profile),
-            place => Self::save(place, profile, vec![], false),
+            place => Self::save(place, profile, vec![], Some(vec![])),
         }
     }
 }
 
 pub(crate) fn edit(core: &AppState, workspace: &str, edit: EnvEdit) -> Result<()> {
-    let (place, profile, vars, new) = match edit {
+    let (place, profile, vars, new, was) = match edit {
         EnvEdit::RemoveProfile(profile) => {
             return secrets::remove(core, &Place::Everywhere, &profile);
         }
-        EnvEdit::SaveProfile { profile, vars, new } => {
-            return secrets::save_in(core, &Place::Everywhere, &profile, &vars, new);
-        }
+        EnvEdit::SaveProfile {
+            profile,
+            vars,
+            new,
+            was,
+        } => (Place::Everywhere, profile, vars, new, was),
         EnvEdit::SaveOverride {
             scope: OldScope::Worktree,
             ..
@@ -102,28 +125,33 @@ pub(crate) fn edit(core: &AppState, workspace: &str, edit: EnvEdit) -> Result<()
             ..
         } => {
             let place = Place::repository(&core.get_settings(), workspace, checkout.as_ref())?;
-            (place, profile, vars, false)
+            (place, profile, vars, false, None)
         }
         EnvEdit::SaveShared {
             workspace,
             profile,
             vars,
             new,
-        } => (Place::Workspace(workspace), profile, vars, new),
+            was,
+        } => (Place::Workspace(workspace), profile, vars, new, was),
         EnvEdit::SaveOwn {
             workspace,
             repo,
             profile,
             vars,
             new,
+            was,
         } => {
             let place = Place::repository(&core.get_settings(), &workspace, repo.as_ref())?;
-            (place, profile, vars, new)
+            (place, profile, vars, new, was)
         }
     };
-    match vars.is_empty() && !new {
-        true => secrets::remove(core, &place, &profile),
-        false => secrets::save_in(core, &place, &profile, &vars, new),
+    match was {
+        _ if vars.is_empty() && !new && place != Place::Everywhere => {
+            secrets::remove(core, &place, &profile)
+        }
+        Some(was) if !vars.is_empty() => secrets::save_over(core, &place, &profile, &vars, &was),
+        _ => secrets::save_in(core, &place, &profile, &vars, new),
     }
 }
 
@@ -226,10 +254,10 @@ mod tests {
             executor.block_test(cx.update(|cx| scope.env_overrides(cx, path)))
         };
         let of = scope.id().workspace.clone();
-        let save = |vars: &[(&str, &str)], new| {
+        let save = |vars: &[(&str, &str)], new: bool| {
             let vars = vars.iter().map(|(n, v)| (n.to_string(), v.to_string()));
             let own = Place::Repository(of.clone(), tree_path.clone());
-            EnvEdit::save(own, "dev".into(), vars.collect(), new)
+            EnvEdit::save(own, "dev".into(), vars.collect(), (!new).then(Vec::new))
         };
 
         write(
@@ -238,6 +266,7 @@ mod tests {
                 profile: "dev".into(),
                 vars: vec![("TOKEN".into(), VALUE.into())],
                 new: true,
+                was: None,
             },
         )
         .unwrap();

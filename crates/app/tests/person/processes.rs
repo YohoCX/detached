@@ -195,6 +195,26 @@ everywhere!(a_process_gets_the_values_of_its_environment, |place| {
     me.sees_no("PORT, TOKEN");
 });
 
+everywhere!(a_value_saved_while_a_form_is_open_stays, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let vars = ["PORT", "OLD"].map(|name| (name.into(), "100".into()));
+        secrets::save(&sb.state, "dev", &vars).unwrap();
+    });
+    me.opens_settings("Connections", "Environments");
+    me.sees("OLD, PORT");
+    me.press("Edit");
+    let token = [("TOKEN".into(), "not-secret-9".into())];
+    let everywhere = secrets::Place::Everywhere;
+    me.another_saves(|core| secrets::change(core, &everywhere, "dev", &token, &[]).unwrap());
+    me.press_field("Variable");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.press_by("Cancel", "Save");
+    me.sees_no("Cancel");
+    me.sees("OLD, TOKEN");
+});
+
 #[test]
 fn a_definition_that_goes_or_breaks_takes_no_stop_along() {
     let me = &mut Person::at(Place::Here, |sb| {
