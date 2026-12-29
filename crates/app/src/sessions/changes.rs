@@ -616,6 +616,71 @@ impl Changes {
             .children((!repos.is_empty()).then(|| compare::button(view, repos)))
     }
 
+    fn list_pane(
+        &self,
+        has_diff: bool,
+        beside: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let seen = self.seen(cx);
+        let repos: Vec<_> = (0..self.repos.len())
+            .filter_map(|at| self.repo(at, &seen, beside, cx))
+            .collect();
+        let looks = self.find.read(cx).text().len() > 0;
+        let find = (looks || self.all(cx).len() > MANY).then(|| {
+            let find = search("changes.find", &self.find, files::FIND, cx);
+            div().flex_none().pb(space::SM).child(find)
+        });
+        let known =
+            Workspace::get(cx).loaded() && self.shown().all(|r| self.files(r, cx).is_some());
+        let words = match (known, self.from) {
+            (false, _) => "Reading the changes…",
+            _ if looks => "No changed file has these words.",
+            (_, From::Base) => "Nothing has changed yet.",
+            (_, From::Commit) => "Everything is committed.",
+            (_, From::Turn) => "The last turn changed no files.",
+        };
+        let others = (self.only.is_some() && self.repos.len() > 1).then(|| {
+            button("changes.all", "Show the other repositories")
+                .quiet()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.only = None;
+                    cx.notify();
+                }))
+        });
+        let others = others.map(|all| row().flex_none().child(all));
+        let trouble = self.trouble(cx);
+        let bare = repos.is_empty() && trouble.is_none();
+        let list = scroll(
+            "changes.files",
+            column().gap_0().pb(space::MD).children(repos),
+        );
+        column()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .gap_0()
+            .child(self.head(beside, cx))
+            .children(others)
+            .children(trouble)
+            .children(find)
+            .when(bare, |d| d.child(empty(words)))
+            .when(!bare, |d| {
+                let list = column()
+                    .track_focus(&self.list)
+                    .when(has_diff, |d| {
+                        d.capture_action(cx.listener(|this, _: &SelectDown, window, cx| {
+                            this.walk(1, window, cx);
+                        }))
+                        .capture_action(
+                            cx.listener(|this, _: &SelectUp, window, cx| this.walk(-1, window, cx)),
+                        )
+                    })
+                    .child(list);
+                d.child(list.flex_1().min_h_0())
+            })
+    }
+
     fn body(
         &self,
         list_pane: impl IntoElement,
@@ -669,63 +734,7 @@ impl Render for Changes {
         let narrow = self.narrow();
         let list_shown = self.list_shown(cx);
         let beside = has_diff && !narrow && list_shown;
-        let seen = self.seen(cx);
-        let repos: Vec<_> = (0..self.repos.len())
-            .filter_map(|at| self.repo(at, &seen, beside, cx))
-            .collect();
-        let looks = self.find.read(cx).text().len() > 0;
-        let find = (looks || self.all(cx).len() > MANY).then(|| {
-            let find = search("changes.find", &self.find, files::FIND, cx);
-            div().flex_none().pb(space::SM).child(find)
-        });
-        let known =
-            Workspace::get(cx).loaded() && self.shown().all(|r| self.files(r, cx).is_some());
-        let words = match (known, self.from) {
-            (false, _) => "Reading the changes…",
-            _ if looks => "No changed file has these words.",
-            (_, From::Base) => "Nothing has changed yet.",
-            (_, From::Commit) => "Everything is committed.",
-            (_, From::Turn) => "The last turn changed no files.",
-        };
-        let others = (self.only.is_some() && self.repos.len() > 1).then(|| {
-            button("changes.all", "Show the other repositories")
-                .quiet()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.only = None;
-                    cx.notify();
-                }))
-        });
-        let others = others.map(|all| row().flex_none().child(all));
-        let trouble = self.trouble(cx);
-        let bare = repos.is_empty() && trouble.is_none();
-        let list = scroll(
-            "changes.files",
-            column().gap_0().pb(space::MD).children(repos),
-        );
-        let list_pane = column()
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .gap_0()
-            .child(self.head(beside, cx))
-            .children(others)
-            .children(trouble)
-            .children(find)
-            .when(bare, |d| d.child(empty(words)))
-            .when(!bare, |d| {
-                let list = column()
-                    .track_focus(&self.list)
-                    .when(has_diff, |d| {
-                        d.capture_action(cx.listener(|this, _: &SelectDown, window, cx| {
-                            this.walk(1, window, cx);
-                        }))
-                        .capture_action(
-                            cx.listener(|this, _: &SelectUp, window, cx| this.walk(-1, window, cx)),
-                        )
-                    })
-                    .child(list);
-                d.child(list.flex_1().min_h_0())
-            });
+        let list_pane = self.list_pane(has_diff, beside, cx);
         let list_w = sizes::share(LIST_WIDTH, cx).map_or(file_size::tree(), |s| self.width * s);
         let own = self.width - if beside { list_w } else { Pixels::ZERO };
         let split = own >= file_size::diff_split();
@@ -773,7 +782,11 @@ impl Render for Changes {
                 }))
                 .child(div().flex_none().children(strip))
                 .child(div().flex_1().min_h_0().min_w_0().child(body))
-                .children(notes::foot(cx)),
+                .children(notes::foot(
+                    cx.entity(),
+                    self.only.as_deref().filter(|_| self.fixed),
+                    cx,
+                )),
             &self.find,
             &self.list,
         )

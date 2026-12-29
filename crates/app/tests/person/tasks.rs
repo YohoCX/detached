@@ -7,7 +7,7 @@ use crate::common::{
     self,
     mission::{topic, workspace},
 };
-use crate::hand::{Person, everywhere};
+use crate::hand::{Person, Place, everywhere};
 use crate::work::begins_over;
 
 /// The lead gives a task to a worker, which ends each turn without a report.
@@ -210,3 +210,49 @@ everywhere!(
         assert_eq!(look.times("Its agent stopped"), 0, "{}", look.describe());
     }
 );
+
+#[test]
+fn answering_from_home_clears_on_navigation_and_targets_its_window() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        common::step_by_step(sb);
+        let topic = topic(sb, &["api"]);
+        topic.add_task(sb, "Pick the currency", State::Waiting);
+    });
+    me.sizes(1600., 1000.);
+    me.sees("Pick the currency");
+    let held = me.work_waits();
+    me.press("Answer");
+    me.goes_to("Repositories");
+    drop(held);
+    me.goes_to("Retry payments");
+    me.sees("What should we work on in Retry payments?");
+    me.shows_the_panel();
+    me.sees("Pick the currency");
+    assert!(me.stands_still().called("A task").is_empty());
+
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::step_by_step(sb);
+        common::pushed(sb, "api");
+        let other = detached_core::api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let web = sb.clone_pair("web");
+        detached_core::api::add_folder(&sb.state, Some(other.clone()), web.display().to_string())
+            .unwrap();
+        let tree = sb.path("trees/other-work").display().to_string();
+        sb.git(&web, &["worktree", "add", "-qb", "other-work", &tree]);
+        let set = sessions::adopt(&sb.state, &other, "Other work", &[tree]).unwrap();
+        sessions::tasks::edit(
+            &sb.state,
+            &other,
+            &set.id,
+            &Edit::add("Pick the bank".into(), State::Waiting),
+        )
+        .unwrap();
+    });
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    me.goes_to_the_window_of("Default");
+    me.sees("Pick the bank");
+    me.press("Answer");
+    me.is_taken_to("Other");
+    me.comes_to("answer field has keyboard", |l| l.has_keyboard("A task"));
+}

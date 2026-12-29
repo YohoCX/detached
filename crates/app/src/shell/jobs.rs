@@ -27,7 +27,7 @@ impl Render for Jobs {
         let scope = w.scope().clone();
         let a = Activity::global(cx).read(cx);
         let ops: Vec<_> = a.ops_in(scope.id()).collect();
-        let Some(op) = ops.first() else {
+        let Some(&op) = ops.first() else {
             return div().into_any_element();
         };
         let title = |op: &Op| match op.repo.as_str() {

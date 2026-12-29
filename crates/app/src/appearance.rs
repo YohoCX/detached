@@ -570,4 +570,45 @@ mod tests {
         kernel::wait_until(cx, |cx| error(cx).is_none());
         cx.read(|cx| assert!(Activity::global(cx).read(cx).notices.is_empty()));
     }
+
+    #[gpui_kit::test]
+    fn reload_applies_same_length_same_mtime_theme_edit(cx: &mut TestAppContext) {
+        use std::io::Write;
+
+        let Sandbox { dir, state } = Sandbox::new();
+        let themes = state.config_dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let path = themes.join("mine.json");
+        let first = r##"{"name": "Mine", "light": {"primary": "#ff0000"}, "dark": {"primary": "#ff0000"}}"##;
+        let second = r##"{"name": "Mine", "light": {"primary": "#00ff00"}, "dark": {"primary": "#00ff00"}}"##;
+        assert_eq!(first.len(), second.len());
+        std::fs::write(&path, first).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            kit::init(cx);
+            ui_state::init(dir.path(), cx);
+            kernel::init(Arc::new(state), cx);
+            init(cx);
+            choose("Mine", cx);
+        });
+        kernel::wait_until(cx, |cx| {
+            cx.try_global::<Active>()
+                .and_then(|a| a.seen.as_ref())
+                .is_some_and(|s| !s.plugins_reading)
+                && kit::colors(cx).pri == rgb(0xff0000).into()
+        });
+
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(second.as_bytes()).unwrap();
+        file.set_modified(mtime).unwrap();
+        drop(file);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+
+        cx.update(reload);
+        kernel::wait_until(cx, |cx| kit::colors(cx).pri == rgb(0x00ff00).into());
+        cx.update(kernel::end);
+    }
 }

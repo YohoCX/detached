@@ -14,6 +14,7 @@ use detached_core::run_record::Store;
 use detached_core::sessions;
 use detached_core::sessions::finish::{Job, Outcome, Record, Summary, Target};
 use detached_core::usage::{BLOCK, ModelPrice, Pricing};
+use gpui_kit::{point, px};
 
 use crate::common::{self, seed_turn};
 use crate::hand::{Person, Place, everywhere};
@@ -497,4 +498,135 @@ fn unrelated_settings_changes_do_not_reload_usage() {
     });
     me.sees("$10.00");
     me.sees("~$22.00");
+}
+
+#[test]
+fn chats_table_says_when_it_cuts_at_100() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let store = Store::open_global(&sb.state).unwrap();
+        let now = now_ms() as i64;
+        for n in 0..100 {
+            let turn = seed_turn(&format!("c{n}"), "claude", now, 1_000 + n, 200, Some(0.01));
+            store.save_turn(&turn).unwrap();
+        }
+        for n in 0..5 {
+            let turn = seed_turn(
+                &format!("old{n}"),
+                "claude",
+                now - 10 * DAY,
+                2_000,
+                200,
+                Some(0.01),
+            );
+            store.save_turn(&turn).unwrap();
+        }
+    });
+    me.goes_to("Usage");
+    me.sees("$1.05");
+    assert_eq!(me.stands_still().times("The first 100 of"), 0);
+
+    me.press_by("Models", "Chats");
+    me.sees("sess-");
+    let top = me.place_of("Work done in Detached");
+    me.rolls(top, point(px(0.), px(-8000.)));
+    me.sees("The first 100 of 105");
+
+    let foot = me.place_of("The first 100 of 105");
+    me.rolls(foot, point(px(0.), px(8000.)));
+    me.press("Today");
+    me.sees("$1.00");
+    let top = me.place_of("Work done in Detached");
+    me.rolls(top, point(px(0.), px(-8000.)));
+    me.sees("sess-c0");
+    assert_eq!(me.stands_still().times("The first 100 of"), 0);
+}
+
+everywhere!(
+    a_drafted_commit_message_is_counted_under_its_repo_and_mission,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = common::mission::topic(sb, &["api"]);
+            fs::write(topic.trees[0].join("staged.txt"), "pub fn retry() {}\n").unwrap();
+            sb.git(&topic.trees[0], &["add", "staged.txt"]);
+            of = Some(topic);
+        });
+        let _topic = of;
+        me.goes_to("Usage");
+        me.sees("No agent worked in this period.");
+        me.goes_to("Retry payments");
+        me.shows_the_panel();
+        me.press("What to do with the changes");
+        me.press("Write a commit message");
+        me.sees("Copy");
+        me.key("escape");
+        me.goes_to("Usage");
+        me.sees("Claude Agent");
+        me.press_by("Models", "Repositories");
+        me.sees("api · 1 turn");
+        me.sees_no("Global");
+        me.press_by("Models", "Missions");
+        me.sees("Retry payments · 1 turn");
+        me.sees_no("No mission");
+    }
+);
+
+#[test]
+fn going_on_from_a_usage_chat_starts_the_mission_in_the_chats_workspace() {
+    for place in [Place::Here, Place::OtherMachine] {
+        let mut other_ws = None;
+        let me = &mut Person::at(place, |sb| {
+            let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+            sb.state.env.write().unwrap().vars.push(codex);
+            common::pushed(sb, "api");
+            let other = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+            let web = sb.clone_pair("web");
+            api::add_folder(&sb.state, Some(other.clone()), web.display().to_string()).unwrap();
+            let tree = sb.path("trees/other-web");
+            let at = tree.display().to_string();
+            sb.git(&web, &["worktree", "add", "-qb", "topic-web", &at]);
+            let set = sessions::adopt(&sb.state, &other, "web work", &[at]).unwrap();
+            sessions::archive(&sb.state, &other, &set.id).unwrap();
+            let chat_id = crate::past::said(sb, 1, &tree, "Carry on in Other");
+            detached_core::chat_index::created_in(
+                &sb.state,
+                &chat_id,
+                "codex",
+                Some(tree.to_str().unwrap()),
+            )
+            .unwrap();
+            detached_core::chat_index::retitle(&sb.state, &chat_id, "Carry on in Other").unwrap();
+            let mut turn = seed_turn("t-other", "codex", now_ms() as i64, 1_000, 200, Some(0.10));
+            turn.session = chat_id;
+            turn.mission = Some(set.id);
+            Store::open(&sb.state, &web)
+                .unwrap()
+                .save_turn(&turn)
+                .unwrap();
+            other_ws = Some(other);
+        });
+        let other = other_ws.unwrap();
+        let default_scope = me
+            .cx
+            .read(|cx| kernel::workspace::Workspace::get(cx).scope().id().clone());
+        me.goes_to("Usage");
+        me.press_by("Models", "Chats");
+        me.press("Carry on in Other");
+        me.sees("Go on in a new mission");
+        me.press("Go on in a new mission");
+        me.finds_written("our conversation so far");
+        let (ws, other_live, default_live) = me.cx.read(|cx| {
+            let w = kernel::workspace::Workspace::get(cx);
+            let live = |sets: &[sessions::Workset]| sets.iter().filter(|s| s.visible()).count();
+            (
+                w.scope().id().workspace.clone(),
+                live(w.sessions()),
+                live(w.sessions_in(&default_scope)),
+            )
+        });
+        assert_eq!(ws, other, "{place:?}: mission opened in wrong workspace");
+        assert_eq!(other_live, 1, "{place:?}: mission missing in Other");
+        assert_eq!(default_live, 0, "{place:?}: leaked mission into Default");
+    }
 }

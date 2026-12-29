@@ -458,6 +458,8 @@ pub struct JiraSprint {
 pub struct JiraBoardIssues {
     pub sprint: Option<JiraSprint>,
     pub issues: Vec<JiraIssue>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +470,8 @@ pub struct JiraBoardData {
     pub sprint: Option<JiraSprint>,
     pub issues: Vec<JiraIssue>,
     pub fallback: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 fn new_id() -> String {

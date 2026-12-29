@@ -1675,3 +1675,112 @@ fn in_flight_plan_claims_reserve_room_against_concurrent_workers(cx: &mut TestAp
     wait_until(cx, |cx| plans(cx).passes.is_empty());
     assert_eq!(cx.read(|cx| plans(cx).reserved), 0);
 }
+
+#[gpui::test]
+fn a_disk_error_frees_other_missions_and_retries_later(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let other_tree = m.f.dir.path().join("other-tree");
+    out(
+        &m.f.core.env(),
+        Path::new(&m.f.repo),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "other-tree",
+            other_tree.to_str().unwrap(),
+        ],
+        Git::Write,
+    )
+    .unwrap();
+    let other_set = sessions::adopt(
+        &m.f.core,
+        &m.owner.0,
+        "Other",
+        &[other_tree.display().to_string()],
+    )
+    .unwrap();
+    let other = (m.owner.0.clone(), other_set.id.clone());
+    let other_home = other_set.members[0].path.clone();
+    cx.update(|cx| {
+        crate::workset::publish(&ScopeId::local(other.0.clone()), Some(&other_set), cx);
+    });
+
+    detached_core::settings::WorkLimit::Most(1)
+        .save(&m.f.core)
+        .unwrap();
+    cx.update(crate::settings::refresh);
+    wait_until(cx, |cx| work::room(cx) == 1);
+
+    let mut first = item("First", "a.txt", "");
+    first["brief"] = json!(
+        "fake: write a.txt a; commit a; wait go; report-step First done\n\
+         fake-resume: report-step First done"
+    );
+    m.track(json!({"items": [first]}), cx);
+    wait_until(cx, |cx| {
+        work::room(cx) == 0 && m.task(1).run.as_ref().is_some_and(|r| r.worker.is_some())
+    });
+
+    // No timer is running for `other`, so only `freed()` can wake it when `m` stops.
+    cx.update(|cx| plans_mut(cx).held.insert(other.clone()));
+    let mut next = Edit::add("Other".into(), TaskState::Next);
+    next.items[0].paths = Some(vec!["b.txt".into()]);
+    next.items[0].brief = Some("fake: write b.txt b; commit b; report-step Other".into());
+    let done = cx.update(|cx| {
+        workset::tasks::edit(cx, Scope::local(other.0.clone()), other.1.clone(), next)
+    });
+    cx.foreground_executor().block_test(done).unwrap();
+    wait_until(cx, |cx| {
+        plans(cx).passes.is_empty()
+            && tasks::list(&m.f.core, &other.0, &other.1)
+                .unwrap()
+                .task(1)
+                .unwrap()
+                .why
+                .as_deref()
+                == Some("Waits: 1 at work at once")
+    });
+
+    let lock = sessions::chat_root(&m.f.core, &m.owner.0, &m.owner.1)
+        .unwrap()
+        .with_file_name("tasks.lock");
+    _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+
+    m.release("go");
+    wait_until(cx, |_| {
+        tasks::list(&m.f.core, &other.0, &other.1)
+            .unwrap()
+            .task(1)
+            .unwrap()
+            .state
+            == TaskState::Done
+    });
+    m.idle(cx);
+    assert!(Path::new(&other_home).join("b.txt").exists());
+    assert_eq!(m.task(1).state, TaskState::Now);
+    assert!(cx.read(|cx| plans(cx).held.contains(&m.owner)));
+
+    let list_stopped = |cx: &App| -> u32 {
+        crate::activity::Activity::global(cx)
+            .read(cx)
+            .log
+            .iter()
+            .filter(|e| e.text.contains("The task list stopped."))
+            .map(|e| e.count)
+            .sum()
+    };
+    let before = cx.read(list_stopped);
+    cx.executor().advance_clock(LOOK);
+    wait_until(cx, |cx| {
+        list_stopped(cx) > before && plans(cx).passes.is_empty()
+    });
+    assert!(cx.read(|cx| plans(cx).held.contains(&m.owner)));
+
+    std::fs::remove_dir(&lock).unwrap();
+    cx.executor().advance_clock(LOOK);
+    m.until(1, TaskState::Done, cx);
+    m.idle(cx);
+    assert!(m.has("a.txt"));
+}

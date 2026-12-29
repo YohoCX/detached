@@ -445,3 +445,50 @@ everywhere!(a_large_paste_arrives_whole_and_in_order, |place| {
     assert!(got.ends_with(b"\x1b[201~after"));
     assert_eq!(&got[6..got.len() - 11], body.as_bytes());
 });
+
+#[test]
+fn terminal_tab_rename_handles_pre_open_offline_and_workspace_switch_blur() {
+    let me = &mut Person::at(Place::OtherMachine, three);
+    let start_rename = |me: &mut Person| {
+        me.press("Search or run a command");
+        me.types("Rename terminal tab");
+        me.key("enter");
+    };
+
+    // Rename while the remote shell is still opening: the host receives it once opened.
+    let held = me.work_waits();
+    me.press("Terminal");
+    me.sees("Close api");
+    start_rename(me);
+    me.types("early");
+    me.key("enter");
+    me.sees("Close early");
+    drop(held);
+    me.over_there(|me| {
+        me.press("Terminal");
+        me.sees("Close early");
+    });
+
+    // Renaming while offline shows an error and reverts to the previous title.
+    me.loses_the_line();
+    start_rename(me);
+    me.types("offline");
+    me.key("enter");
+    me.sees("Could not rename terminal");
+    me.sees("Close early");
+    me.sees_no("Close offline");
+    me.has_the_line_again();
+
+    // Blurring an active rename by switching workspaces still renames the tab in its own scope.
+    start_rename(me);
+    me.types("kept");
+    me.cx.update(|window, cx| {
+        let local = kernel::workspace::Workspace::get(cx).local_id().clone();
+        kernel::workspace::Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));
+        window.blur(cx);
+    });
+    common::settle(&me.cx);
+    me.over_there(|me| {
+        me.sees("Close kept");
+    });
+}
