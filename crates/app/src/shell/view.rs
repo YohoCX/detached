@@ -296,7 +296,8 @@ impl Shell {
         div()
             .key_context(keymap::CONTEXT)
             .track_focus(&self.focus)
-            .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
+            .capture_any_mouse_down(cx.listener(|this, e, w, cx| {
+                window::note_mouse(e, w, cx);
                 keymap::DoubleShift::reset(cx);
                 if this.labels.clear() {
                     w.refresh();

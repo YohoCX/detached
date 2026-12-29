@@ -408,8 +408,10 @@ pub(crate) fn focus(window: &mut Window, cx: &mut App) -> bool {
     tab.update(cx, super::visit);
     let doc = tab.read(cx).doc.clone();
     Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
-    window.focus(&tab.read(cx).focus_handle(cx), cx);
-    tab.update(cx, |tab, cx| tab.take_focus(window, cx));
+    if !super::hooks::focus_blocked(cx) {
+        window.focus(&tab.read(cx).focus_handle(cx), cx);
+        tab.update(cx, |tab, cx| tab.take_focus(window, cx));
+    }
     super::save_current(cx);
     super::sync_chat_visibility(cx);
     window.refresh();

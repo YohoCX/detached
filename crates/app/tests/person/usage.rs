@@ -452,3 +452,48 @@ fn a_mission_of_another_workspace_opens_from_usage_with_its_chats_and_note() {
     me.press("other live");
     me.sees("web · topic-live");
 }
+
+#[test]
+fn unrelated_settings_changes_do_not_reload_usage() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let mut turn = seed_turn("a", "codex", now_ms() as i64, 1_000_000, 500_000, None);
+        turn.metrics.model = Some("gpt-6.2-sol".into());
+        turn.metrics.cache_read = None;
+        Store::open_global(&sb.state)
+            .unwrap()
+            .save_turn(&turn)
+            .unwrap();
+    });
+    me.goes_to("Usage");
+    me.sees("~$7.00");
+
+    worked(&me.sb, "extra", "claude", 0, Some(10.00));
+    me.another_saves(|core| _ = core.set_block("unrelated", 1).unwrap());
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| kernel::settings::Settings::get(cx).block::<i32>("unrelated") == Some(1))
+    });
+    let look = me.stands_still();
+    assert!(look.says("~$7.00"), "{}", look.describe());
+    assert!(
+        !look.says("$10.00"),
+        "unrelated settings change reloaded Usage{}",
+        look.describe()
+    );
+
+    me.another_saves(|core| {
+        core.change_block(BLOCK, |p: &mut Pricing| {
+            p.models.insert(
+                "gpt-6.2-sol".into(),
+                ModelPrice {
+                    input: 2.0,
+                    output: 40.0,
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+    });
+    me.sees("$10.00");
+    me.sees("~$22.00");
+}

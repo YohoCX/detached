@@ -18,7 +18,8 @@ pub use super::ghostty::Rgb;
 pub use super::session::{Exited, Grid, Session};
 pub(crate) use super::session::{Started, start_plugin};
 use super::{
-    Global_, checkouts, docked_doc_in, document_id, folder_of, input, session, shared, show_tab,
+    Global_, add_tab, checkouts, docked_doc_in, document_id, folder_of, input, session, shared,
+    show_tab,
 };
 use crate::dock;
 pub(crate) use crate::dock::{
@@ -249,6 +250,7 @@ pub(crate) async fn run_command(
     command: CommandBuilder,
     cwd: String,
     window: AnyWindowHandle,
+    since: crate::window::Since,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
     let folder = PathBuf::from(&cwd);
@@ -267,7 +269,14 @@ pub(crate) async fn run_command(
     let session = cx.update(|cx| cx.new(|cx| Session::new(started, cx)));
     let shown = window.update(cx, |_, window, cx| {
         Terminals::global(cx).update(cx, |t, cx| t.track(&session, cx));
-        show_tab(&session, cwd, window, cx);
+        if since.quiet(window, cx) {
+            show_tab(&session, cwd, window, cx);
+        } else {
+            let w = Workspace::get(cx);
+            if w.scope().id() == since.scope() && w.session_id() == since.session() {
+                add_tab(&session, cwd, cx);
+            }
+        }
     });
     drop(session);
     let _ = exited.await;

@@ -268,13 +268,13 @@ fake: wait gate; act {"action": "track", "args": {"items": [{"title": "Choose a 
     me.types("Call it Later");
     me.key("enter");
     me.sees("1 of 2");
-    me.sees("Call it Later");
     me.goes_to("Home");
     me.sees_no("Choose a name");
     me.press("Answer");
     me.types("Blue");
     me.key("enter");
     me.sees("2 of 2");
+    me.sees("Call it Later");
     me.goes_to("Home");
     me.sees("Nothing needs you");
 });

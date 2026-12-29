@@ -407,6 +407,18 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     report_as(cx, from, to, format!("report:{from}"), text)
 }
 
+const ALREADY_KEPT: &str = "This worker's report is already kept.";
+const REPORT_RETRIES: u8 = 10;
+
+fn permanent_report_error(error: &Error) -> bool {
+    match error {
+        Error::Other(why) => {
+            why == ALREADY_KEPT || why == store::STORE_CLOSED || why.starts_with(store::LOAD_FAILED)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) async fn save_report(
     cx: &mut AsyncApp,
     worker: &str,
@@ -414,7 +426,7 @@ pub(crate) async fn save_report(
     text: String,
     outcome: WorkerOutcome,
 ) {
-    let mut warned = false;
+    let mut retries = 0u8;
     loop {
         let saved = cx
             .update(|cx| {
@@ -430,9 +442,13 @@ pub(crate) async fn save_report(
             })
             .await;
         let Err(e) = saved else { return };
-        if !warned {
-            let why =
-                format!("Could not save worker {worker}’s report: {e}. Retrying in one minute.");
+        let stop = permanent_report_error(&e) || retries >= REPORT_RETRIES;
+        if retries == 0 || stop {
+            let why = if stop {
+                format!("Could not save worker {worker}’s report: {e}.")
+            } else {
+                format!("Could not save worker {worker}’s report: {e}. Retrying in one minute.")
+            };
             cx.update(|cx| {
                 if let Some(s) = live(cx, conductor) {
                     s.update(cx, |s, cx| {
@@ -442,8 +458,11 @@ pub(crate) async fn save_report(
                 }
                 problem(cx, &why);
             });
-            warned = true;
         }
+        if stop {
+            return;
+        }
+        retries += 1;
         cx.background_executor()
             .timer(std::time::Duration::from_secs(60))
             .await;
@@ -546,7 +565,7 @@ fn deliver_checked(
                 return if kept.text == message.text {
                     Ok(untracked || worker_finished)
                 } else {
-                    Err(Error::Other("This worker's report is already kept.".into()))
+                    Err(Error::Other(ALREADY_KEPT.into()))
                 };
             }
             inbox.messages.push(message);

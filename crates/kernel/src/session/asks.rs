@@ -365,7 +365,7 @@ impl Session {
 
     pub(super) fn reconfigured(&mut self, config: Vec<Config>, cx: &mut Context<Self>) {
         let works_on = |s: &Self| ["model", "effort"].map(|key| s.option(key).map(String::from));
-        let was = works_on(self);
+        let (was, was_free) = (works_on(self), self.free());
         self.config = config;
         let now = works_on(self);
         if was[0].is_some() && was[0] != now[0] {
@@ -374,6 +374,19 @@ impl Session {
         }
         if was != now {
             plan::lead_works_on(self, cx);
+        }
+        if !was_free && self.free() {
+            plan::lead_mode_changed(self, cx);
+        }
+    }
+
+    pub(super) fn mode_updated(&mut self, mode: String, cx: &mut Context<Self>) {
+        let was_free = self.free();
+        if let Some(c) = self.config.iter_mut().find(|c| c.id == "mode") {
+            c.value = mode;
+        }
+        if !was_free && self.free() {
+            plan::lead_mode_changed(self, cx);
         }
     }
 

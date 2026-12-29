@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::{Activity, Level, Logged};
 use kit::Tone;
@@ -140,12 +140,6 @@ impl Render for LogSheet {
                 .child(column().w_full().gap_0().children(rows))
                 .act(clear)
         };
-        div()
-            .on_key_down(|e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                }
-            })
-            .child(modal)
+        modal
     }
 }

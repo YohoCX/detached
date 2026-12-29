@@ -17,6 +17,8 @@ use super::{
 
 /// Coalesces worker activity disk writes so tool-call titles do not rewrite `messages.json` every step.
 pub(super) const ACTIVITY_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const STORE_CLOSED: &str = "The message store closed.";
+pub(super) const LOAD_FAILED: &str = "Could not load messages: ";
 
 type Edit = Box<dyn FnOnce(&mut Saved) -> Result<bool>>;
 
@@ -133,7 +135,7 @@ pub(crate) fn init(cx: &mut App) {
                 Ok(store)
             }
             Err(e) => {
-                let why = format!("Could not load messages: {e}");
+                let why = format!("{LOAD_FAILED}{e}");
                 cx.update(|cx| {
                     m.update(cx, |m, _| m.loaded = true);
                     problem(cx, &why);
@@ -333,10 +335,7 @@ fn write_with(
         },
         reply,
     ));
-    cx.spawn(async move |_| {
-        done.await
-            .map_err(|_| Error::Other("The message store closed.".into()))?
-    })
+    cx.spawn(async move |_| done.await.map_err(|_| Error::Other(STORE_CLOSED.into()))?)
 }
 
 pub(crate) fn ready(cx: &App) -> Task<()> {

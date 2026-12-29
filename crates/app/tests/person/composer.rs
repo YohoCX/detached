@@ -623,6 +623,7 @@ fn composer_suggestions_leave_queued_edits_and_moved_carets_alone() {
     me.sees_no("/security-check");
     me.key("tab");
     assert!(!me.stands_still().holds("/security-check"));
+    me.goes_into("Message");
     me.key("secondary-a");
     me.key("backspace");
 
@@ -632,6 +633,7 @@ fn composer_suggestions_leave_queued_edits_and_moved_carets_alone() {
     me.sees_no("payments.rs");
     me.key("tab");
     assert!(!me.stands_still().holds("src/payments.rs"));
+    me.goes_into("Message");
     me.key("secondary-a");
     me.key("backspace");
 

@@ -1019,7 +1019,9 @@ fn machines_waits_for_listing_sums_workspaces_and_skips_archived_missions() {
 #[test]
 fn network_settings_holds_access_toggle_while_devices_are_unknown() {
     let me = &mut Person::at(Place::Here, |sb| {
-        std::fs::write(sb.state.data_dir.join("remote-devices.json"), "{broken").unwrap();
+        let broken = r#"{"enabled":"broken"}"#;
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
+        std::fs::write(sb.state.data_dir.join("remote-devices.json"), broken).unwrap();
     });
     me.opens_settings("Connections", "Network");
     me.sees("Could not be read");
@@ -1028,6 +1030,7 @@ fn network_settings_holds_access_toggle_while_devices_are_unknown() {
 
     let me = &mut Person::at(Place::Here, |sb| {
         let enabled = r#"{"enabled":true,"revision":1,"paired":{},"revoked":[]}"#;
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
         std::fs::write(sb.state.data_dir.join("remote-devices.json"), enabled).unwrap();
     });
     me.key("secondary-,");

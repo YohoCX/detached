@@ -731,6 +731,65 @@ everywhere!(
     }
 );
 
+#[test]
+fn escape_closes_only_the_active_tab_and_clicks_keep_arrows_in_changes() {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Role};
+
+    let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));
+    me.sizes(1600., 900.);
+    opens(me);
+
+    me.press("part_2.txt");
+    me.sees("api / part_2.txt");
+    // Double-click the tab to keep it open while another file is inspected.
+    let tab = me
+        .stands_still()
+        .things
+        .iter()
+        .find(|e| e.role() == Some(Role::Tab) && e.label() == Some("part_2.txt"))
+        .unwrap()
+        .bounds()
+        .center();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    me.cx.simulate_event(MouseDownEvent {
+        position: tab,
+        button,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    me.cx.simulate_event(MouseUpEvent {
+        position: tab,
+        button,
+        modifiers,
+        click_count: 2,
+    });
+    common::settle(&me.cx);
+
+    me.press("part_10.txt");
+    me.sees("api / part_10.txt");
+    // Up/Down keep stepping right after clicking a file row.
+    me.key("up");
+    me.sees("api / part_2.txt");
+    me.key("down");
+    me.sees("api / part_10.txt");
+
+    // Escape closes only the active tab, keeps pinned part_2.txt, and focuses the list.
+    me.key("escape");
+    me.sees("api / part_2.txt");
+    me.sees_no("api / part_10.txt");
+    me.key("down");
+    me.sees("api / part_10.txt");
+
+    // Closing the remaining tabs returns focus to the list so arrows still step into files.
+    me.key("escape");
+    me.sees("api / part_2.txt");
+    me.key("escape");
+    me.sees_no("api / part_2.txt");
+    me.key("down");
+    me.sees("api / ");
+}
+
 everywhere!(
     goto_line_works_on_deleted_file_diffs_and_says_when_missing,
     |place| {
