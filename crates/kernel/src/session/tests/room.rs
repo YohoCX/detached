@@ -1815,18 +1815,21 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
         cx.notify();
     });
     let act = json!({"action": "finish_session", "args": {}});
-    let from = chat.read_with(cx, |s, _| s.items.len());
-    chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
     let log = f.dir.path().join("claude-config/fake.log");
-    wait_until(cx, |_| {
-        std::fs::read_to_string(&log).is_ok_and(|log| log.contains("stop_task"))
-    });
-    // The agent knows no such task, so the wait for its end runs out.
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(30));
-    wait_until(cx, |cx| chat.read(cx).state != State::Running);
-    let refused = said(&chat, from, cx);
-    assert!(refused.contains("background task"), "{refused}");
+    let refused = |chat: &Entity<Session>, stops: usize, cx: &mut TestAppContext| {
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
+        wait_until(cx, |_| {
+            std::fs::read_to_string(&log).is_ok_and(|log| log.matches("stop_task").count() == stops)
+        });
+        // The agent knows no such task, so the wait for its end runs out.
+        let limit = std::time::Duration::from_secs(30);
+        cx.executor().advance_clock(limit);
+        wait_until(cx, |cx| chat.read(cx).state != State::Running);
+        said(chat, from, cx)
+    };
+    let said = refused(&chat, 1, cx);
+    assert!(said.contains("background task"), "{said}");
     assert!(Path::new(&checkout).exists());
 
     // A session in a workspace not loaded in Workspace still checks blockers via plan.set.
@@ -1882,8 +1885,8 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
         });
         cx.notify();
     });
-    let refused = turn(&other_chat, &act_prompt(&act), cx);
-    assert!(refused.contains("background task"), "{refused}");
+    let said = refused(&other_chat, 2, cx);
+    assert!(said.contains("background task"), "{said}");
     assert!(other_wt.exists());
     assert!(
         sessions::get(&f.core, &other, &other_set.id)
