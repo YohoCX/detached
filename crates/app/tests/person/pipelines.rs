@@ -625,3 +625,60 @@ everywhere!(jobs_stay_when_their_server_goes_down, |place| {
     let look = me.stands_still();
     assert!(look.things.iter().any(|e| e.label() == Some("lint")));
 });
+
+#[test]
+fn finished_expanded_run_stops_refetching_jobs_and_missing_subject_loads_after_fetch() {
+    let (mut me, forge, mut seed) = reviews::servers(Place::Here, runs);
+    let gitlab = me.sb.path("repos/gitlab");
+    let other = me.sb.path("other");
+    me.sb.git(
+        me.sb.dir.path(),
+        &[
+            "clone",
+            "-q",
+            &gitlab.display().to_string(),
+            &other.display().to_string(),
+        ],
+    );
+    let unseen_sha = me
+        .sb
+        .commit(&other, "later.txt", "later\n", "Fetched later subject");
+    seed.projects[0].pipelines[1].sha = unseen_sha;
+    forge.reset(seed);
+
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    picks(&mut me, "github", "All repos");
+    me.press("Current branch");
+    me.press("All branches");
+    me.press("gitlab · main");
+    me.sees("lint");
+    me.stands_still();
+    me.sees_no("Fetched later subject");
+
+    let asks = |suffix: &str| {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with(suffix))
+            .count()
+    };
+    let jobs_before = asks("/pipelines/50/jobs");
+    assert!(jobs_before >= 1);
+    let runs_before = asks("/pipelines");
+    me.waits(16);
+    me.comes_to("active pipeline did not poll", |_| {
+        asks("/pipelines") > runs_before
+    });
+    me.stands_still();
+    assert_eq!(
+        asks("/pipelines/50/jobs"),
+        jobs_before,
+        "finished expanded pipeline re-fetched jobs during active poll"
+    );
+
+    me.sb
+        .git(&gitlab, &["fetch", "-q", &other.display().to_string()]);
+    me.press("Refresh");
+    me.sees("Fetched later subject");
+}

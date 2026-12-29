@@ -38,6 +38,8 @@ pub(super) enum Of {
 pub(super) struct Files {
     of: Of,
     tree: Option<Entity<Tree>>,
+    seen: bool,
+    tree_seen: bool,
     /// The tree is in sight in a place too narrow for both.
     over: bool,
     /// The file of the last frame: another one comes in the tree's place.
@@ -110,7 +112,8 @@ impl Files {
                 this.send(window, cx);
             }
         });
-        let tree = tree.map(|only| cx.new(|cx| Tree::new(only, cx)));
+        let tree_seen = !workspace::kept(TREE_HIDDEN, cx).unwrap_or(false);
+        let tree = tree.map(|only| cx.new(|cx| Tree::new(only, tree_seen, cx)));
         let mut subs = vec![
             asked,
             Workspace::observe(cx, |_: &mut Self, cx| cx.notify()),
@@ -123,6 +126,8 @@ impl Files {
         }));
         Self {
             tree,
+            seen: true,
+            tree_seen,
             of,
             over: false,
             last: None,
@@ -133,17 +138,48 @@ impl Files {
         }
     }
 
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        let visible = seen && self.tree_shown(cx);
+        self.sync_tree(visible, cx);
+    }
+
+    fn tree_shown(&self, cx: &App) -> bool {
+        let (tabs, at) = self.open(cx);
+        let narrow = self.narrow();
+        let hidden = workspace::kept(TREE_HIDDEN, cx).unwrap_or(false);
+        match narrow {
+            _ if tabs.is_empty() => true,
+            true => self.over || at.is_none(),
+            false => !hidden,
+        }
+    }
+
+    fn sync_tree(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.tree_seen == visible {
+            return;
+        }
+        self.tree_seen = visible;
+        if let Some(tree) = &self.tree {
+            tree.update(cx, |t, cx| t.set_seen(visible, cx));
+        }
+    }
+
     fn narrow(&self) -> bool {
         self.width < files::tree() + files::code_least()
     }
 
     /// Brings the tree into sight with the keyboard in it.
     pub fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else {
+        let Some(tree) = self.tree.clone() else {
             return;
         };
         workspace::keep(TREE_HIDDEN, false, cx);
         self.over = true;
+        self.sync_tree(self.seen, cx);
         let focus = tree.read(cx).focus().clone();
         window.focus(&focus, cx);
         cx.notify();
@@ -222,6 +258,7 @@ impl Files {
                     if !narrow {
                         workspace::keep(TREE_HIDDEN, true, cx);
                     }
+                    this.sync_tree(false, cx);
                     cx.notify();
                 }))
         });
@@ -324,6 +361,13 @@ impl Render for Files {
             true => self.over || shown.is_none(),
             false => !hidden,
         });
+        let tree_seen = self.seen && tree.is_some();
+        if self.tree_seen != tree_seen {
+            self.tree_seen = tree_seen;
+            if let Some(tree) = self.tree.clone() {
+                cx.defer(move |cx| tree.update(cx, |t, cx| t.set_seen(tree_seen, cx)));
+            }
+        }
         let strip = (!tabs.is_empty()).then(|| self.strip(&tabs, at, tree.is_some(), cx));
         let ask = self.asked(cx).filter(|_| cx.has_global::<Teller>());
         let ask = ask.map(|_| {
@@ -361,10 +405,12 @@ impl Render for Files {
                     .pl(space::SM)
                     .child(file(shown));
                 let side = div().size_full().min_h_0().pr(space::SM).child(tree);
+                let this = cx.weak_entity();
                 split("files.split", width, main, side, sizes::keep(TREE_WIDTH))
                     .first()
-                    .folds(|_, cx| {
+                    .folds(move |_, cx| {
                         workspace::keep(TREE_HIDDEN, true, cx);
+                        _ = this.update(cx, |this, cx| this.sync_tree(false, cx));
                         cx.refresh_windows();
                     })
                     .into_any_element()

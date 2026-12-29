@@ -104,6 +104,7 @@ pub(super) struct Archive {
     open: Option<reader::Open>,
     /// The missions of the active workspace as last seen; a change reads the lines again.
     seen: Vec<(String, String, Option<i64>)>,
+    shown: bool,
     _subs: [Subscription; 4],
 }
 
@@ -127,12 +128,29 @@ impl Archive {
             filter: missions::Filter::default(),
             open: None,
             seen: vec![],
+            shown: true,
         };
         view.sync(cx);
         view
     }
 
+    pub(super) fn set_seen(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self.sync(cx);
+        }
+        for shelf in &mut self.shelves {
+            shelf.record.hold(shown, cx);
+        }
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if !self.shown {
+            return;
+        }
         let machines = machines(cx);
         let ids = |machines: &[Machine]| {
             machines
@@ -230,6 +248,7 @@ fn reach(id: &ScopeId, cx: &App) -> Option<Scope> {
 pub(super) struct UsagePage {
     usage: Entity<UsageView>,
     machine_ids: Vec<ScopeId>,
+    seen: bool,
     _subs: [Subscription; 4],
 }
 
@@ -251,11 +270,26 @@ impl UsagePage {
         Self {
             usage,
             machine_ids,
+            seen: true,
             _subs: subs,
         }
     }
 
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        self.usage.update(cx, |u, cx| u.set_seen(seen, cx));
+        if seen {
+            self.sync(cx);
+        }
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let list = machines(cx);
         let ids: Vec<_> = list.iter().map(|m| m.scope.id().clone()).collect();
         if ids != self.machine_ids {

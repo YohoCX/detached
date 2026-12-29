@@ -116,6 +116,7 @@ pub struct MrPage {
     list_scroll: ScrollHandle,
     /// Of the page: a narrow one has the list over what is picked.
     size: Size<Pixels>,
+    seen: bool,
     _hunks: Task<()>,
     _typed: [Subscription; 2],
 }
@@ -245,8 +246,20 @@ impl MrPage {
             list: cx.focus_handle().tab_stop(true),
             list_scroll: ScrollHandle::new(),
             size: Size::default(),
+            seen: true,
             _hunks: Task::ready(()),
             _typed: [typed, found],
+        }
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        self.detail.hold(seen, cx);
+        if let Some(runs) = &self.pipelines {
+            runs.update(cx, |runs, cx| runs.set_seen(seen, cx));
         }
     }
 

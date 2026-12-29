@@ -103,6 +103,8 @@ pub struct Log {
     in_page: bool,
     diff: Option<Entity<DiffView>>,
     jira: crate::jira::JiraKeyCache,
+    seen: bool,
+    resync: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,7 +120,11 @@ fn line(scope: &Scope, cx: &mut Context<Log>) -> Interest<()> {
     let back = |log: &mut Log, cx: &mut Context<Log>| {
         let line = log.line.read(cx);
         if line.loading() && line.at.is_some() {
-            log.refresh(cx);
+            if log.seen {
+                log.refresh(cx);
+            } else {
+                log.resync = true;
+            }
         }
     };
     Interest::observe_view(line, false, back, cx)
@@ -135,9 +141,21 @@ impl Log {
             FIELDS.map(|(_, hint, _)| cx.new(|cx| FieldState::new(window, cx).placeholder(hint)));
         let mut subscriptions = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
+                if !this.seen {
+                    this.resync = true;
+                    return;
+                }
                 this.sync(window, cx)
             }),
             cx.subscribe_in(&workspace, window, |this, _, e: &Event, window, cx| {
+                if !this.seen {
+                    if let Event::Status(repo) = e
+                        && this.filters.repo.as_ref() == Some(repo)
+                    {
+                        this.resync = true;
+                    }
+                    return;
+                }
                 if let Event::Status(repo) = e
                     && this.filters.repo.as_ref() == Some(repo)
                     && (this.error.is_some() || head(cx, this.scope.id(), repo) != this.head)
@@ -205,10 +223,36 @@ impl Log {
             in_page: false,
             diff: None,
             jira: crate::jira::JiraKeyCache::default(),
+            seen: true,
+            resync: false,
             _subscriptions: subscriptions,
         };
         log.sync(window, cx);
         log
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen && self.resync {
+            cx.notify();
+        }
+    }
+
+    fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.resync) {
+            return;
+        }
+        let seq = self.seq;
+        self.sync(window, cx);
+        if self.seq == seq
+            && let Some(repo) = self.filters.repo.clone()
+            && (self.error.is_some() || head(cx, self.scope.id(), &repo) != self.head)
+        {
+            self.load(true, cx);
+        }
     }
 
     pub(super) fn in_page(mut self) -> Self {

@@ -109,6 +109,9 @@ pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
                     kernel::activity::say(e, true, cx);
                 }
             }
+            for id in &ended {
+                crate::dock::forget_session(&scope, id, cx);
+            }
             unseen.into_iter().for_each(|d| say_kept(d.file, cx));
         });
     })

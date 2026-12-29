@@ -75,6 +75,13 @@ impl LogView {
         self._sub = None;
     }
 
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        self.list.hold(seen, cx);
+        if let Some(log) = &mut self.log {
+            log.hold(seen, cx);
+        }
+    }
+
     fn plugin<'a>(&self, cx: &'a App) -> Option<&'a Plugin> {
         self.list
             .read(cx)

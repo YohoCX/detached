@@ -78,7 +78,7 @@ pub(super) fn patch(scope: Scope, doc: &DiffDoc, cx: &mut App) -> Entity<Resourc
     let mut on = vec![
         On::Refs(doc.repo.clone()),
         On::Head(doc.repo.clone()),
-        On::Status(doc.repo.clone()),
+        On::Changed(doc.repo.clone()),
     ];
     if doc.right == Side::Worktree {
         on.push(file_input(&doc.repo, &doc.path));

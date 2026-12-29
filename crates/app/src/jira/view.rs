@@ -91,6 +91,7 @@ pub struct JiraView {
     pub(super) board: BoardState,
     pub(super) width: Pixels,
     pub(super) focus: FocusHandle,
+    seen: bool,
     _actions: Vec<Registration>,
     _settings: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -141,6 +142,7 @@ impl JiraView {
             board,
             width: Pixels::ZERO,
             focus,
+            seen: true,
             _actions,
             _settings,
             _subscriptions: subscriptions,
@@ -148,6 +150,31 @@ impl JiraView {
         this.watch_sources(cx);
         this.sync(cx);
         this
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.sync(cx);
+        }
+        if let Some((sources, _)) = &mut self.sources_res {
+            sources.hold(seen, cx);
+        }
+        if let Some((search, _)) = &mut self.search {
+            search.hold(seen, cx);
+        }
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |d, cx| d.set_seen(seen, cx));
+        }
+        if let Some((boards, _)) = &mut self.board.boards {
+            boards.hold(seen, cx);
+        }
+        if let Some((data, _)) = &mut self.board.data {
+            data.hold(seen, cx);
+        }
     }
 
     pub(super) fn focus_handle(&self) -> FocusHandle {
@@ -201,6 +228,9 @@ impl JiraView {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let scope_changed = scope.id() != self.scope.id();

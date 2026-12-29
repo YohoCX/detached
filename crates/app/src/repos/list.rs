@@ -70,6 +70,7 @@ pub(super) fn register(cx: &mut App) {
             floats: false,
         },
     );
+    crate::seen::on::<Repositories>(Repositories::set_seen, cx);
 }
 
 pub(crate) fn open_add(window: &mut Window, cx: &mut App) {
@@ -104,6 +105,7 @@ struct Repositories {
     merged: HashMap<String, (MergedKey, Option<bool>)>,
     checking: HashMap<String, MergedKey>,
     tasks: Option<Interest<Tasks>>,
+    seen: bool,
     _subs: [Subscription; 4],
 }
 
@@ -125,6 +127,7 @@ impl Repositories {
             merged: HashMap::new(),
             checking: HashMap::new(),
             tasks: None,
+            seen: true,
             _subs: [
                 Workspace::observe(cx, |this: &mut Self, cx| {
                     this.sync_worktrees(cx);
@@ -183,7 +186,23 @@ impl Repositories {
         cx.notify();
     }
 
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.sync_worktrees(cx);
+        }
+        if let Some(tasks) = &mut self.tasks {
+            tasks.hold(seen, cx);
+        }
+    }
+
     fn sync_worktrees(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let scope_id = scope.id().clone();

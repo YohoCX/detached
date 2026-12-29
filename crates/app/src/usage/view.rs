@@ -101,6 +101,8 @@ pub struct UsageView {
     asked: bool,
     /// Council is to be scrolled to when it can be.
     bring: bool,
+    seen: bool,
+    reload_on_seen: bool,
     _subs: [Subscription; 6],
 }
 
@@ -146,6 +148,8 @@ impl UsageView {
             reviews: None,
             asked: false,
             bring: false,
+            seen: true,
+            reload_on_seen: false,
             _subs: [
                 Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
                 cx.observe_global::<Own<Asked>>(Self::answer),
@@ -153,7 +157,13 @@ impl UsageView {
                     this.stale = true;
                     cx.notify();
                 }),
-                Settings::observe_shown(cx, |this, cx| this.reload(cx)),
+                Settings::observe_shown(cx, |this, cx| {
+                    if this.seen {
+                        this.reload(cx);
+                    } else {
+                        this.reload_on_seen = true;
+                    }
+                }),
                 cx.subscribe(&from, apply),
                 cx.subscribe(&to, apply),
             ],
@@ -186,7 +196,26 @@ impl UsageView {
         }
     }
 
+    pub fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.follow(cx);
+            if std::mem::take(&mut self.reload_on_seen) {
+                self.reload(cx);
+            }
+        }
+        if let Some((_, reviews, _)) = &self.reviews {
+            reviews.update(cx, |r, cx| r.set_seen(seen, cx));
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let w = Workspace::get(cx);
         let repo = self.repo.resolve(w).map(str::to_owned);
         let of = repo.map(|repo| (w.scope().id().clone(), repo));

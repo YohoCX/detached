@@ -204,6 +204,16 @@ impl DocKind for ViewerDocs {
         }
     }
 
+    fn closing(&self, doc: &Doc, scope: &ScopeId, _: &str, cx: &mut App) {
+        if let Doc::File(loc) = doc
+            && loc.rev.is_none()
+        {
+            let scope = scope.clone();
+            let path = crate::util::checkout_path(&loc.repo, &loc.path);
+            cx.defer(move |cx| super::result::forget_file(&scope, &path, cx));
+        }
+    }
+
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Ok(v) = view.clone().downcast::<Viewer>() {
             v.read(cx).raise(cx);
@@ -300,7 +310,7 @@ impl DocKind for ViewerDocs {
     fn replace(
         &self,
         view: &AnyView,
-        _: &Doc,
+        old: &Doc,
         new: &Doc,
         window: &mut Window,
         cx: &mut App,
@@ -310,6 +320,14 @@ impl DocKind for ViewerDocs {
         };
         let file = matches!(new, Doc::File(_) | Doc::Diff(_));
         if file {
+            if !self.same(old, new)
+                && let Doc::File(loc) = old
+                && loc.rev.is_none()
+            {
+                let scope = Workspace::get(cx).scope().id().clone();
+                let path = crate::util::checkout_path(&loc.repo, &loc.path);
+                cx.defer(move |cx| super::result::forget_file(&scope, &path, cx));
+            }
             v.update(cx, |v, cx| v.show(Some(new.clone()), window, cx));
         }
         file

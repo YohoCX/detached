@@ -57,6 +57,9 @@ fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> 
         files.extend(late.map_err(|_| Error::Cancelled)?.await?);
         let _ = cx.update(|window, cx| {
             close_shells(&scope, &trees, window, cx);
+            for id in &ids {
+                crate::dock::forget_session(scope.id(), id, cx);
+            }
             for id in gone {
                 drafts::close_tabs(scope.id(), id, |_| true, window, cx);
                 if !scope.id().is_local() {

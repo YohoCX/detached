@@ -85,6 +85,7 @@ pub(super) struct Docs;
 pub(super) fn register(cx: &mut App) {
     dock::register_doc(cx, "session-overview", Docs);
     dock::register_opener(cx, "mission", open);
+    crate::seen::on::<Mission>(Mission::set_seen, cx);
 }
 
 /// Opens the panel at what the current mission holds.
@@ -111,6 +112,10 @@ impl DocKind for Docs {
     fn says(&self, _: &Doc, cx: &App) -> Option<Badge> {
         super::checks::badge(cx)
     }
+
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
+    }
 }
 
 pub(crate) struct Mission {
@@ -121,6 +126,7 @@ pub(crate) struct Mission {
     team: Entity<team::Members>,
     councils: Councils,
     services: Entity<group::Services>,
+    seen: bool,
     mission_id: String,
     unfolded_repos: HashSet<String>,
     /// The messages for the staged files are open.
@@ -131,7 +137,9 @@ pub(crate) struct Mission {
 
 impl Mission {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let id = cx.entity_id();
         let facts = Facts::shared(cx);
+        facts.update(cx, |f, cx| f.hold_by(id, true, cx));
         let team = team::Members::new(cx);
         let services = group::Services::new(cx);
         let mut this = Self {
@@ -139,6 +147,7 @@ impl Mission {
             scroll: ScrollHandle::new(),
             councils: Councils::default(),
             overlaps: None,
+            seen: true,
             mission_id: String::new(),
             unfolded_repos: HashSet::new(),
             message: false,
@@ -160,7 +169,26 @@ impl Mission {
         this
     }
 
+    fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        let id = cx.entity_id();
+        self.facts.update(cx, |f, cx| f.hold_by(id, seen, cx));
+        self.services.update(cx, |s, cx| s.set_seen(seen, cx));
+        if seen {
+            self.follow(cx);
+        }
+        if let Some(overlaps) = &mut self.overlaps {
+            overlaps.hold(seen, cx);
+        }
+    }
+
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let id = Workspace::get(cx).session_id();
         if self.mission_id != id {
             let id = id.to_owned();

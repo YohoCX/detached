@@ -20,8 +20,9 @@ tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: ag
 - `Docs::may_need(changed)`: a `Need` per module doc covering a changed file, with the section to
   check: `Tests` when only test files changed, else `Flow`.
 - `kernel::docs::get(cx, scope, repo)`: the `Resource<Docs>`, read on `scope` via `Call::Docs` and
-  reloaded on status and window activation; `prompt(repo, needs)` and `WRITE_INDEX` are the texts
-  the chat's buttons send.
+  reloaded on status, head change and window activation; on local repos staleness (`newer`) is
+  cached by `HEAD` so status reloads read texts without spawning `git log` until `HEAD` moves.
+  `prompt(repo, needs)` and `WRITE_INDEX` are the texts the chat's buttons send.
 
 ## Flow
 1. An index line is `- <doc> — <covers> — read when <trigger>.`; other lines that name a

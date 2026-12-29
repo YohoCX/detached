@@ -113,6 +113,15 @@ impl Changed {
         self.lines = Some((from, Interest::observe_view(counts, true, then, cx)));
     }
 
+    pub fn hold(&mut self, seen: bool, cx: &mut App) {
+        if let Some(since) = &mut self.since {
+            since.hold(seen, cx);
+        }
+        if let Some((_, lines)) = &mut self.lines {
+            lines.hold(seen, cx);
+        }
+    }
+
     fn merge_base(&self, cx: &App) -> Option<String> {
         let (base, _) = self.since.as_ref()?.loaded(cx)?.value.as_ref()?;
         Some(base.merge_base.clone())

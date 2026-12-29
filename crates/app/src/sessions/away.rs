@@ -27,7 +27,10 @@ pub(crate) fn archive_now(set: Workset, window: &mut Window, cx: &mut App) {
     crate::spawn_window(window, cx, async move |cx| {
         let done = task.await;
         _ = cx.update(|_, cx| match done {
-            Ok(_) => archived(&scope, &set, cx),
+            Ok(_) => {
+                crate::dock::forget_session(scope.id(), &set.id, cx);
+                archived(&scope, &set, cx);
+            }
             Err(e) => kernel::activity::say(e.to_string(), true, cx),
         });
     })

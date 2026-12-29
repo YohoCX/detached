@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use detached_core::git::testutil::Sandbox;
 use detached_core::plugins::{self, Scope};
 use detached_core::testutil;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Modifiers, point, px};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -584,3 +585,85 @@ GET {{endpoint}}
         assert!(head.starts_with(&format!("GET {line} ")), "{asked:?}");
     }
 });
+
+#[test]
+fn closed_file_drops_results_and_edits_do_not_reload_environments() {
+    let me = &mut Person::at(Place::Here, |sb| seed(sb, "run hello\n"));
+    opens(me);
+    me.press("Demo: hello");
+    me.press_tab("Meta");
+    me.finds_written("pid");
+    me.press("Close flow.demo");
+    me.press("flow.demo");
+    me.sees("Demo: hello");
+    me.stands_still();
+    me.sees_no("Meta");
+    me.sees_no("Result of");
+
+    me.comes_to_rest();
+    let rev_parses = |me: &Person| {
+        me.gits()
+            .into_iter()
+            .filter(|cmd| cmd.contains("rev-parse"))
+            .count()
+    };
+    let before = rev_parses(me);
+    me.press("Edit");
+    me.types("run two\n");
+    me.sees("Demo: two");
+    me.comes_to_rest();
+    assert_eq!(
+        rev_parses(me),
+        before,
+        "editing a plugin file reloaded environments"
+    );
+
+    me.writes(
+        "api",
+        "http-client.env.json",
+        r#"{"dev": {"host": "https://dev.test"}, "stage": {"host": "https://stage.test"}}"#,
+    );
+    me.comes_to_rest();
+    me.press("Environment");
+    me.sees("stage");
+}
+
+#[test]
+fn opening_a_form_file_at_a_line_does_not_spin_animation_frames() {
+    let me = &mut Person::at(Place::Here, |sb| seed(sb, FORM));
+    me.goes_to("Repositories");
+    me.press("api");
+    me.sees("flow.demo");
+    let repo = me.cx.read(|cx| Workspace::get(cx).repos()[0].path.clone());
+    me.cx.update(|_, cx| {
+        kernel::nav::open(
+            cx,
+            kernel::doc::Location {
+                repo,
+                rev: None,
+                path: "flow.demo".into(),
+                line: Some(8),
+                doc: None,
+            },
+        );
+    });
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| {
+            detached_app::actions::all(cx)
+                .into_iter()
+                .any(|(a, on)| a.id == "file.run" && on)
+        })
+    });
+    me.cx.update(|w, cx| {
+        w.render_frame(cx);
+        let _ = w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.simulate_next_frame(cx),
+            0,
+            "form view kept requesting animation frames while hiding editor"
+        );
+    });
+    me.press("Edit");
+    me.finds_written("Create the run");
+}

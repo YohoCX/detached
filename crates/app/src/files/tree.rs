@@ -88,6 +88,7 @@ type LinesKey = (bool, Option<u64>);
 pub(super) struct Tree {
     /// The one repository to show; without it those of the session.
     only: Option<String>,
+    seen: bool,
     focus: FocusHandle,
     roots: HashMap<String, Listing>,
     scope: ScopeId,
@@ -99,7 +100,7 @@ pub(super) struct Tree {
 impl EventEmitter<Opened> for Tree {}
 
 impl Tree {
-    pub fn new(only: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(only: Option<String>, seen: bool, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
         let subscriptions = [
             cx.observe(&workspace, |this, _, cx| this.sync(cx)),
@@ -112,6 +113,7 @@ impl Tree {
         ];
         let mut this = Tree {
             only,
+            seen,
             focus: cx.focus_handle().tab_stop(true),
             roots: HashMap::new(),
             scope: workspace.read(cx).view(cx).scope().id().clone(),
@@ -121,6 +123,23 @@ impl Tree {
         };
         this.sync(cx);
         this
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.sync(cx);
+        }
+        for listing in self.roots.values_mut() {
+            listing.files.hold(seen, cx);
+            listing.private.hold(seen, cx);
+            for child in listing.children.values_mut() {
+                child.hold(seen, cx);
+            }
+        }
     }
 
     pub fn focus(&self) -> &FocusHandle {
@@ -137,6 +156,9 @@ impl Tree {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let scope = Workspace::get(cx).scope().id();
         if scope != &self.scope {
             self.scope = scope.clone();
@@ -601,7 +623,7 @@ fn private_files(
             fresh_for: None,
             poll: None,
         },
-        vec![On::Status(repo.clone()), On::Plugins],
+        vec![On::Changed(repo.clone()), On::Plugins],
         move |scope, cx| scope.plugin_private_files(cx, repo.clone()),
     )
 }
@@ -620,7 +642,7 @@ fn listing(
     let on = if rev.is_some() {
         vec![On::Refs(repo.into()), On::Head(repo.into())]
     } else {
-        vec![On::Status(repo.into())]
+        vec![On::Changed(repo.into())]
     };
     let scope = Workspace::get(cx).scope().clone();
     let repo = repo.to_string();

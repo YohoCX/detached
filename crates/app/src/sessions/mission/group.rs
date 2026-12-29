@@ -20,14 +20,10 @@ use crate::panel;
 use crate::processes::stands;
 
 pub(super) struct Services {
-    ports: Interest<Vec<Port>>,
+    ports: Option<Interest<Vec<Port>>>,
     machine: kernel::calls::ScopeId,
+    seen: bool,
     _subscriptions: [Subscription; 2],
-}
-
-fn listening(cx: &mut Context<Services>) -> Interest<Vec<Port>> {
-    let scope = Workspace::get(cx).scope().clone();
-    Interest::view(ports::listening(cx, scope), cx)
 }
 
 /// What keeps data shows as it.
@@ -44,26 +40,69 @@ fn icon(name: &str) -> Icon {
 
 impl Services {
     pub fn new(cx: &mut App) -> Entity<Self> {
-        cx.new(|cx| Self {
-            ports: listening(cx),
-            machine: Workspace::get(cx).scope().id().clone(),
-            _subscriptions: [
-                procs::observe_runs(cx),
-                Workspace::observe(cx, |this: &mut Self, cx| {
-                    let scope = Workspace::get(cx).scope().id().clone();
-                    if this.machine != scope {
-                        this.machine = scope;
-                        this.ports = listening(cx);
-                    }
-                    cx.notify();
-                }),
-            ],
+        cx.new(|cx| {
+            let mut this = Self {
+                ports: None,
+                machine: Workspace::get(cx).scope().id().clone(),
+                seen: true,
+                _subscriptions: [
+                    procs::observe_all(cx, |this: &mut Self, cx| {
+                        this.sync_ports(cx);
+                        cx.notify();
+                    }),
+                    Workspace::observe(cx, |this: &mut Self, cx| {
+                        this.sync_ports(cx);
+                        cx.notify();
+                    }),
+                ],
+            };
+            this.sync_ports(cx);
+            this
         })
+    }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        self.sync_ports(cx);
+    }
+
+    fn any_running(&self, cx: &App) -> bool {
+        let w = Workspace::get(cx);
+        w.session_repos().iter().any(|repo| {
+            procs::runs_in(cx, w.scope().id(), &repo.path).any(|p| p.read(cx).running())
+        })
+    }
+
+    fn sync_ports(&mut self, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().clone();
+        if self.machine != *scope.id() {
+            self.machine = scope.id().clone();
+            self.ports = None;
+        }
+        let running = self.any_running(cx);
+        if self.seen && running {
+            if let Some(ports) = &mut self.ports {
+                ports.hold(true, cx);
+            } else {
+                self.ports = Some(Interest::view(ports::listening(cx, scope), cx));
+            }
+        } else if !running {
+            self.ports = None;
+        } else if let Some(ports) = &mut self.ports {
+            ports.hold(false, cx);
+        }
     }
 
     pub fn group(&self, cx: &App) -> Option<Section> {
         let w = Workspace::get(cx);
-        let ports = self.ports.loaded(cx).and_then(|r| r.value.as_deref());
+        let ports = self
+            .ports
+            .as_ref()
+            .and_then(|p| p.loaded(cx))
+            .and_then(|r| r.value.as_deref());
         let mut of: HashMap<(&str, &str), u16> = HashMap::new();
         for port in ports.unwrap_or_default() {
             if let Owner::Process { repo, name, .. } = &port.owner {

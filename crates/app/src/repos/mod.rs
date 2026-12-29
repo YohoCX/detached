@@ -80,6 +80,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     };
     register_tab(cx, tab);
+    crate::seen::on::<branches::tab::BranchesTab>(branches::tab::BranchesTab::set_seen, cx);
     register_tab(
         cx,
         RepoTab {

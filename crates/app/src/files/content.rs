@@ -133,7 +133,7 @@ pub(super) fn repo_inputs(repo: &str, rev: Option<&str>, path: &str) -> Vec<On> 
     if rev.is_some() {
         vec![On::Refs(repo.into()), On::Head(repo.into())]
     } else {
-        vec![On::Status(repo.into()), file_input(repo, path)]
+        vec![On::Changed(repo.into()), file_input(repo, path)]
     }
 }
 

@@ -50,6 +50,7 @@ impl Shell {
         self.synced = None;
         let on = self.page.id == pages::MISSION;
         cx.defer_in(window, move |shell, window, cx| {
+            pages::sync_seen(cx);
             // The page may have put the keyboard in a field of its own.
             if !on && !shell.focus.contains_focused(window, cx) {
                 window.focus(&shell.focus, cx);

@@ -152,7 +152,7 @@ pub struct Interest<T> {
     resource: Entity<Resource<T>>,
     /// The loads that must have ended for this interest's own load.
     due: u64,
-    _held: Rc<()>,
+    _held: Option<Rc<()>>,
     _watch: Option<Entity<()>>,
     _redraw: Option<Subscription>,
 }
@@ -385,10 +385,7 @@ impl<T: Send + 'static> Interest<T> {
 
     fn attach(resource: Entity<Resource<T>>, refresh: bool, cx: &mut App) -> Self {
         let (held, due, watch) = resource.update(cx, |r, cx| {
-            let watch = r.scope.as_ref().and_then(|scope| {
-                let paths: BTreeSet<_> = r.on.iter().filter_map(On::watch).collect();
-                (!paths.is_empty()).then(|| invalidate::hold(scope.id().clone(), paths, cx))
-            });
+            let watch = watch_of(r, cx);
             if refresh || !r.held() || !r.loading() && r.stale(cx) {
                 r.refresh(cx);
             }
@@ -398,10 +395,35 @@ impl<T: Send + 'static> Interest<T> {
         Interest {
             resource,
             due,
-            _held: held,
+            _held: Some(held),
             _watch: watch,
             _redraw: None,
         }
+    }
+
+    /// Holds or lets go of the resource's watch and poll; the entity and its last value stay.
+    pub fn hold(&mut self, seen: bool, cx: &mut App) {
+        if seen == self._held.is_some() {
+            return;
+        }
+        if !seen {
+            self._held = None;
+            self._watch = None;
+            return;
+        }
+        let (held, due, watch) = self.resource.update(cx, |r, cx| {
+            let watch = watch_of(r, cx);
+            if !r.held() || !r.loading() && r.stale(cx) {
+                r.refresh(cx);
+            }
+            r.poll(cx);
+            let due = match r.value.is_some() || r.error.is_some() {
+                true => self.due,
+                false => r.due,
+            };
+            (r.held.clone(), due, watch)
+        });
+        (self._held, self.due, self._watch) = (Some(held), due, watch);
     }
 
     /// An interest of the view `cx`, which redraws when the resource changes.
@@ -466,6 +488,13 @@ impl<T: Send + 'static> Interest<T> {
     pub fn refresh(&self, cx: &mut App) {
         self.resource.update(cx, |r, cx| r.refresh(cx));
     }
+}
+
+fn watch_of<T>(r: &Resource<T>, cx: &mut App) -> Option<Entity<()>> {
+    r.scope.as_ref().and_then(|scope| {
+        let paths: BTreeSet<_> = r.on.iter().filter_map(On::watch).collect();
+        (!paths.is_empty()).then(|| invalidate::hold(scope.id().clone(), paths, cx))
+    })
 }
 
 #[cfg(test)]

@@ -67,7 +67,60 @@ pub fn forget(id: &str, window: &mut Window, cx: &mut App) {
     for tab in tabs {
         super::remove_doc(tab, window, cx);
     }
+    crate::files::forget_results(&ScopeId::local(id.into()), cx);
     ui_state::forget_archived_tabs(id, cx);
+}
+
+/// The window at hand forgets `scope`, which another one opens; all it has without one.
+pub(super) fn let_go(scope: Option<&ScopeId>, cx: &mut App) {
+    let areas = super::owned::<super::Layouts>(cx)
+        .into_iter()
+        .flat_map(|l| &l.areas);
+    let keys: Vec<_> = areas
+        .filter(|(_, (of, _))| scope.is_none_or(|scope| of == scope))
+        .map(|(key, _)| key.clone())
+        .collect();
+    let_go_keys(keys, cx);
+}
+
+fn let_go_keys(keys: Vec<String>, cx: &mut App) {
+    if !keys.is_empty() {
+        super::save_drafts(cx);
+    }
+    for key in keys {
+        super::persist_key(&key, cx);
+        super::terminals::let_go(&key, cx);
+        let mounted: Vec<_> = super::owned::<super::Layouts>(cx)
+            .and_then(|l| l.areas.get(&key))
+            .map(|(_, area)| super::docs(area.read(cx)))
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, tab)| {
+                let t = tab.read(cx);
+                Some((t.kind(), t.view.clone()?))
+            })
+            .collect();
+        for (kind, view) in mounted {
+            kind.set_visible(&view, false, cx);
+        }
+        let l = super::own::<super::Layouts>(cx);
+        l.areas.remove(&key);
+        l.chats.remove(&key);
+        l.files.remove(&key);
+        l.places.remove(&key);
+    }
+}
+
+/// Drops the mounted layout of an archived or deleted mission; its saved layout stays in `ui_state`.
+pub(crate) fn forget_session(scope: &ScopeId, session: &str, cx: &mut App) {
+    let key = scope.ui_key("session", &[session, "layout"]);
+    super::each::<super::Layouts>(cx, |cx| {
+        if super::owned::<super::Layouts>(cx).is_some_and(|l| {
+            l.areas.contains_key(&key) || l.chats.contains_key(&key) || l.files.contains_key(&key)
+        }) {
+            let_go_keys(vec![key.clone()], cx);
+        }
+    });
 }
 
 pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {

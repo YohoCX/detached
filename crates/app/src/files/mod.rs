@@ -43,6 +43,10 @@ use loose::LooseDocs;
 use view::{Files, Of};
 use viewer::ViewerDocs;
 
+pub(crate) fn forget_results(scope: &kernel::calls::ScopeId, cx: &mut App) {
+    result::forget_workspace(scope, cx);
+}
+
 fn run_reveal(path: PathBuf, cx: &App) -> Task<CoreResult<()>> {
     crate::util::outside(path, detached_core::os::reveal_path, cx)
 }
@@ -180,6 +184,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "file", ViewerDocs);
     dock::register_doc(cx, "diff", ViewerDocs);
     dock::register_doc(cx, "loose", LooseDocs);
+    crate::seen::on::<Files>(Files::set_seen, cx);
     dock::register_path_reveal(
         cx,
         dock::PathReveal {

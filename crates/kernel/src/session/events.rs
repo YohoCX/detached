@@ -126,19 +126,18 @@ fn turn_changes(
         let from = Side::Rev { rev: start.clone() };
         let to = Side::Rev { rev: end.clone() };
         let files = api::list_changes(core, repo, &from, &to)?;
-        let paths: Vec<String> = files
-            .iter()
-            .flat_map(|f| f.orig_path.iter().chain([&f.path]).cloned())
-            .collect();
-        let needs = Docs::read(Path::new(repo)).may_need(&paths);
-        let counts = match files.is_empty() {
-            true => None,
-            false => api::compare_line_counts(core, repo, &format!("{start}..{end}")).ok(),
+        let (needs, lines) = if files.is_empty() {
+            (vec![], None)
+        } else {
+            let paths: Vec<String> = files
+                .iter()
+                .flat_map(|f| f.orig_path.iter().chain([&f.path]).cloned())
+                .collect();
+            let counts = api::compare_line_counts(core, repo, &format!("{start}..{end}")).ok();
+            let sum = |a: (usize, usize), b: &(usize, usize)| (a.0 + b.0, a.1 + b.1);
+            let lines = counts.map(|c| c.values().flatten().fold((0, 0), sum));
+            (Docs::read(Path::new(repo)).may_need(&paths), lines)
         };
-        let lines = counts.map(|c| {
-            let counted = c.values().flatten();
-            counted.fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1))
-        });
         Ok(TurnDiff {
             start,
             end,

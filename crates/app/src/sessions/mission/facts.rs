@@ -1,5 +1,7 @@
 //! What each repository of the mission stands at: its files, its merge request and its checks.
 
+use std::collections::HashSet;
+
 use detached_core::said::{Hold, Setup};
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::tasks::Goes;
@@ -8,7 +10,7 @@ use detached_core::settings::repo_defaults::effective;
 use detached_core::types::{
     Job, MergeRequest, MrState, Pipeline, PipelineStatus, RepoStatus, Stage,
 };
-use gpui_kit::{App, AppContext, Context, Entity, Subscription, WeakEntity};
+use gpui_kit::{App, AppContext, Context, Entity, EntityId, Subscription, WeakEntity};
 use kernel::calls::{MrDetail, PipelineHosts, ScopeId};
 use kernel::forge as kforge;
 use kernel::own::{owned, set_own};
@@ -34,6 +36,8 @@ pub(in crate::sessions) struct Facts {
     rows: Option<(Workset, Interest<Vec<Row>>)>,
     /// How many files the mission changed.
     changed: usize,
+    seen: bool,
+    holders: HashSet<EntityId>,
     _workspace: Subscription,
 }
 
@@ -117,11 +121,38 @@ impl Facts {
                 repos: Vec::new(),
                 rows: None,
                 changed: 0,
+                seen: true,
+                holders: HashSet::new(),
                 _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
             };
             this.follow(cx);
             this
         })
+    }
+
+    pub fn hold_by(&mut self, id: EntityId, seen: bool, cx: &mut Context<Self>) {
+        match seen {
+            true => self.holders.insert(id),
+            false => self.holders.remove(&id),
+        };
+        self.set_seen(!self.holders.is_empty(), cx);
+    }
+
+    pub fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen == seen {
+            return;
+        }
+        self.seen = seen;
+        if seen {
+            self.follow(cx);
+        }
+        if let Some((_, rows)) = &mut self.rows {
+            rows.hold(seen, cx);
+        }
+        let all = self.mission.is_some();
+        for repo in &mut self.repos {
+            repo.hold(seen, all, cx);
+        }
     }
 
     fn set<'a>(&self, cx: &'a App) -> Option<&'a Workset> {
@@ -149,6 +180,16 @@ impl Facts {
         let w = Workspace::get(cx);
         let id = self.mission.as_deref().unwrap_or(w.session_id()).to_owned();
         let of = (w.scope().id().clone(), id.clone());
+        if !self.seen {
+            if self.mission.is_none() && self.of.as_ref() == Some(&of) {
+                let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
+                let changed = self.repos.iter().map(files).sum();
+                if std::mem::replace(&mut self.changed, changed) != changed {
+                    cx.refresh_windows();
+                }
+            }
+            return;
+        }
         if self.of.as_ref() != Some(&of) {
             self.repos.clear();
             self.rows = None;
@@ -534,6 +575,25 @@ impl RepoFacts {
         }
         if let Some(runs) = &self.runs {
             runs.list.refresh(cx);
+        }
+    }
+
+    fn hold(&mut self, seen: bool, all: bool, cx: &mut App) {
+        if all {
+            self.changed.hold(seen, cx);
+        }
+        self.hosts.hold(seen, cx);
+        if let Some(branch) = &mut self.branch {
+            branch.mr.hold(seen, cx);
+        }
+        if let Some((_, before)) = &mut self.before {
+            before.hold(seen, cx);
+        }
+        if let Some(runs) = &mut self.runs {
+            runs.list.hold(seen, cx);
+        }
+        for (_, jobs) in &mut self.jobs {
+            jobs.hold(seen, cx);
         }
     }
 }

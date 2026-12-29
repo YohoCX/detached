@@ -187,6 +187,10 @@ impl NextStep {
         }
     }
 
+    pub fn set_seen(&self, seen: bool, cx: &mut App) {
+        self.facts.update(cx, |f, cx| f.set_seen(seen, cx));
+    }
+
     /// None until it is known.
     pub fn get(&self, cx: &App) -> Option<Step> {
         let facts = self.facts.read(cx);

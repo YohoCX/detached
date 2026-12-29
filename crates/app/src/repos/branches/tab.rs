@@ -53,6 +53,10 @@ impl BranchesTab {
         }
     }
 
+    pub(in crate::repos) fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| s.set_seen(seen, cx));
+    }
+
     fn head(&self, read_only: bool, cx: &App) -> impl IntoElement + use<> {
         let state = self.state.clone();
         let find = search("branches.find", &self.find, "Find a branch", cx);
