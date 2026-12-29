@@ -580,6 +580,12 @@ impl DocKind for ChatDocs {
         }
     }
 
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        if let Ok(v) = view.clone().downcast::<view::ChatView>() {
+            v.update(cx, |v, cx| v.set_visible(visible, cx));
+        }
+    }
+
     fn input_focus(&self, view: &AnyView, cx: &App) -> Option<gpui_kit::FocusHandle> {
         let view = view.clone().downcast::<view::ChatView>().ok()?;
         Some(view.read(cx).input_focus(cx))
