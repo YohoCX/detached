@@ -1182,6 +1182,7 @@ everywhere!(
         me.press_tab("Files");
         me.press("docs");
         me.press("PLAN.md");
+        me.sees_no("Reading the file…");
         me.press("Council");
         me.press("Start");
         me.sees("2/2 reported");
