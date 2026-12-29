@@ -385,7 +385,7 @@ impl MrPage {
                     crate::tell(&this, cx, why, |this, _, cx| {
                         this.failure = Some(e.to_string());
                         cx.notify();
-                        true
+                        crate::window::in_sight(cx.entity_id(), cx)
                     });
                 }
                 r.is_ok()

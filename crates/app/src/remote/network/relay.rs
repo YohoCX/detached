@@ -118,7 +118,7 @@ impl Adding {
                 Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
                     (this.busy, this.fault) = (false, Some(why.to_owned()));
                     cx.notify();
-                    true
+                    crate::window::in_sight(cx.entity_id(), cx)
                 }),
             }
         })
