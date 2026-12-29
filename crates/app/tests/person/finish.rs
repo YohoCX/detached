@@ -158,7 +158,7 @@ everywhere!(a_request_is_named_also_when_git_failed_at_first, |place| {
 everywhere!(merged_work_is_finished_and_comes_back, |place| {
     let mut tree = std::path::PathBuf::new();
     let me = &mut Person::at(place, |sb| {
-        let api = common::pushed(sb, "api");
+        let api = common::repo(sb, "api");
         tree = sb.path("topic");
         let at = tree.display().to_string();
         sb.git(&api, &["worktree", "add", "-qb", "topic", &at]);
@@ -181,7 +181,6 @@ everywhere!(merged_work_is_finished_and_comes_back, |place| {
     me.press("Retry payments");
     me.press("Finish");
     me.sees("Finished: Retry payments");
-    me.sees("In main of api, 1 commit is not pushed.");
     me.comes_to("the worktree stays", |_| !tree.exists());
     me.goes_to("History");
     me.press("Retry payments");
@@ -192,6 +191,24 @@ everywhere!(merged_work_is_finished_and_comes_back, |place| {
     me.comes_to("the worktree is not made", |_| {
         tree.join("notes.txt").exists()
     });
+});
+
+everywhere!(a_finish_says_that_main_is_not_pushed, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let at = sb.path("topic").display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "topic", &at]);
+        sb.commit(&sb.path("topic"), "notes.txt", "one", "Notes");
+        let ws = common::mission::workspace(sb);
+        detached_core::sessions::adopt(&sb.state, &ws, "Retry payments", &[at]).unwrap();
+    });
+    me.press("Merge");
+    me.sees("Merged topic into main");
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("In main of api, 1 commit is not pushed.");
 });
 
 everywhere!(all_missions_of_one_workspace_are_finished, |place| {
