@@ -43,10 +43,10 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
    vars, the profile's values; `start_local` adds an empty `GIT_ALLOW_PROTOCOL`.
 5. `check` and `start_local` refuse an untrusted checkout (see the gate doc's Flow 2).
 6. It spawns on a 200×50 PTY. A read thread cuts lines; a wait thread waits for the leader, then
-   for its group to empty (every 250 ms), then up to 1 s for the reader, then sends `Exit`.
+   for its session to empty (every 100 ms), then up to 1 s for the reader, then sends `Exit`.
 7. Each line (`Lines::emit`, `processes.rs:492`): redact, strip escapes and control characters,
    redact again, keep what the last carriage return wrote, trim the end.
-8. `stop` sends the group `SIGTERM`, waits `proc::GRACE`, then `SIGKILL` and waits again; it
+8. `stop` sends the session `SIGTERM`, waits `proc::GRACE`, then `SIGKILL` and waits again; it
    returns once `Exit` was sent.
 
 ## Gotchas
@@ -55,8 +55,8 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
   longest first.
 - A line over 16 KiB keeps its start with `… (line cut)`; the rest up to the newline is dropped,
   and a value cut at the end is masked.
-- `Exit` waits for the whole process group, not just the leader; a process that left the group
-  only gets 1 s for its output.
+- `Exit` waits for the whole session, not just the leader; what called `setsid` is out of reach of
+  `stop` and only gets 1 s for its output.
 - Dropping a `Run` sends `SIGHUP` to the PTY's foreground group; to stop it, call `stop`.
 - A shared definition must be accepted in the repository's Sharing before it lists, saves or runs.
 - `remove` deletes the file whether or not it was accepted.
@@ -70,6 +70,7 @@ plain and redacted. Why: docs/decisions/2026-11-10-processes-and-env.md. Callers
   `a_definition_round_trips_and_a_bad_one_is_refused`,
   `a_run_gets_its_profile_prints_redacted_and_shows_its_exit`,
   `stop_ends_the_process_and_what_it_started`, `stop_still_ends_what_outlived_the_leader`,
+  `stop_ends_a_child_with_a_group_of_its_own`,
   `a_run_gets_the_login_shell_s_environment`.
 - `crates/app/tests/person/processes.rs` drives runs through the Processes app.
 - Run: `cargo test -p detached-core processes::`.

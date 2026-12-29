@@ -28,7 +28,7 @@ fn boot() -> Run {
     let env = state.env.get_mut().unwrap();
     env.vars
         .push(("CLAUDE_CONFIG_DIR".into(), config.display().to_string()));
-    for k in CLAUDE.env {
+    for k in CLAUDE.env.iter().chain(crate::proc::NETWORK) {
         if !env.vars.iter().any(|(n, _)| n == k) {
             env.vars.push((k.to_string(), String::new()));
         }
@@ -343,6 +343,16 @@ fn a_cli_gone_mid_turn_ends_its_own_session_and_no_other() {
     assert_eq!(x.code, Some(3));
     assert!(x.stderr.contains("died mid-turn"), "{}", x.stderr);
     assert_eq!(turn(&b, "say still here").0, "still here");
+}
+
+/// Elsewhere the leash holds the output open for as long as the CLI lives.
+#[cfg(windows)]
+#[test]
+fn a_cli_that_lives_on_without_its_output_is_ended() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    s.0.prompt(&"mute;hang".into()).unwrap();
+    until(&s.1, |_, e| matches!(e, Event::Exited(_)));
 }
 
 #[test]
@@ -836,7 +846,10 @@ fn a_wsl_place_runs_wsl_exe_before_the_leash_and_names_the_env_through_wslenv() 
     let vars = env(&run.sb.state, &spec);
     let wslenv = vars.iter().find(|(k, _)| k == "WSLENV").unwrap();
     let wslenv: Vec<&str> = wslenv.1.to_str().unwrap().split(':').collect();
-    assert_eq!(wslenv.len(), CLAUDE.env.len() + 1);
+    assert_eq!(
+        wslenv.len(),
+        CLAUDE.env.len() + crate::proc::NETWORK.len() + 1
+    );
     assert!(wslenv.contains(&"ENABLE_CLAUDEAI_MCP_SERVERS/u"));
     for k in [
         "CLAUDE_CONFIG_DIR/up",

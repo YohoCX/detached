@@ -343,6 +343,8 @@ impl Given {
 pub struct Stopper {
     pid: u32,
     ended: Arc<(Mutex<bool>, Condvar)>,
+    #[cfg(unix)]
+    session: Arc<crate::os::Session>,
     #[cfg(windows)]
     job: Arc<crate::proc::job::Job>,
 }
@@ -490,7 +492,7 @@ impl Stopper {
         self.pid
     }
 
-    /// Asks its process group to end, kills it after `proc::GRACE`; returns once all of it ended.
+    /// Asks its session to end, kills it after `proc::GRACE`; returns once all of it ended.
     /// On Windows its job is ended at once.
     pub fn stop(&self) {
         for term in [true, false] {
@@ -498,7 +500,7 @@ impl Stopper {
                 return;
             }
             #[cfg(unix)]
-            crate::os::kill(self.pid, term);
+            self.session.signal(term);
             #[cfg(windows)]
             let _ = (term, self.job.kill());
             if self.ended(crate::proc::GRACE) {
