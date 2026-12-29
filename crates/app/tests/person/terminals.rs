@@ -290,3 +290,102 @@ fn what_is_typed_while_connecting_to_a_controlled_terminal_is_not_dropped_silent
     me.sees("Take terminal control");
     assert_eq!(me.stands_still().times("dropped-42"), 0);
 }
+
+#[test]
+fn reopening_the_window_keeps_remote_terminals_controllable_and_forgets_exited_ones() {
+    let docked = |app: &gpui_kit::TestAppContext| {
+        app.update(|cx| {
+            detached_app::terminal::Terminals::global(cx)
+                .read(cx)
+                .docked
+                .len()
+        })
+    };
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.press("Terminal");
+    me.types(&says_42("before"));
+    me.key("enter");
+    me.sees("before-42");
+    assert_eq!(docked(&me.cx.cx), 1);
+
+    // Close the last window while the app stays alive in the background, then open a window again.
+    let app = me.cx.cx.clone();
+    me.cx.update(|w, _| w.remove_window());
+    app.run_until_parked();
+    assert!(app.read(|cx| cx.windows().is_empty()));
+
+    let reopened = app.update(|cx| detached_app::shell::open(cx).unwrap());
+    me.cx = gpui_kit::VisualTestContext::from_window(reopened, &app);
+    me.goes_to("Machines");
+    me.press_by("Home", "Open");
+    me.press("Terminal");
+    me.sees("before-42");
+    me.sees_no("Take terminal control");
+    assert_eq!(docked(&app), 1);
+    me.press_tab("api");
+    me.types(&says_42("after"));
+    me.key("enter");
+    me.sees("after-42");
+
+    // A shell that exits while no window is open is released rather than leaked.
+    me.cx.update(|w, _| w.remove_window());
+    app.run_until_parked();
+    assert!(app.read(|cx| cx.windows().is_empty()));
+    me.over_there(|me| {
+        me.press("Terminal");
+        me.press("Close api");
+        me.sees_no("Close api");
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while docked(&app) > 0 {
+        assert!(std::time::Instant::now() < deadline, "exited shell leaked");
+        let tick = app.executor().timer(std::time::Duration::from_millis(20));
+        app.foreground_executor().block_test(tick);
+    }
+    let reopened = app.update(|cx| detached_app::shell::open(cx).unwrap());
+    me.cx = gpui_kit::VisualTestContext::from_window(reopened, &app);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_fails_keeps_its_tab_open_while_a_clean_exit_closes_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let me = &mut begins_to(Place::Here, "Mend it\nfake: say Done", "{}");
+    me.hears("Done");
+    let set_cli = |me: &Person, name: &str, body: &str| {
+        let path = me.sb.path(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        me.sb
+            .state
+            .set_block(
+                detached_core::adapters::BLOCK,
+                detached_core::adapters::Config {
+                    cli: [(
+                        detached_core::adapters::CLAUDE.id.into(),
+                        path.display().to_string(),
+                    )]
+                    .into(),
+                    codex: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+
+    set_cli(me, "bad-cli", "printf 'cli-boom-err\\n'; exit 1");
+    me.press_by("/", "More");
+    me.press("Continue in a terminal");
+    me.sees("cli-boom-err");
+    me.press("Close bad-cli");
+    me.sees_no("Close this tab and stop its work?");
+    me.sees_no("Close bad-cli");
+
+    let done = me.sb.path("good-done");
+    set_cli(me, "good-cli", &format!("touch {:?}; exit 0", done));
+    me.press_by("/", "More");
+    me.press("Continue in a terminal");
+    me.until("good-cli ran", |_| done.exists().then_some(()));
+    me.sees_no("Close good-cli");
+}

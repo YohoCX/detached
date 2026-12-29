@@ -809,3 +809,42 @@ fn finished_work_is_not_listed_when_a_machine_goes_offline() {
     me.sees("Home is unreachable");
     assert_eq!(me.stands_still().times("What was running there"), 0);
 }
+
+#[test]
+fn a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks() {
+    let words = "Look at this\nfake: say Ready";
+    let me = &mut begins_to(Place::OtherMachine, words, "{}");
+    me.hears("Ready");
+    me.calls_are_lost(true);
+    me.types("Check the screenshot");
+    me.pastes_a_picture();
+    me.sees_no("Reading");
+    me.key("enter");
+    me.sees("Sending…");
+    me.waits(13);
+    me.sees("It may not have arrived");
+    me.loses_the_line();
+    me.cannot("Put back in the box");
+    me.calls_are_lost(false);
+    me.has_the_line_again();
+    me.press("Put back in the box");
+    me.sees_no("It may not have arrived");
+    me.finds_written("Check the screenshot");
+    me.sees("Image 1");
+
+    // When the machine already got it, checking clears the row without duplicating into the box.
+    me.news_is_late();
+    me.goes_to("Look at this");
+    me.answers_are_lost(true);
+    me.press("Send");
+    me.sees("It may not have arrived");
+    me.over_there(|me| {
+        me.goes_to("Look at this");
+        me.sees("Check the screenshot");
+    });
+    me.answers_are_lost(false);
+    me.press("Put back in the box");
+    me.sees_no("It may not have arrived");
+    me.sees_no("Sending…");
+    assert!(!me.stands_still().holds("Check the screenshot"));
+}

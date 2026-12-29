@@ -360,11 +360,16 @@ pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
         )
 }
 
-/// The open chats with something in them, each as "place · title".
+/// The open chats that are not quiet, each as "place · title".
 pub fn live(cx: &App) -> Vec<String> {
+    let active = |chat: &Chat| {
+        !chat.is_worker(cx)
+            && (chat.preparing().is_some_and(|p| p.error.is_none())
+                || chat.current().is_some_and(|s| !s.read(cx).quiet()))
+    };
     let live = model::locals(cx)
         .map(|chat| (&chat.read(cx).repo, chat.read(cx).number, chat))
-        .filter(|(.., s)| !s.read(cx).is_new(cx));
+        .filter(|(.., s)| active(s.read(cx)));
     let mut live: Vec<_> = live.collect();
     live.sort_by_cached_key(|(_, n, chat)| (chat_place(chat.read(cx), cx), *n));
     live.into_iter()

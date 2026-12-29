@@ -433,7 +433,7 @@ async fn greet(
     deadline: Duration,
     cx: &mut AsyncApp,
 ) -> Result<(Pipe, Welcome, Option<Frame>)> {
-    let (mut pipe, welcome, first) = within(cx, deadline, async {
+    let (mut pipe, welcome) = within(cx, deadline, async {
         let mut pipe = scope.open().await?;
         pipe.send(&Request::Subscribe {
             workspace: scope.id().workspace.clone(),
@@ -441,18 +441,18 @@ async fn greet(
         })
         .await?;
         let welcome: Welcome = pipe.recv().await?;
-        let first = match &welcome {
-            Welcome::Version(host) if host.compatible() => {
-                Some(pipe.rx.next().await.ok_or_else(closed)?)
-            }
-            _ => None,
-        };
-        Ok((pipe, welcome, first))
+        Ok((pipe, welcome))
     })
     .await?;
-    let first = match first {
-        Some(first) => Some(pages::read(first, &mut pipe.rx, cx).await?),
-        None => None,
+    let first = match &welcome {
+        Welcome::Version(host) if host.compatible() => {
+            let first = within(cx, SILENCE, async {
+                pipe.rx.next().await.ok_or_else(closed)
+            })
+            .await?;
+            Some(pages::read(first, &mut pipe.rx, cx).await?)
+        }
+        _ => None,
     };
     Ok((pipe, welcome, first))
 }

@@ -142,8 +142,38 @@ fn closing_the_last_window_can_keep_live_chats_in_the_background(cx: &mut TestAp
     let (windowed, _) = install_fake_windowing(cx, None);
     send_show(cx, &data, DisplayEnv::default()).unwrap();
     let handle = cx.update(|cx| {
+        let idle = crate::chat::session("/x/idle", 0, cx);
+        let idle_session = kernel::session::Session::test_session(
+            detached_core::backend::Spec::new(
+                detached_core::adapters::default_provider(),
+                "/x/idle",
+                detached_core::backend::Kind::Chat,
+            ),
+            cx,
+        );
+        idle_session.update(cx, |s, _| s.state = kernel::session::State::Idle);
+        idle.update(cx, |c, _| {
+            c.topic = Some("already done".into());
+            c.sessions.push(idle_session);
+        });
+        assert!(crate::chat::live(cx).is_empty());
+
         let chat = crate::chat::session("/x/api", 0, cx);
-        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        let session = kernel::session::Session::test_session(
+            detached_core::backend::Spec::new(
+                detached_core::adapters::default_provider(),
+                "/x/api",
+                detached_core::backend::Kind::Chat,
+            ),
+            cx,
+        );
+        chat.update(cx, |c, _| {
+            c.topic = Some("review login".into());
+            c.sessions.push(session);
+        });
+        let live = crate::chat::live(cx);
+        assert_eq!(live.len(), 1);
+        assert!(live[0].contains("review login"), "{live:?}");
         crate::shell::main_window(cx).unwrap()
     });
     let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);

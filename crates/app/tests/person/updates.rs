@@ -181,3 +181,83 @@ fn a_machine_that_serves_is_updated_and_restarted_only_after_a_yes() {
         *both.lock().unwrap() == ["9.9.9", "restart"]
     });
 }
+
+#[test]
+fn a_restart_names_only_chats_that_are_working() {
+    let me = &mut begins_to(Place::Here, "Done task\nfake: say All done", "{}");
+    me.hears("All done");
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.says("Busy task\nfake: wait gate; say Finished");
+    me.sees("Thinking");
+    let _served = installed(me);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    me.press("Restart now");
+    me.sees("Restarting ends");
+    let look = me.stands_still();
+    assert!(
+        look.times("Busy task") > 0 && look.times("Done task") == 0,
+        "{}",
+        look.describe()
+    );
+    me.press("Not now");
+    me.press("Back");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.hears("Finished");
+    me.opens_settings("General", "Updates");
+    me.press("Restart now");
+    me.sees_no("Restarting ends");
+    me.sees("Download");
+}
+
+#[test]
+fn a_local_service_update_names_running_work_and_asks_about_unsaved_files() {
+    let me = &mut begins_to(Place::Here, "Mend it\nfake: hang", "{}");
+    me.sees("Thinking");
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("README.md");
+    me.press("Edit");
+    me.types("My ");
+    me.sees("not saved");
+
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let dir = tempfile::tempdir().unwrap();
+    from(me, &server, key, Install::Deb, &dir);
+    let done = Arc::new(Mutex::new(vec![]));
+    me.cx.update(|_, cx| serve_host(Refuses(done.clone()), cx));
+    let file = me.sb.path("repos/api/README.md");
+
+    me.goes_to("Machines");
+    me.press("Update");
+    me.sees("This closes the window and ends Mend it · Mend it.");
+    me.press("Update and restart");
+    me.sees("Save changes before closing?");
+    me.press("Cancel");
+    me.sees_no("Save changes before closing?");
+    assert!(done.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello\n");
+
+    me.press("Update");
+    me.press("Update and restart");
+    me.sees("Save changes before closing?");
+    me.press("Discard");
+    me.sees("The package manager refused the update");
+    assert_eq!(*done.lock().unwrap(), ["9.9.9"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello\n");
+
+    me.press("Restart");
+    me.sees("This closes the window and ends Mend it · Mend it.");
+    me.press_by("Cancel", "Restart");
+    me.sees("Save changes before closing?");
+    me.press_by("Cancel", "Save");
+    let both = done.clone();
+    me.comes_to("it does not restart", |_| {
+        *both.lock().unwrap() == ["9.9.9", "restart"]
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "My hello\n");
+}

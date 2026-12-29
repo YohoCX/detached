@@ -52,10 +52,7 @@ struct LetGo(HashMap<String, Vec<Doc>>);
 impl Global for LetGo {}
 
 pub(super) fn let_go(key: &str, cx: &mut App) {
-    let strip = own::<Layouts>(cx).terminals.remove(key);
-    // After the last window the tabs begin anew, as after a restart.
-    let others = kernel::workspace::windows(cx).len() > 1;
-    if let Some(strip) = strip.filter(|_| others) {
+    if let Some(strip) = own::<Layouts>(cx).terminals.remove(key) {
         let docs = strip.tabs.iter().map(|t| t.read(cx).doc.clone()).collect();
         cx.default_global::<LetGo>().0.insert(key.to_owned(), docs);
     }

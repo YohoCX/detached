@@ -440,13 +440,13 @@ struct BrokerRun {
     socket_id: SocketId,
     leases: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
-    ended: futures::future::Shared<oneshot::Receiver<()>>,
+    ended: futures::future::Shared<oneshot::Receiver<bool>>,
 }
 
 fn watch(
     stream: UnixStream,
     leases: Arc<AtomicUsize>,
-    ended: futures::future::Shared<oneshot::Receiver<()>>,
+    ended: futures::future::Shared<oneshot::Receiver<bool>>,
     cx: &mut App,
 ) {
     let Ok(mut reader) = stream.try_clone() else {

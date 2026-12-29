@@ -18,7 +18,8 @@ pub use super::ghostty::Rgb;
 pub use super::session::{Exited, Grid, Session};
 pub(crate) use super::session::{Started, start_plugin};
 use super::{
-    Global_, checkouts, docked_session, document_id, folder_of, input, session, shared, show_tab,
+    Global_, checkouts, docked_doc_in, docked_session, document_id, folder_of, input, session,
+    shared, show_tab,
 };
 use crate::dock;
 pub(crate) use crate::dock::{
@@ -103,10 +104,15 @@ impl Terminals {
 
     pub(super) fn track(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         // Of no window: its tab may be in another one by then.
-        let sub = App::subscribe(cx, session, |s, _: &session::Exited, cx| {
+        let sub = App::subscribe(cx, session, |s, exited: &session::Exited, cx| {
+            if s.read(cx).keep_after_exit(exited.ok) {
+                return;
+            }
             let all = Terminals::global(cx);
             if let Some(window) = main_window(cx) {
                 _ = window.update(cx, |_, w, cx| all.update(cx, |t, cx| t.close(&s, w, cx)));
+            } else {
+                all.update(cx, |t, cx| t.forget(&s, cx));
             }
         });
         let opened = App::subscribe(cx, session, |s, _: &session::Opened, cx| {
@@ -116,6 +122,14 @@ impl Terminals {
         self.subscriptions.insert(session.entity_id(), subs);
         session.update(cx, |s, _| s.docked = true);
         self.docked.push(session.clone());
+    }
+
+    fn forget(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
+        self.subscriptions.remove(&session.entity_id());
+        if let Some(i) = self.docked.iter().position(|s| s == session) {
+            self.docked.remove(i);
+            cx.notify();
+        }
     }
 
     pub fn close(
@@ -310,11 +324,13 @@ pub(crate) fn docked(id: u64, cx: &App) -> bool {
 
 /// The names of the open terminals whose shells run on the machine of `scope`.
 pub(crate) fn hosted_titles(scope: &ScopeId, cx: &App) -> Vec<String> {
-    let there = |id| docked_session(id, cx).is_some_and(|s| s.read(cx).same_scope(Some(scope)));
+    let there = |doc: &Doc| {
+        docked_doc_in(doc, Some(scope), cx).is_some_and(|s| s.read(cx).same_scope(Some(scope)))
+    };
     let tabs = dock::tabs_in(scope, cx).into_iter();
-    let tabs = tabs
-        .map(|tab| tab.read(cx))
-        .filter(|tab| !tab.archived() && matches!(tab.doc, Doc::Terminal { id, .. } if there(id)));
+    let tabs = tabs.map(|tab| tab.read(cx)).filter(|tab| {
+        !tab.archived() && matches!(tab.doc, Doc::Terminal { .. }) && there(&tab.doc)
+    });
     tabs.map(|tab| tab.title(cx).to_string()).collect()
 }
 
@@ -365,20 +381,18 @@ pub(super) fn focused_cwd(scope: Option<&ScopeId>, window: &Window, cx: &App) ->
 
 /// The folder of the terminal in `tab`.
 pub(crate) fn strip_folder(tab: &Entity<StripTab>, cx: &App) -> Option<String> {
-    let Doc::Terminal { id, cwd, .. } = &tab.read(cx).doc else {
+    let doc = &tab.read(cx).doc;
+    let Doc::Terminal { cwd, .. } = doc else {
         return None;
     };
-    let live = docked_session(*id, cx).map(|s| s.read(cx).cwd.display().to_string());
+    let live = docked_doc_in(doc, None, cx).map(|s| s.read(cx).cwd.display().to_string());
     live.or_else(|| Some(cwd.clone()))
         .filter(|cwd| !cwd.is_empty())
 }
 
 pub(super) fn active_strip_cwd(scope: Option<&ScopeId>, cx: &App) -> Option<String> {
     let tab = terminal_active(cx)?;
-    let Doc::Terminal { id, .. } = tab.read(cx).doc else {
-        return None;
-    };
-    let s = docked_session(id, cx)?.read(cx);
+    let s = docked_doc_in(&tab.read(cx).doc, scope, cx)?.read(cx);
     s.same_scope(scope)
         .then(|| s.cwd.display().to_string())
         .filter(|cwd| !cwd.is_empty())

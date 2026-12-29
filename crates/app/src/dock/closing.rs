@@ -114,6 +114,24 @@ pub fn confirm_restart(
     window: &mut Window,
     cx: &mut App,
 ) {
+    confirm_for_exit(run, true, window, cx);
+}
+
+/// Like `confirm_restart`, when a service manager stops the app itself.
+pub(crate) fn confirm_host_restart(
+    run: impl FnOnce(&mut Window, &mut App) -> Task<bool> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    confirm_for_exit(run, false, window, cx);
+}
+
+fn confirm_for_exit(
+    run: impl FnOnce(&mut Window, &mut App) -> Task<bool> + 'static,
+    quit: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let tabs = unsaved_tabs(cx);
     let discard = tabs.clone();
     panes::confirm_unsaved(
@@ -128,7 +146,9 @@ pub fn confirm_restart(
                         vec![]
                     };
                     futures::future::join_all(tasks).await;
-                    cx.update(|cx| cx.quit());
+                    if quit {
+                        cx.update(|cx| cx.quit());
+                    }
                 }
             })
             .detach();
