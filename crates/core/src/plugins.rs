@@ -422,6 +422,7 @@ pub fn set_setting(state: &AppState, p: &Plugin, key: &str, value: SettingValue)
         }
         state.plugin_rpc.stop(&p.scope, &m.id);
         state.plugin_mcp.stop(&p.scope, &m.id);
+        mcp::clear_cache(state, &p.scope, &m.id);
         return Ok(());
     }
     if p.dev {
@@ -450,6 +451,7 @@ pub fn set_setting(state: &AppState, p: &Plugin, key: &str, value: SettingValue)
     };
     state.plugin_rpc.stop(&p.scope, &id);
     state.plugin_mcp.stop(&p.scope, &id);
+    mcp::clear_cache(state, &p.scope, &id);
     Ok(())
 }
 

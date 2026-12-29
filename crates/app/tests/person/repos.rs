@@ -1069,3 +1069,45 @@ everywhere!(
         me.sees_no("Taken off the list");
     }
 );
+
+everywhere!(merged_worktrees_show_after_fetch_without_pulling, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        let wt_main = worktree(sb, &api, "wt-main");
+        sb.commit(&wt_main, "done.txt", "done\n", "Done");
+        sb.git(&wt_main, &["push", "-q", "origin", "wt-main"]);
+        let bare_api = sb.path("api.git").display().to_string();
+        let clone_api = sb.path("server/api");
+        sb.git(
+            sb.dir.path(),
+            &["clone", "-q", &bare_api, &clone_api.display().to_string()],
+        );
+        sb.git(&clone_api, &["merge", "-q", "--ff-only", "origin/wt-main"]);
+        sb.git(&clone_api, &["push", "-q", "origin", "main"]);
+
+        let web = common::pushed(sb, "web");
+        sb.git(&web, &["switch", "-qc", "dev"]);
+        sb.git(&web, &["push", "-qu", "origin", "dev"]);
+        sb.git(&web, &["switch", "-qc", "other"]);
+        let wt_dev = worktree(sb, &web, "wt-dev");
+        sb.commit(&wt_dev, "dev.txt", "dev\n", "Dev work");
+        sb.git(&wt_dev, &["push", "-q", "origin", "wt-dev"]);
+        let bare_web = sb.path("web.git").display().to_string();
+        let clone_web = sb.path("server/web");
+        sb.git(
+            sb.dir.path(),
+            &["clone", "-q", &bare_web, &clone_web.display().to_string()],
+        );
+        sb.git(&clone_web, &["checkout", "-q", "-B", "dev", "origin/dev"]);
+        sb.git(&clone_web, &["merge", "-q", "--ff-only", "origin/wt-dev"]);
+        sb.git(&clone_web, &["push", "-q", "origin", "dev"]);
+    });
+    me.goes_to("Repositories");
+    me.sees("api");
+    me.sees("web");
+    assert_eq!(me.stands_still().times("merged and clean"), 0);
+    me.press("Fetch");
+    me.sees("Fetched 2 of 2 repositories");
+    me.sees("2 worktrees are merged and clean");
+    me.sees("1 to pull");
+});

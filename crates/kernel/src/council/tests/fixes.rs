@@ -638,3 +638,55 @@ fn a_finding_is_fixed_by_the_agent_of_new_missions(cx: &mut TestAppContext) {
     });
     assert_eq!(by, CODEX.id);
 }
+
+#[gpui::test]
+fn a_fix_fails_when_its_prompt_does_not_reach_the_agent(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    f.list(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    role(
+        &f,
+        "verifier",
+        &format!("fake: {};{}", verdict("f1-1", "confirmed"), done()),
+    );
+    let p = start(&f, "review", cx);
+    ended(&p, cx);
+    let [repo, task, run] = ids(&p, cx);
+    let scope = cx.read(|cx| Scope::local(Workspace::get(cx).local_id().workspace.clone()));
+    let ids = [&*repo, &task, &run, "f1-1"];
+    let (pv, brief) = wait(cx.read(|cx| scope.preview_fix(cx, ids.into())), cx).unwrap();
+    let action = FixAction::Start {
+        preview: Box::new(pv),
+        brief: format!("{brief}\nfake: wait go;write a.txt x;commit fix"),
+    };
+    wait(cx.read(|cx| scope.fix_action(cx, ids.into(), action)), cx).unwrap();
+    let fx = cx
+        .read(|cx| fixes::find_in(scope.id(), &ids.into(), cx))
+        .unwrap();
+    wait_for(cx, LONG, |cx| {
+        let fx = fx.read(cx);
+        fx.phase == FixPhase::Working
+            && fx
+                .session
+                .as_ref()
+                .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+    });
+    let session = fx.read_with(cx, |f, _| f.session.clone().unwrap());
+    session.update(cx, |s, cx| {
+        s.state = crate::session::State::Idle;
+        s.fail("The prompt did not reach the agent: closed".into());
+        cx.notify();
+    });
+    wait_for(cx, LONG, |cx| {
+        matches!(fx.read(cx).phase, FixPhase::Failed(_))
+    });
+    let FixPhase::Failed(why) = fx.read_with(cx, |f, _| f.phase.clone()) else {
+        unreachable!()
+    };
+    assert!(
+        why.contains("The prompt did not reach the agent: closed"),
+        "{why}"
+    );
+}

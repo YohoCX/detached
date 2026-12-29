@@ -327,6 +327,10 @@ everywhere!(what_came_before_a_clear_is_folded, |place| {
     me.sees("Payments wait");
     me.press("Hide earlier");
     me.sees_no("Payments wait");
+    me.restarts();
+    me.goes_to("Retry payments");
+    me.sees("Fresh start");
+    me.sees_no("Payments wait");
 });
 
 everywhere!(docs_a_turn_made_old_are_told_and_renewed, |place| {

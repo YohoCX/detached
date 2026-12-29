@@ -2,13 +2,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::shell::{self, Cmd};
 use super::{Danger, Kind, Record, Row};
 use crate::env::Env;
 use crate::git::remotes;
 use crate::git::runner::{self, Opts, out, run};
-use crate::state::{AppState, Cancel};
+use crate::state::AppState;
+
+/// Bounds remote checks under `STOP_WAIT` so stopping a turn does not kill a healthy agent.
+const CHECK_LIMIT: Duration = Duration::from_secs(3);
 
 pub(super) struct Git<'a> {
     pub core: &'a AppState,
@@ -193,11 +197,18 @@ impl Git<'_> {
             &push.remote,
             &format!("refs/heads/{to}"),
         ];
-        let cancel = Cancel::default();
         let on_server = (!push.lease)
             .then(|| {
-                let remote = Some(push.remote.as_str());
-                remotes::network(self.core, push.dir, &args, remote, &cancel, &|_| {}).ok()
+                let cred = remotes::cred(self.core, push.dir, Some(push.remote.as_str())).ok()?;
+                let opts = Opts {
+                    cred: cred.as_ref(),
+                    silence: Some(CHECK_LIMIT),
+                    ..Default::default()
+                };
+                run(&env, push.dir, &args, runner::Kind::Network, opts)
+                    .ok()?
+                    .ok()
+                    .ok()
             })
             .flatten()
             .map(|o| o.text());

@@ -23,7 +23,7 @@ use super::super::{changes, finish};
 use super::Mission;
 use super::acts::{accept, can_run_check, fix, resolve_prompt, run_again};
 use super::facts::{Facts, goes_to_main, set};
-use super::next::{Act, At, Next, Stand};
+use super::next::{Act, At, Checks, Next, Stand};
 use crate::forge::{self, COMMIT, uncommitted};
 use crate::repos::branches::readiness::held;
 use crate::settings;
@@ -110,7 +110,7 @@ impl Mission {
             }
             None => text.child(line.child(words.flex_1())),
         };
-        let card = match next.act.button() {
+        let card = match self.card_button(next, cx) {
             Some(_) => column().gap(space::SM).child(text.w_full().flex_none()),
             None => row().child(text),
         };
@@ -136,6 +136,29 @@ impl Mission {
         (next.act == Act::Ready).then(|| headline_for(self.goes_to(next, cx).as_deref(), held))
     }
 
+    fn card_button(&self, next: &Next, cx: &App) -> Option<(&'static str, &'static str, Icon)> {
+        next.act.button().or_else(|| {
+            let retry = next.act == Act::Blocked
+                && self
+                    .facts
+                    .read(cx)
+                    .stands(cx)
+                    .into_iter()
+                    .enumerate()
+                    .any(|(i, s)| {
+                        next.of.contains(&i)
+                            && matches!(
+                                s.at,
+                                At::Open {
+                                    checks: Checks::Unknown,
+                                    ..
+                                }
+                            )
+                    });
+            retry.then_some(("mission.retry", "Try again", Icon::Refresh))
+        })
+    }
+
     fn act(&self, next: &Next, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         let act = next.act;
@@ -143,7 +166,7 @@ impl Mission {
         let of: Vec<_> = next.of.iter().map(|&i| repos[i].path.clone()).collect();
         let these = of.clone();
         let make = move |cx: &mut App| more(&view, act, &these, cx);
-        let Some((id, name, icon)) = act.button() else {
+        let Some((id, name, icon)) = self.card_button(next, cx) else {
             let more = icon_button("mission.else", Icon::More, "What else can be done");
             return menu_button(more, make).into_any_element();
         };
@@ -155,7 +178,7 @@ impl Mission {
         let main = main
             .icon(icon)
             .busy(fixing)
-            .disabled(self.runs(cx) || fixing)
+            .disabled(act != Act::Blocked && self.runs(cx) || fixing)
             .on_click(cx.listener(move |this, _, w, cx| this.go(act, &of, w, cx)));
         split_button(main, "What else can be done", make)
             .wide()
@@ -217,6 +240,9 @@ impl Mission {
             Act::Finish => {
                 let id = set(cx).map(|set| set.id.clone());
                 finish::open(id, window, cx);
+            }
+            Act::Blocked => {
+                self.facts.update(cx, |facts, cx| facts.refresh(cx));
             }
             _ => {}
         }

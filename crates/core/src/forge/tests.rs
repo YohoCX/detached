@@ -2216,7 +2216,7 @@ fn remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path() {
         ..acc("h", "https://github.com")
     };
     let project = |url: &str, a: &Account| {
-        let url = resolve_url(&env, url).unwrap();
+        let url = resolve_url(None, &env, url).unwrap();
         let r = project::Remote {
             name: "origin".into(),
             url,
@@ -2252,10 +2252,10 @@ fn remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path() {
         at("github.com", "owner/app")
     );
     assert_eq!(
-        resolve_url(&env, "work:group/app.git").unwrap().host,
+        resolve_url(None, &env, "work:group/app.git").unwrap().host,
         "git.example.com"
     );
-    assert!(resolve_url(&env, "/local/path").is_none());
+    assert!(resolve_url(None, &env, "/local/path").is_none());
     let none = project::Remote {
         name: "o".into(),
         url: parse_remote("https://x.example/a/b").unwrap(),
@@ -2280,7 +2280,7 @@ fn a_stalled_ssh_config_lookup_falls_back_to_the_remote_host() {
         ..Default::default()
     };
     let started = Instant::now();
-    let resolved = super::project::resolve_url(&env, "git@alias:org/repo.git").unwrap();
+    let resolved = super::project::resolve_url(None, &env, "git@alias:org/repo.git").unwrap();
     assert_eq!(resolved.host, "alias");
     assert!(started.elapsed() < crate::testutil::scaled(Duration::from_secs(10)));
 }

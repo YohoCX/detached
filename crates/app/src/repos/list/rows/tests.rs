@@ -204,6 +204,18 @@ fn merged_into_detects_main_and_upstream_without_counting_self() {
         Some("release"),
         Some("origin/release")
     ));
+    assert!(is_merged_into(
+        &s(&["dev", "feat"]),
+        "feat",
+        Some("other"),
+        None
+    ));
+    assert!(is_merged_into(
+        &s(&["origin/dev", "feat"]),
+        "feat",
+        Some("other"),
+        None
+    ));
 }
 
 #[test]
