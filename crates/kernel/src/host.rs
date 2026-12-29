@@ -718,7 +718,7 @@ fn council_snap(
             file: f.finding.file.clone(),
             line: f.finding.line,
             title: f.finding.title.clone(),
-            body: f.finding.body.clone(),
+            body: f.told(),
             verdict: f
                 .verdict
                 .as_ref()

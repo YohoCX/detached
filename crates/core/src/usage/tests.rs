@@ -6,6 +6,8 @@ use crate::backend::StopReason;
 use crate::git::testutil::Sandbox;
 use crate::run_record::{LimitShare, Metrics, Store, TurnOutcome};
 
+const DAY_MS: i64 = DAY * 1_000;
+
 fn turn(
     id: &str,
     provider: &str,
@@ -54,7 +56,7 @@ fn aggregates_periods_and_breakdowns_with_session_titles_and_csv() {
     chat_index::retitle(&sb.state, "sess-t1", "Refactor auth").unwrap();
 
     let now = 1_765_000_000_000i64; // 2025-12-06 UTC
-    let today = day_start_ms(now) + 3_600_000;
+    let today = day_start_ms(date_of(now)) + 3_600_000;
     let five_days_ago = today - 5 * DAY_MS;
     let twenty_days_ago = today - 20 * DAY_MS;
     let old = today - 45 * DAY_MS;
@@ -318,8 +320,61 @@ fn from_dates_orders_reversed_dates_keeping_both_boundary_days() {
     };
     assert_eq!(day_key(start_ms), "2026-12-05");
     assert_eq!(day_key(end_ms), "2026-12-10");
-    assert_eq!(start_ms % DAY_MS, 0);
-    assert_eq!(end_ms % DAY_MS, DAY_MS - 1);
+    assert_eq!(day_key(start_ms - 1), "2026-12-04");
+    assert_eq!(day_key(end_ms + 1), "2026-12-11");
+}
+
+#[test]
+fn days_go_by_the_clock_of_this_computer() {
+    const ZONE: &str = "DETACHED_TEST_ZONE";
+    let ms = |at| crate::utc::rfc3339_ms(at).unwrap();
+    let is = |day: &str, now, start, end| {
+        let (start_ms, end_ms) = (ms(start), ms(end) - 1);
+        assert_eq!(day_key(ms(now)), day);
+        assert_eq!(Period::Today.bounds(ms(now)), Some((start_ms, end_ms)));
+        let picked = Period::from_dates(day, day).unwrap();
+        assert_eq!(picked, Period::Custom { start_ms, end_ms });
+    };
+    match std::env::var(ZONE).as_deref() {
+        Err(_) => {
+            // Windows knows no rules of summer time in `TZ`.
+            let zones = [
+                "MSK-3",
+                "EST5EDT,M3.2.0,M11.1.0",
+                "EET-2EEST,M3.5.0/0,M10.5.0/1",
+            ];
+            for tz in &zones[..if cfg!(windows) { 1 } else { 3 }] {
+                crate::testutil::again(|cmd| _ = cmd.env(ZONE, tz).env("TZ", tz));
+            }
+        }
+        Ok("MSK-3") => is(
+            "2026-12-07",
+            "2026-12-06T22:00:00Z",
+            "2026-12-06T21:00:00Z",
+            "2026-12-07T21:00:00Z",
+        ),
+        Ok(zone) if zone.starts_with("EST") => {
+            is(
+                "2026-03-08",
+                "2026-03-08T12:00:00Z",
+                "2026-03-08T05:00:00Z",
+                "2026-03-09T04:00:00Z",
+            );
+            is(
+                "2026-11-01",
+                "2026-11-01T12:00:00Z",
+                "2026-11-01T04:00:00Z",
+                "2026-11-02T05:00:00Z",
+            );
+        }
+        // Summer begins at midnight here: that day starts at one o'clock.
+        Ok(_) => is(
+            "2026-03-29",
+            "2026-03-29T12:00:00Z",
+            "2026-03-28T22:00:00Z",
+            "2026-03-29T21:00:00Z",
+        ),
+    }
 }
 
 #[test]
@@ -543,7 +598,7 @@ fn repairs_legacy_claude_cumulative_costs_and_keeps_per_turn_records() {
     let dir = sb.state.data_dir.join("runs/turns");
     fs::create_dir_all(&dir).unwrap();
     let now = 1_765_000_000_000i64;
-    let today = day_start_ms(now) + 3_600_000;
+    let today = day_start_ms(date_of(now)) + 3_600_000;
     let old = today - 10 * DAY_MS;
 
     let write_legacy = |id: &str, session: &str, at: i64, cost: f64| {

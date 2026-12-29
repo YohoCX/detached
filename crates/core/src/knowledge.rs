@@ -130,20 +130,6 @@ pub(crate) fn prune_folder(settings: &mut Settings, workspace: &str, removed: &s
     });
 }
 
-pub(crate) fn prune_excluded(settings: &mut Settings, workspace: &str) {
-    let Some(w) = (settings.workspaces.iter().find(|w| w.id == workspace)).cloned() else {
-        return;
-    };
-    update_map(settings, |map| {
-        if let Some(entries) = map.get_mut(workspace) {
-            entries.retain(|e| !excluded(&w, &norm(Path::new(e))));
-            if entries.is_empty() {
-                map.remove(workspace);
-            }
-        }
-    });
-}
-
 pub(crate) fn prune_workspace(settings: &mut Settings, workspace: &str) {
     update_map(settings, |map| {
         map.remove(workspace);
@@ -209,13 +195,11 @@ pub fn set_read_only(
                 }
                 if covers(&entry_norm, &target) {
                     // Making one repo writable inside a read-only folder keeps its siblings read-only.
-                    for repo in &repos {
-                        if repo.worktree_of.is_some() {
-                            continue;
-                        }
-                        let rn = norm(Path::new(&repo.path));
-                        if covers(&entry_norm, &rn) && !covers(&target, &rn) {
-                            next.push(repo.path.clone());
+                    let mains = repos.iter().filter(|r| r.worktree_of.is_none());
+                    for path in mains.map(|r| &r.path).chain(&ws.excluded_repos) {
+                        let at = norm(Path::new(path));
+                        if covers(&entry_norm, &at) && !covers(&target, &at) {
+                            next.push(path.clone());
                         }
                     }
                 } else {

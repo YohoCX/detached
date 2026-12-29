@@ -166,33 +166,38 @@ fn environments_merge_profiles_and_env_files_and_give_only_names_of_secrets() {
 
     let plugin = dummy_plugin(&sb);
     let cancel = Cancel::default();
-    let mut host = Host::reading(&sb.state, &plugin, &repo, &cancel);
-    // `request.http` is not there, and a relative path starts at the repository.
-    for path in [sub.join("request.http"), "sub/request.http".into()] {
-        let all = host
-            .handle("host/environments", json!({ "path": path }))
-            .unwrap();
+    let open = repo.join("open.http");
+    fs::write(&open, "").unwrap();
+    let unsaved = repo.join("unsaved.http");
+    // Relative paths start at the folder of the repository or open file.
+    for base in [&repo, &open, &unsaved] {
+        let mut host = Host::reading(&sb.state, &plugin, base, &cancel);
+        for path in [sub.join("request.http"), "sub/request.http".into()] {
+            let all = host
+                .handle("host/environments", json!({ "path": path }))
+                .unwrap();
+            assert_eq!(
+                all,
+                json!({"environments": [{
+                    "name": "dev",
+                    "values": {"host": "https://sub.test", "common": "yes"},
+                    "secrets": ["PRIV_KEY", "PROF_TOKEN", "shared"],
+                    "places": {
+                        "host": "http-client.env.json",
+                        "common": "http-client.env.json",
+                        "PRIV_KEY": "http-client.private.env.json",
+                        "shared": "http-client.private.env.json",
+                        "PROF_TOKEN": "Kept in Detached",
+                    },
+                }]})
+            );
+        }
+        let all = host.handle("host/environments", json!({})).unwrap();
         assert_eq!(
-            all,
-            json!({"environments": [{
-                "name": "dev",
-                "values": {"host": "https://sub.test", "common": "yes"},
-                "secrets": ["PRIV_KEY", "PROF_TOKEN", "shared"],
-                "places": {
-                    "host": "http-client.env.json",
-                    "common": "http-client.env.json",
-                    "PRIV_KEY": "http-client.private.env.json",
-                    "shared": "http-client.private.env.json",
-                    "PROF_TOKEN": "Kept in Detached",
-                },
-            }]})
+            all["environments"][0]["values"]["host"],
+            "https://root.test"
         );
     }
-    let all = host.handle("host/environments", json!({})).unwrap();
-    assert_eq!(
-        all["environments"][0]["values"]["host"],
-        "https://root.test"
-    );
     assert_eq!(environments(&sb.state, &sub).unwrap(), ["dev"]);
 
     fs::write(sub.join("http-client.env.json"), r#"{"dev":"#).unwrap();

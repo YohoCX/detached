@@ -746,6 +746,15 @@ pub(crate) fn prune_workspace(settings: &mut Settings, workspace: &str) {
     }
 }
 
+pub(crate) fn copy_repo(settings: &mut Settings, workspace: &str, from: &str, to: &str) {
+    if let Some(mut block) = settings.block::<Block>(BLOCK)
+        && let Some(ws) = block.workspaces.get_mut(workspace)
+    {
+        super::copy(&mut ws.exceptions, from, to);
+        put(settings, &block);
+    }
+}
+
 fn put(settings: &mut Settings, block: &Block) {
     if let Ok(block) = serde_json::to_value(block) {
         settings.other.insert(BLOCK.into(), block);

@@ -40,7 +40,7 @@ pub(crate) mod tool;
 mod wsl;
 use env::env;
 use history::Place;
-use limits::limits;
+use limits::{limits, result_usage};
 use tool::tool;
 #[cfg(test)]
 mod tests;
@@ -712,6 +712,8 @@ struct State {
     /// A result held for an unreplayed steer, and its hold's number.
     held: Option<(u64, Value)>,
     holds: u64,
+    /// The usage of each result of the turn: a steer carried past one brings another.
+    spent: Vec<Value>,
     initialized: bool,
     tools_lists: usize,
     reconnect_pending: bool,
@@ -808,6 +810,7 @@ impl backend::Session for Live {
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
         st.limit_reset = None;
+        st.spent.clear();
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
@@ -1278,6 +1281,7 @@ impl Client {
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
         st.limit_reset = None;
+        st.spent.clear();
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
@@ -1392,6 +1396,7 @@ impl Client {
             return;
         };
         let steers = std::mem::take(&mut st.steers);
+        st.spent.pop();
         drop(st);
         steers
             .into_iter()
@@ -1401,6 +1406,7 @@ impl Client {
 
     fn ended(self: &Arc<Self>, v: &Value) {
         let mut st = self.state.lock().unwrap();
+        st.spent.push(v["usage"].clone());
         // The CLI runs a message it has not replayed as a turn of its own after this result.
         if !st.steers.is_empty() {
             st.holds += 1;
@@ -1423,6 +1429,7 @@ impl Client {
             began: false,
         });
         let cancelled = std::mem::take(&mut st.cancelled);
+        let spent = std::mem::take(&mut st.spent);
         let mut config = std::mem::take(&mut st.turn_config);
         let model = config
             .model
@@ -1437,7 +1444,7 @@ impl Client {
         if let Some(id) = before_limits {
             self.pending.lock().unwrap().remove(&id);
         }
-        let (tokens, cache_read, cache_write) = result_usage(&v["usage"]);
+        let (tokens, cache_read, cache_write) = result_usage(&spent);
         let failed = v["is_error"] == true && v["subtype"] != "error_max_turns";
         let turn = if failed && !cancelled {
             Err(error::failure(v, limit_reset))
@@ -1460,13 +1467,8 @@ impl Client {
         let turn_cost = total_cost
             .filter(|c| c.is_finite() && *c >= 0.)
             .map(|total| {
-                let mut st = self.state.lock().unwrap();
-                let delta = match st.last_cost {
-                    Some(prev) if total >= prev => total - prev,
-                    _ => total,
-                };
-                st.last_cost = Some(total);
-                delta
+                let before = self.state.lock().unwrap().last_cost.replace(total);
+                total - before.filter(|b| total >= *b).unwrap_or(0.)
             });
         self.update(Update::TurnUsage {
             tokens,
@@ -1609,15 +1611,6 @@ fn rejected_reset(info: &Value) -> Option<u64> {
         .filter(|&at| at != 0)
         .min()?
         .checked_mul(1000)
-}
-
-fn result_usage(usage: &Value) -> (Option<(u64, u64)>, Option<u64>, Option<u64>) {
-    let tokens = usage["input_tokens"]
-        .as_u64()
-        .zip(usage["output_tokens"].as_u64());
-    let cache_read = usage["cache_read_input_tokens"].as_u64();
-    let cache_write = usage["cache_creation_input_tokens"].as_u64();
-    (tokens, cache_read, cache_write)
 }
 
 /// A tool call's result: its status, and the end of what it printed for a command.

@@ -385,7 +385,8 @@ impl Council {
                 };
                 self.emit(e, cx);
             }
-            Act::ReportFinding(f) => {
+            Act::ReportFinding(mut f) => {
+                f.file = brief::git_path(&f.file);
                 let Some(p) = self.prepared.clone() else {
                     return;
                 };
