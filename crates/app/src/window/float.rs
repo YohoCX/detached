@@ -62,14 +62,13 @@ impl Peek {
 fn open_as_page(page: Page, window: &mut Window, cx: &mut App) {
     pages::open_page(page, window, cx);
     window.blur(cx);
-    window.on_next_frame(|w, cx| {
-        let id = pages::current(w, cx).id;
-        if let Some(view) = pages::view(w, cx)
-            && let Some(focus) = pages::focus_of(&id, &view, cx)
-        {
-            w.focus(&focus, cx);
-        }
-    });
+    let page = pages::current(window, cx);
+    if let Some(float) = of(window, cx) {
+        float.update(cx, |float, cx| {
+            float.focus_page = Some(page);
+            cx.notify();
+        });
+    }
 }
 
 impl Render for Peek {
@@ -114,6 +113,7 @@ struct Float {
     shown: Option<(&'static str, AnyView)>,
     /// What is chosen for the sheet under it.
     over: Option<AnyView>,
+    focus_page: Option<Page>,
     _missions: Subscription,
 }
 
@@ -144,6 +144,7 @@ pub(crate) fn register(cx: &mut App) {
             peek: None,
             shown: None,
             over: None,
+            focus_page: None,
             _missions: Workspace::observe(cx, |float: &mut Float, cx| {
                 if let Some(peek) = &float.peek
                     && peek.read(cx).of != mission(cx)
@@ -162,6 +163,21 @@ pub(crate) fn register(cx: &mut App) {
 
 impl Render for Float {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(page) = self.focus_page.take()
+            && self.peek.is_none()
+            && self.shown.is_none()
+            && self.over.is_none()
+            && !super::covered(window, cx)
+        {
+            window.defer(cx, move |w, cx| {
+                if pages::current(w, cx) == page
+                    && let Some(view) = pages::view(w, cx)
+                    && let Some(focus) = pages::focus_of(&page.id, &view, cx)
+                {
+                    w.focus(&focus, cx);
+                }
+            });
+        }
         // Settings let the ground through, and a sheet stands in the place of the peek it came from.
         let peek =
             (self.peek.clone()).filter(|_| self.shown.is_none() && !super::covered(window, cx));

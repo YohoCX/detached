@@ -1,7 +1,7 @@
 use detached_core::types::{Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Stage};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, ElementId, Focusable, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
@@ -235,8 +235,9 @@ impl Pipelines {
                     crate::dock::open_beside(loc.clone().into(), true, window, cx);
                 } else {
                     let doc: Doc = loc.clone().into();
-                    let view = cx.new(|cx| JobLog::new(doc, cx)).into();
-                    crate::pages::push_over(title.clone(), view, None, window, cx);
+                    let view = cx.new(|cx| JobLog::new(doc, cx));
+                    let focus = view.focus_handle(cx);
+                    crate::pages::push_over(title.clone(), view.into(), Some(focus), window, cx);
                 }
             }
         }

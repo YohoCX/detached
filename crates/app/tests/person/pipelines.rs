@@ -4,7 +4,7 @@ use detached_forge_fake::{Forge, Job, Kind, Pipeline, Seed, Status};
 use gpui_kit::{point, px};
 use serde_json::json;
 
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::reviews::{self, sent};
 
 const GITLAB: (Kind, &str) = (Kind::Gitlab, "group/app");
@@ -329,4 +329,90 @@ fn a_log_one_reads_stays_where_it_is() {
     me.sees("line 190");
     me.rolls(at, point(px(0.), px(-900.)));
     me.sees("line 201");
+}
+
+#[test]
+fn a_floating_log_scrolls_with_the_keyboard() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = crate::common::mission::topic(sb, &["api"]);
+        topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+        let long = "x".repeat(400);
+        let log: String = (0..120).map(|n| format!("line {n:03} {long}\n")).collect();
+        topic.seed.projects[0].pipelines[0].jobs[0].log = log;
+        topic.forge.reset(topic.seed.clone());
+        of = Some(topic);
+    });
+    let _topic = of;
+    let left_of = |look: &Look| {
+        look.things
+            .iter()
+            .find(|e| e.label().is_some_and(|l| l.starts_with("line 119 ")))
+            .map(|e| e.bounds().left())
+    };
+
+    me.goes_to("Retry payments");
+    me.orders("Pipelines");
+    me.sees("Current branch");
+    me.key("enter");
+    me.sees("lint");
+    me.key("down");
+    me.key("enter");
+    me.sees("line 119");
+    me.sees_no("line 000");
+    me.key("home");
+    me.sees("line 000");
+    me.sees_no("line 119");
+    me.key("down");
+    me.key("down");
+    me.sees_no("line 000");
+    me.key("up");
+    me.key("up");
+    me.sees("line 000");
+    me.key("pagedown");
+    me.sees_no("line 000");
+    me.key("pageup");
+    me.sees("line 000");
+    me.key("end");
+    me.sees("line 119");
+    me.sees_no("line 000");
+    let start = me.until("no line 119", left_of);
+    me.key("right");
+    let once = me.until("Right did not scroll the log right", |l| {
+        left_of(l).filter(|&x| x < start)
+    });
+    me.key("right");
+    let twice = me.until("Right did not scroll further right", |l| {
+        left_of(l).filter(|&x| x < once)
+    });
+    me.key("left");
+    me.comes_to("Left did not scroll left while staying open", |l| {
+        left_of(l).is_some_and(|x| x > twice && x < start)
+    });
+    me.key("left");
+    me.comes_to("Left did not return to the left edge", |l| {
+        left_of(l).is_some_and(|x| (x - start).abs() < px(1.))
+    });
+    me.key("left");
+    me.sees("Current branch");
+    me.sees_no("line 119");
+
+    me.press("Open as a page");
+    me.sees("lint");
+    me.key("enter");
+    me.sees("line 119");
+    me.key("home");
+    me.sees("line 000");
+    me.key("left");
+    me.stands_still();
+    me.sees("line 000");
+    me.key("escape");
+    me.sees_no("line 000");
+
+    me.goes_to("Retry payments");
+    me.orders("Checks");
+    me.press("lint");
+    me.sees("line 119");
+    me.key("home");
+    me.sees("line 000");
 }

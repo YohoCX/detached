@@ -106,14 +106,25 @@ impl Field {
         let rest = cx.background_executor().timer(DEBOUNCE);
         self.plan.waits = Some(kernel::spawn_entity(cx, async move |this, cx| {
             rest.await;
-            _ = this.update(cx, |this, cx| {
-                let scope = Workspace::get(cx).scope().clone();
-                let plan = workset::planned(cx, scope, &start);
-                let plan = Interest::observe_view(plan, false, Self::landed, cx);
-                this.plan.asked = Some((start, plan));
-                this.landed(cx);
-            });
+            _ = this.update(cx, Field::plan_now);
         }));
+    }
+
+    fn plan_now(&mut self, cx: &mut Context<Self>) {
+        self.plan.waits = None;
+        let start = self.beginning(String::new(), cx);
+        if start.repos.is_empty() || self.older(cx) {
+            self.plan.asked = None;
+            return;
+        }
+        if self.plan.asked.as_ref().is_some_and(|(of, _)| *of == start) {
+            return self.landed(cx);
+        }
+        let scope = Workspace::get(cx).scope().clone();
+        let plan = workset::planned(cx, scope, &start);
+        let plan = Interest::observe_view(plan, false, Self::landed, cx);
+        self.plan.asked = Some((start, plan));
+        self.landed(cx);
     }
 
     fn landed(&mut self, cx: &mut Context<Self>) {
@@ -187,6 +198,7 @@ impl Field {
 struct Sheet {
     field: Entity<Field>,
     name: Entity<FieldState>,
+    confirm: Option<Beginning>,
     _watch: [Subscription; 2],
 }
 
@@ -199,20 +211,54 @@ impl Sheet {
                 .placeholder("The agent names it")
                 .default_value(now)
         });
-        let typed = cx.subscribe(&name, move |this, name, event: &FieldEvent, cx| {
-            if !matches!(event, FieldEvent::Change) {
-                return;
-            }
-            let name = name.read(cx).value().trim().to_owned();
-            this.field.update(cx, |field, cx| {
-                let branch = (!name.is_empty()).then_some(name);
-                field.name_branch(branch, cx);
-            });
+        let typed = cx.subscribe_in(
+            &name,
+            window,
+            |this, name, event: &FieldEvent, window, cx| match event {
+                FieldEvent::Change => {
+                    this.confirm = None;
+                    let name = name.read(cx).value().trim().to_owned();
+                    this.field.update(cx, |field, cx| {
+                        let branch = (!name.is_empty()).then_some(name);
+                        field.name_branch(branch, cx);
+                    });
+                }
+                FieldEvent::PressEnter { .. } => {
+                    this.confirm = Some(this.field.read(cx).beginning(String::new(), cx));
+                    this.field.update(cx, Field::plan_now);
+                    this.finish(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let watched = cx.observe_in(&field, window, |this, _, window, cx| {
+            this.finish(window, cx);
+            cx.notify();
         });
         Self {
-            _watch: [typed, cx.observe(&field, |_, _, cx| cx.notify())],
+            _watch: [typed, watched],
             field,
             name,
+            confirm: None,
+        }
+    }
+
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(want) = &self.confirm else { return };
+        let field = self.field.read(cx);
+        let same = field.beginning(String::new(), cx) == *want;
+        let asked = field.plan.asked.as_ref();
+        let done = asked.is_none_or(|(of, plan)| of != want || plan.loaded(cx).is_some());
+        let valid = if same && field.known(cx).is_some() {
+            field.wrong(cx).is_none()
+        } else if !same || done {
+            false
+        } else {
+            return;
+        };
+        self.confirm = None;
+        if valid {
+            window::sink(window, cx);
         }
     }
 

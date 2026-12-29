@@ -488,3 +488,28 @@ everywhere!(
         me.cannot_as("Start", "no commits to start from");
     }
 );
+
+everywhere!(enter_in_the_branch_field_confirms_a_valid_name, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.press("New branch from main");
+    me.sees("Branch of the new mission");
+    me.types("two words");
+    me.key("enter");
+    me.sees("Git takes no spaces");
+    me.sees("Branch of the new mission");
+    me.key("enter");
+    me.stands_still();
+    me.sees("Branch of the new mission");
+    me.key("secondary-a");
+    me.types("fix/search");
+    me.key("enter");
+    me.sees_no("Branch of the new mission");
+    me.sees("fix/search from main");
+    me.press("fix/search from main");
+    me.sees("Branch of the new mission");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.key("enter");
+    me.sees_no("Branch of the new mission");
+    me.sees("New branch from main");
+});

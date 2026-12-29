@@ -19,7 +19,8 @@ pub use api::*;
 use detached_core::error::Error;
 use detached_core::said::Setup;
 use gpui_kit::{
-    AnyView, App, AppContext, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    AnyView, App, AppContext, Div, FocusHandle, Focusable, IntoElement, ParentElement,
+    SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
 use kit::controls::button;
@@ -176,6 +177,16 @@ struct JobDocs;
 impl DocKind for JobDocs {
     fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
         cx.new(|cx| JobLog::new(doc.clone(), cx)).into()
+    }
+
+    fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
+        if let Some(focus) = self.input_focus(view, cx) {
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
+        Some(view.clone().downcast::<JobLog>().ok()?.focus_handle(cx))
     }
 
     fn id(&self, doc: &Doc) -> SharedString {
