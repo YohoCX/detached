@@ -1867,11 +1867,12 @@ fn wake_prefers_the_open_session_over_a_starting_or_ended_duplicate(cx: &mut Tes
         "fake: say ready\nfake-wake: query { inbox { text } }",
         cx,
     );
+    let scope = live_chat.read_with(cx, |s, _| s.workspace().clone());
     // A starting decoy placed before the open session must not swallow wakes.
     let decoy = cx.update(|cx| {
         let mut spec = Spec::new(&CLAUDE, &f.repo, Kind::Chat);
         spec.mode = Mode::Auto.as_str().into();
-        let decoy = Session::past(spec, id.clone(), cx);
+        let decoy = Session::past(scope.clone(), spec, id.clone(), cx);
         decoy.update(cx, |s, _| s.state = State::Starting);
         session::tests::push_for_test(&decoy, true, cx);
         decoy
@@ -1889,7 +1890,12 @@ fn wake_prefers_the_open_session_over_a_starting_or_ended_duplicate(cx: &mut Tes
     let closed_decoy = cx.update(|cx| {
         live_chat.update(cx, |s, _| s.state = State::Ended(session::End::Hibernated));
         decoy.update(cx, |s, _| s.state = State::Ended(session::End::Closed));
-        let closed = Session::past(Spec::new(&CLAUDE, &f.repo, Kind::Chat), id.clone(), cx);
+        let closed = Session::past(
+            scope.clone(),
+            Spec::new(&CLAUDE, &f.repo, Kind::Chat),
+            id.clone(),
+            cx,
+        );
         session::tests::push_for_test(&closed, false, cx);
         closed
     });
@@ -1901,9 +1907,19 @@ fn wake_prefers_the_open_session_over_a_starting_or_ended_duplicate(cx: &mut Tes
     // Between two Starting sessions, wake_target keeps the first (active loader) over a later waiter.
     let (loader, waiter) = cx.update(|cx| {
         live_chat.update(cx, |s, _| s.state = State::Ended(session::End::Closed));
-        let loader = Session::past(Spec::new(&CLAUDE, &f.repo, Kind::Chat), id.clone(), cx);
+        let loader = Session::past(
+            scope.clone(),
+            Spec::new(&CLAUDE, &f.repo, Kind::Chat),
+            id.clone(),
+            cx,
+        );
         loader.update(cx, |s, _| s.state = State::Starting);
-        let waiter = Session::past(Spec::new(&CLAUDE, &f.repo, Kind::Chat), id.clone(), cx);
+        let waiter = Session::past(
+            scope,
+            Spec::new(&CLAUDE, &f.repo, Kind::Chat),
+            id.clone(),
+            cx,
+        );
         waiter.update(cx, |s, _| s.state = State::Starting);
         session::tests::push_for_test(&loader, false, cx);
         session::tests::push_for_test(&waiter, false, cx);

@@ -2423,13 +2423,15 @@ fn self_authored_device_changes_are_not_echoed_back_to_the_actor(cx: &mut TestAp
         peer.read(cx).state() == &LinkState::Online
     });
 
-    let run = |command| foreground.block_test(cx.read(|cx| owner.read(cx).manage(command, cx)));
-    let WriteOutcome::Confirmed(devices::Reply::Invite(inv)) = run(Command::Invite) else {
+    let run = |app: &TestAppContext, command| {
+        foreground.block_test(app.read(|cx| owner.read(cx).manage(command, cx)))
+    };
+    let WriteOutcome::Confirmed(devices::Reply::Invite(inv)) = run(cx, Command::Invite) else {
         panic!("expected invitation");
     };
     let pairing = join(cx, &joiner_pipe, inv.code).unwrap();
     let knock = pairing.knock.id.clone();
-    let reply = run(Command::Approve { knock });
+    let reply = run(cx, Command::Approve { knock });
     assert!(matches!(
         reply,
         WriteOutcome::Confirmed(devices::Reply::Done)
@@ -2462,9 +2464,12 @@ fn self_authored_device_changes_are_not_echoed_back_to_the_actor(cx: &mut TestAp
     assert_eq!(count(cx, "New device paired: Laptop"), 0);
     assert_eq!(count(&watcher, "New device paired: Laptop"), 1);
 
-    let reply = run(Command::Revoke {
-        endpoint: "joiner".into(),
-    });
+    let reply = run(
+        cx,
+        Command::Revoke {
+            endpoint: "joiner".into(),
+        },
+    );
     assert!(matches!(
         reply,
         WriteOutcome::Confirmed(devices::Reply::Done)
