@@ -735,6 +735,40 @@ fn mission_git_menu_gives_honest_disabled_reasons() {
 }
 
 #[test]
+fn adopting_worktrees_on_a_slow_machine_opens_files_in_the_new_mission() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        let topic = topic(sb, &["api"]);
+        let at = sb.path("other").display().to_string();
+        sb.git(&topic.repos[0], &["worktree", "add", "-qb", "other", &at]);
+        fs::write(sb.path("other/draft.txt"), "Mine").unwrap();
+    });
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.sees("What to do with the changes");
+    me.news_is_late();
+    me.sees("What to do with the changes");
+
+    me.goes_to("Repositories");
+    me.press_by("Add", "More");
+    me.press("Adopt worktrees…");
+    me.sees("1 file not committed");
+    me.types("Release");
+    me.press("api · other");
+    me.press("Make mission");
+    me.sees_no("Adopt worktrees");
+    assert_eq!(me.stands_still().times("Pick a file in the tree."), 0);
+
+    me.news_comes();
+    me.sees("draft.txt");
+    me.sees("What should we work on in Release?");
+
+    me.goes_to("Retry payments");
+    me.sees("What to do with the changes");
+    assert_eq!(me.stands_still().times("Pick a file in the tree."), 0);
+}
+
+#[test]
 fn switching_mission_or_workspace_while_a_local_mission_starts_stays_there() {
     let me = &mut Person::at(Place::Here, |sb| {
         crate::past::mission(sb, "api");

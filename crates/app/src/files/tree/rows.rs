@@ -189,7 +189,8 @@ impl Line {
             all = all.item(back.on_click(move |_, cx| set_ref(&repo, "", cx)));
         }
         if self.is_file() {
-            all = all.item(crate::files::history_item(&repo, &path)).line();
+            let history = crate::files::history_path(&repo, &path, !self.at_ref, None, cx);
+            all = all.item(crate::files::history_item(&repo, &history)).line();
         }
         all = crate::files::path_items(
             all,

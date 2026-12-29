@@ -1405,3 +1405,22 @@ everywhere!(
         me.finds_written("staging");
     }
 );
+
+everywhere!(a_cut_board_says_not_all_issues_are_shown, |place| {
+    let (me, tracker) = &mut issues(place, |seed| {
+        seed.agile_disabled = true;
+        for n in 1..=205 {
+            let mut more = seed.issues[1].clone();
+            (more.key, more.summary) = (format!("DET-{}", 200 + n), format!("Backlog item {n}"));
+            seed.issues.push(more);
+        }
+    });
+    me.press("Board");
+    me.sees("Not all issues are shown");
+
+    let mut small = JiraSeed::sample();
+    small.agile_disabled = true;
+    tracker.seed_jira(small);
+    me.press("Refresh");
+    me.sees_no("Not all issues are shown");
+});

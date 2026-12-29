@@ -16,6 +16,7 @@ use gpui_kit::{App, IntoElement, Pixels, RenderOnce, SharedString, Window};
 
 pub use mist::{Mist, Over, mist};
 use scene::Scene;
+pub use scene::retry_picture;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Ground {

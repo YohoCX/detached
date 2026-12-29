@@ -201,3 +201,52 @@ fn narrowing_during_a_tour_keeps_the_saved_menu_state_and_background_tour_keeps_
     common::settle(&me.cx);
     me.sees("Appearance");
 }
+
+#[test]
+fn cancelling_add_on_first_start_or_home_does_not_yank_back_later() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let id = api::get_settings(&sb.state).workspaces[0].id.clone();
+        api::remove_workspace(&sb.state, id).unwrap();
+    });
+    me.cx.cx.update(detached_app::today::welcome);
+    me.sees("What Detached works with");
+    me.press_by("An agent", "Add");
+    me.sees("Add repositories");
+    me.key("escape");
+    me.sees_no("Add repositories");
+
+    // Adding a repository later must stay on Repositories, not jump back to First start.
+    let api_repo = common::repo(&me.sb, "api");
+    me.press("Add");
+    me.press("Choose…");
+    me.picks_file(api_repo);
+    me.press("Add 1");
+    me.sees("api");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("What Detached works with"),
+        0,
+        "{}",
+        look.describe()
+    );
+
+    // Same from Home's Add a repository in an empty workspace.
+    me.key("secondary-o");
+    me.press_line("New workspace");
+    me.types("Empty");
+    me.key("enter");
+    me.sees("Add a repository");
+    me.press("Add a repository");
+    me.sees("Add repositories");
+    me.key("escape");
+    me.sees_no("Add repositories");
+
+    let web_repo = common::repo(&me.sb, "web");
+    me.press("Add");
+    me.press("Choose…");
+    me.picks_file(web_repo);
+    me.press("Add 1");
+    me.sees("web");
+    let look = me.stands_still();
+    assert_eq!(look.times("Nothing needs you"), 0, "{}", look.describe());
+}

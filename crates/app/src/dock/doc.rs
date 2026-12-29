@@ -86,7 +86,7 @@ pub trait DocKind {
     /// As `closing`, for a tab that has no view: it was not looked at since the start.
     fn closing_unseen(&self, _: &Doc, _: &ScopeId, _: &mut App) {}
     /// A person gave the tab another name.
-    fn renamed(&self, _: &Doc, _: &mut App) {}
+    fn renamed(&self, _: &Entity<DocTab>, _: Option<String>, _: &mut App) {}
     fn position(&self, _: &AnyView, _: &App) -> Option<ViewPosition> {
         None
     }
@@ -186,11 +186,19 @@ pub(super) struct Saved {
 }
 
 impl DocTab {
-    pub(super) fn scope(&self) -> ScopeId {
+    pub(crate) fn scope(&self) -> ScopeId {
         ScopeId {
             machine: self.machine.clone(),
             workspace: self.workspace.clone().unwrap_or_default(),
         }
+    }
+
+    pub(crate) fn layout_key(&self) -> String {
+        let session = self
+            .session
+            .as_deref()
+            .unwrap_or(detached_core::sessions::MAIN);
+        self.scope().ui_key("session", &[session, "layout"])
     }
 
     pub(super) fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
@@ -444,9 +452,8 @@ impl Panel for DocTab {
         if self.archived {
             return true;
         }
-        let scope = self.scope();
         !super::pinned(cx).contains(&self.doc)
-            && !super::chats::only_chat(&self.doc, &scope, self.session.as_deref(), cx)
+            && !super::chats::only_chat(&self.doc, &self.scope(), self.session.as_deref(), cx)
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {

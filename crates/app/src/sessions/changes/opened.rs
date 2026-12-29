@@ -65,13 +65,19 @@ impl Changes {
             }
             Want::Work(repo) => return self.show_only(repo, From::Base, cx),
         };
+        self.open_doc(doc, cx);
+    }
+
+    pub(super) fn open_doc(&mut self, doc: DiffDoc, cx: &mut Context<Self>) {
         let from = match (&doc.left, &doc.right) {
             (files::Side::Head, _) => From::Commit,
             (_, files::Side::Worktree) => From::Base,
             _ => From::Turn,
         };
         self.from = from;
-        self.only = None;
+        if !self.fixed {
+            self.only = None;
+        }
         self.follow(cx);
         self.pick(Some(doc), false, cx);
     }

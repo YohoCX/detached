@@ -209,3 +209,18 @@ To look at: Claude's `control_cancel_request` frame format comes from its CLI pr
 - Persist paired-device `last_seen` timestamps in `devices/seen.rs` on disconnect (and merge on roster saves) without
   bumping `Stored::revision` (`remote::tests::peer_last_seen_persists_on_disconnect_without_bumping_revision`). To
   look at: an abrupt host crash while a peer is still connected does not run `peer_disconnected`.
+- Update `State.last` in `council::record::State::apply` only while `ended` is none so post-end events do not grow
+  round duration (`council::record::tests::events_after_run_ended_do_not_grow_duration`).
+- Reset `l.last = now` for every running reviewer in `Council::resume` (`live/health.rs`) so prompted reviewers do not
+  stall right after offline recovery
+  (`council::tests::health::offline_recovery_resets_stall_clock_for_prompted_reviewer`).
+- Call `self.schedule(cx)` in `Stage::Merge` (`live/stages.rs`) after adding the merge participant so multi-finding
+  runs start merging at once (`council::tests::health::merge_stage_schedules_immediately_without_waiting_for_tick`).
+- Call `freed(cx, &run.owner, false)` (waking other missions or poking councils) and `look_later` on task-run and
+  `pass` disk errors in `session/plan.rs` and `plan/run.rs`
+  (`session::plan::tests::a_disk_error_frees_other_missions_and_retries_later`). To look at: a persistent disk error
+  retries every 20 s until cleared.
+- Share `ask::always_words(rule, danger)` between `ChatView::permission` and `ask_card`, keeping `Rule` in `ask_item`
+  and checking `said.always`, so danger and exact Always buttons match on every surface
+  (`chat::view::tests::always_words_matches_rule_length_kind_and_danger`,
+  `asks::a_dangerous_always_button_matches_across_chat_home_popup_and_lead`).

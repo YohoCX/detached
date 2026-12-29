@@ -17,6 +17,7 @@ const AGILE_FIELDS: &str =
 const KANBAN_JQL: &str = "statusCategory != Done OR updated >= -14d";
 const AGILE_PAGE: u32 = 50;
 const MAX_PAGES: u32 = 20;
+const FALLBACK_PAGES: u32 = 4;
 
 pub fn boards(
     state: &AppState,
@@ -118,13 +119,16 @@ pub fn board_issues(
             let active = sv["values"].as_array().into_iter().flatten();
             let sprints: Vec<_> = active.filter_map(parse_sprint).collect();
             let mut issues: Vec<JiraIssue> = Vec::new();
+            let mut more = false;
             for sprint in &sprints {
                 // Jira Cloud is to move these addresses to /rest/software/1.0.
                 let path = format!(
                     "/board/{}/sprint/{}/issue?fields={AGILE_FIELDS}",
                     board.id, sprint.id
                 );
-                issues.extend(paginate_agile_issues(&client, &path)?);
+                let (batch, has_more) = paginate_agile_issues(&client, &path)?;
+                more |= has_more;
+                issues.extend(batch);
             }
             let mut seen = HashSet::new();
             issues.retain(|i| seen.insert(i.key.clone()));
@@ -134,26 +138,32 @@ pub fn board_issues(
                 end_date: None,
                 ..all
             });
-            Ok(JiraBoardIssues { sprint, issues })
+            Ok(JiraBoardIssues {
+                sprint,
+                issues,
+                more,
+            })
         }
         JiraBoardType::Kanban => {
             let jql = forge::enc(KANBAN_JQL);
-            let issues = paginate_agile_issues(
+            let (issues, more) = paginate_agile_issues(
                 &client,
                 &format!("/board/{}/issue?jql={jql}&fields={AGILE_FIELDS}", board.id),
             )?;
             Ok(JiraBoardIssues {
                 sprint: None,
                 issues,
+                more,
             })
         }
     }
 }
 
-fn paginate_agile_issues(client: &Client, base_path: &str) -> Result<Vec<JiraIssue>> {
+fn paginate_agile_issues(client: &Client, base_path: &str) -> Result<(Vec<JiraIssue>, bool)> {
     let mut out = Vec::new();
     let mut start_at = 0u32;
-    for _ in 0..MAX_PAGES {
+    let mut more = false;
+    for page in 0..MAX_PAGES {
         let sep = if base_path.contains('?') { '&' } else { '?' };
         let path = format!("{base_path}{sep}startAt={start_at}&maxResults={AGILE_PAGE}");
         let (status, v) = client.agile_call(&path)?;
@@ -167,9 +177,12 @@ fn paginate_agile_issues(client: &Client, base_path: &str) -> Result<Vec<JiraIss
         if items.is_empty() || total.is_some_and(|t| next_start >= t) {
             break;
         }
+        if page + 1 == MAX_PAGES {
+            more = true;
+        }
         start_at = next_start;
     }
-    Ok(out)
+    Ok((out, more))
 }
 
 pub fn fallback_board(
@@ -180,7 +193,8 @@ pub fn fallback_board(
     let mut issues = Vec::new();
     let mut start_at = 0u32;
     let mut token: Option<String> = None;
-    for _ in 0..4 {
+    let mut more = false;
+    for page_ix in 0..FALLBACK_PAGES {
         let page = search(
             state,
             account_id,
@@ -194,17 +208,20 @@ pub fn fallback_board(
         if count == 0 {
             break;
         }
-        if let Some(next_tok) = page.next_page_token {
+        let next_start = start_at.saturating_add(count);
+        let has_next = if let Some(next_tok) = page.next_page_token {
             token = Some(next_tok);
-            start_at = start_at.saturating_add(count);
-        } else if page
-            .total
-            .is_some_and(|total| start_at.saturating_add(count) < total)
-        {
-            start_at = start_at.saturating_add(count);
+            true
         } else {
+            page.total.is_some_and(|total| next_start < total)
+        };
+        if !has_next {
             break;
         }
+        if page_ix + 1 == FALLBACK_PAGES {
+            more = true;
+        }
+        start_at = next_start;
     }
     Ok(JiraBoardData {
         board: None,
@@ -212,6 +229,7 @@ pub fn fallback_board(
         sprint: None,
         issues,
         fallback: true,
+        more,
     })
 }
 
@@ -240,6 +258,7 @@ pub fn load_board(
         sprint: loaded.sprint,
         issues: loaded.issues,
         fallback: false,
+        more: loaded.more,
     })
 }
 

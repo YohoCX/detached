@@ -124,6 +124,7 @@ impl TrackerProvider for JiraTracker<'_> {
             sprint: data.sprint.map(sprint_from_jira),
             issues: data.issues,
             fallback: data.fallback,
+            more: data.more,
         })
     }
 
@@ -245,14 +246,40 @@ impl TrackerProvider for PluginTracker<'_> {
     }
 
     fn board(&self, board: Option<&Board>, fallback_query: &str) -> Result<BoardData> {
+        const FALLBACK_PAGES: usize = 4;
         let Some(board) = board else {
-            let page = self.search(fallback_query, None, 50)?;
+            let mut issues = Vec::new();
+            let mut cursor: Option<String> = None;
+            let mut more = false;
+            for page_ix in 0..FALLBACK_PAGES {
+                let page = self.search(fallback_query, cursor.as_deref(), 50)?;
+                let count = page.issues.len();
+                issues.extend(page.issues);
+                if count == 0 {
+                    break;
+                }
+                let next = page.next_cursor.filter(|c| !c.is_empty());
+                let has_next =
+                    next.is_some() || page.total.is_some_and(|t| issues.len() < t as usize);
+                if !has_next {
+                    break;
+                }
+                if page_ix + 1 == FALLBACK_PAGES
+                    || next.is_none()
+                    || next.as_deref() == cursor.as_deref()
+                {
+                    more = true;
+                    break;
+                }
+                cursor = next;
+            }
             return Ok(BoardData {
                 board: None,
                 columns: fallback_columns(),
                 sprint: None,
-                issues: page.issues,
+                issues,
                 fallback: true,
+                more,
             });
         };
         let v = self.call("tracker/board", json!({ "board": board.id }))?;

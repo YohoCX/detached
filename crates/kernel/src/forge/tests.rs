@@ -301,7 +301,7 @@ fn forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr(cx: &mut Test
                 Interest::new(super::mrs(cx, scope.clone(), path, MrFilter::Open), cx),
                 Interest::new(super::mr(cx, scope.clone(), path, 1), cx),
                 Interest::new(
-                    super::pipelines(cx, scope.clone(), path, Some(1), false),
+                    super::pipelines(cx, scope.clone(), path, Some(1), false, None),
                     cx,
                 ),
             )

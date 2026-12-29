@@ -107,17 +107,53 @@ impl Batch<'_> {
     }
 }
 
-fn log_args(
-    env: &Env,
-    repo: &Path,
-    q: &LogQuery,
-    cancel: &Cancel,
-) -> Result<(Vec<String>, Option<usize>, Option<String>)> {
-    let mut args = vec![
-        "log".into(),
-        "--date-order".into(),
-        format!("--format={LOG_FORMAT}"),
-    ];
+fn is_single_file(env: &Env, repo: &Path, refs: &LogRefs, path: &str) -> bool {
+    if path.is_empty()
+        || path == "."
+        || path.ends_with(['/', '\\'])
+        || path.starts_with(':')
+        || path.contains(['*', '?'])
+    {
+        return false;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(repo.join(path)) {
+        return !meta.is_dir();
+    }
+    let rev = match refs {
+        LogRefs::Branch { name } => name.as_str(),
+        _ => "HEAD",
+    };
+    let Ok(rev) = arg(rev) else {
+        return false;
+    };
+    out(
+        env,
+        repo,
+        &["cat-file", "-t", &format!("{rev}:{path}")],
+        Kind::Read,
+    )
+    .map(|t| t.trim() != "tree")
+    .unwrap_or(true)
+}
+
+struct LogArgs {
+    args: Vec<String>,
+    head: Option<usize>,
+    hash: Option<String>,
+    graph: bool,
+}
+
+fn log_args(env: &Env, repo: &Path, q: &LogQuery, cancel: &Cancel) -> Result<LogArgs> {
+    let ranged = matches!(&q.refs, LogRefs::Lines { .. });
+    let follow = !ranged
+        && q.path
+            .as_deref()
+            .is_some_and(|p| is_single_file(env, repo, &q.refs, p));
+    let mut args = vec!["log".into()];
+    if !follow {
+        args.push("--date-order".into());
+    }
+    args.push(format!("--format={LOG_FORMAT}"));
     let head = match &q.refs {
         LogRefs::All => {
             args.extend(["--branches", "--remotes", "--tags"].map(Into::into));
@@ -183,7 +219,6 @@ fn log_args(
     if head.is_some() {
         args.push("HEAD".into());
     }
-    let ranged = matches!(&q.refs, LogRefs::Lines { .. });
     let text = q.text.as_deref().filter(|t| !ranged && !t.is_empty());
     let author = q.author.as_deref().filter(|a| !ranged && !a.is_empty());
     // Hex text is taken as a hash only, even when it is also a word ("defaced").
@@ -197,13 +232,20 @@ fn log_args(
         args.extend(["-F".into(), format!("--author={a}")]);
     }
     if !ranged {
-        if q.path.is_some() {
+        if follow {
+            args.push("--follow".into());
+        } else if q.path.is_some() {
             args.push("--parents".into());
         }
         args.push("--".into());
         args.extend(q.path.clone());
     }
-    Ok((args, head, hash))
+    Ok(LogArgs {
+        args,
+        head,
+        hash,
+        graph: !ranged && !follow && text.is_none() && author.is_none(),
+    })
 }
 
 /// Whether the cap cut the history short.
@@ -227,15 +269,11 @@ fn stream_with(
     (cap, flush_after): (usize, Duration),
     emit: &(dyn Fn(LogEvent) + Sync),
 ) -> Result<bool> {
-    let (args, head, hash) = log_args(env, repo, q, cancel)?;
-    let ranged = matches!(&q.refs, LogRefs::Lines { .. });
-    let text = q.text.as_deref().filter(|t| !ranged && !t.is_empty());
-    let author = q.author.as_deref().filter(|a| !ranged && !a.is_empty());
-    let graph = (!ranged && text.is_none() && author.is_none()).then(Graph::default);
+    let spec = log_args(env, repo, q, cancel)?;
     let st = Mutex::new(Batch {
         query_id,
-        hash,
-        graph,
+        hash: spec.hash,
+        graph: spec.graph.then(Graph::default),
         rows: Vec::new(),
         read: 0,
         cap,
@@ -247,7 +285,7 @@ fn stream_with(
     });
     let on_line = |l: &[u8]| st.lock().unwrap().push(l);
     let on_tick = || st.lock().unwrap().flush_if_due();
-    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
     let run_log = |args: &[&str]| -> Result<()> {
         let opts = Opts {
             cancel: Some(cancel),
@@ -269,7 +307,7 @@ fn stream_with(
             }
             Err(err)
         };
-        let Some(head) = head.filter(|_| !cancel.load(Ordering::SeqCst)) else {
+        let Some(head) = spec.head.filter(|_| !cancel.load(Ordering::SeqCst)) else {
             return flush_err(error);
         };
         let unborn = out(

@@ -257,25 +257,68 @@ impl Earlier {
     fn read(&self, core: &AppState) -> Result<String> {
         let updates =
             session::read_whole_transcript(core, provider(&self.provider)?, &self.repo, &self.id)?;
-        let mut text = format!("# {}\n\nIt was in {}.\n", self.title, self.repo);
-        for item in session::messages(updates) {
-            text += &match item {
-                Item::User(_) if item.own_line().is_some() => continue,
-                Item::User(words) => format!("\n## The person\n\n{words}\n"),
-                Item::Attached(files) => {
-                    let names: Vec<_> = files.into_iter().map(|file| file.name).collect();
-                    format!("\n- Attached: {}\n", names.join(", "))
-                }
-                Item::Text(words) => format!("\n## The agent\n\n{words}\n"),
-                Item::Note(line) => format!("\n---\n\n{line}\n"),
-                Item::Tool(tool) => {
-                    format!("\n- {}\n", tool.title.or(tool.kind).unwrap_or_default())
-                }
-                _ => continue,
-            };
-        }
-        Ok(text)
+        Ok(format_earlier(
+            &self.title,
+            &self.repo,
+            session::messages(updates),
+            TEXT_MAX,
+        ))
     }
+}
+
+fn format_earlier(title: &str, repo: &str, items: Vec<Item>, limit: usize) -> String {
+    let head = format!("# {title}\n\nIt was in {repo}.\n");
+    let parts: Vec<String> = items
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::User(_) if item.own_line().is_some() => None,
+            Item::User(words) => Some(format!("\n## The person\n\n{words}\n")),
+            Item::Attached(files) => {
+                let names: Vec<_> = files.into_iter().map(|file| file.name).collect();
+                Some(format!("\n- Attached: {}\n", names.join(", ")))
+            }
+            Item::Text(words) => Some(format!("\n## The agent\n\n{words}\n")),
+            Item::Note(line) => Some(format!("\n---\n\n{line}\n")),
+            Item::Tool(tool) => Some(format!(
+                "\n- {}\n",
+                tool.title.or(tool.kind).unwrap_or_default()
+            )),
+            _ => None,
+        })
+        .collect();
+    let total = head.len() + parts.iter().map(String::len).sum::<usize>();
+    if total <= limit {
+        return std::iter::once(head).chain(parts).collect();
+    }
+    let notice = "\nEarlier messages were left out to keep this file short.\n";
+    let room = limit.saturating_sub(head.len() + notice.len());
+    let mut used = 0;
+    let mut keep = parts.len();
+    for (i, part) in parts.iter().enumerate().rev() {
+        if used + part.len() > room {
+            break;
+        }
+        used += part.len();
+        keep = i;
+    }
+    let mut text = head;
+    text.push_str(notice);
+    if keep == parts.len() {
+        if let Some(last) = parts.last()
+            && room > 0
+        {
+            let mut at = last.len().saturating_sub(room);
+            while !last.is_char_boundary(at) {
+                at += 1;
+            }
+            text.push_str(&last[at..]);
+        }
+    } else {
+        for part in &parts[keep..] {
+            text.push_str(part);
+        }
+    }
+    text
 }
 
 /// None when the conversation's folder is gone.
@@ -494,4 +537,28 @@ fn opened(chat: &Entity<Chat>, scope: &ScopeId, workset: String, cx: &App) -> Re
         workset,
         id: chat.id().into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn earlier_handover_keeps_the_newest_messages_within_its_limit() {
+        let items = vec![
+            Item::User("older".into()),
+            Item::Note("The conversation was compacted here".into()),
+            Item::User("recent".into()),
+            Item::Text("latest answer".into()),
+        ];
+        let full = format_earlier("Chat", "/repo", items.clone(), 10_000);
+        assert!(full.contains("older") && full.contains("compacted") && full.contains("latest"));
+        assert!(!full.contains("Earlier messages were left out"));
+
+        let capped = format_earlier("Chat", "/repo", items, 135);
+        assert!(capped.len() <= 135, "{}", capped.len());
+        assert!(capped.contains("Earlier messages were left out"));
+        assert!(capped.contains("recent") && capped.contains("latest answer"));
+        assert!(!capped.contains("older"));
+    }
 }

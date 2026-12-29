@@ -17,11 +17,13 @@ use kernel::nav;
 use kernel::resource::{Interest, Known};
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::basis::{Icon, column, divider, filter_keys, list, list_keys, row, scroll, tiny, title};
+use kit::basis::{
+    Icon, column, divider, filter_keys, list, list_keys, row, scroll, small, tiny, title,
+};
 use kit::controls::{
     Button, FieldEvent, FieldState, button, icon_button, search, select, tag, tip,
 };
-use kit::patterns::{Empty, ListRow, banner, empty, list_row};
+use kit::patterns::{ListRow, banner, empty, list_row};
 use kit::tokens::{height, space, width};
 
 use super::api::{mark_said, state};
@@ -67,8 +69,18 @@ fn joined(parts: [Option<String>; 4]) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-fn nothing(why: Empty) -> AnyElement {
+fn nothing(why: impl IntoElement) -> AnyElement {
     scroll("mrs.empty", framed(why).pb(space::XL)).into_any_element()
+}
+
+fn web_list_url(mr: &MergeRequest) -> Option<String> {
+    if let Some((base, _)) = mr.web_url.rsplit_once("/-/merge_requests/") {
+        return Some(format!("{base}/-/merge_requests"));
+    }
+    if let Some((base, _)) = mr.web_url.rsplit_once("/pull/") {
+        return Some(format!("{base}/pulls"));
+    }
+    None
 }
 
 fn mr_footer(text: SharedString, cx: &App) -> impl IntoElement + use<> {
@@ -128,6 +140,7 @@ struct MrCache {
     items: MrItems,
     stale_error: Option<String>,
     cut: bool,
+    web: Option<String>,
 }
 
 /// Merge requests for one repo or all session repos. Search and filter reset on remount.
@@ -415,10 +428,19 @@ impl MrList {
 
     /// What the repos have, newest first over several, or why there is nothing; and the error of
     /// a refresh that left the older ones.
-    fn collect_mrs(&self, cx: &App) -> (Result<Vec<RepoMr<'_>>, MrItems>, Option<String>, bool) {
+    fn collect_mrs(
+        &self,
+        cx: &App,
+    ) -> (
+        Result<Vec<RepoMr<'_>>, MrItems>,
+        Option<String>,
+        bool,
+        Option<String>,
+    ) {
         let w = Workspace::get(cx);
         let mut mrs = vec![];
         let mut cut = false;
+        let mut cut_webs = vec![];
         let lists = self.repos.iter().map(|repo| {
             let known = self.mrs.get(repo).map(|mrs| mrs.read(cx).known());
             let list = match known.unwrap_or(Known::Reading) {
@@ -426,7 +448,12 @@ impl MrList {
                 known => Ok(known),
             };
             if let Ok(Known::Is(Listed::Mrs(list), _)) = &list {
-                cut |= list.len() >= detached_core::forge::LIST;
+                if list.len() >= detached_core::forge::LIST {
+                    cut = true;
+                    if let Some(url) = list.first().and_then(web_list_url) {
+                        cut_webs.push(url);
+                    }
+                }
                 mrs.extend(list.iter().map(|mr| (repo.as_str(), mr.clone())));
             }
             (repo.clone(), w.name_of(repo).to_owned(), list)
@@ -435,10 +462,11 @@ impl MrList {
         if self.repos.len() > 1 {
             mrs.sort_by_key(|(_, mr)| Reverse((mr.updated, mr.number)));
         }
+        let web = (cut_webs.len() == 1).then(|| cut_webs.remove(0));
         match (mrs.is_empty(), &why) {
-            (false, _) => (Ok(mrs), told, cut),
-            (_, Bare::Empty) => (Err(MrItems::Bare(why)), told, false),
-            _ => (Err(MrItems::Bare(why)), None, false),
+            (false, _) => (Ok(mrs), told, cut, web),
+            (_, Bare::Empty) => (Err(MrItems::Bare(why)), told, false, None),
+            _ => (Err(MrItems::Bare(why)), None, false, None),
         }
     }
 
@@ -449,14 +477,16 @@ impl MrList {
                 items: MrItems::NoRepo,
                 stale_error: None,
                 cut: false,
+                web: None,
             };
         }
-        let (found, stale_error, cut) = self.collect_mrs(cx);
+        let (found, stale_error, cut, web) = self.collect_mrs(cx);
         MrCache {
             items: found.map_or_else(|why| why, |mrs| self.matching(&mrs, &query, cx)),
             query,
             stale_error,
             cut,
+            web,
         }
     }
 
@@ -552,7 +582,7 @@ impl MrList {
         button("mrs.retry", "Try again").on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
     }
 
-    fn no_match(&self) -> Empty {
+    fn no_match(&self, cut: bool, web: Option<String>) -> AnyElement {
         let query = self.query.clone();
         let clear = button("mrs.clear", "Clear search")
             .quiet()
@@ -562,9 +592,30 @@ impl MrList {
                     query.focus(window, cx);
                 });
             });
-        empty("No merge requests match")
+        if !cut {
+            return empty("No merge requests match")
+                .id("mrs.note")
+                .button(clear)
+                .into_any_element();
+        }
+        let text = "No merge requests match. Only the 50 changed last were searched.";
+        let open = web.map(|url| {
+            button("mrs.web", "Open on the web")
+                .on_click(move |_, _, cx| crate::util::open_link(&url, cx))
+        });
+        let acts = row().gap(space::XS).children(open).child(clear);
+        column()
             .id("mrs.note")
-            .button(clear)
+            .test_support()
+            .aria_label(text)
+            .w_full()
+            .items_center()
+            .text_center()
+            .p(space::XL)
+            .gap(space::MD)
+            .child(small(text).dim().wraps())
+            .child(acts)
+            .into_any_element()
     }
 
     fn render_rows(
@@ -655,9 +706,14 @@ impl Render for MrList {
             Some(Doc::Mr { repo, number }) => Some((repo.clone(), *number)),
             _ => None,
         };
-        let (items, stale_error, cut) = {
+        let (items, stale_error, cut, web) = {
             let cache = self.ensure_cache(cx);
-            (cache.items.clone(), cache.stale_error.clone(), cache.cut)
+            (
+                cache.items.clone(),
+                cache.stale_error.clone(),
+                cache.cut,
+                cache.web.clone(),
+            )
         };
         let show_controls = !matches!(
             items,
@@ -692,7 +748,7 @@ impl Render for MrList {
                         .id("mrs.note"),
                 )
             }
-            MrItems::NoMatch => nothing(self.no_match()),
+            MrItems::NoMatch => nothing(self.no_match(cut, web)),
         };
         let stale = stale_error.map(|error| {
             let act = super::error_action("mrs.stale.accounts", &error, Self::retry(cx));

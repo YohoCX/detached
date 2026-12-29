@@ -243,9 +243,18 @@ impl Repository {
         let info = w.repos().iter().find(|r| *r.path == *self.path);
         let read_only = info.is_some_and(|r| r.read_only);
         let status = Repo::get(cx, &self.path).and_then(Repo::status);
-        let branch = status.and_then(|s| s.branch.clone());
-        let branch = branch.unwrap_or_else(|| "No branch".into());
         let (path, of) = (self.path.clone(), self.path.clone());
+        let branch = status.filter(|_| !broken).map(|s| {
+            let label = s.branch.clone().unwrap_or_else(|| "No branch".into());
+            button("repository.branch", label)
+                .icon(Icon::Branch)
+                .opens()
+                .shrinks(width::letters(32))
+                .disabled(read_only)
+                .on_click(move |_, w, cx| {
+                    branches::open_for(Intent::Checkout, Some(path.to_string()), w, cx);
+                })
+        });
         let start = self.path.to_string();
         let more = icon_button("repository.more", Icon::More, "More");
         // The state gives way first, then the name: a branch is short or cut at its most.
@@ -264,16 +273,7 @@ impl Repository {
                     .tooltip(tip(self.path.clone()))
                     .child(title(w.name_of(&self.path).to_owned())),
             )
-            .children((!broken).then(|| {
-                button("repository.branch", branch)
-                    .icon(Icon::Branch)
-                    .opens()
-                    .shrinks(width::letters(32))
-                    .disabled(read_only || status.is_none())
-                    .on_click(move |_, w, cx| {
-                        branches::open_for(Intent::Checkout, Some(path.to_string()), w, cx);
-                    })
-            }))
+            .children(branch)
             .children(list::state_of(&self.path, cx).map(|state| {
                 div()
                     .id("repository.state")

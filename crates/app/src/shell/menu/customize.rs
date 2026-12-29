@@ -78,6 +78,8 @@ pub(super) fn draw(entries: Entries, focus: &FocusHandle, cx: &App) -> impl Into
         .key_context(CONTEXT)
         .track_focus(focus)
         .on_action(|_: &Done, w, cx| finish(w, cx))
+        .on_action(|_: &Up, _, _| {})
+        .on_action(|_: &Down, _, _| {})
         .children(entries.home.map(Entry::row))
         .children(shown)
         .children(behind)

@@ -1380,3 +1380,53 @@ fn board_issues_omit_description_and_comments_while_get_issue_reads_them() {
     assert_eq!(full.comments.len(), 1);
     assert!(full.comments[0].body.contains("staging"));
 }
+
+#[test]
+fn board_reports_more_when_a_limit_is_reached() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let make_seed = |count: usize, jql_only: bool, agile_disabled: bool| {
+        let mut seed = detached_forge_fake::JiraSeed::sample();
+        seed.cloud_search_jql_only = jql_only;
+        seed.agile_disabled = agile_disabled;
+        seed.issues.truncate(1);
+        seed.issues[0].status = "To Do".into();
+        seed.issues[0].status_id = "1".into();
+        seed.issues[0].status_category = "new".into();
+        let mut keys = vec![seed.issues[0].key.clone()];
+        for n in 1..count {
+            let mut more = seed.issues[0].clone();
+            more.key = format!("DET-{}", 1000 + n);
+            keys.push(more.key.clone());
+            seed.issues.push(more);
+        }
+        seed.boards[0].sprints[0].issue_keys = keys;
+        seed
+    };
+
+    let cloud = save_cloud(&sb, &forge, "jira-cloud-token");
+
+    // Fallback board (4 pages = 200): exact fit sets more = false, over 200 sets more = true.
+    forge.seed_jira(make_seed(200, false, true));
+    let exact = load_board(&sb.state, Some(&cloud.id), None, "").unwrap();
+    assert_eq!(exact.issues.len(), 200);
+    assert!(!exact.more);
+
+    forge.seed_jira(make_seed(205, false, true));
+    let cut = load_board(&sb.state, Some(&cloud.id), None, "").unwrap();
+    assert_eq!(cut.issues.len(), 200);
+    assert!(cut.more);
+
+    // Cursor-paged Cloud /search/jql fallback also sets more = true past 200.
+    forge.seed_jira(make_seed(205, true, true));
+    let cut_jql = load_board(&sb.state, Some(&cloud.id), None, "").unwrap();
+    assert_eq!(cut_jql.issues.len(), 200);
+    assert!(cut_jql.more);
+
+    // Agile board (20 pages = 1000): over 1000 sets more = true.
+    forge.seed_jira(make_seed(1005, false, false));
+    let board = &boards(&sb.state, Some(&cloud.id), Some("DET")).unwrap()[0];
+    let agile = load_board(&sb.state, Some(&cloud.id), Some(board), "").unwrap();
+    assert_eq!(agile.issues.len(), 1000);
+    assert!(agile.more);
+}

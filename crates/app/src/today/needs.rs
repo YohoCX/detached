@@ -85,9 +85,9 @@ impl Need {
     }
 
     /// Shows it where it waits, in another workspace or on another machine too.
-    pub(crate) fn open(&self, cx: &mut App) {
+    pub(crate) fn open(&self, window: Option<&Window>, cx: &mut App) {
         let stuck = match &self.what {
-            What::Entry(entry) => return waiting::open(entry, cx),
+            What::Entry(entry) => return waiting::open(entry, window, cx),
             What::Stuck(stuck) => stuck,
         };
         let Some((scope, id)) = &self.of else { return };
@@ -133,7 +133,7 @@ pub(crate) fn next(window: &mut Window, cx: &mut App) {
         id: need.key.clone(),
         at,
     }));
-    need.open(cx);
+    need.open(Some(window), cx);
 }
 
 pub(crate) fn count(cx: &App) -> usize {
