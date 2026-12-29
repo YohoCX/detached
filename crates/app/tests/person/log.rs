@@ -305,6 +305,41 @@ everywhere!(a_repository_without_commits_or_a_page_says_so, |place| {
     me.sees("No web page is known for this repository");
 });
 
+everywhere!(the_log_updates_when_another_branch_advances, |place| {
+    let mut wt = PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        let api = seed(sb);
+        sb.git(&api, &["push", "-q", "origin", "cap"]);
+        sb.git(&api, &["fetch", "-q"]);
+        wt = sb.path("cap-wt");
+        let at = wt.display().to_string();
+        sb.git(&api, &["worktree", "add", "-q", &at, "cap"]);
+        let peer = sb.path("peer");
+        let bare = sb.path("api.git").display().to_string();
+        sb.git(
+            sb.dir.path(),
+            &["clone", "-q", &bare, &peer.display().to_string()],
+        );
+        sb.git(&peer, &["checkout", "-q", "cap"]);
+        sb.git(
+            &peer,
+            &["commit", "-q", "--allow-empty", "-m", "Fetched on cap"],
+        );
+        sb.git(&peer, &["push", "-q", "origin", "cap"]);
+    });
+    opens(me);
+    me.sees("Cap the delay");
+    me.orders("Fetch");
+    me.sees("Fetched on cap");
+    me.press("All branches");
+    me.press_line("cap");
+    me.sb.git(
+        &wt,
+        &["commit", "-q", "--allow-empty", "-m", "Worktree on cap"],
+    );
+    me.sees("Worktree on cap");
+});
+
 #[test]
 fn quick_look_keeps_inline_keys_and_steps_by_identity() {
     let me = &mut Person::at(Place::Here, |sb| _ = seed(sb));

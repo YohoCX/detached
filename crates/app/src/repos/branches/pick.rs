@@ -80,7 +80,7 @@ impl Revision {
     }
 }
 
-type Names = Box<dyn Fn(&Branches, &App) -> Vec<String>>;
+type Groups = Box<dyn Fn(&Branches, &App) -> Vec<(&'static str, Vec<(String, String)>)>>;
 type OnPick = Rc<dyn Fn(Chosen, &mut Window, &mut App)>;
 
 pub(crate) struct BranchPick {
@@ -88,7 +88,7 @@ pub(crate) struct BranchPick {
     find: SharedString,
     scope: Scope,
     repo: Option<String>,
-    names: Names,
+    groups: Groups,
     own: Vec<&'static str>,
     here: Option<Chosen>,
     other: bool,
@@ -109,7 +109,10 @@ pub(crate) fn branch_pick(
         find: "Find a branch".into(),
         scope: scope.clone(),
         repo: repo.map(String::from),
-        names: Box::new(names),
+        groups: Box::new(move |b, cx| {
+            let items = names(b, cx).into_iter().map(|n| (n.clone(), n)).collect();
+            vec![("Branches", items)]
+        }),
         own: Vec::new(),
         here: None,
         other: false,
@@ -119,6 +122,15 @@ pub(crate) fn branch_pick(
 }
 
 impl BranchPick {
+    /// Lists branches under named heads, each entry as `(label, value)`.
+    pub fn grouped(
+        mut self,
+        groups: impl Fn(&Branches, &App) -> Vec<(&'static str, Vec<(String, String)>)> + 'static,
+    ) -> Self {
+        self.groups = Box::new(groups);
+        self
+    }
+
     /// Lines before the branches.
     pub fn own<const N: usize>(mut self, lines: [&'static str; N]) -> Self {
         self.own = lines.to_vec();
@@ -223,29 +235,70 @@ impl BranchPick {
             let line = if self.stays { line.stays() } else { line };
             line.on_pick(move |window, cx| on_pick(to.clone(), window, cx))
         };
-        let own = self.own.iter().enumerate();
-        let own = own.map(|(n, line)| (line.to_string(), Chosen::Own(n)));
+        let own: Vec<_> = self
+            .own
+            .iter()
+            .enumerate()
+            .map(|(n, line)| (line.to_string(), Chosen::Own(n)))
+            .collect();
         let read = source.and_then(|source| source.value.as_ref());
-        let mut names = read.map(|b| (self.names)(b, cx)).unwrap_or_default();
-        if let (Some(Chosen::Branch(here)), Some(_)) = (&self.here, &self.revision)
-            && !names.contains(here)
-        {
-            names.insert(0, here.clone());
-        }
-        let names = names.into_iter();
-        let names = names.map(|name| (name.clone(), Chosen::Branch(name)));
+        let mut sections = read.map(|b| (self.groups)(b, cx)).unwrap_or_default();
+        let missing_here = match &self.here {
+            Some(Chosen::Branch(here))
+                if !here.is_empty()
+                    && !sections
+                        .iter()
+                        .any(|(_, items)| items.iter().any(|(_, v)| v == here)) =>
+            {
+                let label = here.trim_start_matches("refs/remotes/").to_owned();
+                Some((label, Chosen::Branch(here.clone())))
+            }
+            _ => None,
+        };
         let error = source.and_then(|source| source.error.as_deref());
-        let head = match (error, read) {
+        let status = match (error, read) {
             (Some(e), _) => Some(error_summary(e)),
             (None, None) => source.map(|_| "Reading the branches…".into()),
-            _ => (typed.is_empty() && !self.own.is_empty()).then(|| "Branches".into()),
+            _ => None,
         };
-        let head = head.map(group);
         if typed.is_empty() {
             let line = |(label, to)| one(label, to, vec![]);
-            return own.map(line).chain(head).chain(names.map(line)).collect();
+            let mut out: Vec<_> = own.into_iter().map(&line).collect();
+            if let Some(status) = status {
+                out.push(group(status));
+                if let Some(here) = missing_here {
+                    out.push(line(here));
+                }
+                return out;
+            }
+            if let Some(here) = missing_here {
+                let entry = (here.0, here.1.name());
+                match sections.first_mut() {
+                    Some((_, items)) => items.insert(0, entry),
+                    None => sections.push(("Branches", vec![entry])),
+                }
+            }
+            let heads = sections.len() > 1 || !self.own.is_empty();
+            for (head, items) in sections {
+                if items.is_empty() {
+                    continue;
+                }
+                if heads {
+                    out.push(group(head));
+                }
+                out.extend(
+                    items
+                        .into_iter()
+                        .map(|(label, value)| line((label, Chosen::Branch(value)))),
+                );
+            }
+            return out;
         }
-        let all: Vec<_> = own.chain(names).collect();
+        let entries = sections
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .map(|(label, value)| (label, Chosen::Branch(value)));
+        let all: Vec<_> = own.into_iter().chain(missing_here).chain(entries).collect();
         let mut found = fuzzy::filter(&all, typed, |(label, _)| label);
         found.sort_by_key(|hit| hit.item.0 != typed);
         let found = found.into_iter().map(|hit| {
@@ -264,7 +317,11 @@ impl BranchPick {
             let line = one(label, Chosen::Other(typed.to_owned()), vec![]);
             line.aside(off.clone()).off(off)
         });
-        found.chain(new).chain(revision).chain(head).collect()
+        found
+            .chain(new)
+            .chain(revision)
+            .chain(status.map(group))
+            .collect()
     }
 }
 

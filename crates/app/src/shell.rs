@@ -195,8 +195,19 @@ pub fn window_options(cx: &mut App) -> WindowOptions {
     }
 }
 
-/// Opens the windows that were open last; the kernel must be booted.
+/// Opens the windows that were open last and checks for an unshown crash report.
 pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
+    let front = open_windows(cx)?;
+    kernel::crash::check(cx).detach();
+    Ok(front)
+}
+
+/// Opens the windows for a `--smoke` run without consuming a pending crash notice.
+pub fn open_smoke(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
+    open_windows(cx)
+}
+
+fn open_windows(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
     let last = workspace::last(cx);
     let front = open_one(cx)?;
     // One alone comes back to this computer.

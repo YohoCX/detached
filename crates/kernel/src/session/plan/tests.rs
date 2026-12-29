@@ -914,3 +914,465 @@ fn a_plan_that_ran_at_the_update_stops_in_the_list_and_its_lead_hears_of_it(
     m.until(2, TaskState::Done, cx);
     assert!(m.has("w.txt"));
 }
+
+#[gpui::test]
+fn a_moved_or_replaced_lead_receives_questions_from_running_tasks(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let first = m.chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let ask1 = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    let ask2 = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Left or right?"}}));
+    m.track(
+        json!({"items": [
+            item("One", "a.txt", &format!("wait go1; {ask1}")),
+            item("Two", "b.txt", &format!("wait go2; {ask2}")),
+        ]}),
+        cx,
+    );
+    let worker_of = |task: u32, cx: &App| {
+        let run = plans(cx).runs.get(&(m.owner.1.clone(), task))?;
+        let worker = run.worker.as_ref()?.upgrade()?;
+        worker.read(cx).turn_at().is_some().then_some(worker)
+    };
+    wait_until(cx, |cx| {
+        worker_of(1, cx).is_some() && worker_of(2, cx).is_some()
+    });
+    let w2 = cx.read(|cx| worker_of(2, cx).unwrap());
+
+    let moved = "lead-moved".to_owned();
+    let (renamed, shifted) = cx.update(|cx| {
+        let renamed = inbox::rename(cx, first.clone(), moved.clone());
+        let shifted = m.chat.update(cx, |s, cx| {
+            s.id = Some(moved.clone());
+            let shifted = lead_moved(cx, s, first.clone());
+            s.id = Some(first.clone());
+            shifted
+        });
+        (renamed, shifted)
+    });
+    cx.executor().allow_parking();
+    cx.foreground_executor().block_test(renamed).unwrap();
+    cx.foreground_executor().block_test(shifted).unwrap();
+    m.release("go1");
+    wait_until(cx, |_| {
+        m.task(1).why.as_deref() == Some("Asked the lead: Red or blue?")
+    });
+    wait_until(cx, |cx| {
+        let messages = inbox::Messages::get(cx);
+        [&moved, &first].iter().any(|id| {
+            messages
+                .inbox(id)
+                .iter()
+                .any(|msg| msg.text.contains("Red or blue?"))
+        })
+    });
+    cx.read(|cx| {
+        let messages = inbox::Messages::get(cx);
+        assert!(
+            messages
+                .inbox(&moved)
+                .iter()
+                .any(|msg| msg.text.contains("Red or blue?")),
+            "moved lead missed question; old inbox: {:?}",
+            messages.inbox(&first)
+        );
+        assert!(messages.inbox(&first).is_empty());
+    });
+
+    let root = sessions::chat_root(&m.f.core, &m.owner.0, &m.owner.1).unwrap();
+    let mut spec = Spec::new(&CLAUDE, root.join("chat").to_str().unwrap(), Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let chat2 = cx.update(|cx| Session::open_in_workset(spec, None, vec![], m.owner.clone(), cx));
+    wait_until(cx, |cx| chat2.read(cx).state == State::Idle);
+    let second = chat2.read_with(cx, |s, _| s.id.clone().unwrap());
+    if !m.list().news.is_empty() {
+        turn(&chat2, "hello", cx);
+    }
+    let take = json!({"action": "track", "args": {"goal": "Taken over"}});
+    turn(&chat2, &act_prompt(&take), cx);
+    wait_until(cx, |cx| {
+        m.list().lead.as_ref().map(|l| l.id.as_str()) == Some(second.as_str())
+            && plans(cx).passes.is_empty()
+    });
+    assert_eq!(
+        cx.read(|cx| lead_of(cx, w2.entity_id())).as_deref(),
+        Some(second.as_str())
+    );
+    m.release("go2");
+    wait_until(cx, |_| {
+        m.task(2).why.as_deref() == Some("Asked the lead: Left or right?")
+    });
+    wait_until(cx, |cx| {
+        let messages = inbox::Messages::get(cx);
+        [&second, &moved, &first].iter().any(|id| {
+            messages
+                .inbox(id)
+                .iter()
+                .any(|msg| msg.text.contains("Left or right?"))
+        })
+    });
+    cx.read(|cx| {
+        let messages = inbox::Messages::get(cx);
+        assert!(
+            messages
+                .inbox(&second)
+                .iter()
+                .any(|msg| msg.text.contains("Left or right?")),
+            "second lead missed question; moved: {:?}, first: {:?}",
+            messages.inbox(&moved),
+            messages.inbox(&first)
+        );
+    });
+    cx.update(|cx| halt_mission(cx, &m.owner.1));
+    m.idle(cx);
+}
+
+#[gpui::test]
+fn stopping_a_starting_or_retrying_worker_succeeds_and_halts_it(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let fake_cfg = m.f.dir.path().join("claude-config/fake.json");
+    std::fs::write(&fake_cfg, r#"{"init_wait":"init-go"}"#).unwrap();
+    m.track(
+        json!({"items": [item("Blocked", "a.txt", "write a.txt a; commit a; report-step Done")]}),
+        cx,
+    );
+    let starting = |cx: &App| {
+        super::super::all(cx).find(|s| {
+            let s = s.read(cx);
+            s.is_worker() && s.state == State::Starting
+        })
+    };
+    wait_until(cx, |cx| starting(cx).is_some());
+    let worker = cx.read(starting).unwrap();
+    assert!(worker.read_with(cx, |s, _| s.id.is_none()));
+    let entry = worker.read_with(cx, |s, _| s.entry_id().to_owned());
+    let stopped = cx.update(|cx| Scope::local(m.owner.0.clone()).stop_agent(cx, entry));
+    cx.executor().allow_parking();
+    cx.foreground_executor().block_test(stopped).unwrap();
+    m.release("init-go");
+    let _ = std::fs::remove_file(&fake_cfg);
+    m.idle(cx);
+    assert!(m.list().paused);
+    assert_eq!(m.task(1).state, TaskState::Next);
+    assert_eq!(m.task(1).run.as_ref().map_or(0, |r| r.attempts), 0);
+    assert!(!m.has("a.txt"));
+
+    if !m.list().news.is_empty() {
+        turn(&m.chat, "hello", cx);
+    }
+    let work = json!({"action": "work", "args": {
+        "repo": m.home,
+        "brief": "fake: wait crash-go; die"
+    }});
+    let reply = turn(&m.chat, &act_prompt(&work), cx);
+    let worker_id = serde_json::from_str::<Value>(&reply).unwrap()["worker"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let by_id = |cx: &App| {
+        super::super::all(cx).find(|s| s.read(cx).id.as_deref() == Some(worker_id.as_str()))
+    };
+    wait_until(cx, |cx| {
+        by_id(cx).is_some_and(|s| s.read(cx).turn_at().is_some())
+    });
+    let worker = cx.read(by_id).unwrap();
+    m.release("crash-go");
+    wait_until(cx, |cx| {
+        let s = worker.read(cx);
+        matches!(s.state, State::Ended(super::super::End::Crashed(_)))
+            && s.busy()
+            && !s.is_working()
+    });
+    let entry = worker.read_with(cx, |s, _| s.entry_id().to_owned());
+    let stopped = cx.update(|cx| Scope::local(m.owner.0.clone()).stop_agent(cx, entry));
+    cx.foreground_executor().block_test(stopped).unwrap();
+    assert!(!worker.read_with(cx, |s, _| s.busy()));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(20));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| {
+            super::super::all(cx)
+                .filter(|s| s.read(cx).id.as_deref() == Some(worker_id.as_str()))
+                .count()
+        }),
+        1
+    );
+}
+
+#[gpui::test]
+fn landing_a_task_into_local_main_refreshes_the_main_repository(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    tasks::Goes::Main.set(&m.f.core, m.f.repo.clone()).unwrap();
+    assert_eq!(
+        tasks::Goes::of(
+            &m.f.core.get_settings(),
+            (&*m.owner.0, Path::new(&m.f.repo))
+        ),
+        tasks::Goes::Main
+    );
+    let before = cx
+        .read(|cx| {
+            crate::repo::Repo::get(cx, &m.f.repo)
+                .and_then(crate::repo::Repo::status)
+                .and_then(|s| s.head.clone())
+        })
+        .unwrap();
+
+    m.track(
+        json!({"items": [item("Land", "a.txt", "write a.txt a; commit a; report-step Landed")]}),
+        cx,
+    );
+    m.until(1, TaskState::Done, cx);
+    m.idle(cx);
+
+    let head = out(
+        &m.f.core.env(),
+        Path::new(&m.f.repo),
+        &["rev-parse", "HEAD"],
+        Git::Read,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    assert_ne!(head, before);
+    assert!(Path::new(&m.f.repo).join("a.txt").exists());
+    wait_until(cx, |cx| {
+        crate::repo::Repo::get(cx, &m.f.repo)
+            .and_then(crate::repo::Repo::status)
+            .and_then(|s| s.head.as_deref())
+            == Some(head.as_str())
+    });
+}
+
+#[gpui::test]
+fn a_start_now_task_stops_and_archives_cleanly(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    m.edit(Edit::pause(true), cx);
+    m.track(
+        json!({"items": [item("Now", "a.txt", "wait never; report-step Never")]}),
+        cx,
+    );
+    m.edit(Edit::start_now(1), cx);
+    wait_until(cx, |_| m.task(1).by.is_some());
+    assert!(
+        !m.task(1).at_once,
+        "at_once must clear once claimed into Now"
+    );
+    cx.update(|cx| inbox::stop(cx, &m.chat));
+    m.idle(cx);
+    assert!(m.list().paused);
+    assert_eq!(m.task(1).state, TaskState::Next);
+
+    m.edit(Edit::start_now(1), cx);
+    worker_at_work(&m, cx);
+    let scope = Scope::local(m.owner.0.clone());
+    let done = cx.read(|cx| scope.edit_session(cx, EditSession::Archive(m.owner.1.clone())));
+    cx.foreground_executor().block_test(done).unwrap();
+    m.idle(cx);
+    assert_eq!(m.task(1).state, TaskState::Next);
+}
+
+#[gpui::test]
+fn a_stopped_question_asks_the_lead_again_after_go_on(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    let ask = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    m.track(json!({"items": [item("Paint", "paint", &ask)]}), cx);
+    wait_until(cx, |cx| m.woken("Red or blue?", cx) == 1);
+    cx.update(|cx| inbox::stop(cx, &m.chat));
+    m.idle(cx);
+    assert_eq!(m.task(1).state, TaskState::Next);
+
+    m.edit(Edit::pause(false), cx);
+    wait_until(cx, |cx| {
+        m.task(1).state == TaskState::Now && plans(cx).runs.values().any(|c| c.rests)
+    });
+    assert_eq!(
+        m.task(1).why.as_deref(),
+        Some("Asked the lead: Red or blue?")
+    );
+    wait_until(cx, |cx| m.woken("Red or blue?", cx) == 2);
+    m.edit(
+        Edit::tell(
+            1,
+            "fake: write paint blue; commit p; report-step Blue".into(),
+        ),
+        cx,
+    );
+    m.until(1, TaskState::Done, cx);
+    assert!(m.has("paint"));
+}
+
+#[gpui::test]
+fn a_question_in_a_mission_without_a_lead_waits_for_the_owner(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (owner, home) = plan_room(&f, "true", cx);
+    let scope = Scope::local(owner.0.clone());
+    let ask = act_prompt(&json!({"action": "ask_lead", "args": {"question": "Red or blue?"}}));
+    let mut add = Edit::add("Color".into(), TaskState::Next);
+    add.items[0].brief = Some(format!("fake: {ask}"));
+    let done = cx.update(|cx| workset::tasks::edit(cx, scope.clone(), owner.1.clone(), add));
+    cx.foreground_executor().block_test(done).unwrap();
+    let task = || {
+        tasks::list(&f.core, &owner.0, &owner.1)
+            .unwrap()
+            .task(1)
+            .unwrap()
+            .clone()
+    };
+    wait_until(cx, |_| task().why.is_some());
+    assert_eq!(task().state, TaskState::Waiting);
+    assert_eq!(task().why.as_deref(), Some("Red or blue?"));
+    wait_until(cx, |cx| !any(cx) && plans(cx).passes.is_empty());
+    assert!(!cx.read(crate::keep_awake::requested));
+    let answer = Edit::tell(1, "fake: write color red; commit c; report-step Red".into());
+    let done = cx.update(|cx| workset::tasks::edit(cx, scope, owner.1.clone(), answer));
+    cx.foreground_executor().block_test(done).unwrap();
+    wait_until(cx, |_| task().state == TaskState::Done);
+    assert!(Path::new(&home).join("color").exists());
+}
+
+#[gpui::test]
+fn a_waiting_task_starts_once_its_worktree_is_ready_or_mission_resumes(cx: &mut TestAppContext) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks;
+    use detached_core::sessions::Request;
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| {
+        crate::workspace::Workspace::get(cx)
+            .id()
+            .unwrap()
+            .to_string()
+    });
+    let changed = cx.update(|cx| crate::agents::set_council(cx, CouncilStart::Free));
+    assert!(cx.foreground_executor().block_test(changed));
+
+    let (_, set) = sessions::new_mission(&f.core, Some(&ws)).unwrap();
+    let request = Request {
+        repo: f.repo.clone(),
+        branch: "work".into(),
+        base: Some("main".into()),
+    };
+    let set = sessions::begin_add(&f.core, &ws, &set.id, &request).unwrap();
+    let repo = set.members[0].repo.clone();
+    marks::mark_repo(&f.core, &repo).unwrap();
+    let owner = (ws.clone(), set.id.clone());
+    let scope = Scope::local(ws.clone());
+    let task = |id: u32| {
+        tasks::list(&f.core, &owner.0, &owner.1)
+            .unwrap()
+            .task(id)
+            .unwrap()
+            .clone()
+    };
+    let add = |title: &str, file: &str, cx: &mut TestAppContext| {
+        let mut edit = Edit::add(title.into(), TaskState::Next);
+        edit.items[0].paths = Some(vec![file.into()]);
+        edit.items[0].brief = Some(format!(
+            "fake: write {file} x; commit {title}; report-step {title}"
+        ));
+        let done = cx.update(|cx| workset::tasks::edit(cx, scope.clone(), owner.1.clone(), edit));
+        cx.foreground_executor().block_test(done).unwrap();
+    };
+    add("One", "a.txt", cx);
+    wait_until(cx, |cx| {
+        task(1)
+            .why
+            .as_deref()
+            .is_some_and(|w| w.starts_with("Waits for the worktree of "))
+            && plans(cx).passes.is_empty()
+    });
+    let prov = cx.read(|cx| {
+        scope.run_workset(
+            cx,
+            "prov".into(),
+            crate::calls::RunWorkset::Change {
+                id: set.id.clone(),
+                repos: vec![repo],
+                action: workset::Change::Provision(None),
+            },
+        )
+    });
+    let out = cx.foreground_executor().block_test(prov).unwrap();
+    assert!(out.error.is_none(), "{:?}", out.error);
+    let home = out.set.members[0].path.clone();
+    assert!(
+        cx.read(|cx| {
+            plans(cx).passes.contains_key(&owner) || any(cx) || task(1).state != TaskState::Next
+        }),
+        "provisioning did not wake the waiting task"
+    );
+    wait_until(cx, |_| task(1).state == TaskState::Done);
+    wait_until(cx, |cx| !any(cx) && plans(cx).passes.is_empty());
+    assert!(Path::new(&home).join("a.txt").exists());
+
+    wait_until(cx, |cx| {
+        crate::workspace::Workspace::get(cx)
+            .sessions_in(scope.id())
+            .iter()
+            .any(|s| s.id == set.id)
+    });
+    let archive = cx.read(|cx| scope.edit_session(cx, EditSession::Archive(set.id.clone())));
+    cx.foreground_executor().block_test(archive).unwrap();
+    add("Two", "b.txt", cx);
+    wait_until(cx, |cx| plans(cx).passes.is_empty());
+    assert_eq!(task(2).state, TaskState::Next);
+    let resume = cx.read(|cx| scope.edit_session(cx, EditSession::Resume(set.id.clone())));
+    cx.foreground_executor().block_test(resume).unwrap();
+    assert!(
+        cx.read(|cx| {
+            plans(cx).passes.contains_key(&owner) || any(cx) || task(2).state != TaskState::Next
+        }),
+        "resuming the mission did not wake the waiting task"
+    );
+    wait_until(cx, |_| task(2).state == TaskState::Done);
+    assert!(Path::new(&home).join("b.txt").exists());
+}
+
+#[gpui::test]
+fn closing_a_starting_task_does_not_pause_the_list(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    std::fs::write(
+        m.f.dir.path().join("claude-config/fake.json"),
+        json!({"init_wait": "init_go"}).to_string(),
+    )
+    .unwrap();
+    let mut second = item(
+        "Second",
+        "b.txt",
+        "write b.txt b; commit b; report-step Two",
+    );
+    second["after"] = json!([-1]);
+    m.track(
+        json!({"items": [
+            item("First", "a.txt", "write a.txt a; commit a; report-step One"),
+            second,
+        ]}),
+        cx,
+    );
+    wait_until(cx, |cx| {
+        plans(cx)
+            .runs
+            .get(&(m.owner.1.clone(), 1))
+            .and_then(|c| c.worker.as_ref()?.upgrade())
+            .is_some_and(|w| w.read(cx).state == State::Starting)
+    });
+    tasks::edit(
+        &m.f.core,
+        &m.owner.0,
+        &m.owner.1,
+        &Edit::set_state(1, TaskState::Done),
+    )
+    .unwrap();
+    m.release("init_go");
+    wait_until(cx, |cx| {
+        !plans(cx).runs.contains_key(&(m.owner.1.clone(), 1))
+    });
+    assert!(
+        !m.list().paused,
+        "completing a starting task must not pause the list"
+    );
+    m.until(2, TaskState::Done, cx);
+    assert!(m.has("b.txt"));
+}

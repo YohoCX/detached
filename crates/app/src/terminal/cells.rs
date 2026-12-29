@@ -35,6 +35,7 @@ enum Kind {
 pub(super) struct Piece {
     col: usize,
     kind: Kind,
+    wide: bool,
     pub text: String,
     runs: Vec<(usize, Style)>,
 }
@@ -48,6 +49,29 @@ impl Piece {
         let text = StyledText::new(self.text).with_runs(runs);
         let left = cell * self.col as f32;
         Some(div().absolute().left(left).child(text))
+    }
+
+    /// Column and cell width of each character in `self.text`.
+    pub(super) fn char_cells(&self) -> impl Iterator<Item = (usize, usize)> {
+        let alone = self.kind == Kind::Alone;
+        let width = 1 + usize::from(self.wide);
+        self.text.chars().enumerate().map(move |(i, _)| {
+            if alone {
+                (self.col, width)
+            } else {
+                (self.col + i, 1)
+            }
+        })
+    }
+
+    pub(super) fn plain(text: String) -> Self {
+        Self {
+            col: 0,
+            kind: Kind::Text,
+            wide: false,
+            text,
+            runs: Vec::new(),
+        }
     }
 }
 
@@ -64,6 +88,7 @@ fn push(row: &mut Vec<Piece>, col: usize, text: &str, style: Style, wide: bool) 
         row.push(Piece {
             col,
             kind,
+            wide,
             text: String::new(),
             runs: Vec::new(),
         });

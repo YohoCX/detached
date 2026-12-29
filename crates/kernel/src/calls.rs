@@ -210,7 +210,7 @@ impl Scope {
         name.clone_into(&mut self.name.borrow_mut());
     }
 
-    pub(crate) fn called(&self) -> String {
+    pub fn called(&self) -> String {
         self.name.borrow().clone()
     }
 
@@ -310,6 +310,17 @@ impl Scope {
     ) -> Task<Result<[detached_core::secrets::Profiles; 2]>> {
         self.query(cx, Call::EnvOverrides { checkout }, |reply| match reply {
             Reply::EnvOverrides(layers) => Ok(layers),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn secret_hosts(
+        &self,
+        cx: &App,
+        repo: Option<String>,
+    ) -> Task<Result<Vec<detached_core::plugins::host::SecretHost>>> {
+        self.query(cx, Call::SecretHosts { repo }, |reply| match reply {
+            Reply::SecretHosts(hosts) => Ok(hosts),
             _ => Err(invalid()),
         })
     }

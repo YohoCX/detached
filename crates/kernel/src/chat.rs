@@ -45,7 +45,7 @@ pub use index::{
     archived_at, archived_at_cached, entry_title, history_owned, owned_by, placed, restore,
     title_of, when_indexed,
 };
-pub(crate) use index::{context_of, init, number_of};
+pub(crate) use index::{context_of, earlier_in, init, number_of};
 pub use registry::{
     Chats, all, by_host_id, by_id, close, close_under, close_workspace, find, local, locals,
     mirrors,
@@ -713,11 +713,12 @@ fn name_mission(ws: &str, id: &str, prompt: &str, cx: &mut App) {
     let (core, ws) = (crate::core(cx).clone(), ws.to_owned());
     let (id, prompt) = (id.to_owned(), prompt.to_owned());
     let named = crate::blocking::run(cx, move || {
-        detached_core::sessions::name_by_prompt(&core, &ws, &id, &prompt)
+        detached_core::sessions::name_by_prompt(&core, &ws, &id, &prompt)?;
+        detached_core::sessions::get(&core, &ws, &id)
     });
     crate::spawn(cx, async move |cx| {
-        if named.await.is_ok() {
-            cx.update(|cx| crate::workset::publish(&scope, None, cx));
+        if let Ok(set) = named.await {
+            cx.update(|cx| crate::workset::publish(&scope, Some(&set), cx));
         }
     })
     .detach();

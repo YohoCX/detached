@@ -2,9 +2,8 @@ mod diff;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-
 use detached_core::adapters::PROVIDERS;
+use detached_core::any_path;
 pub(super) use detached_core::backend::model_label;
 use detached_core::backend::{Model, Tool, TurnConfig, effort_label};
 use detached_core::council::seats::Choice;
@@ -191,30 +190,35 @@ pub(super) fn resolve_file(
     raw: &str,
     allow_relative: bool,
 ) -> Option<Location> {
-    let p = Path::new(raw);
-    let candidate = if p.is_absolute() {
-        p.to_path_buf()
-    } else if !allow_relative
-        || p.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if raw.split(['/', '\\']).any(|part| part == "..") {
+        return None;
+    }
+    let candidate = if any_path::is_absolute(raw) {
+        raw.to_owned()
+    } else if !allow_relative {
         return None;
     } else {
-        Path::new(default_repo).join(p)
+        let mut rel = raw;
+        while let Some(rest) = rel.strip_prefix("./").or_else(|| rel.strip_prefix(r".\")) {
+            rel = rest;
+        }
+        any_path::join(default_repo, rel)
     };
-    let best = repos
+    let (_, repo, rel) = repos
         .iter()
         .filter_map(|repo| {
-            let rel = candidate.strip_prefix(Path::new(repo)).ok()?;
-            let path = rel.to_str()?.trim_start_matches(['/', '\\']);
-            (!path.is_empty()).then(|| (repo.len(), repo.clone(), path.replace('\\', "/")))
+            let rel = any_path::inside_slashed(&candidate, repo)?;
+            Some((repo.len(), repo, rel))
         })
-        .max_by_key(|(len, ..)| *len);
-    let (_, repo, path) = best?;
+        .max_by_key(|(len, ..)| *len)?;
+    let parts: Vec<_> = rel.split('/').filter(|p| !matches!(*p, "" | ".")).collect();
+    if parts.is_empty() {
+        return None;
+    }
     Some(Location {
-        repo,
+        repo: repo.clone(),
         rev: None,
-        path,
+        path: parts.join("/"),
         line: None,
         doc: None,
     })

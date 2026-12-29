@@ -102,7 +102,7 @@ pub(crate) fn open_archived(doc: Doc, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, String)> {
+pub(crate) fn switchable_tabs(cx: &App) -> Vec<(PanelId, String)> {
     super::current_area(cx).map_or_else(Vec::new, |area| {
         let files = super::files(cx)
             .0
@@ -118,9 +118,7 @@ pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, Stri
             .chain(terms)
             .filter(|(_, tab)| {
                 let tab = tab.read(cx);
-                mine(tab, cx)
-                    && !matches!(tab.doc, Doc::Chat { .. })
-                    && (!skip_recent || recent(tab).is_none())
+                mine(tab, cx) && !matches!(tab.doc, Doc::Chat { .. }) && recent(tab).is_none()
             })
             .map(|(id, tab)| (id, tab.read(cx).title(cx).to_string()))
             .collect()

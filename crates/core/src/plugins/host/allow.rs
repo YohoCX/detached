@@ -50,10 +50,137 @@ impl Origin {
     }
 }
 
+/// One address a secret may be sent to in a repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretHost {
+    pub repo: String,
+    pub secret: String,
+    pub origin: String,
+}
+
+impl SecretHost {
+    /// Splits `NAME of env` into `(env, name)`.
+    pub fn split_secret(&self) -> (&str, &str) {
+        match self.secret.rsplit_once(" of ") {
+            Some((name, env)) => (env, name),
+            None => ("", &self.secret),
+        }
+    }
+
+    pub fn display_origin(&self) -> &str {
+        if self.origin.starts_with("sha256:") {
+            "An address made of a secret"
+        } else {
+            &self.origin
+        }
+    }
+
+    pub fn repo_name(&self) -> &str {
+        let path = Path::new(&self.repo);
+        let dir = if path.file_name().is_some_and(|n| n == ".git") {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.repo)
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct AllowFile {
     #[serde(default)]
     repos: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+}
+
+/// Lists allowed secret addresses, optionally filtered to one repository path.
+pub fn list(state: &AppState, repo: Option<&Path>) -> Result<Vec<SecretHost>> {
+    let filter = repo.map(|p| {
+        super::env::repo_key(state, p)
+            .to_string_lossy()
+            .into_owned()
+    });
+    let path = state.data_dir.join(FILE);
+    let lock = state.locks.get(&path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let file = load(&path)?;
+    let mut out = Vec::new();
+    for (repo_key, secrets) in file.repos {
+        if filter
+            .as_deref()
+            .is_some_and(|want| want != repo_key.as_str())
+        {
+            continue;
+        }
+        for (secret, origins) in secrets {
+            for origin in origins {
+                out.push(SecretHost {
+                    repo: repo_key.clone(),
+                    secret: secret.clone(),
+                    origin,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Removes one allowed secret address.
+pub fn remove(state: &AppState, entry: &SecretHost) -> Result<()> {
+    let path = state.data_dir.join(FILE);
+    let lock = state.locks.get(&path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = load(&path)?;
+    let Some(secrets) = file.repos.get_mut(&entry.repo) else {
+        return Ok(());
+    };
+    let Some(origins) = secrets.get_mut(&entry.secret) else {
+        return Ok(());
+    };
+    if !origins.remove(&entry.origin) {
+        return Ok(());
+    }
+    if origins.is_empty() {
+        secrets.remove(&entry.secret);
+    }
+    if secrets.is_empty() {
+        file.repos.remove(&entry.repo);
+    }
+    fs::create_dir_all(&state.data_dir)?;
+    atomic(&path, &serde_json::to_vec_pretty(&file)?)
+}
+
+/// Drops allowed addresses for `vars` of `profile`, for matching `repos` (or all when `None`).
+pub(crate) fn drop_secrets(
+    state: &AppState,
+    matches_repo: impl Fn(&str) -> bool,
+    profile: &str,
+    vars: &[String],
+) -> Result<()> {
+    if vars.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<String> = vars.iter().map(|v| format!("{v} of {profile}")).collect();
+    let path = state.data_dir.join(FILE);
+    let lock = state.locks.get(&path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = load(&path)?;
+    let mut changed = false;
+    file.repos.retain(|repo, secrets| {
+        if matches_repo(repo) {
+            for key in &keys {
+                changed |= secrets.remove(key).is_some();
+            }
+        }
+        !secrets.is_empty()
+    });
+    if !changed {
+        return Ok(());
+    }
+    fs::create_dir_all(&state.data_dir)?;
+    atomic(&path, &serde_json::to_vec_pretty(&file)?)
 }
 
 /// `secret` is named with its environment, as `whose` does; a yes from before that opens nothing.

@@ -155,6 +155,36 @@ pub fn set_open_to_agents(state: &AppState, open: bool) -> Result<()> {
     (state.change_block(CLOSED, |closed: &mut bool| *closed = !open)).map(drop)
 }
 
+/// Drops allowed secret hosts for `vars` of `profile` that were removed at `place`.
+pub(super) fn drop_allowed(state: &AppState, place: &Place, profile: &str, vars: &[String]) {
+    let settings = state.get_settings();
+    match place {
+        Place::Everywhere => {
+            let _ = crate::plugins::host::drop_secrets(state, |_| true, profile, vars);
+        }
+        Place::Workspace(ws) => {
+            let roots: Vec<_> = settings
+                .workspaces
+                .iter()
+                .filter(|w| w.id == *ws)
+                .flat_map(|w| &w.folders)
+                .filter_map(|f| crate::os::canonical(Path::new(f)).ok())
+                .collect();
+            let _ = crate::plugins::host::drop_secrets(
+                state,
+                |repo| roots.iter().any(|r| Path::new(repo).starts_with(r)),
+                profile,
+                vars,
+            );
+        }
+        Place::Repository(_, repo) => {
+            let key = crate::plugins::host::repo_key(state, Path::new(repo));
+            let key = key.to_string_lossy();
+            let _ = crate::plugins::host::drop_secrets(state, |r| r == key.as_ref(), profile, vars);
+        }
+    }
+}
+
 /// Gives the repository at `to` the values of the one at `from`, before Settings name them.
 pub(crate) fn copy_repo(state: &AppState, workspace: &str, from: &str, to: &str) -> Result<()> {
     let of = |repo: &str| Place::Repository(workspace.into(), repo.into());
@@ -192,11 +222,31 @@ pub(crate) fn prune(state: &AppState, workspace: &str) -> Result<()> {
     let mut all = read_to_change(state)?;
     let had = all.len();
     let of = workspace_keys(workspace);
-    all.retain(|key, _| named.contains(key) || !of.iter().any(|of| key.starts_with(of)));
-    match all.len() == had {
-        true => Ok(()),
-        false => write(state, &all),
+    let mut pruned = Vec::new();
+    all.retain(|key, vars| {
+        let keep = named.contains(key) || !of.iter().any(|of| key.starts_with(of));
+        if !keep {
+            pruned.push((key.clone(), vars.keys().cloned().collect::<Vec<_>>()));
+        }
+        keep
+    });
+    if all.len() != had {
+        write(state, &all)?;
+        for (key, vars) in pruned {
+            if let Some(rest) = key.strip_prefix(&of[0]) {
+                drop_allowed(state, &Place::Workspace(workspace.into()), rest, &vars);
+            } else if let Some(rest) = key.strip_prefix(&of[1])
+                && let Some((len, tail)) = rest.split_once(':')
+                && let Ok(len) = len.parse::<usize>()
+                && let Some((repo, profile)) = tail.split_at_checked(len)
+                && let Some(profile) = profile.strip_prefix(':')
+            {
+                let place = Place::Repository(workspace.into(), repo.into());
+                drop_allowed(state, &place, profile, &vars);
+            }
+        }
     }
+    Ok(())
 }
 
 /// Up to 0.11.3 the values of one repository in a workspace were kept once for all workspaces.

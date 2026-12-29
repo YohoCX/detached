@@ -29,7 +29,7 @@ impl FileSource {
                 repo,
                 rev: None,
                 path,
-            } => Some(Path::new(repo).join(path)),
+            } => Some(PathBuf::from(detached_core::any_path::join(repo, path))),
             Self::Loose(path) => Some(PathBuf::from(path)),
             _ => None,
         }
@@ -220,7 +220,7 @@ pub(super) fn save(
                 path,
             } => {
                 let root = absolute(Path::new(&repo))?;
-                let file = root.join(&path);
+                let file = PathBuf::from(detached_core::any_path::join(&repo, &path));
                 let result = git::locked(&core, &os::canonical(root)?, || {
                     if !files::working_file(root, &path) {
                         return Err(Error::Other("Invalid working-tree file path".into()));
@@ -363,9 +363,16 @@ pub(super) fn compare(
     Ok(Reply::ComparedFiles(info, changes))
 }
 
-pub(super) fn resolve(file: &Path, places: &[(String, String)]) -> Option<OpenedFile> {
-    let home = file.strip_prefix("~").ok().zip(os::home_dir());
-    let file = home.map_or_else(|| file.to_owned(), |(rest, home)| home.join(rest));
+pub(super) fn resolve(
+    file: &Path,
+    places: &[(String, String)],
+    home: Option<&Path>,
+) -> Option<OpenedFile> {
+    let file = match file.to_str().and_then(detached_core::any_path::home_tail) {
+        Some(Some(rest)) => home?.join(rest),
+        Some(None) => return None,
+        None => file.to_owned(),
+    };
     let file = os::canonical(absolute(&file).ok()?)
         .ok()
         .filter(|f| f.is_file())?;
@@ -440,16 +447,47 @@ mod tests {
             place("two", &inner),
             place("three", &inner),
         ];
-        let opened = resolve(&file, &places).unwrap();
+        let home = sb.path("home");
+        let in_home = home.join("notes.txt");
+        fs::write(&in_home, "home").unwrap();
+        let opened = resolve(&file, &places, Some(&home)).unwrap();
         assert_eq!(opened.session.as_deref(), Some("two"));
         assert!(matches!(opened.doc, Doc::File(loc) if loc.path == "a.txt"));
         assert_eq!(
-            resolve(&loose, &places).unwrap().doc,
+            resolve(&loose, &places, Some(&home)).unwrap().doc,
             Doc::Loose(os::canonical(&loose).unwrap().display().to_string())
         );
-        assert!(resolve(&outer, &places).is_none());
-        assert!(resolve(&inner.join("missing"), &places).is_none());
-        assert!(resolve(Path::new("a.txt"), &places).is_none());
+        assert_eq!(
+            resolve(Path::new("~/notes.txt"), &places, Some(&home))
+                .unwrap()
+                .doc,
+            Doc::Loose(os::canonical(&in_home).unwrap().display().to_string())
+        );
+        assert!(resolve(Path::new("~//notes.txt"), &places, Some(&home)).is_none());
+        assert!(resolve(&outer, &places, Some(&home)).is_none());
+        assert!(resolve(&inner.join("missing"), &places, Some(&home)).is_none());
+        assert!(resolve(Path::new("a.txt"), &places, Some(&home)).is_none());
+
+        for (repo, path, want) in [
+            ("/ws/app", "src/main.rs", "/ws/app/src/main.rs"),
+            (r"C:\ws\app", "src/main.rs", r"C:\ws\app\src\main.rs"),
+        ] {
+            let source = FileSource::Repo {
+                repo: repo.into(),
+                rev: None,
+                path: path.into(),
+            };
+            assert_eq!(source.draft_path(), Some(PathBuf::from(want)), "{repo}");
+        }
+        assert_eq!(
+            FileSource::Repo {
+                repo: r"C:\ws\app".into(),
+                rev: Some("HEAD".into()),
+                path: "src/main.rs".into(),
+            }
+            .draft_path(),
+            None
+        );
     }
 
     #[gpui::test]

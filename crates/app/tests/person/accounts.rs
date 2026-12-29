@@ -187,3 +187,42 @@ fn accounts_are_read_once_the_line_is_back() {
     me.has_the_line_again();
     all_signed_in(me, 2);
 }
+
+#[test]
+fn accounts_are_read_when_a_machine_connects_for_the_first_time() {
+    struct Host(gpui_kit::VisualTestContext);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            self.0.quit();
+        }
+    }
+    let host_sb = detached_core::git::testutil::Sandbox::new();
+    let repos = host_sb.path("repos");
+    std::fs::create_dir(&repos).unwrap();
+    api::add_folder(&host_sb.state, None, repos.display().to_string()).unwrap();
+    let _forge = common::forge(
+        &host_sb,
+        Seed {
+            user: "tester".into(),
+            projects: vec![],
+        },
+    );
+    let ws = api::get_settings(&host_sb.state).workspaces[0].id.clone();
+    let mut me = Person::at(Place::Here, |_| {});
+    let mut host = Host(common::boot_app(&mut me.cx.new_app(), &host_sb));
+    let line = common::Line::to(&mut host.0);
+    line.cut();
+    let dial = line.dial();
+    me.cx.update(|_, cx| {
+        let open = move || std::future::ready(dial());
+        let remote = kernel::remote::Remote::connect("home".into(), ws, open, cx);
+        detached_app::remote::register_host("Home".into(), remote.clone(), cx);
+        detached_app::remote::switch_to_host(remote, cx);
+    });
+    me.press("Settings");
+    me.press("Connections");
+    me.sees("Home cannot be reached now");
+    line.mend(&mut me.cx);
+    all_signed_in(&mut me, 2);
+    me.sees_no("Home cannot be reached now");
+}

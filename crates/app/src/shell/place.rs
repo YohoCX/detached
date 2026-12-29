@@ -63,6 +63,12 @@ impl Place {
     }
 }
 
+fn clamp(bounds: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = bounds.size.min(&area.size);
+    let last = area.bottom_right() - point(size.width, size.height);
+    Bounds::new(bounds.origin.min(&last).max(&area.origin), size)
+}
+
 /// The saved place on `displays`, whose first is the primary one.
 fn fit(saved: Place, displays: &[Display], min: Size<Pixels>) -> Option<(Place, DisplayId)> {
     let own = displays.iter().find(|d| d.uuid == saved.display);
@@ -78,8 +84,7 @@ fn fit(saved: Place, displays: &[Display], min: Size<Pixels>) -> Option<(Place, 
         saved.bounds
     } else {
         let origin = saved.bounds.origin + d.bounds.origin - saved.screen.origin;
-        let last = area.bottom_right() - point(size.width, size.height);
-        Bounds::new(origin.min(&last).max(&area.origin), size)
+        clamp(Bounds::new(origin, size), area)
     };
     let place = Place {
         display: d.uuid.clone(),
@@ -130,8 +135,7 @@ fn beside(cx: &mut App) -> Option<(WindowBounds, Option<DisplayId>)> {
             let screen = window.display(cx)?;
             let mut bounds = window.window_bounds().get_bounds();
             bounds.origin += point(height::bar(), height::bar());
-            let last = screen.visible_bounds().bottom_right() - bounds.size.into();
-            bounds.origin = bounds.origin.min(&last);
+            let bounds = clamp(bounds, screen.visible_bounds());
             Some((WindowBounds::Windowed(bounds), Some(screen.id())))
         })
         .ok()?
@@ -163,7 +167,7 @@ pub(super) struct Keeper {
     now: Option<Place>,
     opened: bool,
     rest: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Keeper {
@@ -182,13 +186,24 @@ impl Keeper {
                 // The bounds of another display come before its id.
                 cx.observe_window_display(window, Self::moved),
                 cx.on_release(|this, cx| this.save(cx)),
+                cx.on_app_quit(|this, cx| {
+                    this.save(cx);
+                    std::future::ready(())
+                }),
             ],
         }
     }
 
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.read(window, cx);
+        // Opening into fullscreen briefly reports windowed bounds before it settles.
+        let settling = !self.opened
+            && self.last.mode != Mode::Windowed
+            && now.as_ref().is_some_and(|p| p.mode == Mode::Windowed);
+        if !settling {
+            self.now = now;
+        }
         if self.opened {
-            self.now = self.read(window, cx);
             self.rest = Self::rest(REST, window, cx);
         }
     }
@@ -252,7 +267,12 @@ impl Keeper {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{TestAppContext, bounds, size};
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use gpui_kit::{
+        AppContext, IntoElement, Render, TestAppContext, WindowOptions, bounds, div, size,
+    };
 
     use super::*;
 
@@ -377,6 +397,54 @@ mod tests {
         ] {
             assert!(!sane(b), "{b:?}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn beside_keeps_a_window_inside_the_display(cx: &mut TestAppContext) {
+        struct Blank;
+        impl Render for Blank {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let Sandbox { dir, state } = Sandbox::new();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            ui_state::init(dir.path(), cx);
+            kernel::init(Arc::new(state), cx);
+            let visible = cx.primary_display().unwrap().visible_bounds();
+            for front in [rect(0., 0., 2200., 1300.), rect(-100., -100., 1000., 700.)] {
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(front)),
+                    ..WindowOptions::default()
+                };
+                let mut id = None;
+                let window = cx
+                    .open_window(options, |window, cx| {
+                        let wid = window.window_handle().window_id();
+                        id = Some(wid);
+                        workspace::attach(wid, cx);
+                        cx.new(|_| Blank)
+                    })
+                    .unwrap();
+                let (WindowBounds::Windowed(got), _) = beside(cx).unwrap() else {
+                    panic!("beside should open windowed");
+                };
+                assert!(
+                    got.origin.x >= visible.origin.x
+                        && got.origin.y >= visible.origin.y
+                        && got.bottom_right().x <= visible.bottom_right().x
+                        && got.bottom_right().y <= visible.bottom_right().y
+                        && got.size.width <= visible.size.width
+                        && got.size.height <= visible.size.height,
+                    "{front:?} -> {got:?} outside {visible:?}"
+                );
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+                workspace::closed(id.unwrap(), cx);
+            }
+        });
     }
 
     #[gpui_kit::test]

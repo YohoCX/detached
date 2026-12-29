@@ -89,6 +89,15 @@ pub fn shorten_home(path: &str) -> String {
     shorten_path(path, std::env::home_dir().as_deref())
 }
 
+/// `path` for display: shortened with `~` when on this computer, trimmed otherwise.
+pub fn shown_path(path: &str, local: bool) -> String {
+    if local {
+        shorten_home(path)
+    } else {
+        detached_core::any_path::trimmed(path).to_owned()
+    }
+}
+
 /// Counts `(main_repos, worktrees)` in a workspace's listing.
 pub(crate) fn repo_counts(repos: &[RepoInfo]) -> (usize, usize) {
     let main = repos.iter().filter(|r| r.worktree_of.is_none()).count();

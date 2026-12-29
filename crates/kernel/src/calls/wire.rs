@@ -228,6 +228,10 @@ pub enum Call {
     EnvOverrides {
         checkout: String,
     },
+    SecretHosts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+    },
     ProcessDefinitions {
         repo: String,
     },
@@ -429,9 +433,12 @@ pub enum Call {
 
 impl Call {
     /// The first level of `Version` that knows the call.
-    pub(super) fn level(&self) -> u32 {
+    pub(crate) fn level(&self) -> u32 {
         match self {
-            Self::Docs { .. } | Self::EditWorkspace(WorkspaceEdit::Relocate { .. }) => 2,
+            Self::Docs { .. }
+            | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
+            | Self::SecretHosts { .. }
+            | Self::EditEnv(crate::secrets::EnvEdit::RemoveSecretHost(_)) => 2,
             Self::CouncilAction {
                 action: CouncilAction::Seen,
                 ..
@@ -441,6 +448,7 @@ impl Call {
             )
             | Self::OpenChat(OpenChat::Tab { .. })
             | Self::OwnCommits { .. } => 1,
+            Self::ChatQuery(ChatQuery::Search { .. }) => 2,
             Self::EditSettings(edit) => edit.level(),
             _ => 0,
         }
@@ -492,6 +500,7 @@ impl Call {
                 | Self::PluginFileWaiting { .. }
                 | Self::PluginPrivateFiles { .. }
                 | Self::EnvOverrides { .. }
+                | Self::SecretHosts { .. }
                 | Self::ProcessDefinitions { .. }
                 | Self::CheckScripts { .. }
                 | Self::ProcessLog { .. }
@@ -589,6 +598,8 @@ pub(crate) enum Request {
         controls: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<pty::Size>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_kept: bool,
     },
 }
 
@@ -660,6 +671,7 @@ pub(crate) enum Reply {
     PluginPrivateFiles(Vec<crate::plugins::files::PrivateGroup>),
     PluginPrivatePath(PathBuf),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
+    SecretHosts(Vec<detached_core::plugins::host::SecretHost>),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
     CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
@@ -689,6 +701,7 @@ pub(crate) enum Reply {
     PromptReceipt(Option<crate::session::PromptState>),
     ChatArchive(ArchiveHistory),
     ChatTranscript(Vec<detached_core::backend::Update>),
+    ChatSearch(Vec<String>),
     ChatAttachments(Vec<std::result::Result<Attachment, String>>),
     CouncilHistory(Box<crate::council::Rounds>),
     CouncilPreview(Box<detached_core::council::run::Preview>),

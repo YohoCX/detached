@@ -201,6 +201,43 @@ pub(in crate::sessions) fn forget(core: &AppState, workspace: &str, session: &st
     })
 }
 
+/// Records a completed session archive, dropping any stopped finish for it.
+pub fn complete(
+    core: &AppState,
+    workspace: &str,
+    session: &str,
+    name: String,
+    summary: Summary,
+) -> Result<Record> {
+    let job = Job::Archive {
+        session: session.to_owned(),
+        name,
+    };
+    let key = job.key();
+    let target = Target::Session(session.to_owned());
+    locked(core, workspace, |all| {
+        while let Some(at) = all
+            .iter()
+            .position(|r| r.completed.is_none() && r.target == target)
+        {
+            let_go(all, at);
+        }
+        let now = crate::os::now();
+        let record = Record {
+            id: crate::backend::random(),
+            target,
+            at: now,
+            completed: Some(now),
+            summary,
+            jobs: vec![job],
+            results: BTreeMap::from([(key, Outcome::Confirmed("Moved to History".into()))]),
+            stopped_work: false,
+        };
+        all.push(record.clone());
+        Ok(record)
+    })
+}
+
 pub fn edit(core: &AppState, workspace: &str, edit: Edit) -> Result<Record> {
     locked(core, workspace, |all| match edit {
         Edit::Begin {

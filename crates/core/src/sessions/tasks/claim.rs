@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{List, State, Task, change};
+use super::{List, Run, State, Task, change};
 use crate::error::Result;
 use crate::limits::{self, Snapshot};
 use crate::os::{self, Memory};
@@ -50,9 +50,13 @@ pub fn claim(
     session: &str,
     held: impl Fn(&List, &Task) -> Option<Why>,
 ) -> Result<(List, Vec<Task>)> {
+    let before = super::list(core, workspace, session)?;
+    if before.tasks.iter().all(|t| t.state != State::Next) {
+        return Ok((before, vec![]));
+    }
     let set = get(core, workspace, session)?;
     if set.archived.is_some() {
-        return Ok((super::list(core, workspace, session)?, vec![]));
+        return Ok((before, vec![]));
     }
     change(core, workspace, session, |list| {
         let mut started = vec![];
@@ -66,19 +70,47 @@ pub fn claim(
             {
                 Err(why) => list.tasks[i].why = why,
                 Ok(member) => {
+                    let retired = list.tasks[i].run.as_ref().is_some_and(|run| {
+                        !run.home.is_empty()
+                            && !same_checkout(&run.home, &member.path)
+                            && (Path::new(&run.home).exists()
+                                || set
+                                    .members
+                                    .iter()
+                                    .any(|m| same_checkout(&run.home, &m.path)))
+                    });
+                    let old = retired.then(|| list.tasks[i].run.take()).flatten();
                     let task = &mut list.tasks[i];
-                    (task.state, task.why) = (State::Now, None);
+                    (task.state, task.why, task.at_once) = (State::Now, None, false);
                     task.repo = Some(member.repo.clone());
-                    task.run
-                        .get_or_insert_default()
-                        .home
-                        .clone_from(&member.path);
-                    started.push(task.clone());
+                    if let Some(old) = old {
+                        task.by = None;
+                        task.run = Some(Run {
+                            home: member.path.clone(),
+                            notes: old.notes.clone(),
+                            tries: old.tries,
+                            ..Run::default()
+                        });
+                        started.push(task.clone());
+                        if !old.tree.is_empty() {
+                            list.over.push(old);
+                        }
+                    } else {
+                        task.run
+                            .get_or_insert_default()
+                            .home
+                            .clone_from(&member.path);
+                        started.push(task.clone());
+                    }
                 }
             }
         }
         Ok(started)
     })
+}
+
+fn same_checkout(a: &str, b: &str) -> bool {
+    a == b || os::real(Path::new(a)) == os::real(Path::new(b))
 }
 
 /// The mission's checkout `task` starts from, or what it waits for; a pause goes without words.
@@ -175,6 +207,15 @@ impl List {
 
 /// Once the last task that could run ended: what to wake the lead with, one time.
 pub fn idle_news(core: &AppState, workspace: &str, session: &str) -> Result<Option<String>> {
+    let before = super::list(core, workspace, session)?;
+    if before.paused
+        || before.told_idle
+        || before.tasks.is_empty()
+        || !before.idle()
+        || get(core, workspace, session)?.archived.is_some()
+    {
+        return Ok(None);
+    }
     let (_, news) = change(core, workspace, session, |list| {
         if list.paused || list.told_idle || list.tasks.is_empty() || !list.idle() {
             return Ok(None);
