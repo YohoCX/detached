@@ -13,7 +13,7 @@ use kit::tokens::ICON_SMALL;
 
 use super::super::changes;
 use super::super::tell::tell;
-use crate::repos::status::stands;
+use crate::repos::status::{RemoteStand, remote_stand, stands};
 use crate::{repos, sessions};
 
 type Open = fn(String, &mut Window, &mut App);
@@ -26,12 +26,17 @@ enum Step {
 }
 
 fn step(status: &RepoStatus) -> Option<Step> {
-    match status {
-        _ if status.in_progress.is_some() => None,
-        s if !s.changes.is_empty() => Some(Step::Commit),
-        s if s.ahead > 0 => Some(Step::Push),
-        s if s.behind > 0 => Some(Step::Pull),
-        _ => None,
+    if status.in_progress.is_some() {
+        return None;
+    }
+    if !status.changes.is_empty() {
+        return Some(Step::Commit);
+    }
+    match remote_stand(status) {
+        RemoteStand::NotPushed => Some(Step::Push),
+        RemoteStand::Tracked { ahead, .. } if ahead > 0 => Some(Step::Push),
+        RemoteStand::Tracked { behind, .. } if behind > 0 => Some(Step::Pull),
+        RemoteStand::Tracked { .. } | RemoteStand::None => None,
     }
 }
 
@@ -130,6 +135,7 @@ mod tests {
             head: Some("0123456789".into()),
             upstream: Some("origin/main".into()),
             upstream_gone: false,
+            unpushed: false,
             ahead,
             behind,
             changes: vec![file; files],
@@ -159,5 +165,24 @@ mod tests {
         let said = "main, 3 to pull, 1 to push, 2 files not committed";
         assert_eq!(words(&status(2, 1, 3)), said);
         assert_eq!(words(&status(0, 0, 0)), "main");
+
+        let never_pushed = RepoStatus {
+            branch: Some("feat".into()),
+            upstream: None,
+            unpushed: true,
+            ..status(0, 0, 0)
+        };
+        assert_eq!(step(&never_pushed), Some(Step::Push));
+        assert!(has_work(&never_pushed));
+        assert_eq!(words(&never_pushed), "feat, not pushed");
+
+        let no_remote = RepoStatus {
+            upstream: None,
+            unpushed: false,
+            ..status(0, 0, 0)
+        };
+        assert_eq!(step(&no_remote), None);
+        assert!(!has_work(&no_remote));
+        assert_eq!(words(&no_remote), "main");
     }
 }

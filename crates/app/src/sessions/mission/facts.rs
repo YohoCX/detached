@@ -21,6 +21,7 @@ use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
+use kit::Tone;
 
 use super::super::changed::{Changed, ChangedFile};
 use super::super::pipeline::{self, Pipe};
@@ -37,6 +38,7 @@ pub(in crate::sessions) struct Facts {
     rows: Option<(Workset, Interest<Vec<Row>>)>,
     /// How many files the mission changed.
     changed: usize,
+    own_badge: Vec<(Tone, String)>,
     seen: bool,
     holders: HashSet<EntityId>,
     _subscriptions: [Subscription; 2],
@@ -125,6 +127,7 @@ impl Facts {
                 repos: Vec::new(),
                 rows: None,
                 changed: 0,
+                own_badge: Vec::new(),
                 seen: true,
                 holders: HashSet::new(),
                 _subscriptions: [
@@ -191,7 +194,13 @@ impl Facts {
             if self.mission.is_none() && self.of.as_ref() == Some(&of) {
                 let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
                 let changed = self.repos.iter().map(files).sum();
-                if std::mem::replace(&mut self.changed, changed) != changed {
+                let own = super::super::checks::own_badges(cx);
+                let mut moved = std::mem::replace(&mut self.changed, changed) != changed;
+                if self.own_badge != own {
+                    self.own_badge = own;
+                    moved = true;
+                }
+                if moved {
                     cx.refresh_windows();
                 }
             }
@@ -224,6 +233,13 @@ impl Facts {
         let files = |r: &RepoFacts| r.files(cx).map_or(0, |files| files.len());
         let changed = self.repos.iter().map(files).sum();
         let mut moved = std::mem::replace(&mut self.changed, changed) != changed;
+        if self.mission.is_none() {
+            let own = super::super::checks::own_badges(cx);
+            if self.own_badge != own {
+                self.own_badge = own;
+                moved = true;
+            }
+        }
         for repo in &self.repos {
             if let Some(at) = repo.pipeline(cx) {
                 moved |= pipeline::keep(&repo.path, at, cx);

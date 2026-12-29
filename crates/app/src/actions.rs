@@ -265,8 +265,8 @@ struct Entry {
     key: u64,
     /// That of the view it came with; one without a window is of all.
     window: Option<WindowId>,
-    /// `None` is always active; `Some(true)` is drawn now; `Some(false)` is hidden.
-    drawn: Option<bool>,
+    /// `None` is always active; `Some(0)` is hidden; `Some(1..)` is drawn now.
+    drawn: Option<usize>,
     handler: Handler,
     disabled: Available,
     silent: bool,
@@ -414,7 +414,7 @@ impl Drop for Drawn {
             let mut h = h.borrow_mut();
             for entry in &mut h.stack {
                 if self.keys.contains(&entry.key) {
-                    entry.drawn = Some(false);
+                    entry.drawn = Some(entry.drawn.unwrap_or(0).saturating_sub(1));
                 }
             }
         }
@@ -431,7 +431,7 @@ pub fn while_drawn(all: &[Registration], id: EntityId, window: &mut Window, cx: 
             for &key in &keys {
                 if let Some(i) = h.stack.iter().position(|e| e.key == key) {
                     let mut entry = h.stack.remove(i);
-                    entry.drawn = Some(true);
+                    entry.drawn = Some(entry.drawn.unwrap_or(0) + 1);
                     h.stack.push(entry);
                 }
             }
@@ -473,7 +473,7 @@ fn here<'a>(handlers: &'a Handlers, cx: &App) -> impl Iterator<Item = &'a Entry>
         .stack
         .iter()
         .rev()
-        .filter(move |e| own(e) && e.drawn == Some(true));
+        .filter(move |e| own(e) && e.drawn.is_some_and(|n| n > 0));
     let always = handlers
         .stack
         .iter()
@@ -553,7 +553,7 @@ pub fn works(window: &Window, cx: &App, id: &str) -> bool {
     let Some(state) = gate(window, cx) else {
         return true;
     };
-    let held = kit::basis::held(window.window_handle().window_id(), 0, cx);
+    let held = kit::basis::modal_held(window.window_handle().window_id(), cx);
     allows(id, state, held)
 }
 

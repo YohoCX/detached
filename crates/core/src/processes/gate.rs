@@ -19,7 +19,7 @@ use crate::store;
 pub const NAME: &str = "check";
 pub(crate) const FILE: &str = "check.toml";
 const PREFIX: &str = "gate-";
-const ID_LEN: usize = 16;
+pub(super) const ID_LEN: usize = 16;
 const PAGE: usize = 64 * 1024;
 const SUMMARY: usize = 8 * 1024;
 const MAX_FAILURES: usize = 4096;
@@ -48,21 +48,21 @@ pub enum Status {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Checked {
-    head: String,
-    branch: String,
-    definition: String,
-    exit_code: Option<i32>,
-    summary: String,
+pub(super) struct Checked {
+    pub(super) head: String,
+    pub(super) branch: String,
+    pub(super) definition: String,
+    pub(super) exit_code: Option<i32>,
+    pub(super) summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    dispatch: Option<String>,
+    pub(super) dispatch: Option<String>,
     #[serde(default)]
-    log_id: String,
+    pub(super) log_id: String,
     #[serde(default)]
-    failing_set: Option<String>,
+    pub(super) failing_set: Option<String>,
 }
 
-fn fingerprint(def: &Definition) -> Result<String> {
+pub(super) fn fingerprint(def: &Definition) -> Result<String> {
     let input = serde_json::to_vec(&(&def.command, &def.folder, &def.profile))?;
     Ok(sha256_hex(input))
 }
@@ -109,7 +109,7 @@ pub fn status_with_log<'a>(
     Ok((status, log_id))
 }
 
-fn clean_head(state: &AppState, repo: &Path) -> Option<(String, String)> {
+pub(super) fn clean_head(state: &AppState, repo: &Path) -> Option<(String, String)> {
     let status = crate::git::status::status(&state.env(), repo).ok()?;
     if !status.changes.is_empty() || status.in_progress.is_some() {
         return None;
@@ -117,7 +117,7 @@ fn clean_head(state: &AppState, repo: &Path) -> Option<(String, String)> {
     status.branch.zip(status.head)
 }
 
-fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
+pub(super) fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
     let key = sha256_hex(repo.canonicalize()?.as_os_str().as_encoded_bytes());
     let dir = store::real_root(&state.data_dir)?
         .join("gate-logs")
@@ -126,7 +126,7 @@ fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn unconfigured(repo: &Path) -> Error {
+pub(super) fn unconfigured(repo: &Path) -> Error {
     const SHOWN: usize = 6;
     let mut why = format!(
         "Gate unavailable in {}. No process named `check` is defined. Open Processes to define it.",
@@ -222,7 +222,7 @@ fn changed_error(state: &AppState, repo: &Path, review: bool) -> Error {
     Error::Other("The stage worktree or check definition changed.".into())
 }
 
-fn remove_if_present(path: &Path) -> Result<()> {
+pub(super) fn remove_if_present(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -501,7 +501,7 @@ pub fn failed_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<usize> {
     lines.enumerate().filter_map(said).collect()
 }
 
-fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<String>)> {
+pub(super) fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<String>)> {
     let mut summary = String::new();
     let mut tail = VecDeque::new();
     let mut near = Failures::default();

@@ -241,7 +241,11 @@ type At = (ScopeId, String, Option<pages::Page>);
 fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
     if shows && !panel_alone(cx) {
         show_chat(chat, cx);
-    } else if now.0 == from.0 && now.1 == from.1 {
+    } else if now.0 == from.0
+        && now.1 == from.1
+        && chat.read(cx).scope() == &now.0
+        && chat.read(cx).owned_by(&now.0.workspace, &now.1)
+    {
         add_chat(chat_doc(chat, cx), cx);
     }
 }

@@ -120,14 +120,14 @@ type Load<T> = Box<dyn Fn(Option<&Scope>, &App) -> Task<Result<T>>>;
 
 /// What is known of a resource; a refresh takes away neither the value nor the error it had.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Known<'a, T> {
+pub enum Known<'a, T: ?Sized> {
     Reading,
     Failed(&'a str),
     /// The value, and why its last refresh failed.
     Is(&'a T, Option<&'a str>),
 }
 
-impl<'a, T> Known<'a, T> {
+impl<'a, T: ?Sized> Known<'a, T> {
     pub fn error(self) -> Option<&'a str> {
         match self {
             Self::Failed(why) | Self::Is(_, Some(why)) => Some(why),

@@ -1,7 +1,7 @@
 //! Defined processes: each repo's definitions as a resource, and its runs with redacted logs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
@@ -9,6 +9,7 @@ use detached_core::git::discovery::RepoInfo;
 use detached_core::host::{Op, ProcAct};
 use detached_core::processes::scripts::Candidate;
 use detached_core::processes::{self, Agents, Entry, Output, Run};
+use detached_core::state::Cancel;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, Global, Subscription, Task};
@@ -65,6 +66,7 @@ pub struct Proc {
     log_reset: u64,
     mirrored_running: Option<bool>,
     run: Option<Run>,
+    cancel: Cancel,
     asked: bool,
     /// Bumped by each stop: a start or restart from before one does not run.
     stops: u64,
@@ -91,6 +93,7 @@ impl Proc {
             log_reset: 0,
             mirrored_running: None,
             run: None,
+            cancel: Cancel::default(),
             asked: false,
             stops: 0,
             busy: 0,
@@ -137,11 +140,16 @@ impl Proc {
                 }
                 Output::Exit(code) => {
                     status = true;
-                    self.state = match self.asked {
-                        true => State::Stopped,
-                        false => State::Exited(code),
-                    };
+                    let stopped = self.asked;
+                    self.state = stopped
+                        .then_some(State::Stopped)
+                        .unwrap_or(State::Exited(code));
                     self.run = None;
+                    if !stopped && self.name == processes::gate::NAME {
+                        let scope = ScopeId::local(self.workspace.clone());
+                        let repo = self.repo.clone();
+                        cx.defer(move |cx| crate::invalidate::checked(cx, &scope, &repo));
+                    }
                 }
             }
         }
@@ -195,6 +203,7 @@ pub fn init(cx: &mut App) {
                 p.update(cx, |p, _| {
                     p.stops += 1;
                     p.asked = true;
+                    p.cancel.store(true, Ordering::SeqCst);
                     p.state = State::Stopped;
                     p._drain = None;
                     p.run.take()
@@ -592,11 +601,12 @@ fn run(
     if let Some(e) = refused {
         return Task::ready(Err(e));
     }
+    let cancel = Cancel::default();
     p.update(cx, |p, cx| {
         (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
         (p.asked, p._drain, p.workspace) = (false, None, ws.clone());
+        (p.cancel, p.log, p.open) = (cancel.clone(), VecDeque::new(), false);
         p.busy += 1;
-        (p._drain, p.log, p.open) = (None, VecDeque::new(), false);
         p.log_revision += 1;
         p.log_reset = p.log_revision;
         changed(cx);
@@ -606,16 +616,20 @@ fn run(
     let (wake, mut woken) = mpsc::unbounded::<()>();
     let sink = queue.clone();
     let started = blocking::run(cx, move || {
-        let at = (&*ws, &*repo);
-        let def = processes::get(&core, at, &name)?;
-        if agent {
-            def.allows(Agents::Start)?;
-        }
         let output = move |o| {
             if sink.lock().unwrap().push(o) {
                 _ = wake.unbounded_send(());
             }
         };
+        if name == processes::gate::NAME {
+            let at = (Some(ws), repo.into());
+            return processes::start_check(core, at, (agent, local_git), cancel, output);
+        }
+        let at = (&*ws, &*repo);
+        let def = processes::get(&core, at, &name)?;
+        if agent {
+            def.allows(Agents::Start)?;
+        }
         if local_git {
             processes::start_local(&core, at, &def, output)
         } else {
@@ -631,8 +645,12 @@ fn run(
             p.update(cx, |p, cx| {
                 changed(cx);
                 p.done();
-                let run = run.inspect_err(|e| p.state = State::Failed(e.to_string()))?;
+                let run = run.inspect_err(|e| {
+                    let err = || State::Failed(e.to_string());
+                    p.state = p.asked.then_some(State::Stopped).unwrap_or_else(err);
+                })?;
                 if cx.global::<Procs>().closing {
+                    p.cancel.store(true, Ordering::SeqCst);
                     p.state = State::Stopped;
                     blocking::submit(cx, Box::new(move || run.stop()));
                     return Err(crate::app_closed());
@@ -659,6 +677,7 @@ fn halt(cx: &mut App, p: Entity<Proc>) -> Task<u64> {
     let (stops, busy) = p.update(cx, |p, _| {
         p.stops += 1;
         p.asked |= p.busy > 0 || p.running();
+        p.cancel.store(true, Ordering::SeqCst);
         let busy = (p.busy > 0).then(|| {
             let (tx, rx) = oneshot::channel();
             p.idle.push(tx);

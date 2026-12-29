@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use kernel::calls::{Machine, ScopeId};
 use kernel::remote::LinkState;
-use kernel::remote::devices::{self, Command, Devices, Knock};
+use kernel::remote::devices::{self, Access, Command, Devices, Knock};
 use kernel::update;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -117,11 +117,12 @@ impl Machines {
         // Reads who may connect here for `devices::snapshot`.
         let load = devices::local(cx, Command::List);
         kernel::spawn_entity(cx, async move |this, cx| {
-            let loaded = load.await;
-            _ = this.update(cx, |this: &mut Self, cx| {
-                this.fault = loaded.err().map(|e| e.to_string());
-                cx.notify();
-            });
+            if let Err(e) = load.await {
+                _ = this.update(cx, |this: &mut Self, cx| {
+                    this.fault = Some(e.to_string());
+                    cx.notify();
+                });
+            }
         })
         .detach();
         let hosts = remote::Hosts::global(cx);
@@ -152,7 +153,7 @@ impl Machines {
     /// A machine tells its version and what is new for it once it is connected.
     fn follow_updates(&mut self, cx: &mut Context<Self>) {
         let mut scopes: Vec<_> = (remote::hosts(cx).iter())
-            .filter(|h| h.state == LinkState::Online)
+            .filter(|h| reach(&h.state) == Reach::Online)
             .map(|h| h.remote.read(cx).scope().clone())
             .collect();
         if update::serving_host(cx) {
@@ -178,18 +179,24 @@ impl Machines {
             },
             cx,
         );
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let done = done.await;
-            _ = this.update(cx, |this, cx| {
-                this.fault = done.err().map(|e| e.to_string());
+        let this = cx.weak_entity();
+        kernel::spawn(cx, async move |cx| match done.await {
+            Ok(_) => cx.update(|cx| {
                 if let Some(host) = &host
-                    && this.fault.is_none()
                     && remote::client_id(cx).as_deref() == Some(&endpoint)
                 {
                     remote::forget_saved_host(&host.id, cx);
                 }
+                _ = this.update(cx, |this, cx| {
+                    this.fault = None;
+                    cx.notify();
+                });
+            }),
+            Err(e) => crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                this.fault = Some(why.to_owned());
                 cx.notify();
-            });
+                crate::window::in_sight(cx.entity_id(), cx)
+            }),
         })
         .detach();
         cx.notify();
@@ -211,14 +218,12 @@ impl Machines {
             None => (LOCAL_NAME.into(), Tone::Dim),
             Some(host) => (host.link_says(), tone(host)),
         };
-        let answers = (host.as_ref()).is_none_or(|h| h.state == LinkState::Online);
+        let answers = (host.as_ref()).is_none_or(|h| reach(&h.state) == Reach::Online);
         let row = setting("machine.row", work_on(&scope, answers, cx))
             .says("machine.state", line)
             .tone(tone)
             .when(!current, |r| r.control(open(host.as_ref())))
-            .when_some(host.as_ref().filter(|_| !answers), |r, host| {
-                r.control(again(host))
-            })
+            .when_some(host.as_ref().and_then(again), |r, button| r.control(button))
             .when(answers, |r| r.control(terminal(host.as_ref())))
             .control(ports(scope.machine.clone()));
         let devices = match &host {
@@ -244,7 +249,7 @@ impl Machines {
     ) -> impl IntoElement + use<> {
         let me = remote::client_id(cx);
         let now = util::now();
-        let writes = host.is_none_or(|h| h.state == LinkState::Online);
+        let writes = host.is_none_or(|h| reach(&h.state) == Reach::Online);
         let wait = devices.pending.iter().enumerate().map(|(n, knock)| {
             let (target, knock) = (target(name, host, cx), knock.clone());
             setting(("machine.waits", n), knock.name.clone())
@@ -260,11 +265,12 @@ impl Machines {
         });
         let may = devices.paired.iter().enumerate().map(|(n, (endpoint, who))| {
             let own = host.is_some() && me.as_deref() == Some(endpoint);
-            let seen = match devices.last_seen.get(endpoint) {
-                _ if devices.online.contains(endpoint) => "Connected now".into(),
-                Some(at) => format!("Was here {}", util::ago_text(*at, now)),
-                None => "Has not come yet".into(),
-            };
+            let seen = seen_line(
+                writes,
+                devices.online.contains(endpoint),
+                devices.last_seen.get(endpoint).copied(),
+                now,
+            );
             let words = fingerprint_for(endpoint).join(" · ");
             let title = match own {
                 true => format!("{who}, this computer"),
@@ -395,16 +401,50 @@ fn turn_on(host: Option<&HostView>) -> Button {
     })
 }
 
-fn again(host: &HostView) -> Button {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    Online,
+    Retry,
+    Pair,
+    Update,
+    None,
+}
+
+fn reach(state: &LinkState) -> Reach {
+    match state {
+        LinkState::Online => Reach::Online,
+        LinkState::Connecting
+        | LinkState::Reconnecting
+        | LinkState::Down
+        | LinkState::Refused(Access::Off) => Reach::Retry,
+        LinkState::Refused(Access::Revoked | Access::Unknown) => Reach::Pair,
+        LinkState::Refused(Access::Gone) => Reach::None,
+        LinkState::Incompatible { .. } => Reach::Update,
+    }
+}
+
+fn seen_line(host_online: bool, device_online: bool, last_seen: Option<i64>, now: i64) -> String {
+    if host_online && device_online {
+        return "Connected now".into();
+    }
+    match last_seen {
+        Some(at) => format!("Was here {}", util::ago_text(at, now)),
+        None => "Has not come yet".into(),
+    }
+}
+
+fn again(host: &HostView) -> Option<Button> {
     let id = host.id.clone();
-    let lost = matches!(host.state, LinkState::Refused(_));
-    match lost {
-        true => button("machine.again", "Connect again")
+    Some(match reach(&host.state) {
+        Reach::Online | Reach::None => return None,
+        Reach::Pair => button("machine.again", "Connect again")
             .on_click(|_, window, cx| remote::open_connect(window, cx)),
-        false => {
+        Reach::Retry => {
             button("machine.again", "Try now").on_click(move |_, _, cx| remote::retry_host(&id, cx))
         }
-    }
+        Reach::Update => button("machine.again", "Updates")
+            .on_click(|_, _, cx| crate::settings::open(cx, "updates")),
+    })
 }
 
 fn tone(host: &HostView) -> Tone {
@@ -431,5 +471,37 @@ impl Render for Machines {
             .action(connect)
             .children((self.fault.clone()).map(|e| said("machines.fault", e, Tone::Bad)))
             .children(machines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kernel::remote::Version;
+
+    use super::*;
+
+    #[test]
+    fn every_link_state_maps_to_its_own_reach_and_offline_host_never_says_connected_now() {
+        assert_eq!(reach(&LinkState::Online), Reach::Online);
+        assert_eq!(reach(&LinkState::Connecting), Reach::Retry);
+        assert_eq!(reach(&LinkState::Reconnecting), Reach::Retry);
+        assert_eq!(reach(&LinkState::Down), Reach::Retry);
+        assert_eq!(reach(&LinkState::Refused(Access::Off)), Reach::Retry);
+        assert_eq!(reach(&LinkState::Refused(Access::Revoked)), Reach::Pair);
+        assert_eq!(reach(&LinkState::Refused(Access::Unknown)), Reach::Pair);
+        assert_eq!(reach(&LinkState::Refused(Access::Gone)), Reach::None);
+        let incompatible = LinkState::Incompatible {
+            client: Version::current(),
+            host: Version {
+                protocol: 0,
+                build: "0.10.0".into(),
+            },
+        };
+        assert_eq!(reach(&incompatible), Reach::Update);
+
+        assert_eq!(seen_line(true, true, Some(100), 200), "Connected now");
+        assert_ne!(seen_line(false, true, Some(100), 200), "Connected now");
+        assert!(seen_line(false, true, Some(100), 200).starts_with("Was here "));
+        assert_eq!(seen_line(false, true, None, 200), "Has not come yet");
     }
 }

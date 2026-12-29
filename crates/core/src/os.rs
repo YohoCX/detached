@@ -253,12 +253,22 @@ pub fn reveal_path(path: &Path, display: Option<&crate::owner::DisplayEnv>) -> R
         let _ = display;
         let path = canonical(path)?;
         Command::new("explorer.exe")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .raw_arg(explorer_select_arg(&path))
             .spawn()?;
         Ok(())
     }
     #[cfg(not(windows))]
     open_path(path.parent().unwrap_or(&path), display)
+}
+
+#[cfg(any(windows, test))]
+fn explorer_select_arg(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let shown = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.into_owned(),
+    };
+    format!("/select,\"{shown}\"")
 }
 
 /// The current user's numeric id.
@@ -708,6 +718,18 @@ mod session_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_select_arg_rewrites_verbatim_unc_paths() {
+        assert_eq!(
+            explorer_select_arg(Path::new(r"\\?\UNC\server\share\dir\file.txt")),
+            r#"/select,"\\server\share\dir\file.txt""#
+        );
+        assert_eq!(
+            explorer_select_arg(Path::new(r"C:\Users\dev\file.txt")),
+            r#"/select,"C:\Users\dev\file.txt""#
+        );
+    }
 
     #[test]
     fn kill_refuses_zero_and_overflow_pids() {

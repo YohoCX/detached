@@ -173,44 +173,41 @@ pub fn git_common_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
     ))
 }
 
-/// `root` followed by the main checkout and linked worktrees sharing its git common dir.
+/// `root`, its main checkout, and every existing linked worktree sharing its git common dir.
 pub(crate) fn checkouts(env: &Env, root: &Path) -> Vec<PathBuf> {
     let mut roots = vec![root.to_path_buf()];
+    let mut seen = std::collections::HashSet::from([crate::os::real(root)]);
     let Ok(common) = git_common_dir(env, root) else {
         return roots;
     };
-    let key = |p: &Path| crate::os::canonical(p).unwrap_or_else(|_| p.to_path_buf());
-    let mut seen = std::collections::HashSet::from([key(root)]);
+    let mut extra = vec![];
     let mut add = |p: PathBuf| {
-        if p.join(".git").exists() {
-            let p = key(&p);
-            if seen.insert(p.clone()) {
-                roots.push(p);
-            }
+        if p.join(".git").exists() && seen.insert(crate::os::real(&p)) {
+            extra.push(p);
         }
     };
-    if common.file_name() == Some(std::ffi::OsStr::new(".git"))
+    if common.ends_with(".git")
         && let Some(main) = common.parent()
     {
         add(main.to_path_buf());
     }
-    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
-        let mut trees: Vec<_> = entries
-            .flatten()
-            .filter_map(|e| {
-                let text = std::fs::read_to_string(e.path().join("gitdir")).ok()?;
-                let target = text.trim();
-                if target.is_empty() {
-                    return None;
-                }
-                e.path().join(target).parent().map(Path::to_path_buf)
+    for entry in std::fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if let Some(wt) = std::fs::read_to_string(entry.path().join("gitdir"))
+            .ok()
+            .and_then(|t| match t.trim() {
+                "" => None,
+                t => entry.path().join(t).parent().map(crate::os::lexical),
             })
-            .collect();
-        trees.sort();
-        for wt in trees {
+        {
             add(wt);
         }
     }
+    extra.sort();
+    roots.extend(extra);
     roots
 }
 

@@ -1550,30 +1550,19 @@ fn saving_plugin_secrets_invalidates_local_and_remote_tracker_resources(cx: &mut
     };
     let (host_issue, host_ws_issue, host_projects) = host.update(|cx| watch(cx, &host_scope));
     let (remote_issue, remote_ws_issue, remote_projects) = cx.update(|cx| watch(cx, &remote_scope));
-    let needs_token = |issue: &Interest<crate::calls::JiraIssueDetail>, cx: &App| {
-        issue
-            .read(cx)
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("TOKEN"))
-    };
-    let empty_projects =
-        |projects: &Interest<std::collections::BTreeMap<String, TrackerSource>>, cx: &App| {
-            projects
-                .read(cx)
-                .value
-                .as_ref()
-                .is_some_and(std::collections::BTreeMap::is_empty)
-        };
+    fn needs_token<T: Send + 'static>(res: &crate::resource::Interest<T>, cx: &App) -> bool {
+        let r = res.read(cx);
+        r.value.is_none() && r.error.as_deref().is_some_and(|e| e.contains("TOKEN"))
+    }
     wait_until(&mut host, |cx| {
         needs_token(&host_issue, cx)
             && needs_token(&host_ws_issue, cx)
-            && empty_projects(&host_projects, cx)
+            && needs_token(&host_projects, cx)
     });
     wait_until(cx, |cx| {
         needs_token(&remote_issue, cx)
             && needs_token(&remote_ws_issue, cx)
-            && empty_projects(&remote_projects, cx)
+            && needs_token(&remote_projects, cx)
     });
 
     let save = |host: &mut TestAppContext, scope, id: &str, secret: &str| {

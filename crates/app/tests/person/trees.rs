@@ -286,6 +286,8 @@ everywhere!(an_orphan_worktree_that_is_merged_is_removed, |place| {
         tree = sb.path("repos/orphan");
         let at = tree.display().to_string();
         sb.git(&outside, &["worktree", "add", "-qb", "orphan", &at]);
+        sb.commit(&tree, "done.txt", "done\n", "orphan work");
+        sb.git(&outside, &["merge", "-q", "--no-edit", "orphan"]);
     });
     me.goes_to("Repositories");
     me.sees("1 worktree is merged and clean");
@@ -365,7 +367,7 @@ fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_i
     me.key("secondary-o");
     me.press_line("Other");
     common::wait_until(&mut me.cx, |cx| {
-        Workspace::get(cx).id() == Some(other_id.as_str())
+        cx.read(|cx| Workspace::get(cx).id() == Some(other_id.as_str()))
     });
     drop(held);
     me.sees("Could not make worktrees for Retry payments");
@@ -380,7 +382,7 @@ fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_i
     me.key("secondary-o");
     me.press_line("Default");
     common::wait_until(&mut me.cx, |cx| {
-        Workspace::get(cx).id() == Some(default_id.as_str())
+        cx.read(|cx| Workspace::get(cx).id() == Some(default_id.as_str()))
     });
     me.goes_to("Retry payments");
     me.sees("api: install incomplete");

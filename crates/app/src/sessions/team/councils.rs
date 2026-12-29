@@ -192,7 +192,7 @@ impl Councils {
     }
 
     pub fn any(&self, cx: &App) -> bool {
-        !self.rows(cx).is_empty()
+        !self.rows(cx).is_empty() || !self.findings("mission.found", cx).is_empty()
     }
 
     /// None in the plain checkouts.
@@ -200,17 +200,20 @@ impl Councils {
         set(cx)?;
         let head = section("mission.councils", "Councils").action(plus(facts, cx));
         let mut rows = self.rows(cx);
-        if rows.is_empty() {
+        let mut found = self.findings("mission.found", cx);
+        if rows.is_empty() && found.is_empty() {
             return Some(head);
         }
         let (all, run) = (rows.len(), rows.iter().filter(|r| r.runs).count());
+        let more_found = found.len() > LIMIT;
         rows.truncate(LIMIT);
+        found.truncate(LIMIT);
         let several = facts.repos.len() > 1;
         let rows = rows.into_iter().enumerate().map(|(at, row)| {
             let repo = several.then(|| Workspace::get(cx).name_of(&row.id.repo).to_owned());
             draw(at, row, repo)
         });
-        let more = (all > LIMIT).then(|| {
+        let more = (all > LIMIT || more_found).then(|| {
             list_row("mission.councils.all", "All Councils")
                 .on_click(|_, w, cx| panel::open_tool("council", w, cx))
         });
@@ -221,14 +224,14 @@ impl Councils {
             head.summary(said.join(", "))
                 .folded(folded("councils", false, cx))
                 .on_fold(|to, _, cx| set_folded("councils", to, cx))
-                .rows(rows.chain(more)),
+                .rows(rows.chain(found).chain(more)),
         )
     }
 
-    pub fn findings(&self, cx: &App) -> Vec<ListRow> {
+    pub fn findings(&self, prefix: &str, cx: &App) -> Vec<ListRow> {
         let w = Workspace::get(cx);
         let mut rows = Vec::new();
-        for repo in w.session_repos() {
+        for repo in w.session_checkouts() {
             let Some(all) = self.loaded(&repo.path, cx) else {
                 continue;
             };
@@ -247,7 +250,7 @@ impl Councils {
                         continue;
                     };
                     let key =
-                        SharedString::from(format!("team.found.{}.{task}.{round}.{id}", repo.path));
+                        SharedString::from(format!("{prefix}.{}.{task}.{round}.{id}", repo.path));
                     let at = (
                         repo.path.clone(),
                         task.clone(),

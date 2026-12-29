@@ -148,12 +148,13 @@ fn an_issue_that_comes_while_a_mission_starts_waits_for_the_next_one() {
     let busy = me.has_no_free_thread();
     me.key("enter");
     me.goes_to("Issues");
-    me.press("Ask agent");
+    me.press_by("Branch", "Start a mission");
+    me.finds_written("Fix login timeout");
     drop(busy);
     me.hears("It began");
     me.goes_to("Home");
     me.finds_written("Fix login timeout");
-    assert_eq!(me.stands_still().times("It began"), 0);
+    assert!(!me.stands_still().holds("It began"));
 }
 
 everywhere!(
@@ -871,6 +872,7 @@ everywhere!(
         me.comes_to("returned to origin workspace", |_| {
             cx.read(|cx| kernel::workspace::Workspace::get(cx).scope().id() == &origin)
         });
+        me.goes_to("Issues");
         me.tries("Board");
         me.sees("DET-101");
         seed.fail_transitions = true;

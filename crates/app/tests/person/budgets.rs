@@ -429,7 +429,7 @@ fn docs_staleness_runs_git_log_only_when_head_moves_and_docs_is_seen() {
             [
                 (
                     "docs/INDEX.md",
-                    "- docs/a.md — src/a.rs — read for a.\n- docs/b.md — src/b.rs — read for b.\n",
+                    "- docs/a.md — src/a.rs — read when a.\n- docs/b.md — src/b.rs — read when b.\n",
                 ),
                 ("docs/a.md", &doc("src/a.rs")),
                 ("docs/b.md", &doc("src/b.rs")),
@@ -450,7 +450,7 @@ fn docs_staleness_runs_git_log_only_when_head_moves_and_docs_is_seen() {
     me.goes_to("Repositories");
     me.press("api");
     me.press_tab("Docs");
-    me.sees("Read for a.");
+    me.sees("Read when a.");
     me.comes_to_rest();
 
     let before = git_logs(me);
@@ -501,6 +501,7 @@ fn editing_one_file_leaves_hidden_tree_and_other_open_tabs_alone() {
     me.key("secondary-d");
     me.sees("a.txt (diff)");
     me.sees("a0");
+    me.press_tab("Files");
     me.press_tab("b.txt");
     me.finds_written("b1");
     me.comes_to_rest();

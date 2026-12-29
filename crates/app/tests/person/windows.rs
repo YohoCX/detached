@@ -29,8 +29,8 @@ use crate::{common, issues};
 const ASK: &str = r#"Clean up
 fake: ask Bash {"command":"rm -rf build"}"#;
 
-/// Workspaces Default, Other and Third, a repository in each.
-pub(crate) fn three(sb: &Sandbox) {
+/// Workspaces Default and `extra`, a repository in each.
+fn workspaces(sb: &Sandbox, extra: &[(&str, &str)]) {
     let api = common::pushed(sb, "api");
     let plans = |repo: &Path| {
         let text = format!("The plan of {}", repo.display());
@@ -38,7 +38,7 @@ pub(crate) fn three(sb: &Sandbox) {
         sb.git(repo, &["push", "-q"]);
     };
     plans(&api);
-    for (name, repo) in [("Other", "web"), ("Third", "docs")] {
+    for &(name, repo) in extra {
         let id = sb.state.save_workspace(name.into(), None).unwrap();
         let repo = sb.clone_pair(repo);
         plans(&repo);
@@ -46,6 +46,11 @@ pub(crate) fn three(sb: &Sandbox) {
         sb.state.add_folder(Some(id), folder).unwrap();
     }
     common::step_by_step(sb);
+}
+
+/// Workspaces Default, Other and Third, a repository in each.
+pub(crate) fn three(sb: &Sandbox) {
+    workspaces(sb, &[("Other", "web"), ("Third", "docs")]);
 }
 
 /// A person with a window over Default and one over Other, at the second.
@@ -766,7 +771,9 @@ fn a_local_terminal_in_a_remote_window_keeps_its_workspace() {
 
 #[test]
 fn deleting_a_workspace_or_machine_asks_about_unsaved_files_and_live_work() {
-    let mut me = two();
+    let mut me = Person::at(Place::Here, |sb| workspaces(sb, &[("Other", "web")]));
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
     me.key("secondary-p");
     me.types("plan");
     me.press_line("plan.txt");

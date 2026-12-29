@@ -419,8 +419,8 @@ fn status_badge(
     {
         return Some(error_badge(err, fetch_error));
     }
-    if words.is_empty() && worktree && merged_clean {
-        words.push("merged and clean".into());
+    if worktree && merged_clean && (words.is_empty() || words == ["not pushed"]) {
+        words = vec!["merged and clean".into()];
     }
     (!words.is_empty()).then(|| {
         let text = words.join(", ");

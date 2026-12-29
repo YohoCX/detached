@@ -474,18 +474,33 @@ fn install_target(exe_dir: &Path, env: &Env, appimage: Option<&Path>) -> Result<
     } else {
         "Add that folder to the PATH."
     };
-    Ok(match std::env::split_paths(&env.path).any(|p| p == dir) {
+    Ok(match on_path(&env.path, &dir) {
         true => format!("detached-cli is on the PATH, in {}.", dir.display()),
         false => format!("detached-cli is in {}. {todo}", dir.display()),
     })
+}
+
+fn on_path(path: &str, dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let want = dir.to_string_lossy();
+        std::env::split_paths(path).any(|p| same_entry(&p.to_string_lossy(), &want))
+    }
+    #[cfg(not(windows))]
+    std::env::split_paths(path).any(|p| p == dir)
+}
+
+#[cfg(any(windows, test))]
+fn same_entry(a: &str, b: &str) -> bool {
+    let norm = |e: &str| e.trim_end_matches('\\').to_lowercase();
+    norm(a) == norm(b)
 }
 
 /// The user's raw Path with `dir` added, and whether it expands `%VAR%`; None when it has `dir`.
 #[cfg(any(windows, test))]
 fn path_with(old: Option<(&str, bool)>, dir: &str) -> Option<(String, bool)> {
     let (path, expand) = old.unwrap_or(("", true));
-    let trim = |e: &str| e.trim_end_matches('\\').to_lowercase();
-    if path.split(';').any(|e| trim(e) == trim(dir)) {
+    if path.split(';').any(|e| same_entry(e, dir)) {
         return None;
     }
     let path = path.trim_end_matches(';');

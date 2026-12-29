@@ -199,9 +199,12 @@ impl JobLog {
             *id,
             *pipeline,
         );
-        let mut offset = if restart { 0 } else { self.next };
+        let (mut offset, mut raw) = if restart {
+            (0, String::new())
+        } else {
+            (self.next, self.tail.clone())
+        };
         let mut replacing = restart && !self.rows.is_empty();
-        let mut raw = (!restart).then(|| self.tail.clone()).unwrap_or_default();
         let mut done = !restart && self.complete;
         self.retrying = self.error.is_some();
         if !replacing && self.error.is_none() && !done {
@@ -306,8 +309,11 @@ impl JobLog {
             return;
         };
         let id = id.clone();
-        let mut offset = if restart { 0 } else { self.next };
-        let mut raw = (!restart).then(|| self.tail.clone()).unwrap_or_default();
+        let (mut offset, mut raw) = if restart {
+            (0, String::new())
+        } else {
+            (self.next, self.tail.clone())
+        };
         self.retrying = false;
         self.following = true;
         let (scope, repo) = (self.scope.clone(), self.repo.clone());
