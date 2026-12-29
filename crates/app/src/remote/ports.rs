@@ -59,17 +59,17 @@ pub struct ForwardView {
 
 type ForwardOpener = Rc<dyn Fn(String, u16, u16, &App) -> Task<Result<Forward>>>;
 
-pub(super) struct Entry {
-    pub(super) local: u16,
+struct Entry {
+    local: u16,
     /// The port one chose, or got at first; `local` is another one while it is taken.
     wish: u16,
-    pub(super) state: ForwardState,
-    pub(super) active: usize,
-    pub(super) last_error: Option<String>,
+    state: ForwardState,
+    active: usize,
+    last_error: Option<String>,
     addr: Option<Arc<SyncMutex<EndpointAddr>>>,
     forward: Option<Forward>,
     binding: Option<Waiter>,
-    pub(super) generation: u64,
+    generation: u64,
     _watch: Option<Task<()>>,
 }
 
@@ -92,8 +92,8 @@ impl Entry {
 }
 
 pub struct Forwards {
-    pub(super) entries: BTreeMap<(String, u16), Entry>,
-    pub(super) closing: Closing,
+    entries: BTreeMap<(String, u16), Entry>,
+    closing: Closing,
     next_gen: u64,
     opener: Option<ForwardOpener>,
     baselined_scopes: HashSet<ScopeId>,
