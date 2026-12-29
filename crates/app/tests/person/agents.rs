@@ -420,3 +420,40 @@ everywhere!(
         me.sees("2.1.400 · Not logged in");
     }
 );
+
+everywhere!(
+    an_agents_install_and_login_tips_match_its_machine,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            std::fs::write(sb.path("claude/fake-logged-out"), "").unwrap();
+            sb.state.env.write().unwrap().path.clear();
+            sb.state
+                .change_block(BLOCK, |c: &mut Config| {
+                    c.cli.remove(CODEX.id);
+                    c.codex = true;
+                })
+                .unwrap();
+        });
+        me.opens_settings("Agents", "Installed agents");
+        me.sees("Not logged in");
+        me.sees("Not installed");
+        let look = me.stands_still();
+        for label in ["Log in", "Install"] {
+            let tip = look
+                .called(label)
+                .first()
+                .and_then(|e| e.description())
+                .unwrap_or_default();
+            if place == Place::OtherMachine {
+                assert_eq!(tip, "Runs on Home", "{label}{}", look.describe());
+            } else {
+                assert!(
+                    tip.starts_with("Runs ") && !tip.starts_with("Runs on "),
+                    "{label}: {tip:?}{}",
+                    look.describe()
+                );
+            }
+        }
+    }
+);

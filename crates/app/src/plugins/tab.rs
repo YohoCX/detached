@@ -84,7 +84,9 @@ impl DocKind for Docs {
                 focus: cx.focus_handle().tab_stop(true),
                 scroll: UniformListScrollHandle::new(),
                 terminal: None,
+                terminal_sub: None,
                 hosted: None,
+                ended: false,
                 launch: 0,
                 error: None,
                 busy: false,
@@ -211,7 +213,9 @@ struct View {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     terminal: Option<Entity<terminal::Session>>,
+    terminal_sub: Option<Subscription>,
     hosted: Option<HostedPty>,
+    ended: bool,
     launch: u64,
     error: Option<String>,
     busy: bool,
@@ -289,6 +293,7 @@ impl View {
         self.scroll = UniformListScrollHandle::new();
         self.actions.clear();
         self.current = active;
+        self.ended = false;
         self.error = None;
         let Some((p, tab)) = self.current.clone() else {
             cx.notify();
@@ -392,11 +397,11 @@ impl View {
         self.selected = None;
         self.detail_md = None;
         self.scroll = UniformListScrollHandle::new();
+        self.ended = false;
         self.error = None;
         if let Some((p, tab)) = self.current.clone() {
             if tab.tui.is_some() {
-                self.stop_tui(cx);
-                self.start_tui(window, cx);
+                self.restart_tui(window, cx);
             } else {
                 self.load_rows(&p, &tab, cx);
             }
@@ -422,9 +427,22 @@ impl View {
     fn stop_tui(&mut self, cx: &App) {
         self.launch += 1;
         self.terminal = None;
+        self.terminal_sub = None;
         if let Some(pty) = self.hosted.take() {
             self.scope.close_pty(cx, &pty).detach();
         }
+    }
+
+    fn tui_ended(&mut self, cx: &mut Context<Self>) {
+        self.stop_tui(cx);
+        self.ended = true;
+        cx.notify();
+    }
+
+    fn restart_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_tui(cx);
+        self.start_tui(window, cx);
+        cx.notify();
     }
 
     fn attach(
@@ -433,10 +451,18 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if session.read(cx).ended() {
+            return self.tui_ended(cx);
+        }
         session.update(cx, |s, cx| s.set_visible(self.visible, cx));
         if self.shown(cx) {
             window.focus(&session.read(cx).focus.clone(), cx);
         }
+        self.terminal_sub = Some(cx.observe(&session, |v, session, cx| {
+            if session.read(cx).ended() {
+                v.tui_ended(cx);
+            }
+        }));
         self.terminal = Some(session);
         cx.notify();
     }
@@ -448,6 +474,8 @@ impl View {
     }
 
     fn start_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ended = false;
+        self.error = None;
         let Some((plugin, _)) = &self.current else {
             return;
         };

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -75,10 +75,12 @@ pub struct Check {
 impl Rounds {
     pub(crate) fn ready_fixes<'a>(
         &'a self,
+        scope: &'a ScopeId,
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
         let w = Workspace::get(cx);
+        let want = w.path_key_in(scope, repo);
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -92,8 +94,10 @@ impl Rounds {
                                 let state = self.records.get(&(task.clone(), round.into()))?;
                                 let fix = state.fixes.get(finding)?;
                                 let subject = &state.started.as_ref()?.subject;
-                                let here = w.path_key(&subject.repo) == w.path_key(repo);
-                                if fix.merged || fix.discarded || !here {
+                                if fix.merged
+                                    || fix.discarded
+                                    || w.path_key_in(scope, &subject.repo) != want
+                                {
                                     return None;
                                 }
                                 let status = entry.fixing.get(&(round.into(), finding.into()))?;
@@ -130,11 +134,12 @@ impl Rounds {
     /// Open findings of the latest settled round of each Council that the person started.
     pub(crate) fn owner_findings<'a>(
         &'a self,
+        scope: &'a ScopeId,
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, usize, &'a str)> + 'a {
         let w = Workspace::get(cx);
-        let want = w.path_key(repo);
+        let want = w.path_key_in(scope, repo);
         self.tasks.iter().filter_map(move |(task, entry)| {
             let track = entry.track.as_ref()?;
             let mut count = 0usize;
@@ -147,7 +152,7 @@ impl Rounds {
                         .is_some_and(|(s, started)| {
                             s.askers.is_empty()
                                 && started.ask.is_none()
-                                && w.path_key(&started.subject.repo) == want
+                                && w.path_key_in(scope, &started.subject.repo) == want
                         })
                 });
                 let Some((round, id)) = found else {
@@ -405,12 +410,19 @@ pub fn refresh(cx: &mut App, repo: &str) {
 }
 
 fn refresh_in(cx: &mut App, scope: &ScopeId, repo: &str) {
-    let path = Workspace::get(cx).path_key_in(scope, repo).to_owned();
-    live::history_changed(cx, scope, &path);
-    resource::input(
-        cx,
-        Input::Scoped(scope, &BTreeSet::from([On::CouncilHistory(path)])),
-    );
+    let mut scopes = HashSet::from([scope.clone()]);
+    if scope.is_local() {
+        let workspaces = crate::waiting::Waiting::get(cx).workspaces_of(scope, repo, cx);
+        scopes.extend(workspaces.into_iter().map(ScopeId::local));
+    }
+    for scope in scopes {
+        let path = Workspace::get(cx).path_key_in(&scope, repo).to_owned();
+        live::history_changed(cx, &scope, &path);
+        resource::input(
+            cx,
+            Input::Scoped(&scope, &BTreeSet::from([On::CouncilHistory(path)])),
+        );
+    }
 }
 
 mod by_pair {
@@ -651,7 +663,8 @@ mod scoping_tests {
             let r2 = round_state(repo, "review", Of::Branch, false, false, end);
             let rounds = build("feat", vec![("r1", r1.clone()), ("r2", r2)]);
             cx.read(|cx| {
-                let got: Vec<_> = rounds.owner_findings(repo, cx).collect();
+                let scope = Workspace::get(cx).scope_id();
+                let got: Vec<_> = rounds.owner_findings(scope, repo, cx).collect();
                 assert_eq!(got, vec![("feat", "r1", 1, "f1-1")], "after {label} round");
             });
         }
@@ -668,7 +681,8 @@ mod scoping_tests {
             let s = round_state(repo, mode, of, true, false, done.clone());
             let rounds = build(mode, vec![("r1", s)]);
             cx.read(|cx| {
-                let got: Vec<_> = rounds.owner_findings(repo, cx).collect();
+                let scope = Workspace::get(cx).scope_id();
+                let got: Vec<_> = rounds.owner_findings(scope, repo, cx).collect();
                 assert!(
                     got.is_empty(),
                     "{mode} neutral facts must not wait: {got:?}"

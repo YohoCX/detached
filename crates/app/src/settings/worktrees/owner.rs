@@ -1,7 +1,7 @@
 //! Whose a worktree is.
 
+use detached_core::any_path;
 use detached_core::council::{fix as council_fix, tree as council_tree};
-use detached_core::git::files::slashed;
 use detached_core::sessions::Workset;
 use detached_core::sessions::tasks::tree as task_tree;
 use kernel::workset::tasks::Tasks;
@@ -64,7 +64,7 @@ pub(crate) fn worktree_owner(
     {
         return Owner::Agent;
     }
-    let norm = slashed(path);
+    let norm = any_path::slashed(path);
     if norm.contains("/trees/tasks/") || norm.contains("/trees/trusted/") {
         return Owner::Agent;
     }
@@ -107,6 +107,11 @@ mod tests {
         );
         assert_eq!(
             worktree_owner("/data/trees/trusted/r/pinned", None, &[], None, |a, b| a
+                == b),
+            Owner::Agent
+        );
+        assert_eq!(
+            worktree_owner(r"C:\data\trees\tasks\r\pinned", None, &[], None, |a, b| a
                 == b),
             Owner::Agent
         );

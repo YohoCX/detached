@@ -8,7 +8,7 @@ use detached_core::adapters::{PROVIDERS, Provider};
 use detached_core::backend::{History, Kind, Part, Past, Prompt, Setting, Spec, Update, random};
 use detached_core::error::{Error, Result};
 use detached_core::sessions::{self, Beginning, MAIN};
-use detached_core::state::AppState;
+use detached_core::state::{AppState, Cancel};
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,11 @@ pub enum ChatQuery {
         provider: String,
         repo: String,
         id: String,
+    },
+    Search {
+        query: String,
+        #[serde(default)]
+        folders: Vec<String>,
     },
     Attachments {
         paths: Vec<PathBuf>,
@@ -420,6 +425,22 @@ impl Scope {
         )
     }
 
+    pub fn search_chats(
+        &self,
+        cx: &App,
+        query: String,
+        folders: Vec<String>,
+    ) -> Task<Result<Vec<String>>> {
+        self.query(
+            cx,
+            Call::ChatQuery(ChatQuery::Search { query, folders }),
+            |r| match r {
+                Reply::ChatSearch(ids) => Ok(ids),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn chat_attachments(
         &self,
         cx: &App,
@@ -448,7 +469,12 @@ fn error(message: &str) -> Error {
     Error::Other(message.into())
 }
 
-pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Result<Reply> {
+pub(super) fn query(
+    core: &AppState,
+    workspace: &str,
+    query: ChatQuery,
+    cancel: &Cancel,
+) -> Result<Reply> {
     match query {
         ChatQuery::Past { provider: p, repo } => {
             let spec = Spec::new(provider(&p)?, &repo, Kind::Chat);
@@ -462,7 +488,16 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             let provider = provider(&p)?;
             let index = detached_core::chat_index::index(core);
             let mut homes = BTreeMap::new();
+            let mut preceded = std::collections::HashSet::new();
             for (id, entry) in &index {
+                if let Some(home) = &entry.home
+                    && home.workspace == workspace
+                    && let Some(after) = &home.after
+                    && let Some(owner) = home.provider.as_deref().or(entry.owner.as_deref())
+                    && !entry.deleted_by.iter().any(|d| d == owner)
+                {
+                    preceded.insert(after.as_str());
+                }
                 let Some(cwd) = &entry.cwd else { continue };
                 if let Some(home) = &entry.home
                     && home
@@ -488,6 +523,9 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             let mut scratch = BTreeMap::new();
             let mut owners = BTreeMap::new();
             history.chats.retain(|p| {
+                if preceded.contains(p.id.as_str()) {
+                    return false;
+                }
                 let Some(cwd) = &p.cwd else { return false };
                 if let Some(home) = homes.get(p.id.as_str()) {
                     if home.workspace != workspace {
@@ -516,7 +554,11 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
             provider: p,
             repo,
             id,
-        } => session::read_transcript(core, provider(&p)?, &repo, &id).map(Reply::ChatTranscript),
+        } => session::read_whole_transcript(core, provider(&p)?, &repo, &id)
+            .map(Reply::ChatTranscript),
+        ChatQuery::Search { query, folders } => {
+            session::search_words(core, workspace, &query, &folders, cancel).map(Reply::ChatSearch)
+        }
         ChatQuery::Attachments { paths, repos } => Ok(Reply::ChatAttachments(
             paths
                 .iter()
@@ -529,7 +571,9 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
 pub(super) fn stop_agent(entry: String, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     let Some(agent) = session::all(cx).find(|s| {
         let s = s.read(cx);
-        s.workspace() == scope && s.entry_id() == entry && s.is_working()
+        s.workspace() == scope
+            && s.entry_id() == entry
+            && (s.is_working() || s.state == session::State::Starting || s.busy() || s.is_waiting())
     }) else {
         return Task::ready(Err(error("The agent has ended")));
     };

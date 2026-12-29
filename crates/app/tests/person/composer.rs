@@ -398,3 +398,28 @@ fn a_text_too_big_for_another_machine_is_told_from_a_file_that_is_no_text() {
     me.sees("raw.bin: Attach a text file or image from this computer");
     me.sees("big.log: Over 100 KB");
 }
+
+#[test]
+fn escape_closes_the_find_bar_before_stopping_the_agent() {
+    let me = &mut begins_to(Place::Here, "Look\nfake: say Looking; hang", "{}");
+    me.hears("Looking");
+    me.sees("Working 1");
+    me.key("secondary-f");
+    me.sees("Match case");
+    me.goes_into("Message");
+    me.key("escape");
+    let look = me.stands_still();
+    assert_eq!(
+        look.buttons("Match case"),
+        0,
+        "Escape left the find bar open{}",
+        look.describe()
+    );
+    assert!(
+        look.says("Working 1"),
+        "Escape stopped the agent instead of only closing find{}",
+        look.describe()
+    );
+    me.key("escape");
+    me.sees_no("Working 1");
+}

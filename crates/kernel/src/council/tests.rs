@@ -1100,7 +1100,8 @@ fn a_rate_limit_backs_off_without_an_attempt_and_out_of_extra_usage_waits_for_yo
         &f,
         "f1",
         &format!(
-            "fake: first limited fail 429 rate limit exceeded;{}",
+            "fake: first limited fail 429 rate limit exceeded;{}\nfake-resume: {}",
+            done(),
             done()
         ),
     );
@@ -1123,7 +1124,11 @@ fn a_rate_limit_backs_off_without_an_attempt_and_out_of_extra_usage_waits_for_yo
     role(
         &f,
         "f1",
-        &format!("fake: first spent out-of-usage;{}", done()),
+        &format!(
+            "fake: first spent out-of-usage;{}\nfake-resume: {}",
+            done(),
+            done()
+        ),
     );
     let p = start(&f, "review", cx);
     wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
@@ -1153,7 +1158,11 @@ fn a_rate_limit_with_a_reset_resumes_at_the_reported_time(cx: &mut TestAppContex
     role(
         &f,
         "f1",
-        &format!("fake: first limited limited-until {reset};{}", done()),
+        &format!(
+            "fake: first limited limited-until {reset};{}\nfake-resume: {}",
+            done(),
+            done()
+        ),
     );
     let p = start(&f, "review", cx);
     wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
@@ -1176,7 +1185,8 @@ fn a_participant_without_quota_waits_for_the_reset_its_account_tells(cx: &mut Te
         &f,
         "f1",
         &format!(
-            "fake: wait go;first limited fail Quota exceeded for this model;{}",
+            "fake: wait go;first limited fail Quota exceeded for this model;{}\nfake-resume: {}",
+            done(),
             done()
         ),
     );
@@ -2154,7 +2164,9 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
         &f,
         "f1",
         &format!(
-            "fake: wait go;first lim-f1 fail 429 rate limit exceeded;{};{}",
+            "fake: wait go;first lim-f1 fail 429 rate limit exceeded;{};{}\nfake-resume: {};{}",
+            finding(1, LINE),
+            done(),
             finding(1, LINE),
             done()
         ),
@@ -2164,7 +2176,8 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
             &f,
             n,
             &format!(
-                "fake: wait go;first lim-{n} fail 429 rate limit exceeded;{}",
+                "fake: wait go;first lim-{n} fail 429 rate limit exceeded;{}\nfake-resume: {}",
+                done(),
                 done()
             ),
         );
@@ -2173,7 +2186,9 @@ fn concurrent_429s_take_one_backoff_step_and_completion_resets_it(cx: &mut TestA
         &f,
         "verifier",
         &format!(
-            "fake: first lim-v fail 429 rate limit exceeded;{};{}",
+            "fake: first lim-v fail 429 rate limit exceeded;{};{}\nfake-resume: {};{}",
+            verdict("f1-1", "confirmed"),
+            done(),
             verdict("f1-1", "confirmed"),
             done()
         ),
@@ -2232,7 +2247,11 @@ fn a_back_off_does_not_last_longer_when_the_machine_sleeps(cx: &mut TestAppConte
     role(
         &f,
         "f1",
-        &format!("fake: first lim fail 429 rate limit exceeded;{}", done()),
+        &format!(
+            "fake: first lim fail 429 rate limit exceeded;{}\nfake-resume: {}",
+            done(),
+            done()
+        ),
     );
     let p = start(&f, "review", cx);
     wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
@@ -2543,4 +2562,265 @@ fn a_gate_ignores_a_dismissed_finding_unless_its_severity_rose(cx: &mut TestAppC
             gate: Some(Gate::Block)
         })
     );
+}
+
+#[gpui::test]
+fn a_short_outage_does_not_lift_a_budget_pause_and_lifts_an_expired_limit_wait(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1", "f2"]);
+    role(
+        &f,
+        "f1",
+        &format!("fake: wait go1;{};{}", finding(1, LINE), done()),
+    );
+    role(
+        &f,
+        "f2",
+        &format!("fake: wait go2;first died die\nfake-resume: {}", done()),
+    );
+    role(
+        &f,
+        "verifier",
+        &format!("fake: {};{}", verdict("f1-1", "confirmed"), done()),
+    );
+    let p = start_with(&f, "review", Some(50), cx);
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.live.len() == 2
+            && p.live.iter().all(|l| {
+                l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+            })
+    });
+    let cfg = f.dir.path().join("claude-config");
+    std::fs::write(cfg.join("go1"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        p.read(cx)
+            .state
+            .paused
+            .as_deref()
+            .is_some_and(|r| r.starts_with("The budget of 50 tokens"))
+    });
+    cx.update(|cx| live::set_reach(cx, || false));
+    std::fs::write(cfg.join("go2"), "").unwrap();
+    wait_for(cx, LONG, |cx| p.read(cx).offline.is_some());
+    p.read_with(cx, |p, _| {
+        assert!(
+            p.state
+                .paused
+                .as_deref()
+                .is_some_and(|r| r.starts_with("The budget of 50 tokens")),
+            "offline overwrote budget pause: {:?}",
+            p.state.paused
+        );
+    });
+    cx.update(|cx| live::set_reach(cx, || true));
+    cx.executor().advance_clock(Duration::from_secs(35));
+    wait_for(cx, LONG, |cx| p.read(cx).offline.is_none());
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    p.read_with(cx, |p, _| {
+        assert!(
+            p.state
+                .paused
+                .as_deref()
+                .is_some_and(|r| r.starts_with("The budget of 50 tokens")),
+            "budget pause lifted after outage: {:?}",
+            p.state.paused
+        );
+        assert!(p.paused_for_owner());
+        assert!(p.live.iter().all(|l| l.stage == Stage::Find));
+    });
+    p.update(cx, |p, cx| p.resume(cx));
+    assert!(record::verified(&ended(&p, cx).findings[0]));
+
+    mode(&f, "limited", &["find"], &["l1", "l2"]);
+    role(
+        &f,
+        "l1",
+        &format!(
+            "fake: wait go3;first lim fail 429 rate limit exceeded;{}\nfake-resume: {}",
+            done(),
+            done()
+        ),
+    );
+    role(
+        &f,
+        "l2",
+        &format!("fake: wait go4;first die2 die\nfake-resume: {}", done()),
+    );
+    let p2 = start(&f, "limited", cx);
+    wait_for(cx, LONG, |cx| {
+        let p = p2.read(cx);
+        p.live.len() == 2
+            && p.live.iter().all(|l| {
+                l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+            })
+    });
+    std::fs::write(cfg.join("go3"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        p2.read(cx).state.paused.as_deref() == Some("Rate limited: backing off 5 min")
+    });
+    cx.update(|cx| live::set_reach(cx, || false));
+    std::fs::write(cfg.join("go4"), "").unwrap();
+    wait_for(cx, LONG, |cx| p2.read(cx).offline.is_some());
+    clock::pass(cx, Duration::from_secs(6 * 60));
+    cx.run_until_parked();
+    assert!(p2.read_with(cx, |p, _| p.state.paused.is_some()));
+    cx.update(|cx| live::set_reach(cx, || true));
+    cx.executor().advance_clock(Duration::from_secs(35));
+    let s = ended(&p2, cx);
+    assert!(s.participants.iter().all(|x| x.status == Status::Done));
+}
+
+#[gpui::test]
+fn a_late_reachability_probe_does_not_mutate_an_ended_council(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(&f, "f1", "fake: say no-done");
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    cx.update(|cx| {
+        live::set_reach(cx, move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+            false
+        });
+    });
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |_| entered_rx.try_recv().is_ok());
+    p.update(cx, |p, cx| p.cancel(cx));
+    ended(&p, cx);
+    let count = p.read_with(cx, |p, _| p.events().len());
+    release_tx.send(()).unwrap();
+    wait_for(cx, LONG, crate::blocking::idle);
+    cx.run_until_parked();
+    p.read_with(cx, |p, _| {
+        assert!(p.offline.is_none(), "offline mutated after end");
+        assert_eq!(p.events().len(), count, "{:?}", p.events());
+        assert!(matches!(
+            p.events().last(),
+            Some((_, record::Event::RunEnded(End::Cancelled)))
+        ));
+    });
+}
+
+#[gpui::test]
+fn a_resumed_participant_gets_its_brief_once_and_records_its_lenses(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    marks::change(&f.core, |c| c.cap = Some(2)).unwrap();
+    cx.update(crate::settings::refresh);
+    wait_for(cx, LONG, |cx| live::limits(cx).cap == Some(2));
+    mode(&f, "review", &["find"], &["f1", "f2", "f3"]);
+    role(&f, "f1", &format!("fake: wait go1;{}", done()));
+    role(
+        &f,
+        "f2",
+        &format!(
+            "fake: wait go2;first lim fail 429 rate limit exceeded;{}\nfake-resume: {}",
+            done(),
+            done()
+        ),
+    );
+    role(&f, "f3", &format!("fake: {}", done()));
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        ["f1", "f2"].iter().all(|name| {
+            p.live
+                .iter()
+                .find(|l| l.name == *name)
+                .and_then(|l| l.session.as_ref())
+                .is_some_and(|s| s.read(cx).state == crate::session::State::Running)
+        })
+    });
+    let cfg = f.dir.path().join("claude-config");
+    std::fs::write(
+        cfg.join("fake.json"),
+        json!({"init_wait": "init_go"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(cfg.join("go1"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        p.read(cx).live.iter().any(|l| {
+            l.name == "f3"
+                && l.session
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).state == crate::session::State::Starting)
+        })
+    });
+    marks::change(&f.core, |c| c.cap = Some(1)).unwrap();
+    cx.update(crate::settings::refresh);
+    wait_for(cx, LONG, |cx| live::limits(cx).cap == Some(1));
+    std::fs::write(cfg.join("go2"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.state.paused.is_some() && !p.live[1].prompted
+    });
+    std::fs::write(cfg.join("init_go"), "").unwrap();
+    wait_for(cx, LONG, |cx| {
+        p.read(cx).live.iter().any(|l| {
+            l.name == "f3"
+                && l.session.as_ref().is_some_and(|s| {
+                    let s = s.read(cx);
+                    s.state == crate::session::State::Idle && s.id.is_some()
+                })
+        })
+    });
+    cx.run_until_parked();
+    clock::pass(cx, Duration::from_secs(5 * 60 + 10));
+    let s = ended(&p, cx);
+
+    let f3 = s.participants.iter().find(|x| x.name == "f3").unwrap();
+    assert_eq!(
+        (f3.status, f3.attempt),
+        (Status::Done, 1),
+        "{:?}",
+        s.timeline
+    );
+
+    let (task, run) = p.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
+    let ptr = record_dir(&f, &task, &run).join("transcripts/f2");
+    wait_for(cx, LONG, |_| ptr.is_file());
+    let f2_sid = std::fs::read_to_string(&ptr).unwrap().trim().to_string();
+    let transcript = walk(&cfg.join("projects"))
+        .into_iter()
+        .find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(&f2_sid))
+        .unwrap();
+    let prompts: Vec<String> = std::fs::read_to_string(&transcript)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v["type"] == "user")
+        .filter_map(|v| v["message"]["content"].as_str().map(String::from))
+        .collect();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert!(prompts[0].contains("Review it."), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("You were interrupted.") && !prompts[1].contains("Review it."),
+        "second prompt repeated brief: {}",
+        prompts[1]
+    );
+
+    for name in ["f1", "f2", "f3"] {
+        let part = s.participants.iter().find(|x| x.name == name).unwrap();
+        assert_eq!(part.lenses, [name], "{part:?}");
+    }
+    let records = std::collections::BTreeMap::from([(("feat".to_string(), run), s)]);
+    let stats = detached_core::council::stats::stats(&records);
+    for name in ["f1", "f2", "f3"] {
+        let key = (detached_core::council::stats::By::Lens, name.into());
+        assert!(stats.get(&key).is_some_and(|r| r.tokens > 0), "{stats:?}");
+    }
 }

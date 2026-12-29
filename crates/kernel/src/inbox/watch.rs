@@ -1,20 +1,23 @@
 //! `watch`: one message once a process is ready or a pipeline ended.
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::forge::is_backoff;
 use detached_core::host::WatchAct;
 use detached_core::inbox::{Message, Saved, Watched};
-use gpui::{App, Entity, Task};
+use detached_core::types::{MergeRequest, MrState, Pipeline};
+use gpui::{App, AppContext, Context, Entity, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{DETACHED, Messages, Wake, deliver, save_in_background, set_wake, write};
-use crate::calls::ScopeId;
+use crate::calls::{Scope, ScopeId};
 use crate::host::Identity;
+use crate::repo::Repo;
 use crate::resource::Interest;
 use crate::{clock, forge, proc};
 
@@ -78,6 +81,7 @@ pub(crate) fn watch_in(
         pipeline: w.pipeline.clone(),
         since,
         from: None,
+        active: vec![],
     };
     match watched.process.clone() {
         Some(process) => watch_process(cx, n, watched, process),
@@ -153,6 +157,89 @@ fn watch_process(cx: &mut App, n: u64, w: Watched, name: String) -> Result<Strin
     Ok(reply)
 }
 
+fn mr_key(scope: &ScopeId, repo: &str, cx: &App) -> Option<String> {
+    let Some(st) = Repo::get_in(cx, scope, repo).and_then(Repo::status) else {
+        return Some(String::new());
+    };
+    let (branch, upstream) = (st.branch.as_ref()?, st.upstream.as_ref()?);
+    Some(format!("{branch}\0{upstream}"))
+}
+
+struct WatchedRuns {
+    scope: Scope,
+    repo: String,
+    mr: Option<Interest<Option<MergeRequest>>>,
+    runs: Option<(Option<u64>, Interest<Vec<Pipeline>>)>,
+    _poll: Task<()>,
+}
+
+impl WatchedRuns {
+    fn new(scope: Scope, repo: String, all: bool, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx: &mut Context<Self>| {
+            // A new pipeline appears only on a reload, which nothing else asks for while none runs.
+            let poll = crate::spawn_entity(cx, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(POLL).await;
+                    let alive = this.update(cx, |this, cx| {
+                        if let Some(mr) = &this.mr
+                            && mr.read(cx).error.is_some()
+                        {
+                            mr.refresh(cx);
+                        }
+                        if let Some((_, runs)) = &this.runs {
+                            runs.refresh(cx);
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut this = Self {
+                scope: scope.clone(),
+                repo: repo.clone(),
+                mr: None,
+                runs: None,
+                _poll: poll,
+            };
+            if !all && let Some(key) = mr_key(scope.id(), &repo, cx) {
+                let mr = forge::current_mr(cx, scope, &repo, &key);
+                this.mr = Some(Interest::observe_view(mr, true, Self::sync, cx));
+                this.sync(cx);
+            } else {
+                this.attach(None, all, cx);
+            }
+            this
+        })
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let Some(mr) = self.mr.as_ref().and_then(|mr| mr.loaded(cx)) else {
+            return;
+        };
+        if mr.value.is_none() && mr.error.is_none() {
+            return;
+        }
+        if mr.error.as_deref().is_some_and(is_backoff) && self.runs.is_none() {
+            return;
+        }
+        let open = mr
+            .value
+            .as_ref()
+            .and_then(Option::as_ref)
+            .filter(|mr| mr.state == MrState::Open)
+            .map(|mr| mr.number);
+        if self.runs.as_ref().is_none_or(|(n, _)| *n != open) {
+            self.attach(open, false, cx);
+        }
+    }
+
+    fn attach(&mut self, mr: Option<u64>, all: bool, cx: &mut Context<Self>) {
+        let r = forge::pipelines(cx, self.scope.clone(), &self.repo, mr, all);
+        self.runs = Some((mr, Interest::view(r, cx)));
+    }
+}
+
 fn watch_pipeline(cx: &mut App, n: u64, w: Watched) -> Result<String> {
     let given = (w.pipeline.as_ref())
         .map(|p| {
@@ -168,46 +255,64 @@ fn watch_pipeline(cx: &mut App, n: u64, w: Watched) -> Result<String> {
     let reply = format!(
         "Watching {which} in {repo}: one message once it ends, or after an hour if none came."
     );
-    let scope = crate::calls::Scope::local(w.workspace.clone());
-    let r = forge::pipelines(cx, scope, &w.repo, None, false);
-    let held = Rc::new(Interest::new(r.clone(), cx));
-    // A new pipeline appears only on a reload, which nothing else asks for while none runs.
-    let reload = held.clone();
-    let poll = crate::spawn(cx, async move |cx| {
-        loop {
-            cx.background_executor().timer(POLL).await;
-            cx.update(|cx| reload.refresh(cx));
-        }
-    });
+    let scope = Scope::local(w.workspace.clone());
+    let watched = WatchedRuns::new(scope, w.repo.clone(), given.is_some(), cx);
     let start = Cell::new(w.from);
+    let active = RefCell::new(w.active.clone());
     let last_load = Cell::new(None);
     let failures = Cell::new(0);
     let until = w.since + PATIENCE;
+    let runs = watched.clone();
     let check = move |cx: &App| {
-        let r = held.loaded(cx)?;
-        if last_load.replace(r.at) == r.at {
+        let watched = runs.read(cx);
+        let Some((_, interest)) = &watched.runs else {
+            let e = watched.mr.as_ref()?.loaded(cx)?.error.as_ref()?;
+            return (is_backoff(e) && clock::now(cx) >= until)
+                .then(|| format!("{repo}'s pipelines did not load: {e}"));
+        };
+        let r = interest.loaded(cx)?;
+        let load = (interest.resource().entity_id(), r.at);
+        if last_load.replace(Some(load)) == Some(load) {
             return None;
         }
         if let Some(e) = &r.error {
+            if is_backoff(e) {
+                return (clock::now(cx) >= until)
+                    .then(|| format!("{repo}'s pipelines did not load: {e}"));
+            }
             failures.set(failures.get() + 1);
             return (failures.get() >= 3).then(|| format!("{repo}'s pipelines did not load: {e}"));
         }
         failures.set(0);
         let list = r.value.as_ref()?;
-        let from = start.get().unwrap_or_else(|| {
-            let newest = list.iter().max_by_key(|p| p.id);
-            newest.map_or(0, |p| p.id + u64::from(!forge::active(&p.status)))
-        });
-        if start.replace(Some(from)).is_none() {
-            let keep = move |saved: &mut Saved| {
-                let w = saved.watches.get_mut(&n);
-                Ok(w.map(|w| w.from = Some(from)).is_some())
-            };
-            save_in_background(cx, write(cx, keep, None));
-        }
-        let mut wanted: Vec<_> = (list.iter())
-            .filter(|p| given.map_or(p.id >= from, |id| p.id == id))
-            .collect();
+        let mut wanted: Vec<_> = match given {
+            Some(id) => list.iter().filter(|p| p.id == id).collect(),
+            None => {
+                let from = start.get().unwrap_or_else(|| {
+                    let from = list.iter().map(|p| p.id).max().map_or(0, |id| id + 1);
+                    let live: Vec<u64> = list
+                        .iter()
+                        .filter(|p| forge::active(&p.status))
+                        .map(|p| p.id)
+                        .collect();
+                    start.set(Some(from));
+                    *active.borrow_mut() = live.clone();
+                    let keep = move |saved: &mut Saved| {
+                        let Some(w) = saved.watches.get_mut(&n) else {
+                            return Ok(false);
+                        };
+                        (w.from, w.active) = (Some(from), live);
+                        Ok(true)
+                    };
+                    save_in_background(cx, write(cx, keep, None));
+                    from
+                });
+                let live = active.borrow();
+                list.iter()
+                    .filter(|p| p.id >= from || live.contains(&p.id))
+                    .collect()
+            }
+        };
         if wanted.is_empty() && clock::now(cx) >= until {
             let what = given.map_or("No new pipeline".into(), |id| format!("No pipeline {id}"));
             return Some(format!(
@@ -220,7 +325,7 @@ fn watch_pipeline(cx: &mut App, n: u64, w: Watched) -> Result<String> {
         let (id, on) = (p.id, &p.ref_);
         Some(format!("Pipeline {id} on {on} in {repo}: {status}."))
     };
-    on_change(cx, n, w, target, &r, poll, check);
+    on_change(cx, n, w, target, &watched, watched.clone(), check);
     Ok(reply)
 }
 

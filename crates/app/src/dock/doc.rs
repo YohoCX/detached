@@ -407,7 +407,15 @@ impl Panel for DocTab {
     }
 
     fn closable(&self, cx: &App) -> bool {
-        self.archived || !super::pinned(cx).contains(&self.doc)
+        if self.archived {
+            return true;
+        }
+        let scope = ScopeId {
+            machine: self.machine.clone(),
+            workspace: self.workspace.clone().unwrap_or_default(),
+        };
+        !super::pinned(cx).contains(&self.doc)
+            && !super::chats::only_chat(&self.doc, &scope, self.session.as_deref(), cx)
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {

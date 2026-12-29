@@ -21,21 +21,46 @@ impl Mission {
         };
         let scope = Workspace::get(cx).scope().clone();
         let run = acceptance::peek(cx, scope.id(), &id);
-        let has = |repo: &str| match run.and_then(|run| run.drafts.get(repo)) {
-            Some(Draft::Running(_)) => true,
-            Some(Draft::Ready(message)) => !all && !message.stale,
-            None => false,
+        let has = |repo: &str| {
+            self.drafting.contains(repo)
+                || match run.and_then(|run| run.drafts.get(repo)) {
+                    Some(Draft::Running(_)) => true,
+                    Some(Draft::Ready(message)) => !all && !message.stale,
+                    None => false,
+                }
         };
-        let facts = self.facts.read(cx);
-        let lacking: Vec<_> = (facts.repos.iter())
-            .filter(|repo| !has(&repo.path))
-            .filter_map(|repo| facts.row(&repo.path, cx))
-            .collect();
-        for row in lacking {
-            if let (Ok(Some(staged)), Some(selection)) = (&row.staged, row.selection()) {
-                let done = scope.draft_commit_message(cx, id.clone(), selection, staged.clone());
-                super::acts::report(done, cx);
-            }
+        let targets: Vec<_> = {
+            let facts = self.facts.read(cx);
+            facts
+                .repos
+                .iter()
+                .filter(|repo| !has(&repo.path))
+                .filter_map(|repo| facts.row(&repo.path, cx))
+                .filter_map(|row| match (&row.staged, row.selection()) {
+                    (Ok(Some(staged)), Some(selection)) => {
+                        Some((row.checkout.clone(), selection, staged.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for (checkout, selection, staged) in targets {
+            self.drafting.insert(checkout.clone());
+            let done = scope.draft_commit_message(cx, id.clone(), selection, staged);
+            let done = kernel::spawn_entity_or(
+                cx,
+                || Err(kernel::app_closed()),
+                async move |this, cx| {
+                    let result = done.await;
+                    _ = this.update(cx, |this, cx| {
+                        if this.drafting.remove(&checkout) {
+                            cx.notify();
+                        }
+                    });
+                    result
+                },
+            );
+            super::acts::report(done, cx);
         }
         self.message = true;
         cx.notify();
@@ -47,11 +72,10 @@ impl Mission {
         let mut bodies: Vec<AnyElement> = Vec::new();
         let facts = self.facts.read(cx);
         for repo in &facts.repos {
-            let Some(draft) = run.and_then(|run| run.drafts.get(&repo.path)) else {
-                continue;
-            };
+            let draft = run.and_then(|run| run.drafts.get(&repo.path));
+            let pending = self.drafting.contains(&repo.path);
             let body = match draft {
-                Draft::Running(op) => {
+                Some(Draft::Running(op)) => {
                     let (path, op) = (repo.path.clone(), *op);
                     let stop = button(("message.stop", op as usize), "Stop").on_click(
                         move |_, _, cx: &mut App| {
@@ -65,7 +89,7 @@ impl Mission {
                         .child(small("Reading the staged files…").dim())
                         .child(div().child(stop))
                 }
-                Draft::Ready(message) => {
+                Some(Draft::Ready(message)) if !pending => {
                     let staged = facts.row(&repo.path, cx).map(|row| &row.staged);
                     let is_other = staged.is_some_and(|now| {
                         now.as_ref().ok().and_then(Option::as_ref) != Some(&message.staged)
@@ -79,6 +103,8 @@ impl Mission {
                         .child(code(message.text.clone()).wraps())
                         .child(end)
                 }
+                None if !pending => continue,
+                _ => column().child(small("Reading the staged files…").dim()),
             };
             let named = column()
                 .child(small(repo.name.clone()).strong())

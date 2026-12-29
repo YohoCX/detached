@@ -20,6 +20,7 @@ use crate::sessions::Workset;
 use crate::state::{AppState, Cancel};
 use crate::types::*;
 pub use gitlab::strip_draft;
+pub use http::is_backoff;
 use project::Remote;
 pub(crate) use project::pushes_to;
 

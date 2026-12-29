@@ -95,6 +95,14 @@ impl Workspace {
         )
     }
 
+    /// Calls `f` when any workspace's listing changes, here or on a host.
+    pub fn observe_listings<V: 'static>(
+        cx: &mut Context<V>,
+        f: impl Fn(&mut V, &mut Context<V>) + 'static,
+    ) -> Subscription {
+        cx.observe(&Self::sources(cx), move |v, _, cx| f(v, cx))
+    }
+
     pub fn view<'a>(&'a self, cx: &'a App) -> View<'a> {
         View {
             window: self,
@@ -148,7 +156,11 @@ impl Workspace {
             return;
         }
         self.sources.update(cx, |s, _| _ = s.ensure(scope));
-        self.to = None;
+        if let Some(to) = self.to.take()
+            && self.local.workspace.is_empty()
+        {
+            self.local = ScopeId::local(to);
+        }
         self.reveal = None;
         self.activate(id, cx);
     }

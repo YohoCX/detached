@@ -312,7 +312,7 @@ impl Repositories {
                     continue;
                 }
                 repo_count += 1;
-                rows.push(removed_row(r));
+                rows.push(removed_row(r, Workspace::get(cx).scope().id().is_local()));
                 continue;
             }
             let (matched, wt_hit) = matches_find(&group.name, r, find);
@@ -471,12 +471,12 @@ fn row_id(path: &str) -> SharedString {
     format!("repository:{path}").into()
 }
 
-fn removed_row(row: &Row) -> ListRow {
+fn removed_row(row: &Row, local: bool) -> ListRow {
     let path = row.path.clone();
     list_row(row_id(&row.path), row.name.clone())
         .tone(Tone::Dim)
         .tip(path.clone())
-        .aside(crate::util::shorten_home(&path))
+        .aside(crate::util::shown_path(&path, local))
         .action(
             button("put-back", "Put back")
                 .quiet()

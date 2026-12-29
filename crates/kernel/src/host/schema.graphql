@@ -17,8 +17,8 @@ type Query {
   trackerIssue(key: String!, tracker: String): TrackerIssue
   trackerSearch(query: String, tracker: String, limit: Int): [TrackerIssue!]
   trackerProjects: [TrackerProject!]
-  jiraIssue(key: String!): TrackerIssue
-  jiraSearch(jql: String, limit: Int): [TrackerIssue!]
+  jiraIssue(key: String!, tracker: String): TrackerIssue
+  jiraSearch(jql: String, tracker: String, limit: Int): [TrackerIssue!]
   jiraProjects: [TrackerProject!]
   externalDocs(query: String!, provider: String, limit: Int): [ExternalDocHit!]
   externalDoc(provider: String!, id: String!): ExternalDoc

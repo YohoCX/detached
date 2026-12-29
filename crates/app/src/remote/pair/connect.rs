@@ -7,7 +7,7 @@ use detached_core::remote::shared_words;
 use detached_remote::{EndpointId, OwnedRelay, RelayGrant, RelayUrl};
 use futures::channel::oneshot;
 use gpui_kit::{AppContext, AsyncApp, Context, Entity, Subscription, Task, Window};
-use kernel::calls::Pipe;
+use kernel::calls::{Machine, Pipe};
 use kernel::remote::{LinkState, Remote, knock};
 use kit::input::{InputEvent, InputState};
 
@@ -233,8 +233,13 @@ impl ConnectSheet {
 
     fn knock(&mut self, invitation: Invitation, device_name: String, cx: &mut Context<Self>) {
         let deadline = invitation
-            .expires_at
-            .map(|secs| deadline_from(UNIX_EPOCH + Duration::from_secs(secs), cx));
+            .ttl
+            .map(|secs| deadline_from(Some(secs), UNIX_EPOCH, cx))
+            .or_else(|| {
+                invitation
+                    .expires_at
+                    .map(|secs| deadline_from(None, UNIX_EPOCH + Duration::from_secs(secs), cx))
+            });
         self.faults = [None, None];
         self.step = ConnectStep::Waiting {
             invitation: Box::new(invitation.clone()),
@@ -265,11 +270,12 @@ impl ConnectSheet {
                     return;
                 }
             };
+            let ttl = pairing.knock.ttl;
             let expires_at = pairing.knock.expires_at;
             let both = pairing.knock.host.is_some();
             let (say, said) = oneshot::channel();
             _ = this.update(cx, |this, cx| {
-                let next = deadline_from(expires_at, cx);
+                let next = deadline_from(ttl, expires_at, cx);
                 let own = client_id(cx).unwrap_or_default();
                 if let ConnectStep::Waiting {
                     deadline, status, ..
@@ -333,6 +339,15 @@ impl ConnectSheet {
         };
         remember_host(name, addr, remote.clone(), cx);
         cx.global_mut::<PairConfig>().typed = None;
+        for link in Remote::all(cx) {
+            let link = link.read(cx);
+            let same_host =
+                matches!(&link.scope().id().machine, Machine::Host(id) if id == &invitation.host);
+            let fresh = link.state() == &LinkState::Connecting && link.attempt() == 0;
+            if same_host && link.state() != &LinkState::Online && !fresh {
+                link.retry();
+            }
+        }
         if remote.read(cx).state() == &LinkState::Online {
             self.step = ConnectStep::Connected {
                 invitation: Box::new(invitation),
@@ -520,3 +535,6 @@ async fn open_knock_pipe(
     }
     pipe
 }
+
+#[cfg(test)]
+mod tests;

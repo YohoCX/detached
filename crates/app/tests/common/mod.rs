@@ -77,8 +77,12 @@ fn without_news(frame: Vec<u8>) -> Vec<u8> {
         return frame;
     }
     said["body"] = "Pulse".into();
-    let said = said.to_string().into_bytes();
-    [&(said.len() as u32).to_be_bytes()[..], &said].concat()
+    framed(said.to_string().as_bytes())
+}
+
+/// `said` with its length before it.
+fn framed(said: &[u8]) -> Vec<u8> {
+    [&(said.len() as u32).to_be_bytes()[..], said].concat()
 }
 
 /// The line from a client to `host`, which a test cuts and mends.
@@ -177,7 +181,7 @@ impl Line {
                                 return;
                             };
                             // The first frame of a feed is the host's version, of a call its answer.
-                            if let Ok(welcome) = str::from_utf8(&first) {
+                            if let Ok(welcome) = str::from_utf8(&first[4..]) {
                                 let own = kernel::remote::Version::current();
                                 let said = welcome
                                     .replace(
@@ -188,7 +192,7 @@ impl Line {
                                         &format!(r#""build":"{}""#, own.build),
                                         r#""build":"0.11.3""#,
                                     );
-                                first = said.into();
+                                first = framed(said.as_bytes());
                             }
                             _ = out.send(first).await;
                             _ = said.map(Ok).forward(out).await;

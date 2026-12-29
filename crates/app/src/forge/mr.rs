@@ -1,7 +1,8 @@
 //! What the MR list, chip and page share.
 
-use detached_core::types::{MergeRequest, Provider};
+use detached_core::types::MergeRequest;
 use gpui_kit::{AnyView, App, AppContext, Window};
+use kernel::calls::ScopeId;
 use kernel::doc::{DocRef, Location};
 use kernel::nav;
 use kernel::workspace::Workspace;
@@ -11,7 +12,7 @@ use crate::files::Links;
 use crate::pages::{self, Page};
 
 pub fn is_gitlab(mr: &MergeRequest) -> bool {
-    matches!(mr.provider, Provider::Gitlab | Provider::GitlabSelfHosted)
+    kernel::forge::is_gitlab(&mr.provider)
 }
 
 /// Where an MR's text resolves links: its project, and the forge's base URL, sub-path included.
@@ -33,6 +34,11 @@ pub fn links(mr: &MergeRequest) -> Links {
 
 pub fn number(mr: &MergeRequest) -> String {
     mr.label()
+}
+
+/// `!N` or `#N` for a repository whose MR may not be loaded yet.
+pub(crate) fn number_in(scope: &ScopeId, repo: &str, number: u64, cx: &App) -> String {
+    kernel::forge::number_in(cx, scope, repo, number, false)
 }
 
 /// The title without a draft's prefix (`Draft:`, `[draft]`, `(draft)`, `WIP:`, `[WIP]`).
@@ -79,16 +85,10 @@ pub fn show_mr(cx: &mut App, window: &mut Window, repo: String, number: u64) {
 
 /// Puts an MR over what is in sight.
 pub(super) fn look_at(repo: String, number: u64, window: &mut Window, cx: &mut App) {
+    let title = number_in(Workspace::get(cx).scope().id(), &repo, number, cx);
     let page = page(&repo, number);
     let view = page_view(&page, window, cx);
-    pages::peek(
-        Some(page),
-        format!("!{number}").into(),
-        view,
-        None,
-        window,
-        cx,
-    );
+    pages::peek(Some(page), title.into(), view, None, window, cx);
 }
 
 pub(super) fn location(repo: String, number: u64) -> Location {
@@ -107,7 +107,7 @@ pub(super) fn location(repo: String, number: u64) -> Location {
 
 #[cfg(test)]
 mod tests {
-    use detached_core::types::{MrState, Project};
+    use detached_core::types::{MrState, Project, Provider};
 
     use super::*;
 

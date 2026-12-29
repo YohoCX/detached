@@ -156,6 +156,69 @@ fn code_is_readable_across_a_page_on_every_ground() {
 }
 
 #[test]
+fn words_are_readable_on_a_white_and_a_black_picture() {
+    let dir = std::env::temp_dir().join(format!("ground-contrast-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let samples = [
+        ("white", dir.join("white.png"), image::Rgb([255, 255, 255])),
+        ("black", dir.join("black.png"), image::Rgb([0, 0, 0])),
+    ];
+    for (_, path, color) in &samples {
+        RgbImage::from_pixel(40, 20, *color).save(path).unwrap();
+    }
+    for (label, path, _) in &samples {
+        for dark in [true, false] {
+            let frame = picture::load(path, 40, 20, dark).unwrap();
+            let [b, g, r, _] = frame.buffer()[(20, 10)].0.map(|c| f32::from(c) / 255.);
+            let pixel = [r, g, b];
+            let shade = if dark { DARK } else { LIGHT };
+            let mist = rgb(shade.color);
+            let all = names().flat_map(|t| places(t, dark).map(|p| (t, p)));
+            for (theme, place) in all {
+                let (left, right) = place.across;
+                for x in [left, (left + right) / 2., right] {
+                    let mist_is = thick(&place, x, dark);
+                    let under =
+                        std::array::from_fn(|n| mist[n] * mist_is + pixel[n] * (1. - mist_is));
+                    for word in &place.words {
+                        let is = contrast(part(*word), under);
+                        let name = place.name;
+                        assert!(
+                            is >= 4.5,
+                            "{label} picture, {theme}, dark {dark}, {name} at {x}: {word:?} is {is}"
+                        );
+                    }
+                }
+            }
+            let mist = gpui_kit::rgb(shade.color).opacity(shade.words);
+            let base = Hsla::from(Rgba {
+                r: pixel[0],
+                g: pixel[1],
+                b: pixel[2],
+                a: 1.,
+            })
+            .blend(mist.into());
+            for name in names() {
+                let c = colors_of(name, dark).unwrap().over_ground();
+                let inks = [c.t2, c.plain(), c.kw, c.ty, c.func, c.string, c.number];
+                let check = |ink: Hsla, under: Hsla| {
+                    let is = contrast(part(ink), part(under));
+                    assert!(
+                        is >= 4.5,
+                        "{label} picture, {name}, dark {dark}: {ink:?} is {is}"
+                    );
+                };
+                check(c.t3, base);
+                for under in [base, base.blend(c.added()), base.blend(c.removed())] {
+                    inks.iter().for_each(|ink| check(*ink, under));
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_picture_of_lights_shows_what_is_defined() {
     for (kind, dark) in LIT.iter().flat_map(|k| [(k, true), (k, false)]) {
         let sky = Sky::of(kind, dark).unwrap();
@@ -275,7 +338,12 @@ fn a_broken_picture_is_told_once_and_a_good_one_is_not(cx: &mut TestAppContext) 
 fn a_big_picture_shrinks_to_what_covers_and_keeps_its_shape() {
     let path = std::env::temp_dir().join(format!("wide-{}.png", std::process::id()));
     RgbImage::new(400, 100).save(&path).unwrap();
-    let size = |w, h| picture::load(&path, w, h).unwrap().buffer().dimensions();
+    let size = |w, h| {
+        picture::load(&path, w, h, true)
+            .unwrap()
+            .buffer()
+            .dimensions()
+    };
     assert_eq!(size(100, 50), (200, 50));
     assert_eq!(size(4000, 50), (400, 100));
     std::fs::remove_file(path).unwrap();
