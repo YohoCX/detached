@@ -74,6 +74,7 @@ struct Host {
     app: VisualTestContext,
     line: common::Line,
     workspace: String,
+    shown: bool,
 }
 
 /// The keys that go to Home.
@@ -385,6 +386,7 @@ impl Person {
                 app,
                 line,
                 workspace,
+                shown: true,
             });
         }
         let mut person = Self {
@@ -584,8 +586,13 @@ impl Person {
 
     fn stops(&mut self, quits: bool) -> TestAppContext {
         let next = self.cx.new_app();
-        let (window, core) =
-            (self.cx).update(|window, cx| (window.window_handle(), kernel::core(cx).clone()));
+        let (window, core, on_host) = (self.cx).update(|window, cx| {
+            let on_host = !Workspace::get(cx).scope().id().is_local();
+            (window.window_handle(), kernel::core(cx).clone(), on_host)
+        });
+        if let Some(host) = self.host.as_mut().filter(|_| self.own.is_some()) {
+            host.shown = on_host;
+        }
         if quits {
             self.cx.quit();
         }
@@ -613,7 +620,12 @@ impl Person {
         self.cx = common::launch(&mut next, disk, |cx| goes_on(disk, cx));
         does(&mut self.cx);
         if self.own.is_some() && self.place == Place::OtherMachine {
-            self.go_to_the_work();
+            if self.host.as_ref().is_some_and(|host| host.shown) {
+                self.go_to_the_work();
+            } else if let Some(host) = &self.host {
+                host.line.pair(&mut self.cx, &host.workspace);
+                common::settle(&self.cx);
+            }
         }
     }
 
@@ -1392,6 +1404,7 @@ impl Person {
             app,
             line,
             workspace,
+            shown: false,
         });
         me
     }

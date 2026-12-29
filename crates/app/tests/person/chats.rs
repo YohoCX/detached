@@ -597,3 +597,58 @@ fn end_chat_is_disabled_while_in_a_terminal() {
     me.press_by("Cancel", "Close");
     me.sees_no("Opened in a terminal");
 }
+
+#[test]
+fn gone_folder_chat_does_not_open_in_another_mission_switched_to_meanwhile() {
+    use gpui_kit::test::TestWindowExt;
+    use kernel::workspace::Workspace;
+
+    let mut api = std::path::PathBuf::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        api = common::pushed(sb, "api");
+        crate::past::mission(sb, "web");
+    });
+    let api_str = api.display().to_string();
+    me.cx
+        .update(|_, cx| detached_app::chat::new_chat(api_str, cx));
+    me.sees("What should we work on");
+    me.press_field("Message");
+    me.says("Zebra question\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    me.restarts();
+    me.key("secondary-k");
+    me.types("zebra");
+    me.key("enter");
+    me.hears("Zebra answer");
+
+    std::fs::rename(&api, me.sb.path("away-api")).unwrap();
+    let web_id = me.cx.read(|cx| {
+        Workspace::get(cx)
+            .sessions()
+            .iter()
+            .find(|s| s.name == "web work")
+            .unwrap()
+            .id
+            .clone()
+    });
+    me.press_field("Message");
+    me.types("Not sent yet");
+    me.cx.update(|w, cx| {
+        w.press("enter", cx);
+        Workspace::global(cx).update(cx, |ws, cx| ws.switch_session(&web_id, cx));
+    });
+    common::settle(&me.cx);
+    me.sees("What you wrote is kept with the chat");
+    let look = me.stands_still();
+    assert_eq!(look.times("Zebra answer"), 0, "{}", look.describe());
+    assert_eq!(
+        look.times("Folder is gone; opened read-only from History."),
+        0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(
+        me.cx.read(|cx| Workspace::get(cx).session_id().to_owned()),
+        web_id
+    );
+}

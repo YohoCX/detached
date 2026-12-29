@@ -80,7 +80,7 @@ impl Strip {
         let shown = saved.shown.min(tabs.len().saturating_sub(1));
         let beside = saved.beside.filter(|&b| b < tabs.len() && b != shown);
         let open = saved.open && !tabs.is_empty();
-        Self {
+        let mut strip = Self {
             tabs,
             shown,
             beside,
@@ -89,7 +89,17 @@ impl Strip {
             focused: false,
             pair_next: false,
             seen: None,
+        };
+        for at in (0..strip.tabs.len()).rev() {
+            let keep = {
+                let tab = strip.tabs[at].read(cx);
+                tab.kind.keeps(&tab.doc, cx)
+            };
+            if !keep {
+                strip.drop_at(at);
+            }
         }
+        strip
     }
 
     pub(super) fn dump(&self, cx: &App) -> SavedStrip {

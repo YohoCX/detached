@@ -447,6 +447,7 @@ impl Call {
     pub(crate) fn level(&self) -> u32 {
         match self {
             Self::GateLog { .. } => 3,
+            Self::EditForge { edit, .. } => edit.level(),
             Self::FileStamps { .. }
             | Self::Docs { .. }
             | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
@@ -557,6 +558,13 @@ impl Pipe {
         let (a_tx, a_rx) = mpsc::channel(BUFFER);
         let (b_tx, b_rx) = mpsc::channel(BUFFER);
         (Self { tx: a_tx, rx: b_rx }, Self { tx: b_tx, rx: a_rx })
+    }
+
+    /// The first word of a client that watches `workspace`.
+    #[cfg(any(test, feature = "testutil"))]
+    pub async fn subscribe(&mut self, workspace: String) -> Result<()> {
+        let version = Version::current();
+        self.send(&Request::Subscribe { workspace, version }).await
     }
 
     pub(crate) async fn send(&mut self, value: &impl Serialize) -> Result<()> {
@@ -753,11 +761,9 @@ pub(crate) fn closed() -> Error {
 }
 
 pub(super) fn response(id: u64, response: Response) -> Result<Reply> {
-    if response.id == id {
-        Ok(response.reply)
-    } else {
-        Err(invalid())
-    }
+    (response.id == id)
+        .then_some(response.reply)
+        .ok_or_else(invalid)
 }
 
 pub(crate) fn invalid() -> Error {

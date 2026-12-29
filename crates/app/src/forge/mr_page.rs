@@ -193,7 +193,13 @@ impl MrPage {
             cx.notify();
         });
         let find = cx.new(|cx| FieldState::new(window, cx).placeholder(crate::files::FIND));
-        let found = cx.subscribe(&find, |_, _, _: &FieldEvent, cx| cx.notify());
+        let found = cx.subscribe_in(&find, window, |this, _, e: &FieldEvent, window, cx| {
+            if matches!(e, FieldEvent::PressEnter { .. }) {
+                this.pick_found(window, cx);
+            } else {
+                cx.notify();
+            }
+        });
         let remote = remote_of(scope.id(), &repo, cx).cloned();
         let detail = forge::mr(cx, scope.clone(), &repo, number);
         if let Some(err) = detail.read(cx).error.clone() {

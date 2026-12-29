@@ -211,6 +211,7 @@ impl AppState {
         let _ = crate::secrets::adopt(self);
         let keymap_changed = crate::settings::move_chords(self).unwrap_or(false);
         let _ = crate::proc::agent_temp::reap(&self.data_dir);
+        crate::update::clean_stale(&self.cache_dir);
         keymap_changed
     }
 

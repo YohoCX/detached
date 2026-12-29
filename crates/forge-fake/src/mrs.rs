@@ -604,7 +604,7 @@ pub(crate) fn ghe(s: &mut State, req: &Req, p: usize, sub: &str) -> Option<Reply
                         || !matches!(c["side"].as_str(), Some("LEFT" | "RIGHT"))
                 })
             });
-            if commit_id != mr.head_sha || invalid {
+            if commit_id.is_empty() || invalid {
                 return Some(Reply::json(
                     422,
                     json!({"message": "Invalid review position"}),

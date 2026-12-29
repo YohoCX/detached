@@ -235,7 +235,7 @@ impl DocKind for JobDocs {
         if old == new
             && let Ok(log) = view.clone().downcast::<JobLog>()
         {
-            log.update(cx, |log, cx| log.start(cx));
+            log.update(cx, |log, cx| log.reopen(cx));
         }
         old == new
     }

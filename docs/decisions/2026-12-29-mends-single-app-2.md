@@ -106,6 +106,13 @@ drew dead section fold arrows.
   `person::pipelines::failed_job_recovers_metadata_after_jobs_failure_and_hides_fold_arrows_in_only_failures`.
 To look at: a `Doc::Job` opened with `pipeline: None` still has no `pipeline_jobs` to retry.
 
+## One review act carries verdict, summary, comments and original head
+
+GitHub Request changes and Approve ignored waiting line comments, and an author push disabled Submit review.
+- `MrPage::send_review` / `GitHub::submit_review` send `ReviewComments` with `ReviewVerdict` (`serde(default)`),
+  summary, comments, original `head_sha` (clear after ok); `a_review_carries_its_verdict_and_comments_after_a_push`.
+To look at: `base_sha` mismatches still block (pinned by core test); rejected dropping that; level-3 guards old hosts.
+
 ## Small ones
 
 - `dock::place::widen` guards `room <= 0` / tight splits and `sizes::menu` clamps
@@ -126,3 +133,8 @@ To look at: a `Doc::Job` opened with `pipeline: None` still has no `pipeline_job
   include document and question excerpts
   (`app::council::round::docs::tests::title_and_tip_cover_every_council_subject_kind`,
   `person::council::a_council_round_shows_its_question_and_document_in_header_and_tab`).
+- `JobDocs::replace` calls `JobLog::reopen` (`pipelines::reopening_a_job_log_keeps_its_filter_and_retries_errors`).
+- MR/Changes filters stay visible, show empty text, clear on Escape; `step(0)` picks first (reviews/diffs tests).
+- `CommitDetails::range` titles ranges `From <old> to <new>` (`person::log::a_commit_range_names_its_ends`).
+- `jira::view::query::jql_of` uppercases keys and checks leading field+op or `order by` (`jira::view::query::tests`).
+- `JiraView` pager keeps `Prev` on empty pages and clears selection (`issues::paging_keeps_prev_and_updates_detail`).

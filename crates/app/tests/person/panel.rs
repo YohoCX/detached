@@ -1095,3 +1095,44 @@ everywhere!(
         me.sees("Audit rates to Retry payments");
     }
 );
+
+#[test]
+fn fix_it_and_tell_notify_when_left_behind_or_switching() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        of = Some(asked(sb, &[("lint", Status::Failed)]));
+        crate::past::mission(sb, "web");
+    });
+    let topic = of.unwrap();
+    me.press("Retry payments");
+    me.sees("lint failed");
+
+    topic.forge.holds(Some("/trace"));
+    me.press("Fix it");
+    me.cannot("Fix it");
+    me.goes_to("web work");
+    me.sees("What should we work on");
+    topic.forge.holds(None);
+    me.sees("Nothing was sent: you left the mission while the log loaded");
+    assert_eq!(
+        me.stands_still().times("Find out why, repair it and push"),
+        0
+    );
+
+    me.goes_to("Retry payments");
+    topic
+        .forge
+        .set_mr_meta(Kind::Gitlab, "group/api", 142, vec![], true, None);
+    looks_again(me);
+    me.sees("Conflict in api");
+    let fresh = api::save_workspace(&me.sb.state, "Fresh".into(), None).unwrap();
+    let busy = me.has_no_free_thread();
+    me.cx.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.switch_scope(&kernel::calls::ScopeId::local(fresh), cx)
+        });
+    });
+    me.press("Resolve");
+    me.sees("Nothing was sent while switching workspaces");
+    drop(busy);
+}

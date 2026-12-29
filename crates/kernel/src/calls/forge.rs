@@ -105,6 +105,21 @@ pub enum ForgeEdit {
     },
 }
 
+impl ForgeEdit {
+    pub(super) fn level(&self) -> u32 {
+        match self {
+            Self::Review {
+                action:
+                    MrAction::ReviewComments {
+                        verdict, comments, ..
+                    },
+                ..
+            } if !verdict.is_comment() || comments.is_empty() => 3,
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MrDetail {
     pub mr: MergeRequest,

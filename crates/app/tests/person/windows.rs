@@ -637,7 +637,7 @@ fn a_notice_opens_in_the_workspace_where_its_work_began() {
     let topic = of.unwrap();
     me.cx.update(|w, _| w.activate_window());
     me.press("Retry payments");
-    me.sees("1 file");
+    me.sees("2 files");
     me.press("What to do with the changes");
     me.press("Open merge request…");
     me.sees("New merge request");
@@ -902,5 +902,109 @@ fn machines_actions_for_this_computer_act_locally_from_a_remote_window() {
     me.key("enter");
     me.sees("here-42");
     assert!(me.cx.read(|cx| Workspace::get(cx).scope().id().is_local()));
+    host.quit();
+}
+
+#[test]
+fn closing_a_window_while_a_chat_opens_does_not_hijack_another_window() {
+    let me = &mut two();
+    me.key("secondary-n");
+    me.press("web");
+    me.key("secondary-n");
+    me.types("Late mission\nfake: say Late");
+    let busy = me.has_no_free_thread();
+    me.press("Start");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.is_taken_to("Other");
+    drop(busy);
+    common::wait_until(&mut me.cx, |cx| cx.read(kernel::blocking::idle));
+    me.sees("Nothing needs you");
+    let look = me.stands_still();
+    assert!(
+        !look.answers("Late") && look.said("Late mission") == 0,
+        "{}",
+        look.describe()
+    );
+}
+
+#[test]
+fn local_chat_names_survive_when_active_window_is_on_another_machine() {
+    let mut api = std::path::PathBuf::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        let t = topic(sb, &["api"]);
+        api = t.repos[0].clone();
+        common::step_by_step(sb);
+    });
+    let home = Sandbox::new();
+    let folder = home.clone_pair("web").display().to_string();
+    let office = home.state.save_workspace("Office".into(), None).unwrap();
+    home.state.add_folder(Some(office.clone()), folder).unwrap();
+    let mut host = common::boot_app(&mut me.cx.new_app(), &home);
+    host.update(|_, cx| goes_on(&home, cx));
+    let line = common::Line::to(&mut host);
+    let addr = EndpointAddr::from(SecretKey::generate().public());
+    me.cx.update(|_, cx| {
+        let dial = line.dial();
+        let open = move || std::future::ready(dial());
+        let remote = Remote::connect(addr.id.to_string(), office.clone(), open, cx);
+        remote::remember_host("Home".into(), addr.clone(), remote, cx);
+    });
+
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    me.press_field("Message");
+    me.says("Check it\nfake: wait gate; ask Bash {\"command\":\"echo hi\"}");
+    me.sees("Thinking");
+    me.goes_to("Home");
+    let api_str = api.display().to_string();
+    me.cx.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_session(MAIN, cx));
+        detached_app::chat::ask(api_str, "Api task\nfake: wait gate2; say Done".into(), cx);
+    });
+    me.sees("Thinking");
+
+    me.key("secondary-o");
+    me.types("Office");
+    me.menu_of("Office");
+    me.tries("Open in a new window");
+    me.is_taken_to("Office");
+
+    let live = me.cx.read(detached_app::chat::live);
+    assert!(
+        live.iter()
+            .any(|line| line.starts_with("Retry payments · ")),
+        "{live:?}"
+    );
+    assert!(
+        live.iter().any(|line| line.starts_with("api · ")),
+        "{live:?}"
+    );
+    assert!(
+        live.iter()
+            .all(|line| !line.starts_with("Mission · ") && !line.starts_with("api/ · ")),
+        "{live:?}"
+    );
+
+    common::start_alerts(&mut me.cx, false);
+    me.looks_away();
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    common::wait_until(&mut me.cx, |cx| {
+        !cx.delivered_system_notifications().is_empty()
+    });
+    let told = me.cx.delivered_system_notifications();
+    assert!(
+        told.iter().any(|n| n.body.contains("Retry payments")),
+        "{told:?}"
+    );
+    assert!(
+        told.iter().all(|n| !n.body.starts_with("Mission · ")),
+        "{told:?}"
+    );
+    me.goes_to_the_window_of("Office");
+    me.goes_to("Home");
+    me.sees("Default › Retry payments");
     host.quit();
 }

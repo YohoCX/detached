@@ -24,7 +24,7 @@ repos remote 3
 repos shell 1
 search chat 6
 search sessions 2
-search shell 3
+search shell 2
 search waiting 3
 settings remote 1
 settings repos 1

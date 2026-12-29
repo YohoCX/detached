@@ -402,7 +402,7 @@ fn asker(entry: &Entry, session: &Entity<Session>, cx: &App) -> String {
         .or_else(chat)
         .and_then(|name| Some(name.lines().next()?.trim().to_owned()));
     name.filter(|name| !name.is_empty())
-        .unwrap_or_else(|| crate::chat::label(&entry.repo, cx))
+        .unwrap_or_else(|| crate::chat::label_in(run.workspace(), &entry.repo, cx))
 }
 
 pub(crate) fn ask_card<V: 'static>(

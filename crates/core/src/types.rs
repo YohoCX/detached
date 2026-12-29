@@ -5,8 +5,10 @@ use crate::said::{Denied, Hold};
 use serde::{Deserialize, Serialize};
 
 mod pipelines;
+mod review;
 
 pub use pipelines::*;
+pub use review::*;
 
 /// Tracked changes by destination path. Binary files have no line counts.
 pub type WorkingLineCounts = std::collections::HashMap<String, Option<(usize, usize)>>;
@@ -673,6 +675,8 @@ pub enum MrAction {
         head_sha: String,
         body: String,
         comments: Vec<ReviewComment>,
+        #[serde(default, skip_serializing_if = "ReviewVerdict::is_comment")]
+        verdict: ReviewVerdict,
     },
     Resolve {
         thread_id: String,
@@ -700,15 +704,6 @@ pub enum MrAction {
     },
     Close,
     Reopen,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewComment {
-    pub body: String,
-    pub path: String,
-    pub side: DiffSide,
-    pub line: u32,
 }
 
 /// What an MR created from the current branch would be.
