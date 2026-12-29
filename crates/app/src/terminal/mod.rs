@@ -39,7 +39,7 @@ use gpui_kit::{
 
 use crate::actions::{self, Registration};
 use crate::dock::{
-    self, DocKind, add_terminal, enter_session, has_terminals, hide_terminal, show_terminal,
+    self, DocKind, DocTab, add_terminal, enter_session, has_terminals, hide_terminal, show_terminal,
 };
 use crate::remote;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId};
@@ -129,7 +129,9 @@ fn docked_doc_in<'a>(
     let shell = shared::shell_of(doc)?;
     let w = Workspace::get(cx);
     let target = if shell.is_local() {
-        w.local_id()
+        scope
+            .filter(|s| s.is_local())
+            .unwrap_or_else(|| w.local_id())
     } else {
         scope.unwrap_or_else(|| w.scope().id())
     };
@@ -409,15 +411,46 @@ impl DocKind for TerminalDocs {
         }
     }
 
-    fn renamed(&self, doc: &Doc, cx: &mut App) {
-        let scope = Workspace::get(cx).scope().clone();
-        let told = kernel::pty::shells(scope.id(), cx).is_some();
-        if let (Some(shell), Doc::Terminal { title, .. }) = (shared::shell_of(doc), doc)
-            && shell.is_local() == scope.id().is_local()
-            && told
-        {
-            scope.name_pty(cx, &shell, title.clone()).detach();
-        }
+    fn renamed(&self, tab: &Entity<DocTab>, was: Option<String>, cx: &mut App) {
+        let (doc, tab_scope) = {
+            let t = tab.read(cx);
+            (t.doc.clone(), t.scope())
+        };
+        let Doc::Terminal { title, .. } = &doc else {
+            return;
+        };
+        let target = docked_doc_in(&doc, Some(&tab_scope), cx)
+            .and_then(|s| {
+                let (scope, shell) = s.read(cx).host_target()?;
+                Some((Some(scope.clone()), shell.clone()))
+            })
+            .or_else(|| {
+                let shell = shared::shell_of(&doc)?;
+                let scope = if shell.is_local() {
+                    let ws = if tab_scope.is_local() {
+                        tab_scope.workspace.clone()
+                    } else {
+                        match Ptys::get(cx).tab_context(shell.id.as_u64()) {
+                            Some((ws, _)) if !ws.is_empty() => ws,
+                            _ => Workspace::get(cx).local_id().workspace.clone(),
+                        }
+                    };
+                    Some(Scope::local(ws))
+                } else {
+                    Workspace::get(cx)
+                        .scope_in(&tab_scope)
+                        .cloned()
+                        .or_else(|| {
+                            kernel::remote::Remote::get(&tab_scope, cx)
+                                .map(|r| r.read(cx).scope().clone())
+                        })
+                };
+                Some((scope, shell))
+            });
+        let Some((scope, shell)) = target else {
+            return;
+        };
+        shared::rename(scope, shell, tab.downgrade(), title.clone(), was, cx);
     }
 
     /// Closing the tab ends its shell, once the dock is done removing it.

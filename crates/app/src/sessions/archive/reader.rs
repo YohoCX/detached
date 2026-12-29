@@ -104,6 +104,7 @@ impl Archive {
 
     pub(super) fn read_loose(&mut self, cx: &mut Context<Self>) {
         self.wanted = None;
+        self.from_usage = false;
         let scope = Workspace::get(cx).scope().clone();
         self.open = Some(Open {
             chats: Some(Chats::of_none(&scope, |_, _| {}, cx)),
@@ -118,6 +119,7 @@ impl Archive {
     pub(super) fn read_chat(
         &mut self,
         scope: Scope,
+        target_ws: Option<String>,
         chat: Earlier,
         when: Option<i64>,
         cx: &mut Context<Self>,
@@ -125,7 +127,11 @@ impl Archive {
         self.wanted = None;
         let id = scope.id().clone();
         let said = self.says_title(&chat, cx);
-        let past = cx.new(|cx| transcript::Past::new(scope, chat, when, cx).untitled(said));
+        let past = cx.new(|cx| {
+            transcript::Past::new(scope, chat, when, cx)
+                .in_workspace(target_ws)
+                .untitled(said)
+        });
         match &mut self.open {
             Some(open) if open.chats.is_some() => open.past = Some(past),
             open => {
@@ -167,17 +173,25 @@ impl Archive {
         let scope = self.open.as_ref().and_then(|open| reach(&open.scope, cx));
         if let Some(scope) = scope {
             let when = (past.modified / 1000) as i64;
-            self.read_chat(scope, earlier(past), Some(when), cx);
+            self.read_chat(scope, None, earlier(past), Some(when), cx);
         }
     }
 
-    fn back(&mut self, cx: &mut Context<Self>) {
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wanted = None;
         match &mut self.open {
             Some(open) if open.mission.is_none() && open.chats.is_some() && open.past.is_some() => {
                 open.past = None;
+                window.focus(&self.focus, cx);
             }
-            open => *open = None,
+            open => {
+                *open = None;
+                if std::mem::take(&mut self.from_usage) {
+                    crate::pages::open(crate::pages::USAGE, window, cx);
+                } else {
+                    self.words.update(cx, |words, cx| words.focus(window, cx));
+                }
+            }
         }
         cx.notify();
     }
@@ -186,10 +200,11 @@ impl Archive {
         let back = button("history.back", "Back")
             .quiet()
             .icon(Icon::Back)
-            .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
         let place = column()
             .id("history.reader")
             .test_support()
+            .track_focus(&self.focus)
             .size_full()
             .min_h_0()
             .gap(space::MD);

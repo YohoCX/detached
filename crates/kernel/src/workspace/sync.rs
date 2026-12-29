@@ -128,6 +128,8 @@ pub(crate) fn list(scope: &ScopeId, repos: RepoList, sessions: Option<Listing>, 
         moved
     });
     windows::tell(scope, moved, cx);
+    let scope = scope.clone();
+    cx.defer(move |cx| Workspace::update_showing(&scope, cx, |w, cx| w.flush_reveal(cx)));
 }
 
 impl Workspace {
@@ -218,11 +220,26 @@ impl Workspace {
             moved
         });
         self.tell(&id, moved, cx);
+        if self.active == id {
+            self.flush_reveal(cx);
+        } else {
+            cx.defer(move |cx| {
+                Workspace::update_showing(&id, cx, |w, cx| w.flush_reveal(cx));
+            });
+        }
     }
 
     pub(crate) fn clear_projection(&mut self, id: &ScopeId, cx: &mut Context<Self>) {
         if self.sources.update(cx, |s, cx| s.clear_projection(id, cx)) {
             self.tell(id, Some(Event::SessionChanged), cx);
+        }
+        if self.active == *id {
+            self.reveal = None;
+        } else {
+            let id = id.clone();
+            cx.defer(move |cx| {
+                Workspace::update_showing(&id, cx, |w, _| w.reveal = None);
+            });
         }
     }
 

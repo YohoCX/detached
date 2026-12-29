@@ -57,10 +57,14 @@ fn compare_with(view: &Entity<Changes>, path: &str, window: &mut Window, cx: &mu
         Some(name) => Chosen::Branch(name),
         None => Chosen::Own(0),
     };
+    let fixed = view.read(cx).fixed;
     let (view, repo) = (view.clone(), path.to_owned());
     let on_pick = move |to: Chosen, _: &mut Window, cx: &mut App| {
         Repo::update(cx, &repo, |repo, cx| {
-            repo.compare = Some(to.name());
+            repo.compare = match to {
+                Chosen::Own(_) => None,
+                Chosen::Branch(name) => Some(name),
+            };
             cx.notify();
         });
         view.update(cx, |this, cx| this.compare(From::Base, cx));
@@ -74,7 +78,11 @@ fn compare_with(view: &Entity<Changes>, path: &str, window: &mut Window, cx: &mu
         })
     };
     branch_pick(title, w.scope(), Some(path), all_names)
-        .own(["Where the work began"])
+        .own([if fixed {
+            "The main branch"
+        } else {
+            "Where the work began"
+        }])
         .here(here)
         .revision("Compare with", check, cx)
         .open(on_pick, window, cx);

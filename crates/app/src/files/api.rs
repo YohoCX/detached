@@ -27,7 +27,7 @@ use super::viewer::FocusDiff;
 use super::{RevealTargets, reveal_error, run_reveal};
 use crate::util::copy_path;
 pub use crate::util::{REVEAL_LABEL, set_reveal_runner};
-use kernel::calls::Scope;
+use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 pub use kernel::doc::{DiffDoc, DocRef, Location};
 use kernel::nav;
@@ -113,6 +113,16 @@ pub(crate) fn show_tree(window: &mut Window, cx: &mut App) {
     if let Some(files) = crate::dock::open_view::<super::view::Files>("project", window, cx) {
         files.update(cx, |files, cx| files.show_tree(window, cx));
     }
+}
+
+/// Opens the files of `session` in `scope`, waiting for its listing when it is not here yet.
+pub(crate) fn show_tree_in(scope: ScopeId, session: String, cx: &mut App) {
+    kernel::workspace::keep(super::view::TREE_HIDDEN, false, cx);
+    let doc = Doc::Tool {
+        name: "project".into(),
+        tab: "tool.Project".into(),
+    };
+    Workspace::global(cx).update(cx, |w, cx| w.show_in_scope(scope, session, doc, true, cx));
 }
 
 /// Records `loc` in back/forward and shows it.

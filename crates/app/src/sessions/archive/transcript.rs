@@ -11,7 +11,7 @@ use gpui_kit::{
     div, list, prelude::FluentBuilder,
 };
 use kernel::blocking;
-use kernel::calls::{Earlier, Scope};
+use kernel::calls::{Earlier, Scope, ScopeId};
 use kernel::resource::{self, Interest, On, Policy};
 use kernel::session::{Item, messages};
 use kit::basis::{code, column, heading, row, small};
@@ -233,6 +233,8 @@ impl Render for Transcript {
 pub(in crate::sessions) struct Past {
     pub(super) chat: Earlier,
     scope: Scope,
+    target_workspace: Option<String>,
+    starting: bool,
     when: Option<i64>,
     transcript: Entity<Transcript>,
     untitled: bool,
@@ -250,9 +252,17 @@ impl Past {
             transcript: cx.new(|cx| Transcript::new(scope.clone(), chat.clone(), cx)),
             chat,
             scope,
+            target_workspace: None,
+            starting: false,
             when,
             untitled: false,
         }
+    }
+
+    /// Starts the new mission in `workspace` on `self.scope`'s machine when not connected yet.
+    pub(super) fn in_workspace(mut self, workspace: Option<String>) -> Self {
+        self.target_workspace = workspace;
+        self
     }
 
     /// Leaves the title out where it is said above.
@@ -260,12 +270,49 @@ impl Past {
         self.untitled = on;
         self
     }
+
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self
+            .target_workspace
+            .clone()
+            .filter(|ws| *ws != self.scope.id().workspace)
+        else {
+            return crate::chat::go_on(self.scope.clone(), self.chat.clone(), cx);
+        };
+        if self.scope.id().is_local() {
+            return crate::chat::go_on(self.scope.for_workspace(ws), self.chat.clone(), cx);
+        }
+        if self.starting {
+            return kernel::activity::say("A mission is being made", false, cx);
+        }
+        self.starting = true;
+        let ready = crate::repos::ready_workspace(&self.scope, ws, cx);
+        let chat = self.chat.clone();
+        kernel::spawn_entity(cx, async move |this, cx| {
+            let ready = ready.await;
+            _ = this.update(cx, |this, cx| {
+                this.starting = false;
+                match ready {
+                    Ok(scope) => crate::chat::go_on(scope, chat, cx),
+                    Err(e) => kernel::activity::say(e.to_string(), true, cx),
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for Past {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let agent = self.transcript.read(cx).provider.name;
-        let folder = crate::chat::label_in(self.scope.id(), &self.chat.repo, cx);
+        let label_id = match &self.target_workspace {
+            Some(ws) => ScopeId {
+                machine: self.scope.id().machine.clone(),
+                workspace: ws.clone(),
+            },
+            None => self.scope.id().clone(),
+        };
+        let folder = crate::chat::label_in(&label_id, &self.chat.repo, cx);
         let about = [
             Some(agent.to_owned()),
             Some(folder),
@@ -276,7 +323,6 @@ impl Render for Past {
             .flatten()
             .filter(|s| !s.is_empty())
             .collect();
-        let (scope, chat) = (self.scope.clone(), self.chat.clone());
         let title: SharedString = self.chat.title.clone().into();
         let head = row()
             .flex_none()
@@ -293,9 +339,7 @@ impl Render for Past {
                     .quiet()
                     .tip("Starts a new mission that knows this conversation")
                     .disabled(!self.scope.is_connected())
-                    .on_click(move |_, _, cx| {
-                        crate::chat::go_on(scope.clone(), chat.clone(), cx);
-                    }),
+                    .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))),
             );
         column()
             .size_full()

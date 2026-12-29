@@ -196,6 +196,16 @@ pub fn current_area(cx: &App) -> Option<Entity<DockArea>> {
     areas.get(&layout_key(cx)).map(|(_, area)| area.clone())
 }
 
+pub(crate) fn save_tab(tab: &Entity<DocTab>, cx: &mut App) {
+    let key = tab.read(cx).layout_key();
+    each::<Layouts>(cx, |cx| persist_key(&key, cx));
+    if key == layout_key(cx)
+        && let Some(area) = current_area(cx)
+    {
+        panes::changed(&area, cx);
+    }
+}
+
 pub(super) fn new_window(window: &mut Window, cx: &mut App) {
     take_own::<Layouts>(cx);
     restore(window, cx);

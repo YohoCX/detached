@@ -117,6 +117,8 @@ type SeenMission = (String, String, Option<i64>);
 pub(super) struct Archive {
     shelves: Vec<Shelf>,
     words: Entity<FieldState>,
+    focus: FocusHandle,
+    from_usage: bool,
     filter: missions::Filter,
     open: Option<reader::Open>,
     /// A mission clicked from Usage before its machine's ledger was read.
@@ -146,6 +148,8 @@ impl Archive {
                 }),
             ],
             words,
+            focus: cx.focus_handle().tab_stop(true),
+            from_usage: false,
             filter: missions::Filter::default(),
             open: None,
             wanted: None,
@@ -165,6 +169,7 @@ impl Archive {
             self.sync(cx);
         } else {
             self.wanted = None;
+            self.from_usage = false;
         }
         for shelf in &mut self.shelves {
             shelf.record.hold(shown, cx);
@@ -397,6 +402,67 @@ impl Render for UsagePage {
     }
 }
 
+fn workspace_of_chat(scope: &Scope, row: &SessionRow, cx: &App) -> Option<String> {
+    let settings = Settings::in_scope(cx, scope.id());
+    let known = |ws: &str| {
+        !ws.is_empty() && settings.is_none_or(|s| s.workspaces.iter().any(|w| w.id == ws))
+    };
+    if let Some(ws) = row.workspace.as_deref().filter(|ws| known(ws)) {
+        return Some(ws.to_owned());
+    }
+    let cwd = row.cwd.as_deref().filter(|c| !c.is_empty())?;
+    let w = Workspace::get(cx);
+    for id in w.scopes_on(scope.id()) {
+        let has_repo = w
+            .repos_in(id)
+            .iter()
+            .any(|r| detached_core::any_path::inside(cwd, &r.path).is_some());
+        let has_member = w.sessions_in(id).iter().any(|s| {
+            s.members.iter().any(|m| {
+                detached_core::any_path::inside(cwd, &m.path).is_some()
+                    || detached_core::any_path::inside(cwd, &m.repo).is_some()
+            })
+        });
+        if (has_repo || has_member) && !id.workspace.is_empty() {
+            return Some(id.workspace.clone());
+        }
+    }
+    let settings = settings?;
+    let mut best: Option<(usize, &str)> = None;
+    for ws in &settings.workspaces {
+        if ws
+            .excluded_repos
+            .iter()
+            .any(|ex| detached_core::any_path::inside(cwd, ex).is_some())
+        {
+            continue;
+        }
+        for folder in &ws.folders {
+            if detached_core::any_path::inside(cwd, folder).is_some()
+                && best.is_none_or(|(was, _)| folder.len() > was)
+            {
+                best = Some((folder.len(), ws.id.as_str()));
+            }
+        }
+    }
+    best.map(|(_, id)| id.to_owned())
+}
+
+fn chat_scope(scope: &Scope, row: &SessionRow, cx: &App) -> (Scope, Option<String>) {
+    let Some(ws) = workspace_of_chat(scope, row, cx).filter(|ws| *ws != scope.id().workspace)
+    else {
+        return (scope.clone(), None);
+    };
+    let target = ScopeId {
+        machine: scope.id().machine.clone(),
+        workspace: ws.clone(),
+    };
+    match reach(&target, cx) {
+        Some(live) => (live, None),
+        None => (scope.clone(), Some(ws)),
+    }
+}
+
 fn open_usage_chat(scope: &Scope, row: &SessionRow, window: &mut Window, cx: &mut App) {
     if !PROVIDERS.iter().any(|p| p.id == row.provider) {
         return kernel::activity::say(format!("Unknown agent {}", row.provider), true, cx);
@@ -408,20 +474,21 @@ fn open_usage_chat(scope: &Scope, row: &SessionRow, window: &mut Window, cx: &mu
         title: row.title.clone(),
     };
     let at = Some(row.last_at_ms / 1000);
+    let (scope, target_ws) = chat_scope(scope, row, cx);
     if pages::is_floating(window, cx) {
         let title: SharedString = row.title.clone().into();
-        let scope = scope.clone();
         let view = cx
-            .new(|cx| PastDoc(cx.new(|cx| Past::new(scope, chat, at, cx))))
+            .new(|cx| PastDoc(cx.new(|cx| Past::new(scope, chat, at, cx).in_workspace(target_ws))))
             .into();
         pages::push_over(title, view, None, window, cx);
         return;
     }
-    let scope = scope.clone();
-    with(window, cx, |this, _, cx| {
+    with(window, cx, |this, window, cx| {
         this.wanted = None;
         this.open = None;
-        this.read_chat(scope, chat, at, cx)
+        this.from_usage = true;
+        this.read_chat(scope, target_ws, chat, at, cx);
+        window.focus(&this.focus, cx);
     });
 }
 
@@ -435,7 +502,9 @@ fn open_usage_mission(scope: &Scope, id: &str, window: &mut Window, cx: &mut App
         return;
     }
     with(window, cx, |this, window, cx| {
-        this.find(scope, id, window, cx)
+        this.from_usage = true;
+        this.find(scope, id, window, cx);
+        window.focus(&this.focus, cx);
     });
 }
 
@@ -444,9 +513,20 @@ pub(super) fn open(window: &mut Window, cx: &mut App) {
     with(window, cx, |this, window, cx| {
         this.wanted = None;
         this.open = None;
+        this.from_usage = false;
         this.words.update(cx, |words, cx| words.focus(window, cx));
         cx.notify();
     });
+}
+
+impl Focusable for Archive {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.open.is_some() || self.wanted.is_some() {
+            self.focus.clone()
+        } else {
+            self.words.focus_handle(cx)
+        }
+    }
 }
 
 fn with(

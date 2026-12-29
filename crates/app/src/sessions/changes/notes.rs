@@ -2,7 +2,8 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Global, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    App, Entity, Global, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    Window, div,
 };
 use kernel::diff_notes::Review;
 pub(super) use kernel::diff_notes::{Anchor, Note};
@@ -14,7 +15,8 @@ use kit::diff::{Line, Side};
 use kit::theme::colors;
 use kit::tokens::{height, space};
 
-use super::super::tell::tell;
+use super::super::tell::{tell, tell_repo};
+use super::Changes;
 use crate::window::confirm;
 use detached_core::git::patch::FilePatch;
 use detached_core::types::DiffSide;
@@ -25,14 +27,20 @@ pub(super) fn review(cx: &App) -> Option<Review> {
     Some(Review::new(w.scope_id(), w.session_id()))
 }
 
-fn all(cx: &App) -> Vec<Note> {
-    review(cx).map_or_else(Vec::new, |review| review.notes(cx))
+fn all(only: Option<&str>, cx: &App) -> Vec<Note> {
+    let mut notes = review(cx).map_or_else(Vec::new, |review| review.notes(cx));
+    if let Some(repo) = only {
+        let w = Workspace::get(cx);
+        let key = w.path_key(repo);
+        notes.retain(|note| w.path_key(&note.anchor.doc.repo) == key);
+    }
+    notes
 }
 
 /// The notes on the lines of `doc` that still read as they did, also those written in another
 /// comparison of the same new side.
 pub(super) fn of(doc: &DiffDoc, patch: &FilePatch, cx: &App) -> Vec<(Line, Note)> {
-    let mine = all(cx).into_iter().filter(|Note { anchor, .. }| {
+    let mine = all(None, cx).into_iter().filter(|Note { anchor, .. }| {
         let of = &anchor.doc;
         let same_new = anchor.side == DiffSide::New
             && (&of.repo, &of.path, &of.right) == (&doc.repo, &doc.path, &doc.right);
@@ -101,16 +109,19 @@ struct Sending;
 impl Global for Sending {}
 
 /// Gives every note to the agent as one message; they are gone from here once it has it.
-fn send(cx: &mut App) {
+fn send(only: Option<String>, cx: &mut App) {
     let Some(review) = review(cx) else {
         return;
     };
-    let notes = review.notes(cx);
-    let Some(words) = review.prompt(cx) else {
+    let notes = all(only.as_deref(), cx);
+    let Some(words) = Review::prompt_for(&notes) else {
         return;
     };
     cx.set_global(Sending);
-    let told = tell(words, cx);
+    let told = match only {
+        Some(repo) => tell_repo(repo, words, cx),
+        None => tell(words, cx),
+    };
     kernel::spawn(cx, async move |cx| {
         let told = told.await;
         cx.update(|cx| {
@@ -124,36 +135,50 @@ fn send(cx: &mut App) {
     .detach();
 }
 
-fn go(i: usize, note: &Note) -> Item {
+fn go(i: usize, note: &Note, view: Entity<Changes>) -> Item {
     let doc = note.anchor.doc.clone();
     let name = note.anchor.doc.path.rsplit('/').next().unwrap_or_default();
     let words = crate::util::first_line(&note.body);
-    item(("note", i), format!("{name}:{} {words}", note.anchor.line))
-        .on_click(move |window, cx| super::show(doc.clone(), window, cx))
+    item(("note", i), format!("{name}:{} {words}", note.anchor.line)).on_click(move |_, cx| {
+        view.update(cx, |this, cx| this.open_doc(doc.clone(), cx));
+    })
 }
 
 /// `Send 3 notes`, with the notes behind its arrow; nothing without notes.
-pub(super) fn foot(cx: &App) -> Option<impl IntoElement + use<>> {
-    let notes = all(cx);
+pub(super) fn foot(
+    view: Entity<Changes>,
+    only: Option<&str>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let notes = all(only, cx);
     let words = match notes.len() {
         0 => return None,
         n => format!("Send {}", kit::fmt::count(n, "note", "notes")),
     };
+    let only = only.map(str::to_owned);
+    let send_only = only.clone();
     let send = button("changes.send", SharedString::from(words))
         .main()
         .grey((cx.has_global::<Sending>()).then_some("They are on their way"))
-        .on_click(|_, _, cx| send(cx));
+        .on_click(move |_, _, cx| send(send_only.clone(), cx));
     let more = split_button(send, "The notes", move |_| {
         let list = notes.iter().enumerate();
-        let list = list.fold(menu(), |menu, (i, note)| menu.item(go(i, note)));
+        let list = list.fold(menu(), |menu, (i, note)| {
+            menu.item(go(i, note, view.clone()))
+        });
+        let clear_only = only.clone();
         list.line().item(
             item("clear", "Remove them all…")
                 .danger()
-                .on_click(|window, cx| {
+                .on_click(move |window, cx| {
                     let says = "What is written in them is gone for good.";
-                    let go = |_: &mut Window, cx: &mut App| {
+                    let clear_only = clear_only.clone();
+                    let go = move |_: &mut Window, cx: &mut App| {
                         if let Some(review) = review(cx) {
-                            review.clear(cx);
+                            match clear_only.as_deref() {
+                                Some(repo) => review.sent(&all(Some(repo), cx), cx),
+                                None => review.clear(cx),
+                            }
                             cx.refresh_windows();
                         }
                     };

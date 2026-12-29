@@ -386,6 +386,7 @@ impl Shell {
                 } else if !gone_on && (!main || !pages::is_open(pages::REPOSITORY, window, cx)) {
                     pages::open(pages::MISSION, window, cx);
                 }
+                crate::sessions::sync_answer(Some(&pages::current(window, cx)), cx);
                 self.save_name(window, cx);
                 self.invalidate_all();
                 window.defer(cx, crate::sessions::restore);
@@ -393,6 +394,7 @@ impl Shell {
             }
             Event::Switched => {
                 pages::reset(w.repos().to_vec(), window, cx);
+                crate::sessions::sync_answer(None, cx);
                 self.save_name(window, cx);
                 self.invalidate_all();
                 window.defer(cx, dock::restore);
