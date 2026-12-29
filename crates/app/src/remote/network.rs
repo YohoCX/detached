@@ -42,6 +42,7 @@ struct Network {
     relay_errors: BTreeMap<String, String>,
     info_online: bool,
     info_task: Option<Task<()>>,
+    loaded: bool,
     busy: bool,
     fault: Option<String>,
     /// Counts the changes and the machines left, so an answer knows whether it still belongs here.
@@ -73,7 +74,7 @@ impl Network {
             cx.observe(&hosts, |_, _, cx| cx.notify()),
             cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
         ];
-        let mut page = Self {
+        Self {
             scope: Workspace::get(cx).scope().clone(),
             start_at_login: cx.is_test().then_some(false),
             asks_off: false,
@@ -83,14 +84,63 @@ impl Network {
             relay_errors: BTreeMap::new(),
             info_online: false,
             info_task: None,
+            loaded: false,
             busy: false,
             fault: None,
             run: 0,
             _scope_subs: vec![],
             _subs: subs,
-        };
+        }
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.scope = Workspace::get(cx).scope().clone();
+        (
+            self.asks_off,
+            self.asks_relays,
+            self.adding,
+            self.check,
+            self.fault,
+        ) = (false, None, None, None, None);
+        self.relay_errors.clear();
+        self.info_task = None;
+        self.info_online = false;
+        self.loaded = false;
+        self.busy = false;
+        self.run += 1;
+        self._scope_subs.clear();
+        cx.notify();
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.loaded = true;
+        if let Some(host) = self.host(cx) {
+            self.info_online = host.state == LinkState::Online;
+            let remote = cx.observe(&host.remote, |this, remote, cx| {
+                let online = remote.read(cx).state() == &LinkState::Online;
+                if online && !this.info_online {
+                    this.load_info(cx);
+                }
+                this.info_online = online;
+                cx.notify();
+            });
+            self._scope_subs.push(remote);
+            if let Some(settings) = Settings::entity_in(cx, self.scope.id()) {
+                self._scope_subs.push(cx.observe(&settings, |this, _, cx| {
+                    this.load_info(cx);
+                    cx.notify();
+                }));
+            }
+            if self.info_online {
+                self.load_info(cx);
+            }
+            return;
+        }
+        if devices::snapshot(cx).is_none() {
+            self.run(devices::local(cx, Command::List), |_, _| {}, cx);
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if page.start_at_login.is_none() {
+        if self.start_at_login.is_none() {
             #[cfg(target_os = "linux")]
             let login = kernel::blocking::run(cx, crate::owner::service::starts_at_login);
             #[cfg(target_os = "macos")]
@@ -109,51 +159,6 @@ impl Network {
             })
             .detach();
         }
-        page.follow(cx);
-        page
-    }
-
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        self.scope = Workspace::get(cx).scope().clone();
-        (
-            self.asks_off,
-            self.asks_relays,
-            self.adding,
-            self.check,
-            self.fault,
-        ) = (false, None, None, None, None);
-        self.relay_errors.clear();
-        self.info_task = None;
-        self.info_online = false;
-        self.busy = false;
-        self.run += 1;
-        self._scope_subs.clear();
-        match self.host(cx) {
-            Some(host) => {
-                self.info_online = host.state == LinkState::Online;
-                self._scope_subs
-                    .push(cx.observe(&host.remote, |this, remote, cx| {
-                        let online = remote.read(cx).state() == &LinkState::Online;
-                        if online && !this.info_online {
-                            this.load_info(cx);
-                        }
-                        this.info_online = online;
-                        cx.notify();
-                    }));
-                if let Some(settings) = Settings::entity_in(cx, self.scope.id()) {
-                    self._scope_subs.push(cx.observe(&settings, |this, _, cx| {
-                        this.load_info(cx);
-                        cx.notify();
-                    }));
-                }
-                if self.info_online {
-                    self.load_info(cx);
-                }
-            }
-            // Reads who is let in for `devices::snapshot`.
-            None => self.run(devices::local(cx, Command::List), |_, _| {}, cx),
-        }
-        cx.notify();
     }
 
     fn load_info(&mut self, cx: &mut Context<Self>) {
@@ -489,6 +494,10 @@ impl Network {
 
 impl Render for Network {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // load when shown, not when settings opens on another page
+        if !self.loaded {
+            self.load(cx);
+        }
         let host = self.host(cx);
         let name = host
             .as_ref()
