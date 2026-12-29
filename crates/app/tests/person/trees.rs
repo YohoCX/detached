@@ -433,6 +433,10 @@ fn worktrees_tab_reports_loading_and_recipe_errors_and_creates_on_enter() {
     me.key("enter");
     me.sees("Created ");
 
+    // Windows calls a path through a file missing, not broken.
+    if cfg!(windows) {
+        return;
+    }
     let api = me.sb.path("repos/api");
     fs::create_dir_all(api.join(".detached")).unwrap();
     fs::write(api.join(".detached/recipes"), "not a directory").unwrap();
