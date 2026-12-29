@@ -193,7 +193,7 @@ type Ask = Option<(String, Vec<String>, Option<String>, u32)>;
 
 struct MrSearch {
     number: u64,
-    matches: Option<Vec<String>>,
+    matches: Option<Result<Vec<String>, String>>,
     _load: Task<()>,
 }
 
@@ -221,8 +221,10 @@ pub struct Palette {
     asked: Ask,
     seq: u64,
     file_load: Option<Task<()>>,
+    file_error: Option<String>,
     /// Recent files, filtered by the chosen repo in Go to File unless "All repos".
     recent: Vec<Item>,
+    recent_seq: u64,
     recent_load: Option<Task<()>>,
     /// Search Everywhere's branches across all session repos, read once per open by `load`.
     branches: Vec<Item>,
@@ -317,7 +319,9 @@ impl Palette {
             asked: None,
             seq: 0,
             file_load: None,
+            file_error: None,
             recent: vec![],
+            recent_seq: 0,
             recent_load: None,
             branches: vec![],
             branch_repos: vec![],
@@ -392,6 +396,7 @@ impl Palette {
     /// recent files and branches.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let repo_scope = scope(cx);
+        self.recent_seq += 1;
         self.recent_load = None;
         let w = Workspace::get(cx);
         if w.scope().id() != &self.scope {
@@ -402,6 +407,7 @@ impl Palette {
             self.files.clear();
             self.file_line = None;
             self.file_load = None;
+            self.file_error = None;
             self.branch_repos.clear();
             self.branches.clear();
             self.load = None;
@@ -417,6 +423,7 @@ impl Palette {
             self.mode,
             Some(Mode::File | Mode::Recent | Mode::Everywhere)
         ) {
+            let seq = self.recent_seq;
             let only = (self.mode == Some(Mode::File)).then(|| repos.clone());
             let recent = nav::recent(cx);
             self.recent_load = Some(cx.spawn(async move |this, cx| {
@@ -427,8 +434,11 @@ impl Palette {
                     .map(Item::File)
                     .collect();
                 _ = this.update(cx, |this, cx| {
-                    this.recent = recent;
-                    cx.notify();
+                    if this.recent_seq == seq {
+                        this.recent = recent;
+                        this.recent_load = None;
+                        cx.notify();
+                    }
                 });
             }));
         }
@@ -502,6 +512,7 @@ impl Palette {
         self.seq += 1;
         let seq = self.seq;
         self.file_load = None;
+        self.file_error = None;
         let Some((query, repos, rev, limit)) = ask else {
             self.files.clear();
             return;
@@ -521,11 +532,14 @@ impl Palette {
                 if this.seq != seq {
                     return;
                 }
+                this.file_load = None;
                 let found = match found {
                     Ok(found) => found,
                     Err(detached_core::error::Error::Cancelled) => return,
                     Err(error) => {
-                        kernel::activity::say(error.to_string(), true, cx);
+                        let message = error.to_string();
+                        this.file_error = Some(message.clone());
+                        kernel::activity::say(message, true, cx);
                         vec![]
                     }
                 };
@@ -597,6 +611,7 @@ impl Palette {
             this.update(cx, |this, cx| {
                 if this.scope == scope_id && this.branch_repos == repos {
                     this.branches = branches;
+                    this.load = None;
                     cx.notify();
                 }
             })
@@ -632,7 +647,7 @@ impl Palette {
                         && let Some(mr) = &mut this.mr
                         && mr.number == number
                     {
-                        mr.matches = Some(found.unwrap_or_default());
+                        mr.matches = Some(found.map_err(|e| e.to_string()));
                         cx.notify();
                     }
                 });

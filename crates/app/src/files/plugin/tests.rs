@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 use detached_core::git::testutil::Sandbox;
 use detached_core::plugins::Scope as PluginScope;
 use detached_core::plugins::files::{Card, Keep, Mark, ReadResult, Taker, Variable, VariableState};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext, Bounds, Context, Entity, IntoElement, Render, Task, TestAppContext,
-    VisualTestContext, Window,
+    AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Task,
+    TestAppContext, VisualTestContext, Window, div,
 };
 use kernel::calls::Scope;
+use kernel::resource::{self, Interest, Policy};
 use kit::code::EditorState;
 use tempfile::TempDir;
 
@@ -250,4 +252,73 @@ fn a_waiting_run_does_not_fire_after_env_or_text_changes_or_line_shift(cx: &mut 
             p.cancel_run(cx);
         });
     });
+}
+
+#[gpui_kit::test]
+fn environment_select_tip_shows_read_error_or_reading_instead_of_empty_hint(
+    cx: &mut TestAppContext,
+) {
+    struct Controls(Entity<PluginFile>);
+    impl Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(PluginFile::head_controls(&self.0, cx))
+        }
+    }
+
+    let (_dir, _window, plugin, _path, _repo) = boot_plugin(cx);
+    cx.update(kit::init);
+    let handle = cx.add_window(|_, _| Controls(plugin.clone()));
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+
+    let tip = |view: &mut VisualTestContext| {
+        view.update(|w, cx| {
+            w.refresh();
+            w.render_frame(cx);
+            w.find("plugin.env").description().map(str::to_owned)
+        })
+    };
+
+    let err = "The env store cannot access the system credential store.";
+    view.update(|_, cx| {
+        plugin.update(cx, |p, cx| {
+            p.wants_env = true;
+            p.environments = Err(err.into());
+            cx.notify();
+        });
+    });
+    assert_eq!(tip(&mut view).as_deref(), Some(err));
+
+    view.update(|_, cx| {
+        let pending = resource::named_for_view(
+            cx,
+            Scope::local("ws".into()),
+            "test.envs.reading".into(),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            vec![],
+            |_, cx| cx.spawn(async move |_| futures::future::pending().await),
+        );
+        plugin.update(cx, |p, cx| {
+            p.environments = Ok(Vec::new());
+            p.envs = Some(Interest::new(pending, cx));
+            cx.notify();
+        });
+    });
+    assert_eq!(tip(&mut view).as_deref(), Some("Reading environments…"));
+
+    view.update(|_, cx| {
+        plugin.update(cx, |p, cx| {
+            p.envs = None;
+            p.environments = Ok(Vec::new());
+            cx.notify();
+        });
+    });
+    assert_eq!(
+        tip(&mut view).as_deref(),
+        Some("Add an environment in Settings or http-client.env.json")
+    );
 }

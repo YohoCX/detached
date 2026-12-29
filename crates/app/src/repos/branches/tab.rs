@@ -14,7 +14,7 @@ use kit::Tone;
 use kit::basis::{Icon, column, row, tiny};
 use kit::controls::{FieldEvent, FieldState, Menu, button, dot, item, menu, search};
 use kit::fuzzy;
-use kit::patterns::{ListRow, empty, list_row, section};
+use kit::patterns::{ListRow, banner, empty, list_row, section};
 use kit::tokens::{ICON_SMALL, space, width};
 
 use super::Intent;
@@ -187,26 +187,58 @@ impl Render for BranchesTab {
         let groups = (s.branches.as_ref())
             .map(|(local, remote)| (self.found(local, cx), self.found(remote, cx)));
         let typed = !self.find.read(cx).value().trim().is_empty();
+        let state = self.state.clone();
+        let again = move || {
+            let state = state.clone();
+            button("branches.again", "Try again")
+                .on_click(move |_, _, cx| state.update(cx, |s, cx| s.refresh(cx)))
+        };
         let body = match groups {
-            None => empty("Loading…").into_any_element(),
+            None => match failed {
+                Some(why) => empty(format!("The branches could not be read: {why}."))
+                    .button(again())
+                    .id("branches.empty")
+                    .into_any_element(),
+                None => empty("Loading…").id("branches.empty").into_any_element(),
+            },
             Some(((0, _), (0, _))) => {
-                let state = self.state.clone();
-                let again = button("branches.again", "Try again")
-                    .on_click(move |_, _, cx| state.update(cx, |s, cx| s.refresh(cx)));
-                let said = match (failed, typed) {
-                    (Some(why), _) => {
-                        empty(format!("The branches could not be read: {why}.")).button(again)
-                    }
-                    (_, true) => empty("No branches match."),
-                    _ => empty("No branches before the first commit."),
-                };
-                said.id("branches.empty").into_any_element()
+                let fault = failed.map(|why| {
+                    middle(
+                        div().w_full().max_w(width::page()).child(
+                            banner(
+                                "branches.error",
+                                format!("Could not refresh branches: {why}."),
+                            )
+                            .tone(Tone::Bad)
+                            .button(again()),
+                        ),
+                    )
+                });
+                let said = match typed {
+                    true => empty("No branches match."),
+                    false => empty("No branches before the first commit."),
+                }
+                .id("branches.empty");
+                column()
+                    .size_full()
+                    .children(fault)
+                    .child(div().flex_1().min_h_0().child(said))
+                    .into_any_element()
             }
             Some((local, remote)) => {
+                let fault = failed.map(|why| {
+                    banner(
+                        "branches.error",
+                        format!("Could not refresh branches: {why}."),
+                    )
+                    .tone(Tone::Bad)
+                    .button(again())
+                });
                 let groups = column()
                     .w_full()
                     .max_w(width::page())
                     .gap(space::LG)
+                    .children(fault)
                     .children(self.group("Local", local, read_only, window, cx))
                     .children(self.group("Remote", remote, read_only, window, cx));
                 div()

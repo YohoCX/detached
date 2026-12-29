@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use kernel::calls::{Scope, WorktreeEdit, WorktreeRecipe, WriteOutcome};
 use kernel::repo::Repo;
-use kernel::resource::{self, Interest, On, Policy};
+use kernel::resource::{self, Interest, Known, On, Policy};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, row};
@@ -50,7 +50,13 @@ pub fn tab(repo: &str, window: &mut Window, cx: &mut App) -> AnyView {
     );
     cx.new(|cx| {
         let branch = cx.new(|cx| FieldState::new(window, cx).placeholder("Branch"));
-        let typed = cx.subscribe(&branch, |_, _, _: &FieldEvent, cx| cx.notify());
+        let typed = cx.subscribe(&branch, |this: &mut Page, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::PressEnter { .. }) {
+                this.create(cx);
+            } else {
+                cx.notify();
+            }
+        });
         Page {
             recipe: Interest::view(recipe, cx),
             scope,
@@ -118,16 +124,29 @@ impl Page {
 
     /// What a new worktree is given, and a field for its branch.
     fn new_one(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let recipe = self.recipe.read(cx).value.as_ref().and_then(Option::as_ref);
-        let trusted = recipe.is_none_or(|r| r.trusted);
-        let line = match recipe {
-            None => format!("No {RECIPE}: it gets no copied files, no install and no clean up"),
-            Some(r) if r.trusted => format!("Recipe: {}", r.path),
-            Some(r) => format!("{} runs once you accept it in Sharing", r.path),
+        let (line, tone, share) = match self.recipe.read(cx).known() {
+            Known::Reading => ("Reading the recipe…".into(), Tone::Dim, false),
+            Known::Failed(why) | Known::Is(_, Some(why)) => (
+                format!("Could not read {RECIPE}: {}", crate::util::first_line(why)),
+                Tone::Bad,
+                false,
+            ),
+            Known::Is(None, None) => (
+                format!("No {RECIPE}: it gets no copied files, no install and no clean up"),
+                Tone::Dim,
+                false,
+            ),
+            Known::Is(Some(r), None) if r.trusted => {
+                (format!("Recipe: {}", r.path), Tone::Dim, false)
+            }
+            Known::Is(Some(r), None) => (
+                format!("{} runs once you accept it in Sharing", r.path),
+                Tone::Waits,
+                true,
+            ),
         };
-        let tone = if trusted { Tone::Dim } else { Tone::Waits };
         let repo = self.repo.clone();
-        let open = (!trusted).then(|| {
+        let open = share.then(|| {
             button("worktrees.sharing", "Open Sharing").on_click(move |_, window, cx| {
                 super::open_repository_tab(&repo, "sharing", window, cx);
             })

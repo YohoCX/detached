@@ -268,9 +268,20 @@ impl Page {
         cx.notify();
     }
 
-    fn profiles(&self, cx: &App) -> Profiles {
-        let saved = Settings::in_scope(cx, &self.target.0);
-        saved.map(|s| self.place().names(s)).unwrap_or_default()
+    /// `Ok(None)` while reading, `Err` when unreadable, `Ok(Some)` once read.
+    fn loaded(&self, cx: &App) -> Result<Option<Profiles>, String> {
+        let entity = Settings::entity_in(cx, &self.target.0);
+        let saved = entity
+            .as_ref()
+            .map(|e| e.read(cx))
+            .filter(|s| s.revision().is_some());
+        let Some(saved) = saved else {
+            return super::away(&self.route).map_or(Ok(None), |why| Err(why.into()));
+        };
+        if let Some(why) = self.place().unreadable(saved) {
+            return Err(why);
+        }
+        Ok(Some(self.place().names(saved)))
     }
 
     fn switch(&mut self, level: Level, cx: &mut Context<Self>) {
@@ -280,7 +291,7 @@ impl Page {
 
     fn edit(&mut self, profile: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let names = (profile.as_ref())
-            .and_then(|p| self.profiles(cx).remove(p))
+            .and_then(|p| self.loaded(cx).ok().flatten()?.remove(p))
             .unwrap_or_default();
         let mut form = Form {
             profile,
@@ -688,9 +699,10 @@ impl Page {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let profiles = self.profiles(cx);
+        let loaded = self.loaded(cx);
+        let ready = matches!(loaded, Ok(Some(_)));
         let away = super::away(&self.route);
-        let mut new = (self.form.is_none()).then(|| {
+        let mut new = (ready && self.form.is_none()).then(|| {
             self.button(
                 self.id("env.new"),
                 "New",
@@ -699,11 +711,32 @@ impl Render for Page {
             )
             .grey(away)
         });
-        let none = (profiles.is_empty() && self.form.is_none()).then(|| {
-            let says = "An environment is a set of variables a mission or a terminal gets";
-            let none = empty(says).id(self.id("env.none"));
-            new.take().into_iter().fold(none, Empty::button)
-        });
+        let (profiles, none) = match loaded {
+            Ok(Some(profiles)) => {
+                let none = (profiles.is_empty() && self.form.is_none()).then(|| {
+                    let says = "An environment is a set of variables a mission or a terminal gets";
+                    let none = empty(says).id(self.id("env.none"));
+                    new.take().into_iter().fold(none, Empty::button)
+                });
+                (profiles, none)
+            }
+            Ok(None) => (
+                Profiles::new(),
+                (self.form.is_none()).then(|| empty("Reading…").id(self.id("env.reading"))),
+            ),
+            Err(why) => {
+                let none = (self.form.is_none()).then(|| {
+                    let mut state = empty(why).id(self.id("env.failed"));
+                    if self.route.id().is_local() {
+                        let again = button(self.id("env.again"), "Try again")
+                            .on_click(|_, _, cx| kernel::settings::reload_from_disk(cx));
+                        state = state.button(again);
+                    }
+                    state
+                });
+                (Profiles::new(), none)
+            }
+        };
         let (head, new) = match self.fixed {
             true => (None, new),
             false => (
@@ -711,7 +744,7 @@ impl Render for Page {
                 None,
             ),
         };
-        let off = self.off(cx);
+        let off = ready.then(|| self.off(cx)).flatten();
         let editing =
             |name: &str| (self.form.as_ref()).filter(|f| f.profile.as_deref() == Some(name));
         let rows: Vec<_> = (profiles.iter())
@@ -752,7 +785,7 @@ impl Render for Page {
             .children(actions)
             .children(created.map(|f| self.editor(f, cx)))
             .child(list)
-            .children(self.agents(cx))
+            .children(ready.then(|| self.agents(cx)).flatten())
             .child(small(note).faint().wraps());
         match head {
             Some(page) => page

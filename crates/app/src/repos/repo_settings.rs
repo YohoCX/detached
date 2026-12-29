@@ -24,6 +24,7 @@ pub(super) struct SettingsTab {
     scope: Scope,
     repo: String,
     data: Option<SettingsPage>,
+    load_error: Option<String>,
     _load: Task<()>,
     sharing: Interest<Sharing>,
 }
@@ -55,6 +56,7 @@ impl SettingsTab {
             scope,
             repo,
             data: None,
+            load_error: None,
             _load: Task::ready(()),
             sharing: Interest::view(sharing, cx),
         };
@@ -63,19 +65,25 @@ impl SettingsTab {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.load_error = None;
         let read = self.scope.read_settings(cx, Some(self.repo.clone()));
         self._load = kernel::spawn_entity(cx, async move |this, cx| {
             let read = read.await;
             _ = this.update(cx, |tab, cx| {
                 match read {
                     Ok(data) => {
+                        tab.load_error = None;
                         let fault = data.accounts_error.as_ref().or(data.repo_error.as_ref());
                         if let Some(e) = fault {
                             kernel::activity::say(e.clone(), true, cx);
                         }
                         tab.data = Some(data);
                     }
-                    Err(e) => kernel::activity::say(e.to_string(), true, cx),
+                    Err(e) => {
+                        let why = e.to_string();
+                        tab.load_error = Some(why.clone());
+                        kernel::activity::say(why, true, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -235,10 +243,13 @@ impl SettingsTab {
                     .control(select)
             }));
         }
-        let error = data.and_then(|d| d.accounts_error.as_deref().or(d.repo_error.as_deref()));
+        let error = data
+            .and_then(|d| d.accounts_error.as_deref().or(d.repo_error.as_deref()))
+            .or(self.load_error.as_deref());
         let note = match error {
             Some(error) => Some(said("settings.repo.error", error.to_owned(), Tone::Bad)),
-            None if data.is_some() && git.is_empty() && mrs.is_empty() => Some(said(
+            None if data.is_none() => Some(said("settings.repo.loading", "Reading…", Tone::Dim)),
+            None if git.is_empty() && mrs.is_empty() => Some(said(
                 "settings.repo.none",
                 "Git uses its own keys here, and no remote is on GitLab or GitHub",
                 Tone::Dim,

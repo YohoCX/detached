@@ -370,17 +370,28 @@ impl Page {
     }
 
     /// The program an agent runs, and the part between it and Detached.
-    fn details(&self, n: usize, r: &Row, config: &Config, cx: &Context<Self>) -> impl IntoElement {
+    fn details(
+        &self,
+        n: usize,
+        r: &Row,
+        a: &Agents,
+        config: &Config,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let (p, id) = (r.provider, r.provider.id);
         let found = r.cli.as_ref().map(|c| c.path.as_path());
-        let own = config.cli.contains_key(id);
+        let own = config.cli.get(id);
         let about = match found.map(Path::display) {
-            Some(_) if own => "Your own path".into(),
+            Some(_) if own.is_some() => "Your own path".into(),
             Some(path) => format!(
                 "Found at {}",
                 shown_path(&path.to_string(), self.scope.id().is_local())
             ),
-            None => format!("{} is not on the path", p.cli),
+            None if !a.loaded() => "Looking for it…".into(),
+            None => match own {
+                Some(path) => format!("Nothing at {path}"),
+                None => format!("{} is not on the path", p.cli),
+            },
         };
         let program = setting(at(id, "program"), "Program")
             .says(at(id, "found"), about)
@@ -454,7 +465,7 @@ impl Page {
             .control(switch)
             .when_some(console, |agent, w| agent.under(w.console.clone()))
             .when(on && open, |agent| {
-                agent.under(self.details(n, r, config, cx))
+                agent.under(self.details(n, r, a, config, cx))
             })
     }
 }

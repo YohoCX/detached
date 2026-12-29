@@ -457,3 +457,33 @@ everywhere!(
         }
     }
 );
+
+#[test]
+fn agent_details_show_scanning_and_custom_path_instead_of_not_on_path() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| {
+                c.cli.insert(CODEX.id.into(), "/nowhere/codex".into());
+                c.codex = true;
+            })
+            .unwrap();
+    });
+    let next = me.closes();
+    let mut held = None;
+    me.opens_and(next, |cx| held = Some(crate::hand::no_free_thread(cx)));
+    me.key("secondary-,");
+    me.press_tab("Agents");
+    me.press_by("Use Claude", "Details");
+    me.comes_to("Details did not say Looking for it…", |look| {
+        look.times("Looking for it…") >= 2
+    });
+    assert_eq!(me.stands_still().times("is not on the path"), 0);
+
+    drop(held);
+    me.press_by("Use Codex", "Details");
+    me.comes_to("Details did not say Nothing at /nowhere/codex", |look| {
+        look.times("Nothing at /nowhere/codex") >= 2
+    });
+    assert_eq!(me.stands_still().times("codex is not on the path"), 0);
+}

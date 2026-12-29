@@ -389,3 +389,31 @@ fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_i
     me.sees("Repair…");
     assert_eq!(me.stands_still().buttons("Archive the mission"), 0);
 }
+
+#[test]
+fn worktrees_tab_reports_loading_and_recipe_errors_and_creates_on_enter() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::repo(sb, "api"));
+    me.goes_to("Repositories");
+    me.press("api");
+    let held = me.has_no_free_thread();
+    me.press_tab("Worktrees");
+    me.sees("Reading the recipe…");
+    assert_eq!(me.stands_still().times("No worktree.toml"), 0);
+    drop(held);
+    me.sees("No worktree.toml");
+
+    me.press_field("Branch");
+    me.types("by-enter");
+    me.key("enter");
+    me.sees("Created ");
+
+    let api = me.sb.path("repos/api");
+    fs::create_dir_all(api.join(".detached")).unwrap();
+    fs::write(api.join(".detached/recipes"), "not a directory").unwrap();
+    me.restarts();
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Worktrees");
+    me.sees("Could not read worktree.toml");
+    assert_eq!(me.stands_still().times("No worktree.toml"), 0);
+}

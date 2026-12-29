@@ -90,20 +90,25 @@ impl Check {
         got.map_err(|e| self.faults.push(format!("{of}: {e}"))).ok()
     }
 
+    fn net(&self) -> Option<&NetEndpoint> {
+        match self.scope.id().is_local() {
+            true => self.here.as_ref(),
+            false => self.there.as_ref(),
+        }
+    }
+
     fn latencies(&self) -> BTreeMap<String, u32> {
-        let both = [&self.there, &self.here].into_iter().flatten();
-        both.flat_map(|net| &net.relay_latencies)
+        self.net()
+            .into_iter()
+            .flat_map(|net| &net.relay_latencies)
             .filter_map(|(url, ms)| Some((url.clone(), (*ms)?)))
             .collect()
     }
 
     fn relay_errors(&self) -> BTreeMap<String, String> {
-        let net = if self.scope.id().is_local() {
-            self.here.as_ref()
-        } else {
-            self.there.as_ref()
-        };
-        net.map(|net| net.relay_errors.clone()).unwrap_or_default()
+        self.net()
+            .map(|net| net.relay_errors.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -118,8 +123,13 @@ impl Render for Check {
             return settings().child(line);
         }
         let host = host_for(self.scope.id(), cx);
-        let (title, detail, tone) =
-            verdict(host.as_ref(), self.here.as_ref(), self.there.as_ref(), cx);
+        let (title, detail, tone) = verdict(
+            self.scope.id().is_local(),
+            host.as_ref(),
+            self.here.as_ref(),
+            self.there.as_ref(),
+            cx,
+        );
         let ways = [
             Some(("network.check.here", LOCAL_NAME.to_owned(), &self.here)),
             host.map(|h| ("network.check.there", h.name, &self.there)),
@@ -184,42 +194,67 @@ fn why(here: &NetEndpoint, there: Option<&NetEndpoint>) -> &'static str {
 }
 
 fn verdict(
+    local: bool,
     host: Option<&HostView>,
     here: Option<&NetEndpoint>,
     there: Option<&NetEndpoint>,
     cx: &App,
 ) -> (String, String, Tone) {
-    if let Some(host) = host
-        && let Some(path) = path(host, cx)
-    {
-        let ms = path
-            .latency_ms
-            .map_or(String::new(), |ms| format!(", {ms} ms"));
-        if path.kind != PathKind::Relayed {
-            let detail = "Nothing stands between the two computers".into();
-            return (format!("Direct{ms}"), detail, Tone::Dim);
+    if !local {
+        let Some(host) = host.filter(|h| h.state == LinkState::Online) else {
+            return (
+                "Not connected".into(),
+                "Nothing can be measured until it answers".into(),
+                Tone::Bad,
+            );
+        };
+        if let Some(path) = path(host, cx) {
+            let ms = path
+                .latency_ms
+                .map_or(String::new(), |ms| format!(", {ms} ms"));
+            if path.kind != PathKind::Relayed {
+                let detail = "Nothing stands between the two computers".into();
+                return (format!("Direct{ms}"), detail, Tone::Dim);
+            }
+            let via = live_route(&host.id, cx).map_or("a relay".into(), |r| relay_display_name(&r));
+            let why = here.map_or("The two could not reach each other directly", |here| {
+                why(here, there)
+            });
+            let detail =
+                format!("{why}. Traffic stays sealed. A relay of your own nearby is faster");
+            return (format!("Through {via}{ms}"), detail, Tone::Dim);
         }
-        let via = live_route(&host.id, cx).map_or("a relay".into(), |r| relay_display_name(&r));
-        let why = here.map_or("The two could not reach each other directly", |here| {
-            why(here, there)
-        });
-        let detail = format!("{why}. Traffic stays sealed. A relay of your own nearby is faster");
-        return (format!("Through {via}{ms}"), detail, Tone::Dim);
     }
-    match here {
+    let net = if local { here } else { there };
+    match net {
         None => (
             "Could not measure".into(),
-            "Check that this computer is online".into(),
+            if local {
+                "Check that this computer is online"
+            } else {
+                "Check that it is online"
+            }
+            .into(),
             Tone::Bad,
         ),
-        Some(here) if here.udp_v4 || here.udp_v6 => (
+        Some(net) if net.udp_v4 || net.udp_v6 => (
             "Good".into(),
-            "Others reach this computer directly once they have met through a relay".into(),
+            if local {
+                "Others reach this computer directly once they have met through a relay"
+            } else {
+                "Others reach it directly once they have met through a relay"
+            }
+            .into(),
             Tone::Dim,
         ),
         Some(_) => (
             "Relays only".into(),
-            "The network here blocks direct traffic".into(),
+            if local {
+                "The network here blocks direct traffic"
+            } else {
+                "Its network blocks direct traffic"
+            }
+            .into(),
             Tone::Waits,
         ),
     }

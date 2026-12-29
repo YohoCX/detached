@@ -56,10 +56,20 @@ pub fn add_folder_with_mode(
 
 /// The repositories a folder has, without adding it.
 pub fn find_repos(folder: &str) -> Result<Vec<RepoInfo>> {
+    let folder = crate::any_path::trimmed(folder);
     let path = Path::new(folder);
-    if !path.is_absolute() || !path.is_dir() {
+    if !path.is_absolute() {
         return Err(Error::Other(format!("There is no folder {folder}")));
     }
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(Error::Other(format!("There is no folder {folder}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::Other(format!("There is no folder {folder}")));
+        }
+        Err(e) => return Err(e.into()),
+    }
+    std::fs::read_dir(path)?;
     Ok(crate::git::discovery::discover(&[folder.to_owned()], &[]))
 }
 

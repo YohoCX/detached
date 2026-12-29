@@ -425,4 +425,72 @@ mod tests {
         let wt = repos.iter().find(|r| r.worktree_of.is_some()).unwrap();
         assert_eq!(wt.name, "feat/login");
     }
+
+    #[test]
+    fn find_repos_reports_unreadable_chosen_folder_while_list_repos_continues() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let missing = sb.path("missing");
+        assert!(
+            crate::api::find_repos(missing.to_str().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("There is no folder")
+        );
+        let file = sb.path("not-a-dir");
+        fs::write(&file, "x").unwrap();
+        assert!(
+            crate::api::find_repos(file.to_str().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("There is no folder")
+        );
+
+        let outer = sb.path("outer");
+        fs::create_dir_all(outer.join("ok/.git")).unwrap();
+        let found = crate::api::find_repos(outer.to_str().unwrap()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "ok");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            struct Restore(PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+                }
+            }
+
+            let locked = sb.path("locked");
+            fs::create_dir_all(locked.join("hidden/.git")).unwrap();
+            let _restore_locked = Restore(locked.clone());
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+            // Skip permission assertions when running as a user that bypasses mode 000 (e.g. root).
+            if fs::read_dir(&locked).is_err() {
+                let err = crate::api::find_repos(locked.to_str().unwrap())
+                    .unwrap_err()
+                    .to_string();
+                assert!(!err.contains("There is no folder"), "{err}");
+
+                let secret = outer.join("secret");
+                fs::create_dir_all(secret.join("nested/.git")).unwrap();
+                let _restore_secret = Restore(secret.clone());
+                fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+                let found = crate::api::find_repos(outer.to_str().unwrap()).unwrap();
+                assert_eq!(found.len(), 1);
+                assert_eq!(found[0].name, "ok");
+
+                let ws = crate::api::save_workspace(&sb.state, "Mixed".into(), None).unwrap();
+                crate::api::add_folder(&sb.state, Some(ws.clone()), locked.display().to_string())
+                    .unwrap();
+                crate::api::add_folder(&sb.state, Some(ws.clone()), outer.display().to_string())
+                    .unwrap();
+                let listed = crate::api::list_repos(&sb.state, &ws);
+                assert_eq!(listed.len(), 1);
+                assert_eq!(listed[0].name, "ok");
+            }
+        }
+    }
 }

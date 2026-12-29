@@ -445,9 +445,10 @@ impl Render for Find {
             false => None,
         };
         let typed = !self.input.read(cx).value().is_empty();
+        let waiting = self.wait.is_some();
         let query = field("find.text", &self.input, "Text to find");
         let glob = field("find.glob", &self.glob, "File mask");
-        if self.count > 0 || !self.running {
+        if self.count > 0 || (!self.running && !waiting) {
             self.tall = self.count > 0;
         }
         let mut face = palette("find", "Find in files", query, |_, cx| show(false, cx))
@@ -465,7 +466,7 @@ impl Render for Find {
         if let Some(picker) = picker {
             face = face.end(picker);
         }
-        let none = self.count == 0 && !self.running && typed;
+        let none = self.count == 0 && !self.running && !waiting && self.error.is_none() && typed;
         let this = cx.weak_entity();
         let face = face.rows(
             "find.list",

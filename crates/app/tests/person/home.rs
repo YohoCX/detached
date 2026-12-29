@@ -857,3 +857,58 @@ everywhere!(
         });
     }
 );
+
+everywhere!(
+    home_shows_loading_repos_and_offers_no_actions_for_read_only_ones,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let docs = common::pushed(sb, "docs");
+            fs::write(docs.join("README.md"), "dirty\n").unwrap();
+            let guide = common::behind(sb, "guide");
+            let ws = common::mission::workspace(sb);
+            for path in [&docs, &guide] {
+                detached_core::api::set_repo_read_only(
+                    &sb.state,
+                    ws.clone(),
+                    path.display().to_string(),
+                    true,
+                )
+                .unwrap();
+            }
+        });
+        me.sees("1 up to date");
+        me.sees("1 file not committed");
+        me.sees("1 to pull");
+        let look = me.stands_still();
+        for action in ["Commit", "Push", "Pull"] {
+            assert_eq!(
+                look.buttons(action),
+                0,
+                "read-only repo offered {action}{}",
+                look.describe()
+            );
+        }
+
+        let api = me.cx.read(|cx| {
+            kernel::workspace::Workspace::get(cx)
+                .repos()
+                .iter()
+                .find(|r| r.name == "api")
+                .unwrap()
+                .path
+                .clone()
+        });
+        me.cx.update(|_, cx| {
+            kernel::repo::Repo::update(cx, &api, |r, cx| {
+                r.status = None;
+                cx.notify();
+            });
+            kernel::workspace::Workspace::global(cx).update(cx, |_, cx| cx.notify());
+        });
+        me.sees("Reading…");
+        let look = me.stands_still();
+        assert!(look.says("api"), "loading repo vanished{}", look.describe());
+        assert_eq!(look.times("up to date"), 0, "{}", look.describe());
+    }
+);

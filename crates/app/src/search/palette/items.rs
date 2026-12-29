@@ -243,7 +243,7 @@ impl Palette {
     fn session_rows(&self, query: &str, cx: &App) -> Vec<Row> {
         let w = Workspace::get(cx);
         if let Some(mr) = &self.mr {
-            let Some(ids) = &mr.matches else {
+            let Some(Ok(ids)) = &mr.matches else {
                 return vec![];
             };
             let items: Vec<_> = w

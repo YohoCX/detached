@@ -44,13 +44,11 @@ impl Today {
         }
         let (mut rows, mut done) = (vec![], vec![]);
         for (at, repo) in mains.iter().enumerate() {
-            let Some(status) = Repo::get(cx, &repo.path).and_then(|r| r.status.as_ref()) else {
-                continue;
-            };
+            let status = Repo::get(cx, &repo.path).and_then(|r| r.status.as_ref());
             let open = |path: String, w: &mut Window, cx: &mut App| repos::open(&path, w, cx);
             let row = sessions::checkout(at, repo, open, cx);
             match status {
-                Ok(status) if !sessions::has_work(status) => done.push(row),
+                Some(Ok(status)) if !sessions::has_work(status) => done.push(row),
                 _ => rows.push(row),
             }
         }

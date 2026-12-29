@@ -1084,3 +1084,60 @@ fn a_message_with_a_picture_can_be_put_back_in_the_box_after_the_line_breaks() {
     me.sees_no("Sending…");
     assert!(!me.stands_still().holds("Check the screenshot"));
 }
+
+#[test]
+fn remote_network_check_reports_not_connected_and_keeps_remote_latencies() {
+    let url = "https://relay.example.dev/";
+    let relays = Relays {
+        public: false,
+        owned: vec![OwnedRelay {
+            url: url.parse().unwrap(),
+            id: SecretKey::generate().public(),
+        }],
+    };
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        sb.state.set_block(remote::RELAY_BLOCK, &relays).unwrap();
+    });
+    me.over_there(|me| {
+        me.cx.update(|_, cx| {
+            let net = move || NetEndpoint {
+                udp_v4: true,
+                relay_latencies: [(url.to_owned(), Some(23))].into(),
+                ..NetEndpoint::default()
+            };
+            kernel::remote::serve_info(
+                move |_| kernel::remote::HostInfo {
+                    network: net(),
+                    ..kernel::remote::HostInfo::default()
+                },
+                cx,
+            );
+            kernel::remote::serve_network_check(move |_| Task::ready(Ok(net())), cx);
+        });
+    });
+    me.cx.update(|_, cx| {
+        remote::set_network_check(
+            move |_| {
+                Task::ready(Ok(NetEndpoint {
+                    udp_v4: true,
+                    relay_latencies: [(url.to_owned(), Some(99))].into(),
+                    ..NetEndpoint::default()
+                }))
+            },
+            cx,
+        );
+        remote::set_direct_check(|_, _| Task::ready(Ok(String::new())), cx);
+    });
+    me.opens_settings("Connections", "Network");
+    me.press("Check now");
+    me.sees("23 ms");
+    assert_eq!(me.stands_still().times("99 ms"), 0);
+
+    me.loses_the_line();
+    me.press("Check now");
+    me.sees("Not connected");
+    me.sees("Nothing can be measured until it answers");
+    let look = me.stands_still();
+    assert_eq!(look.times("Good"), 0, "{}", look.describe());
+    assert_eq!(look.times("99 ms"), 0, "{}", look.describe());
+}

@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use kernel::calls::Scope;
 use kernel::plugins::files::Opened;
-use kernel::resource::{self, Interest, On, Policy};
+use kernel::resource::{self, Interest, Known, On, Policy};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kit::Tone;
@@ -576,6 +576,18 @@ impl PluginFile {
         let mut out = Vec::new();
         if p.wants_env {
             let envs = p.environments.clone().unwrap_or_default();
+            let reading = p
+                .envs
+                .as_ref()
+                .is_some_and(|e| matches!(e.read(cx).known(), Known::Reading));
+            let tip: SharedString = match &p.environments {
+                Err(err) => err.clone().into(),
+                Ok(all) if all.is_empty() && reading => "Reading environments…".into(),
+                Ok(all) if all.is_empty() => {
+                    "Add an environment in Settings or http-client.env.json".into()
+                }
+                Ok(_) => "Environment for requests".into(),
+            };
             let picked = p.selected_env.as_ref();
             let picked = picked.and_then(|sel| envs.iter().position(|e| e == sel));
             let options = std::iter::once("No environment").chain(envs.iter().map(String::as_str));
@@ -584,10 +596,7 @@ impl PluginFile {
             let sel = select("plugin.env", "Environment", options)
                 .picked(picked.map_or(0, |ix| ix + 1))
                 .disabled(envs.is_empty())
-                .tip(match envs.is_empty() {
-                    true => "Add an environment in Settings or http-client.env.json",
-                    false => "Environment for requests",
-                })
+                .tip(tip)
                 .on_pick(move |ix, _, cx| {
                     let chosen = ix.checked_sub(1).and_then(|i| envs.get(i).cloned());
                     plugin.update(cx, |p, cx| p.pick_env(chosen, cx));

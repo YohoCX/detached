@@ -1070,3 +1070,30 @@ everywhere!(paging_keeps_prev_and_updates_detail, |place| {
     me.sees("Fix login timeout");
     me.sees_no("Add keyboard shortcut");
 });
+
+everywhere!(
+    home_from_an_issue_groups_every_tracker_and_shows_errors_with_retry,
+    |place| {
+        let (me, tracker) = &mut tracked(place, |sb, tracker, _| {
+            let linear = plugin(sb, "linear", "Linear", &Scope::Global);
+            plugins::set_on(&sb.state, &linear, true).unwrap();
+            tracker.fail("/search");
+        });
+        me.sees("From an issue");
+        me.stands_still();
+        me.press("From an issue");
+        me.sees("Jira Cloud");
+        me.sees("Linear");
+        me.sees("ENG-1 Fix PTY leak");
+        me.sees("500");
+        me.sees("Try again");
+
+        tracker.fail("");
+        me.press("Try again");
+        me.stands_still();
+        me.press("From an issue");
+        me.sees("DET-101 Fix login timeout");
+        me.sees("ENG-1 Fix PTY leak");
+        assert_eq!(me.stands_still().times("500"), 0);
+    }
+);
