@@ -165,6 +165,7 @@ fn invite_and_approve(
         addrs: vec![],
         grants: vec![],
         expires_at: None,
+        ttl: None,
     };
     sheet.update(cx, |s, cx| s.knock(invitation, "Laptop".into(), cx));
     wait_until(cx, "pending knock words", Duration::from_secs(5), |cx| {
