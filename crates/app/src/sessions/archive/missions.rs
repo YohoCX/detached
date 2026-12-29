@@ -135,6 +135,9 @@ impl Filter {
     }
 
     fn sort_by(&mut self, column: Column) {
+        if column == Column::More {
+            return;
+        }
         let down = matches!(column, Column::Date | Column::Tokens | Column::Cost);
         self.sort = match (self.by == column, self.sort) {
             (true, Sort::Down) => Sort::Up,
@@ -445,7 +448,7 @@ impl Archive {
                 Column::Date => col("Date").letters(9).yields(2),
                 Column::Tokens => col("Tokens").letters(9).right().yields(0),
                 Column::Cost => col("Cost").letters(11).right(),
-                Column::More => col("").letters(6).right(),
+                Column::More => col("").letters(6).right().unsorted(),
             })
             .collect();
         let sorted = columns.iter().position(|c| *c == self.filter.by);
@@ -472,7 +475,13 @@ impl Archive {
         })
         .on_pick(move |n, window, cx| {
             if let Some(entry) = picks.get(n).cloned() {
-                _ = opens.update(cx, |this, cx| this.pick(entry, window, cx));
+                _ = opens.update(cx, |this, cx| {
+                    this.from_usage = false;
+                    this.pick(entry, window, cx);
+                    if this.open.is_some() {
+                        window.focus(&this.focus, cx);
+                    }
+                });
             }
         })
     }
@@ -480,7 +489,11 @@ impl Archive {
     pub(super) fn pick_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let first = self.shown(&self.entries(cx), cx).into_iter().next();
         if let Some(entry) = first {
+            self.from_usage = false;
             self.pick(entry, window, cx);
+            if self.open.is_some() {
+                window.focus(&self.focus, cx);
+            }
         }
     }
 
@@ -504,8 +517,10 @@ impl Archive {
                 _ = this.update(cx, |this, cx| f(this, entry.clone(), window, cx));
             })
         };
-        let read = act("history.read", "Read its chats", |this, e, _, cx| {
-            this.read(e, cx)
+        let read = act("history.read", "Read its chats", |this, e, w, cx| {
+            this.from_usage = false;
+            this.read(e, cx);
+            w.focus(&this.focus, cx);
         });
         match entry.state() {
             State::Live => menu()
@@ -608,8 +623,11 @@ fn bulk_menu(this: &gpui_kit::WeakEntity<Archive>, archived: &[Entry], cx: &App)
     let entries = archived.to_vec();
     menu()
         .item(
-            item("history.chats", "Chats without a mission").on_click(move |_, cx| {
-                _ = chats.update(cx, |this, cx| this.read_loose(cx));
+            item("history.chats", "Chats without a mission").on_click(move |w, cx| {
+                _ = chats.update(cx, |this, cx| {
+                    this.read_loose(cx);
+                    w.focus(&this.focus, cx);
+                });
             }),
         )
         .line()

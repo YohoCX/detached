@@ -141,12 +141,19 @@ fn trigger_label(w: View, repo: &str) -> String {
 
 type RepoPick = Rc<dyn Fn(RepoScope, &mut Window, &mut App)>;
 
+/// In a mission, `All` means the mission's own repositories, same as `Follow`.
+fn effective(scope: &RepoScope, in_mission: bool) -> &RepoScope {
+    match scope {
+        RepoScope::All if in_mission => &RepoScope::Follow,
+        other => other,
+    }
+}
+
 fn repo_menu_label(w: View, scope: &RepoScope, allow_all: bool, in_mission: bool) -> String {
+    let scope = effective(scope, in_mission);
     match scope {
         RepoScope::Workspace => "All repos".into(),
-        RepoScope::Follow | RepoScope::All
-            if in_mission && allow_all && w.session_repos().len() >= 2 =>
-        {
+        RepoScope::Follow if in_mission && allow_all && w.session_repos().len() >= 2 => {
             "Mission repos".into()
         }
         _ => match scope.resolve(w) {
@@ -295,7 +302,8 @@ pub fn repo_menu(
     Some(menu_button(trigger, move |cx| {
         let w = Workspace::get(cx);
         let in_mission = w.session_id() != MAIN && !w.session_repos().is_empty();
-        let current = match &scope {
+        let scope = effective(&scope, in_mission);
+        let current = match scope {
             RepoScope::Workspace => None,
             RepoScope::Follow if in_mission && allow_all && w.session_repos().len() >= 2 => None,
             _ => scope.resolve(w),
@@ -309,9 +317,8 @@ pub fn repo_menu(
                 RepoScope::All
             };
             let every = item(("repo", 0usize), "All repos")
-                .checked(match &scope {
-                    RepoScope::Workspace => true,
-                    RepoScope::All if !in_mission => true,
+                .checked(match scope {
+                    RepoScope::Workspace | RepoScope::All => true,
                     _ => current.is_none() && !in_mission,
                 })
                 .on_click(move |window, cx| pick(all_target.clone(), window, cx));
@@ -319,7 +326,7 @@ pub fn repo_menu(
             if in_mission && w.session_repos().len() >= 2 {
                 let pick = on_pick.clone();
                 let mission = item("repo.mission", "Mission repos")
-                    .checked(matches!(scope, RepoScope::Follow | RepoScope::All))
+                    .checked(matches!(scope, RepoScope::Follow))
                     .on_click(move |window, cx| pick(RepoScope::Follow, window, cx));
                 all = all.item(mission);
             }

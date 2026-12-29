@@ -47,6 +47,7 @@ impl Shell {
             return;
         }
         self.page = page;
+        crate::sessions::sync_answer(Some(&self.page), cx);
         self.synced = None;
         let on = self.page.id == pages::MISSION;
         cx.defer_in(window, move |shell, window, cx| {

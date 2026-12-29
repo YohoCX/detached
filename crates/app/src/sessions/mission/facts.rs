@@ -410,7 +410,8 @@ impl RepoFacts {
                             .filter(|mr| mr.state == MrState::Open)
                             .map(|mr| mr.number);
                         if self.runs.as_ref().is_none_or(|runs| runs.mr != of) {
-                            let list = kforge::pipelines(cx, scope.clone(), &self.path, of, false);
+                            let list =
+                                kforge::pipelines(cx, scope.clone(), &self.path, of, false, None);
                             self.runs = Some(Runs {
                                 mr: of,
                                 list: watch(list, cx),

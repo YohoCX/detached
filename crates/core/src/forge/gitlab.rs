@@ -403,6 +403,7 @@ impl Forge for GitLab {
                             time: time(&n["created_at"]),
                         })
                         .collect(),
+                    more: false,
                 })
             })
             .collect())
@@ -573,17 +574,9 @@ impl Forge for GitLab {
         Ok(self.mr(p, number).unwrap_or_else(made))
     }
 
-    fn pipelines(
-        &self,
-        p: &Project,
-        branch: Option<(&str, Option<&str>)>,
-    ) -> Result<Vec<Pipeline>> {
+    fn pipelines(&self, p: &Project, branch: Option<&str>) -> Result<Vec<Pipeline>> {
         let q = match branch {
-            Some((b, sha)) => format!(
-                "&ref={}{}",
-                enc(b),
-                sha.map(|s| format!("&sha={s}")).unwrap_or_default()
-            ),
+            Some(b) => format!("&ref={}", enc(b)),
             None => String::new(),
         };
         let v = self

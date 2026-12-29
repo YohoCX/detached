@@ -3,16 +3,20 @@
 //! a second one ends the session.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use crate::backend::{Tools, random};
 use crate::error::{Error, Result};
 use serde_json::Value;
 
 const MAX_BODY: usize = 8 << 20;
+const MAX_HEADER_LINE: usize = 8 * 1024;
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 type Routes = Arc<Mutex<HashMap<String, Entry>>>;
 
@@ -80,6 +84,7 @@ impl SseHub {
 
 struct Entry {
     tools: Tools,
+    ended: Arc<AtomicBool>,
     session: Option<String>,
     breach: Option<Box<dyn FnOnce() + Send>>,
     sse: Arc<SseHub>,
@@ -88,6 +93,7 @@ struct Entry {
 
 impl Drop for Entry {
     fn drop(&mut self) {
+        self.ended.store(true, Ordering::SeqCst);
         self.sse.close();
     }
 }
@@ -109,7 +115,7 @@ static SERVER: LazyLock<std::io::Result<Server>> = LazyLock::new(|| {
         .spawn(move || {
             for c in listener.incoming().flatten() {
                 let all = all.clone();
-                thread::spawn(move || serve(c, port, &all));
+                thread::spawn(move || serve(c, port, &all, IO_TIMEOUT));
             }
         })?;
     Ok(Server {
@@ -137,6 +143,7 @@ impl Route {
         let _sub = super::subscribe(&tools, move |note| hub.broadcast(note));
         let entry = Entry {
             tools,
+            ended: Arc::new(AtomicBool::new(false)),
             session: None,
             breach: Some(Box::new(breach)),
             sse,
@@ -157,7 +164,8 @@ impl Route {
 impl Drop for Route {
     fn drop(&mut self) {
         if let Ok(s) = SERVER.as_ref() {
-            s.routes.lock().unwrap().remove(&self.secret);
+            let entry = s.routes.lock().unwrap().remove(&self.secret);
+            drop(entry);
         }
     }
 }
@@ -185,7 +193,10 @@ impl Request {
 }
 
 /// One connection's requests, kept alive until the client closes it.
-fn serve(c: TcpStream, port: u16, routes: &Routes) {
+fn serve(c: TcpStream, port: u16, routes: &Routes, timeout: Duration) {
+    if c.set_read_timeout(Some(timeout)).is_err() || c.set_write_timeout(Some(timeout)).is_err() {
+        return;
+    }
     // No `try_clone`: on Windows the clone is inheritable, so a child spawned meanwhile keeps the
     // connection open and resets it when it exits.
     let mut r = BufReader::new(&c);
@@ -275,15 +286,25 @@ fn stream_sse(mut c: &TcpStream, sse: Arc<SseHub>) {
     sse.detach(id, None);
 }
 
-fn read(r: &mut impl BufRead) -> Option<Request> {
+fn read_line_capped(r: &mut impl BufRead) -> Option<String> {
     let mut line = String::new();
-    r.read_line(&mut line).ok().filter(|n| *n > 0)?;
+    let n = r
+        .take(MAX_HEADER_LINE as u64 + 1)
+        .read_line(&mut line)
+        .ok()?;
+    if n == 0 || n > MAX_HEADER_LINE || !line.ends_with('\n') {
+        return None;
+    }
+    Some(line)
+}
+
+fn read(r: &mut impl BufRead) -> Option<Request> {
+    let line = read_line_capped(r)?;
     let mut parts = line.split_whitespace();
     let (method, path) = (parts.next()?.to_string(), parts.next()?.to_string());
     let mut headers = vec![];
     loop {
-        let mut line = String::new();
-        r.read_line(&mut line).ok().filter(|n| *n > 0)?;
+        let line = read_line_capped(r)?;
         let Some((k, v)) = line.trim_end().split_once(':') else {
             break;
         };
@@ -338,6 +359,7 @@ fn answer(
         if entry.session.is_some() {
             let mut entry = all.remove(secret).unwrap();
             drop(all);
+            entry.ended.store(true, Ordering::SeqCst);
             if let Some(breach) = entry.breach.take() {
                 breach();
             }
@@ -364,18 +386,54 @@ fn answer(
     if m["method"] == "tools/list" {
         entry.sse.clear_pending();
     }
-    let tools = entry.tools.clone();
+    let (tools, ended) = (entry.tools.clone(), entry.ended.clone());
     drop(all);
     if m.get("method").is_none() || m.get("id").is_none() {
         return ("202 Accepted", session, None);
     }
-    ("200 OK", session, Some(tools(m)))
+    (
+        "200 OK",
+        session,
+        Some(crate::backend::with_end(&ended, || tools(m))),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SseHub;
+    use std::time::Instant;
+
+    use super::*;
     use serde_json::json;
+
+    fn post(addr: &str, path: &str, sid: Option<&str>, body: &str) -> (String, Option<String>) {
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(crate::testutil::scaled(Duration::from_secs(5))))
+            .unwrap();
+        let header = sid.map_or(String::new(), |id| format!("Mcp-Session-Id: {id}\r\n"));
+        write!(
+            c,
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\n{header}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut r = BufReader::new(c);
+        let mut status = String::new();
+        r.read_line(&mut status).unwrap();
+        let mut session = None;
+        loop {
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.trim_end().split_once(':')
+                && k.eq_ignore_ascii_case("mcp-session-id")
+            {
+                session = Some(v.trim().to_owned());
+            }
+        }
+        (status, session)
+    }
 
     #[test]
     fn sse_hub_restores_undelivered_note_only_when_no_active_streams_remain() {
@@ -400,5 +458,109 @@ mod tests {
         assert!(pending4.is_none());
         hub.detach(id3, None);
         hub.detach(id4, None);
+    }
+
+    #[test]
+    fn serve_times_out_silent_clients_and_caps_header_lines() {
+        let big = "a".repeat(MAX_HEADER_LINE + 64);
+        assert!(
+            read(&mut BufReader::new(
+                format!("POST /{big} HTTP/1.1\r\n\r\n").as_bytes()
+            ))
+            .is_none()
+        );
+        assert!(
+            read(&mut BufReader::new(
+                format!("POST /mcp/a HTTP/1.1\r\nX-Big: {big}\r\n\r\n").as_bytes()
+            ))
+            .is_none()
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Routes::default();
+        let timeout = crate::testutil::scaled(Duration::from_millis(120));
+        let limit = crate::testutil::scaled(Duration::from_secs(2));
+        for payload in [
+            None,
+            Some("POST /mcp/a HTTP/1.1\r\nHost: ".to_owned()),
+            Some(format!("POST /mcp/a HTTP/1.1\r\nX-Big: {big}\r\n\r\n")),
+        ] {
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            let started = Instant::now();
+            let routes_c = routes.clone();
+            let handle = thread::spawn(move || serve(server, addr.port(), &routes_c, timeout));
+            if let Some(bytes) = payload {
+                let _ = client.write_all(bytes.as_bytes());
+                let _ = client.flush();
+            }
+            handle.join().unwrap();
+            assert!(started.elapsed() < limit);
+            drop(client);
+        }
+    }
+
+    #[test]
+    fn dropping_or_breaching_a_route_sets_call_ended_for_in_flight_tool_calls() {
+        let limit = crate::testutil::scaled(Duration::from_secs(5));
+        for breach in [false, true] {
+            let (started_tx, started_rx) = mpsc::channel();
+            let (done_tx, done_rx) = mpsc::channel();
+            let tools: Tools = Arc::new(move |m| {
+                if m["method"] == "initialize" {
+                    return json!({"jsonrpc": "2.0", "id": m["id"], "result": {}});
+                }
+                assert!(!crate::backend::call_ended());
+                let _ = started_tx.send(());
+                crate::testutil::eventually(
+                    "route end sets call_ended",
+                    crate::backend::call_ended,
+                );
+                let _ = done_tx.send(());
+                json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+            });
+            let route = Route::new(tools, || {}).unwrap();
+            let rest = route.url.trim_start_matches("http://").to_owned();
+            let split = rest.find('/').unwrap();
+            let (addr, path) = (rest[..split].to_owned(), rest[split..].to_owned());
+            let (status, sid) = post(
+                &addr,
+                &path,
+                None,
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            );
+            assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+            let sid = sid.expect("Mcp-Session-Id");
+
+            let (c_addr, c_path, c_sid) = (addr.clone(), path.clone(), sid.clone());
+            let handle = thread::spawn(move || {
+                post(
+                    &c_addr,
+                    &c_path,
+                    Some(&c_sid),
+                    r#"{"jsonrpc":"2.0","id":2,"method":"tools/call"}"#,
+                )
+            });
+            started_rx.recv_timeout(limit).unwrap();
+            if breach {
+                let (status, _) = post(
+                    &addr,
+                    &path,
+                    None,
+                    r#"{"jsonrpc":"2.0","id":3,"method":"initialize"}"#,
+                );
+                assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+                assert!(route.breached());
+            } else {
+                drop(route);
+            }
+            done_rx.recv_timeout(limit).unwrap();
+            let (status, _) = handle.join().unwrap();
+            assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        }
+        let flag = Arc::new(AtomicBool::new(true));
+        assert!(crate::backend::with_end(&flag, crate::backend::call_ended));
+        assert!(!crate::backend::call_ended());
     }
 }

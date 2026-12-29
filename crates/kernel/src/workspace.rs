@@ -221,6 +221,13 @@ impl Workspace {
 
     pub fn switch_session(&mut self, id: &str, cx: &mut Context<Self>) {
         let scope = self.active.clone();
+        if self
+            .reveal
+            .as_ref()
+            .is_some_and(|(s, m, ..)| *s != scope || m != id)
+        {
+            self.reveal = None;
+        }
         self.sources.update(cx, |s, _| {
             s.0.get_mut(&scope).unwrap().pending_session = None
         });
@@ -335,12 +342,43 @@ impl Workspace {
             self.show_tab(doc, keep, cx);
             return;
         }
+        let known = session == MAIN
+            || self
+                .view(cx)
+                .sessions()
+                .iter()
+                .any(|s| s.id == session && s.visible());
+        if !known {
+            self.select_saved_session(&scope, &session, cx);
+            self.reveal = Some((scope, session, doc, keep));
+            return;
+        }
         self.switch_session(&session, cx);
         let this = cx.entity();
         cx.defer(move |cx| {
             this.update(cx, |w, cx| {
                 if w.active == scope && w.to.is_none() && w.view(cx).session_id() == session {
                     w.show_tab(doc, keep, cx);
+                }
+            })
+        });
+    }
+
+    pub(super) fn flush_reveal(&mut self, cx: &mut Context<Self>) {
+        let ready = self.reveal.as_ref().is_some_and(|(scope, session, ..)| {
+            self.active == *scope && self.to.is_none() && self.view(cx).session_id() == session
+        });
+        if !ready {
+            return;
+        }
+        let Some((scope, session, doc, keep)) = self.reveal.take() else {
+            return;
+        };
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            this.update(cx, |w, cx| {
+                if w.active == scope && w.to.is_none() {
+                    w.show_in_scope(scope, session, doc, keep, cx);
                 }
             })
         });

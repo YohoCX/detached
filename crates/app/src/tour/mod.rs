@@ -139,9 +139,11 @@ mod tests {
     ) {
         use std::cell::Cell;
         use std::rc::Rc;
+        use std::sync::Arc;
         use std::time::Duration;
 
-        use gpui_kit::test::TestWindowExt;
+        use detached_core::git::testutil::Sandbox;
+        use gpui_kit::test::{TestEventExt, TestWindowExt};
         use gpui_kit::{
             AnyView, Context, IntoElement, MouseButton, ParentElement, Render, Styled,
             VisualTestContext, div,
@@ -185,10 +187,12 @@ mod tests {
             prepare: noop,
         };
 
-        let sb = detached_core::git::testutil::Sandbox::new();
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        cx.executor().allow_parking();
         cx.update(|cx| {
+            gpui_kit::init(cx);
             kit::init(cx);
-            kernel::init(sb.state.clone(), cx);
+            kernel::init(Arc::new(state), cx);
             overlay::init(cx);
         });
         let hits = Rc::new(Cell::new(0));

@@ -309,6 +309,7 @@ pub(crate) fn start_draft(
                     Ok(())
                 });
                 cx.global_mut::<Runs>();
+                crate::usage::recorded(cx);
                 result
             })
         },

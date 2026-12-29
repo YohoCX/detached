@@ -456,6 +456,29 @@ impl Render for Thread {
         let at = th.and_then(|x| x.position.as_ref()).filter(|_| !self.zone);
         let notes = th.into_iter().flat_map(|x| &x.notes).enumerate();
         let notes: Vec<_> = notes.map(|(k, n)| self.note(k, n)).collect();
+        let more = th.is_some_and(|x| x.more).then(|| {
+            let url = self
+                .page
+                .upgrade()
+                .and_then(|p| p.read(cx).mr.as_ref().map(|m| m.web_url.clone()))
+                .filter(|u| !u.is_empty());
+            match url {
+                Some(url) => row()
+                    .ml(-space::MD)
+                    .child(
+                        button("thread.more", "More on the web")
+                            .quiet()
+                            .on_click(move |_, _, cx| crate::util::open_link(&url, cx)),
+                    )
+                    .into_any_element(),
+                None => div()
+                    .id("thread.more")
+                    .test_support()
+                    .aria_label("More on the web")
+                    .child(tiny("More on the web").dim())
+                    .into_any_element(),
+            }
+        });
         let can_write = self.page.upgrade().is_some_and(|p| !p.read(cx).read_only);
         let foot = match (&self.text, th.filter(|_| can_write)) {
             (Some((text, _)), _) => Some(self.input(text, cx).into_any_element()),
@@ -487,6 +510,7 @@ impl Render for Thread {
             }))
             .children(at.map(place))
             .children(notes)
+            .children(more)
             .children(foot)
             .into_any_element()
     }

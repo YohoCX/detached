@@ -1091,6 +1091,58 @@ fn going_on_in_a_new_mission_twice_tells_instead_of_dropping() {
     me.sees("How do we ship it?");
 }
 
+#[test]
+fn history_focuses_search_keeps_more_unsortable_and_returns_to_usage_on_back() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let (_, api_tree) = past(sb, "api");
+        past(sb, "web");
+        let id = said(sb, 1, &api_tree, "Ship payments");
+        chat_index::created_in(&sb.state, &id, "codex", Some(api_tree.to_str().unwrap())).unwrap();
+        chat_index::retitle(&sb.state, &id, "Ship payments").unwrap();
+        let mut turn = common::seed_turn(
+            "t1",
+            "codex",
+            detached_core::os::now_ms() as i64,
+            1_000,
+            200,
+            Some(0.10),
+        );
+        turn.session = id;
+        detached_core::run_record::Store::open(&sb.state, &api_tree)
+            .unwrap()
+            .save_turn(&turn)
+            .unwrap();
+    });
+    me.goes_to("History");
+    me.sees("2 missions");
+    me.types("web");
+    me.sees("1 mission ");
+    me.sees_no("api work");
+    let blank_sort = me.stands_still().things.iter().any(|e| {
+        e.label()
+            .is_some_and(|l| l.starts_with("Sort by ,") || l == "Sort by ")
+    });
+    assert!(!blank_sort, "blank More column should not be sortable");
+
+    me.press("web work");
+    me.sees("It has no saved chats");
+    me.press("Back");
+    me.key("secondary-a");
+    me.types("api");
+    me.sees("api work");
+    me.sees_no("web work");
+
+    me.goes_to("Usage");
+    me.press_by("Models", "Chats");
+    me.press("Ship payments");
+    me.sees("Go on in a new mission");
+    me.press("Back");
+    me.sees("Work done in Detached");
+    me.sees("Ship payments");
+}
+
 everywhere!(
     history_shows_new_words_in_the_last_message_of_a_live_chat,
     |place| {
@@ -1135,3 +1187,43 @@ everywhere!(
         });
     }
 );
+
+#[test]
+fn a_late_mission_resume_leaves_current_work_alone_and_notifies() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        for name in ["api", "web", "docs"] {
+            past(sb, name);
+        }
+    });
+
+    // Leaving History while Bring back runs notifies instead of yanking back to the mission.
+    me.goes_to("History");
+    me.press("api work");
+    let held = me.work_waits();
+    me.press("Bring back");
+    me.goes_to("Repositories");
+    drop(held);
+    me.sees("api work is back");
+    let look = me.stands_still();
+    assert!(look.says("Repositories"), "{}", look.describe());
+    assert_eq!(look.times("api · topic-api"), 0, "{}", look.describe());
+    me.press_by("api work is back", "Open");
+    me.sees("api · topic-api");
+
+    // Opening another archived mission in History keeps it open instead of closing or yanking.
+    me.goes_to("History");
+    me.press("web work");
+    let held = me.work_waits();
+    me.press("Bring back");
+    me.press("Back");
+    me.press("docs work");
+    drop(held);
+    me.sees("web work is back");
+    let look = me.stands_still();
+    assert!(
+        look.says("docs work") && look.buttons("Bring back") > 0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.times("web · topic-web"), 0, "{}", look.describe());
+}

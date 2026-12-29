@@ -19,8 +19,7 @@ mod tell;
 pub(crate) use api::*;
 pub(crate) use away::bring_back;
 pub(crate) use finish::drafts::keep_of_ended;
-pub(crate) use mission::tasks::answer as answer_task;
-pub(crate) use mission::{await_first, open as open_mission};
+pub(crate) use mission::{answer as answer_task, await_first, open as open_mission, sync_answer};
 
 use gpui_kit::{App, Window};
 
@@ -58,6 +57,7 @@ fn register_dock(cx: &mut App) {
             floats: true,
         },
     );
+    pages::focuses(cx, pages::HISTORY, pages::focus_for::<archive::Archive>);
     pages::focuses(cx, pages::USAGE, pages::focus_for::<archive::UsagePage>);
     crate::seen::on::<archive::Archive>(archive::Archive::set_seen, cx);
     crate::seen::on::<archive::UsagePage>(archive::UsagePage::set_seen, cx);

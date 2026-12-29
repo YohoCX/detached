@@ -30,9 +30,13 @@ impl Log {
             Pixels::ZERO => Pixels::MAX,
             width => width / 3.,
         };
-        let graph = self
-            .graph
-            .then(|| graph::width(self.lanes.min(LANES)).min(most));
+        let has_graph = self.graph
+            && (self.filters.fields[super::filters::PATH].trim().is_empty()
+                || self
+                    .rows
+                    .iter()
+                    .any(|r| !r.top.is_empty() || !r.bottom.is_empty()));
+        let graph = has_graph.then(|| graph::width(self.lanes.min(LANES)).min(most));
         let room = self.width - graph.unwrap_or_default();
         let issue = self.issue(ix, window, cx);
         let commit = &self.rows[ix];

@@ -303,6 +303,8 @@ pub struct TurnItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission_label: Option<String>,
@@ -327,6 +329,8 @@ pub struct SessionRow {
     pub provider: String,
     pub repo: Option<String>,
     pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub last_at_ms: i64,
     pub totals: Totals,
 }
@@ -562,11 +566,39 @@ fn lacks_cache(turn: &TurnRecord) -> bool {
         && turn.metrics.cache_write.is_none()
 }
 
+fn workspace_of_path(path: &str, workspaces: &[crate::settings::Workspace]) -> Option<String> {
+    let real = crate::os::real(Path::new(path));
+    let real = real.to_string_lossy();
+    let inside =
+        |candidate: &str, folder: &str| crate::any_path::inside(candidate, folder).is_some();
+    let mut best: Option<(usize, &str)> = None;
+    for ws in workspaces {
+        let excluded = ws
+            .excluded_repos
+            .iter()
+            .any(|ex| inside(path, ex) || inside(&real, ex));
+        if excluded {
+            continue;
+        }
+        for folder in &ws.folders {
+            let folder_real = crate::os::real(Path::new(folder));
+            let folder_real = folder_real.to_string_lossy();
+            if (inside(path, folder) || inside(&real, &folder_real))
+                && best.is_none_or(|(was, _)| folder.len() > was)
+            {
+                best = Some((folder.len(), ws.id.as_str()));
+            }
+        }
+    }
+    best.map(|(_, id)| id.to_owned())
+}
+
 pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report> {
     let pricing = core.usage_pricing();
+    let workspaces = core.get_settings().workspaces;
     let bounds = period.bounds(now_ms);
     let index = chat_index::index(core);
-    let names = sessions::ledger::names(core)?;
+    let missions = sessions::ledger::missions(core)?;
     let (srcs, loaded) = global::load_all(core)?;
 
     let mut items = Vec::new();
@@ -586,9 +618,11 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
             .or_else(|| Some(&entry?.home.as_ref()?.session))
             .filter(|id| *id != sessions::MAIN)
             .cloned();
-        let mission_label = mission_id
-            .as_ref()
-            .map(|id| names.get(id).cloned().unwrap_or_else(|| short_id(id)));
+        let mission_label = mission_id.as_ref().map(|id| {
+            missions
+                .get(id)
+                .map_or_else(|| short_id(id), |(name, _)| name.clone())
+        });
         let session_title = entry
             .and_then(|e| {
                 e.title
@@ -601,6 +635,28 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
         let cwd = entry
             .and_then(|e| e.cwd.clone())
             .or_else(|| repo_known.then(|| src.repo_key.clone()));
+        let workspace = entry
+            .and_then(|e| e.home.as_ref().map(|h| h.workspace.clone()))
+            .filter(|ws| !ws.is_empty())
+            .or_else(|| {
+                cwd.as_deref()
+                    .and_then(|c| sessions::chat_owner(core, c).map(|(ws, _)| ws.to_owned()))
+            })
+            .or_else(|| {
+                mission_id
+                    .as_ref()
+                    .and_then(|id| missions.get(id).map(|(_, ws)| ws.clone()))
+                    .filter(|ws| !ws.is_empty())
+            })
+            .or_else(|| {
+                cwd.as_deref()
+                    .and_then(|c| workspace_of_path(c, &workspaces))
+            })
+            .or_else(|| {
+                repo_known
+                    .then(|| workspace_of_path(&src.repo_key, &workspaces))
+                    .flatten()
+            });
         let cost_unknown = reported_cost.is_none() && lacks_cache(&rec);
         items.push(TurnItem {
             id: rec.id,
@@ -612,6 +668,7 @@ pub fn report_at(core: &AppState, period: Period, now_ms: i64) -> Result<Report>
             repo_key: src.repo_key.clone(),
             repo_label: src.repo_label.clone(),
             cwd,
+            workspace,
             mission_id,
             mission_label,
             metrics: rec.metrics,

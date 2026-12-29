@@ -598,6 +598,7 @@ fn a_machine_updates_and_restarts_after_a_yes() {
     me.press("Check now");
     me.sees("9.9.9 is available");
     me.press("Update");
+    me.sees("Running turns and processes on it end; terminals stay");
     me.press("Cancel");
     assert!(called.try_recv().is_err());
     me.press("Update");
@@ -605,6 +606,7 @@ fn a_machine_updates_and_restarts_after_a_yes() {
     me.sees("Fake package manager refused");
     assert_eq!(called.try_recv(), Ok("install"));
     me.press("Restart");
+    me.sees("Running turns and processes on it end; terminals stay");
     me.press_by("Cancel", "Restart");
     me.comes_to("it restarts", |_| called.try_recv() == Ok("restart"));
 }

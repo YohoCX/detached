@@ -29,11 +29,12 @@ use kit::tokens::{height, space, width};
 
 use super::repository::locate;
 use super::status::listing_note;
-use super::sync::{Kind as Sync, families, pull_button, sync_repos_in};
+use super::sync::{Bulk, Kind as Sync, families, pull_button, sync_repos_in};
 use super::{State, take_off};
 use crate::pages::{self, PageSpec, Place};
 use crate::settings;
 use add::Add;
+pub(crate) use add::{open_add, open_add_or};
 pub(crate) use rows::behind;
 use rows::{Badge, Group, Kind, Merged, Row, WorktreeRow, groups, matches_find, repo_state};
 pub(super) use rows::{can_pull, state_of};
@@ -74,14 +75,6 @@ pub(super) fn register(cx: &mut App) {
     crate::seen::on::<Repositories>(Repositories::set_seen, cx);
 }
 
-pub(crate) fn open_add(window: &mut Window, cx: &mut App) {
-    pages::open(pages::REPOSITORIES, window, cx);
-    let view = pages::view(window, cx).and_then(|v| v.downcast::<Repositories>().ok());
-    if let Some(view) = view {
-        view.update(cx, |this, cx| this.open_add(window, cx));
-    }
-}
-
 pub(super) fn menu_of(path: &str, cx: &mut App) -> kit::controls::Menu {
     let w = Workspace::get(cx);
     let repo = w.repos().iter().find(|r| r.path == path);
@@ -102,6 +95,7 @@ struct Repositories {
     find: Entity<FieldState>,
     /// The sheet that adds, and whether it shows: closed, it keeps what was typed.
     add: Option<(Entity<Add>, bool)>,
+    on_cancel: Option<fn(&mut App)>,
     merged: HashMap<String, (MergedKey, Merged)>,
     checking: HashMap<String, MergedKey>,
     tasks: Option<Interest<Tasks>>,
@@ -124,6 +118,7 @@ impl Repositories {
             needs_hand: false,
             wide: false,
             add: None,
+            on_cancel: None,
             merged: HashMap::new(),
             checking: HashMap::new(),
             tasks: None,
@@ -162,6 +157,9 @@ impl Repositories {
             .take()
             .filter(|_| !done)
             .map(|(add, _)| (add, false));
+        if !done && let Some(cancel) = self.on_cancel.take() {
+            cancel(cx);
+        }
         cx.notify();
     }
 
@@ -196,6 +194,8 @@ impl Repositories {
         self.seen = seen;
         if seen {
             self.sync_worktrees(cx);
+        } else if let Some(cancel) = self.on_cancel.take() {
+            cancel(cx);
         }
         if let Some(tasks) = &mut self.tasks {
             tasks.hold(seen, cx);
@@ -675,13 +675,14 @@ impl Repositories {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let targets = families(w, w.repos());
-        let running = State::global(cx).read(cx).sync.get(scope.id()).copied();
-        let fetching = running.filter(|b| b.kind == Sync::Fetch);
+        let state = State::global(cx);
+        let running = state.read(cx).sync.get(scope.id()).map(Bulk::progress);
+        let fetching = running.filter(|(kind, _, _)| *kind == Sync::Fetch);
 
         let fetch = button(
             "fetch-all",
             match fetching {
-                Some(b) => format!("Fetching {} of {}", b.done, b.total),
+                Some((_, done, total)) => format!("Fetching {done} of {total}"),
                 None => "Fetch".into(),
             },
         )

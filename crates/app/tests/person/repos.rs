@@ -1240,6 +1240,37 @@ everywhere!(merged_worktrees_show_after_fetch_without_pulling, |place| {
 });
 
 everywhere!(
+    stopping_a_bulk_fetch_or_prune_stops_the_whole_batch,
+    |place| {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let me = &mut Person::at(place, |sb| {
+            let url = format!("http://{}/repo.git", silent.local_addr().unwrap());
+            for name in ["r1", "r2", "r3", "r4", "r5", "r6"] {
+                let repo = common::repo(sb, name);
+                sb.git(&repo, &["remote", "add", "origin", &url]);
+                sb.git(&repo, &["config", "remote.origin.proxy", ""]);
+            }
+        });
+        me.goes_to("Repositories");
+        me.sees("r6");
+
+        me.press("Fetch");
+        me.sees("Fetching 0 of 6");
+        me.press("Stop");
+        me.sees("Fetched 0 of 6 repositories, 6 stopped");
+        me.sees_no("Fetching");
+        me.sees_no("Stop");
+
+        me.press_by("Add", "More");
+        me.press("Forget branches gone from the servers");
+        me.sees("Prune r");
+        me.press("Stop");
+        me.sees("Pruned 0 of 6 repositories, 6 stopped");
+        me.sees_no("Stop");
+    }
+);
+
+everywhere!(
     repository_page_shows_no_branch_only_when_detached,
     |place| {
         let me = &mut Person::at(place, |sb| {

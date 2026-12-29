@@ -70,6 +70,7 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
     };
     let confirm = action.confirm.is_some();
     let title = action.title;
+    let since = window::Since::now(window, cx);
     crate::spawn_window(window, cx, async move |cx| {
         let result = async {
             let preview = if confirm {
@@ -78,8 +79,19 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
                     .map_err(|_| Error::Cancelled)?;
                 let preview = prep.await?;
                 let agreed = cx
-                    .update(|window, cx| agreed(&preview, None, window, cx))
-                    .map_err(|_| Error::Cancelled)?;
+                    .update(|window, cx| {
+                        since
+                            .here(window, cx)
+                            .then(|| agreed(&preview, None, window, cx))
+                    })
+                    .ok()
+                    .flatten();
+                let Some(agreed) = agreed else {
+                    _ = cx.update(|_, cx| {
+                        kernel::activity::say(format!("{title} was not run"), false, cx);
+                    });
+                    return Err(Error::Cancelled);
+                };
                 if !agreed.await {
                     return Ok(None);
                 }
