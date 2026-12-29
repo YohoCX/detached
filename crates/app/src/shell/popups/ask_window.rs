@@ -23,7 +23,7 @@ pub(super) struct AskWindow {
     /// The one on screen: one that comes later does not take its place under the pointer.
     shown: Chosen<String>,
     focus: FocusHandle,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 pub(super) fn is_ask(need: &Need) -> bool {
@@ -65,6 +65,7 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<AnyWindowHandl
                 }),
                 cx.observe(&hosts, |_, _, cx| cx.notify()),
                 Workspace::observe(cx, |_, cx| cx.notify()),
+                cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             ];
             AskWindow {
                 picks: AskPicks::new(focus.clone(), true),
