@@ -146,6 +146,8 @@ pub(crate) struct OverHost {
     pub up: fn(WindowId, &App) -> bool,
     /// The page that was put there first.
     pub shown: fn(WindowId, &App) -> Option<Page>,
+    /// Whether any window shows the view now.
+    pub in_sight: fn(EntityId, &App) -> bool,
 }
 
 #[derive(Default)]
@@ -294,6 +296,7 @@ pub fn open_page(page: Page, window: &mut Window, cx: &mut App) {
         open.back.remove(0);
     }
     open.forward.clear();
+    sync_seen(cx);
     notify_shown(&page, window, cx);
     window.refresh();
 }
@@ -457,6 +460,7 @@ pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
         return false;
     };
     to.push(std::mem::replace(&mut open.now, page.clone()));
+    sync_seen(cx);
     notify_shown(&page, window, cx);
     to_page(window, cx);
     window.refresh();
@@ -535,8 +539,25 @@ pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Tells every cached page view whether any window currently shows it.
+pub(crate) fn sync_seen(cx: &mut App) {
+    let Some(pages) = cx.try_global::<Pages>() else {
+        return;
+    };
+    let Some(OverHost { in_sight, .. }) = pages.over else {
+        return;
+    };
+    let open = pages.windows.values();
+    let all: Vec<AnyView> = open.flat_map(|open| open.views.values().cloned()).collect();
+    for view in all {
+        let seen = in_sight(view.entity_id(), cx);
+        crate::seen::tell(&view, seen, cx);
+    }
+}
+
 pub(crate) fn window_closed(window: WindowId, cx: &mut App) {
     cx.default_global::<Pages>().windows.remove(&window);
+    sync_seen(cx);
 }
 
 /// Lets go of what a page has built and loaded.
@@ -672,6 +693,7 @@ mod tests {
                     close: |_, cx| cx.set_global(Slot(None)),
                     up: |_, cx| cx.try_global::<Slot>().is_some_and(|s| s.0.is_some()),
                     shown: |_, cx| cx.try_global::<Slot>()?.0.as_ref().map(|(p, _)| p.clone()),
+                    in_sight: |_, _| true,
                 },
             );
         });

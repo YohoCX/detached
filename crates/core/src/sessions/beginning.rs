@@ -160,6 +160,50 @@ pub fn begin_worktrees(
     failed.map_or(Ok(set), Err)
 }
 
+/// One line per ready member in `repos` whose latest fetch failed before its worktree was made.
+pub fn fetch_warnings(core: &AppState, set: &Workset, repos: &[String]) -> Vec<String> {
+    let env = core.env();
+    let names = ledger::repo_names(set.members.iter().map(|m| &m.repo));
+    set.members
+        .iter()
+        .filter(|m| {
+            m.state == MemberState::Ready
+                && m.stage == Stage::Ready
+                && repos.iter().any(|r| r == &m.repo)
+        })
+        .filter_map(|m| {
+            let step = m.steps.iter().rev().find_map(|s| match s {
+                Step::FetchFailed(text) => Some(Some(text.as_str())),
+                Step::Other(text) if text == "Fetched" => Some(None),
+                Step::Other(_) => None,
+            })??;
+            let repo = Path::new(&m.repo);
+            let base = super::base::target_branch(&env, repo, &m.base_here(&env))
+                .ok()
+                .or_else(|| m.base.clone())
+                .unwrap_or_else(|| m.base_sha.chars().take(7).collect());
+            let args = ["show", "-s", "--format=%ct", &m.base_sha];
+            let at = out(&env, repo, &args, Kind::Read)
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .map(crate::utc::when);
+            let from = match at {
+                Some(date) => format!("{base} as of {date}"),
+                None => base,
+            };
+            let reason = step
+                .split_once(": ")
+                .map(|(_, why)| crate::git::error_summary(why))
+                .filter(|why| !why.is_empty());
+            let name = &names[&m.repo];
+            Some(match reason {
+                Some(why) => format!("{name}: could not fetch, started from {from} ({why})"),
+                None => format!("{name}: could not fetch, started from {from}"),
+            })
+        })
+        .collect()
+}
+
 /// `name`, or with a number behind it, such as none of `repos` has yet.
 pub(super) fn free_branch(core: &AppState, repos: &[String], name: &str) -> Result<String> {
     let env = core.env();
@@ -558,6 +602,47 @@ mod tests {
         assert_eq!(free(), "feature-login");
         sb.git(&repos[0], &["branch", "feature-login"]);
         assert_eq!(free(), "feature-login-2");
+    }
+
+    #[test]
+    fn fetch_warnings_report_offline_starts_and_drop_after_clean_fetch() {
+        let sb = Sandbox::new();
+        let (api, web) = (sb.clone_pair("api"), sb.clone_pair("web"));
+        let real_web = sb.git(&web, &["remote", "get-url", "origin"]);
+        let gone = sb.path("gone.git").display().to_string();
+        sb.git(&api, &["remote", "set-url", "origin", &gone]);
+        sb.git(&web, &["remote", "set-url", "origin", &gone]);
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        for repo in [&api, &web] {
+            let folder = repo.display().to_string();
+            sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        }
+        let repos = assembly_repositories(&sb.state, &ws).unwrap();
+        let paths: Vec<_> = repos.into_iter().map(|r| r.path).collect();
+        let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+        let start = Beginning {
+            repos: paths.clone(),
+            branch: None,
+            name: "Offline".into(),
+            bases: BTreeMap::new(),
+        };
+        let blocked = web.join(".git/worktrees");
+        fs::write(&blocked, "").unwrap();
+        let begin =
+            || begin_worktrees(&sb.state, &ws, &set.id, &start, &Cancel::default(), &|_| {});
+        assert!(begin().is_err());
+
+        fs::remove_file(&blocked).unwrap();
+        sb.git(&web, &["remote", "set-url", "origin", &real_web]);
+        let set = begin().unwrap();
+        let notes = fetch_warnings(&sb.state, &set, &paths);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with("api: could not fetch, started from main as of ")
+                && notes[0].ends_with(')'),
+            "{notes:?}"
+        );
+        assert!(fetch_warnings(&sb.state, &set, &[]).is_empty());
     }
 
     #[test]

@@ -171,7 +171,7 @@ impl RunView {
             facts.join(" · ")
         };
         let facts = join(&[
-            found(run.counts(), ending(run, record, runs)),
+            found(run.counts(), record, ending(run, record, runs)),
             lasted(run, record, runs),
             Some(format!("{} tokens", kit::fmt::tokens(tokens))),
         ]);

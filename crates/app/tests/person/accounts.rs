@@ -188,6 +188,36 @@ fn accounts_are_read_once_the_line_is_back() {
     all_signed_in(me, 2);
 }
 
+everywhere!(
+    a_failed_account_removal_keeps_its_reason_after_reload,
+    |place| {
+        let (me, _forge) = &mut accounts(place, None);
+        all_signed_in(me, 2);
+        let settings = me.sb.state.config_dir.join("settings.json");
+        let _ = std::fs::remove_file(&settings);
+        std::fs::create_dir(&settings).unwrap();
+        let expected = detached_core::store::atomic(&settings, b"{}")
+            .unwrap_err()
+            .to_string();
+        me.press_by("Fake GitLab", "Remove");
+        me.press_by("Its token is deleted.", "Remove");
+        me.sees_no("Remove Fake GitLab?");
+        me.sees(&expected);
+        let look = me.stands_still();
+        assert!(
+            look.times(&expected) > 0,
+            "removal failure was wiped after reload{}",
+            look.describe()
+        );
+        assert!(look.times("Fake GitLab") > 0, "{}", look.describe());
+        std::fs::remove_dir(&settings).unwrap();
+        me.press_by("Fake GitLab", "Remove");
+        me.press_by("Its token is deleted.", "Remove");
+        me.sees_no("Fake GitLab");
+        me.sees_no(&expected);
+    }
+);
+
 #[test]
 fn accounts_are_read_when_a_machine_connects_for_the_first_time() {
     struct Host(gpui_kit::VisualTestContext);

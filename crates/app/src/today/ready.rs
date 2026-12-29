@@ -2,7 +2,7 @@
 
 use detached_core::processes::gate::Status;
 use detached_core::sessions::Workset;
-use detached_core::sessions::acceptance::{Merge, Outcome, Row};
+use detached_core::sessions::acceptance::{Merge, Row};
 use gpui_kit::{
     App, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, div,
@@ -82,17 +82,10 @@ impl Today {
     /// The words and the buttons of a mission that goes into the local main.
     fn merge(&self, set: &Workset, cx: &mut Context<Self>) -> (String, Vec<Button>) {
         let scope = Workspace::get(cx).scope().clone();
-        let run = acceptance::run(cx, scope.id(), &set.id);
-        let running = run.read(cx).running;
-        let failed = run
-            .read(cx)
-            .results
-            .iter()
-            .find_map(|(_, _, out)| match out {
-                Outcome::Failed(why) => Some(why.clone()),
-                _ => None,
-            });
+        let run = acceptance::peek(cx, scope.id(), &set.id);
+        let running = run.is_some_and(|run| run.running);
         let rows = acceptance::loaded_preview(cx, set);
+        let failed = run.and_then(|run| run.failure(rows)).map(str::to_owned);
         let go: Vec<_> = rows.into_iter().flatten().filter_map(lands).collect();
         let asked = self.confirm.as_ref() == Some(&set.id) && !go.is_empty();
         let under = match (failed, asked) {
@@ -107,7 +100,7 @@ impl Today {
         let id = set.id.clone();
         let merge = button(SharedString::from(format!("today.merge.{id}")), "Merge")
             .busy(running)
-            .grey(go.is_empty().then_some("Nothing can be merged yet"))
+            .grey((!running && go.is_empty()).then_some("Nothing can be merged yet"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if go.len() > 1 && this.confirm.take().as_ref() != Some(&id) {
                     this.confirm = Some(id.clone());

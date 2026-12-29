@@ -240,10 +240,7 @@ impl Loose {
     }
 
     fn show_body(&mut self, body: Body, cx: &mut Context<Self>) {
-        self.body = body;
-        self.goto = None;
-        self.preview = None;
-        cx.notify();
+        head::show_body(&mut self.body, body, &mut self.goto, &mut self.preview, cx);
     }
 
     fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -466,6 +463,13 @@ impl DocKind for LooseDocs {
         match doc {
             Doc::Loose(p) => Some(p.clone().into()),
             _ => None,
+        }
+    }
+
+    fn closing(&self, doc: &Doc, scope: &kernel::calls::ScopeId, _: &str, cx: &mut App) {
+        if let Doc::Loose(path) = doc {
+            let (scope, path) = (scope.clone(), path.clone());
+            cx.defer(move |cx| super::result::forget_file(&scope, &path, cx));
         }
     }
 }

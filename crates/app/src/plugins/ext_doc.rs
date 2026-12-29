@@ -182,7 +182,9 @@ impl View {
                     v.active(cx).then(|| v.doc.clone()).flatten()
                 });
                 if let Some(doc) = doc {
-                    crate::chat::attach_external_doc(doc, window, cx);
+                    let w = Workspace::get(cx);
+                    let (scope, mission) = (w.scope().clone(), w.session_id().to_owned());
+                    crate::chat::attach_external_doc(scope, mission, doc, window, cx);
                 }
             },
         );
@@ -232,7 +234,9 @@ impl Render for View {
         });
         let attach = self.doc.clone().map(|doc| {
             button("ext_doc.attach", "Attach to chat").on_click(move |_, window, cx| {
-                crate::chat::attach_external_doc(doc.clone(), window, cx);
+                let w = Workspace::get(cx);
+                let (scope, mission) = (w.scope().clone(), w.session_id().to_owned());
+                crate::chat::attach_external_doc(scope, mission, doc.clone(), window, cx);
             })
         });
         let head = row()

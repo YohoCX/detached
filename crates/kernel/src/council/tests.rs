@@ -2506,6 +2506,123 @@ fn ended_runs_past_the_cap_leave_councils_and_stay_queryable_from_disk(cx: &mut 
 }
 
 #[gpui::test]
+fn closing_an_interrupted_run_records_an_unreadable_finder_tree_as_kept(cx: &mut TestAppContext) {
+    use detached_core::council::record::{Event, Record, SCHEMA, Started, Subject};
+    use detached_core::council::{run, tree};
+
+    let f = boot(cx);
+    trust(&f);
+    f.list(cx);
+    let sha = git(&f, &["rev-parse", "feat"]).trim().to_owned();
+    let base_sha = git(&f, &["rev-parse", "main"]).trim().to_owned();
+    let dir = run::dir(&f.core, Path::new(&f.repo), "feat", "r1").unwrap();
+    let rec = Record::create(&dir).unwrap();
+    let started = Started {
+        subject: Subject {
+            repo: f.repo.clone(),
+            branch: "feat".into(),
+            remote: false,
+            base: "main".into(),
+            base_sha,
+            head_sha: sha,
+            of: Default::default(),
+        },
+        mode: "review".into(),
+        trusted: true,
+        seats: vec![],
+        prompts: Default::default(),
+        cli: None,
+        schema: SCHEMA,
+        limits: vec![],
+        priors: vec![],
+        untrusted: false,
+        budget: None,
+        codex: false,
+        ask: None,
+        depth: Default::default(),
+        lenses: vec![],
+        session: None,
+        who: Default::default(),
+    };
+    rec.append(record::now(), &Event::RunStarted(Box::new(started)))
+        .unwrap();
+    let finder = tree::trusted_root(&f.core, "r1").join("finders").join("f1");
+    std::fs::create_dir_all(&finder).unwrap();
+    std::fs::write(finder.join(".git"), "broken").unwrap();
+
+    let scope = cx.read(|cx| crate::workspace::Workspace::get(cx).local_id().clone());
+    let closed = cx.update(|cx| live::close_in(scope, &f.repo, "feat", "r1", cx));
+    cx.foreground_executor().block_test(closed).unwrap();
+
+    let state = State::replay(&record::read(&dir).unwrap());
+    assert_eq!(state.ended, Some(End::Interrupted));
+    assert_eq!(state.kept.len(), 1);
+    assert_eq!(state.kept[0].0, "f1");
+    assert_eq!(state.kept[0].1, "detached-run/r1/f1");
+    assert!(state.kept[0].2);
+    assert!(finder.is_dir());
+}
+
+#[gpui::test]
+fn a_gate_ignores_a_dismissed_finding_unless_its_severity_rose(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    mode(&f, "review", &["find", "verify"], &["f1"]);
+    mode(&f, "gate", &["find", "verify", "gate"], &["f1"]);
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    role(
+        &f,
+        "verifier",
+        &format!("fake: {};{}", verdict("f1-1", "confirmed"), done()),
+    );
+    let r1 = start(&f, "review", cx);
+    let _ = ended(&r1, cx);
+    let (task, run1) = r1.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
+    let rec = record::Record {
+        dir: record_dir(&f, &task, &run1),
+    };
+    rec.append(
+        record::now(),
+        &record::Event::Disposition {
+            finding: "f1-1".into(),
+            disposition: record::Disposition::Dismissed,
+            reason: Some("intended".into()),
+        },
+    )
+    .unwrap();
+
+    let same = format!(
+        "act {}",
+        json!({"action": "report_verdict", "args": {"finding": "f1-1", "verdict": "confirmed", "quote": LINE, "same_as": "e1"}})
+    );
+    role(&f, "verifier", &format!("fake: {};{}", same, done()));
+    let r2 = start(&f, "gate", cx);
+    let s2 = ended(&r2, cx);
+    assert_eq!(
+        s2.ended,
+        Some(End::Done {
+            gate: Some(Gate::Ship)
+        })
+    );
+    let text = live::summary("r2", "Gate `feat`", &s2, None, true);
+    assert!(
+        text.contains("dismissed before"),
+        "summary should mark the dismissed finding: {text}"
+    );
+
+    let critical = finding(1, LINE).replace("\"major\"", "\"critical\"");
+    role(&f, "f1", &format!("fake: {};{}", critical, done()));
+    let r3 = start(&f, "gate", cx);
+    let s3 = ended(&r3, cx);
+    assert_eq!(
+        s3.ended,
+        Some(End::Done {
+            gate: Some(Gate::Block)
+        })
+    );
+}
+
+#[gpui::test]
 fn a_short_outage_does_not_lift_a_budget_pause_and_lifts_an_expired_limit_wait(
     cx: &mut TestAppContext,
 ) {

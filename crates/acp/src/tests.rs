@@ -2576,3 +2576,25 @@ fn settings_told_before_a_session_is_open_do_not_undo_those_it_opened_with() {
     let full = detached_core::backend::Mode::Full.as_str();
     assert!(matches!(now, backend::Event::Update(Update::Mode(m)) if m == full));
 }
+
+#[test]
+fn missing_adapter_names_installed_agents_page() {
+    let sb = Sandbox::new();
+    let fake = testutil::fake().display().to_string();
+    let config = adapters::Config {
+        cli: [(CODEX.id.into(), fake)].into(),
+        codex: true,
+        codex_acp: true,
+        ..adapters::Config::default()
+    };
+    sb.state.set_block(BLOCK, config).unwrap();
+    let repo = sb.dir.path().display().to_string();
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let err = Acp::default()
+        .start(&sb.state, &spec, None, Box::new(|_| {}))
+        .err()
+        .expect("missing adapter must fail")
+        .to_string();
+    assert!(err.contains("Installed agents"), "{err}");
+    assert!(!err.contains("the Agents page"), "{err}");
+}

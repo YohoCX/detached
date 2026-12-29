@@ -1,9 +1,9 @@
 //! Board keyboard navigation and optimistic status transitions.
 
-use detached_core::tracker::{BoardData, Transition};
-use gpui_kit::{App, Context, ScrollHandle, Window, point};
+use detached_core::tracker::{BoardData, TrackerSource, Transition};
+use gpui_kit::{App, Context, ScrollHandle, WeakEntity, Window, point};
 use kernel::activity::{Level, Notice};
-use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView};
+use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView, Scope};
 use kit::controls::{Menu, item, menu, show_menu};
 use kit::tokens::space;
 
@@ -11,14 +11,13 @@ use super::format::{column_for_issue, matching_transitions};
 use super::state::{OptimisticStatus, VisibleColumn};
 use crate::jira::transition_target;
 use crate::jira::view::{JiraView, ViewMode};
-use detached_core::tracker::TrackerSource;
-use kernel::calls::Scope;
 
 /// A card and the board it was dropped on, which the person may have left since.
 #[derive(Clone)]
 struct Card {
     scope: Scope,
     source: Option<TrackerSource>,
+    board_id: Option<String>,
     key: String,
 }
 
@@ -33,7 +32,8 @@ fn card_pos(cols: &[VisibleColumn<'_>], key: &str) -> Option<(usize, usize)> {
 
 impl JiraView {
     fn shows(&self, card: &Card) -> bool {
-        (self.scope.id(), &self.source) == (card.scope.id(), &card.source)
+        (self.scope.id(), &self.source, &self.board.selected_board_id)
+            == (card.scope.id(), &card.source, &card.board_id)
     }
 
     pub(in super::super) fn board_step_card(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -201,6 +201,7 @@ impl JiraView {
         let card = Card {
             scope: self.scope.clone(),
             source: self.source.clone(),
+            board_id: self.board.selected_board_id.clone(),
             key: key.clone(),
         };
         let fetch = card.scope.jira_read(
@@ -222,50 +223,54 @@ impl JiraView {
                     cx.notify();
                 }
             });
-            this.update_in(cx, |this, window, cx| match result {
+            match result {
                 Ok(transitions) => {
                     let matched = matching_transitions(&target_col, &transitions);
                     match matched.as_slice() {
                         [] => {
-                            kernel::activity::notify(
-                                Notice {
-                                    level: Level::Warn,
-                                    title: format!("Cannot move {key} to {}", target_col.name),
-                                    body: Some(format!(
-                                        "No available transition to {}.",
-                                        target_col.name
-                                    )),
-                                    ..Notice::default()
-                                },
-                                cx,
-                            );
+                            _ = cx.update(|_, cx| {
+                                kernel::activity::notify(
+                                    Notice {
+                                        level: Level::Warn,
+                                        title: format!("Cannot move {key} to {}", target_col.name),
+                                        body: Some(format!(
+                                            "No available transition to {}.",
+                                            target_col.name
+                                        )),
+                                        ..Notice::default()
+                                    },
+                                    cx,
+                                );
+                            });
                         }
                         [only] => {
-                            this.apply_board_transition(card, (*only).clone(), cx);
+                            let tr = (*only).clone();
+                            _ = cx.update(|_, cx| run_board_transition(this, card, tr, cx));
                         }
-                        many if this.mode == ViewMode::Board && this.shows(&card) => {
-                            let name = format!("Move {key} to {}", target_col.name);
-                            this.choose(card, name, target_col_ix, many, window, cx);
-                        }
-                        _ => {
-                            let why = format!("{key} was not moved: its board was left too early");
-                            kernel::activity::say(why, true, cx);
+                        many => {
+                            let shown = this
+                                .update_in(cx, |this, window, cx| {
+                                    if this.mode == ViewMode::Board && this.shows(&card) {
+                                        let name = format!("Move {key} to {}", target_col.name);
+                                        this.choose(card, name, target_col_ix, many, window, cx);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                })
+                                .unwrap_or(false);
+                            if !shown {
+                                let why =
+                                    format!("{key} was not moved: its board was left too early");
+                                _ = cx.update(|_, cx| kernel::activity::say(why, true, cx));
+                            }
                         }
                     }
                 }
                 Err(e) => {
-                    kernel::activity::notify(
-                        Notice {
-                            level: Level::Error,
-                            title: format!("Could not move {key}"),
-                            body: Some(e.to_string()),
-                            ..Notice::default()
-                        },
-                        cx,
-                    );
+                    _ = cx.update(|_, cx| notify_move_failed(&key, e.to_string(), cx));
                 }
-            })
-            .ok();
+            }
         })
         .detach();
     }
@@ -287,51 +292,75 @@ impl JiraView {
         let rows = among.iter().enumerate().map(|(i, tr)| {
             let (view, card, tr) = (view.clone(), card.clone(), (*tr).clone());
             item(("jira.board.to", i), tr.name.clone()).on_click(move |_, cx| {
-                let go = |this: &mut Self, cx: &mut Context<Self>| {
-                    this.apply_board_transition(card.clone(), tr.clone(), cx);
-                };
-                _ = view.update(cx, go);
+                run_board_transition(view.clone(), card.clone(), tr.clone(), cx);
             })
         });
         show_menu(rows.fold(menu().group(name), Menu::item), at, window, cx);
     }
+}
 
-    fn apply_board_transition(&mut self, card: Card, tr: Transition, cx: &mut Context<Self>) {
-        let key = card.key.clone();
-        if self.shows(&card) {
-            self.selected_key = Some(key.clone());
-            self.board.optimistic.insert(
-                key.clone(),
-                OptimisticStatus {
-                    status_id: tr.to_status_id.clone(),
-                    status: tr.leads_to().to_owned(),
-                    category: tr.to_category,
-                    applied: false,
-                },
-            );
-            self.reveal_board_card(&key, cx);
-            cx.notify();
-        }
-        let to = transition_target(card.source.as_ref(), &tr);
-        let done = card.scope.edit_jira(
-            cx,
-            JiraEdit::Transition {
-                source: card.source.clone(),
-                key: key.clone(),
-                to,
-            },
-        );
-        let target_status_id = tr.to_status_id.clone();
-        let target_status = tr.leads_to().to_owned();
-        kernel::spawn_entity(cx, async move |this, cx| {
-            let result = done.await;
-            this.update(cx, |this, cx| {
-                let here = this.shows(&card);
-                let same_opt = |opt: &OptimisticStatus| {
-                    here && opt.status_id == target_status_id && opt.status == target_status
-                };
-                match result {
-                    Ok(()) => {
+fn notify_move_failed(key: &str, body: String, cx: &mut App) {
+    kernel::activity::notify(
+        Notice {
+            level: Level::Error,
+            title: format!("Could not move {key}"),
+            body: Some(body),
+            ..Notice::default()
+        },
+        cx,
+    );
+}
+
+fn run_board_transition(this: WeakEntity<JiraView>, card: Card, tr: Transition, cx: &mut App) {
+    let key = card.key.clone();
+    if let Some(view) = this.upgrade() {
+        view.update(cx, |this, cx| {
+            if this.shows(&card) {
+                this.selected_key = Some(key.clone());
+                this.board.optimistic.insert(
+                    key.clone(),
+                    OptimisticStatus {
+                        status_id: tr.to_status_id.clone(),
+                        status: tr.leads_to().to_owned(),
+                        category: tr.to_category,
+                        applied: false,
+                    },
+                );
+                this.reveal_board_card(&key, cx);
+                cx.notify();
+            }
+        });
+    }
+    let to = transition_target(card.source.as_ref(), &tr);
+    let done = card.scope.edit_jira(
+        cx,
+        JiraEdit::Transition {
+            source: card.source.clone(),
+            key: key.clone(),
+            to,
+        },
+    );
+    let target_status_id = tr.to_status_id.clone();
+    let target_status = tr.leads_to().to_owned();
+    kernel::spawn(cx, async move |cx| {
+        let result = done.await;
+        cx.update(|cx| {
+            let clear_opt = |this: &mut JiraView| {
+                let same = this.shows(&card)
+                    && this.board.optimistic.get(&key).is_some_and(|opt| {
+                        opt.status_id == target_status_id && opt.status == target_status
+                    });
+                if same {
+                    this.board.optimistic.remove(&key);
+                }
+            };
+            match result {
+                Ok(()) => {
+                    _ = this.update(cx, |this, cx| {
+                        let here = this.shows(&card);
+                        let same_opt = |opt: &OptimisticStatus| {
+                            here && opt.status_id == target_status_id && opt.status == target_status
+                        };
                         let synced = this.board.data.as_ref().is_some_and(|(d, _)| {
                             let state = d.read(cx);
                             !state.loading()
@@ -348,35 +377,24 @@ impl JiraView {
                                 })
                         });
                         if synced {
-                            if this.board.optimistic.get(&key).is_some_and(same_opt) {
-                                this.board.optimistic.remove(&key);
-                            }
+                            clear_opt(this);
                         } else if let Some(opt) = this.board.optimistic.get_mut(&key)
                             && same_opt(opt)
                         {
                             opt.applied = true;
                         }
                         cx.notify();
-                    }
-                    Err(e) => {
-                        if this.board.optimistic.get(&key).is_some_and(same_opt) {
-                            this.board.optimistic.remove(&key);
-                        }
-                        kernel::activity::notify(
-                            Notice {
-                                level: Level::Error,
-                                title: format!("Could not move {key}"),
-                                body: Some(e.to_string()),
-                                ..Notice::default()
-                            },
-                            cx,
-                        );
-                        cx.notify();
-                    }
+                    });
                 }
-            })
-            .ok();
-        })
-        .detach();
-    }
+                Err(e) => {
+                    _ = this.update(cx, |this, cx| {
+                        clear_opt(this);
+                        cx.notify();
+                    });
+                    notify_move_failed(&key, e.to_string(), cx);
+                }
+            }
+        });
+    })
+    .detach();
 }

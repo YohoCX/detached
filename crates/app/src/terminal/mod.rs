@@ -341,7 +341,14 @@ impl DocKind for TerminalDocs {
         if let Some(shell) = shared::shell_of(doc)
             && let Some(scope) = match shell.is_local() {
                 true if scope.is_local() => Some(Scope::local(scope.workspace.clone())),
-                true => Some(Scope::local(w.local_id().workspace.clone())),
+                true => {
+                    // Shells saved by an older version with an empty workspace stay closable.
+                    let ws = match Ptys::get(cx).tab_context(shell.id.as_u64()) {
+                        Some((ws, _)) if ws.is_empty() => ws,
+                        _ => w.local_id().workspace.clone(),
+                    };
+                    Some(Scope::local(ws))
+                }
                 false => w.scope_in(scope).cloned(),
             }
         {

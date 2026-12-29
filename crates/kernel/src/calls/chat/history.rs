@@ -41,6 +41,11 @@ pub(in crate::calls) fn history_edit(
             if archived.is_none() {
                 return Ok(chat_index::owned(&core, &id, provider.id));
             }
+            if archived == Some(false) && !std::path::Path::new(&repo).is_dir() {
+                return Err(error(
+                    "Its folder is gone, the conversation can only be read",
+                ));
+            }
             let spec = Spec::new(provider, &repo, Kind::Chat);
             session::listed(&core, &spec).map(|past| past.iter().any(|p| p.id == id && p.owned))
         }

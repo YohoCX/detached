@@ -433,8 +433,15 @@ fn error(github: bool, r: &Reply) -> Error {
         }
         _ => None,
     };
+    let wrap = |msg: String| {
+        if r.status == 401 {
+            Error::Refused(crate::said::Refusal::Login(msg))
+        } else {
+            Error::Other(msg)
+        }
+    };
     if let Some(s) = scope {
-        return Error::Other(format!("{}: the token lacks the {s} scope", r.status));
+        return wrap(format!("{}: the token lacks the {s} scope", r.status));
     }
     let mut msg = match &v["message"] {
         Value::String(s) => s.clone(),
@@ -455,7 +462,7 @@ fn error(github: bool, r: &Reply) -> Error {
     if !msg.starts_with(&r.status.to_string()) {
         msg = format!("{} {msg}", r.status);
     }
-    Error::Other(msg)
+    wrap(msg)
 }
 
 /// Drops an answer refused with 401, 403 or 404; network and server faults still fail.

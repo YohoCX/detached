@@ -124,9 +124,7 @@ impl Run {
         });
         let (closed, exit) = oneshot::channel::<()>();
         let worker = cx.update(|cx| {
-            if work::policy(cx).is_err() {
-                return Err(Stuck::Forbidden);
-            }
+            work::policy(cx)?;
             let mut spec =
                 spec(list, task, &run.tree, cx).map_err(|e| Stuck::Error(Error::Other(e)))?;
             spec.exit_guard = Some(Arc::new(closed));

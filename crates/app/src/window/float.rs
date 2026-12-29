@@ -62,6 +62,7 @@ impl Peek {
         }
         self.stack.pop();
         self.focus(window, cx);
+        cx.defer(pages::sync_seen);
         cx.notify();
         true
     }
@@ -146,6 +147,7 @@ pub(crate) fn register(cx: &mut App) {
             pop: pop_over,
             close: close_over,
             shown: shown_over,
+            in_sight: super::in_sight,
         },
     );
     super::overlay(cx, kit::controls::menu_layer);
@@ -160,6 +162,7 @@ pub(crate) fn register(cx: &mut App) {
                     && peek.read(cx).of != mission(cx)
                 {
                     (float.peek, float.over) = (None, None);
+                    cx.defer(pages::sync_seen);
                     cx.notify();
                 }
                 let is_here = |name| {
@@ -236,6 +239,7 @@ fn show_over(
     };
     float.update(cx, |float, _| (float.shown, float.over) = (None, None));
     put(float, shown, false, window, cx);
+    pages::sync_seen(cx);
 }
 
 /// `shown` after what the peek has, or in its place.
@@ -282,6 +286,7 @@ fn push_over(
         focus,
     };
     put(float, shown, true, window, cx);
+    pages::sync_seen(cx);
 }
 
 fn peek_in(id: WindowId, cx: &App) -> Option<Entity<Peek>> {
@@ -311,8 +316,12 @@ pub(crate) fn sheet_in(window: &Window, cx: &App) -> Option<EntityId> {
 }
 
 fn pop_over(window: &mut Window, cx: &mut App) -> bool {
-    peek_in(window.window_handle().window_id(), cx)
-        .is_some_and(|peek| peek.update(cx, |peek, cx| peek.pop(window, cx)))
+    let popped = peek_in(window.window_handle().window_id(), cx)
+        .is_some_and(|peek| peek.update(cx, |peek, cx| peek.pop(window, cx)));
+    if popped {
+        pages::sync_seen(cx);
+    }
+    popped
 }
 
 fn close_over(window: &mut Window, cx: &mut App) {
@@ -323,6 +332,7 @@ fn close_over(window: &mut Window, cx: &mut App) {
             (float.peek, float.over) = (None, None);
             cx.notify();
         });
+        pages::sync_seen(cx);
     }
 }
 

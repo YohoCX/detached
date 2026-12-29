@@ -7,12 +7,14 @@ use gpui_kit::{
 };
 use kit::Tone;
 use kit::basis::{code, column, heading, row, scroll, small, tiny};
+use kit::code::Mark;
 use kit::controls::{FieldEvent, FieldState, button, field, float_by, toggle};
 use kit::fmt::count;
 use kit::tokens::{TIP, height, space};
 
 use super::environments;
 use super::variables::{find, maker, missing_for, sounds_secret};
+use crate::files::result::MarkId;
 
 pub(in crate::files) enum FillEvent {
     Close,
@@ -58,8 +60,8 @@ pub(in crate::files) struct Fill {
     shown: Option<Shown>,
     environment: Option<String>,
     environments: Vec<String>,
-    /// The line of the mark that waits for the values.
-    then: Option<u32>,
+    /// The mark that waits for the values.
+    then: Option<MarkId>,
     saving: bool,
     fault: Option<SharedString>,
 }
@@ -70,7 +72,7 @@ impl Fill {
     pub(in crate::files) fn new(
         read: &ReadResult,
         names: &[String],
-        (at, then): (Bounds<Pixels>, Option<u32>),
+        (at, then): (Bounds<Pixels>, Option<MarkId>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -110,8 +112,8 @@ impl Fill {
         }
     }
 
-    pub(in crate::files) fn then(&self) -> Option<u32> {
-        self.then
+    pub(in crate::files) fn then(&self) -> Option<MarkId> {
+        self.then.clone()
     }
 
     pub(in crate::files) fn set_environments(
@@ -135,7 +137,18 @@ impl Fill {
             shown.value = find(read, &shown.name).and_then(|v| v.text.clone());
             cx.notify();
         }
-        if let Some(line) = self.then.filter(|_| !self.saving) {
+        if let Some(mark) = self.then.as_ref().filter(|_| !self.saving) {
+            let marks: Vec<_> = read
+                .marks
+                .iter()
+                .map(|m| Mark {
+                    line: m.line,
+                    title: m.title.clone().into(),
+                })
+                .collect();
+            let Some(line) = mark.line(&marks) else {
+                return true;
+            };
             let missing = missing_for(read, line);
             self.entries.retain(|entry| missing.contains(&entry.name));
             cx.notify();

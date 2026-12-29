@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::forward::{self, TCP_ALPN, TcpRequest};
-use crate::relay::{Relays, Sync, sync};
+use crate::relay::{RelaySync, Relays, Sync, sync};
 
 mod prediction;
 pub use prediction::SavedMapping;
@@ -105,6 +105,7 @@ struct Inner {
     max_frame: usize,
     header_timeout: Duration,
     roster: watch::Sender<Option<Sync>>,
+    relay_sync: watch::Receiver<BTreeMap<RelayUrl, RelaySync>>,
     synced: watch::Sender<BTreeMap<EndpointId, u64>>,
     http: reqwest::Client,
     reactor: Reactor,
@@ -232,6 +233,7 @@ impl Link {
         }))
         .await??;
         let (roster, updates) = watch::channel(None);
+        let (relay_status, relay_sync) = watch::channel(BTreeMap::new());
         let (synced, _) = watch::channel(BTreeMap::new());
         let http = crate::relay::http(endpoint.tls_config().clone())?;
         let (push, incoming) = queue::channel(16);
@@ -245,6 +247,7 @@ impl Link {
             max_frame,
             header_timeout,
             roster,
+            relay_sync,
             synced,
             http,
             reactor,
@@ -260,7 +263,8 @@ impl Link {
         .await?;
         link.runtime()
             .spawn(accept(endpoint.clone(), push, max_frame, header_timeout));
-        link.runtime().spawn(sync(endpoint, http, updates, synced));
+        link.runtime()
+            .spawn(sync(endpoint, http, updates, relay_status, synced));
         if link.stun() {
             link.runtime().spawn(link.0.prediction.stun.clone().warm());
         }
@@ -345,6 +349,23 @@ impl Link {
 
     pub fn relay_latencies(&self) -> BTreeMap<RelayUrl, Option<Duration>> {
         relay_latencies(&self.0.relays, self.0.endpoint.net_report().get().as_ref())
+    }
+
+    pub fn relay_sync(&self) -> BTreeMap<RelayUrl, RelaySync> {
+        self.0.relay_sync.borrow().clone()
+    }
+
+    pub fn watch_relay_sync(&self) -> watch::Receiver<BTreeMap<RelayUrl, RelaySync>> {
+        self.0.relay_sync.clone()
+    }
+
+    pub fn relay_errors(&self) -> BTreeMap<String, String> {
+        self.0
+            .relay_sync
+            .borrow()
+            .iter()
+            .filter_map(|(url, sync)| Some((url.to_string(), sync.error()?)))
+            .collect()
     }
 
     pub fn network_report(&self) -> NetworkReport {

@@ -222,12 +222,24 @@ impl Scope {
         if let Err(err) = self.check_plugin_files("") {
             return Task::ready(Err(err));
         }
-        self.edit(
+        let (scope, path) = (self.id().clone(), repo.clone());
+        let done = self.edit(
             cx,
             Call::PluginPrivateNew { repo, kind, name },
             |reply| match reply {
                 Reply::PluginPrivatePath(path) => Ok(path),
                 _ => Err(invalid()),
+            },
+        );
+        crate::spawn_or(
+            cx,
+            || Err(crate::app_closed()),
+            async move |cx| {
+                let out = done.await;
+                if out.is_ok() {
+                    cx.update(|cx| crate::invalidate::status_changed(cx, &scope, &path));
+                }
+                out
             },
         )
     }
@@ -243,7 +255,8 @@ impl Scope {
         if let Err(err) = self.check_plugin_files("") {
             return Task::ready(Err(err));
         }
-        self.edit(
+        let (scope, path) = (self.id().clone(), repo.clone());
+        let done = self.edit(
             cx,
             Call::PluginPrivateMove {
                 repo,
@@ -254,6 +267,17 @@ impl Scope {
             |reply| match reply {
                 Reply::PluginPrivatePath(path) => Ok(path),
                 _ => Err(invalid()),
+            },
+        );
+        crate::spawn_or(
+            cx,
+            || Err(crate::app_closed()),
+            async move |cx| {
+                let out = done.await;
+                if out.is_ok() {
+                    cx.update(|cx| crate::invalidate::status_changed(cx, &scope, &path));
+                }
+                out
             },
         )
     }

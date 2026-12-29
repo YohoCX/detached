@@ -53,3 +53,24 @@ pub(super) fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
     });
     (rows, updated.into_iter().any(|u| u))
 }
+
+pub(super) fn auth_failure(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    [
+        "not logged in",
+        "please run /login",
+        "authentication_error",
+        "invalid bearer token",
+        "invalid api key",
+        "unauthorized",
+        "login required",
+        "session expired",
+        "token expired",
+        "re-authenticate",
+        "http 401",
+        "status 401",
+        "api error: 401",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
+}

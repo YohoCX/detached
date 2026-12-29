@@ -33,7 +33,29 @@ use super::projection::{Body, Control, Frame, Snapshot};
 use super::{Connection, DIAL, Lost, SILENCE, Ticket, Version, Welcome, protocol, within};
 
 const HEARTBEAT: Duration = Duration::from_secs(3);
+const GONE_LEVEL: u32 = 3;
 pub(super) const MAX_TCP_TUNNELS_PER_PEER: usize = 256;
+
+fn send_refused(pipe: &mut Pipe, ticket: &Ticket, access: Access) {
+    let frame = Frame {
+        ticket: ticket.clone(),
+        seq: 0,
+        body: Body::Refused(access),
+        invalidations: BTreeSet::new(),
+        device_changes: Vec::new(),
+    };
+    if let Ok(bytes) = encode(&frame) {
+        let _ = pipe.tx.try_send(bytes);
+    }
+}
+
+fn workspace_exists(workspace: &str, cx: &App) -> bool {
+    let all = &Settings::get(cx).workspaces;
+    if workspace.is_empty() {
+        return all.is_empty();
+    }
+    all.iter().any(|w| w.id == workspace)
+}
 
 struct Subscriber {
     scope: ScopeId,
@@ -338,6 +360,7 @@ pub(crate) async fn subscribe(
         return within(cx, DIAL, pipe.send(&welcome)).await;
     }
     let scope = ScopeId::local(workspace);
+    let knows_gone = version.level >= GONE_LEVEL;
     let peer_id = peer.clone();
     let moved = Rc::new(Cell::new(true));
     let other = Rc::new(Cell::new(true));
@@ -364,6 +387,19 @@ pub(crate) async fn subscribe(
         });
     };
     let run = async {
+        within(cx, DIAL, async {
+            while !cx.update(|cx| Settings::ready(cx)) {
+                dirty.next().await.ok_or_else(closed)?;
+            }
+            Ok(())
+        })
+        .await?;
+        if knows_gone && !cx.update(|cx| workspace_exists(&scope.workspace, cx)) {
+            let reply = Welcome::Refused {
+                refused: Access::Gone,
+            };
+            return within(cx, DIAL, pipe.send(&reply)).await;
+        }
         within(cx, DIAL, pipe.send(&welcome)).await?;
         within(cx, DIAL, async {
             Settings::when_ready(cx).await;
@@ -402,16 +438,7 @@ pub(crate) async fn subscribe(
         Ok(result) => result,
         Err(access) => {
             if let Some(access) = access {
-                let frame = Frame {
-                    ticket: sub.ticket.clone(),
-                    seq: 0,
-                    body: Body::Refused(access),
-                    invalidations: BTreeSet::new(),
-                    device_changes: Vec::new(),
-                };
-                if let Ok(bytes) = encode(&frame) {
-                    let _ = pipe.tx.try_send(bytes);
-                }
+                send_refused(&mut pipe, &sub.ticket, access);
             }
             Err(closed())
         }
@@ -439,10 +466,15 @@ async fn feed(
     let mut seq = 0;
     let mut body = Body::Snapshot(Box::new(last.clone()));
     let mut device_changes = Vec::new();
-    let (peer, mail) = (sub.subscribers.borrow())
+    let (peer, workspace, mail, knows_gone) = (sub.subscribers.borrow())
         .get(&sub.ticket.stream)
-        .map_or((None, false), |s| {
-            (s.peer.clone(), s.connection.version.level >= 1)
+        .map_or((None, String::new(), false, false), |s| {
+            (
+                s.peer.clone(),
+                s.scope.workspace.clone(),
+                s.connection.version.level >= 1,
+                s.connection.version.level >= GONE_LEVEL,
+            )
         });
     loop {
         let frame = Frame {
@@ -472,6 +504,9 @@ async fn feed(
             .as_ref()
             .map_or(0, |devices| devices.revision);
         let pulse_at = cx.background_executor().now() + HEARTBEAT;
+        let gone = || {
+            knows_gone && !workspace.is_empty() && !cx.update(|cx| workspace_exists(&workspace, cx))
+        };
         let next = async {
             loop {
                 let lagged = dirty.try_recv().is_ok();
@@ -480,7 +515,13 @@ async fn feed(
                 if !lagged && matches!(select(dirty.next(), timer).await, Either::Right(_)) {
                     return Ok::<_, Error>(Body::Pulse);
                 }
+                if gone() {
+                    return Ok(Body::Refused(Access::Gone));
+                }
                 cx.background_executor().timer(crate::blocking::FRAME).await;
+                if gone() {
+                    return Ok(Body::Refused(Access::Gone));
+                }
                 let current = capture(Some(&last))?;
                 let patch = current.patch(&last, mail);
                 if patch.is_empty() {
@@ -503,6 +544,10 @@ async fn feed(
                 Either::Right((body, _)) => break body?,
             }
         };
+        if let Body::Refused(access) = body {
+            send_refused(pipe, &sub.ticket, access);
+            return Err(closed());
+        }
         device_changes = if matches!(body, Body::Pulse) {
             Vec::new()
         } else {

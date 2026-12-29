@@ -1350,6 +1350,57 @@ fn invalid_utf8_in_codex_output_does_not_end_the_session() {
 }
 
 #[test]
+fn a_refused_stop_task_is_a_note_and_the_session_goes_on() {
+    let (sb, home, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"task".into()).unwrap();
+    let mut task = None;
+    until(&rx, |e| match e {
+        Event::Update(Update::Tasks(tasks)) => {
+            task = tasks.into_iter().next();
+            None
+        }
+        Event::Ended(r, _) => {
+            r.unwrap();
+            Some(())
+        }
+        _ => None,
+    });
+    let task = task.unwrap_or_else(|| {
+        until(&rx, |e| match e {
+            Event::Update(Update::Tasks(tasks)) => tasks.into_iter().next(),
+            _ => None,
+        })
+    });
+    std::fs::write(home.join("refuse-terminate"), "").unwrap();
+    session.stop_task(&task.id);
+    session.prompt(&"say ok".into()).unwrap();
+    let mut text = String::new();
+    let mut notes = Vec::new();
+    until(&rx, |e| match e {
+        Event::Update(Update::Text(chunk)) => {
+            text.push_str(&chunk);
+            None
+        }
+        Event::Update(Update::Note(note)) => {
+            notes.push(note);
+            None
+        }
+        Event::Ended(r, _) => {
+            r.unwrap();
+            Some(())
+        }
+        _ => None,
+    });
+    assert_eq!(text, "ok");
+    assert!(
+        notes.iter().any(|n| n.contains("terminate refused")),
+        "{notes:?}"
+    );
+    close(session, &rx);
+}
+
+#[test]
 fn a_question_asked_twice_has_two_answers() {
     let method = "item/tool/requestUserInput";
     let question = |id: &str| json!({"id": id, "header": "", "question": "Which?", "options": []});

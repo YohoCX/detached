@@ -23,6 +23,7 @@ use crate::pages;
 pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::register(cx, api::page());
     pages::focuses(cx, pages::TODAY, pages::focus_for::<page::Today>);
+    crate::seen::on::<page::Today>(page::Today::set_seen, cx);
     first::register(cx);
     crate::remote::register_waits(cx, needs::count_on);
     vec![

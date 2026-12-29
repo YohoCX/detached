@@ -273,7 +273,9 @@ impl Archive {
         let (mut off, mut lines) = (vec![], vec![]);
         for shelf in &self.shelves {
             let (name, record) = (&shelf.machine.name, shelf.record.read(cx));
-            match (shelf.machine.scope.is_connected(), &record.value) {
+            let live =
+                shelf.machine.scope.is_connected() && record.value.as_ref().is_none_or(|r| !r.kept);
+            match (live, &record.value) {
                 (true, _) => lines.extend(record.error.as_ref().map(|e| format!("{name}: {e}"))),
                 (_, Some(r)) => {
                     off.push(format!("{name} (as of {})", crate::util::when(r.at)));

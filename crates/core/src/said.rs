@@ -97,8 +97,29 @@ said! {
     Refusal {
         NotAccepted: ["Accept the worktree recipe "],
         Recreate: [RECREATE],
+        Login: ["401"],
         // Git knows nothing by it.
         BadName: ["fatal: Not a valid ", "invalid name: "],
+    }
+
+    /// Why a pairing knock did not go through.
+    Knock {
+        Denied: ["Pairing denied"],
+        Differ: ["The words on the other computer differ"],
+        AccessOff: ["Remote access is off"],
+        Expired: [
+            "Invitation expired",
+            "Invitation was already resolved",
+            "Invitation is invalid, expired or already used",
+            "Invitation cancelled",
+            "Pairing request expired"
+        ],
+        Version: ["This computer has version ", "Version "],
+        NoAnswer: [
+            "The other machine did not answer in time",
+            "The link to the other machine broke off",
+            "deadline has elapsed"
+        ],
     }
 
     /// A step of making a worktree.

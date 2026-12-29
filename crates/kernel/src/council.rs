@@ -59,6 +59,9 @@ pub struct FixState {
     /// The diff of the hook files it changed.
     pub hooks: String,
     pub check: Option<Check>,
+    /// Uncommitted files left in the Fix's worktree.
+    #[serde(default)]
+    pub dirty: usize,
 }
 
 /// A Fix's latest re-check.
@@ -88,10 +91,10 @@ impl Rounds {
                     .iter()
                     .filter(|t| t.fate == Fate::FixReady)
                     .flat_map(move |thread| {
-                        track.rounds.iter().zip(&thread.marks).rev().filter_map(
-                            move |(round, mark)| {
-                                let finding = mark.as_ref()?.finding()?;
-                                let state = self.records.get(&(task.clone(), round.clone()))?;
+                        thread
+                            .standing(&track.rounds)
+                            .filter_map(move |(round, finding)| {
+                                let state = self.records.get(&(task.clone(), round.into()))?;
                                 let fix = state.fixes.get(finding)?;
                                 let subject = &state.started.as_ref()?.subject;
                                 if fix.merged
@@ -100,7 +103,7 @@ impl Rounds {
                                 {
                                     return None;
                                 }
-                                let status = entry.fixing.get(&(round.clone(), finding.into()))?;
+                                let status = entry.fixing.get(&(round.into(), finding.into()))?;
                                 let check = status.check.as_ref()?;
                                 let [head, _, _] = status.commits.first()?;
                                 if check.passed != Some(true)
@@ -110,7 +113,7 @@ impl Rounds {
                                 }
                                 Some((
                                     task.as_str(),
-                                    round.as_str(),
+                                    round,
                                     finding,
                                     thread.title.as_str(),
                                     FixReview {
@@ -125,14 +128,13 @@ impl Rounds {
                                         file: state.found(finding).map(|f| f.finding.file.clone()),
                                     },
                                 ))
-                            },
-                        )
+                            })
                     })
             })
         })
     }
 
-    /// Open findings of the last round of each finished Council that the person started.
+    /// Open findings of the latest settled round of each Council that the person started.
     pub(crate) fn owner_findings<'a>(
         &'a self,
         scope: &'a ScopeId,
@@ -142,29 +144,31 @@ impl Rounds {
         let w = Workspace::get(cx);
         let want = w.path_key_in(scope, repo);
         self.tasks.iter().filter_map(move |(task, entry)| {
-            let track = entry.track.as_ref().filter(|t| !t.running)?;
-            let round = track.rounds.last()?;
-            let state = self.records.get(&(task.clone(), round.clone()))?;
-            let started = state.started.as_ref()?;
-            if !state.askers.is_empty()
-                || started.ask.is_some()
-                || w.path_key_in(scope, &started.subject.repo) != want
-            {
-                return None;
-            }
+            let track = entry.track.as_ref()?;
             let mut count = 0usize;
-            let mut first = None;
-            for thread in track
-                .threads
-                .iter()
-                .filter(|t| matches!(t.fate, Fate::Open | Fate::FixReady))
-            {
-                if let Some(id) = thread.marks.last().and_then(|m| m.as_ref()?.finding()) {
-                    count += 1;
-                    first.get_or_insert(id);
+            let mut latest: Option<(usize, &str, &str)> = None;
+            for thread in &track.threads {
+                let found = thread.standing(&track.rounds).find(|(round, _)| {
+                    self.records
+                        .get(&(task.clone(), (*round).into()))
+                        .and_then(|s| s.ended.as_ref().and(s.started.as_ref()).map(|st| (s, st)))
+                        .is_some_and(|(s, started)| {
+                            s.askers.is_empty()
+                                && started.ask.is_none()
+                                && w.path_key_in(scope, &started.subject.repo) == want
+                        })
+                });
+                let Some((round, id)) = found else {
+                    continue;
+                };
+                let idx = track.rounds.iter().position(|r| r == round).unwrap_or(0);
+                count += 1;
+                if latest.is_none_or(|(at, ..)| idx > at) {
+                    latest = Some((idx, round, id));
                 }
             }
-            Some((task.as_str(), round.as_str(), count, first?))
+            let (_, round, first) = latest?;
+            Some((task.as_str(), round, count, first))
         })
     }
 
@@ -333,8 +337,7 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
             .map(|range| council::fix(core, repo, &range));
         let waits = track.threads.iter().any(|t| t.fate == Fate::FixReady);
         let last = runs.last().and_then(|(_, s)| s.started.as_ref());
-        // Whether it moved matters only to a fix-ready finding, and costs an MR a
-        // forge request.
+        // Checking whether it moved costs an MR a forge request.
         let now = last.map(|s| fix::now(core, &s.subject, waits));
         let (trusted, moved) = match &now {
             Some(Ok(t)) => *t,
@@ -364,6 +367,7 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
                     commits,
                     hooks: fix::hooks(&env, path, &f.base, &f.branch).unwrap_or_default(),
                     check,
+                    dirty: fix_dirty(&env, f),
                 };
                 fixing.insert((run.to_string(), id.clone()), state);
             }
@@ -416,6 +420,14 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
         tasks,
         records,
     })
+}
+
+fn fix_dirty(env: &detached_core::env::Env, f: &record::Fixing) -> usize {
+    if !f.merged && !f.discarded && Path::new(&f.tree).is_dir() {
+        detached_core::git::status::status(env, Path::new(&f.tree)).map_or(0, |st| st.changes.len())
+    } else {
+        0
+    }
 }
 
 pub fn refresh(cx: &mut App, repo: &str) {
@@ -479,8 +491,8 @@ mod scoping_tests {
     use super::*;
     use detached_core::council::record::{Event, Started, Subject};
 
-    fn rounds_with(repo: &str, session: Option<&str>) -> Rounds {
-        let started = Started {
+    fn started_in(repo: &str, mode: &str, of: Of, session: Option<&str>) -> Started {
+        Started {
             subject: Subject {
                 repo: repo.into(),
                 branch: "feat".into(),
@@ -488,9 +500,9 @@ mod scoping_tests {
                 base: "main".into(),
                 base_sha: "a".into(),
                 head_sha: "b".into(),
-                of: Default::default(),
+                of,
             },
-            mode: "review".into(),
+            mode: mode.into(),
             trusted: true,
             seats: vec![],
             prompts: BTreeMap::new(),
@@ -506,7 +518,11 @@ mod scoping_tests {
             lenses: vec![],
             session: session.map(str::to_owned),
             who: Default::default(),
-        };
+        }
+    }
+
+    fn rounds_with(repo: &str, session: Option<&str>) -> Rounds {
+        let started = started_in(repo, "review", Of::Branch, session);
         let state = State::replay(&[(1, Event::RunStarted(Box::new(started)))]);
         Rounds {
             runs: vec![],
@@ -550,6 +566,170 @@ mod scoping_tests {
             }),
         );
         assert_eq!(agent.next("t").unwrap().budget, None);
+    }
+
+    fn round_state(
+        repo: &str,
+        mode: &str,
+        of: Of,
+        has_finding: bool,
+        verified: bool,
+        end: Option<End>,
+    ) -> State {
+        use detached_core::council::mode::Stage;
+        use detached_core::host::{Class, Finding, Judged, Severity, Verdict};
+
+        let mut events = vec![
+            (
+                1,
+                Event::RunStarted(Box::new(started_in(repo, mode, of, None))),
+            ),
+            (
+                2,
+                Event::ParticipantStarted {
+                    participant: "f1".into(),
+                    role: "f1".into(),
+                    lenses: vec![],
+                    stage: Stage::Find,
+                    model: "opus".into(),
+                    effort: String::new(),
+                    actual: None,
+                    attempt: 1,
+                    session: None,
+                },
+            ),
+        ];
+        if has_finding {
+            let f = Finding {
+                severity: Severity::Major,
+                class: Class::Correctness,
+                title: "bug".into(),
+                body: "b".into(),
+                fix: None,
+                file: "a.rs".into(),
+                line: 2,
+                end_line: Some(2),
+                quote: "x".into(),
+                lenses: vec!["bugs".into()],
+            };
+            events.push((
+                3,
+                Event::Finding {
+                    participant: "f1".into(),
+                    id: "f1-1".into(),
+                    finding: f,
+                    unverified: None,
+                },
+            ));
+            if verified {
+                let verdict = Verdict {
+                    finding: "f1-1".into(),
+                    verdict: Judged::Confirmed,
+                    quote: "x".into(),
+                    body: None,
+                    same_as: None,
+                };
+                events.push((
+                    4,
+                    Event::Verdict {
+                        participant: "v1".into(),
+                        model: "sonnet".into(),
+                        verdict,
+                        earlier: vec![],
+                    },
+                ));
+            }
+        }
+        if let Some(end) = end {
+            if matches!(end, End::Done { .. }) {
+                events.push((
+                    5,
+                    Event::Reported {
+                        participant: "f1".into(),
+                        nothing_found: !has_finding,
+                        note: None,
+                    },
+                ));
+            }
+            events.push((6, Event::RunEnded(end)));
+        }
+        State::replay(&events)
+    }
+
+    #[gpui::test]
+    fn owner_findings_keep_prior_open_rounds_and_skip_triage_and_debate_facts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _dir = crate::boot(cx);
+        let repo = "/wt/api";
+        let build = |task: &str, states: Vec<(&str, State)>| {
+            let refs: Vec<(&str, &State)> = states.iter().map(|(r, s)| (*r, s)).collect();
+            let entry = Task {
+                rounds: states.iter().map(|(r, _)| (*r).into()).collect(),
+                counts: vec![],
+                threads: vec![],
+                fixes: vec![],
+                track: Some(track::track(&refs, &BTreeSet::new())),
+                trusted: true,
+                unread: None,
+                marked: false,
+                due: false,
+                fixing: BTreeMap::new(),
+            };
+            let records = states
+                .into_iter()
+                .map(|(r, s)| ((task.into(), r.into()), s))
+                .collect();
+            Rounds {
+                runs: vec![],
+                errors: vec![],
+                tasks: [(task.into(), entry)].into(),
+                records,
+            }
+        };
+
+        let done = Some(End::Done { gate: None });
+        let r1 = round_state(repo, "review", Of::Branch, true, true, done.clone());
+        for (label, end) in [
+            ("cancelled", Some(End::Cancelled)),
+            (
+                "failed",
+                Some(End::Failed {
+                    reason: "boom".into(),
+                }),
+            ),
+            ("running", None),
+            ("omitted", done.clone()),
+        ] {
+            let r2 = round_state(repo, "review", Of::Branch, false, false, end);
+            let rounds = build("feat", vec![("r1", r1.clone()), ("r2", r2)]);
+            cx.read(|cx| {
+                let scope = Workspace::get(cx).scope_id();
+                let got: Vec<_> = rounds.owner_findings(scope, repo, cx).collect();
+                assert_eq!(got, vec![("feat", "r1", 1, "f1-1")], "after {label} round");
+            });
+        }
+        let issue = Of::Issue {
+            number: 7,
+            title: String::new(),
+            author: String::new(),
+            url: String::new(),
+        };
+        let question = Of::Question {
+            text: "Why?".into(),
+        };
+        for (mode, of) in [("triage", issue), ("dialectic", question)] {
+            let s = round_state(repo, mode, of, true, false, done.clone());
+            let rounds = build(mode, vec![("r1", s)]);
+            cx.read(|cx| {
+                let scope = Workspace::get(cx).scope_id();
+                let got: Vec<_> = rounds.owner_findings(scope, repo, cx).collect();
+                assert!(
+                    got.is_empty(),
+                    "{mode} neutral facts must not wait: {got:?}"
+                );
+            });
+        }
     }
 }
 

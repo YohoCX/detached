@@ -52,6 +52,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     repos::register_tab(cx, tab);
     dock::register_doc(cx, "log", LogDoc);
+    crate::seen::on::<Log>(Log::set_seen, cx);
     vec![
         log::register(cx),
         actions::register_when(
@@ -92,6 +93,10 @@ impl DocKind for LogDoc {
 
     fn repo(&self, view: &AnyView, cx: &App) -> Option<String> {
         view.clone().downcast::<Log>().ok()?.read(cx).picked_repo()
+    }
+
+    fn set_visible(&self, view: &AnyView, visible: bool, cx: &mut App) {
+        crate::seen::tell(view, visible, cx);
     }
 }
 

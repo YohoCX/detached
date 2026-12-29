@@ -291,6 +291,230 @@ fn a_graphical_launch_hands_off_and_a_restarted_host_reclaims_the_socket() {
     assert_eq!(restarted.path(), socket);
 }
 
+fn wait_until(cx: &mut TestAppContext, mut ready: impl FnMut(&mut App) -> bool) {
+    let start = Instant::now();
+    while !cx.update(&mut ready) {
+        assert!(
+            start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)),
+            "timed out waiting"
+        );
+        let tick = cx.executor().timer(Duration::from_millis(10));
+        cx.foreground_executor().block_test(tick);
+    }
+}
+
+fn boot_two_windows(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    String,
+    PathBuf,
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::AnyWindowHandle,
+    Arc<owner::Handler>,
+) {
+    use kernel::calls::{Scope, ScopeId};
+    use kernel::workspace::Workspace;
+
+    let sb = Sandbox::new();
+    let ws1 = sb.state.save_workspace("One".into(), None).unwrap();
+    let one = sb.clone_pair("one");
+    sb.state
+        .add_folder(Some(ws1.clone()), one.display().to_string())
+        .unwrap();
+    let ws2 = sb.state.save_workspace("Two".into(), None).unwrap();
+    let two = sb.clone_pair("two");
+    sb.state
+        .add_folder(Some(ws2.clone()), two.display().to_string())
+        .unwrap();
+    let Sandbox { dir, state } = sb;
+    let data = state.data_dir.clone();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        cx.set_reduce_motion(true);
+        crate::actions::init(cx);
+        kernel::ui_state::init(dir.path(), cx);
+        crate::keymap::bind(&BTreeMap::new(), cx);
+        kernel::init(Arc::new(state), cx);
+        crate::register(cx);
+    });
+    let (_tabs, handle) = cx.update(|cx| {
+        setup(
+            owner::socket(&data),
+            |q, cx| kernel::host::query(cx, &kernel::host::Identity::owner(), q),
+            cx,
+        )
+    });
+    let s1 = ScopeId::local(ws1.clone());
+    let s2 = ScopeId::local(ws2.clone());
+    wait_until(cx, |cx| {
+        !Workspace::get(cx).repos_in(&s1).is_empty() && !kernel::invalidate::rescanning(cx)
+    });
+    let w1 = cx.update(|cx| crate::shell::open(cx).unwrap());
+    cx.update(|cx| crate::shell::open_beside(Some(Scope::local(ws2)), cx));
+    wait_until(cx, |cx| {
+        cx.windows().len() == 2
+            && Workspace::window_of(&s2, cx).is_some()
+            && !Workspace::get(cx).repos_in(&s2).is_empty()
+            && Workspace::get(cx).local_id() == &s2
+    });
+    let w2 = cx.read(|cx| {
+        cx.windows()
+            .into_iter()
+            .find(|w| *w != w1)
+            .expect("second window")
+    });
+    (dir, ws1, one, w1, w2, Arc::new(handle))
+}
+
+#[gpui_kit::test]
+fn cli_q_and_env_target_the_calling_terminals_workspace(cx: &mut TestAppContext) {
+    use kernel::pty::{Io, Ptys};
+
+    let (_dir, ws1, one, w1, w2, handle) = boot_two_windows(cx);
+    let (shell, _exited) = cx.update(|cx| {
+        Ptys::get(cx)
+            .local_shell(ws1, one, None, None, Io::default())
+            .unwrap()
+    });
+    let tab = shell.id().as_u64();
+
+    let call = |tab: Option<u64>, ask: Ask, cx: &mut TestAppContext| {
+        let h = handle.clone();
+        let run = std::thread::spawn(move || h(tab, ask));
+        wait_until(cx, |_| run.is_finished());
+        run.join().unwrap()
+    };
+
+    let q = "{ workspace { repos { name } } }";
+    let from_tab = call(Some(tab), Ask::Q(q.into()), cx).unwrap();
+    assert_eq!(
+        from_tab["data"]["workspace"]["repos"],
+        serde_json::json!([{"name": "one"}]),
+        "Q from tab in Window 1 must query One, not frontmost Two: {from_tab}"
+    );
+    let no_tab = call(None, Ask::Q(q.into()), cx).unwrap();
+    assert_eq!(
+        no_tab["data"]["workspace"]["repos"],
+        serde_json::json!([{"name": "two"}]),
+        "Q without a tab still uses the frontmost window: {no_tab}"
+    );
+
+    let h = handle.clone();
+    let env_run = std::thread::spawn(move || h(Some(tab), Ask::Env("dev".into())));
+    let afloat_in = |win: gpui_kit::AnyWindowHandle, cx: &mut App| {
+        win.update(cx, |_, w, cx| crate::window::afloat(w, cx))
+            .ok()
+            .flatten()
+    };
+    wait_until(cx, |cx| {
+        afloat_in(w1, cx) == Some("env.allow") || afloat_in(w2, cx) == Some("env.allow")
+    });
+    let in_w1 = cx.update(|cx| afloat_in(w1, cx) == Some("env.allow"));
+    let in_w2 = cx.update(|cx| afloat_in(w2, cx) == Some("env.allow"));
+    cx.update(|cx| {
+        for win in [w1, w2] {
+            let _ = win.update(cx, |_, w, cx| crate::window::sink(w, cx));
+        }
+    });
+    wait_until(cx, |_| env_run.is_finished());
+    let _ = env_run.join().unwrap();
+    drop(shell);
+    assert!(
+        in_w1 && !in_w2,
+        "env confirmation sheet opened in wrong window (w1={in_w1}, w2={in_w2})"
+    );
+}
+
+#[gpui_kit::test]
+fn keeping_work_in_the_background_survives_an_ask_window(cx: &mut TestAppContext) {
+    use gpui_kit::{AppContext as _, Context, IntoElement, Render, WindowKind, WindowOptions, div};
+
+    struct AskStub;
+    impl Render for AskStub {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    let (_dir, data) = boot_windowless(cx);
+    let bound = owner::bind(&owner::socket(&data)).unwrap();
+    cx.update(|cx| {
+        watch_window_close(false, cx);
+        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+    });
+    let (windowed, _) = install_fake_windowing(cx, None);
+    send_show(cx, &data, DisplayEnv::default()).unwrap();
+    let handle = cx.update(|cx| {
+        let chat = crate::chat::session("/x/api", 0, cx);
+        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        crate::shell::main_window(cx).unwrap()
+    });
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(!window.simulate_close());
+    window.update(|w, cx| w.click("closing.main", cx));
+    cx.run_until_parked();
+    assert!(windowed.borrow().is_none());
+
+    // An ask popup opens and closes after the user chose to keep running.
+    *windowed.borrow_mut() = Some(into_graphical(DisplayEnv::default()));
+    let ask = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                kind: WindowKind::PopUp,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| AskStub),
+        )
+        .unwrap()
+    });
+    cx.update(|cx| ask.update(cx, |_, w, _| w.remove_window()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(windowed.borrow().is_none());
+
+    // Opening a workspace window again clears the background choice.
+    send_show(cx, &data, DisplayEnv::default()).unwrap();
+    assert!(windowed.borrow().is_some());
+    let main = cx.update(|cx| crate::shell::main_window(cx).unwrap());
+    cx.update(|cx| main.update(cx, |_, w, _| w.remove_window()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(windowed.borrow().is_some());
+}
+
+#[gpui_kit::test]
+fn quitting_without_a_window_opens_one_when_work_is_running(cx: &mut TestAppContext) {
+    let (_dir, data) = boot_windowless(cx);
+    let bound = owner::bind(&owner::socket(&data)).unwrap();
+    cx.update(|cx| {
+        watch_window_close(false, cx);
+        attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+    });
+    let (windowed, log) = install_fake_windowing(cx, None);
+
+    cx.update(crate::dock::quit);
+    cx.run_until_parked();
+    assert!(cx.update(|cx| cx.windows().is_empty()));
+    assert!(log.borrow().is_empty());
+
+    cx.update(|cx| {
+        let chat = crate::chat::session("/x/api", 0, cx);
+        chat.update(cx, |s, _| s.topic = Some("review login".into()));
+        crate::dock::quit(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    assert!(windowed.borrow().is_some());
+    let handle = cx.update(|cx| crate::shell::main_window(cx).unwrap());
+    let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+    window.update(|w, cx| w.click("closing.cancel", cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
 #[gpui_kit::test]
 fn a_windowless_run_leaves_a_crash_notice_for_the_first_window(cx: &mut TestAppContext) {
     let crash = "2026-01-02T00-00-00.000Z.txt";

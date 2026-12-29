@@ -1411,6 +1411,354 @@ fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn revoked_host_stops_redialing_until_retried_while_off_and_unknown_keep_retrying(
+    cx: &mut TestAppContext,
+) {
+    let _client = crate::boot(cx);
+    let connect = |host: &str| {
+        let dials = Rc::new(Cell::new(0usize));
+        let (tx, rx) = mpsc::unbounded();
+        let count = dials.clone();
+        let remote = cx.update(|cx| {
+            Remote::connect(
+                host.into(),
+                "workspace".into(),
+                move || {
+                    count.set(count.get() + 1);
+                    let (c, h) = Pipe::pair();
+                    tx.unbounded_send(h).unwrap();
+                    std::future::ready(Ok(c))
+                },
+                cx,
+            )
+        });
+        (remote, rx, dials)
+    };
+    let foreground = cx.foreground_executor();
+
+    for (host, access) in [("revoked", Access::Revoked), ("gone", Access::Gone)] {
+        let (remote, mut pipes, dials) = connect(host);
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(async {
+            assert!(matches!(
+                feed.recv().await.unwrap(),
+                Request::Subscribe { .. }
+            ));
+            feed.send(&Welcome::Refused { refused: access })
+                .await
+                .unwrap();
+        });
+        drop(feed);
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Refused(access)));
+        dials.set(0);
+        tick(cx, Duration::from_secs(120));
+        assert_eq!(dials.get(), 0, "{access:?} redialed after Welcome::Refused");
+
+        cx.read(|cx| remote.read(cx).retry());
+        cx.run_until_parked();
+        assert_eq!(dials.get(), 1);
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Connecting));
+        if access == Access::Revoked {
+            let mut feed = foreground.block_test(pipes.next()).unwrap();
+            let live = ticket("boot", 1);
+            foreground.block_test(welcome(&mut feed, &live, snapshot("ok", 1, REPO)));
+            foreground.block_test(async {
+                feed.send(&Frame {
+                    ticket: live,
+                    seq: 1,
+                    body: Body::Refused(Access::Revoked),
+                    invalidations: BTreeSet::new(),
+                    device_changes: Vec::new(),
+                })
+                .await
+                .unwrap();
+            });
+            drop(feed);
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert_eq!(
+                    remote.read(cx).state(),
+                    &LinkState::Refused(Access::Revoked)
+                )
+            });
+            dials.set(0);
+            tick(cx, Duration::from_secs(120));
+            assert_eq!(dials.get(), 0, "revoked host redialed after Body::Refused");
+            cx.read(|cx| remote.read(cx).retry());
+            cx.run_until_parked();
+            assert_eq!(dials.get(), 1);
+            cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting));
+        }
+    }
+
+    for (host, access) in [("off", Access::Off), ("unknown", Access::Unknown)] {
+        let (remote, mut pipes, dials) = connect(host);
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(async {
+            assert!(matches!(
+                feed.recv().await.unwrap(),
+                Request::Subscribe { .. }
+            ));
+            feed.send(&Welcome::Refused { refused: access })
+                .await
+                .unwrap();
+        });
+        drop(feed);
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Refused(access)));
+        dials.set(0);
+        tick(cx, Duration::from_secs(60));
+        assert!(dials.get() >= 1, "{access:?} stopped retrying");
+    }
+}
+
+#[gpui::test]
+fn missions_of_uses_kept_record_when_call_fails_before_feed_drops(cx: &mut TestAppContext) {
+    use detached_core::sessions::ledger::{Line, Record, forget};
+
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    foreground.block_test(welcome(
+        &mut feed,
+        &ticket("boot", 1),
+        snapshot("v", 1, REPO),
+    ));
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let saved = Record {
+        at: 1_700_000_000,
+        lines: vec![Line {
+            id: "m1".into(),
+            workspace: "workspace".into(),
+            name: "Billing".into(),
+            repos: vec!["api".into()],
+            created: 1_700_000_000_000,
+            archived: None,
+            deleted: None,
+            spent: Default::default(),
+        }],
+        kept: false,
+    };
+    let expected = Record {
+        kept: true,
+        ..saved.clone()
+    };
+    cx.read(|cx| saved.keep(crate::core(cx), "host").unwrap());
+
+    // Call pipe breaks before the feed drops.
+    let broken = cx.read(|cx| crate::session::missions_of(&scope, cx));
+    drop(foreground.block_test(pipes.next()).unwrap());
+    assert!(scope.is_connected());
+    assert_eq!(foreground.block_test(broken).unwrap(), expected);
+
+    // Non-link call failure before the feed drops also falls back to the kept record.
+    let failed = cx.read(|cx| crate::session::missions_of(&scope, cx));
+    let mut call = foreground.block_test(pipes.next()).unwrap();
+    foreground.block_test(async {
+        let Request::Start { id, .. } = call.recv().await.unwrap() else {
+            panic!("expected a call");
+        };
+        let reply = serde_json::json!({
+            "id": id,
+            "reply": {"refused": "transport reset"}
+        });
+        call.send(&reply).await.unwrap();
+    });
+    assert!(scope.is_connected());
+    assert_eq!(foreground.block_test(failed).unwrap(), expected);
+
+    // Without a kept record, refusals and broken pipes report their actual reason.
+    cx.read(|cx| forget(crate::core(cx), "host").unwrap());
+    let refused = cx.read(|cx| crate::session::missions_of(&scope, cx));
+    let mut call = foreground.block_test(pipes.next()).unwrap();
+    foreground.block_test(async {
+        let Request::Start { id, .. } = call.recv().await.unwrap() else {
+            panic!("expected a call");
+        };
+        let reply = serde_json::json!({
+            "id": id,
+            "reply": {"refused": "This version of Detached does not do that."}
+        });
+        call.send(&reply).await.unwrap();
+    });
+    let err = foreground.block_test(refused).unwrap_err().to_string();
+    assert!(err.contains("does not do that"), "{err}");
+
+    let broken = cx.read(|cx| crate::session::missions_of(&scope, cx));
+    drop(foreground.block_test(pipes.next()).unwrap());
+    let err = foreground.block_test(broken).unwrap_err().to_string();
+    assert!(!err.contains("Update Detached"), "{err}");
+}
+
+#[gpui::test]
+fn missing_workspace_refuses_new_clients_with_gone_and_keeps_older_behavior(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let extra = sb.state.save_workspace("Extra".into(), None).unwrap();
+    let Sandbox {
+        dir: _host_dir,
+        state,
+    } = sb;
+    let state = Arc::new(state);
+    let mut host = cx.new_app();
+    host.update(|cx| crate::init(state.clone(), cx));
+    crate::wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let foreground = cx.foreground_executor();
+
+    let open_sub = |host: &TestAppContext, workspace: &str, version: Version| {
+        let (mut reader, writer) = Pipe::pair();
+        let server = host.update(|cx| serve_local(cx, writer));
+        let welcome = foreground.block_test(async {
+            reader
+                .send(&Request::Subscribe {
+                    workspace: workspace.into(),
+                    version,
+                })
+                .await
+                .unwrap();
+            reader.recv::<Welcome>().await.unwrap()
+        });
+        (reader, server, welcome)
+    };
+    let old_version = Version {
+        level: 2,
+        ..Version::current()
+    };
+
+    // Subscribed clients get snapshots first; only level >= 3 receives Access::Gone on deletion.
+    let (mut live_new, _serve_new, w_new) = open_sub(&host, &extra, Version::current());
+    let (mut live_old, _serve_old, w_old) = open_sub(&host, &extra, old_version.clone());
+    assert_eq!(w_new, Welcome::Version(Version::current()));
+    assert_eq!(w_old, Welcome::Version(Version::current()));
+    foreground.block_test(async {
+        for pipe in [&mut live_new, &mut live_old] {
+            let snap: Frame = pipe.recv().await.unwrap();
+            assert!(matches!(snap.body, Body::Snapshot(_)));
+            pipe.send(&0u64).await.unwrap();
+        }
+    });
+
+    state.remove_workspace(extra.clone()).unwrap();
+    host.update(crate::settings::refresh);
+    crate::wait_until(&mut host, |cx| {
+        Settings::get(cx).workspaces.iter().all(|w| w.id != extra)
+    });
+    let gone: Frame = foreground.block_test(live_new.recv()).unwrap();
+    assert!(matches!(gone.body, Body::Refused(Access::Gone)));
+    tick(&host, crate::blocking::FRAME);
+    let old_next: Frame = foreground.block_test(live_old.recv()).unwrap();
+    assert!(!matches!(old_next.body, Body::Refused(_)));
+
+    // Subscribing after deletion: level >= 3 gets Access::Gone; level 2 gets Welcome::Version.
+    let (_, _s1, welcome) = open_sub(&host, &extra, Version::current());
+    assert_eq!(
+        welcome,
+        Welcome::Refused {
+            refused: Access::Gone
+        }
+    );
+    let (_, _s2, welcome) = open_sub(&host, &extra, old_version);
+    assert_eq!(welcome, Welcome::Version(Version::current()));
+
+    // A live empty-workspace feed delivers the first created workspace instead of Access::Gone.
+    let empty_sb = Sandbox::new();
+    let Sandbox {
+        dir: _empty_dir,
+        state: empty_state,
+    } = empty_sb;
+    let empty_state = Arc::new(empty_state);
+    let mut empty_host = cx.new_app();
+    empty_host.update(|cx| crate::init(empty_state.clone(), cx));
+    crate::wait_until(&mut empty_host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let (mut live_empty, _s_empty, w_empty) = open_sub(&empty_host, "", Version::current());
+    assert_eq!(w_empty, Welcome::Version(Version::current()));
+    foreground.block_test(async {
+        let snap: Frame = live_empty.recv().await.unwrap();
+        assert!(matches!(snap.body, Body::Snapshot(_)));
+        live_empty.send(&0u64).await.unwrap();
+    });
+    empty_state.save_workspace("First".into(), None).unwrap();
+    empty_host.update(crate::settings::refresh);
+    crate::wait_until(&mut empty_host, |cx| {
+        !Settings::get(cx).workspaces.is_empty()
+    });
+    tick(&empty_host, crate::blocking::FRAME);
+    let next: Frame = foreground.block_test(live_empty.recv()).unwrap();
+    assert!(matches!(next.body, Body::Update(_)));
+    let (_, _s_gone, w_gone) = open_sub(&empty_host, "", Version::current());
+    assert_eq!(
+        w_gone,
+        Welcome::Refused {
+            refused: Access::Gone
+        }
+    );
+}
+
+#[gpui::test]
+fn an_incompatible_host_is_tried_again_after_ten_minutes(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor().clone();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    let older = Version {
+        protocol: Version::current().protocol - 1,
+        ..Version::current()
+    };
+    foreground.block_test(async {
+        assert!(matches!(
+            feed.recv().await.unwrap(),
+            Request::Subscribe { .. }
+        ));
+        feed.send(&Welcome::Version(older.clone())).await.unwrap();
+        assert!(feed.recv::<u64>().await.is_err());
+    });
+    crate::wait_until(cx, |cx| {
+        matches!(remote.read(cx).state(), LinkState::Incompatible { .. })
+    });
+    assert!(pipes.try_recv().is_err());
+
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10 * 60));
+    cx.run_until_parked();
+    let mut retry = pipes
+        .try_recv()
+        .expect("incompatible host should retry periodically");
+    foreground.block_test(async {
+        assert!(matches!(
+            retry.recv().await.unwrap(),
+            Request::Subscribe { .. }
+        ));
+        retry
+            .send(&Welcome::Version(Version::current()))
+            .await
+            .unwrap();
+        retry
+            .send(&Frame {
+                ticket: ticket("updated", 1),
+                seq: 0,
+                body: Body::Snapshot(Box::new(snapshot("updated", 1, REPO))),
+                invalidations: BTreeSet::new(),
+                device_changes: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(retry.recv::<u64>().await.unwrap(), 0);
+    });
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+}
+
+#[gpui::test]
 fn cancel_in_reports_refused_and_unknown_host_cancel(cx: &mut TestAppContext) {
     use crate::activity::{Level, Op};
     use crate::calls::Call;
@@ -1420,7 +1768,7 @@ fn cancel_in_reports_refused_and_unknown_host_cancel(cx: &mut TestAppContext) {
     let foreground = cx.foreground_executor();
     let mut feed = foreground.block_test(pipes.next()).unwrap();
     let mut snap = snapshot("", 1, REPO);
-    snap.rest.ops.push(Op {
+    Arc::make_mut(&mut snap.rest).ops.push(Op {
         id: 7,
         tag: None,
         repo: REPO.into(),

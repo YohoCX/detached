@@ -1,15 +1,18 @@
 //! Another machine as it is seen from here.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use detached_app::remote;
+use detached_core::accounts::store::TokenStore;
 use detached_core::api;
 use detached_core::error::{Error, Result};
 use detached_core::processes;
 use detached_core::state::Cancel;
 use detached_core::update::Install;
 use detached_core::update::testutil::{Server, keys};
-use detached_remote::{OwnedRelay, PathKind, Relays, SecretKey, enrollment_code};
+use detached_remote::{EndpointAddr, OwnedRelay, PathKind, Relays, SecretKey, enrollment_code};
 use gpui_kit::{App, SystemNotificationResponse, Task, VisualTestContext};
 use kernel::remote::NetEndpoint;
 use kernel::update::{HostInstaller, Update, serve_host};
@@ -788,6 +791,134 @@ fn a_page_opened_while_its_machine_is_away_is_read_when_it_is_back() {
         me.has_the_line_again();
         me.sees(words);
         me.sees_no("Home cannot be reached now");
+    }
+}
+
+#[test]
+fn a_local_fault_says_so_instead_of_blaming_the_other_machine() {
+    const LOCKED: &str = "Keychain: locked";
+    struct LockedTokens(Arc<AtomicUsize>);
+    impl TokenStore for LockedTokens {
+        fn get(&self, _: &str) -> Result<Option<String>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(Error::Other(LOCKED.into()))
+        }
+        fn set(&self, _: &str, _: &str) -> Result<()> {
+            Err(Error::Other(LOCKED.into()))
+        }
+        fn delete(&self, _: &str) -> Result<()> {
+            Err(Error::Other(LOCKED.into()))
+        }
+    }
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let me = &mut Person::at(Place::Here, |_| ());
+    let next = me.closes();
+    me.sb.state.tokens = Arc::new(LockedTokens(hits.clone()));
+    me.opens(next);
+    let link = me.cx.update(|_, cx| {
+        remote::install(false, cx);
+        let addr = EndpointAddr::new(SecretKey::generate().public());
+        let link = remote::connect(addr, "ws".into(), cx);
+        remote::register_host("Home".into(), link.clone(), cx);
+        remote::switch_to_host(link.clone(), cx);
+        link
+    });
+    // Wait for the first dial to fail on the locked key store before advancing the virtual clock.
+    common::wait_until(&mut me.cx, |cx| {
+        hits.load(Ordering::SeqCst) > 0 && cx.update(|_, cx| link.read(cx).attempt() >= 1)
+    });
+    me.waits(35);
+    me.sees("Retry now");
+    let look = me.stands_still();
+    assert!(
+        look.times(LOCKED) > 0,
+        "machine page hid local error{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Home is unreachable"), 0, "{}", look.describe());
+    assert_eq!(look.times("awake and online"), 0, "{}", look.describe());
+
+    me.key("secondary-o");
+    me.sees("Home");
+    let look = me.stands_still();
+    assert!(
+        look.times(LOCKED) > 0,
+        "Places hid local error{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Offline"), 0, "{}", look.describe());
+
+    me.key("escape");
+    comes_home(me);
+    me.sees("Home");
+    let look = me.stands_still();
+    assert!(
+        look.times(LOCKED) > 0,
+        "Machines hid local error{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Does not answer"), 0, "{}", look.describe());
+}
+
+#[test]
+fn an_own_relay_that_refuses_shows_why_in_settings() {
+    let url = "https://relay.example.dev/";
+    let refused = "It does not know this computer any more, add it again";
+    let relays = detached_remote::Relays {
+        public: true,
+        owned: vec![detached_remote::OwnedRelay {
+            url: url.parse().unwrap(),
+            id: SecretKey::generate().public(),
+        }],
+    };
+    for place in [Place::Here, Place::OtherMachine] {
+        let me = &mut Person::at(place, |sb| {
+            sb.state.set_block(remote::RELAY_BLOCK, &relays).unwrap();
+        });
+        let serve = |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                let net = move || NetEndpoint {
+                    udp_v4: true,
+                    relay_latencies: [(url.to_owned(), Some(18))].into(),
+                    relay_errors: [(url.to_owned(), refused.to_owned())].into(),
+                    ..NetEndpoint::default()
+                };
+                kernel::remote::serve_info(
+                    move |_| kernel::remote::HostInfo {
+                        network: net(),
+                        ..kernel::remote::HostInfo::default()
+                    },
+                    cx,
+                );
+                kernel::remote::serve_network_check(move |_| Task::ready(Ok(net())), cx);
+            });
+        };
+        match place {
+            Place::Here => serve(me),
+            _ => {
+                me.over_there(serve);
+                me.cx.update(|_, cx| {
+                    remote::set_network_check(
+                        |_| {
+                            Task::ready(Ok(NetEndpoint {
+                                udp_v4: true,
+                                ..NetEndpoint::default()
+                            }))
+                        },
+                        cx,
+                    );
+                    remote::set_direct_check(|_, _| Task::ready(Ok(String::new())), cx);
+                });
+            }
+        }
+        me.key("secondary-,");
+        me.press("Connections");
+        me.press("Network");
+        me.sees(refused);
+        me.press("Check now");
+        me.sees(&format!("18 ms · {refused}"));
+        me.sees_no("18 ms, the fastest");
     }
 }
 

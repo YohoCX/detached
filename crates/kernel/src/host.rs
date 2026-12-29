@@ -252,12 +252,7 @@ pub fn query(cx: &mut App, who: &Identity, query: &str) -> Task<Result<Value>> {
     query_in(cx, who.scope(cx), who, query)
 }
 
-pub(crate) fn query_in(
-    cx: &mut App,
-    scope: ScopeId,
-    who: &Identity,
-    query: &str,
-) -> Task<Result<Value>> {
+pub fn query_in(cx: &mut App, scope: ScopeId, who: &Identity, query: &str) -> Task<Result<Value>> {
     let (who, query) = (who.clone(), query.to_string());
     let loaded = who.session.is_some().then(|| crate::inbox::ready(cx));
     crate::spawn_or(
@@ -456,12 +451,15 @@ fn repo_snaps(
         .collect()
 }
 
-fn session_snaps(cx: &App, who: &Identity) -> Vec<SessionSnap> {
+fn session_snaps(cx: &App, scope: &ScopeId, who: &Identity) -> Vec<SessionSnap> {
     session::all(cx)
         .filter(|_| who.subject.is_none())
         .filter_map(|s| {
             let waiting = Waiting::get(cx).has_ask(s.entity_id());
             let s = s.read(cx);
+            if s.workspace() != scope {
+                return None;
+            }
             if who.workset.is_some() && who.workset != s.who.workset {
                 return None;
             }
@@ -578,7 +576,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         awaiting_repos,
         session_needs_repos,
         current,
-        sessions: session_snaps(cx, who),
+        sessions: session_snaps(cx, scope, who),
         inbox: me
             .and_then(|id| m.saved.inboxes.get(id))
             .cloned()
