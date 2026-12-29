@@ -1,5 +1,7 @@
 //! Workspaces: each with its repositories and those that are only read.
 
+use std::path::Path;
+
 use detached_core::settings::Workspace as Saved;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
@@ -172,6 +174,7 @@ impl Render for Page {
 
         let removed: Vec<_> = (all.iter())
             .flat_map(|ws| ws.excluded_repos.iter().map(move |path| (ws, path)))
+            .filter(|(ws, path)| ws.folders.iter().any(|f| Path::new(path).starts_with(f)))
             .enumerate()
             .map(|(n, (ws, path))| {
                 let (of, scope) = (ws.id.clone(), scope.clone());

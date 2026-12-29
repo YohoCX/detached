@@ -77,7 +77,7 @@ pub fn clone_repo(
         clone::clone(s, url, Path::new(parent), c, progress)
     })?;
     if let Some(id) = &workspace {
-        let repos = s.list_repos(id);
+        let repos = s.include_repo(id.clone(), path.clone())?;
         if repos.iter().any(|r| r.path == path) {
             return Ok((id.clone(), repos));
         }
@@ -104,6 +104,15 @@ pub fn exclude_repo(s: &AppState, workspace: String, path: String) -> Result<Vec
 
 pub fn include_repo(s: &AppState, workspace: String, path: String) -> Result<Vec<RepoInfo>> {
     s.include_repo(workspace, path)
+}
+
+pub fn relocate_repo(
+    s: &AppState,
+    workspace: String,
+    from: String,
+    to: String,
+) -> Result<Vec<RepoInfo>> {
+    s.relocate_repo(workspace, from, to)
 }
 
 pub fn save_workspace(s: &AppState, name: String, from: Option<String>) -> Result<String> {

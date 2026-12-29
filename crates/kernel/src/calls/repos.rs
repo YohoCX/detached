@@ -57,6 +57,10 @@ pub enum WorkspaceEdit {
         workspace: String,
         path: String,
     },
+    Relocate {
+        from: String,
+        to: String,
+    },
     SetReadOnly {
         path: String,
         read_only: bool,
@@ -254,6 +258,7 @@ fn change_workspace(core: &AppState, id: String, edit: WorkspaceEdit) -> Result<
         WorkspaceEdit::RemoveFolder(path) => api::remove_folder(core, id, path)?,
         WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(core, id, path)?,
         WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(core, id, path)?,
+        WorkspaceEdit::Relocate { from, to } => api::relocate_repo(core, id, from, to)?,
         WorkspaceEdit::SetReadOnly { path, read_only } => {
             api::set_repo_read_only(core, id, path, read_only)?
         }

@@ -13,6 +13,10 @@ use crate::state::AppState;
 use crate::store::{self, Kind, RepoStore, Scope};
 use crate::{claude, plugins, proc, trust};
 
+mod index;
+use index::has_links;
+pub use index::{index, selected};
+
 pub const BLOCK: &str = "skills";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAX_SKILL_BYTES: u64 = 8 << 20;
@@ -277,9 +281,7 @@ impl Skills {
         }
         for entry in entries(&path) {
             if entry.1.join("SKILL.md").is_file() {
-                let read = entry.1.canonicalize().map_err(Error::from);
-                let error = read.and_then(|p| store::read(&p, true)).err();
-                let error = error.map(|e| e.to_string());
+                let error = has_links(&entry.1).err().map(|e| e.to_string());
                 self.add(
                     (source, repo.clone(), None),
                     entry,
@@ -302,7 +304,7 @@ impl Skills {
         disabled_set: &BTreeSet<String>,
     ) {
         let copied = !matches!(source, Source::Project | Source::User);
-        if cfg!(windows) && copied && error.is_none() && linked(&path) {
+        if cfg!(windows) && copied && error.is_none() && has_links(&path).unwrap_or(false) {
             error = Some("A link inside: the plugin passes copies on Windows".into());
         }
         let key = skill_key(source, repo.as_deref(), plugin.as_ref(), &name);
@@ -382,12 +384,6 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     all.sort();
     all
-}
-
-fn linked(dir: &Path) -> bool {
-    let read = dir.canonicalize().map_err(Error::from);
-    read.and_then(|p| store::read(&p, true))
-        .is_ok_and(|(_, links)| !links.is_empty())
 }
 
 /// The SKILL.md front matter's `description`.

@@ -426,7 +426,7 @@ fn only_a_plugin_that_tracks_offers_an_issue_on_home() {
     assert_eq!(look.buttons("From an issue"), 0, "{}", look.describe());
     me.press("Settings");
     me.press_tab("Plugins");
-    me.press("Open the Catalog");
+    me.press("Catalog");
     me.press("Choose its folder");
     me.picks_file(me.sb.path("tracks"));
     me.sees("On, 0.1.0, works from its folder");

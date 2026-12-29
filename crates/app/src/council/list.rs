@@ -118,16 +118,17 @@ impl List {
         let scope = Workspace::get(cx).scope().id();
         let live = kernel::council::live::find_in(scope, cx, &repo, &run.task, &run.round);
         let ending = finding::ending(run, rounds.records.get(&at), live.is_some());
+        let name = finding::name_of(rounds, &run.task);
         let found = format!("{}{ago}", finding::result(run.counts(), ending));
         let rounds = kit::fmt::count(n, "round", "rounds");
         let (state, tone) = stands(run, ending);
         let task = run.task.clone();
         list_row(
             SharedString::from(format!("council.task.{task}")),
-            task.clone(),
+            name.clone(),
         )
-        .says(format!("{task} · {rounds} · {found}"))
-        .tip(format!("{task}\n{state} · {rounds}"))
+        .says(format!("{name} · {rounds} · {found}"))
+        .tip(format!("{name}\n{state} · {rounds}"))
         .leading(dot(tone, state))
         .aside(found)
         .picked(shown)

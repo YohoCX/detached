@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use time::{Date, Duration, Month, OffsetDateTime};
 
 use crate::adapters::PROVIDERS;
 use crate::chat_index;
@@ -29,7 +30,7 @@ pub use remote_cache::{CachedReport, load_remote_report, save_remote_report};
 /// Settings block for per-model token prices.
 pub const BLOCK: &str = "usage";
 
-const DAY_MS: i64 = 86_400_000;
+const DAY: i64 = 86_400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,13 +44,22 @@ pub enum Period {
 
 impl Period {
     pub fn bounds(self, now_ms: i64) -> Option<(i64, i64)> {
-        let today = day_start_ms(now_ms);
+        let today = date_of(now_ms);
+        let last = |days: i64| Some(bounds_of(today - Duration::days(days - 1), today));
         match self {
-            Self::Today => Some((today, today + DAY_MS - 1)),
-            Self::Days7 => Some((today - 6 * DAY_MS, today + DAY_MS - 1)),
-            Self::Days30 => Some((today - 29 * DAY_MS, today + DAY_MS - 1)),
+            Self::Today => last(1),
+            Self::Days7 => last(7),
+            Self::Days30 => last(30),
             Self::All => None,
             Self::Custom { start_ms, end_ms } => Some((start_ms.min(end_ms), start_ms.max(end_ms))),
+        }
+    }
+
+    /// The same days for a machine of any time zone.
+    pub fn of_here(self) -> Self {
+        match self.bounds(crate::os::now_ms() as i64) {
+            Some((start_ms, end_ms)) => Self::Custom { start_ms, end_ms },
+            None => self,
         }
     }
 
@@ -60,8 +70,7 @@ impl Period {
         };
         let (d1, d2) = (parse(start)?, parse(end)?);
         let (first, last) = (d1.min(d2), d1.max(d2));
-        let start_ms = first.midnight().assume_utc().unix_timestamp() * 1_000;
-        let end_ms = last.midnight().assume_utc().unix_timestamp() * 1_000 + DAY_MS - 1;
+        let (start_ms, end_ms) = bounds_of(first, last);
         Ok(Self::Custom { start_ms, end_ms })
     }
 
@@ -366,24 +375,23 @@ impl Report {
 
     /// Every day from the first with a turn to the last, those without one too.
     pub fn each_day(&self) -> Vec<DayRow> {
-        let at = |row: Option<&DayRow>| {
-            let day = crate::utc::parse_date(&row?.day)?;
-            Some(day.midnight().assume_utc().unix_timestamp() * 1_000)
-        };
-        let (Some(first), Some(last)) = (at(self.by_day.first()), at(self.by_day.last())) else {
+        let day = |row: Option<&DayRow>| crate::utc::parse_date(&row?.day);
+        let (Some(first), Some(last)) = (day(self.by_day.first()), day(self.by_day.last())) else {
             return vec![];
         };
         let mut rows = self.by_day.iter().peekable();
-        let days = (first..=last).step_by(DAY_MS as usize).map(day_key);
-        days.map(|day| {
-            let spent = rows.next_if(|row| row.day == day).cloned();
-            spent.unwrap_or(DayRow {
-                day,
-                by_provider: BTreeMap::new(),
-                totals: Totals::default(),
+        let days = std::iter::successors(Some(first), |d| d.next_day());
+        days.take_while(|d| *d <= last)
+            .map(|day| {
+                let day = crate::utc::format_date(day);
+                let spent = rows.next_if(|row| row.day == day).cloned();
+                spent.unwrap_or(DayRow {
+                    day,
+                    by_provider: BTreeMap::new(),
+                    totals: Totals::default(),
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 
     pub fn csv(&self, group: GroupBy) -> String {
@@ -624,8 +632,31 @@ fn turn_cost(rec: &TurnRecord, last: &mut HashMap<String, f64>) -> Option<f64> {
     Some(before.filter(|b| cost >= *b).map_or(cost, |b| cost - b))
 }
 
-fn day_start_ms(ms: i64) -> i64 {
-    ms.div_euclid(DAY_MS) * DAY_MS
+/// The day of `ms` by this computer's clock.
+fn date_of(ms: i64) -> Date {
+    let tm = crate::os::local(ms.div_euclid(1_000));
+    let month = Month::January.nth_next(tm.tm_mon as u8);
+    Date::from_calendar_date(tm.tm_year + 1900, month, tm.tm_mday as u8)
+        .unwrap_or(OffsetDateTime::UNIX_EPOCH.date())
+}
+
+/// The first moment of `day`: a day may have 23 or 25 hours, or begin at one o'clock.
+fn day_start_ms(day: Date) -> i64 {
+    let utc = day.midnight().assume_utc().unix_timestamp();
+    let (mut from, mut to) = (utc - DAY, utc + DAY);
+    while from < to {
+        let mid = from.midpoint(to);
+        match date_of(mid * 1_000) < day {
+            true => from = mid + 1,
+            false => to = mid,
+        }
+    }
+    from * 1_000
+}
+
+fn bounds_of(first: Date, last: Date) -> (i64, i64) {
+    let after = last.saturating_add(Duration::DAY);
+    (day_start_ms(first), day_start_ms(after) - 1)
 }
 
 pub fn today_iso() -> String {
@@ -633,10 +664,7 @@ pub fn today_iso() -> String {
 }
 
 fn day_key(ms: i64) -> String {
-    crate::utc::from_millis(ms).map_or_else(
-        || "1970-01-01".into(),
-        |d| crate::utc::format_date(d.date()),
-    )
+    crate::utc::format_date(date_of(ms))
 }
 
 fn short_id(id: &str) -> String {

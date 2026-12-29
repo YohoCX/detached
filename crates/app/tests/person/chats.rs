@@ -16,6 +16,7 @@ fn three(place: Place) -> Person {
         begins(&mut me, repo, &format!("{name}\nfake: say {name} is done"));
         me.hears(&format!("{name} is done"));
     }
+    me.sees("Working 0");
     me
 }
 
@@ -375,10 +376,15 @@ fn alt_and_an_arrow_go_through_missions_and_chats() {
     me.keys_at_once(&["alt-down", "alt-down"]);
     me.hears(last);
 
-    me.press("Working 0");
-    me.sees("Nothing is working");
-    me.key("secondary-2");
+    me.goes_to("First");
+    me.says("Look\nfake: wait gate");
+    me.press("Working 1");
+    me.sees_no("Third");
     me.goes_to("Home");
+    // The menu goes away, and its filter with it.
+    me.key("secondary-2");
+    me.key("alt-down");
+    is_at(me, "First");
     me.key("alt-down");
     is_at(me, "Third");
 }

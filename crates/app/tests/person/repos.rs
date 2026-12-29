@@ -342,6 +342,17 @@ everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     me.sees_no("Removed");
     me.press("api");
     me.sees("Pick a file");
+    me.press_by("New mission here", "More");
+    me.press("Read only");
+    me.sees_no("New mission here");
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Remove from the list");
+    me.press("Put back");
+    me.sees_no("Removed");
+    me.menu_of("api");
+    me.sees("Compare with the main branch");
+    me.sees_no("New mission here");
 });
 
 everywhere!(a_folder_whose_repository_is_gone_says_so, |place| {

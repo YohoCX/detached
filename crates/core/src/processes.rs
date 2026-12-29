@@ -337,6 +337,8 @@ pub fn check(def: &Definition) -> Result<()> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     Line(String),
+    /// A line not ended yet, a question say; the next `Open` or `Line` takes its place.
+    Open(String),
     /// A line matched the readiness pattern; once.
     Ready,
     /// The leader's code, None after a signal; once what it started has ended too, and after the

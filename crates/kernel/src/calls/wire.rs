@@ -420,7 +420,7 @@ impl Call {
     /// The first level of `Version` that knows the call.
     pub(super) fn level(&self) -> u32 {
         match self {
-            Self::Docs { .. } => 2,
+            Self::Docs { .. } | Self::EditWorkspace(WorkspaceEdit::Relocate { .. }) => 2,
             Self::CouncilAction {
                 action: CouncilAction::Seen,
                 ..

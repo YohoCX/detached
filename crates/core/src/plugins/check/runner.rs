@@ -1,14 +1,17 @@
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::super::pipe::RpcCall;
 use super::super::rpc::Daemon;
 use super::super::run::run_with_stdin;
 use super::super::{
-    HOOK_EVENTS, MAX, PluginInbox, PluginNotice, expand_plugin_dir, manifest, other, parse_output,
-    program,
+    HOOK_EVENTS, MAX, Manifest, PluginInbox, PluginNotice, catalog, expand_plugin_dir, manifest,
+    other, parse_output, program,
 };
 use super::{TestEnv, TestOptions, TestReport, test_env};
 use crate::error::{Error, Result};
@@ -43,6 +46,24 @@ pub struct TrackerSmokeReport {
     pub issues: usize,
     pub sample_issue: Option<String>,
     pub boards: usize,
+}
+
+/// What to start for `name`; `{binary}` is downloaded first, as an installed plugin does it.
+pub(super) fn resolve_program(
+    dir: &Path,
+    m: &Manifest,
+    name: &str,
+    path: &OsStr,
+    cancel: &Cancel,
+) -> Result<PathBuf> {
+    if name != "{binary}" {
+        return program(dir, name, path);
+    }
+    let platform = crate::update::platform();
+    let binary = catalog::select_binary(m.binaries())
+        .ok_or_else(|| other(format!("{} has no binary for {platform}", m.name)))?;
+    let path = catalog::binary_path(&crate::store::Tiers::detect()?.data, &binary.sha256)?;
+    catalog::ensure_binary_at(&path, &Mutex::new(()), binary, cancel, None)
 }
 
 pub(super) fn test_hook(
@@ -85,7 +106,7 @@ pub(super) fn test_hook(
     let mut runs = Vec::with_capacity(hooks.len());
     for hook in hooks {
         let spec = proc::Spec {
-            program: program(&dir, &hook.run[0], &path)?,
+            program: resolve_program(&dir, &m, &hook.run[0], &path, cancel)?,
             args: hook.run[1..]
                 .iter()
                 .map(|a| expand_plugin_dir(a, &dir))
@@ -154,7 +175,7 @@ pub(super) fn test_tracker_smoke(
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     let spec = proc::Spec {
-        program: program(&dir, &run[0], &path)?,
+        program: resolve_program(&dir, &m, &run[0], &path, cancel)?,
         args: run[1..]
             .iter()
             .map(|a| expand_plugin_dir(a, &dir))
@@ -200,9 +221,11 @@ fn run_tracker_smoke(
         }
         Ok(())
     };
+    let call =
+        |method, params| daemon.call_with(RpcCall::new(method, params, timeout, cancel), None);
 
     check_cancel()?;
-    let verify = daemon.call("tracker/verify", json!({}), timeout)?;
+    let verify = call("tracker/verify", json!({}))?;
     if verify["ok"].as_bool() != Some(true) {
         let msg = verify["error"]
             .as_str()
@@ -214,7 +237,7 @@ fn run_tracker_smoke(
 
     let op_start = Instant::now();
     check_cancel()?;
-    let raw_projects = daemon.call("tracker/projects", json!({}), timeout)?;
+    let raw_projects = call("tracker/projects", json!({}))?;
     let projects_val = raw_projects
         .get("projects")
         .filter(|v| v.is_array())
@@ -224,17 +247,14 @@ fn run_tracker_smoke(
         .map_err(|e| other(format!("tracker/projects: invalid response: {e}")))?;
 
     check_cancel()?;
-    let raw_search = daemon.call(
-        "tracker/search",
-        json!({"query": "", "cursor": null, "limit": 10}),
-        timeout,
-    )?;
+    let search = json!({"query": "", "cursor": null, "limit": 10});
+    let raw_search = call("tracker/search", search)?;
     let page: SearchPage = serde_json::from_value(raw_search)
         .map_err(|e| other(format!("tracker/search: invalid response: {e}")))?;
 
     let sample_issue = if let Some(first) = page.issues.first() {
         check_cancel()?;
-        let raw_issue = daemon.call("tracker/issue", json!({"key": first.key}), timeout)?;
+        let raw_issue = call("tracker/issue", json!({"key": first.key}))?;
         let detail: IssueDetail = serde_json::from_value(raw_issue)
             .map_err(|e| other(format!("tracker/issue: invalid response: {e}")))?;
         if detail.issue.key != first.key {
@@ -250,7 +270,7 @@ fn run_tracker_smoke(
 
     check_cancel()?;
     let project_key = projects.first().map(|p| p.key.as_str());
-    let raw_boards = daemon.call("tracker/boards", json!({"project": project_key}), timeout)?;
+    let raw_boards = call("tracker/boards", json!({"project": project_key}))?;
     let boards_val = raw_boards
         .get("boards")
         .filter(|v| v.is_array())
