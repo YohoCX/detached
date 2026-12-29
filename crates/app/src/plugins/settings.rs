@@ -13,7 +13,7 @@ use detached_core::plugins::catalog::{Catalog, Version};
 use detached_core::plugins::{GitUpdate, Plugin, Scope, Secret, mcp::ToolInfo};
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, IntoElement,
-    ParentElement, PathPromptOptions, Render, Subscription, WeakEntity, Window,
+    ParentElement, PathPromptOptions, Render, Subscription, Task, WeakEntity, Window,
 };
 use kernel::activity::{Level, Notice, ToastAction};
 use kernel::calls::Scope as Route;
@@ -59,6 +59,7 @@ fn page_here(shows: Shows, window: &mut Window, cx: &mut App) -> Entity<Page> {
             open: HashSet::new(),
             into_all: true,
             catalog_loading: false,
+            _stored: None,
             catalog_error: None,
             texts: HashMap::new(),
             shows,
@@ -145,6 +146,8 @@ struct Page {
     /// A new one works in every workspace, not in this alone.
     into_all: bool,
     catalog_loading: bool,
+    /// Reads the stored catalog, until a newer one is loaded.
+    _stored: Option<Task<()>>,
     catalog_error: Option<String>,
     texts: HashMap<SettingKey, Text>,
     shows: Shows,
@@ -619,15 +622,14 @@ impl Page {
     /// Takes the catalog that was read last, on this page or the other.
     fn read_catalog(&mut self, cx: &mut Context<Self>) {
         let stored = self.scope.plugin_catalog(cx, false);
-        kernel::spawn_entity(cx, async move |page, cx| {
+        self._stored = Some(kernel::spawn_entity(cx, async move |page, cx| {
             if let Ok(Some(cat)) = stored.await {
                 _ = page.update(cx, |p, cx| {
-                    p.catalog.get_or_insert(cat);
+                    p.catalog = Some(cat);
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
@@ -643,7 +645,7 @@ impl Page {
                 p.catalog_loading = false;
                 match done {
                     Ok(cat) => {
-                        p.catalog = cat;
+                        (p.catalog, p._stored) = (cat, None);
                         p.list.refresh(cx);
                     }
                     Err(e) => p.catalog_error = Some(e.to_string()),
