@@ -5,13 +5,14 @@ use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
+use kernel::resource::Known;
 use kit::basis::{Icon, code, column, divider, row, scroll, tiny};
 use kit::controls::{Menu, button, icon_button, item, menu, tag, tip};
 use kit::patterns::{ListRow, empty, list_row};
 use kit::tokens::{height, space};
 use kit::{Tone, colors};
 
-use super::{JiraView, tagged};
+use super::{JiraView, stale_error, tagged};
 use crate::jira::board::initials;
 use crate::jira::{
     ask_agent_for_issue, copy_issue_key, create_branch_for_issue, open_in_browser,
@@ -232,24 +233,23 @@ impl JiraView {
         let Some((search, _)) = &self.search else {
             return div().flex_1().into_any_element();
         };
-        let (page, error, loading) = {
-            let state = search.read(cx);
-            (state.value.clone(), state.error.clone(), state.loading())
+        let state = match search.read(cx).known() {
+            Known::Reading => Ok(None),
+            Known::Failed(err) => Err(err.to_owned()),
+            Known::Is(page, why) => Ok(Some((page.clone(), why.map(str::to_owned)))),
         };
-        if page.is_none() && loading {
-            return empty("Loading issues…")
-                .id("jira.loading")
-                .into_any_element();
-        }
-        if let Some(err) = error
-            && page.is_none()
-        {
-            let retry = button("jira.retry", "Try again")
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-            return empty(err).id("jira.error").button(retry).into_any_element();
-        }
-        let Some(page) = page else {
-            return div().flex_1().into_any_element();
+        let (page, stale) = match state {
+            Ok(None) => {
+                return empty("Loading issues…")
+                    .id("jira.loading")
+                    .into_any_element();
+            }
+            Err(err) => {
+                let retry = button("jira.retry", "Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+                return empty(err).id("jira.error").button(retry).into_any_element();
+            }
+            Ok(Some(pair)) => pair,
         };
         let selected = self.selected_key.as_deref();
         let count = page.issues.len();
@@ -263,7 +263,18 @@ impl JiraView {
                 .child(row)
         });
         let Some(first) = rows.next() else {
-            return empty("No issues found").id("jira.none").into_any_element();
+            let none = empty("No issues found").id("jira.none").into_any_element();
+            return match stale {
+                Some(err) => column()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .gap_0()
+                    .child(stale_error("jira.list.stale", err))
+                    .child(none)
+                    .into_any_element(),
+                None => none,
+            };
         };
         let rows = scroll("jira.list", first)
             .track(&self.list_scroll)
@@ -274,6 +285,7 @@ impl JiraView {
             .w_full()
             .min_h_0()
             .gap_0()
+            .children(stale.map(|e| stale_error("jira.list.stale", e)))
             .child(rows)
             .children(pager)
             .into_any_element()

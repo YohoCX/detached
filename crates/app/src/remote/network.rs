@@ -284,19 +284,32 @@ impl Network {
     fn access(&self, name: &str, writes: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let devices = self.devices(cx);
         let on = devices.as_ref().is_some_and(|d| d.enabled);
-        let known = devices.as_ref().map_or(0, |d| d.paired.len());
-        let line = match (on, known) {
-            (true, 0) => "On. None has connected yet".into(),
-            (true, n) => format!("On. {} may connect", computers(n)),
-            (false, 0) => "Off. A new one needs a code and the same four words".into(),
-            (false, n) => format!("Off. {} could connect before", computers(n)),
+        let reading = match self.host(cx) {
+            None => self.busy,
+            Some(host) => {
+                self.fault.is_none()
+                    && matches!(
+                        host.state,
+                        LinkState::Online | LinkState::Connecting | LinkState::Reconnecting
+                    )
+            }
+        };
+        let line = match devices.as_ref() {
+            Some(d) => match (d.enabled, d.paired.len()) {
+                (true, 0) => "On. None has connected yet".into(),
+                (true, n) => format!("On. {} may connect", computers(n)),
+                (false, 0) => "Off. A new one needs a code and the same four words".into(),
+                (false, n) => format!("Off. {} could connect before", computers(n)),
+            },
+            None if reading => "Reading…".into(),
+            None => "Could not be read".into(),
         };
         let row = setting("network.access.row", "Let other computers in")
             .says("network.access.state", line)
             .control(
                 toggle("network.access", "Let other computers in")
                     .on(on)
-                    .disabled(!writes)
+                    .disabled(!writes || devices.is_none())
                     .on_change(cx.processor(|this, on, _, cx| this.ask_access(on, cx))),
             );
         let mine = self.host(cx).is_some();

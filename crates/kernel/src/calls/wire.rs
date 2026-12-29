@@ -248,6 +248,11 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<u64>,
     },
+    GateLog {
+        repo: String,
+        id: String,
+        offset: u64,
+    },
     Ports,
     Sessions {
         workspace: String,
@@ -441,6 +446,7 @@ impl Call {
     /// The first level of `Version` that knows the call.
     pub(crate) fn level(&self) -> u32 {
         match self {
+            Self::GateLog { .. } => 3,
             Self::FileStamps { .. }
             | Self::Docs { .. }
             | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
@@ -513,6 +519,7 @@ impl Call {
                 | Self::ProcessDefinitions { .. }
                 | Self::CheckScripts { .. }
                 | Self::ProcessLog { .. }
+                | Self::GateLog { .. }
                 | Self::Ports
                 | Self::Sessions { .. }
                 | Self::ReadSharing { .. }
@@ -703,6 +710,7 @@ pub(crate) enum Reply {
     WorktreeEdited(String),
     Workset(WorksetReply),
     AcceptanceRows(Vec<detached_core::sessions::acceptance::Row>),
+    GateLog(detached_core::processes::gate::LogPage),
     Limits(detached_core::limits::Snapshot),
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),

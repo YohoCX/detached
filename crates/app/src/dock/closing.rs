@@ -21,6 +21,9 @@ use super::{
 };
 
 pub fn close_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
+    if let Some(why) = tab.read(cx).close_blocked(cx) {
+        return kernel::activity::say(format!("Cannot close tab: {why}"), true, cx);
+    }
     if tab.read(cx).closable(cx)
         && let Some(area) = current_area(cx)
     {
@@ -339,6 +342,31 @@ pub fn confirm_restart(
                             })
                             .ok();
                     });
+                }
+            })
+            .detach();
+        },
+        window,
+        cx,
+    );
+}
+
+/// Like `confirm_restart`, when a service manager stops the app itself.
+pub(crate) fn confirm_host_restart(
+    run: impl FnOnce(&mut Window, &mut App) -> Task<bool> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let tabs = unsaved_tabs(cx);
+    let discard = tabs.clone();
+    panes::confirm_unsaved(
+        tabs,
+        move |discarded, w, cx| {
+            let done = run(w, cx);
+            kernel::spawn(cx, async move |cx| {
+                if done.await && discarded {
+                    let tasks = cx.update(|cx| discard_tabs(&discard, cx));
+                    futures::future::join_all(tasks).await;
                 }
             })
             .detach();

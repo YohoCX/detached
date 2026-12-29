@@ -30,6 +30,17 @@ use crate::update;
 use crate::workset::load;
 use crate::workspace::Workspace;
 
+impl Call {
+    /// Whether this call asks an external server and belongs in the bounded asks lane.
+    pub(super) fn asks(&self) -> bool {
+        match self {
+            Self::Forge { read, .. } => read.asks(),
+            Self::JiraRead(read) => !matches!(read, jira::JiraRead::Sources),
+            _ => false,
+        }
+    }
+}
+
 /// Begins at once what changes only the app's own settings, so the quit waits for it. Another call comes back.
 pub(super) fn keep(
     call: Call,
@@ -463,6 +474,13 @@ fn dispatch_workspace_read(ctx: &ReadCtx, sessions: Vec<Workset>, call: Call) ->
         Call::CheckScripts { repo } => {
             detached_core::processes::scripts::candidates(repo.as_ref()).map(Reply::CheckScripts)
         }
+        Call::GateLog { repo, id, offset } => detached_core::processes::gate::owner_log(
+            core,
+            (workspace.as_str(), Path::new(&repo)),
+            &id,
+            offset,
+        )
+        .map(Reply::GateLog),
         Call::ReadSharing { repo } => crate::sharing::read(core, &repo).map(Reply::Sharing),
         Call::WorkHistory => {
             detached_core::sessions::finish::list(core, workspace).map(Reply::WorkHistory)
@@ -547,7 +565,7 @@ pub(super) fn dispatch(
         id,
         cancel,
     };
-    let ask = matches!(&call, Call::Forge { read, .. } if read.asks());
+    let ask = call.asks();
     let done = blocking::run_as(cx, ask, move || {
         let result = if ctx.cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)

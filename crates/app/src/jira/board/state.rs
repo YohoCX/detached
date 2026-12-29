@@ -8,7 +8,7 @@ use kernel::calls::JiraBoards;
 use kernel::forge as kernel_forge;
 use kernel::jira as kernel_jira;
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
@@ -52,11 +52,7 @@ pub(in super::super) struct BoardState {
 
 impl BoardState {
     pub(in super::super) fn new(window: &mut Window, cx: &mut Context<JiraView>) -> Self {
-        let filter_input = cx.new(|cx| {
-            FieldState::new(window, cx)
-                .placeholder("Filter cards")
-                .clean_on_escape()
-        });
+        let filter_input = cx.new(|cx| FieldState::new(window, cx).placeholder("Filter cards"));
         let own = OwnCommits::global(cx);
         let _filter_sub = Subscription::join(
             cx.subscribe(&filter_input, |_, _, e: &FieldEvent, cx| {
@@ -187,12 +183,29 @@ impl JiraView {
             .and_then(|b| b.me.clone())
     }
 
+    pub(super) fn current_user_reason(&self, cx: &App) -> Option<String> {
+        let Some((boards, _)) = &self.board.boards else {
+            return Some("Reading who you are…".into());
+        };
+        match boards.read(cx).known() {
+            Known::Reading => Some("Reading who you are…".into()),
+            Known::Failed(why) => Some(why.to_owned()),
+            Known::Is(b, _) if b.me.is_some() => None,
+            Known::Is(b, _) => Some(
+                b.me_error
+                    .clone()
+                    .unwrap_or_else(|| "It is not known who you are here".into()),
+            ),
+        }
+    }
+
     pub(super) fn pick_and_watch_board(&mut self, cx: &mut Context<Self>) {
         let Some((boards_res, _)) = &self.board.boards else {
             return;
         };
         let state = boards_res.read(cx);
-        if state.value.is_none() && state.loading() {
+        if state.value.is_none() {
+            cx.notify();
             return;
         }
         let raw_boards = state
@@ -330,13 +343,11 @@ impl JiraView {
             return false;
         }
         if self.board.only_mine {
-            let Some(me) = self.current_user(cx) else {
-                return false;
-            };
-            if !issue
-                .assignee
-                .as_deref()
-                .is_some_and(|a| a.eq_ignore_ascii_case(&me))
+            if let Some(me) = self.current_user(cx)
+                && !issue
+                    .assignee
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&me))
             {
                 return false;
             }

@@ -1,21 +1,40 @@
 //! What the next step's button and its menu do.
 
+use detached_core::backend::push_output_tail;
 use detached_core::error::Result;
+use detached_core::processes::gate::Status as GateStatus;
 use detached_core::sessions::acceptance::{Action, Row, Selection};
-use detached_core::types::{PipelineAction, PipelineStatus};
-use gpui_kit::{App, Task, Window};
+use detached_core::types::{PipelineAction, PipelineStatus, Project};
+use gpui_kit::{App, AsyncApp, Task, WeakEntity, Window};
 use kernel::activity;
-use kernel::calls::ForgeEdit;
+use kernel::calls::{ForgeEdit, Scope};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use super::super::tell::tell;
+use super::Mission;
 use super::facts;
 use super::facts::{Facts, RepoFacts, set};
 use crate::{panel, settings};
 
 /// What of the logs of failed checks the agent gets.
 const LOG_TAIL: usize = 12_000;
+const MAX_JOB_PAGES: usize = 32;
+const MAX_GATE_PAGES: usize = 256;
+
+enum LogSource {
+    Job {
+        repo: String,
+        project: Project,
+        id: u64,
+    },
+    Gate {
+        repo: String,
+        id: String,
+    },
+    Inline(String),
+    None,
+}
 
 /// The end of `log`, from the start of a line.
 fn tail(log: &str, most: usize) -> &str {
@@ -30,12 +49,50 @@ fn tail(log: &str, most: usize) -> &str {
     rest.split_once('\n').map_or(rest, |(_, rest)| rest)
 }
 
-fn fix_prompt(job: &str, repo: &str, log: &str) -> String {
-    let ask = format!("The check `{job}` failed in {repo}. Find out why, repair it and push.");
+fn fix_prompt(job: &str, repo: &str, log: &str, push: bool) -> String {
+    let ask = match push {
+        true => format!("The check `{job}` failed in {repo}. Find out why, repair it and push."),
+        false => format!("The check `{job}` failed in {repo}. Find out why and repair it."),
+    };
     match log.trim() {
         "" => ask,
         log => format!("{ask}\n\nThe end of its log:\n\n```\n{log}\n```"),
     }
+}
+
+async fn fetch_log(scope: &Scope, source: LogSource, cx: &mut AsyncApp) -> Result<String> {
+    let mut raw = String::new();
+    match source {
+        LogSource::None => return Ok(raw),
+        LogSource::Inline(text) => raw = text,
+        LogSource::Job { repo, project, id } => {
+            let mut offset = 0;
+            for _ in 0..MAX_JOB_PAGES {
+                let chunk = cx
+                    .update(|cx| scope.job_log(cx, repo.clone(), project.clone(), id, offset))
+                    .await?;
+                push_output_tail(&mut raw, &chunk.text);
+                if !chunk.more || chunk.next <= offset {
+                    break;
+                }
+                offset = chunk.next;
+            }
+        }
+        LogSource::Gate { repo, id } => {
+            let mut offset = 0;
+            for _ in 0..MAX_GATE_PAGES {
+                let page = cx
+                    .update(|cx| scope.gate_log(cx, repo.clone(), id.clone(), offset))
+                    .await?;
+                push_output_tail(&mut raw, &page.text);
+                match page.next_offset {
+                    Some(next) if next > offset => offset = next,
+                    _ => break,
+                }
+            }
+        }
+    }
+    Ok(detached_core::ansi::strip(&raw))
 }
 
 /// Runs `done` and says when it failed.
@@ -72,40 +129,80 @@ pub(in crate::sessions) fn can_run_check(row: &Row, cx: &App) -> bool {
 }
 
 /// Gives the agent every check that failed in `repos`, with the end of its log.
-pub(super) fn fix(repos: &[&RepoFacts], cx: &App) {
+pub(super) fn fix(
+    mission: WeakEntity<Mission>,
+    facts: &Facts,
+    repos: &[&RepoFacts],
+    cx: &App,
+) -> bool {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
     let of = (scope.id().clone(), w.session_id().to_owned());
     let mut failed = Vec::new();
     for repo in repos {
+        let before = failed.len();
         let checks = repo.checks(cx).into_iter();
         let checks =
             checks.filter(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
-        let before = failed.len();
         failed.extend(checks.map(|c| {
-            let project = c.run.project.clone();
-            let log = (!c.job.downstream)
-                .then(|| scope.job_log(cx, repo.path.clone(), project, c.job.id, 0));
-            (c.job.name.clone(), repo.name.clone(), log)
+            let source = match c.job.downstream {
+                true => LogSource::None,
+                false => LogSource::Job {
+                    repo: repo.path.clone(),
+                    project: c.run.project.clone(),
+                    id: c.job.id,
+                },
+            };
+            (c.job.name.clone(), repo.name.clone(), true, source)
         }));
+        if let Some(row) = facts.row(&repo.path, cx)
+            && let Ok(GateStatus::Failed(summary)) = &row.gate
+        {
+            let source = match &row.gate_log {
+                Some(id) => LogSource::Gate {
+                    repo: repo.path.clone(),
+                    id: id.clone(),
+                },
+                None => LogSource::Inline(summary.clone()),
+            };
+            failed.push((
+                "Repository's check".to_owned(),
+                repo.name.clone(),
+                repo.mr(cx).is_some(),
+                source,
+            ));
+        }
         if failed.len() == before {
-            failed.push(("pipeline".to_owned(), repo.name.clone(), None));
+            failed.push((
+                "pipeline".to_owned(),
+                repo.name.clone(),
+                true,
+                LogSource::None,
+            ));
         }
     }
     if failed.is_empty() {
-        return;
+        return false;
     }
     kernel::spawn(cx, async move |cx| {
         let most = LOG_TAIL / failed.len();
         let mut asks = Vec::new();
-        for (job, repo, log) in failed {
-            let log = match log {
-                Some(log) => log.await.map(|log| log.text).unwrap_or_default(),
-                None => String::new(),
+        for (job, repo, push, source) in failed {
+            let log = match fetch_log(&scope, source, cx).await {
+                Ok(log) => log,
+                Err(error) => {
+                    cx.update(|cx| {
+                        let _ = mission.update(cx, |m, cx| m.clear_fixing(&of, cx));
+                        let why = format!("Could not read the log of {job} in {repo}: {error}");
+                        activity::say(why, true, cx);
+                    });
+                    return;
+                }
             };
-            asks.push(fix_prompt(&job, &repo, tail(&log, most)));
+            asks.push(fix_prompt(&job, &repo, tail(&log, most), push));
         }
         cx.update(|cx| {
+            let _ = mission.update(cx, |m, cx| m.clear_fixing(&of, cx));
             let w = Workspace::get(cx);
             if (w.scope().id(), w.session_id()) == (&of.0, of.1.as_str()) {
                 tell(asks.join("\n\n"), cx).detach();
@@ -113,6 +210,7 @@ pub(super) fn fix(repos: &[&RepoFacts], cx: &App) {
         });
     })
     .detach();
+    true
 }
 
 /// Asks the agent to bring the target branch in.
@@ -173,10 +271,16 @@ mod tests {
 
     #[test]
     fn the_agent_gets_the_end_of_the_log() {
-        let short = fix_prompt("lint", "web", "error: unused\n");
-        assert!(short.starts_with("The check `lint` failed in web."));
+        let short = fix_prompt("lint", "web", "error: unused\n", true);
+        assert!(
+            short.starts_with("The check `lint` failed in web. Find out why, repair it and push.")
+        );
         assert!(short.ends_with("```\nerror: unused\n```"));
-        assert!(!fix_prompt("lint", "web", " \n").contains("log"));
+        let local = fix_prompt("Repository's check", "api", "error: bad\n", false);
+        assert!(local.starts_with(
+            "The check `Repository's check` failed in api. Find out why and repair it."
+        ));
+        assert!(!fix_prompt("lint", "web", " \n", true).contains("log"));
         let long: String = (0..5000).map(|n| format!("line {n} ы\n")).collect();
         let end = tail(&long, LOG_TAIL);
         assert!(end.len() <= LOG_TAIL && end.starts_with("line "));

@@ -19,9 +19,9 @@ impl Sheet {
             )),
             Manage::Resume(_) => {
                 let gone = |m: &&Member| !m.state.usable() && m.stage != Stage::Pending;
-                d.children(m.set.members.iter().filter(gone).map(|m| {
-                    let name = Workspace::get(cx).name_of(&m.repo);
-                    let branch = m.branch.as_deref().unwrap_or("its branch");
+                d.children(m.set.members.iter().filter(gone).map(|member| {
+                    let name = Workspace::get(cx).name_of_in(m.scope.id(), &member.repo);
+                    let branch = member.branch.as_deref().unwrap_or("its branch");
                     quiet(format!("{name}: its worktree is made again from {branch}."))
                 }))
             }

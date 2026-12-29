@@ -102,9 +102,13 @@ impl Updates {
     }
     fn version(&self, cx: &Context<Self>) -> Setting {
         let u = Update::global(cx).read(cx);
-        let (packaged, state) = (u.install.as_ref().is_some_and(Install::packaged), &u.state);
+        let packaged = u.install.as_ref().is_some_and(Install::packaged);
+        let manual = !u.can_update_in_place();
+        let installed = u.installed.as_deref().filter(|_| packaged);
+        let state = &u.state;
         let failed = matches!(state, State::Failed(_));
         let offered = u.release.is_some() && (failed || *state == State::Offered);
+        let ready = *state == State::Ready || installed.is_some();
         let act = |id, label, f: fn(&mut Update, &mut Context<Update>)| {
             button(id, label).on_click(move |_, _, cx| Update::global(cx).update(cx, f))
         };
@@ -117,13 +121,13 @@ impl Updates {
             cx.notify();
         };
         let mut acts: Vec<Button> = vec![];
-        if offered && !packaged {
+        if offered && !manual {
             acts.push(act("settings.update.download", "Download", Update::download).main());
         }
         if matches!(state, State::Downloading { .. }) {
             acts.push(act("settings.update.cancel", "Cancel", |u, _| u.cancel()));
         }
-        if *state == State::Ready {
+        if ready {
             acts.push(
                 button("settings.update.restart", "Restart now")
                     .main()
@@ -131,7 +135,7 @@ impl Updates {
                     .on_click(cx.listener(move |this, _, w, cx| ask(this, w, cx))),
             );
         }
-        if packaged {
+        if (packaged || (manual && u.release.is_some())) && installed.is_none() {
             acts.push(
                 button("settings.update.releases", "Open releases page")
                     .on_click(|_, _, cx| crate::util::open_link(&format!("{RELEASES}/latest"), cx)),
@@ -143,16 +147,26 @@ impl Updates {
             );
         }
         let newer = u.release.as_ref().map(|r| r.version.to_string());
-        let says = status(u.install.as_ref(), state, &newer.unwrap_or_default());
+        let says = match installed {
+            Some(v) => format!("Detached {v} is installed. Restart to use it."),
+            None => status(
+                u.install.as_ref(),
+                u.writable,
+                state,
+                &newer.unwrap_or_default(),
+            ),
+        };
         let name = format!("Detached {}", u.feed.version);
         let row = setting("settings.update.version", name)
             .says("settings.update.state", says)
-            .when(failed, |r| r.tone(Tone::Bad));
+            .when(failed && installed.is_none(), |r| r.tone(Tone::Bad));
         acts.into_iter().fold(row, Setting::control)
     }
 
     fn warning(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let ready = Update::global(cx).read(cx).state == State::Ready;
+        let u = Update::global(cx).read(cx);
+        let ready = u.state == State::Ready
+            || u.installed.is_some() && u.install.as_ref().is_some_and(Install::packaged);
         let live = self.warning.as_ref().filter(|_| ready)?;
         let text = format!("Restarting ends {}.", live.join(", "));
         let answer = |id: &'static str, label: &'static str, go: bool| {
@@ -214,7 +228,7 @@ fn machines() -> Setting {
 }
 
 /// What the page says the updater is doing with version `v`.
-fn status(install: Option<&Install>, state: &State, v: &str) -> String {
+fn status(install: Option<&Install>, writable: bool, state: &State, v: &str) -> String {
     match (install, state) {
         (None, _) => "Updates are off: this build was not installed from a release package.".into(),
         (_, State::Idle) => "Not checked yet".into(),
@@ -223,6 +237,12 @@ fn status(install: Option<&Install>, state: &State, v: &str) -> String {
         (Some(i), State::Offered) if i.packaged() => {
             format!("Detached {v} is out. The package manager updates it.")
         }
+        (Some(Install::Mac(_)), State::Offered) if !writable => format!(
+            "Detached {v} is out, but its folder cannot be written to. Move Detached to Applications, or ask an administrator."
+        ),
+        (Some(_), State::Offered) if !writable => format!(
+            "Detached {v} is out, but its folder cannot be written to. Move it to a writable folder, or ask an administrator."
+        ),
         (_, State::Offered) => format!("Detached {v} is available."),
         (_, s @ State::Downloading { received, .. }) => match s.percent() {
             Some(p) => format!("Downloading {v}: {p}%"),
@@ -302,13 +322,31 @@ mod tests {
             (State::Installing, "Installing 9.9.9…"),
             (State::Failed("No space left".into()), "No space left"),
         ] {
-            assert_eq!(status(Some(&Install::Windows), &state, "9.9.9"), says);
+            assert_eq!(status(Some(&Install::Windows), true, &state, "9.9.9"), says);
         }
         for install in [Install::Deb, Install::Rpm] {
             assert_eq!(
-                status(Some(&install), &State::Offered, "9.9.9"),
+                status(Some(&install), false, &State::Offered, "9.9.9"),
                 "Detached 9.9.9 is out. The package manager updates it."
             );
         }
+        assert_eq!(
+            status(
+                Some(&Install::Mac("/Volumes/Detached/Detached.app".into())),
+                false,
+                &State::Offered,
+                "9.9.9"
+            ),
+            "Detached 9.9.9 is out, but its folder cannot be written to. Move Detached to Applications, or ask an administrator."
+        );
+        assert_eq!(
+            status(
+                Some(&Install::AppImage("/opt/Detached.AppImage".into())),
+                false,
+                &State::Offered,
+                "9.9.9"
+            ),
+            "Detached 9.9.9 is out, but its folder cannot be written to. Move it to a writable folder, or ask an administrator."
+        );
     }
 }

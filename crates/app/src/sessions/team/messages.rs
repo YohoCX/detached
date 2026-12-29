@@ -2,8 +2,11 @@
 
 use std::collections::HashSet;
 
+use detached_core::inbox::Message;
+use detached_core::sessions::tasks::List as TasksList;
 use gpui_kit::{App, Context};
 use kernel::inbox::{DETACHED, Messages, View, workers};
+use kernel::workset::{agents, tasks as workset_tasks};
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::Icon;
@@ -15,6 +18,7 @@ use super::{CardKind, Team, cards, display_name};
 use crate::{chat, util};
 
 const LAST: usize = 8;
+const PER_INBOX: usize = 2;
 
 /// The mission's chats and workers, with those who write to them.
 fn members(inbox: &View, cx: &App) -> Vec<String> {
@@ -41,7 +45,43 @@ fn members(inbox: &View, cx: &App) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn rows(open: &HashSet<(String, String)>, cx: &Context<Team>) -> Vec<ListRow> {
+fn pick<'a>(inboxes: &[(&'a String, &'a [Message])]) -> Vec<(&'a String, &'a Message)> {
+    let mut dated: Vec<_> = inboxes
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (to, msgs))| {
+            msgs.iter()
+                .enumerate()
+                .filter_map(move |(j, m)| Some((m.at?, j, i, *to, m)))
+        })
+        .collect();
+    dated.sort_by_key(|d| std::cmp::Reverse((d.0, d.1, d.2)));
+    let mut out: Vec<_> = dated
+        .into_iter()
+        .take(LAST)
+        .map(|(.., to, m)| (to, m))
+        .collect();
+    if out.len() < LAST {
+        for step in 0..PER_INBOX {
+            for (to, msgs) in inboxes {
+                if out.len() >= LAST {
+                    break;
+                }
+                let mut undated = msgs.iter().rev().filter(|m| m.at.is_none());
+                if let Some(m) = undated.nth(step) {
+                    out.push((*to, m));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn rows(
+    open: &HashSet<(String, String)>,
+    tasks: Option<&TasksList>,
+    cx: &Context<Team>,
+) -> Vec<ListRow> {
     let w = Workspace::get(cx);
     let Some(inbox) = Messages::in_scope(w.scope().id(), cx) else {
         return vec![];
@@ -49,17 +89,20 @@ pub(super) fn rows(open: &HashSet<(String, String)>, cx: &Context<Team>) -> Vec<
     let members = members(inbox, cx);
     let mut workers = cards(cx);
     workers.retain(|card| card.kind == CardKind::Worker);
-    let name = |id: &str| match workers.iter().find(|card| card.key == id) {
-        _ if id == DETACHED => "Detached".into(),
-        Some(card) => display_name(card, None, cx),
-        None => chat::name_of(id, cx),
+    let name = |id: &str| {
+        if id == DETACHED {
+            return "Detached".into();
+        }
+        if let Some(card) = workers.iter().find(|card| card.key == id) {
+            return display_name(card, tasks, cx);
+        }
+        if let Some(task) = tasks.and_then(|list| workset_tasks::of(list, id)) {
+            return agents::name(Some(&task.title), None, None);
+        }
+        chat::name_of(id, cx)
     };
-    let mut told: Vec<_> = members
-        .iter()
-        .flat_map(|to| inbox.inbox(to).iter().map(move |m| (to, m)))
-        .collect();
-    let old = told.len().saturating_sub(LAST);
-    let told = told.drain(old..).rev().enumerate().map(|(i, (to, m))| {
+    let inboxes: Vec<_> = members.iter().map(|to| (to, inbox.inbox(to))).collect();
+    let told = pick(&inboxes).into_iter().enumerate().map(|(i, (to, m))| {
         let (tone, word) = match m.read {
             true => (Tone::Dim, "Read"),
             false => (Tone::Waits, "Not read yet"),
@@ -118,6 +161,16 @@ fn short_ids(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use detached_core::inbox::Message;
+
+    use super::pick;
+
+    fn msg(id: &str, at: Option<i64>) -> Message {
+        let mut m = Message::new(id.into(), "from".into(), id.into());
+        m.at = at;
+        m
+    }
+
     #[test]
     fn short_ids_cut_hex_ids_and_uuids_but_not_numbers_or_words() {
         let text = "sha 0123456789abcdef0123, plan 3f2a9c1e-7b4d-4e8a-9f00-1234567890ab; \
@@ -126,5 +179,29 @@ mod tests {
             super::short_ids(text),
             "sha 01234567, plan 3f2a9c1e; id 123456789012345 x0123456789abcdef deadbeefcafe_x abc."
         );
+    }
+
+    #[test]
+    fn pick_orders_by_time_and_caps_undated_inboxes() {
+        let lead = "lead".to_owned();
+        let worker = "worker".to_owned();
+        let lead_msgs = vec![msg("lead-old", Some(50)), msg("lead-new", Some(200))];
+        let worker_msgs: Vec<_> = (1..=10)
+            .map(|n| msg(&format!("w-{n}"), Some(n * 10)))
+            .collect();
+        let got = pick(&[(&lead, &lead_msgs), (&worker, &worker_msgs)]);
+        let ids: Vec<_> = got.iter().map(|(_, m)| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "lead-new", "w-10", "w-9", "w-8", "w-7", "w-6", "w-5", "lead-old"
+            ]
+        );
+
+        let old_lead = vec![msg("l1", None), msg("l2", None), msg("l3", None)];
+        let old_worker: Vec<_> = (1..=10).map(|n| msg(&format!("u-{n}"), None)).collect();
+        let got = pick(&[(&lead, &old_lead), (&worker, &old_worker)]);
+        let ids: Vec<_> = got.iter().map(|(_, m)| m.id.as_str()).collect();
+        assert_eq!(ids, ["l3", "u-10", "l2", "u-9"]);
     }
 }

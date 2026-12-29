@@ -16,7 +16,7 @@ use super::content::{self, Loaded, TabContent};
 use super::goto::{Goto, GotoLine};
 use super::{head, reading, viewer};
 use crate::actions::{self, Registration};
-use kernel::calls::{FileSource, Scope};
+use kernel::calls::{FileSource, Scope, ScopeId};
 use kernel::doc::Location;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
@@ -306,10 +306,47 @@ impl FileView {
         self.restored = Some(at);
     }
 
-    /// A fresh show: loads `loc` and reveals its line.
+    fn can_focus(&self, cx: &App) -> bool {
+        crate::dock::can_focus_doc_view(self.viewer, cx)
+    }
+
+    /// Where the person was reading this file before leaving it, when past line 1.
+    pub(super) fn leaving(&self, cx: &App) -> Option<(ScopeId, Location, u32)> {
+        if self.reveal || !matches!(self.body, Body::Text { .. }) {
+            return None;
+        }
+        let line = match &self.preview {
+            Some(preview) => preview.read(cx).line(cx)?,
+            None => {
+                let code = self.code.read(cx);
+                code.card_line(cx).unwrap_or_else(|| code.line_in_sight(cx))
+            }
+        };
+        (line > 1).then(|| (self.scope.id().clone(), self.loc.clone(), line))
+    }
+
+    /// Shows `loc`, keeping the place when it is the same file without a line.
     pub(super) fn show(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
         let same_file =
             (&self.loc.repo, &self.loc.rev, &self.loc.path) == (&loc.repo, &loc.rev, &loc.path);
+        if same_file
+            && loc.line.is_none()
+            && !matches!(self.body, Body::Placeholder(_))
+            && self.load_error.is_none()
+        {
+            cx.defer_in(window, |this, window, cx| {
+                if this.can_focus(cx)
+                    && let Some(focus) = this.input_focus(cx)
+                {
+                    window.focus(&focus, cx);
+                }
+            });
+            return;
+        }
+        let left = (!same_file).then(|| self.leaving(cx)).flatten();
+        if let Some((scope, prev, line)) = left {
+            kernel::nav::remember_line(cx, &scope, &prev, line);
+        }
         self.loc = loc;
         self.restored = None;
         self.reveal = true;
@@ -357,7 +394,7 @@ impl FileView {
         let first = !matches!(self.body, Body::Text { .. });
         let editable = self.editable(cx);
         let unsaved = self.code.read(cx).unsaved();
-        self.load_error = content.as_ref().err().cloned();
+        self.load_error = content::load_error(&content, unsaved || draft.is_some());
         let mut fixed = None;
         let (observed, conflicted) = match content {
             Ok(Loaded::File(Content::Text { text, fixed: why })) => {
@@ -378,6 +415,9 @@ impl FileView {
             Ok(Loaded::File(Content::Missing)) => {
                 return self.placeholder(format!("File not found: {}", self.loc.path), cx);
             }
+            Ok(Loaded::File(Content::Folder)) => {
+                return self.placeholder(format!("{} is a folder", self.loc.path), cx);
+            }
             Ok(Loaded::File(c)) => return self.placeholder(content::describe(&c), cx),
             Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
@@ -385,17 +425,21 @@ impl FileView {
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
         // The person may have gone elsewhere while it was read.
         let left = self.keys.take().is_some_and(|at| at != window.focused(cx));
-        let shown = reveal && !left && crate::dock::can_focus_doc_view(self.viewer, cx);
+        let shown = reveal && !left && self.can_focus(cx);
         let restored = self.restored.take();
         let file = (editable || unsaved).then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());
-        self.code.update(cx, |c, cx| {
+        let gone = self.code.update(cx, |c, cx| {
             c.set_editable(editable, cx);
             c.set_file(file);
             if let Some(draft) = draft.filter(|_| editable && reveal && !c.unsaved()) {
                 c.set_draft(path, observed, draft, window, cx);
             } else if let Some(text) = observed {
                 c.set(path, text, !reveal, window, cx);
+            }
+            if matches!(observed, Some(None)) && !c.unsaved() {
+                c.leave(cx);
+                return true;
             }
             if let Some(at) = restored {
                 c.restore(at, cx);
@@ -408,7 +452,11 @@ impl FileView {
             } else {
                 c.detach_plugin(cx);
             }
+            false
         });
+        if gone {
+            return self.placeholder(format!("File not found: {}", self.loc.path), cx);
+        }
         let fixed = fixed.map(Into::into);
         self.body = Body::Text { conflicted, fixed };
         if !self.is_markdown() || reveal {
@@ -427,6 +475,10 @@ impl FileView {
         {
             let of = (self.scope.clone(), self.links());
             self.preview = Some(reading::rendered(&self.code, of, shown, window, cx));
+        }
+        if self.is_markdown() && self.preview.is_none() && editable && !self.code.read(cx).editing()
+        {
+            self.code.update(cx, |c, cx| c.set_edit(true, cx));
         }
         cx.notify();
     }
@@ -466,7 +518,7 @@ impl FileView {
 
     /// Shows the source and finds words there.
     fn find_in_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
+        reading::leave_preview(&self.code, self.can_edit(cx), &mut self.preview, cx);
         cx.notify();
         kit::find::open_at(self.code.read(cx).input_focus(cx), window, cx);
     }
@@ -476,7 +528,7 @@ impl FileView {
             return;
         }
         // Go to Line shows the source without changing what a markdown file opens in.
-        self.preview = None;
+        reading::leave_preview(&self.code, self.can_edit(cx), &mut self.preview, cx);
         let goto = cx.new(|cx| GotoLine::new(window, cx));
         let events = cx.subscribe_in(&goto, window, |this: &mut Self, _, e, window, cx| {
             this.goto = None;
@@ -519,11 +571,17 @@ impl FileView {
         let head = head::head(&l.path, place.as_deref(), read_only, false)
             .children(plugin_controls)
             .children(save);
-        if !self.can_edit(cx) {
+        let markdown = self.is_markdown();
+        if !editable && !markdown {
             return head;
         }
+        let source = if markdown {
+            self.preview.is_none()
+        } else {
+            self.code.read(cx).editing()
+        };
         let this = cx.weak_entity();
-        let reading = head::reading(self.code.read(cx).editing(), move |on, window, cx| {
+        let reading = head::reading(source, editable, move |on, window, cx| {
             this.update(cx, |v, cx| v.edit(on, window, cx)).ok();
         });
         let (scope, repo, path) = (self.scope.clone(), l.repo.clone(), l.path.clone());
@@ -539,7 +597,7 @@ impl FileView {
                     cx,
                 );
             });
-        head.when(self.is_markdown(), |h| h.child(council))
+        head.when(editable && markdown, |h| h.child(council))
             .child(reading)
     }
 }
@@ -558,15 +616,11 @@ impl Render for FileView {
             (Body::Image(image), _) => content::image(image, &self.loc.path, cx).into_any_element(),
             (Body::Placeholder(words), _) => head::instead(words.clone()),
         };
-        let failed = self.load_error.as_ref().zip(resource);
-        let failed = failed.map(|(error, resource)| {
-            let resource = resource.clone();
-            let again = button("file.retry", "Read it again")
-                .on_click(move |_, _, cx| resource.update(cx, |r, cx| r.refresh(cx)));
-            banner("file.failed", error.clone())
-                .tone(Tone::Bad)
-                .button(again)
-        });
+        let failed = self
+            .load_error
+            .as_ref()
+            .zip(resource)
+            .map(|(error, resource)| head::failed(error.clone(), resource.clone()));
         let changed = resource.and_then(|r| Code::conflict_bar(&self.code, r, window, cx));
         let bar = matches!(self.body, Body::Text { .. })
             .then(|| self.code.read(cx).plugin_bar(cx))

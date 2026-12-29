@@ -2,10 +2,15 @@
 
 use std::net::TcpListener;
 
+use detached_core::api;
 use detached_core::git::testutil::Sandbox;
 use detached_core::processes::{self, Definition};
 use detached_core::testutil::fake_pg;
 use detached_remote::Link;
+use kernel::calls::{Machine, Scope, ScopeId, WorkspaceEdit};
+use kernel::ports::Port;
+use kernel::resource::find_named;
+use kernel::workspace::Workspace;
 
 use crate::common::{self, echo_round_trip};
 use crate::hand::{Person, Place, pressable};
@@ -205,4 +210,71 @@ fn forwarded_ports_stay_visible_and_stoppable_while_a_machine_is_away() {
     me.sees_no("localhost:");
     me.sees_no("⇄ 1");
     me.sees("Ports show once Home is connected.");
+}
+
+#[test]
+fn ports_rebinds_on_workspace_change_and_stops_when_host_is_removed() {
+    let mut spare = String::new();
+    let (me, _links) = &mut at_a_machine(|sb| {
+        let api = common::pushed(sb, "api");
+        processes::save(&sb.state, &api, &listens("web")).unwrap();
+        spare = api::save_workspace(&sb.state, "Spare".into(), None).unwrap();
+    });
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Processes");
+    me.press("Start");
+    me.sees("web is listening on :");
+
+    me.cx.update(|w, cx| {
+        detached_app::remote::switch_to_local(cx);
+        detached_app::remote::ports::open_for(Machine::Host("home".into()), w, cx);
+    });
+    me.sees(", web");
+    let ws1 = me
+        .cx
+        .read(|cx| detached_app::remote::hosts(cx)[0].scope.clone());
+    assert!(
+        me.cx
+            .read(|cx| find_named::<Vec<Port>>(cx, &ws1, "ports").is_some())
+    );
+
+    let old_ws = ws1.workspace.clone();
+    me.over_there(|host| {
+        host.cx.update(|_, cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.switch(spare.clone(), cx));
+        });
+        let done = host.cx.update(|_, cx| {
+            Scope::local(spare.clone()).edit_workspace(cx, WorkspaceEdit::Remove(old_ws.clone()))
+        });
+        host.cx.foreground_executor().block_test(done).unwrap();
+        common::settle(&host.cx);
+    });
+    let ws2 = ScopeId {
+        machine: Machine::Host("home".into()),
+        workspace: spare,
+    };
+    let cx = me.cx.clone();
+    me.comes_to("Ports did not rebind to the remaining workspace", |_| {
+        cx.read(|cx| {
+            find_named::<Vec<Port>>(cx, &ws1, "ports").is_none()
+                && find_named::<Vec<Port>>(cx, &ws2, "ports")
+                    .and_then(|r| r.read(cx).at)
+                    .is_some()
+        })
+    });
+    me.sees(", web");
+
+    me.cx
+        .update(|w, cx| detached_app::remote::remove_host("home", w, cx));
+    me.sees("This machine is no longer connected.");
+    me.sees_no("Try again");
+    me.waits(10);
+    me.stands_still();
+    assert!(
+        me.cx
+            .read(|cx| find_named::<Vec<Port>>(cx, &ws2, "ports").is_none()),
+        "Ports kept polling a removed host"
+    );
+    me.sees_no("Try again");
 }

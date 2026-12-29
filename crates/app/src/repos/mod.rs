@@ -24,7 +24,7 @@ use crate::dock;
 use crate::settings;
 use crate::window::{self, Foot};
 use branches::Intent;
-use kernel::calls::{Scope, ScopeId};
+use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
 use sync::{Bulk, Kind};
 
@@ -123,6 +123,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     settings::register_open_repository(cx, repository::open_tab);
+    cx.set_global(crate::notices::OpenPlace(places::open));
     window::foot(cx, Foot::Branch, 0, branches);
     window::foot(cx, Foot::Right, 1, |_, cx| sync_buttons(cx));
     register_actions(cx)
@@ -219,12 +220,4 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
         register(cx, "workspace.switch", places::toggle),
         register(cx, "remote.connect", crate::remote::open_connect),
     ]
-}
-
-fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
-    let target = ScopeId {
-        machine: scope.id().machine.clone(),
-        workspace,
-    };
-    places::switch_only(target, cx);
 }

@@ -229,7 +229,7 @@ pub(super) fn edit_workspace(
                     crate::session::history_changed(cx);
                 }
                 if let Some(list) = list {
-                    invalidate::listed(cx, workspace, list);
+                    invalidate::listed(cx, workspace.or_else(|| id.clone()), list);
                 } else {
                     invalidate::rescan(cx);
                 }

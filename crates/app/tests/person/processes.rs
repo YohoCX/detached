@@ -477,3 +477,30 @@ everywhere!(what_is_written_while_a_process_is_saved_stays, |place| {
     me.stands_still();
     me.finds_written("echo one and two");
 });
+
+everywhere!(
+    a_broken_package_json_keeps_check_suggestions_and_manual_add,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            common::write(
+                &api,
+                [
+                    ("broken/package.json", "{"),
+                    ("apps/web/package.json", r#"{"scripts":{"test":"echo ok"}}"#),
+                ],
+            );
+            let empty = common::pushed(sb, "empty");
+            common::write(&empty, [("package.json", "{")]);
+        });
+        opens(me);
+        me.sees("npm run test · apps/web");
+        me.sees("Another command");
+        me.goes_to("Repositories");
+        me.press("empty");
+        me.press_tab("Processes");
+        me.sees("Add a check");
+        me.press("Add a check");
+        me.finds_written("check");
+    }
+);

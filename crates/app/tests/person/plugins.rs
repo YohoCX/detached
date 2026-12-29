@@ -985,3 +985,59 @@ fn a_plugin_of_one_workspace_says_its_themes_need_every_workspace() {
         l.times("Its themes show when it is installed for every workspace") == 1
     });
 }
+
+everywhere!(
+    a_polling_plugin_table_keeps_row_actions_live_during_refresh,
+    |place| {
+        const LIVE: &str = r#"detached = 2
+id = "ops-poll"
+name = "Ops"
+
+[[tabs]]
+id = "alerts"
+title = "Alerts"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Alert"], ["owner", "Owner"]]
+detail = "notes"
+url = "link"
+poll_secs = 10
+
+[[tabs.actions]]
+id = "ack"
+title = "Acknowledge"
+run = ["pg-dev", "args", "{name}"]
+"#;
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            has(sb, "ops-poll", LIVE);
+            rows(sb, alert("alpha"));
+        });
+        me.press("More");
+        me.press("Alerts");
+        me.press("Alert alpha · Owner ann");
+        me.sees("About alpha");
+        rows(&me.sb, alert("beta"));
+        let held = me.work_waits();
+        me.waits(10);
+        let look = me.stands_still();
+        assert!(!look.says("beta"), "{}", look.describe());
+        let copy = "Copy selected row: Alert alpha · Owner ann";
+        for label in ["Acknowledge", "Open in browser", copy] {
+            let found = look.called(label);
+            assert!(
+                !found.is_empty() && found.iter().all(|e| e.disabled() != Some(true)),
+                "{label} disabled while polling{}",
+                look.describe()
+            );
+        }
+        me.key("enter");
+        assert_eq!(
+            me.cx.opened_url().as_deref(),
+            Some("https://example.com/alpha")
+        );
+        me.press(copy);
+        me.has_copied("Alert alpha · Owner ann");
+        drop(held);
+        me.sees("beta");
+    }
+);

@@ -2,10 +2,11 @@
 //! opens.
 
 use detached_core::git::patch::FilePatch;
+use detached_core::jira;
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
 use detached_core::types::Side;
-use detached_forge_fake::{Kind, Status};
+use detached_forge_fake::{JiraSeed, Kind, Status};
 use kernel::doc::DiffDoc;
 use kernel::plugins::files::PrivateGroup;
 use kernel::ports::Port;
@@ -591,4 +592,100 @@ fn editing_one_file_leaves_hidden_tree_and_other_open_tabs_alone() {
     );
     me.press("Show the tree");
     me.sees("c.txt");
+}
+
+#[test]
+fn leaving_home_pauses_the_issue_menu_until_back() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (forge, _) = common::make_forge(sb, &sb.path("repos"));
+        forge.seed_jira(JiraSeed::sample());
+        jira::save_account(&sb.state, crate::issues::account(&forge)).unwrap();
+        of = Some(forge);
+    });
+    let forge = of.unwrap();
+    let jira_hits = || {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.starts_with("/jira-cloud/"))
+            .count()
+    };
+
+    me.sees("From an issue");
+    me.comes_to("issue menu did not load", |_| jira_hits() > 0);
+    me.stands_still();
+
+    me.goes_to("History");
+    me.stands_still();
+    let before = jira_hits();
+    me.waits(65);
+    me.comes_back();
+    me.stands_still();
+    assert_eq!(
+        jira_hits(),
+        before,
+        "hidden Home Field refreshed Jira on window activation"
+    );
+
+    me.goes_to("Home");
+    me.comes_to("Home did not refresh Jira on return", |_| {
+        jira_hits() > before
+    });
+}
+
+#[test]
+fn mission_waits_for_mr_before_pipelines_and_ignores_local_commits() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut t = topic(sb, &["api"]);
+        t.open_mr(sb, 0, 1, &[("test", Status::Success)]);
+        of = Some(t);
+    });
+    let topic = of.unwrap();
+
+    me.goes_to("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.sees("Checks passed, ready to merge");
+    me.stands_still();
+
+    let reqs = topic.forge.requests();
+    assert!(
+        reqs.iter()
+            .any(|r| r.path.ends_with("/merge_requests/1/pipelines")),
+        "expected MR pipelines request: {reqs:?}"
+    );
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| r.path.ends_with("/pipelines") && !r.path.contains("/merge_requests/")),
+        "mission fetched branch pipelines before current_mr settled: {reqs:?}"
+    );
+
+    me.comes_to_rest();
+    let before = topic.forge.requests().len();
+    let tree = topic.trees[0].clone();
+    let tree_str = tree.display().to_string();
+    me.sb.commit(&tree, "local.txt", "wip\n", "Local wip");
+    let task = me
+        .cx
+        .update(|_, cx| kernel::invalidate::status(cx, &tree_str));
+    me.cx.foreground_executor().block_test(task);
+    let cx = me.cx.clone();
+    me.comes_to("status did not see local commit", |_| {
+        cx.read(|cx| {
+            Repo::get(cx, &tree_str)
+                .and_then(Repo::status)
+                .is_some_and(|s| s.ahead == 1)
+        })
+    });
+    me.comes_to_rest();
+    let after = topic.forge.requests();
+    assert_eq!(
+        after.len(),
+        before,
+        "local unpushed commit hit the forge: {:?}",
+        &after[before..]
+    );
 }

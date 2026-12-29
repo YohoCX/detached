@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::ElementExt;
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, Window, div,
+    Context, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Window, div,
     prelude::FluentBuilder,
 };
 use kit::controls::field;
@@ -158,21 +158,29 @@ impl Palette {
                     },
                 ))
             })
-            .capture_action(cx.listener(|_, _: &Escape, _, cx| {
-                close(cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.input.focus_handle(cx).is_focused(window) {
+                    close(cx);
+                    cx.stop_propagation();
+                }
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                this.choose(window, cx);
-                cx.stop_propagation();
+                if this.input.focus_handle(cx).is_focused(window) {
+                    this.choose(window, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, w, cx| {
-                this.step(-1, w, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.input.focus_handle(cx).is_focused(window) {
+                    this.step(-1, window, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, w, cx| {
-                this.step(1, w, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.input.focus_handle(cx).is_focused(window) {
+                    this.step(1, window, cx);
+                    cx.stop_propagation();
+                }
             }))
     }
 }

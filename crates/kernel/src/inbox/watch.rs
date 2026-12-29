@@ -379,16 +379,7 @@ fn on_change<T: 'static>(
 
 /// The word of watch `n`, which ends with it, to `watcher`, whose chat may be closed by now.
 fn tell(cx: &App, n: u64, watcher: String, text: String) {
-    let message = Message {
-        id: format!("{WATCH}{n}"),
-        from: DETACHED.into(),
-        text,
-        reply_to: None,
-        read: false,
-        read_bytes: 0,
-        report: false,
-        worker: None,
-    };
+    let message = Message::new(format!("{WATCH}{n}"), DETACHED.into(), text);
     let done = deliver(cx, watcher.clone(), Wake::Watch, message);
     crate::spawn(cx, async move |cx| {
         let done = done.await;

@@ -6,9 +6,9 @@ use gpui_kit::{
     AnyElement, App, AsyncApp, Context, Div, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Task, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, rgb,
+    WeakEntity, Window, div, prelude::FluentBuilder, rgb,
 };
-use kernel::calls::Scope;
+use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::forge::{self, active};
 use kernel::workspace::Workspace;
@@ -25,13 +25,22 @@ use super::api::mark;
 
 const MB: usize = 1 << 20;
 
-/// A job's log, followed while the job runs.
+enum Source {
+    Job {
+        project: Project,
+        pipeline: Option<u64>,
+        id: u64,
+    },
+    Gate {
+        id: String,
+    },
+}
+
+/// A job's or repository check's log, followed while a job runs.
 pub struct JobLog {
     scope: Scope,
     repo: String,
-    project: Project,
-    pipeline: Option<u64>,
-    id: u64,
+    source: Source,
     name: String,
     parser: LogParser,
     /// The indexes in `parser.lines` outside folded sections, or of what failed.
@@ -46,6 +55,7 @@ pub struct JobLog {
     received: Option<i64>,
     next: u64,
     tail: String,
+    complete: bool,
     cut: bool,
     error: Option<String>,
     scroll: UniformListScrollHandle,
@@ -60,22 +70,29 @@ pub struct JobLog {
 
 impl JobLog {
     pub fn new(doc: Doc, cx: &mut Context<Self>) -> Self {
-        let Doc::Job {
-            repo,
-            project,
-            pipeline,
-            id,
-            name,
-        } = doc
-        else {
-            unreachable!("the shell's pages are MRs and job logs")
+        let (repo, name, source) = match doc {
+            Doc::Job {
+                repo,
+                project,
+                pipeline,
+                id,
+                name,
+            } => (
+                repo,
+                name,
+                Source::Job {
+                    project,
+                    pipeline,
+                    id,
+                },
+            ),
+            Doc::CheckLog { repo, id, name } => (repo, name, Source::Gate { id }),
+            _ => unreachable!("the shell's pages are MRs and job logs"),
         };
         let mut this = JobLog {
             scope: Workspace::get(cx).scope().clone(),
             repo,
-            project,
-            pipeline,
-            id,
+            source,
             name,
             parser: LogParser::default(),
             rows: vec![],
@@ -87,6 +104,7 @@ impl JobLog {
             received: None,
             next: 0,
             tail: String::new(),
+            complete: false,
             cut: false,
             error: None,
             scroll: UniformListScrollHandle::new(),
@@ -107,14 +125,14 @@ impl JobLog {
         self.seen = seen;
         if !seen {
             self._fetch = Task::ready(());
-        } else if (self.following || self.retrying) && !self.cut {
+        } else if self.retrying || (self.following && !self.cut) {
             self.fetch(false, cx);
         }
     }
 
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
         (self.parser, self.rows, self.widest) = (LogParser::default(), vec![], 0);
-        (self.following, self.cut, self.error) = (true, false, None);
+        (self.following, self.complete, self.cut, self.error) = (true, false, false, None);
         self.only_failures = false;
         (self.scroll, self.stick, self.offset) =
             (UniformListScrollHandle::new(), true, Pixels::ZERO);
@@ -126,32 +144,72 @@ impl JobLog {
 
     /// The job as the list of its pipeline has it.
     fn known_job(&self, cx: &mut App) -> Option<Job> {
+        let Source::Job {
+            project,
+            pipeline,
+            id,
+        } = &self.source
+        else {
+            return None;
+        };
         let scope = self.scope.clone();
-        let jobs = forge::jobs(cx, scope, &self.repo, &self.project, self.pipeline?);
+        let jobs = forge::jobs(cx, scope, &self.repo, project, (*pipeline)?);
         let stages = jobs.read(cx).value.as_ref()?;
         let mut all = stages.iter().flat_map(|stage| &stage.jobs);
-        all.find(|job| job.id == self.id).cloned()
+        all.find(|job| job.id == *id).cloned()
+    }
+
+    fn apply_chunk(
+        &mut self,
+        chunk: &JobLogChunk,
+        offset: u64,
+        raw: &str,
+        replacing: bool,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.next = offset;
+        self.tail = raw.to_owned();
+        self.received = Some(super::now());
+        self.retrying = false;
+        if replacing && !cut {
+            let mut full = chunk.clone();
+            full.text = raw.to_owned();
+            self.parser = LogParser::default();
+            self.cut = false;
+            self.parse(&full, None, cx);
+        } else {
+            self.parse(chunk, cut.then_some(raw), cx);
+        }
     }
 
     fn fetch(&mut self, restart: bool, cx: &mut Context<Self>) {
-        let mut offset = if restart { 0 } else { self.next };
-        let mut replacing = restart && !self.rows.is_empty();
-        let mut raw = if restart {
-            String::new()
-        } else {
-            self.tail.clone()
+        let Source::Job {
+            project,
+            pipeline,
+            id,
+        } = &self.source
+        else {
+            return self.fetch_gate(restart, cx);
         };
-        self.retrying = self.error.is_some();
-        if !replacing && self.error.is_none() {
-            self.following = true;
-        }
-        let (scope, repo, project, id) = (
+        let (scope, repo, project, id, pipeline) = (
             self.scope.clone(),
             self.repo.clone(),
-            self.project.clone(),
-            self.id,
+            project.clone(),
+            *id,
+            *pipeline,
         );
-        let pipeline = self.pipeline;
+        let (mut offset, mut raw) = if restart {
+            (0, String::new())
+        } else {
+            (self.next, self.tail.clone())
+        };
+        let mut replacing = restart && !self.rows.is_empty();
+        let mut done = !restart && self.complete;
+        self.retrying = self.error.is_some();
+        if !replacing && self.error.is_none() && !done {
+            self.following = true;
+        }
         if let Some(job) = self.known_job(cx) {
             self.job = Some(job);
         }
@@ -168,76 +226,68 @@ impl JobLog {
                     wait_backoff(cx, &mut backoff).await;
                     continue;
                 }
-                let log =
-                    cx.update(|cx| scope.job_log(cx, repo.clone(), project.clone(), id, offset));
-                let chunk = match log.await {
-                    Ok(chunk) => chunk,
-                    Err(e) => {
-                        let stop = permanent(&e);
-                        let _ = this.update(cx, |this, cx| {
-                            let msg = e.to_string();
-                            super::note_login(scope.id(), &msg, cx);
-                            this.error = Some(msg);
-                            (this.following, this.retrying) = (false, !stop);
-                            cx.notify();
-                        });
-                        if stop {
-                            return;
+                if !done {
+                    let log = cx
+                        .update(|cx| scope.job_log(cx, repo.clone(), project.clone(), id, offset));
+                    let chunk = match log.await {
+                        Ok(chunk) => chunk,
+                        Err(e) => {
+                            if record_error(&this, scope.id(), &e, cx) {
+                                return;
+                            }
+                            wait_backoff(cx, &mut backoff).await;
+                            continue;
                         }
-                        wait_backoff(cx, &mut backoff).await;
+                    };
+                    offset = chunk.next;
+                    raw += &chunk.text;
+                    let cut = offset > 20 * MB as u64;
+                    if cut || !replacing {
+                        trim_tail(&mut raw);
+                    }
+                    if (replacing || cut) && chunk.more {
+                        backoff = 3;
                         continue;
                     }
-                };
-                backoff = 3;
-                offset = chunk.next;
-                raw += &chunk.text;
-                let cut = offset > 20 * MB as u64;
-                if cut || !replacing {
-                    let mut from = raw.len().saturating_sub(2 * MB);
-                    while !raw.is_char_boundary(from) {
-                        from += 1;
+                    let Ok(()) = this.update(cx, |this, cx| {
+                        this.apply_chunk(&chunk, offset, &raw, replacing, cut, cx);
+                    }) else {
+                        return;
+                    };
+                    replacing = false;
+                    if chunk.more {
+                        backoff = 3;
+                        continue;
                     }
-                    raw.drain(..from);
+                    done = cut || chunk.complete;
                 }
-                if (replacing || cut) && chunk.more {
-                    continue;
-                }
-                let Ok(live) = this.update(cx, |this, cx| {
-                    this.next = offset;
-                    this.tail = raw.clone();
-                    this.received = Some(super::now());
-                    this.retrying = false;
-                    if replacing && !cut {
-                        let mut full = chunk.clone();
-                        full.text = raw.clone();
-                        this.parser = LogParser::default();
-                        this.cut = false;
-                        this.parse(&full, None, cx)
-                    } else {
-                        this.parse(&chunk, cut.then_some(raw.as_str()), cx)
-                    }
+                let Ok((live, need_job, missing)) = this.read_with(cx, |this, _| {
+                    (
+                        this.job.as_ref().is_some_and(|j| j.live_log),
+                        this.job.as_ref().is_none_or(|j| active(&j.status)),
+                        this.job.is_none(),
+                    )
                 }) else {
                     return;
                 };
-                replacing = false;
-                if chunk.more {
+                if let Some(pipeline) = pipeline.filter(|_| (!live && !done) || (done && need_job))
+                    && let Some(stop) = refresh_job(
+                        &this,
+                        (&scope, &repo, &project),
+                        (pipeline, id),
+                        (done, missing),
+                        cx,
+                    )
+                    .await
+                {
+                    if stop {
+                        return;
+                    }
+                    wait_backoff(cx, &mut backoff).await;
                     continue;
                 }
-                if let Some(pipeline) = pipeline.filter(|_| !live || chunk.complete) {
-                    let jobs = cx.update(|cx| {
-                        scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
-                    });
-                    let stages = jobs.await;
-                    let mut jobs = stages.into_iter().flatten().flat_map(|s| s.jobs);
-                    if let Some(j) = jobs.find(|j| j.id == id) {
-                        let set = |this: &mut Self, cx: &mut Context<Self>| {
-                            this.job = Some(j);
-                            cx.notify();
-                        };
-                        this.update(cx, set).ok();
-                    }
-                }
-                if cut || chunk.complete {
+                backoff = 3;
+                if done {
                     return;
                 }
                 let github =
@@ -254,8 +304,68 @@ impl JobLog {
         });
     }
 
+    fn fetch_gate(&mut self, restart: bool, cx: &mut Context<Self>) {
+        let Source::Gate { id } = &self.source else {
+            return;
+        };
+        let id = id.clone();
+        let (mut offset, mut raw) = if restart {
+            (0, String::new())
+        } else {
+            (self.next, self.tail.clone())
+        };
+        self.retrying = false;
+        self.following = true;
+        let (scope, repo) = (self.scope.clone(), self.repo.clone());
+        cx.notify();
+        self._fetch = kernel::spawn_entity(cx, async move |this, cx| {
+            loop {
+                let page = cx.update(|cx| scope.gate_log(cx, repo.clone(), id.clone(), offset));
+                let page = match page.await {
+                    Ok(page) => page,
+                    Err(e) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.error = Some(e.to_string());
+                            this.following = false;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                let next = page.next_offset.unwrap_or(offset + page.text.len() as u64);
+                let more = page.next_offset.is_some_and(|n| n > offset);
+                offset = next;
+                raw += &page.text;
+                let cut = offset > 20 * MB as u64;
+                if cut {
+                    trim_tail(&mut raw);
+                }
+                if cut && more {
+                    continue;
+                }
+                let chunk = JobLogChunk {
+                    text: page.text,
+                    next: offset,
+                    complete: !more,
+                    more,
+                };
+                if this
+                    .update(cx, |this, cx| {
+                        this.apply_chunk(&chunk, offset, &raw, false, cut, cx);
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if !more {
+                    return;
+                }
+            }
+        });
+    }
+
     // Past the display limit, keep only the final complete lines.
-    fn parse(&mut self, chunk: &JobLogChunk, raw: Option<&str>, cx: &mut Context<Self>) -> bool {
+    fn parse(&mut self, chunk: &JobLogChunk, raw: Option<&str>, cx: &mut Context<Self>) {
         self.error = None;
         if let Some(raw) = raw {
             let from = raw.len().saturating_sub(MB);
@@ -263,16 +373,15 @@ impl JobLog {
             self.parser = LogParser::default();
             self.parser
                 .push(&raw[line.map_or(0, |i| from + i + 1)..], true);
-            (self.cut, self.following) = (true, false);
+            (self.cut, self.following, self.complete) = (true, false, true);
         } else {
             self.parser.push(&chunk.text, chunk.complete);
-            self.following = !chunk.complete;
+            (self.following, self.complete) = (!chunk.complete, chunk.complete);
         }
         if raw.is_some() || !chunk.text.is_empty() || chunk.complete {
             self.show();
         }
         cx.notify();
-        self.job.as_ref().is_some_and(|j| j.live_log)
     }
 
     fn show(&mut self) {
@@ -301,7 +410,10 @@ impl JobLog {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let at = format!("{} #{}", self.project.path, self.id);
+        let at = match &self.source {
+            Source::Job { project, id, .. } => format!("{} #{id}", project.path),
+            Source::Gate { .. } => Workspace::get(cx).name_of(&self.repo).to_owned(),
+        };
         let live = self.job.as_ref().is_none_or(|job| job.live_log);
         let news = match (self.retrying, self.following) {
             (true, _) => {
@@ -332,8 +444,9 @@ impl JobLog {
             };
             button("job.open", label).on_click(move |_, _, cx| crate::util::open_link(&url, cx))
         });
-        let failures = job.filter(|job| job.status == PipelineStatus::Failed);
-        let failures = failures.map(|_| {
+        let show_failures = matches!(self.source, Source::Gate { .. })
+            || job.is_some_and(|job| job.status == PipelineStatus::Failed);
+        let failures = show_failures.then(|| {
             button("job.failures", "Only failures")
                 .quiet()
                 .toggles(self.only_failures)
@@ -391,7 +504,7 @@ impl JobLog {
             .items_center()
             .h(height::line())
             .pl(space::LG * (line.depth + 1))
-            .when_some(line.head, |d, head| {
+            .when_some(line.head.filter(|_| !self.only_failures), |d, head| {
                 let chevron = if head.open { Icon::Down } else { Icon::Chevron };
                 d.role(Role::Button)
                     .aria_expanded(head.open)
@@ -486,7 +599,7 @@ impl Render for JobLog {
         }
         let error = self.error.clone().map(|error| {
             let retry = button("job.retry", "Try again")
-                .on_click(cx.listener(|this, _, _, cx| this.fetch(this.cut, cx)));
+                .on_click(cx.listener(|this, _, _, cx| this.fetch(this.cut && !this.complete, cx)));
             let act = super::error_action("job.accounts", &error, retry);
             let banner = banner("job.error", error).tone(Tone::Bad).button(act);
             div().flex_none().px(space::LG).pb(space::SM).child(banner)
@@ -515,6 +628,59 @@ impl Render for JobLog {
     }
 }
 
+fn trim_tail(raw: &mut String) {
+    let mut from = raw.len().saturating_sub(2 * MB);
+    while !raw.is_char_boundary(from) {
+        from += 1;
+    }
+    raw.drain(..from);
+}
+
+/// Refreshes job metadata; returns `Some(permanent)` when the caller should stop or back off.
+async fn refresh_job(
+    this: &WeakEntity<JobLog>,
+    (scope, repo, project): (&Scope, &str, &Project),
+    (pipeline, id): (u64, u64),
+    (done, missing): (bool, bool),
+    cx: &mut AsyncApp,
+) -> Option<bool> {
+    let jobs = cx.update(|cx| scope.pipeline_jobs(cx, repo.to_owned(), project.clone(), pipeline));
+    match jobs.await {
+        Ok(stages) => {
+            let found = stages.into_iter().flat_map(|s| s.jobs).find(|j| j.id == id);
+            let _ = this.update(cx, |this, cx| {
+                if let Some(j) = found {
+                    this.job = Some(j);
+                }
+                this.error = None;
+                this.retrying = false;
+                this.following = !done;
+                cx.notify();
+            });
+            None
+        }
+        Err(e) if done || missing => Some(record_error(this, scope.id(), &e, cx)),
+        Err(_) => None,
+    }
+}
+
+fn record_error(
+    this: &WeakEntity<JobLog>,
+    scope: &ScopeId,
+    err: &detached_core::error::Error,
+    cx: &mut AsyncApp,
+) -> bool {
+    let stop = permanent(err);
+    let _ = this.update(cx, |this, cx| {
+        let msg = err.to_string();
+        super::note_login(scope, &msg, cx);
+        this.error = Some(msg);
+        (this.following, this.retrying) = (false, !stop);
+        cx.notify();
+    });
+    stop
+}
+
 async fn wait_backoff(cx: &AsyncApp, backoff: &mut u64) {
     cx.background_executor()
         .timer(Duration::from_secs(*backoff))
@@ -531,7 +697,10 @@ fn permanent(error: &detached_core::error::Error) -> bool {
         return true;
     }
     let text = error.to_string();
-    let text = text.strip_prefix("job log: ").unwrap_or(&text);
+    let text = text
+        .strip_prefix("job log: ")
+        .or_else(|| text.strip_prefix("pipeline jobs: "))
+        .unwrap_or(&text);
     ["401", "403", "404"].iter().any(|code| {
         text.strip_prefix(code)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']))

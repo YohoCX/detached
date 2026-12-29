@@ -1,14 +1,18 @@
 //! What the agents used: the sums, the prices they are counted by, and the machines they ran on.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 use detached_core::adapters::CLAUDE;
+use detached_core::api;
 use detached_core::backend::Limit;
 use detached_core::git::testutil::Sandbox;
 use detached_core::limits;
 use detached_core::os::now_ms;
 use detached_core::run_record::Store;
 use detached_core::sessions;
+use detached_core::sessions::finish::{Job, Outcome, Record, Summary, Target};
 use detached_core::usage::{BLOCK, ModelPrice, Pricing};
 
 use crate::common::{self, seed_turn};
@@ -291,4 +295,160 @@ fn custom_dates_hold_refresh_while_invalid() {
     me.press("30 days");
     me.sees("$0.40");
     me.press("Refresh");
+}
+
+everywhere!(
+    a_failed_models_load_says_so_instead_of_not_read_yet,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let blocked = sb.state.data_dir.join("runs").join("usage");
+            fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+            fs::write(&blocked, "").unwrap();
+        });
+        me.goes_to("Usage");
+        me.press("Prices");
+        me.sees("Could not read the list of models:");
+        let look = me.stands_still();
+        assert_eq!(
+            look.times("The list of models is not read yet"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(
+            look.times("A model is listed here after its first turn"),
+            0,
+            "{}",
+            look.describe()
+        );
+        assert_eq!(
+            look.times("Could not read the list of models:"),
+            1,
+            "{}",
+            look.describe()
+        );
+    }
+);
+
+#[test]
+fn a_slow_machine_does_not_hold_back_local_usage_or_double_count_cache() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "there", "claude", 0, Some(0.20));
+    });
+    let here = me.cx.update(|_, cx| kernel::core(cx).clone());
+    let local = seed_turn("here", "claude", now_ms() as i64, 1_000, 200, Some(0.05));
+    Store::open_global(&here)
+        .unwrap()
+        .save_turn(&local)
+        .unwrap();
+
+    let held = me.work_waits();
+    me.goes_to("Usage");
+    me.sees("$0.05");
+    me.sees("Home: counting");
+    drop(held);
+    me.sees("$0.25");
+    me.sees_no("Home: counting");
+
+    worked(&me.sb, "later", "claude", 0, Some(1.00));
+    let held = me.work_waits();
+    me.press("Refresh");
+    me.sees("Home: counting (as of ");
+    let look = me.stands_still();
+    assert!(look.says("$0.25"), "{}", look.describe());
+    assert!(!look.says("$0.45"), "{}", look.describe());
+    drop(held);
+    me.sees("$1.25");
+    me.sees_no("Home: counting");
+}
+
+#[test]
+fn save_as_csv_says_counting_while_loading_and_error_when_unreadable() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "today", "claude", 0, Some(0.12));
+    });
+    me.goes_to("Usage");
+    me.sees("$0.12");
+    let held = me.work_waits();
+    me.press("Today");
+    me.cannot_as("Save as CSV", "Counting…");
+    drop(held);
+    me.sees("$0.12");
+    me.press("Custom");
+    me.goes_into("From");
+    me.key("secondary-a");
+    me.types("not-a-date");
+    me.press("Show");
+    me.cannot_as("Save as CSV", "Usage could not be read");
+}
+
+#[test]
+fn a_mission_of_another_workspace_opens_from_usage_with_its_chats_and_note() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        common::pushed(sb, "api");
+        let other = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let web = sb.clone_pair("web");
+        api::add_folder(&sb.state, Some(other.clone()), web.display().to_string()).unwrap();
+
+        let arch_tree = sb.path("trees/other-arch").display().to_string();
+        sb.git(&web, &["worktree", "add", "-qb", "topic-arch", &arch_tree]);
+        let archived = sessions::adopt(&sb.state, &other, "other archived", &[arch_tree]).unwrap();
+        sessions::archive(&sb.state, &other, &archived.id).unwrap();
+        crate::past::said(
+            sb,
+            1,
+            Path::new(&archived.members[0].path),
+            "Billing works?",
+        );
+        let job = Job::Archive {
+            session: archived.id.clone(),
+            name: "other archived".into(),
+        };
+        let record = Record {
+            id: "r1".into(),
+            target: Target::Session(archived.id.clone()),
+            at: detached_core::os::now(),
+            completed: Some(detached_core::os::now()),
+            summary: Summary {
+                goal: "Ship billing".into(),
+                ..Summary::default()
+            },
+            results: BTreeMap::from([(job.key(), Outcome::Confirmed("ok".into()))]),
+            jobs: vec![job],
+            stopped_work: false,
+        };
+        let history = sb
+            .state
+            .data_dir
+            .join("workspaces")
+            .join(&other)
+            .join("work-history.json");
+        fs::create_dir_all(history.parent().unwrap()).unwrap();
+        fs::write(history, serde_json::to_vec(&[record]).unwrap()).unwrap();
+
+        let live_tree = sb.path("trees/other-live").display().to_string();
+        sb.git(&web, &["worktree", "add", "-qb", "topic-live", &live_tree]);
+        let live = sessions::adopt(&sb.state, &other, "other live", &[live_tree]).unwrap();
+
+        let store = Store::open_global(&sb.state).unwrap();
+        for (id, mission) in [("t1", archived.id), ("t2", live.id)] {
+            let mut turn = seed_turn(id, "claude", now_ms() as i64, 1_000, 200, Some(0.10));
+            turn.mission = Some(mission);
+            store.save_turn(&turn).unwrap();
+        }
+    });
+    me.goes_to("Usage");
+    me.press_words("Missions");
+    me.press("other archived");
+    me.sees("Goal: Ship billing");
+    me.sees("Billing works?");
+    me.goes_to("Usage");
+    me.press_words("Missions");
+    me.press("other live");
+    me.sees("web · topic-live");
 }

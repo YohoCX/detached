@@ -653,28 +653,35 @@ fn mission(
 
 /// What is done with a whole mission, for its row and for the `…` of its head.
 pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App) -> Menu {
-    let with = |act: fn(&mut Window, &mut App)| {
-        let id = set.id.clone();
-        move |window: &mut Window, cx: &mut App| {
-            sessions::select(&id, window, cx);
-            act(window, cx);
-        }
-    };
+    let off =
+        (!Workspace::get(cx).scope().is_connected()).then_some("Its machine is not connected");
     let rename = set.id.clone();
+    let add = set.clone();
     let finish = set.id.clone();
+    let archive = set.clone();
     let delete = set.clone();
     let mut acts = menu()
-        .item(item("rename", "Rename").on_click(move |window, cx| {
-            _ = shell.update(cx, |shell, cx| shell.rename(&rename, spot, window, cx));
-        }))
-        .item(item("add", "Add a repository…").on_click(with(sessions::provision::add)));
+        .item(
+            item("rename", "Rename")
+                .grey(off)
+                .on_click(move |window, cx| {
+                    _ = shell.update(cx, |shell, cx| shell.rename(&rename, spot, window, cx));
+                }),
+        )
+        .item(
+            item("add", "Add a repository…")
+                .grey(off)
+                .on_click(move |window, cx| sessions::provision::add_to(add.clone(), window, cx)),
+        );
     if set.members.iter().any(|member| member.claims_path()) {
         let (id, name) = (set.id.clone(), set.name.clone());
         acts = acts.item(
-            item("worktrees", "Remove its worktrees from disk…").on_click(move |window, cx| {
-                let of = (Workspace::get(cx).scope().clone(), id.clone(), name.clone());
-                settings::remove_worktrees_of(vec![of], vec![], window, cx);
-            }),
+            item("worktrees", "Remove its worktrees from disk…")
+                .grey(off)
+                .on_click(move |window, cx| {
+                    let of = (Workspace::get(cx).scope().clone(), id.clone(), name.clone());
+                    settings::remove_worktrees_of(vec![of], vec![], window, cx);
+                }),
         );
     }
     if set.members.len() > 1 {
@@ -684,13 +691,16 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
             let id = SharedString::from(format!("without-{repo}"));
             let of = set.clone();
             let less = move |window: &mut Window, cx: &mut App| {
-                sessions::select(&of.id, window, cx);
                 let scope = Workspace::get(cx).scope().clone();
                 settings::take_out(scope, &of, repo.clone(), window, cx);
             };
             menu.item(item(id, name).on_click(less))
         });
-        acts = acts.item(item("without", "Take a repository out of the mission").inside(without));
+        acts = acts.item(
+            item("without", "Take a repository out of the mission")
+                .inside(without)
+                .grey(off),
+        );
     }
     let broken = |m: &detached_core::sessions::Member| !m.state.usable();
     if set
@@ -698,31 +708,50 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
         .iter()
         .any(|m| broken(m) || m.stage != Stage::Ready)
     {
+        let scope = Workspace::get(cx).scope().clone();
         let gone = set.members.iter().filter(|m| m.state.is_gone());
         let gone: Vec<_> = gone.map(|m| m.repo.clone()).collect();
         if !gone.is_empty() {
-            let id = set.id.clone();
-            acts = acts.item(item("drop", "Drop the missing repositories").on_click(
-                move |_, cx| {
-                    sessions::provision::drop_members_now(id.clone(), gone.clone(), cx);
-                },
-            ));
+            let (scope, id) = (scope.clone(), set.id.clone());
+            acts = acts.item(
+                item("drop", "Drop the missing repositories")
+                    .grey(off)
+                    .on_click(move |_, cx| {
+                        sessions::provision::drop_members_now(
+                            scope.clone(),
+                            id.clone(),
+                            gone.clone(),
+                            cx,
+                        );
+                    }),
+            );
         }
         let set = set.clone();
-        acts = acts.item(
-            item("details", "Worktree details…").on_click(move |window, cx| {
-                sessions::provision::recover(set.clone(), window, cx);
-            }),
-        );
+        acts = acts.item(item("details", "Worktree details…").grey(off).on_click(
+            move |window, cx| {
+                sessions::provision::recover(scope.clone(), set.clone(), window, cx);
+            },
+        ));
     }
     acts.line()
-        .item(item("finish", "Finish…").on_click(move |window, cx| {
-            sessions::open_finish(&finish, window, cx);
-        }))
-        .item(item("archive", "Archive").on_click(with(sessions::provision::archive)))
+        .item(
+            item("finish", "Finish…")
+                .grey(off)
+                .on_click(move |window, cx| {
+                    sessions::open_finish(&finish, window, cx);
+                }),
+        )
+        .item(
+            item("archive", "Archive")
+                .grey(off)
+                .on_click(move |window, cx| {
+                    sessions::provision::archive_set(archive.clone(), window, cx);
+                }),
+        )
         .item(
             item("delete", "Delete…")
                 .danger()
+                .grey(off)
                 .on_click(move |_, cx| sessions::ask_delete(&delete, cx)),
         )
 }
