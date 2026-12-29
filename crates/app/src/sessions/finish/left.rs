@@ -177,7 +177,8 @@ impl Stock {
             .filter_map(|rows| rows.loaded(cx)?.value.as_ref());
         let took = |row: &&Row| row.merged || matches!(row.merge, Ok(Merge::AlreadyMerged));
         let said = rows.flatten().filter(took).filter_map(|row| {
-            let (target, status) = (row.target.as_ref().ok()?, status(scope, &row.repo, cx)?);
+            let target = row.target.as_ref().ok()?;
+            let status = status(scope, &row.repo, cx)?.as_ref().ok()?;
             let here = status.branch.as_ref() == Some(target) && status.ahead > 0;
             let commits = count(status.ahead as usize, "commit is", "commits are");
             let name = Workspace::get(cx).name_of(&row.repo);
