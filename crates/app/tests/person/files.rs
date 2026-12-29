@@ -343,3 +343,21 @@ everywhere!(non_utf8_and_symlinks_open_read_only_without_edit, |place| {
         );
     }
 });
+
+everywhere!(
+    a_file_opens_as_the_tree_shows_it_until_another_is_read,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = seed(sb));
+        opens(me);
+        me.sees("later.txt");
+        me.press("Working tree");
+        me.types("cap");
+        me.sees("cap");
+        let held = me.work_waits();
+        me.key("enter");
+        me.sees("Back to the working tree");
+        me.press("later.txt");
+        drop(held);
+        me.finds_written("later");
+    }
+);

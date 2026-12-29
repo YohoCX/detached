@@ -153,3 +153,64 @@ everywhere!(what_is_in_the_way_of_a_checkout_is_put_aside, |place| {
     me.has_copied("Stash kept: detached: main -> spike");
     assert!(git(me, &["stash", "list"]).contains("detached: main -> spike"));
 });
+
+everywhere!(a_branch_that_stays_says_so_where_one_is_now, |place| {
+    let me = &mut Person::at(place, |sb| {
+        seed(sb);
+        let api = sb.path("repos/api");
+        let args = ["commit-tree", "spike^{tree}", "-p", "spike", "-m", "Go on"];
+        let tip = sb.git(&api, &args);
+        sb.git(&api, &["branch", "-qf", "spike", tip.trim()]);
+        // What the server has of `topic` stands on no other branch.
+        let args = ["commit-tree", "main^{tree}", "-p", "main", "-m", "Alone"];
+        let alone = sb.git(&api, &args);
+        let to = format!("{}:refs/heads/topic", alone.trim());
+        sb.git(&api, &["push", "-qf", "origin", &to]);
+        sb.git(&api, &["fetch", "-q"]);
+    });
+    for (name, delete, sure) in [
+        ("spike", "Delete", None),
+        (
+            "origin/topic",
+            "Delete on the remote…",
+            Some("Delete on remote"),
+        ),
+    ] {
+        opens(me);
+        me.press_tab("Branches");
+        me.menu_of(name);
+        let held = match sure {
+            Some(sure) => {
+                me.press(delete);
+                let held = me.work_waits();
+                me.press(sure);
+                held
+            }
+            None => {
+                let held = me.work_waits();
+                me.press(delete);
+                held
+            }
+        };
+        me.goes_to("Home");
+        drop(held);
+        me.sees(&format!("{name} was not deleted: it is not fully merged"));
+        me.sees_no("Delete anyway");
+    }
+    let there = git(me, &["ls-remote", "--heads", "origin"]);
+    assert!(there.contains("topic"), "{there}");
+});
+
+everywhere!(a_new_branch_goes_from_where_its_sheet_was_opened, |place| {
+    let me = &mut Person::at(place, seed);
+    opens(me);
+    me.press_tab("Branches");
+    me.press("New branch");
+    me.sees("New branch from main");
+    git(me, &["switch", "-q", "spike"]);
+    me.types("later");
+    me.press("Create");
+    me.sees("Checked out later");
+    let at = |of: &str| git(me, &["rev-parse", of]);
+    assert_eq!(at("later"), at("main"));
+});

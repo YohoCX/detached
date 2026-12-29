@@ -342,7 +342,7 @@ fn run_options(
     let project = match project {
         Some(project) => project,
         None if hosts.setup.is_some() => return Ok(None),
-        None => api::new_mr(core, repo)?.source_project,
+        None => detached_core::forge::pipeline_project(core, std::path::Path::new(repo))?,
     };
     let github = hosts.github.contains(&project.host);
     let workflows = if github {

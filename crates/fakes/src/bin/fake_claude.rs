@@ -56,7 +56,7 @@
 //!
 //! `fake-version` in the config dir is the version it reports.
 //! `fake.json` in the config dir sets what `initialize` answers as `account`, the `rate_limits`
-//! and `context` of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start;
+//! and `context` (or `contexts` by model) of `get_usage` and `get_context_usage`, and the requests it `lacks` from the start;
 //! `context_wait` names a file its `get_context_usage` reply waits for.
 //! During initialization it waits for the `init_wait` file and exits early if `init_exit` is true.
 //!
@@ -154,6 +154,14 @@ fn send(out: &Out, v: Value) {
     let mut o = out.lock().unwrap();
     let _ = writeln!(o, "{v}");
     let _ = o.flush();
+}
+
+/// Of the model in use where the file tells it by model.
+fn context(s: &Shared) -> &Value {
+    match &s.fake["contexts"][&s.model] {
+        Value::Null => &s.fake["context"],
+        c => c,
+    }
 }
 
 fn version(config: &Path) -> String {
@@ -342,7 +350,7 @@ fn main() {
                         s.effort = e.unwrap_or_default().into();
                         Some(json!({}))
                     }
-                    "get_context_usage" => Some(match &s.fake["context"] {
+                    "get_context_usage" => Some(match context(&s) {
                         _ if s.fake["context_wait"].is_string() => {
                             json!({"totalTokens": 1, "maxTokens": 2, "categories": []})
                         }

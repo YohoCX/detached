@@ -100,7 +100,8 @@ struct Repositories {
     find: Entity<FieldState>,
     /// The sheet that adds, and whether it shows: closed, it keeps what was typed.
     add: Option<(Entity<Add>, bool)>,
-    merged: HashMap<String, (MergedKey, bool)>,
+    /// By worktree; nothing when it has no commits of its own.
+    merged: HashMap<String, (MergedKey, Option<bool>)>,
     checking: HashMap<String, MergedKey>,
     tasks: Option<Interest<Tasks>>,
     _subs: [Subscription; 4],
@@ -253,7 +254,8 @@ impl Repositories {
         }
         for (path, key) in to_check {
             self.checking.insert(path.clone(), key.clone());
-            let done = scope.branches_containing(cx, key.main.clone(), key.wt_head.clone());
+            let (main, head) = (key.main.clone(), key.wt_head.clone());
+            let done = scope.branches_containing(cx, main, head, Some(path.clone()));
             kernel::spawn_entity(cx, async move |this, cx| {
                 let branches = done.await.ok();
                 let _ = this.update(cx, |this, cx| {
@@ -262,12 +264,14 @@ impl Repositories {
                     }
                     this.checking.remove(&path);
                     if let Some(branches) = branches {
-                        let merged = is_merged_into(
-                            &branches,
-                            &key.wt_branch,
-                            key.main_branch.as_deref(),
-                            key.main_upstream.as_deref(),
-                        );
+                        let merged = (!branches.is_empty()).then(|| {
+                            is_merged_into(
+                                &branches,
+                                &key.wt_branch,
+                                key.main_branch.as_deref(),
+                                key.main_upstream.as_deref(),
+                            )
+                        });
                         this.merged.insert(path, (key, merged));
                         cx.notify();
                     }
@@ -281,7 +285,7 @@ impl Repositories {
         let clean = Repo::get(cx, path)
             .and_then(Repo::status)
             .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none() && s.branch.is_some());
-        clean && self.merged.get(path).is_some_and(|(_, m)| *m)
+        clean && self.merged.get(path).is_some_and(|(_, m)| *m == Some(true))
     }
 
     fn repo_open(&self, path: &str, wt_needs_hand: bool, wt_found: bool, external: bool) -> bool {
@@ -329,7 +333,14 @@ impl Repositories {
                 .iter()
                 .map(|wt| {
                     let merged = self.is_merged_clean(&wt.path, cx);
-                    let ws = repo_state(&wt.path, true, &wt.name, merged, cx);
+                    let mut ws = repo_state(&wt.path, true, &wt.name, merged, cx);
+                    if self.merged.get(&wt.path).is_some_and(|(_, m)| m.is_none()) {
+                        ws.state.get_or_insert_with(|| Badge {
+                            tone: Tone::Dim,
+                            text: "no commits of its own".into(),
+                            tip: None,
+                        });
+                    }
                     (wt, ws)
                 })
                 .collect();

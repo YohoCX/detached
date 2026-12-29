@@ -43,6 +43,7 @@ impl Backend for Codex {
             limits: true,
             stop_task: true,
             steer: true,
+            hears_why: false,
             blocks: &[],
         }
     }
@@ -284,11 +285,6 @@ fn start(
             .or(fallback)
             .is_none_or(|m| wire::efforts(m).iter().any(|e| e == effort))
     });
-    if let (Some(effort), None, false) = (&spec.effort, effort, spec.validate_choices) {
-        return Err(Error::Other(format!(
-            "Codex offers no reasoning effort {effort} for this model."
-        )));
-    }
     let (sandbox, policy, approval, reviewer) = policy(mode, spec.kind, spec.guard.is_some());
     let mut params = json!({
         "cwd": cwd,
@@ -504,17 +500,17 @@ impl backend::Session for Open {
     }
 
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), None))
+        self.send(Input::Prompt(prompt.clone(), None))
     }
 
     fn prompt_in_mode(&self, prompt: &Prompt, mode: Mode) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), Some(mode)))
+        self.send(Input::Prompt(prompt.clone(), Some(mode)))
     }
 
     fn steer(&self, prompt: &Prompt, ack: backend::SteerAck) -> Result<bool> {
         let reply = transport::SteerReply::new(ack);
         if let Err(mpsc::SendError(Input::Steer(_, mut reply))) =
-            self.send.send(Input::Steer(wire::prompt(prompt), reply))
+            self.send.send(Input::Steer(prompt.clone(), reply))
         {
             reply.disarm();
             return Err(disconnected());

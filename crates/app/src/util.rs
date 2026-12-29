@@ -3,6 +3,7 @@ mod paths;
 mod repos;
 mod status;
 
+use std::borrow::Borrow;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
@@ -25,6 +26,32 @@ pub const LOCAL_NAME: &str = if cfg!(target_os = "macos") {
 } else {
     "This computer"
 };
+
+/// What is chosen in a list: the thing by its id, and where it stood.
+#[derive(Clone, Default)]
+pub(crate) struct Chosen<K> {
+    pub id: K,
+    pub at: usize,
+}
+
+impl<K: PartialEq> Chosen<K> {
+    /// Where it is now. One of several equal things is the one that stands where it stood.
+    pub fn find<T: Borrow<K>>(&self, mut ids: impl Iterator<Item = T> + Clone) -> Option<usize> {
+        let is = |id: T| *id.borrow() == self.id;
+        let same = ids.clone().nth(self.at).is_some_and(is);
+        same.then_some(self.at).or_else(|| ids.position(is))
+    }
+
+    /// Where it is, or once it is gone the one that came after it, round the end.
+    pub fn find_or_next<T: Borrow<K>>(
+        &self,
+        ids: impl ExactSizeIterator<Item = T> + Clone,
+    ) -> usize {
+        let len = ids.len();
+        let next = if self.at < len { self.at } else { 0 };
+        self.find(ids).unwrap_or(next)
+    }
+}
 
 /// The first line, cut to fit a tab.
 pub fn first_line(text: &str) -> String {

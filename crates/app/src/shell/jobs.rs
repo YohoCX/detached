@@ -27,22 +27,21 @@ impl Render for Jobs {
         let w = Workspace::get(cx);
         let scope = w.scope();
         let a = Activity::global(cx).read(cx);
-        let (boot, ops) = match scope.id().is_local() {
-            true => (None, a.ops.as_slice()),
-            false => (a.host_ops(scope.id())).map_or((None, &[][..]), |(boot, ops)| {
-                (Some((scope.clone(), boot.to_owned())), ops)
-            }),
-        };
+        let boot = (a.host_ops(scope.id())).map(|(boot, _)| (scope.clone(), boot.to_owned()));
+        let ops: Vec<_> = a.ops_in(scope.id()).collect();
         let Some(op) = ops.first() else {
             return div().into_any_element();
         };
-        let line = |op: &Op| match op.line.is_empty() {
-            true => format!("{} {}", op.label, w.name_of(&op.repo)),
-            false => format!("{} {}: {}", op.label, w.name_of(&op.repo), op.line),
+        let title = |op: &Op| match op.repo.as_str() {
+            "" => op.label.clone(),
+            repo => format!("{} {}", op.label, w.name_of(repo)),
+        };
+        let line = |op: &&Op| match op.line.is_empty() {
+            true => title(op),
+            false => format!("{}: {}", title(op), op.line),
         };
         let id = op.id;
-        let title = format!("{} {}", op.label, w.name_of(&op.repo));
-        let row = list_row(("op", id as usize), title)
+        let row = list_row(("op", id as usize), title(op))
             .on(On::Ground)
             .leading(spinner(Tone::Runs.color(cx)))
             .tip(ops.iter().map(line).collect::<Vec<_>>().join("\n"))

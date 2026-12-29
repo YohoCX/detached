@@ -12,12 +12,12 @@ use kit::patterns::{ListRow, Sheet as Over, banner, list_row, sheet};
 use kit::tokens::{ICON_SMALL, space};
 
 use super::left::Left;
-use super::{FIELDS, Finish, Sheet, close, is_busy, plan};
+use super::{FIELDS, Finish, Sheet, plan};
 
 impl Render for Finish {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.0.clone().filter(|sheet| sheet.read(cx).shown);
-        div().children(shown)
+        let shown = self.0.iter().find(|sheet| sheet.read(cx).shown);
+        div().children(shown.cloned())
     }
 }
 
@@ -105,11 +105,14 @@ impl Sheet {
             (None, true) => "Nothing is left. The mission goes to History.",
             _ => "This is still left:",
         };
-        sheet("work.finish.sheet", self.title(cx), |_, cx| {
-            // A finish cut off leaves the mission half done.
-            if !is_busy(cx) {
-                close(cx);
-            }
+        let this = cx.entity();
+        sheet("work.finish.sheet", self.title(cx), move |_, cx| {
+            this.update(cx, |sheet, cx| {
+                // A finish cut off leaves the mission half done.
+                if !sheet.busy {
+                    sheet.close(cx);
+                }
+            });
         })
         .child(small(what).dim())
         .child(column().gap_0().mx(-space::SM).children(rows))

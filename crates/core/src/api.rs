@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::git::patch::{self, FilePatch};
-use crate::git::runner::{self, Kind};
 use crate::git::snapshot::{self, Restore};
 use crate::git::{
-    branches, checkout as smart, clone, compare, diff, log as logs, pull as pulls, remotes,
-    worktree,
+    branches, checkout as smart, checkout_of, clone, compare, diff, log as logs, pull as pulls,
+    remotes, worktree,
 };
 use crate::search::{find, quick};
 use crate::sessions::Workset;
+use crate::sessions::acceptance::stray;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::types::*;
@@ -398,11 +398,9 @@ pub fn read_loose(file: &Path) -> Result<Content> {
     diff::loose(file)
 }
 
-/// The root of the git repo holding `file`, if any.
-pub fn repo_root(s: &AppState, file: &Path) -> Option<PathBuf> {
-    let args = ["rev-parse", "--show-toplevel"];
-    let root = runner::out(&s.env(), file.parent()?, &args, Kind::Read).ok()?;
-    Some(PathBuf::from(root.trim()))
+/// The checkout holding `file`, if any; a private file of a plugin lies in the `.git` of one.
+pub fn repo_root(file: &Path) -> Option<PathBuf> {
+    checkout_of(file)
 }
 
 pub fn read_image(
@@ -450,8 +448,18 @@ pub fn commit_subjects(s: &AppState, repo: &str, shas: &[String]) -> Result<Vec<
     logs::commit_subjects(&s.env(), Path::new(repo), shas)
 }
 
-pub fn branches_containing(s: &AppState, repo: &str, sha: &str) -> Result<Vec<String>> {
-    logs::branches_containing(&s.env(), Path::new(repo), sha)
+/// None for the head of a `worktree` that never got commits of its own.
+pub fn branches_containing(
+    s: &AppState,
+    repo: &str,
+    sha: &str,
+    worktree: Option<&str>,
+) -> Result<Vec<String>> {
+    let (env, repo) = (s.env(), Path::new(repo));
+    match worktree.is_some_and(|at| !stray::has_work(&env, repo, Path::new(at))) {
+        true => Ok(vec![]),
+        false => logs::branches_containing(&env, repo, sha),
+    }
 }
 
 pub fn merge_base(s: &AppState, repo: &str, a: &str, b: &str) -> Result<String> {
@@ -637,7 +645,7 @@ pub fn workflows(s: &AppState, repo: &str, project: &Project) -> Result<Vec<Work
     forge::workflows(s, Path::new(repo), project)
 }
 
-pub fn run_pipeline(s: &AppState, repo: &str, input: &RunPipeline) -> Result<Pipeline> {
+pub fn run_pipeline(s: &AppState, repo: &str, input: &RunPipeline) -> Result<Option<Pipeline>> {
     forge::run_pipeline(s, Path::new(repo), input)
 }
 

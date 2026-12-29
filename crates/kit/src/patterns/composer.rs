@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
 };
 
-use crate::basis::{column, edged, row, shade};
+use crate::basis::{Press, column, edged, row, shade, target};
 use crate::caret::{GLIDE, around};
 use crate::controls::{AreaState, button, chord, edits, look, send, stop};
 use crate::theme::{Colors, colors};
@@ -175,12 +175,18 @@ impl RenderOnce for Composer {
             .line_height(height::message());
         let written = edits(&self.state, written, None, window, cx);
         let typed = self.state.clone();
+        let focus = self.state;
+        let focus: Press = Rc::new(move |_, window, cx| {
+            focus.update(cx, |s, cx| s.focus(window, cx));
+        });
         let written = div()
+            .relative()
             .w_full()
             .px(space::LG)
             .pt(space::INPUT)
             .pb(space::LG + space::XS)
             .cursor_text()
+            .child(target(Some(focus), Some("Message".into())))
             .child(written);
         let act = self.on_sent.unwrap_or_else(|| Rc::new(|_, _, _| {}));
         let first = || empty.then(|| "Write something first".into());

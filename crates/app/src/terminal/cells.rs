@@ -85,10 +85,10 @@ enum MatchKind {
     Selected,
 }
 
-fn match_at(matches: &[MatchSpan], row: usize, col: usize) -> MatchKind {
+fn match_at(matches: &[&MatchSpan], col: usize) -> MatchKind {
     let mut kind = MatchKind::None;
     for m in matches {
-        if m.row == row && (m.start_col..=m.end_col).contains(&col) {
+        if (m.start_col..=m.end_col).contains(&col) {
             if m.selected {
                 return MatchKind::Selected;
             }
@@ -163,12 +163,17 @@ pub(super) fn rows(
     let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
     let mut fills = Fills::default();
+    let mut in_row = (None, Vec::new());
     term.screen(|c| {
         cursor = cursor.or(c.cursor);
         if rows.len() <= c.row {
             rows.resize_with(c.row + 1, Vec::new);
         }
-        let hit = match_at(matches, c.row, c.col);
+        if in_row.0 != Some(c.row) {
+            let matches = matches.iter().filter(|m| m.row == c.row);
+            in_row = (Some(c.row), matches.collect());
+        }
+        let hit = match_at(&in_row.1, c.col);
         let (style, ground) = style(&c, focused, hit, t);
         if let Some(ground) = ground {
             fills.ground(c.row, c.col, 1 + usize::from(c.wide), ground);

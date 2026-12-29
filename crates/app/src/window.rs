@@ -16,7 +16,8 @@ use crate::pages;
 
 pub(crate) use confirm::confirm;
 pub(crate) use float::{
-    afloat, clear, float, float_over, gives_way, is_afloat, register, sink, sink_it, sink_over,
+    afloat, clear, float, float_over, gives_way, is_afloat, register, sheet_in, sink, sink_it,
+    sink_over,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

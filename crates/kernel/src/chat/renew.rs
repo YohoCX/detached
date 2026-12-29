@@ -70,11 +70,14 @@ pub struct Next {
 }
 
 impl Chat {
-    /// Whether nothing can start here, as its agent is not installed.
+    /// Whether nothing can start here, as the agent of the next message is not installed.
     pub fn agent_missing(&self, cx: &App) -> bool {
-        self.live(cx).is_none()
-            && Agents::known(cx, &self.scope)
-                .is_some_and(|a| a.missing(self.provider, &provider_config_in(&self.scope, cx)))
+        (self.next.is_some() || self.live(cx).is_none()) && self.lacks(self.agent(), cx)
+    }
+
+    pub(super) fn lacks(&self, p: &Provider, cx: &App) -> bool {
+        Agents::known(cx, &self.scope)
+            .is_some_and(|a| a.missing(p, &provider_config_in(&self.scope, cx)))
     }
 
     /// `p` goes on in a new conversation: at once with a turn that a limit stopped, else from the
@@ -114,16 +117,29 @@ impl Chat {
         self.next.as_ref()
     }
 
-    /// Gives the chat to its next agent, and the conversation before it to go on from.
-    pub(super) fn turn_over(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(Next { provider, choices }) = self.next.take() else {
-            return false;
-        };
+    /// Gives the chat to its next agent, and the conversation before it to go on from. An agent that
+    /// comes back after another failed goes on with its own conversation, which this returns.
+    pub(super) fn turn_over(&mut self, cx: &mut Context<Self>) -> Option<Option<String>> {
+        let Next { provider, choices } = self.next.take()?;
         self.apply(provider, choices);
-        if let Some(s) = self.current().cloned() {
-            s.update(cx, |s, cx| s.hand_over(cx));
-        }
-        true
+        let s = self.current().cloned()?;
+        let left = s.read(cx).left().filter(|left| {
+            let mut all = self.sessions.iter().map(|s| s.read(cx));
+            all.any(|s| s.id.as_ref() == Some(left) && s.spec.provider.id == provider.id)
+        });
+        let left = left.cloned();
+        s.update(cx, |s, cx| match left {
+            Some(_) => s.stays(),
+            None => s.hand_over(cx),
+        });
+        Some(left)
+    }
+
+    /// The conversation the chat's agent goes on with, which is never another agent's.
+    pub(super) fn goes_on(&self, cx: &App) -> Option<String> {
+        let s = self.current()?.read(cx);
+        s.resumes()
+            .filter(|_| s.spec.provider.id == self.provider.id)
     }
 }
 

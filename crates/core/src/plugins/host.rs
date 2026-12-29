@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 pub(crate) use allow::FILE as SECRET_HOSTS;
-pub use env::names as environments;
+pub use env::{names as environments, used_in};
 pub use keep::keep as keep_variable;
 #[cfg(test)]
 pub(super) use send::Params as SendParams;
@@ -302,18 +302,14 @@ impl FilesState {
         busy.contains_key(&key(plugin))
     }
 
-    /// What a call of the plugin `id` waits for the owner to answer.
-    pub fn question(&self, workspace: Option<&str>, id: &str) -> Option<String> {
+    /// What a call of `plugin` waits for the owner to answer.
+    pub fn question(&self, plugin: &Plugin) -> Option<String> {
         let busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        let scopes = [
-            workspace.map(|ws| Scope::Workspace(ws.into())),
-            Some(Scope::Global),
-        ];
-        let mut all = scopes
-            .into_iter()
+        busy.get(&key(plugin))?
+            .iter()
             .flatten()
-            .filter_map(|scope| busy.get(&(scope, id.to_owned())));
-        all.find_map(|calls| calls.iter().flatten().next_back().cloned())
+            .next_back()
+            .cloned()
     }
 
     pub(super) fn remember_read(&self, plugin: &Plugin, path: &Path, read: ReadResult) {

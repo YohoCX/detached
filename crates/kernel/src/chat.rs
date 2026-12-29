@@ -33,7 +33,7 @@ mod snapshot;
 
 use feed::has_messages;
 
-pub(crate) use kept::forget_mission;
+pub use kept::forget_mission;
 pub use kept::{
     DRAFT, KeptPart, delete_copies, draft_file, forget as forget_kept, forget_conversation,
     keep_said, said, save_part,
@@ -250,7 +250,6 @@ impl Chat {
     }
 
     fn open(&mut self, past: Option<String>, cx: &mut Context<Self>) -> Entity<Session> {
-        let past = if self.turn_over(cx) { None } else { past };
         let previous = self.current().cloned();
         self.remembered = None;
         let mut spec = Spec::new(self.provider, &self.repo, Kind::Chat);
@@ -306,9 +305,12 @@ impl Chat {
         if self.redirect_gone(cx) {
             return;
         }
-        if let Some(id) = self.current().map(|s| s.read(cx).resumes()) {
-            self.open(id, cx);
-        }
+        let Some(handed) = self.current().map(|s| s.read(cx).is_handed()) else {
+            return;
+        };
+        let over = if handed { self.turn_over(cx) } else { None };
+        let past = over.unwrap_or_else(|| self.goes_on(cx));
+        self.open(past, cx);
     }
 
     pub(crate) fn wake_past(
@@ -339,7 +341,7 @@ impl Chat {
 
     pub fn can_restart(&self, cx: &App) -> bool {
         !self.terminal
-            && !self.agent_missing(cx)
+            && (self.live(cx).is_some() || !self.lacks(self.provider, cx))
             && self.current().is_some_and(|s| {
                 matches!(
                     s.read(cx).state,
@@ -496,9 +498,12 @@ impl Chat {
             }
         }
         let was_live = self.live(cx).is_some();
-        let s = self
-            .live(cx)
-            .unwrap_or_else(|| self.open(self.conversation(cx).map(String::from), cx));
+        let s = self.live(cx).unwrap_or_else(|| {
+            let past = self
+                .turn_over(cx)
+                .unwrap_or_else(|| self.conversation(cx).and_then(|_| self.goes_on(cx)));
+            self.open(past, cx)
+        });
         if self.topic.is_none() {
             let topic = topic_of(prompt);
             if let Some((ws, set)) = self.owner().filter(|(_, set)| *set != MAIN) {
@@ -613,8 +618,8 @@ impl Chat {
             });
             if let Some([mode, model, effort]) = kept {
                 self.mode = mode.or(self.mode.take());
-                (self.model, self.effort) =
-                    (model.or(self.model.take()), effort.or(self.effort.take()));
+                self.model = model.or(self.model.take());
+                self.effort = effort.filter(|e| !e.is_empty());
             }
             if !self.is_mirror()
                 && let Some(commands) = commands

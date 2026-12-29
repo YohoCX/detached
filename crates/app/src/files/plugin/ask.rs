@@ -31,14 +31,14 @@ pub(super) struct Side {
 }
 
 /// The place of a control pressed at `at`, for what opens under it.
-fn under(at: Point<Pixels>) -> Bounds<Pixels> {
+pub(super) fn under(at: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::centered_at(at, size(px(0.), height::control()))
 }
 
 impl PluginFile {
     pub(super) fn asked(&mut self, event: &FormEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            FormEvent::Send(line, at) => self.run_line(*line, *at, window, cx),
+            FormEvent::Send(line, at) => self.run_line(*line, under(*at), window, cx),
             FormEvent::Stop => self.cancel_run(cx),
             FormEvent::Show(line) => {
                 let mark = MarkId::at(&self.marks(), *line);
@@ -51,7 +51,8 @@ impl PluginFile {
             }
             FormEvent::Pick(name) => self.pick_env(Some(name.clone()), cx),
             FormEvent::Ask(name, by) => {
-                self.ask(std::slice::from_ref(name), *by, None, window, cx);
+                let read = self.read.clone();
+                self.ask(&read, std::slice::from_ref(name), (*by, None), window, cx);
             }
         }
     }
@@ -60,30 +61,30 @@ impl PluginFile {
     pub(super) fn run_line(
         &mut self,
         line: u32,
-        at: Point<Pixels>,
+        by: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lacks = match self.fresh {
-            true => missing_for(&self.read, line),
-            false => Vec::new(),
-        };
+        if !self.fresh {
+            let mark = MarkId::at(&self.marks(), line);
+            return self.run(mark, Some((by, window.window_handle())), cx);
+        }
+        let lacks = missing_for(&self.read, line);
         match lacks.is_empty() {
             true => self.run_known(line, cx),
-            false => self.ask(&lacks, under(at), Some(line), window, cx),
+            false => self.ask(&self.read.clone(), &lacks, (by, Some(line)), window, cx),
         }
     }
 
-    fn ask(
+    pub(super) fn ask(
         &mut self,
+        read: &ReadResult,
         names: &[String],
-        by: Bounds<Pixels>,
-        then: Option<u32>,
+        place: (Bounds<Pixels>, Option<u32>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let read = self.read.clone();
-        let fill = cx.new(|cx| Fill::new(&read, names, (by, then), window, cx));
+        let fill = cx.new(|cx| Fill::new(read, names, place, window, cx));
         let events = cx.subscribe(&fill, |this, _, event, cx| match event {
             FillEvent::Close => {
                 this.fill = None;
@@ -115,9 +116,15 @@ impl PluginFile {
         let is_own = move |(fill, _): &mut (Entity<Fill>, _)| Some(fill.entity_id()) == asked;
         kernel::spawn_entity(cx, async move |this, cx| {
             for Filled { name, value, to } in values {
-                let (path, environment) = (file.path.clone(), environment.clone());
+                let environment = environment.clone();
                 let kept = cx.update(|cx| {
-                    (file.scope).plugin_file_keep(cx, path, environment, (name, value), to)
+                    (file.scope).plugin_file_keep(
+                        cx,
+                        file.opened(cx),
+                        environment,
+                        (name, value),
+                        to,
+                    )
                 });
                 if let Err(error) = kept.await {
                     return crate::tell(&this, cx, error.to_string(), |this, why, cx| {
@@ -219,7 +226,8 @@ impl PluginFile {
             here.then(|| (name.to_owned(), by))
         });
         if let Some((name, by)) = found.filter(|(name, _)| is_known(&self.read, name)) {
-            self.ask(&[name], by, None, window, cx);
+            let read = self.read.clone();
+            self.ask(&read, &[name], (by, None), window, cx);
         }
     }
 

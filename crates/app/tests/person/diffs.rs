@@ -11,6 +11,7 @@ use gpui_kit::test::ElementSnapshot;
 use crate::common;
 use crate::common::mission::topic;
 use crate::hand::{Look, Person, Place, everywhere};
+use crate::past;
 
 /// A picture of one dot.
 fn dot(color: [u8; 3]) -> Vec<u8> {
@@ -382,6 +383,85 @@ everywhere!(
     }
 );
 
+#[test]
+fn j_and_k_from_a_gone_file_step_into_the_next_repository() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        common::write(&topic.trees[0], [("y.txt", "y\n"), ("z.txt", "z\n")]);
+        common::write(&topic.trees[1], [("first.txt", "1\n"), ("last.txt", "2\n")]);
+        of = Some(topic);
+    });
+    let [api, web] = &of.unwrap().trees[..] else {
+        panic!("two worktrees");
+    };
+    me.sizes(1600., 900.);
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.press("Uncommitted");
+    let commits = |me: &mut Person, tree: &std::path::Path, file: &str| {
+        me.sb.git(tree, &["add", file]);
+        me.sb.git(tree, &["commit", "-qm", "Keep it", "--", file]);
+        me.comes_to("it is still in the list", |look| {
+            let row = |e: &&ElementSnapshot| e.role() == Some(gpui_kit::Role::ListItem);
+            !(look.things.iter().filter(row)).any(|e| e.label() == Some(file))
+        });
+    };
+    me.press("z.txt");
+    me.sees("api / z.txt");
+    commits(me, api, "z.txt");
+    me.key("j");
+    me.sees("web / first.txt");
+    commits(me, web, "first.txt");
+    me.key("k");
+    me.sees("api / y.txt");
+}
+
+#[test]
+fn edit_from_a_removed_line_opens_the_file_at_its_new_place() {
+    let lines = |of: &str, from: usize, to: usize| -> String {
+        (from..=to).map(|n| format!("{of} {n}\n")).collect()
+    };
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "shifted.txt", &lines("old", 1, 30), "Begin");
+        let text = lines("added", 1, 15) + &lines("old", 1, 4) + &lines("old", 6, 30);
+        fs::write(api.join("shifted.txt"), text).unwrap();
+    });
+    me.sizes(1600., 900.);
+    opens(me);
+    me.press("shifted.txt");
+    me.press("Select old line 5");
+    me.press("Edit");
+    me.finds_written("old 6");
+    me.stands_still();
+    me.key("shift-end");
+    me.key("secondary-c");
+    me.has_copied("old 6");
+}
+everywhere!(
+    a_diff_says_which_file_it_is_of_while_the_next_is_read,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = seed(sb);
+            fs::write(api.join("first.txt"), "first words\n").unwrap();
+            fs::write(api.join("second.txt"), "second words\n").unwrap();
+        });
+        opens(me);
+        me.press("first.txt");
+        me.sees("api / first.txt");
+        me.sees_no("Reading");
+        let held = me.work_waits();
+        me.press("second.txt");
+        me.sees("Reading second.txt…");
+        me.sees("api / first.txt");
+        drop(held);
+        me.sees("api / second.txt");
+        me.sees_no("Reading");
+    }
+);
+
 everywhere!(
     changes_name_their_base_branch_and_keep_to_the_shown_repositories,
     |place| {
@@ -452,3 +532,31 @@ everywhere!(
         }
     }
 );
+
+everywhere!(changes_show_a_worktree_and_keep_what_is_open, |place| {
+    let me = &mut Person::at(place, |sb| {
+        for name in ["api", "docs"] {
+            let (_, tree) = past::mission(sb, name);
+            std::fs::write(tree.join(format!("{name}.txt")), "new\n").unwrap();
+        }
+        let api = sb.path("repos/api");
+        let side = sb.path("side").display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "side", &side]);
+        std::fs::write(sb.path("side/loose.txt"), "loose\n").unwrap();
+    });
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.press("api.txt");
+    me.sees("Close api.txt");
+    me.goes_to("docs work");
+    me.sees_no("Close api.txt");
+    me.goes_to("api work");
+    me.sees("Close api.txt");
+
+    me.goes_to("Repositories");
+    me.press_by("api", "2 worktrees");
+    me.press("side");
+    me.press_tab("Changes");
+    me.sees("loose.txt");
+});

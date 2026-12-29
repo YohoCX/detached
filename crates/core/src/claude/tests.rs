@@ -5,10 +5,11 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use super::asks::{always_rule, canonical};
+use super::prompt::content;
 use super::*;
 use crate::adapters::testutil::Fixture;
 use crate::adapters::{BLOCK, CLAUDE, CliRule};
-use crate::backend::{self as b, Cause, Probe};
+use crate::backend::{self as b, Cause, Part, Probe};
 use crate::git::testutil::Sandbox;
 
 struct Run {
@@ -1633,6 +1634,20 @@ fn a_full_fable_window_holds_fable_and_not_opus() {
     ));
     assert!(!crate::limits::used_up(&windows, Some("opus"), now));
     assert!(!crate::limits::used_up(&windows, None, now));
+}
+
+#[test]
+fn a_context_usage_that_comes_after_the_next_turn_is_not_told() {
+    let run = boot();
+    let config = run.sb.dir.path().join("claude-config");
+    std::fs::write(config.join("fake.json"), r#"{"context_wait":"go"}"#).unwrap();
+    let s = open(&run, &chat(&run)).unwrap();
+    turn(&s, "say one");
+    s.0.prompt(&"say two".into()).unwrap();
+    std::fs::write(config.join("go"), "").unwrap();
+    let used = |e: &Event| matches!(e, Event::Update(Update::Usage { .. }));
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
+    assert_eq!(events.iter().filter(|e| used(e)).count(), 1);
 }
 
 #[test]

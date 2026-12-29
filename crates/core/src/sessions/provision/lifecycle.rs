@@ -80,6 +80,14 @@ pub struct FinishPreview {
     pub edited: Vec<String>,
 }
 
+impl FinishPreview {
+    /// The worktrees with files that are nowhere else.
+    pub fn unclean(&self) -> Vec<String> {
+        let unclean = self.worktrees.iter().filter(|(_, clean)| !clean);
+        unclean.map(|(path, _)| path.clone()).collect()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FinishOutcome {
     pub set: Workset,
@@ -97,7 +105,13 @@ struct FinishPlan {
     edited: Vec<String>,
 }
 
-fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result<FinishPlan> {
+/// `may_lose` says of a worktree whether what is in it may go.
+fn check_finish(
+    core: &AppState,
+    ws: &str,
+    set: &Workset,
+    may_lose: impl Fn(&str) -> bool,
+) -> Result<FinishPlan> {
     active(set)?;
     let manifest = path(core, ws, &set.id)?;
     if set
@@ -143,7 +157,7 @@ fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result
             )));
         }
         let clean = preview.clean();
-        if !force && !clean {
+        if !clean && !may_lose(&m.path) {
             return Err(Error::DirtyWorktree(format!(
                 "{} has uncommitted or untracked changes or ignored repositories. Commit or stash them, or call finish_session with force: true to discard them.",
                 m.path
@@ -167,7 +181,7 @@ fn check_finish(core: &AppState, ws: &str, set: &Workset, force: bool) -> Result
 
 pub fn finish_preview(core: &AppState, ws: &str, id: &str, force: bool) -> Result<FinishPreview> {
     let set = load(&path(core, ws, id)?)?;
-    let plan = check_finish(core, ws, &set, force)?;
+    let plan = check_finish(core, ws, &set, |_| force)?;
     Ok(FinishPreview {
         set,
         worktrees: plan
@@ -181,16 +195,18 @@ pub fn finish_preview(core: &AppState, ws: &str, id: &str, force: bool) -> Resul
     })
 }
 
+/// `lose` are the worktrees whose files that are nowhere else were agreed to go.
 pub fn finish_session(
     core: &AppState,
     ws: &str,
     id: &str,
-    force: bool,
+    lose: &[String],
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<FinishOutcome> {
     let set = load(&path(core, ws, id)?)?;
-    let plan = check_finish(core, ws, &set, force)?;
+    let may_lose = |path: &str| lose.iter().any(|p| p == path);
+    let plan = check_finish(core, ws, &set, may_lose)?;
     let (mut removed, mut kept) = (vec![], vec![]);
     let going: Vec<_> = plan.remove.into_iter().map(|(m, _)| m).collect();
     for (at, member) in going.iter().enumerate() {
@@ -201,7 +217,7 @@ pub fn finish_session(
             cancel,
             progress,
         };
-        match remove_whole(core, job, force, member) {
+        match remove_whole(core, job, may_lose(&member.path), member) {
             Ok(stay) => kept.extend(stay),
             Err(e) => return Err(half_done(e, &removed, &going[at..], &kept)),
         }

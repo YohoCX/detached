@@ -128,6 +128,8 @@ fn message_before(items: &[Item], at: usize) -> Option<(String, Vec<Chip>)> {
 pub(super) fn answer_text(s: &Session, at: usize) -> String {
     let boundary =
         |it: &Item| it.is_user_turn() || matches!(it, Item::End { .. } | Item::PastTurn(_));
+    // A menu may ask for a place that is gone since.
+    let at = at.min(s.items.len());
     let from = s.items[..at]
         .iter()
         .rposition(boundary)
@@ -466,18 +468,11 @@ impl ChatView {
 
     /// The model and the effort the chat works with.
     fn chosen_labels(&self, models: &[Model], cx: &App) -> (Option<String>, Option<String>) {
-        let chat = self.session.read(cx);
-        let opened = chat.current().map(|s| s.read(cx));
-        let opened = opened.filter(|s| s.version.is_some());
-        let model = opened
-            .map_or(chat.model.as_deref(), |s| s.option("model"))
-            .filter(|m| *m != "default")
-            .map(|m| model_label(m, models));
-        let effort = opened
-            .map_or(chat.effort.as_deref(), |s| {
-                s.option("effort").filter(|e| !e.is_empty())
-            })
-            .map(effort_label);
-        (model, effort)
+        let (model, effort) = self.session.read(cx).works_on(cx);
+        let model = model.filter(|m| *m != "default");
+        (
+            model.map(|m| model_label(m, models)),
+            effort.map(effort_label),
+        )
     }
 }

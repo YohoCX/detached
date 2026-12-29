@@ -13,8 +13,8 @@ use crate::tokens::{space, width};
 
 /// A row on its way to another place.
 #[derive(Clone)]
-struct Carried<T> {
-    what: T,
+pub struct Carried<T> {
+    pub what: T,
     from: usize,
     title: SharedString,
 }

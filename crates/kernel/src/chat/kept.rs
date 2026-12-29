@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use detached_core::backend::{Chip, Kind, Part, Prompt, Spec, random};
 use detached_core::error::Result;
-use detached_core::sessions::{Beginning, MAIN};
+use detached_core::sessions::{self, Beginning, MAIN};
 use gpui::{App, Context, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,7 +20,7 @@ use crate::session::{Item, PromptState, Retry, Session, State, Submission};
 use crate::workspace::Workspace;
 use crate::{blocking, ui_state};
 
-const QUEUE: &str = "chat.queue";
+pub(super) const QUEUE: &str = "chat.queue";
 /// Where the box of a chat keeps its draft.
 pub const DRAFT: &str = "chat.kept";
 const SAID: &str = "chat.said";
@@ -209,18 +209,32 @@ pub(super) fn init(started: SystemTime, cx: &mut App) {
         if key.starts_with(QUEUE)
             && let Ok(kept) = Kept::deserialize(value)
         {
-            waiting.extend(kept.goes_on.and(kept.conversation));
+            let id = kept.goes_on.and(kept.conversation);
+            waiting.extend(id.map(|id| (key.clone(), id)));
             begun.extend(kept.begun);
         }
     }
-    for b in begun {
-        let chat = super::local(b.workspace, b.mission, b.repo, b.number, vec![], cx);
-        if !chat.read(cx).put_away(cx) {
-            chat.update(cx, |chat, cx| chat.take_back(cx));
+    // The missions are not read yet.
+    let core = crate::core(cx).clone();
+    let live = move |b: &Begun| {
+        let set = sessions::get(&core, &b.workspace, &b.mission);
+        set.is_ok_and(|set| set.archived.is_none())
+    };
+    let begun = blocking::run(cx, move || {
+        begun.retain(live);
+        begun
+    });
+    crate::spawn(cx, async move |cx| {
+        for b in begun.await {
+            cx.update(|cx| {
+                let chat = super::local(b.workspace, b.mission, b.repo, b.number, vec![], cx);
+                chat.update(cx, |chat, cx| chat.take_back(cx));
+            });
         }
-    }
-    for id in waiting {
-        super::reopen::open_waiting(cx, id);
+    })
+    .detach();
+    for (key, id) in waiting {
+        super::reopen::open_waiting(cx, key, id);
     }
     let dir = copies(cx);
     blocking::run(cx, move || sweep(&dir, started, &named)).detach();
@@ -427,9 +441,29 @@ impl Chat {
         true
     }
 
+    /// Puts by the queue under `from` for its conversation `id`, whose chat has another number now.
+    pub(super) fn shelve(&self, from: &str, id: &str, cx: &mut App) {
+        let kept = ui_state::value(from, cx).filter(|kept| kept["conversation"] == id);
+        let Some(kept) = kept.cloned() else {
+            return;
+        };
+        let shelf = self.shelf(QUEUE, id);
+        forget(&shelf, cx);
+        ui_state::remove(from, cx);
+        ui_state::set(&shelf, kept, cx);
+    }
+
     /// Brings back what waited when the app closed or the conversation went to History; a chat that
     /// was to go on by itself opens.
     pub(super) fn take_back(&mut self, cx: &mut Context<Self>) {
+        if !self.is_mirror() && !self.kept.taken {
+            let own = self.ui_key(QUEUE);
+            let of = ui_state::value(&own, cx).and_then(|kept| kept["conversation"].as_str());
+            let other = of.filter(|id| self.conversation(cx).is_some_and(|mine| mine != *id));
+            if let Some(other) = other.map(str::to_owned) {
+                self.shelve(&own, &other, cx);
+            }
+        }
         let back = self.take_down(QUEUE, cx);
         if self.is_mirror() || (std::mem::replace(&mut self.kept.taken, true) && !back) {
             return;
@@ -445,6 +479,7 @@ impl Chat {
             s.update(cx, |s, cx| s.limit_out(at, cx));
         }
         let begun = kept.begun;
+        let (was, chosen) = (self.runs(cx), self.chosen());
         let read = blocking::run(cx, move || {
             let read = |all: Vec<Message>| all.into_iter().map(Message::read).unzip();
             (read(kept.queue), read(kept.returned))
@@ -460,9 +495,19 @@ impl Chat {
                     crate::activity::say(gone, true, cx);
                 }
                 let empty = |s: &Submission| s.prompt.text.is_empty() && s.prompt.parts.is_empty();
-                let queue = queue.into_iter().filter(|s| !empty(s)).collect();
+                let queue: Vec<_> = queue.into_iter().filter(|s| !empty(s)).collect();
+                // A chat that began something else meanwhile keeps it; the messages wait in its box.
                 match begun {
-                    Some(begun) => chat.begin_again(begun, queue, cx),
+                    _ if chat.runs(cx) != was => chat.kept.returned.extend(queue),
+                    Some(begun) => {
+                        if chat.chosen() == chosen {
+                            chat.provider = provider(&begun.provider);
+                            (chat.mode, chat.model, chat.effort) =
+                                (begun.mode, begun.model, begun.effort);
+                        }
+                        // Goes on with the worktrees the app was making when it closed.
+                        chat.prepare_with(begun.begin, queue, cx);
+                    }
                     None => chat.bring_back(queue, goes_on, cx),
                 }
                 chat.kept.returned.splice(0..0, returned);
@@ -491,11 +536,15 @@ impl Chat {
         })
     }
 
-    /// Goes on with the worktrees the app was making when it closed.
-    fn begin_again(&mut self, begun: Begun, held: Vec<Submission>, cx: &mut Context<Self>) {
-        self.provider = provider(&begun.provider);
-        (self.mode, self.model, self.effort) = (begun.mode, begun.model, begun.effort);
-        self.prepare_with(begun.begin, held, cx);
+    /// The conversation it shows, and whether its worktrees are being made.
+    fn runs(&self, cx: &App) -> (Option<String>, bool) {
+        let id = self.conversation(cx).map(|id| id.to_string());
+        (id, self.start.is_some())
+    }
+
+    fn chosen(&self) -> (&'static str, [Option<String>; 3]) {
+        let settings = [&self.mode, &self.model, &self.effort];
+        (self.provider.id, settings.map(Clone::clone))
     }
 
     pub(super) fn bring_back(
@@ -598,8 +647,8 @@ pub fn said(scope: &ScopeId, mission: &str, cx: &App) -> Option<String> {
 }
 
 /// Removes what is kept of a mission's chats.
-pub(crate) fn forget_mission(scope: &ScopeId, id: &str, cx: &mut App) {
-    let under = [QUEUE, DRAFT, SAID, HEARD].map(|prefix| scope.ui_key(prefix, &[id, ""]));
+pub fn forget_mission(scope: &ScopeId, id: &str, cx: &mut App) {
+    let under = [QUEUE, DRAFT, SAID, HEARD].map(|prefix| scope.ui_prefix(prefix, id));
     forget_all(|key| under.iter().any(|u| key.starts_with(u)), cx);
 }
 

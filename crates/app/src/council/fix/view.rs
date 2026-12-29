@@ -125,8 +125,13 @@ impl FixCard {
                 .on_click(cx.listener(move |v, _, window, cx| v.request(step, window, cx)))
         };
         if let Some((step, error)) = &self.error {
+            // The branch may have moved since it was looked at.
+            let step = match step {
+                Step::Accept => Step::Accept,
+                Step::Preview | Step::Start => Step::Preview,
+            };
             let buttons = acts()
-                .child(go("council.fix.retry", "Retry", *step))
+                .child(go("council.fix.retry", "Retry", step))
                 .child(close("Close"));
             let why = note("council.fix.error", error.clone(), Tone::Bad);
             return Some(form.child(why).child(buttons).into_any_element());
@@ -190,7 +195,7 @@ impl FixCard {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let failed = match phase {
-            Some(Phase::Failed(e)) if self.error.is_none() => Some(note(
+            Some(Phase::Failed(e)) if self.idle() => Some(note(
                 "council.fix.state",
                 format!("The Fix failed: {e}"),
                 Tone::Bad,
@@ -228,7 +233,7 @@ impl FixCard {
         });
         let going =
             check.is_some_and(|c| c.passed.is_none() && failed.is_none() && council.is_some());
-        let checking = going || matches!((phase, check), (Some(Phase::Checking), None));
+        let checking = going || matches!(phase, Some(Phase::Checking));
         let passed = check.is_some_and(|c| c.passed == Some(true));
         let found = || {
             let runs = &self.rounds.read(cx).value.as_ref()?.runs;
@@ -241,8 +246,8 @@ impl FixCard {
             (Some(Phase::Working), _) => ("working".to_string(), Tone::Runs),
             (Some(Phase::Making), _) => ("making its worktree".into(), Tone::Runs),
             (Some(Phase::Failed(e)), _) => (e.clone(), Tone::Bad),
-            _ if let Some(e) = &failed => (format!("the re-check could not start: {e}"), Tone::Bad),
             _ if checking => ("re-check running…".into(), Tone::Runs),
+            _ if let Some(e) = &failed => (format!("the re-check could not start: {e}"), Tone::Bad),
             _ if passed => ("re-check passed: fix ready".into(), Tone::Good),
             (_, Some(c)) if c.passed == Some(false) => match found().unwrap_or(0) {
                 0 => ("the re-check did not pass".into(), Tone::Bad),
@@ -342,7 +347,7 @@ impl FixCard {
             b.on_click(cx.listener(move |v, _, _, cx| v.act(act.clone(), cx)))
         };
         let local = subject.is_some_and(|s| !s.remote) && !fix.merged;
-        let settled = !stands.checking && !stands.passed && !matches!(phase, Some(Phase::Checking));
+        let settled = !stands.checking && !stands.passed && !fix.merged;
         let take =
             (local && stands.passed).then(|| does(take_it("council.fix.merge"), merge(false)));
         let open = check.map(|c| Doc::Council {

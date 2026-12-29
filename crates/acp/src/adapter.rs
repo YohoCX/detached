@@ -382,7 +382,7 @@ impl Adapter {
         want: &Options,
     ) -> Result<(Opened, HashMap<String, String>)> {
         for (k, v) in &want.config {
-            let fallback = want.validate_choices && k != "mode";
+            let fallback = k == "effort" || want.validate_choices && k != "mode";
             if !o
                 .config
                 .iter()

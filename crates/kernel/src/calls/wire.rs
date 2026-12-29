@@ -9,6 +9,7 @@ use detached_core::types::{
 };
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
+use gpui::AsyncApp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::chat::{
@@ -64,6 +65,9 @@ pub enum Call {
     BranchesContaining {
         repo: String,
         sha: String,
+        /// `sha` is its head: no branch is named while it has no commits of its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<String>,
     },
     CommitUrl {
         repo: String,
@@ -162,6 +166,8 @@ pub enum Call {
     PluginFileRead {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
@@ -169,6 +175,8 @@ pub enum Call {
     PluginFileRun {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         mark: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,12 +187,16 @@ pub enum Call {
     PluginFileComplete {
         plugin: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         text: String,
         line: u32,
         column: u32,
     },
     PluginFileEnvironments {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     PluginFileWaiting {
         plugin: String,
@@ -194,6 +206,8 @@ pub enum Call {
     },
     PluginFileKeep {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         environment: Option<String>,
         name: String,
@@ -740,4 +754,16 @@ pub(super) fn payload(bytes: &[u8]) -> Result<&[u8]> {
 
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(payload(bytes)?).map_err(|_| invalid())
+}
+
+/// The same, off the UI thread when there is much of it.
+pub(crate) async fn decode_apart<T: DeserializeOwned + Send + 'static>(
+    bytes: Vec<u8>,
+    cx: &AsyncApp,
+) -> Result<T> {
+    if bytes.len() <= 64 * 1024 {
+        return decode(&bytes);
+    }
+    let read = async move { decode(&bytes) };
+    cx.background_executor().spawn(read).await
 }

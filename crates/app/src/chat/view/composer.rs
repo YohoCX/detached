@@ -205,15 +205,17 @@ impl ChatView {
                         });
                     }
                 }
+                let unsent = this.unsent;
                 this.composer_changed(cx);
+                this.unsent = unsent;
             })
             .ok();
         })
         .detach();
     }
 
-    fn unattach(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.attached.remove(i);
+    fn unattach(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.attached.retain(|a| a.id != id);
         self.focus(window, cx);
         self.composer_changed(cx);
     }

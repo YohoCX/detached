@@ -8,6 +8,7 @@ use detached_core::store::{Kind, RepoStore, Scope};
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere};
+use crate::past;
 
 const SERVES: &str = if cfg!(windows) {
     "echo listening on 3000 && ping -n 60 127.0.0.1 >NUL"
@@ -60,6 +61,14 @@ everywhere!(a_process_is_defined_run_and_deleted, |place| {
     me.press("Start");
     me.sees("Failed with code 3");
     me.sees("port in use");
+    me.press("New process");
+    me.press("Cancel");
+    // The list has the keyboard again.
+    me.key("enter");
+    me.comes_to("the process stayed open", |look| {
+        look.buttons("Delete…") == 0
+    });
+    me.key("enter");
     me.press("Delete…");
     me.press("Cancel");
     me.sees("Failed with code 3");
@@ -211,7 +220,6 @@ everywhere!(a_process_gets_the_values_of_its_environment, |place| {
     assert_eq!(look.times("not-secret"), 0);
     me.key("secondary-,");
     me.press_tab("Repositories");
-    me.press("Environments");
     me.press("Remove");
     me.sees("Nothing will be named dev here.");
     me.press_by("Cancel", "Remove");
@@ -373,4 +381,58 @@ everywhere!(an_agent_sets_a_value_and_restarts_what_uses_it, |place| {
     ));
     me.hears("Tried");
     me.sees("The owner closed environments to agents");
+});
+
+everywhere!(a_form_waits_with_its_repository, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.goes_to("More");
+    me.goes_to("Processes");
+    me.press("New process");
+    me.types("serve");
+    me.goes_into("Command");
+    me.types("sleep 600");
+    me.finds_written("sleep 600");
+    me.key("escape");
+    me.press("api");
+    me.press_item("web");
+    me.press("New process");
+    let look = me.stands_still();
+    assert!(!look.holds("sleep 600"), "{}", look.describe());
+    me.key("escape");
+    me.press("web");
+    me.press_item("api");
+    me.press("New process");
+    me.finds_written("sleep 600");
+});
+
+everywhere!(a_float_over_a_mission_stays_until_one_closes_it, |place| {
+    let me = &mut Person::at(place, |sb| _ = past::mission(sb, "api"));
+    me.press("api work");
+    me.key("secondary-6");
+    me.sees("New process");
+    me.stands_still_for(1500);
+    me.sees("New process");
+    me.press("New process");
+    me.types("web");
+    me.stands_still();
+    me.finds_written("web");
+});
+
+everywhere!(what_is_written_while_a_process_is_saved_stays, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    opens(me);
+    me.press("New process");
+    me.types("web");
+    me.goes_into("Command");
+    me.types("echo one");
+    let held = me.work_waits();
+    me.press("Save");
+    me.goes_into("Command");
+    me.types(" and two");
+    drop(held);
+    me.stands_still();
+    me.finds_written("echo one and two");
 });

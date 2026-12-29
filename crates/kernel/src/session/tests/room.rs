@@ -2159,3 +2159,33 @@ fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended_or_lost_its_fo
     std::fs::rename(&away, &repo).unwrap();
     assert_eq!(tab(cx), None);
 }
+
+#[gpui::test]
+fn work_that_cannot_begin_leaves_no_mission(cx: &mut TestAppContext) {
+    use crate::calls::{OpenChat, Start};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    let scope = Scope::local(ws.clone());
+    let missions = || sessions::list(&f.core, &ws).unwrap().sets.len();
+    let before = missions();
+    let start = Start {
+        begin: sessions::Beginning {
+            repos: vec![f.repo.clone()],
+            branch: None,
+            name: "Look around".into(),
+            bases: Default::default(),
+        },
+        provider: f.provider.id.into(),
+        model: None,
+        effort: None,
+        prompt: "  ".into(),
+        receipt: None,
+    };
+    let begun = cx.read(|cx| scope.open_chat(cx, OpenChat::Start(Box::new(start))));
+    let refused = cx.foreground_executor().clone().block_test(begun);
+    let why = refused.err().unwrap().to_string();
+    assert!(why.contains("Write a prompt"), "{why}");
+    assert_eq!(missions(), before);
+}

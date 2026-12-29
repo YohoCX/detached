@@ -337,12 +337,24 @@ impl Page {
             }),
         };
         buttons.extend(line.map(|(what, label, line)| {
-            let tip = match &line {
+            let other = self.at_work.as_ref().map(|w| {
+                let name = PROVIDERS
+                    .iter()
+                    .find(|p| p.id == w.agent)
+                    .map_or(w.agent, |p| p.name);
+                match w.installs {
+                    true => format!("Finish installing {name} first"),
+                    false => format!("Finish the login of {name} first"),
+                }
+            });
+            let tip = other.unwrap_or_else(|| match &line {
                 Some(line) => format!("Runs {line}"),
                 None => format!("Runs on {}", self.scope.called()),
-            };
+            });
             let line = line.unwrap_or_default();
-            let run = button(at(id, what), label).tip(tip);
+            let run = button(at(id, what), label)
+                .disabled(self.at_work.is_some())
+                .tip(tip);
             run.on_click(cx.listener(move |page, _, window, cx| {
                 page.run(id, what == "installer", &line, window, cx);
             }))

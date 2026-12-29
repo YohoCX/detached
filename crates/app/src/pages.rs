@@ -443,6 +443,7 @@ pub fn step(forward: bool, window: &mut Window, cx: &mut App) -> bool {
         return false;
     };
     to.push(std::mem::replace(&mut open.now, page));
+    to_page(window, cx);
     window.refresh();
     true
 }

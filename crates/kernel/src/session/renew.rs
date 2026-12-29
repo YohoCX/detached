@@ -120,6 +120,7 @@ impl Session {
             replaces: true,
             tried: self.renewal.tried.take(),
             fresh: self.renewal.fresh.take(),
+            leaves: self.renewal.leaves,
             ..Renewal::default()
         };
         self.restart_at = Some(cx.background_executor().now());

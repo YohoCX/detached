@@ -52,6 +52,24 @@ impl Render for Edge {
     }
 }
 
+/// How wide what stands in the window is, without its shadow and line.
+pub fn inner_width(window: &Window) -> Pixels {
+    let whole = window.viewport_size().width;
+    match window.window_decorations() {
+        Decorations::Server => whole,
+        Decorations::Client { tiling } => whole - outside(tiling),
+    }
+}
+
+fn outside(held: Tiling) -> Pixels {
+    let at = inset(held);
+    at.left + at.right + line(held.left) + line(held.right)
+}
+
+fn line(held: bool) -> Pixels {
+    if held { Pixels::ZERO } else { HAIR }
+}
+
 /// `surface` with its edge; the sides `held` by the screen or a neighbor have none.
 fn around(surface: AnyElement, held: Tiling, window: &mut Window, cx: &App) -> AnyElement {
     // Always the whole of it: without it the first resize after a full screen makes the window grow.
@@ -62,7 +80,6 @@ fn around(surface: AnyElement, held: Tiling, window: &mut Window, cx: &App) -> A
     } else {
         0.12
     };
-    let line = |held: bool| if held { Pixels::ZERO } else { HAIR };
     let framed = div()
         .size_full()
         .overflow_hidden()
@@ -182,7 +199,9 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
 #[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
+    use gpui_kit::base::TestSupportExt;
     use gpui_kit::base::test_support::texts;
+    use gpui_kit::test::TestWindowExt;
 
     use super::*;
     use crate::basis::small;
@@ -238,6 +257,24 @@ mod tests {
             cx.update(|w, _| {
                 let text = texts(w).into_iter().find(|t| t.text() == "Inside").unwrap();
                 assert_eq!(text.bounds().origin, point(px(at), px(at)));
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_width_inside_is_what_the_edge_leaves(cx: &mut TestAppContext) {
+        let half = Tiling {
+            right: false,
+            ..Tiling::tiled()
+        };
+        for held in [Tiling::default(), half, Tiling::tiled()] {
+            let mut cx = stage(cx, move |window, cx| {
+                let body = div().id("inside").test_support().size_full();
+                around(body.into_any_element(), held, window, cx)
+            });
+            cx.update(|w, _| {
+                let inside = w.viewport_size().width - outside(held);
+                assert_eq!(w.find("inside").bounds().size.width, inside, "{held:?}");
             });
         }
     }

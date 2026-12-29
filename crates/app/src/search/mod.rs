@@ -11,6 +11,7 @@ use std::cell::Cell;
 
 use gpui_kit::{AnyView, App, AppContext, Window};
 use kernel::own::{own, owned, set_own};
+use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
 use crate::dock;
@@ -51,8 +52,12 @@ type CheckoutAction = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 struct Search {
     mode: Option<Mode>,
     scope: RepoScope,
+    /// Only the repository at hand is read, whatever the scope.
+    narrow: bool,
     find: bool,
     tab_step: Cell<isize>,
+    /// Ctrl was held as the tabs came up, so letting it go picks one.
+    held: bool,
     checkout: Option<CheckoutAction>,
 }
 
@@ -61,8 +66,10 @@ impl Default for Search {
         Self {
             mode: None,
             scope: RepoScope::All,
+            narrow: false,
             find: false,
             tab_step: Cell::new(0),
+            held: false,
             checkout: None,
         }
     }
@@ -73,19 +80,32 @@ fn mode(cx: &App) -> Option<Mode> {
 }
 
 fn scope(cx: &App) -> RepoScope {
-    owned::<Search>(cx).map_or(RepoScope::All, |s| s.scope.clone())
+    let Some(s) = owned::<Search>(cx) else {
+        return RepoScope::All;
+    };
+    let repo = Workspace::get(cx).session_current().filter(|_| s.narrow);
+    repo.map_or_else(|| s.scope.clone(), |repo| RepoScope::Pinned(repo.into()))
 }
 
-/// Go to File while it is open toggles between All repos and the current repo.
+fn held(cx: &App) -> bool {
+    owned::<Search>(cx).is_some_and(|s| s.held)
+}
+
+fn set_scope(scope: RepoScope, cx: &mut App) {
+    let s = own::<Search>(cx);
+    (s.scope, s.narrow) = (scope, false);
+}
+
+/// Go to File while it is open toggles between several repositories and the one at hand.
 fn open(mode: Mode, cx: &mut App) {
+    let many = scope(cx).mission_repos(Workspace::get(cx)).len() > 1;
     let s = own::<Search>(cx);
     s.checkout = None;
     if s.mode == Some(mode) && mode == Mode::File {
-        s.scope = if s.scope.is_all() {
-            RepoScope::Follow
-        } else {
-            RepoScope::All
-        };
+        s.narrow = many;
+        if !many {
+            s.scope = RepoScope::All;
+        }
     } else if s.mode == Some(mode) && mode == Mode::Session {
         s.mode = None;
     } else {
@@ -93,9 +113,12 @@ fn open(mode: Mode, cx: &mut App) {
     }
 }
 
-fn open_tabs(by: isize, cx: &mut App) {
-    if crate::dock::focused_tabs(cx).0.len() > 1 {
+fn open_tabs(by: isize, window: &mut Window, cx: &mut App) {
+    if dock::tabs_at_hand(window, cx).0.len() > 1 {
         let search = own::<Search>(cx);
+        if search.mode != Some(Mode::Tabs) {
+            search.held = window.modifiers().control;
+        }
         search.mode = Some(Mode::Tabs);
         search.checkout = None;
         search.tab_step.set(search.tab_step.get() + by);
@@ -140,8 +163,12 @@ fn find(window: &mut Window, cx: &mut App) -> AnyView {
 
 /// The checkouts quick search reads, and the historical tree when it reads a single checkout.
 fn source(scope: &RepoScope, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
-    let w = kernel::workspace::Workspace::get(cx);
-    let repos: Vec<_> = scope.repos(w).into_iter().map(String::from).collect();
+    let w = Workspace::get(cx);
+    let repos: Vec<_> = scope
+        .mission_repos(w)
+        .into_iter()
+        .map(String::from)
+        .collect();
     let revision = match repos.as_slice() {
         [repo] => kernel::repo::Repo::get(cx, repo).and_then(|r| r.tree_ref.clone()),
         _ => None,

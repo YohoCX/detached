@@ -491,6 +491,10 @@ fn a_repository_found_elsewhere_keeps_what_is_set_for_it() {
         .unwrap();
     let fetch = repo_defaults::ExceptionEdit::Fetch(Some(false));
     repo_defaults::edit_exception(core, &ws, &old, fetch).unwrap();
+    let skill = |path: &str| format!("project:{}:deploy", norm(Path::new(path)).display());
+    let (key, on) = (skill(&old), false);
+    let off = repo_defaults::ExceptionEdit::SkillsToggle { key, on };
+    repo_defaults::edit_exception(core, &ws, &old, off).unwrap();
     let place = |path: &str| Place::Repository(ws.clone(), path.into());
     let vars = [("KEY".to_owned(), "value".to_owned())];
     secrets::save_in(core, &place(&old), "dev", &vars, true).unwrap();
@@ -504,7 +508,8 @@ fn a_repository_found_elsewhere_keeps_what_is_set_for_it() {
     assert_eq!(now.repo_accounts[&new], "acc");
     assert_eq!(now.forge_accounts[&new]["forge.test"], "bot");
     assert_eq!(now.mr_remotes[&new], "upstream");
-    assert!(!repo_defaults::effective(&now, &ws, &new).fetch.value);
+    let set = repo_defaults::effective(&now, &ws, &new);
+    assert!(!set.fetch.value && set.skills.value.disabled.contains(&skill(&new)));
     let kept = secrets::values_for(core, "dev", (&*ws, Path::new(&new))).unwrap();
     assert_eq!(kept, vars);
 }
@@ -556,4 +561,15 @@ fn folder_paths_trim_trailing_separators_and_relocate_hides_nested_repo() {
             .iter()
             .any(|f| crate::any_path::trimmed(f) == api_s)
     );
+}
+
+#[test]
+fn settings_are_read_while_a_change_goes_to_the_disk() {
+    let sb = crate::git::testutil::Sandbox::new();
+    sb.state
+        .update(|_| {
+            assert!(sb.state.settings.try_lock().is_ok());
+            Ok(())
+        })
+        .unwrap();
 }

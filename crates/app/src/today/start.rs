@@ -3,18 +3,19 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use detached_core::adapters::Provider;
+use detached_core::adapters::{PROVIDERS, Provider};
+use detached_core::backend::random;
 use detached_core::chat_settings::Preset;
 use detached_core::limits::Snapshot;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*,
 };
 use kernel::agents::{Agents, Edit};
 use kernel::calls::{ScopeId, Start};
-use kernel::own::{Own, set_own, take_own};
+use kernel::own::{Own, owned, set_own, take_own};
 use kernel::remote::LinkState;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -25,6 +26,7 @@ use kit::basis::{Icon, column, row};
 use kit::controls::{AreaState, FieldEvent, button, fill, item, menu, menu_button};
 use kit::patterns::{Pick, composer, said};
 use kit::tokens::space;
+use serde::{Deserialize, Serialize};
 
 use super::branch::Plan;
 use super::first;
@@ -32,6 +34,7 @@ use crate::chat;
 use crate::pages::{self, Work};
 use crate::util::{folder_name, repo_folders};
 use crate::who::{Chosen, OnPick, Picked, Who};
+use crate::window::elsewhere;
 use crate::{jira, remote, repos, settings, util};
 
 const ASK: &str = "What should we work on?";
@@ -52,23 +55,32 @@ pub(super) struct Field {
     quota: Interest<Snapshot>,
     /// The agents of this machine were asked for.
     looked: bool,
+    pub(super) window: AnyWindowHandle,
     /// Start was pressed before all it needs was read.
     asked: bool,
     starting: bool,
-    issues: Issues,
-    _watch: [Subscription; 7],
+    trackers: Interest<Vec<TrackerInfo>>,
+    issues: Option<Interest<SearchPage>>,
+    _watch: [Subscription; 6],
 }
 
-/// What was typed before the window's workspace was read.
-struct Early {
-    text: String,
-    asked: bool,
+/// Start was pressed before the window's workspace was read.
+struct Asked;
+
+/// What is picked for the words that are not sent yet.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Picks {
+    repos: Vec<String>,
+    agent: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
-#[derive(Default)]
-struct Issues {
-    sources: Option<Interest<Vec<TrackerInfo>>>,
-    found: Option<Interest<SearchPage>>,
+/// `text` under what is written already.
+fn under(was: &str, text: &str) -> String {
+    let all = format!("{}\n\n{}", was.trim_end(), text.trim_start());
+    all.trim_start().to_owned()
 }
 
 pub(super) fn key(name: &str, scope: &ScopeId) -> String {
@@ -96,11 +108,26 @@ impl Field {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scope = Workspace::get(cx).scope().id().clone();
         let mut draft: String = ui_state::get(&key("draft", &scope), cx).unwrap_or_default();
-        let mut asked = false;
-        if let Some(early) = take_own::<Early>(cx) {
-            asked = early.asked && draft.is_empty();
-            draft = format!("{draft}\n{}", early.text).trim_start().to_owned();
+        // What was typed before the workspace was read.
+        let early = ScopeId {
+            workspace: String::new(),
+            ..scope.clone()
+        };
+        let mut asked = owned::<Asked>(cx).is_some();
+        if scope != early {
+            asked = take_own::<Asked>(cx).is_some() && draft.is_empty();
+            if let Some(words) = ui_state::get::<String>(&key("draft", &early), cx) {
+                draft = under(&draft, &words);
+                ui_state::set(&key("draft", &scope), &draft, cx);
+                ui_state::remove(&key("draft", &early), cx);
+            }
         }
+        if draft.is_empty() {
+            ui_state::remove(&key("picks", &scope), cx);
+        }
+        let picks: Picks = ui_state::get(&key("picks", &scope), cx).unwrap_or_default();
+        let agent = picks.agent.as_deref();
+        let agent = PROVIDERS.into_iter().find(|p| Some(p.id) == agent);
         let text = cx.new(|cx| {
             let mut text = AreaState::new(window, cx)
                 .auto_grow(2, 10)
@@ -123,7 +150,6 @@ impl Field {
                 this.follow(cx);
                 this.go_on(window, cx);
             }),
-            Settings::observe_shown(cx, Self::load_issues),
             cx.observe_in(&Settings::global(cx), window, |this, _, window, cx| {
                 this.go_on(window, cx);
             }),
@@ -131,42 +157,82 @@ impl Field {
             cx.subscribe_in(&text, window, |this, text, event, window, cx| match event {
                 FieldEvent::Change => {
                     let text = text.read(cx).value().to_string();
-                    this.keep(text, false, cx);
+                    this.keep(text, cx);
                 }
                 FieldEvent::PressEnter { shift: false, .. } => this.start(window, cx),
                 _ => {}
             }),
         ];
         let here = Workspace::get(cx).scope().clone();
-        let quota = kernel::session::limits::get(cx, here);
+        let quota = kernel::session::limits::get(cx, here.clone());
+        let trackers = kernel::jira::sources(cx, here);
         let plan = Plan::saved(&scope, cx);
         let mut field = Self {
             me: cx.weak_entity(),
             text,
             scope,
-            picked: vec![],
+            picked: picks.repos,
             plan,
-            chosen: None,
+            chosen: agent.map(|provider| Chosen {
+                provider,
+                model: picks.model,
+                effort: picks.effort,
+            }),
             agents,
             quota: Interest::shared_view(quota, cx),
             looked: false,
+            window: window.window_handle(),
             asked,
             starting: false,
-            issues: Issues::default(),
+            trackers: Interest::observe_view(trackers, false, Self::find_issues, cx),
+            issues: None,
             _watch: watch,
         };
         field.follow(cx);
-        field.load_issues(cx);
+        field.find_issues(cx);
         field.take(window, cx);
         field.go_on(window, cx);
         field
     }
 
-    fn keep(&self, text: String, asked: bool, cx: &mut App) {
-        match self.scope.workspace.is_empty() {
-            true => set_own(Early { text, asked }, cx),
+    fn keep(&self, text: String, cx: &mut App) {
+        if text.trim().is_empty() {
+            // The same words typed anew are new work.
+            ui_state::remove(&key("sent", &self.scope), cx);
+        }
+        match text.is_empty() {
+            true => ui_state::remove(&key("draft", &self.scope), cx),
             false => ui_state::set(&key("draft", &self.scope), text, cx),
         }
+    }
+
+    fn put(&self, text: String, window: &mut Window, cx: &mut App) {
+        self.keep(text.clone(), cx);
+        self.text
+            .update(cx, |field, cx| fill(field, text, window, cx));
+    }
+
+    fn keep_picks(&self, cx: &mut App) {
+        let agent = self.chosen.clone();
+        let picks = Picks {
+            repos: self.picked.clone(),
+            agent: agent.as_ref().map(|a| a.provider.id.into()),
+            model: agent.as_ref().and_then(|a| a.model.clone()),
+            effort: agent.and_then(|a| a.effort),
+        };
+        ui_state::set(&key("picks", &self.scope), picks, cx);
+    }
+
+    /// Takes the words along to where one goes, unless another window shows that.
+    fn leave(&self, to: &ScopeId, cx: &mut App) {
+        let text = self.text.read(cx).value();
+        if text.trim().is_empty() || *to == self.scope || elsewhere(to, cx).is_some() {
+            return;
+        }
+        let there = key("draft", to);
+        let was: String = ui_state::get(&there, cx).unwrap_or_default();
+        ui_state::set(&there, under(&was, &text), cx);
+        ui_state::remove(&key("draft", &self.scope), cx);
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -176,7 +242,9 @@ impl Field {
     /// Drops picks that are gone; the only repository is picked by itself.
     fn follow(&mut self, cx: &mut Context<Self>) {
         let takes = takes(&self.scope, cx);
-        self.picked.retain(|p| takes.iter().any(|r| r.path == *p));
+        if Workspace::get(cx).loaded_in(&self.scope) {
+            self.picked.retain(|p| takes.iter().any(|r| r.path == *p));
+        }
         if let [only] = &takes[..] {
             self.picked = vec![only.path.clone()];
         }
@@ -228,11 +296,12 @@ impl Field {
             return;
         };
         if !text.is_empty() {
-            self.text
-                .update(cx, |field, cx| fill(field, text, window, cx));
+            let text = under(&self.text.read(cx).value(), &text);
+            self.put(text, window, cx);
         }
         if !repos.is_empty() {
             self.picked = repos;
+            self.keep_picks(cx);
         }
         if branch.is_some() {
             self.name_branch(branch, cx);
@@ -241,28 +310,10 @@ impl Field {
         self.focus(window, cx);
     }
 
-    fn load_issues(&mut self, cx: &mut Context<Self>) {
-        if !kernel::jira::has_sources(cx, &self.scope) {
-            self.issues = Issues::default();
-            return;
-        }
-        if self.issues.sources.is_none() {
-            let scope = Workspace::get(cx).scope().clone();
-            let sources = kernel::jira::sources(cx, scope);
-            let sources =
-                Interest::observe_view(sources, false, |this, cx| this.find_issues(cx), cx);
-            self.issues.sources = Some(sources);
-            self.find_issues(cx);
-        }
-    }
-
     fn find_issues(&mut self, cx: &mut Context<Self>) {
-        let sources = self.issues.sources.as_ref();
-        let first = sources
-            .and_then(|s| s.read(cx).value.as_ref())
-            .and_then(|s| s.first())
-            .map(|s| s.source.clone());
-        self.issues.found = first.map(|source| {
+        let all = self.trackers.read(cx).value.as_ref();
+        let first = all.and_then(|all| Some(all.first()?.source.clone()));
+        self.issues = first.map(|source| {
             let scope = Workspace::get(cx).scope().clone();
             let query = source.default_query().to_owned();
             let found = kernel::jira::search(cx, scope, Some(source), query, None);
@@ -275,6 +326,7 @@ impl Field {
             Some(at) => _ = self.picked.remove(at),
             None => self.picked.push(repo.to_owned()),
         }
+        self.keep_picks(cx);
         self.replan(cx);
     }
 
@@ -299,10 +351,11 @@ impl Field {
 
     /// All a start needs to know was read.
     fn ready(&self, cx: &App) -> bool {
-        Settings::ready(cx) && Workspace::get(cx).loaded() && self.here(cx).is_some()
+        let here = Settings::ready(cx) && Workspace::get(cx).loaded() && self.here(cx).is_some();
+        here && self.planned(cx)
     }
 
-    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.asked && self.ready(cx) {
             self.asked = false;
             self.start(window, cx);
@@ -328,7 +381,7 @@ impl Field {
     /// Gives back words that wait for the machine.
     fn let_go(&mut self, cx: &mut Context<Self>) {
         self.asked = false;
-        self.keep(self.text.read(cx).value().to_string(), false, cx);
+        take_own::<Asked>(cx);
         cx.notify();
     }
 
@@ -345,7 +398,9 @@ impl Field {
                 self.look(cx);
             }
             self.asked = true;
-            self.keep(text, true, cx);
+            if self.scope.workspace.is_empty() {
+                set_own(Asked, cx);
+            }
             return cx.notify();
         }
         if takes(&self.scope, cx).is_empty()
@@ -360,39 +415,65 @@ impl Field {
         let mut recent: Vec<_> = takes(&self.scope, cx).into_iter().map(|r| r.path).collect();
         recent.sort_by_key(|p| !self.picked.contains(p));
         ui_state::set(&key("repos", &self.scope), recent, cx);
-        let start = Start {
+        let mut start = Start {
             begin: self.beginning(text.clone(), cx),
             provider: who.provider.id.into(),
             model: who.model,
             effort: who.effort,
             prompt: text.clone().into(),
+            receipt: None,
         };
+        // The same work again may have begun already, though its answer was lost.
+        let sent = key("sent", &self.scope);
+        let last: Option<Start> = ui_state::get(&sent, cx);
+        start.receipt = last.as_ref().and_then(|last| last.receipt.clone());
+        if last.as_ref() != Some(&start) {
+            start.receipt = Some(random());
+            ui_state::set(&sent, &start, cx);
+        }
         self.starting = true;
         cx.notify();
-        let draft = key("draft", &self.scope);
+        let [draft, picks, branch] = ["draft", "picks", "branch"].map(|k| key(k, &self.scope));
+        let own = ui_state::value(&branch, cx).cloned();
+        let named = self.plan.own.clone();
         let scope = Workspace::get(cx).scope().clone();
         let begun = chat::begin(scope, start, cx);
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        let words = text.clone();
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        kernel::spawn(cx, async move |cx| {
             let begun = begun.await;
-            // The page may be closed by now.
-            cx.update(|_, cx| {
+            // The page and its window may be gone by now.
+            cx.update(|cx| {
+                if begun {
+                    ui_state::remove(&sent, cx);
+                }
                 if begun && ui_state::get(&draft, cx).is_some_and(|d: String| d.trim() == text) {
                     ui_state::remove(&draft, cx);
+                    ui_state::remove(&picks, cx);
                 }
-            })
-            .ok();
-            this.update_in(cx, |this, window, cx| {
+                if begun && ui_state::value(&branch, cx) == own.as_ref() {
+                    ui_state::remove(&branch, cx);
+                }
+            });
+            let done = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.starting = false;
-                if begun {
+                // What came meanwhile, a branch or an issue under the words, is of the next one.
+                if begun && this.plan.own == named {
                     this.forget_branch(cx);
-                    this.picked.clear();
-                    this.text
-                        .update(cx, |text, cx| text.set_value("", window, cx));
-                    this.follow(cx);
+                }
+                let now = this.text.read(cx).value().trim().to_owned();
+                if let Some(rest) = now.strip_prefix(&words).filter(|_| begun) {
+                    if rest.is_empty() {
+                        this.picked.clear();
+                        this.follow(cx);
+                    }
+                    this.put(rest.trim().to_owned(), window, cx);
                 }
                 cx.notify();
-            })
-            .ok();
+            };
+            _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| done(this, window, cx))
+            });
         })
         .detach();
     }
@@ -470,27 +551,40 @@ impl Field {
         }
         let here = remote::machine_name(&self.scope.machine, cx).to_owned();
         let at = self.scope.machine.clone();
+        let this = self.me.clone();
         let face = button("today.machine", here).quiet().icon(Icon::Machine);
         Some(menu_button(face, move |cx| {
+            let field = this.clone();
             let local = item("today.machine.local", util::LOCAL_NAME)
                 .checked(at == kernel::calls::Machine::Local)
-                .on_click(|_, cx| remote::switch_to_local(cx));
+                .on_click(move |_, cx| {
+                    let to = Workspace::home(cx);
+                    _ = field.update(cx, |field, cx| field.leave(&to, cx));
+                    remote::switch_to_local(cx);
+                });
             let hosts = remote::hosts(cx).into_iter();
             hosts.fold(menu().item(local), |menu, host| {
                 let id = SharedString::from(format!("today.machine.{}", host.id));
                 let to = host.remote.clone();
-                menu.item(
-                    item(id, host.name.clone())
-                        .checked(at == host.scope.machine)
-                        .on_click(move |_, cx| remote::switch_to_host(to.clone(), cx)),
-                )
+                let field = this.clone();
+                let item = item(id, host.name.clone()).checked(at == host.scope.machine);
+                menu.item(item.on_click(move |_, cx| {
+                    let scope = to.read(cx).scope().id().clone();
+                    _ = field.update(cx, |field, cx| field.leave(&scope, cx));
+                    remote::switch_to_host(to.clone(), cx);
+                }))
             })
         }))
     }
 
     fn issue_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.issues.sources.as_ref()?;
-        let found = self.issues.found.as_ref().map(|f| f.read(cx));
+        let trackers = self.trackers.read(cx);
+        match &trackers.value {
+            Some(all) if !all.is_empty() => {}
+            None if trackers.loading() && kernel::jira::has_sources(cx, &self.scope) => {}
+            _ => return None,
+        }
+        let found = self.issues.as_ref().map(|f| f.read(cx));
         let busy = found.is_none_or(|f| f.value.is_none() && f.loading());
         let issues: Vec<Issue> = found
             .and_then(|f| f.value.as_ref())
@@ -553,6 +647,7 @@ impl Field {
                 ..who
             }),
         };
+        self.keep_picks(cx);
         self.focus(window, cx);
         cx.notify();
     }

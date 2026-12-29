@@ -428,3 +428,19 @@ everywhere!(
         assert_eq!(me.stands_still().buttons("Merge"), 1);
     }
 );
+
+everywhere!(words_for_a_request_that_is_open_already_stay, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| of = Some(topic(sb, &["api"])));
+    let topic = &mut of.unwrap();
+    me.press("Retry payments");
+    me.sees("1 file");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    topic.open_mr(&me.sb, 0, 7, &[]);
+    me.types("Payments wait longer");
+    me.press("Create");
+    me.sees("!7 is open already for this branch");
+    me.finds_written("Payments wait longer");
+});

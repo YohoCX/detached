@@ -165,3 +165,30 @@ fn what_lies_behind_is_chosen_at_the_foot_of_the_menu() {
         l.called("Snow").iter().any(|e| e.checked() == Some(true))
     });
 }
+
+#[test]
+fn themes_are_walked_with_arrows() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let themes = sb.state.config_dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let mine = r##"{"name": "Mine", "dark": {"primary": "#ff0000"}}"##;
+        std::fs::write(themes.join("mine.json"), mine).unwrap();
+    });
+    me.key("secondary-,");
+    me.sees("Mine");
+    me.press("Graphite");
+    for (key, name) in [("down", "Mine"), ("up", "Graphite"), ("right", "Fleet")] {
+        me.key(key);
+        me.stands_at(name);
+    }
+    me.key("enter");
+    me.comes_to("Enter did not pick Fleet", |l| {
+        l.called("Fleet").iter().any(|e| e.checked() == Some(true))
+    });
+    me.key("tab");
+    me.comes_to("Tab stops at another theme", |l| {
+        let mut names = ["Graphite", "Fleet", "Dracula", "Catppuccin", "Mine"].iter();
+        !names.any(|name| l.has_keyboard(name))
+    });
+}

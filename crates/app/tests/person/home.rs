@@ -466,6 +466,7 @@ fn an_app_begun_anew_asks_for_a_repository_and_an_agent() {
     me.sees_no("Add a repository");
     me.key("secondary-n");
     me.types("Fix the readme");
+    me.finds_written("Fix the readme");
     me.cannot("Start");
     me.sees("It starts once an agent is set up");
     me.press("Turn on Codex");
@@ -490,6 +491,86 @@ everywhere!(
     }
 );
 
+everywhere!(half_a_task_waits_with_its_repositories, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.press("web");
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.finds_written("Look around");
+    me.restarts();
+    me.goes_to("Home");
+    me.finds_written("Look around");
+    me.sees("New branch from main");
+    me.press("Start");
+    me.comes_to("the agent works", |look| look.answers("Looked"));
+    me.goes_to("Home");
+    me.sees("Choose a repository first");
+});
+
+#[test]
+fn half_a_task_goes_along_to_another_machine() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    common::pushed(me.own.as_ref().unwrap(), "web");
+    me.press_field("Message");
+    me.types("Half a task");
+    me.finds_written("Half a task");
+    me.press_by("New branch from main", "Home");
+    me.press_item(common::HERE);
+    me.finds_written("Half a task");
+    me.restarts();
+    me.finds_written("Half a task");
+}
+
+#[test]
+fn next_waiting_goes_on_after_the_shown_ask_is_answered() {
+    let ask = |n: usize| {
+        format!("Mission {n}\nfake: ask Bash {{\"command\": \"echo {n}\"}}; say Done {n}")
+    };
+    let me = &mut begins_over(Place::Here, &ask(1), "{}", |sb, _| common::step_by_step(sb));
+    me.sees("echo 1");
+    for n in [2, 3] {
+        me.key("secondary-n");
+        me.types(&ask(n));
+        me.key("enter");
+        me.sees(&format!("echo {n}"));
+    }
+    me.goes_to("Home");
+    me.sees("3 missions need you");
+    let goes_on = |me: &mut Person, seen: &[usize]| {
+        me.key("secondary-j");
+        me.until("no other ask is shown", |look| {
+            let shown = |n: &usize| look.times(&format!("echo {n}")) > 0;
+            let mut shown = (1..=3).filter(shown);
+            let one = shown.next().filter(|n| !seen.contains(n))?;
+            shown.next().is_none().then_some(one)
+        })
+    };
+    let first = goes_on(me, &[]);
+    let second = goes_on(me, &[first]);
+    me.press("Allow once");
+    me.hears(&format!("Done {second}"));
+    goes_on(me, &[first, second]);
+}
+
+everywhere!(enter_closes_the_sheet_of_a_branch_that_can_be, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.press("New branch from main");
+    me.types("two words");
+    me.sees("Git takes no spaces");
+    me.key("enter");
+    me.stands_still();
+    me.sees("Branch of the new mission");
+    me.key("secondary-a");
+    me.types("fix/search");
+    me.sees_no("Git takes no spaces");
+    me.key("enter");
+    me.sees_no("Branch of the new mission");
+    me.sees("fix/search from main");
+});
+
 everywhere!(
     a_mission_with_an_unreadable_repository_is_not_ready,
     |place| {
@@ -509,6 +590,21 @@ everywhere!(
         me.sees("Ready to ship");
     }
 );
+
+#[test]
+fn what_is_typed_before_the_work_is_read_outlives_the_app() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let next = me.closes();
+    let mut busy = None;
+    me.opens_and(next, |cx| busy = Some(no_free_thread(cx)));
+    me.key("secondary-n");
+    me.types("Half a task");
+    drop(busy);
+    me.restarts();
+    me.finds_written("Half a task");
+    me.restarts();
+    me.finds_written("Half a task");
+}
 
 #[test]
 fn work_that_waits_for_the_agents_is_given_back() {
@@ -544,3 +640,64 @@ everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
         })
     });
 });
+
+everywhere!(work_does_not_begin_on_a_branch_git_refuses, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.sees("New branch from main");
+    // Where the work is, nobody looks at the branch yet.
+    let mut busy = None;
+    let mut holds = |me: &mut Person| busy = Some(me.has_no_free_thread());
+    match place {
+        Place::OtherMachine => me.over_there(holds),
+        _ => holds(me),
+    }
+    me.press("New branch from main");
+    me.types("two words");
+    me.press("Done");
+    me.key("secondary-n");
+    me.types("Look around");
+    me.press("Start");
+    drop(busy);
+    me.cannot_as("Start", "Git takes no spaces");
+    me.sees_no("You: Look around");
+    me.finds_written("Look around");
+});
+
+everywhere!(usual_work_starts_at_once_on_a_slow_machine, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.key("secondary-n");
+    me.sees("New branch");
+    let mut busy = None;
+    let mut holds = |me: &mut Person| busy = Some(me.has_no_free_thread());
+    match place {
+        Place::OtherMachine => me.over_there(holds),
+        _ => holds(me),
+    }
+    me.press("api");
+    me.types("Look around\nfake: say Looked");
+    me.key("enter");
+    // One that only waits can be pressed to take the words back.
+    me.cannot("Starting");
+    drop(busy);
+    me.hears("Looked");
+});
+
+#[test]
+fn work_whose_answer_was_lost_begins_once() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.sees("New branch from main");
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.answers_are_lost(true);
+    me.press("Start");
+    me.sees("The host did not confirm the outcome");
+    me.answers_are_lost(false);
+    me.press("Start");
+    me.hears("Looked");
+    me.comes_to_rest();
+    let missions = me.sb.git(&me.sb.path("repos/api"), &["worktree", "list"]);
+    assert_eq!(missions.lines().count(), 2, "{missions}");
+}

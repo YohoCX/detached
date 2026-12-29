@@ -92,13 +92,12 @@ fn a_pipeline_polls_every_5_s_while_it_runs_and_every_minute_after(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_mr_list_polls_every_60_s(cx: &mut TestAppContext) {
+fn an_empty_mr_list_polls_every_5_minutes(cx: &mut TestAppContext) {
     let _dir = crate::boot(cx);
     let value = Arc::new(Mutex::new(Some(Listed::Mrs(vec![]))));
     let (held, n) = counted(cx, MRS, &value);
-    assert_eq!(tick(cx, &held, &n, 59), 0);
+    assert_eq!(tick(cx, &held, &n, 299), 0);
     assert_eq!(tick(cx, &held, &n, 1), 1);
-    assert_eq!(tick(cx, &held, &n, 60), 1);
 }
 
 #[gpui::test]
@@ -507,6 +506,7 @@ fn names_what_is_missing_to_load_mrs() {
             remotes: vec!["origin".into()],
             account_id: account.map(String::from),
             ambiguous,
+            fits: None,
         }],
     };
     let says = |h: ForgeHosts| setup_problem(&h).unwrap();

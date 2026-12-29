@@ -65,14 +65,8 @@ fn overlap_targets(
             }
         }
     };
-    if scope.is_local() {
-        for (other_scope, other) in w.local_sessions() {
-            add_peers(other_scope, other);
-        }
-    } else {
-        for other in w.sessions_in(scope) {
-            add_peers(scope, other);
-        }
+    for (other_scope, other) in w.sessions_on(scope) {
+        add_peers(other_scope, other);
     }
     (repos, checkouts)
 }

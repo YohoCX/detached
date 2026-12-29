@@ -26,7 +26,7 @@ pub(crate) fn keep(key: &'static str) -> impl Fn(Option<f32>, &mut Window, &mut 
 
 /// How wide the menu is beside a page.
 pub(crate) fn menu(window: &Window, cx: &App) -> Pixels {
-    let whole = window.viewport_size().width;
+    let whole = kit::frame::inner_width(window);
     let wide = share(MENU, cx).map_or(usual::rail(), |part| whole * part);
     wide.max(part::least())
 }

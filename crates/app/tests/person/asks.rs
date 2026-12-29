@@ -7,7 +7,7 @@ use gpui_kit::SystemNotificationResponse;
 use serde_json::json;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::begins_over;
 
 const FIRST: &str = r#"Retry payments
@@ -68,6 +68,13 @@ everywhere!(questions_are_answered_one_after_another, |place| {
     me.types("2 of them");
     me.key("enter");
     me.sees(r#"answered {"And then?":"2 of them","Which one?":"Left"}"#);
+    me.says("And now\nfake: question two");
+    me.press("In my own words");
+    me.types("Both");
+    me.key("enter");
+    me.sees("Down");
+    me.key("1");
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Both"}"#);
     me.says("And now\nfake: question two");
     me.press("Skip all");
     me.sees("answered null");
@@ -208,6 +215,27 @@ everywhere!(what_workers_ask_is_answered_in_the_lead_s_chat, |place| {
 });
 
 #[test]
+fn a_no_to_a_worker_says_what_to_do_instead() {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(Place::Here, words, "{}", common::mark_trusted);
+    me.sees("Payments wait");
+    let api = me.tree("feature/mission");
+    let brief = "Clean it\nfake: bash docker stop foreign-redis; say Cleaned";
+    let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
+    let act = act.to_string().replace(';', "\\u003b");
+    me.says(&format!("Share it out\nfake: act {act}; say Shared"));
+    me.sees("Stop the container foreign-redis");
+    me.press("Add a tool");
+    me.press_by("Checks", "Agents");
+    me.press_page("Clean it");
+    me.press("Tell it what to do");
+    me.types("Stop ours alone");
+    me.key("enter");
+    me.sees("Refused by you: Stop ours alone");
+    me.hears("Cleaned");
+}
+
+#[test]
 fn an_ask_is_answered_over_the_other_apps() {
     let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
     me.sees("Payments wait");
@@ -216,7 +244,8 @@ fn an_ask_is_answered_over_the_other_apps() {
     me.looks_away();
     me.in_the_small_window(|me| {
         me.key("1");
-        me.press("Allow once");
+        me.walks_to("tab", "Allow once");
+        me.key("enter");
     });
     me.sees("picked allow");
     me.says("fake: question");
@@ -231,6 +260,21 @@ fn an_ask_is_answered_over_the_other_apps() {
     let windows = me.cx.clone();
     me.comes_to("the small window stays", |_| windows.windows().len() == 1);
     me.press("Right");
+}
+
+#[test]
+fn the_keys_of_the_small_window_go_on_when_a_field_of_it_goes() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
+    me.sees("Payments wait");
+    common::start_alerts(&mut me.cx, true);
+    me.says("fake: question two");
+    me.looks_away();
+    me.in_the_small_window(|me| {
+        me.press_by("Which one?", "In my own words");
+        me.press("Right");
+        me.key("1");
+    });
+    me.sees(r#"answered {"And then?":"Up","Which one?":"Right"}"#);
 }
 
 #[test]
@@ -393,6 +437,80 @@ fn trusted_anew(place: Place) {
     me.sees_no("Hook Stop");
 }
 
+#[test]
+fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
+    let words = concat!(
+        "Retry payments\nfake: ",
+        r#"ask Bash {"command":"echo first"}; ask Bash {"command":"echo second"}; say Both done"#,
+    );
+    let me = &mut begins(Place::Here, words);
+    me.sees("echo first");
+    me.press("Allow once");
+    me.sees("echo second");
+    me.clicks_second("Allow once");
+    assert!(!me.stands_still().answers("Both done"));
+    me.press("Tell it what to do");
+    me.types("use the cache instead");
+    me.press("Stop");
+    me.sees("Not answered");
+    me.finds_written("use the cache instead");
+    me.press_field("Message");
+    me.key("secondary-a");
+    me.key("backspace");
+
+    let unsent = |me: &mut Person| {
+        let look = me.stands_still();
+        assert_eq!(look.called("Send answer")[0].disabled(), Some(true));
+    };
+    me.says("Again\nfake: question two");
+    me.press("Left");
+    me.sees("And then?");
+    me.clicks_second("Up");
+    unsent(me);
+    me.press("Skip all");
+    me.sees("answered null");
+    // One of many is ticked and unticked as fast as one likes.
+    me.says("Again\nfake: question multi");
+    me.press_twice("Left");
+    unsent(me);
+}
+
+/// What stands over the message box and its digits, by the keyboard alone.
+#[test]
+fn a_question_is_answered_with_the_keyboard() {
+    let digit = |look: &Look| {
+        let left = look.called("Left");
+        let mut texts = look.texts.iter().filter(|t| t.text() == "1");
+        texts.any(|t| {
+            left.iter()
+                .any(|choice| t.path().starts_with(choice.path()))
+        })
+    };
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question two");
+    me.comes_to("no digit at the choice", digit);
+    me.types("draft");
+    me.comes_to("a digit that would only be written", |l| !digit(l));
+    me.key("secondary-a");
+    me.key("backspace");
+    me.comes_to("the digit is not back", digit);
+    me.press("In my own words");
+    me.key("secondary-.");
+    me.sees("Not answered");
+    me.types("goes on");
+    me.finds_written("goes on");
+    me.key("secondary-a");
+    me.key("backspace");
+
+    me.says("fake: question multi-two");
+    me.goes_to("Home");
+    me.sees("Left");
+    me.walks_to("tab", "Left");
+    me.key("space");
+    me.comes_to("Space does not pick a choice", |l| {
+        l.called("Left").iter().any(|e| e.checked() == Some(true))
+    });
+}
+
 everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
     let words = "Retry payments\nfake: say Payments wait";
     let me = &mut begins_over(place, words, "{}", common::mark_trusted);
@@ -410,3 +528,17 @@ everywhere!(a_worker_that_asks_is_named_by_its_brief, |place| {
     let look = me.stands_still();
     assert!(look.answers("Clean containers"), "{}", look.describe());
 });
+
+#[test]
+fn enter_after_an_answer_on_home_begins_no_mission() {
+    let me = &mut begins(Place::Here, "Retry payments\nfake: question");
+    me.goes_to("Home");
+    me.types("Half written");
+    me.press("In my own words");
+    me.types("Both");
+    me.key("enter");
+    me.sees("Nothing needs you");
+    me.key("enter");
+    me.stands_still();
+    me.comes_to("the draft has begun", |look| look.holds("Half written"));
+}

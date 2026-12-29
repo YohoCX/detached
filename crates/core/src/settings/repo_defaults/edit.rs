@@ -43,7 +43,7 @@ impl ExceptionEdit {
 impl SkillsSetting {
     fn toggled(mut self, key: String, on: bool) -> Self {
         if on {
-            self.disabled.remove(&key);
+            self.disabled.retain(|k| !skills::same_skill(k, &key));
         } else {
             self.disabled.insert(key);
         }

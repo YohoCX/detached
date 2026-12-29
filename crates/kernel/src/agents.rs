@@ -2,6 +2,8 @@
 //! adapter once a new version is out of its cool-down and never installs a first one, and the Agents
 //! page's install, rollback and CLI check.
 
+mod scan;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -19,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::pty::{Place, Ptys};
+use scan::{Scan, scan};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const VERSIONS: Duration = Duration::from_secs(10 * 60);
@@ -41,6 +44,8 @@ pub struct Agents {
     loaded: bool,
     /// How many times an adapter was put in: a look begun before the last one saw less.
     puts: usize,
+    /// The same of the choices saved.
+    saves: usize,
 }
 
 pub struct Row {
@@ -117,6 +122,7 @@ impl Agents {
             again: false,
             loaded: false,
             puts: 0,
+            saves: 0,
         }
     }
 }
@@ -149,72 +155,6 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
-}
-
-type Scan = Vec<(Installed, Option<CliInfo>)>;
-
-/// What is installed and which CLI each provider has, probed in parallel; one that is off is only
-/// looked for, never run.
-fn scan(core: &AppState, fresh: bool) -> (Scan, bool) {
-    let settings = core.get_settings();
-    let config: Config = settings.block(BLOCK).unwrap_or_default();
-    let env = core.env();
-    let probe = |p: &'static Provider| {
-        let setting = config.cli.get(p.id).map(String::as_str);
-        let mut limits_updated = false;
-        let cli = adapters::find_cli(p, setting, &env).map(|path| {
-            if !config.shows(p) {
-                return CliInfo {
-                    path,
-                    version: None,
-                    login: LoginStatus::Unknown,
-                };
-            }
-            let version = core.cli_version(p, &path, &env, None, fresh).ok();
-            let login = version.as_ref().map_or(LoginStatus::Unknown, |_| {
-                let (status, limits) = adapters::login_probe(p, &path, &env);
-                if !limits.is_empty() {
-                    let preset = detached_core::chat_settings::Preset::read(&settings);
-                    let account = preset.providers.get(p.id).and_then(|c| c.account.as_ref());
-                    let _ = detached_core::limits::select(core, p.id, account);
-                    if detached_core::limits::record(core, p.id, account, &limits).is_ok() {
-                        limits_updated = true;
-                    }
-                }
-                status
-            });
-            CliInfo {
-                path,
-                version,
-                login,
-            }
-        });
-        let installed = p.adapter().map_or_else(Installed::default, |a| {
-            adapters::installed(&core.data_dir, a)
-        });
-        ((installed, cli), limits_updated)
-    };
-    let probe_ref = &probe;
-    let results: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = PROVIDERS
-            .iter()
-            .map(|&p| scope.spawn(move || probe_ref(p)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| match h.join() {
-                Ok(row) => row,
-                Err(panic) => std::panic::resume_unwind(panic),
-            })
-            .collect()
-    });
-    let mut rows = Vec::with_capacity(results.len());
-    let mut limits_updated = false;
-    for (row, updated) in results {
-        rows.push(row);
-        limits_updated |= updated;
-    }
-    (rows, limits_updated)
 }
 
 impl Agents {
@@ -297,17 +237,21 @@ impl Agents {
         newest.into_iter().next()
     }
 
-    fn apply(&mut self, rows: Scan, puts: usize) {
-        self.loaded = true;
-        let (installed, clis): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        (self.rows.iter_mut().zip(clis)).for_each(|(row, cli)| row.cli = cli);
-        self.found(installed, puts);
+    fn seen(&self) -> (usize, usize) {
+        (self.puts, self.saves)
     }
 
-    /// What was `installed` when `puts` adapters had been put in.
-    fn found(&mut self, installed: impl IntoIterator<Item = Installed>, puts: usize) {
-        if puts == self.puts {
-            (self.rows.iter_mut().zip(installed)).for_each(|(row, it)| row.installed = it);
+    /// Takes what was found when this was `seen`, or looks again when a choice was saved since.
+    fn apply(&mut self, rows: Scan, seen: (usize, usize), cx: &mut Context<Self>) {
+        if seen.1 != self.saves {
+            return self.load_with(true, cx);
+        }
+        self.loaded = true;
+        for (row, (installed, cli)) in self.rows.iter_mut().zip(rows) {
+            row.cli = cli;
+            if seen.0 == self.puts {
+                row.installed = installed;
+            }
         }
     }
 
@@ -332,8 +276,8 @@ impl Agents {
             self.again = true;
             return;
         }
-        self.loading = true;
-        let puts = self.puts;
+        (self.loading, self.again) = (true, false);
+        let seen = self.seen();
         let core = crate::core(cx).clone();
         let done = blocking::run(cx, move || {
             let stored = adapters::stored(&core.data_dir);
@@ -344,14 +288,14 @@ impl Agents {
             let (scan, limits_updated, stored) = done.await;
             this.update(cx, |a, cx| {
                 a.loading = false;
-                a.apply(scan, puts);
+                a.apply(scan, seen, cx);
                 if a.catalog.is_none() {
                     a.catalog = stored;
                 }
                 if limits_updated {
                     crate::invalidate::limits_changed(cx);
                 }
-                if std::mem::take(&mut a.again) {
+                if a.again {
                     a.load_with(true, cx);
                 }
                 cx.notify();
@@ -368,7 +312,7 @@ impl Agents {
         }
         self.checking = true;
         cx.notify();
-        let puts = self.puts;
+        let seen = self.seen();
         let core = crate::core(cx).clone();
         let (url, key) = (self.url.clone(), self.key.clone());
         let done = blocking::run(cx, move || {
@@ -389,7 +333,13 @@ impl Agents {
                 a.checking = false;
                 a.error = error.map(|e| e.to_string());
                 a.catalog = catalog.or(a.catalog.take());
-                a.found(installed, puts);
+                if seen.1 != a.saves {
+                    // An agent may be off since, and is not to be updated.
+                    return a.load_with(true, cx);
+                }
+                if seen.0 == a.puts {
+                    (a.rows.iter_mut().zip(installed)).for_each(|(row, it)| row.installed = it);
+                }
                 let today = adapters::today();
                 let due: Vec<_> = (a.rows.iter())
                     .filter(|r| !r.busy())
@@ -503,24 +453,28 @@ impl Agents {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Config) + Send + 'static,
     ) -> Task<Result<Reply>> {
-        let core = crate::core(cx).clone();
-        let puts = self.puts;
-        let state = core.clone();
+        let (core, state) = (crate::core(cx).clone(), crate::core(cx).clone());
         let saved = blocking::save(cx, move || state.change_block(BLOCK, edit));
         crate::spawn_entity_or(
             cx,
             || Err(crate::app_closed()),
             async move |this, cx| {
                 let done = match saved.await {
-                    Ok(_) => Ok(cx
-                        .update(|cx| blocking::run(cx, move || scan(&core, true)))
-                        .await),
+                    Ok(_) => {
+                        let seen = this.update(cx, |a, _| {
+                            a.saves += 1;
+                            a.seen()
+                        });
+                        let scan = cx.update(|cx| blocking::run(cx, move || scan(&core, true)));
+                        Ok((scan.await, seen.map_err(|_| Error::Cancelled)?))
+                    }
                     Err(e) => Err(e),
                 };
                 this.update(cx, |a, cx| {
-                    let result = match done {
-                        Ok((scan, limits_updated)) => {
-                            a.apply(scan, puts);
+                    cx.notify();
+                    match done {
+                        Ok(((scan, limits_updated), seen)) => {
+                            a.apply(scan, seen, cx);
                             if limits_updated {
                                 crate::invalidate::limits_changed(cx);
                             }
@@ -530,9 +484,7 @@ impl Agents {
                             a.error = Some(e.to_string());
                             Err(e)
                         }
-                    };
-                    cx.notify();
-                    result
+                    }
                 })
                 .map_err(|_| Error::Cancelled)?
             },

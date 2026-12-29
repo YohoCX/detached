@@ -4,7 +4,8 @@ use detached_core::api;
 use detached_forge_fake::Status;
 
 use crate::common::{self, mission::topic};
-use crate::hand::{Person, Place};
+use crate::hand::{Person, Place, everywhere};
+use crate::work::begins_to;
 
 #[test]
 fn a_list_over_a_mission_gives_the_keyboard_back() {
@@ -166,3 +167,21 @@ fn the_list_of_workspaces_says_what_works_and_what_is_away() {
     me.key("enter");
     me.sees("Lab is unreachable");
 }
+
+everywhere!(a_mission_keeps_the_name_one_typed_and_left, |place| {
+    let me = &mut begins_to(place, "Retry payments\nfake: say Payments wait", "{}");
+    me.sees("Payments wait");
+    me.comes_back();
+    me.menu_of("Retry payments");
+    me.press("Rename");
+    me.types("Pay again");
+    me.goes_to("Home");
+    me.sees("Pay again");
+    me.sees_no("Retry payments");
+    me.menu_of("Pay again");
+    me.press("Rename");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.key("enter");
+    me.sees("Pay again");
+});

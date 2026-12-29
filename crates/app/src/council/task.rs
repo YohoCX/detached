@@ -302,7 +302,10 @@ impl TaskView {
     }
 
     fn fold_key(&self, round: &str) -> String {
-        format!("council.expanded.{}.{}.{round}", self.repo, self.task)
+        match self.scope.id() {
+            of if of.is_local() => format!("council.expanded.{}.{}.{round}", self.repo, self.task),
+            of => of.ui_key("council.expanded", &[&self.repo, &self.task, round]),
+        }
     }
 
     fn expanded(&self, round: &str, cx: &App) -> bool {

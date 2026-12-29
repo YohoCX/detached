@@ -1,28 +1,29 @@
 //! The mission's tasks: what is done now, what comes next, and a line to add one.
 
-use std::rc::Rc;
-
+use detached_core::error::Result;
 use detached_core::sessions::tasks::{Edit, List, State, Task};
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
-    Pixels, ScrollHandle, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global,
+    IntoElement, ParentElement, Pixels, ScrollHandle, Styled, Subscription, WeakEntity, Window,
+    div, px,
 };
 use kernel::calls::ScopeId;
 use kernel::resource::Interest;
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workset::tasks::{self, Tasks as All};
 use kernel::workspace::Workspace;
+use kernel::{activity, ui_state};
 use kit::Tone;
-use kit::basis::{Icon, brings, row, small, spinner_in};
+use kit::basis::{Icon, brings, on_escape, row, small, spinner_in};
 use kit::controls::{
-    Button, FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
+    Button, FieldEvent, FieldState, Menu, State as MarkState, button, dot, field, go_on,
     icon_button, item, mark, menu,
 };
-use kit::patterns::{ListRow, Section, list_row, movable, section};
+use kit::patterns::{ListRow, Section, list_row, section};
 use kit::tokens::{ICON_SMALL, space};
 
-use super::Mission;
 use super::facts::set;
+use super::{Mission, focus_seen};
 use crate::{chat, settings, util, waiting};
 
 /// What the field is for.
@@ -31,6 +32,28 @@ enum Writes {
     Add,
     /// Words for the task's worker, or an answer to what it waits for.
     Tell(u32),
+}
+
+/// What is being written; it stays under its key until its machine has it.
+struct Writing {
+    what: Writes,
+    key: String,
+    field: Entity<FieldState>,
+    saving: bool,
+    _events: Subscription,
+}
+
+impl Writing {
+    fn words(&self, cx: &App) -> String {
+        self.field.read(cx).value().trim().to_owned()
+    }
+
+    fn keep(&self, cx: &mut App) {
+        match self.words(cx) {
+            words if words.is_empty() => ui_state::remove(&self.key, cx),
+            words => ui_state::set(&self.key, words, cx),
+        }
+    }
 }
 
 /// The task of a mission whose answer is written as soon as that mission shows.
@@ -46,7 +69,9 @@ pub(super) struct Tasks {
     of: ScopeId,
     mission: String,
     all: Interest<All>,
-    field: Option<(Writes, Entity<FieldState>, Subscription)>,
+    field: Option<Writing>,
+    /// What had the keyboard before the field.
+    before: Option<FocusHandle>,
     /// The field has just opened and is to be brought into view.
     opened: bool,
     /// Whether every task shows past the summary limit.
@@ -59,10 +84,14 @@ fn watch(cx: &mut Context<Mission>) -> Interest<All> {
 }
 
 fn edit(edit: Edit, cx: &mut App) {
+    let done = write(edit, cx);
+    super::acts::report(done, cx);
+}
+
+fn write(edit: Edit, cx: &mut App) -> gpui_kit::Task<Result<()>> {
     let w = Workspace::get(cx);
     let (scope, session) = (w.scope().clone(), w.session_id().to_owned());
-    let done = tasks::edit(cx, scope, session, edit);
-    super::acts::report(done, cx);
+    tasks::edit(cx, scope, session, edit)
 }
 
 impl Tasks {
@@ -73,6 +102,7 @@ impl Tasks {
             mission: w.session_id().to_owned(),
             all: watch(cx),
             field: None,
+            before: None,
             opened: false,
             expanded: false,
         }
@@ -100,22 +130,43 @@ impl Tasks {
     }
 
     fn write(&mut self, what: Writes, window: &mut Window, cx: &mut Context<Mission>) {
+        self.before = window.focused(cx);
         let hint = match what {
             Writes::Add => "What else is there to do?",
             Writes::Tell(_) => "What should its agent know?",
         };
-        let state = cx.new(|cx| FieldState::new(window, cx).placeholder(hint));
-        state.update(cx, |field, cx| field.focus(window, cx));
-        let events = cx.subscribe_in(
-            &state,
+        let task = match what {
+            Writes::Add => "add".to_owned(),
+            Writes::Tell(id) => id.to_string(),
+        };
+        let key = self.of.ui_key("mission.words", &[&self.mission, &task]);
+        let words: String = ui_state::get(&key, cx).unwrap_or_default();
+        let field = cx.new(|cx| {
+            let field = FieldState::new(window, cx).placeholder(hint);
+            field.default_value(words)
+        });
+        go_on(&field, window, cx);
+        let _events = cx.subscribe_in(
+            &field,
             window,
             |this: &mut Mission, _, e, window, cx| match e {
+                FieldEvent::Change => {
+                    if let Some(writing) = &this.tasks.field {
+                        writing.keep(cx);
+                    }
+                }
                 FieldEvent::PressEnter { .. } => this.tasks.save(window, cx),
                 FieldEvent::Blur => this.tasks.leave(cx),
                 _ => {}
             },
         );
-        self.field = Some((what, state, events));
+        self.field = Some(Writing {
+            what,
+            key,
+            field,
+            saving: false,
+            _events,
+        });
         self.opened = true;
         cx.notify();
     }
@@ -128,55 +179,90 @@ impl Tasks {
         Some(task)
     }
 
-    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Mission>) {
-        self.write(Writes::Add, window, cx);
-    }
-
-    /// Words begun for the same task stay.
-    pub fn tell(&mut self, id: u32, window: &mut Window, cx: &mut Context<Mission>) {
+    /// Words begun for the same target stay.
+    fn open(&mut self, what: Writes, window: &mut Window, cx: &mut Context<Mission>) {
         match &self.field {
-            Some((what, state, _)) if *what == Writes::Tell(id) => {
-                state.update(cx, |field, cx| field.focus(window, cx));
+            Some(writing) if writing.what == what => {
+                writing
+                    .field
+                    .update(cx, |field, cx| field.focus(window, cx));
                 self.opened = true;
                 cx.notify();
             }
-            _ => self.write(Writes::Tell(id), window, cx),
+            _ => self.write(what, window, cx),
         }
+    }
+
+    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Mission>) {
+        self.open(Writes::Add, window, cx);
+    }
+
+    pub fn tell(&mut self, id: u32, window: &mut Window, cx: &mut Context<Mission>) {
+        self.open(Writes::Tell(id), window, cx);
     }
 
     /// Saves what is written; after a new task the field stays for one more.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Mission>) {
-        let Some((what, state, _)) = &self.field else {
+        let Some(writing) = self.field.as_mut().filter(|writing| !writing.saving) else {
             return;
         };
-        let words = state.read(cx).value().trim().to_owned();
+        cx.notify();
+        let words = writing.words(cx);
         if words.is_empty() {
             self.field = None;
-            cx.notify();
+            focus_seen(window, cx);
             return;
         }
-        match *what {
-            Writes::Add => {
-                state.update(cx, |field, cx| field.set_value("", window, cx));
-                edit(Edit::add(words, State::Next), cx);
-            }
-            Writes::Tell(id) => {
-                self.field = None;
-                edit(Edit::tell(id, words), cx);
-            }
-        }
-        cx.notify();
+        writing.saving = true;
+        let (what, key) = (writing.what, writing.key.clone());
+        let done = match what {
+            Writes::Add => write(Edit::add(words, State::Next), cx),
+            Writes::Tell(id) => write(Edit::tell(id, words), cx),
+        };
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let done = done.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                cx.notify();
+                if done.is_ok() {
+                    ui_state::remove(&key, cx);
+                }
+                let writing = this.tasks.field.as_mut().filter(|w| w.key == key);
+                if let Some(writing) = writing {
+                    writing.saving = false;
+                    match (&done, what) {
+                        (Err(_), _) => {}
+                        (_, Writes::Add) => writing
+                            .field
+                            .update(cx, |field, cx| field.set_value("", window, cx)),
+                        (_, Writes::Tell(_)) => {
+                            let here = writing.field.focus_handle(cx).is_focused(window);
+                            this.tasks.field = None;
+                            if here {
+                                focus_seen(window, cx);
+                            }
+                        }
+                    }
+                }
+                if let Err(e) = done {
+                    activity::say(e.to_string(), true, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn leave(&mut self, cx: &mut Context<Mission>) {
-        let empty = |state: &Entity<FieldState>| state.read(cx).value().trim().is_empty();
-        if self
-            .field
-            .as_ref()
-            .is_some_and(|(_, state, _)| empty(state))
-        {
+        if (self.field.as_ref()).is_some_and(|writing| writing.words(cx).is_empty()) {
             self.field = None;
             cx.notify();
+        }
+    }
+
+    /// Gives the keyboard back; what is written stays in the field.
+    fn give_back(&self, window: &mut Window, cx: &mut App) {
+        match &self.before {
+            Some(focus) => focus.focus(window, cx),
+            None => window.blur(cx),
         }
     }
 
@@ -186,26 +272,40 @@ impl Tasks {
             || (self.list(cx)).is_some_and(|l| !l.tasks.is_empty() || !l.decided.is_empty())
     }
 
-    fn line(&mut self, scroll: &ScrollHandle) -> Option<AnyElement> {
+    fn line(&mut self, scroll: &ScrollHandle, cx: &Context<Mission>) -> Option<AnyElement> {
         let opened = std::mem::take(&mut self.opened);
-        let (_, state, _) = self.field.as_ref()?;
+        let writing = self.field.as_ref()?;
+        let words = field("mission.tasks.field", &writing.field, "A task").disabled(writing.saving);
+        let focus = writing.field.focus_handle(cx);
+        let mission = cx.weak_entity();
         let line = div()
             .relative()
             .px(space::SM)
             .py(space::XS)
-            .child(field("mission.tasks.field", state, "A task"))
+            .child(words)
             .children(opened.then(|| brings(scroll.clone(), whole)));
+        let line = on_escape(line, move |window, cx| {
+            if !focus.is_focused(window) {
+                return false;
+            }
+            let given = mission.update(cx, |this, cx| this.tasks.give_back(window, cx));
+            given.is_ok()
+        });
         Some(line.into_any_element())
     }
 
     /// The task that waits and is being answered, with the field; it stands in `Waits for you`.
-    pub fn answered(&mut self, scroll: &ScrollHandle, cx: &App) -> Option<(u32, AnyElement)> {
+    pub fn answered(
+        &mut self,
+        scroll: &ScrollHandle,
+        cx: &Context<Mission>,
+    ) -> Option<(u32, AnyElement)> {
         let id = self.answers(cx)?;
-        Some((id, self.line(scroll)?))
+        Some((id, self.line(scroll, cx)?))
     }
 
     fn answers(&self, cx: &App) -> Option<u32> {
-        let Some((Writes::Tell(id), ..)) = self.field else {
+        let Writes::Tell(id) = self.field.as_ref()?.what else {
             return None;
         };
         let task = self.list(cx)?.tasks.iter().find(|t| t.id == id)?;
@@ -217,7 +317,7 @@ impl Tasks {
         set(cx)?;
         let field = match self.answers(cx) {
             Some(_) => None,
-            None => self.line(scroll),
+            None => self.line(scroll, cx),
         };
         let none = List::default();
         let list = self.list(cx).unwrap_or(&none);
@@ -242,26 +342,30 @@ impl Tasks {
             done.into_iter().rev().take(super::LIMIT).collect()
         };
         let has_more = !self.expanded && picked.len() < total;
-        // The field stands under what was pressed: the head, or a task.
-        let under = self.field.as_ref().map(|(what, ..)| match what {
-            Writes::Add => 0,
-            Writes::Tell(id) => (picked.iter().position(|t| t.id == *id)).map_or(0, |at| at + 1),
+        let tell_at = self.field.as_ref().and_then(|writing| match writing.what {
+            Writes::Add => None,
+            Writes::Tell(id) => picked.iter().position(|t| t.id == id),
         });
+        let (above_field, below_field) = match (tell_at, field) {
+            (Some(at), Some(field)) => (None, Some((at, field))),
+            (_, field) => (field, None),
+        };
         let mut rows: Vec<_> = picked
             .into_iter()
             .enumerate()
             .map(|(at, task)| self.row(at, task, list, cx))
             .collect();
-        let more = has_more.then(|| {
-            list_row("mission.tasks.all", "All tasks")
-                .leading(div().size(ICON_SMALL))
-                .tone(Tone::Dim)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tasks.expanded = true;
-                    cx.notify();
-                }))
-                .into_any_element()
-        });
+        if has_more {
+            rows.push(
+                list_row("mission.tasks.all", "All tasks")
+                    .leading(div().size(ICON_SMALL))
+                    .tone(Tone::Dim)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tasks.expanded = true;
+                        cx.notify();
+                    })),
+            );
+        }
         let plus = icon_button("mission.tasks.add", Icon::Plus, "Add a task")
             .on_click(cx.listener(|this, _, window, cx| this.tasks.add(window, cx)));
         let paused = list.paused;
@@ -279,9 +383,6 @@ impl Tasks {
             .gap(space::XS)
             .children((paused || runs).then_some(hold))
             .child(plus);
-        if let Some((at, field)) = under.zip(field) {
-            rows.insert(at, field);
-        }
         let decided = (!list.decided.is_empty()).then(|| {
             let rows = list.decided.iter().rev().take(5).enumerate();
             section("mission.decided", "Decided")
@@ -303,18 +404,21 @@ impl Tasks {
         }
         let s = s
             .folded(self.field.is_none() && super::folded("tasks", all_done, cx))
-            .on_fold(|to, w, cx| super::set_folded("tasks", to, w, cx))
-            .children(stopped)
-            .children(rows)
-            .children(more)
+            .on_fold(|to, _, cx| super::set_folded("tasks", to, cx))
+            .above(stopped.into_iter().chain(above_field))
+            .rows(rows)
             .children(decided);
+        let s = match below_field {
+            Some((at, field)) => s.below(at, field),
+            None => s,
+        };
         Some(match total > 0 {
             true => s.summary(format!("{done_count} of {total}")),
             false => s,
         })
     }
 
-    fn row(&self, at: usize, task: &Task, list: &List, cx: &Context<Mission>) -> AnyElement {
+    fn row(&self, at: usize, task: &Task, list: &List, cx: &Context<Mission>) -> ListRow {
         let id = task.id;
         let wait = waiting_entry(task, cx);
         let row = line(task, list, wait.as_ref(), cx);
@@ -346,29 +450,17 @@ impl Tasks {
             State::Now | State::Done => row,
         };
         let (state, near) = (task.state, neighbours(list, task));
-        let list = Rc::new(list.clone());
-        let for_menu = list.clone();
-        let row = context_menu(("mission.task.menu", id as usize), row, move |_| {
-            acts(id, state, near, &for_menu)
-        });
+        let mission = cx.weak_entity();
+        let for_menu = mission.clone();
+        let row = row.right_click(move |_| acts(id, state, near, &for_menu));
         if !waits(state) {
-            return row.into_any_element();
+            return row;
         }
         let place = ("mission.task.place", id as usize);
         let what = (Moved(id), task_title(&task.title).into());
-        movable(
-            place,
-            Axis::Vertical,
-            at,
-            what,
-            row,
-            move |Moved(from), _, cx| {
-                if let Some(moved) = to_place_of(&list, *from, id) {
-                    edit(moved, cx);
-                }
-            },
-        )
-        .into_any_element()
+        row.movable(place, at, what, move |Moved(from), _, cx| {
+            put(&mission, *from, |_| Some(id), cx);
+        })
     }
 }
 
@@ -407,6 +499,20 @@ fn to_place_of(list: &List, id: u32, on: u32) -> Option<Edit> {
     Some(edit)
 }
 
+/// Puts the task `id` in the place of another in the list as it is now.
+fn put(
+    mission: &WeakEntity<Mission>,
+    id: u32,
+    on: impl FnOnce(&List) -> Option<u32>,
+    cx: &mut App,
+) {
+    let mission = mission.upgrade();
+    let list = mission.as_ref().and_then(|m| m.read(cx).tasks.list(cx));
+    if let Some(moved) = list.and_then(|list| to_place_of(list, id, on(list)?)) {
+        edit(moved, cx);
+    }
+}
+
 /// The tasks of the same state right before this one and after it.
 fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     let same = list.tasks.iter().filter(|t| t.state == task.state);
@@ -416,7 +522,7 @@ fn neighbours(list: &List, task: &Task) -> [Option<u32>; 2] {
     [up, same.get(at + 1)].map(|id| id.copied())
 }
 
-fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu {
+fn acts(id: u32, state: State, near: [Option<u32>; 2], of: &WeakEntity<Mission>) -> Menu {
     let to = move |id_: &'static str, words: &'static str, to: State| {
         item(id_, words).on_click(move |_, cx| edit(Edit::set_state(id, to), cx))
     };
@@ -431,15 +537,13 @@ fn acts(id: u32, state: State, near: [Option<u32>; 2], list: &Rc<List>) -> Menu 
         State::Done => all,
         _ => all.item(to("done", "It is done", State::Done)),
     };
-    let ways = [("up", "Move up"), ("down", "Move down")].into_iter();
+    let ways = [("up", "Move up", 0), ("down", "Move down", 1)].into_iter();
     let ways = ways.zip(near).filter(|_| waits(state));
-    let all = ways.fold(all, |all, ((way, words), to)| match to {
-        Some(to) => {
-            let list = list.clone();
+    let all = ways.fold(all, |all, ((way, words, side), to)| match to {
+        Some(_) => {
+            let of = of.clone();
             all.item(item(way, words).on_click(move |_, cx| {
-                if let Some(moved) = to_place_of(&list, id, to) {
-                    edit(moved, cx);
-                }
+                put(&of, id, |list| neighbours(list, list.task(id)?)[side], cx);
             }))
         }
         None => all,

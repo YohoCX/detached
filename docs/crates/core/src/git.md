@@ -53,7 +53,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `diff::{save_text, write_text, format_text, text_version}`: a tab's save, checked or not.
 - `files::{paths, list_files, tree, children, walker, working_file, revision_file}`; hidden
   names (`TreeSettings`, `hide`, `change_hidden`) live in the `files` settings block.
-- `discovery::discover(folders, excluded)`: repos up to three levels below each folder.
+- `discovery::discover(folders, excluded)`: repos up to three levels below each folder; the worktrees of an
+  excluded one are left out with it.
 - `snapshot::{snapshot, plan, apply}` with `Restore`, `Change`, `Skip`; crate `back_up_dirty`.
 - `testutil::Sandbox` (tests and the `testutil` feature): temp HOME, global config, no system
   config, `GIT_ALLOW_PROTOCOL=file:http:ssh`; `clone_pair`, `commit`, `hook`.

@@ -15,6 +15,7 @@ use kit::controls::{FieldEvent, FieldState, button, field};
 use kit::patterns::{said, setting, settings, settings_page};
 
 use crate::settings::on_host;
+use kit::controls::clear_if;
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -119,8 +120,8 @@ impl Page {
             let fault = edit_error(done.await);
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                if add && fault.is_none() && this.name.read(cx).value().trim() == sent {
-                    this.name.update(cx, |f, cx| f.set_value("", window, cx));
+                if add && fault.is_none() {
+                    clear_if(&this.name, &sent, window, cx);
                 }
                 this.fault = fault.map(Into::into);
                 cx.notify();

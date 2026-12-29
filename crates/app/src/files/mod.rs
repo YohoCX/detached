@@ -147,7 +147,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.project"),
         badge: None,
         view: |w, cx| cx.new(|cx| Files::new(Of::Session, w, cx)).into(),
-        shown: None,
+        keys: Some(view::tree_keys),
         repo: None,
     };
     panel::register_tool(cx, project);

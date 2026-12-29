@@ -721,6 +721,17 @@ fn a_plan_the_list_never_had_is_written_into_it() {
 }
 
 #[test]
+fn a_change_is_told_as_saved_though_the_notes_of_it_are_not() {
+    let sb = Sandbox::new();
+    let (_, ws, set) = mission(&sb);
+    let file = file(&sb.state, &ws, &set.id).unwrap();
+    // No file can be written where a folder stands.
+    fs::create_dir_all(file.with_file_name("memory.md").join("in the way")).unwrap();
+    edit(&sb.state, &ws, &set.id, &items(vec![add("Parse")])).unwrap();
+    assert_eq!(list(&sb.state, &ws, &set.id).unwrap().tasks.len(), 1);
+}
+
+#[test]
 fn a_call_made_again_links_to_the_task_it_made_before() {
     let sb = Sandbox::new();
     let (ws, set) = new_mission(&sb.state, None).unwrap();

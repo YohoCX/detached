@@ -361,7 +361,7 @@ pub fn add_existing(core: &AppState, ws: &str, id: &str, worktree: &str) -> Resu
     Ok(set)
 }
 
-fn active(set: &Workset) -> Result<()> {
+pub(super) fn active(set: &Workset) -> Result<()> {
     if set.archived.is_some() {
         return Err(Error::Other("Resume this session first".into()));
     }

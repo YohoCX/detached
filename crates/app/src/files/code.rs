@@ -1,5 +1,9 @@
 //! The viewer's editable code buffer, drafts and disk-conflict diff.
 
+mod kept;
+
+use std::time::Instant;
+
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
@@ -7,8 +11,8 @@ use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, point, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 use kit::input::{Position, RopeExt};
 
@@ -17,6 +21,7 @@ mod save;
 use super::content::{self, Loaded, TabContent};
 use super::form::Form;
 use super::plugin::PluginFile;
+use super::result::PaneEvent;
 use crate::dock::ViewPosition;
 use crate::keymap;
 use kernel::blocking;
@@ -46,6 +51,8 @@ pub(super) struct Code {
     center: Option<u32>,
     restored: Option<ViewPosition>,
     file: Option<(Scope, FileSource)>,
+    /// Which file the text is of.
+    path: SharedString,
     /// Whether it can be edited at all.
     editable: bool,
     /// Whether it is in Edit and not in Read, once it was opened.
@@ -54,7 +61,11 @@ pub(super) struct Code {
     saving: bool,
     /// Saves asked for during a save; each hears whether that one went well.
     waiting: Vec<oneshot::Sender<bool>>,
-    kept: Option<Draft>,
+    _keep: Task<()>,
+    /// The first change that is not on its way to the disk.
+    first: Option<Instant>,
+    /// The last write of the draft failed, and the person was told.
+    not_kept: bool,
     disk: Option<String>,
     external: Option<Option<String>>,
     compare: Option<Entity<DiffState>>,
@@ -63,7 +74,7 @@ pub(super) struct Code {
     /// Whether the history of its lines can be shown.
     history: bool,
     plugin: Entity<PluginFile>,
-    _subs: [Subscription; 3],
+    _subs: [Subscription; 4],
 }
 
 impl Code {
@@ -81,18 +92,25 @@ impl Code {
             }
         });
         let plugin_sub = cx.observe(&plugin, |_, _, cx| cx.notify());
+        // What was pressed there is gone.
+        let pane = cx.subscribe_in(&plugin, window, |this, _, _: &PaneEvent, window, cx| {
+            this.focus(window, cx);
+        });
         let edit_line = cx.subscribe(&plugin, |_, _, e: &EditLine, cx| cx.emit(*e));
         Code {
             editor,
             center: None,
             restored: None,
             file: None,
+            path: SharedString::default(),
             editable: false,
             edit: None,
             dirty: false,
             saving: false,
             waiting: vec![],
-            kept: None,
+            _keep: Task::ready(()),
+            first: None,
+            not_kept: false,
             disk: None,
             external: None,
             compare: None,
@@ -100,7 +118,7 @@ impl Code {
             reload_requested: false,
             history: false,
             plugin,
-            _subs: [change, plugin_sub, edit_line],
+            _subs: [change, plugin_sub, pane, edit_line],
         }
     }
 
@@ -149,7 +167,8 @@ impl Code {
         PluginFile::bar(&self.plugin, cx)
     }
 
-    fn sync_wrap(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.path = path.to_owned().into();
         let wraps = content::wraps_path(path);
         self.editor
             .update(cx, |editor, cx| editor.set_soft_wrap(wraps, window, cx));
@@ -223,31 +242,24 @@ impl Code {
     fn compare_with_disk(&mut self, cx: &mut Context<Self>) {
         let disk = self.external.as_ref().unwrap_or(&self.disk).as_deref();
         let text = self.editor.read(cx).text();
-        self.dirty = disk.is_none_or(|disk| {
+        let dirty = disk.is_none_or(|disk| {
             (text.len() != disk.len() || *text != disk)
                 && format_text(disk, &text.to_string()) != disk
         });
-        if !self.dirty {
-            self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
-            self.compare = None;
+        let was = std::mem::replace(&mut self.dirty, dirty);
+        if dirty {
+            return self.keep_draft(cx);
+        }
+        self.disk = self.external.take().unwrap_or_else(|| self.disk.take());
+        self.compare = None;
+        // The text was only read, and a draft on disk may be about to come.
+        if was {
             self.remove_draft(cx).detach();
         }
     }
 
     pub(super) fn unsaved(&self) -> bool {
         self.dirty || self.saving
-    }
-
-    pub(super) fn draft(&self, cx: &App) -> Option<Draft> {
-        self.dirty.then(|| Draft {
-            text: self.text(cx),
-            base: self.disk.clone(),
-        })
-    }
-
-    fn draft_key(&self) -> Option<detached_core::drafts::Key> {
-        let (scope, source) = self.file.as_ref()?;
-        Some(scope.id().draft_key(source.draft_path()?))
     }
 
     pub(super) fn tab_value(
@@ -291,7 +303,6 @@ impl Code {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.kept = Some(draft.clone());
         if let Some(Some(disk)) = observed
             && Self::matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
         {
@@ -304,7 +315,7 @@ impl Code {
             .map(|disk| disk.map(String::from));
         self.disk = draft.base;
         self.dirty = true;
-        self.sync_wrap(path, window, cx);
+        self.set_path(path, window, cx);
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
@@ -347,7 +358,7 @@ impl Code {
         self.disk = text.map(String::from);
         self.external = None;
         self.compare = None;
-        self.sync_wrap(path, window, cx);
+        self.set_path(path, window, cx);
         let text = text.unwrap_or_default();
         let lang = Language::of_path(path).name;
         self.editor.update(cx, |e, cx| {
@@ -432,17 +443,15 @@ impl Code {
     }
 
     pub(super) fn input_focus(&self, cx: &App) -> gpui_kit::FocusHandle {
-        match &self.compare {
-            Some(diff) => diff.read(cx).focus_handle(cx),
-            None => self.editor.read(cx).focus_handle(cx),
+        match (&self.compare, self.form(cx)) {
+            (Some(diff), _) => diff.read(cx).focus_handle(cx),
+            (None, Some(form)) => form.focus_handle(cx),
+            (None, None) => self.editor.read(cx).focus_handle(cx),
         }
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        match &self.compare {
-            Some(diff) => window.focus(&diff.focus_handle(cx), cx),
-            None => self.editor.update(cx, |e, cx| e.focus(window, cx)),
-        }
+        window.focus(&self.input_focus(cx), cx);
     }
 
     /// Only while there is something to save.
@@ -593,6 +602,7 @@ impl Code {
         let (run, press) = (self.plugin.clone(), self.plugin.clone());
         let history = self.history;
         let mut editor = code("Text of the file", &self.editor)
+            .file(self.path.clone())
             .editable(self.editing())
             .notes(p.notes())
             .menu(move |menu, cx| {

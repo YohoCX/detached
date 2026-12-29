@@ -465,10 +465,12 @@ fn session_snaps(cx: &App, who: &Identity) -> Vec<SessionSnap> {
             if who.workset.is_some() && who.workset != s.who.workset {
                 return None;
             }
-            let title = s.items.iter().find_map(Item::asked);
-            let title = title.and_then(|t| Some(t.lines().next()?.chars().take(80).collect()));
+            let id = s.id.clone()?;
+            let asked = || s.items.iter().find_map(Item::asked)?.lines().next();
+            let title = crate::chat::entry_title(&id, cx).or_else(asked);
+            let title = title.map(|t| t.chars().take(80).collect());
             Some(SessionSnap {
-                id: s.id.clone()?,
+                id,
                 provider: s.spec.provider.id.into(),
                 model: s.option("model").map(String::from),
                 title,

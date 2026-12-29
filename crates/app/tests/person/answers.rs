@@ -1,5 +1,7 @@
 //! What is read in a chat: the steps of a turn, its answer, its files, and how it ended.
 
+use gpui_kit::px;
+
 use crate::common;
 use crate::hand::{Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
@@ -318,3 +320,41 @@ everywhere!(docs_a_turn_made_old_are_told_and_renewed, |place| {
     me.press("Update them");
     me.sees("this turn changed files");
 });
+
+#[test]
+fn showing_and_hiding_earlier_messages_keeps_the_divider_in_place() {
+    let long = |of: &str| {
+        let lines = (1..=40).map(|n| format!("{of} paragraph {n}.\n\n"));
+        lines.collect::<String>() + of + " bottom"
+    };
+    let words = "First question\nfake: show early.md";
+    let me = &mut begins_over(Place::Here, words, r#"{"commands": ["clear"]}"#, |sb, _| {
+        std::fs::write(sb.path("claude/early.md"), long("Early")).unwrap();
+        std::fs::write(sb.path("claude/later.md"), long("Later")).unwrap();
+    });
+    me.hears("Early bottom");
+    me.types("/clear");
+    me.press("/clear");
+    me.key("enter");
+    me.sees("Fresh start");
+    me.press_field("Message");
+    me.says("Second question\nfake: show later.md");
+    me.hears("Later bottom");
+    me.scrolls(200.);
+    let divider = |me: &mut Person| {
+        let look = me.stands_still();
+        let mut seen = look.things.iter().filter(|e| e.visible());
+        let divider = seen.find(|e| e.label().is_some_and(|l| l.contains("Fresh start")));
+        divider.map(|e| e.bounds().center().y)
+    };
+    let before = divider(me).unwrap();
+    for (press, offers) in [
+        ("Show earlier", "Hide earlier"),
+        ("Hide earlier", "Show earlier"),
+    ] {
+        me.press(press);
+        me.sees(offers);
+        let now = divider(me);
+        assert!(now.is_some_and(|y| (y - before).abs() < px(40.)), "{now:?}");
+    }
+}
