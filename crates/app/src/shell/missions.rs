@@ -6,11 +6,11 @@ use std::rc::Rc;
 use detached_core::sessions::{MAIN, Stage, Workset};
 use gpui_kit::base::{Button as BaseButton, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, Context, Entity, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Axis, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::{EditSession, ScopeId};
+use kernel::calls::{EditSession, Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -156,6 +156,9 @@ pub(super) struct Renaming {
     pub id: String,
     pub spot: Spot,
     name: Entity<FieldState>,
+    was: String,
+    scope: Scope,
+    saving: bool,
     _sub: Subscription,
 }
 
@@ -173,14 +176,14 @@ impl Shell {
         };
         let name = cx.new(|cx| FieldState::new(window, cx));
         name.update(cx, |field, cx| {
-            field.set_value(was, window, cx);
+            field.set_value(was.clone(), window, cx);
             field.focus(window, cx);
             field.select_all(window, cx);
         });
         let _sub = cx.subscribe_in(&name, window, |this, _, e: &FieldEvent, window, cx| {
             match e {
                 FieldEvent::PressEnter { .. } => this.save_name(window, cx),
-                FieldEvent::Blur => this.renaming = None,
+                FieldEvent::Blur => this.save_name(window, cx),
                 _ => return,
             }
             cx.notify();
@@ -189,26 +192,56 @@ impl Shell {
             id: id.into(),
             spot,
             name,
+            was,
+            scope: Workspace::get(cx).scope().clone(),
+            saving: false,
             _sub,
         });
         cx.notify();
     }
 
-    fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.renaming.take() else {
+    fn close_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_keys = |edit: Renaming| edit.name.focus_handle(cx).is_focused(window);
+        if self.renaming.take().is_some_and(has_keys) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the field once the mission has its name; an empty one leaves the name as it was.
+    pub(super) fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!(self.renaming.as_ref().map(|e| (
+            e.saving,
+            e.name.read(cx).value().to_string(),
+            e.was.clone()
+        )));
+        let Some(edit) = self.renaming.as_mut().filter(|edit| !edit.saving) else {
             return;
         };
-        window.focus(&self.focus, cx);
         let name = edit.name.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            return;
+        if name.is_empty() || name == edit.was {
+            return self.close_name(window, cx);
         }
-        let scope = Workspace::get(cx).scope().clone();
-        let work = scope.edit_session(cx, EditSession::Rename { id: edit.id, name });
-        cx.spawn(async move |_, cx| {
-            if let Err(e) = work.await {
-                cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
-            }
+        edit.saving = true;
+        let id = edit.id.clone();
+        let rename = EditSession::Rename {
+            id: id.clone(),
+            name,
+        };
+        let work = edit.scope.edit_session(cx, rename);
+        crate::spawn_entity_in(window, cx, async move |this, cx| {
+            let done = work.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                if let Some(edit) = this.renaming.as_mut().filter(|edit| edit.id == id) {
+                    edit.saving = false;
+                    if done.is_ok() {
+                        this.close_name(window, cx);
+                    }
+                }
+                if let Err(e) = done {
+                    kernel::activity::say(e.to_string(), true, cx);
+                }
+            });
         })
         .detach();
     }
@@ -226,12 +259,12 @@ impl Shell {
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {
                         cx.stop_propagation();
-                        this.renaming = None;
-                        window.focus(&this.focus, cx);
-                        cx.notify();
+                        this.close_name(window, cx);
                     }
                 }))
-                .child(field("mission.name", &edit.name, "Name of the mission"))
+                .child(
+                    field("mission.name", &edit.name, "Name of the mission").disabled(edit.saving),
+                )
         })
     }
 }

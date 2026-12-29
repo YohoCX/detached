@@ -343,14 +343,14 @@ impl Shell {
                 } else if !gone_on && (!main || !pages::is_open(pages::REPOSITORY, window, cx)) {
                     pages::open(pages::MISSION, window, cx);
                 }
-                self.renaming = None;
+                self.save_name(window, cx);
                 self.invalidate_all();
                 window.defer(cx, crate::sessions::restore);
                 crate::sessions::talk(window, cx);
             }
             Event::Switched => {
                 pages::reset(w.repos().to_vec(), window, cx);
-                self.renaming = None;
+                self.save_name(window, cx);
                 self.invalidate_all();
                 window.defer(cx, dock::restore);
                 crate::sessions::talk(window, cx);
