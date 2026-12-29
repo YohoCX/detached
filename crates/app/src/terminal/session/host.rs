@@ -181,15 +181,12 @@ impl Session {
         let control = Control::Input(bytes);
         if let Some(input) = &self.input {
             Some(input.send(control))
-        } else if let Some(input) = self
-            .hosted
-            .as_mut()
-            .filter(|hosted| hosted.leader)
-            .and_then(|hosted| hosted.input.as_mut())
-        {
-            Some(input.try_send(control))
         } else {
-            None
+            self.hosted
+                .as_mut()
+                .filter(|hosted| hosted.leader)
+                .and_then(|hosted| hosted.input.as_mut())
+                .map(|input| input.try_send(control))
         }
     }
 
@@ -237,15 +234,12 @@ impl Session {
                     let bytes = s.pending_input.front()?.len();
                     if let Some(input) = &s.input {
                         Some(WaitTarget::Local(input.clone(), bytes))
-                    } else if let Some(input) = s
-                        .hosted
-                        .as_ref()
-                        .filter(|hosted| hosted.leader)
-                        .and_then(|hosted| hosted.input.clone())
-                    {
-                        Some(WaitTarget::Hosted(input, bytes))
                     } else {
-                        None
+                        s.hosted
+                            .as_ref()
+                            .filter(|hosted| hosted.leader)
+                            .and_then(|hosted| hosted.input.clone())
+                            .map(|input| WaitTarget::Hosted(input, bytes))
                     }
                 });
                 match wait {
