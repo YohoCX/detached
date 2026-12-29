@@ -115,9 +115,15 @@ impl PluginFile {
         let is_own = move |(fill, _): &mut (Entity<Fill>, _)| Some(fill.entity_id()) == asked;
         kernel::spawn_entity(cx, async move |this, cx| {
             for Filled { name, value, to } in values {
-                let (path, environment) = (file.path.clone(), environment.clone());
+                let environment = environment.clone();
                 let kept = cx.update(|cx| {
-                    (file.scope).plugin_file_keep(cx, path, environment, (name, value), to)
+                    (file.scope).plugin_file_keep(
+                        cx,
+                        file.opened(cx),
+                        environment,
+                        (name, value),
+                        to,
+                    )
                 });
                 if let Err(error) = kept.await {
                     return crate::tell(&this, cx, error.to_string(), |this, why, cx| {

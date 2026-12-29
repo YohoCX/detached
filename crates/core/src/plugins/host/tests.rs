@@ -1221,3 +1221,30 @@ fn a_value_kept_as_a_secret_leaves_the_files_that_are_committed() {
     keep("a");
     assert_eq!(text(&sub), "{\"dev\": {}, \"x\": 1}");
 }
+
+#[test]
+fn a_private_file_is_used_in_the_checkout_it_was_opened_from() {
+    let sb = Sandbox::new();
+    let (repo, other) = (sb.clone_pair("api"), sb.clone_pair("web"));
+    let tree = sb.path("tree");
+    let at = tree.display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "side", &at]);
+    for (dir, name) in [(&repo, "main"), (&tree, "side"), (&other, "other")] {
+        let text = format!("{{\"{name}\": {{}}}}");
+        fs::write(dir.join("http-client.env.json"), text).unwrap();
+    }
+    let private = repo.join(".git/detached/local/private/Requests/p.http");
+    fs::create_dir_all(private.parent().unwrap()).unwrap();
+    fs::write(&private, "").unwrap();
+    assert_eq!(
+        crate::api::repo_root(&private),
+        crate::os::canonical(&repo).ok()
+    );
+    let names = |file: &Path, from: Option<&Path>| {
+        environments(&sb.state, used_in(&sb.state, file, from)).unwrap()
+    };
+    assert_eq!(names(&private, None), ["main"]);
+    assert_eq!(names(&private, Some(&tree)), ["side"]);
+    assert_eq!(names(&private, Some(&other)), ["main"]);
+    assert_eq!(names(&repo.join("x.http"), Some(&tree)), ["main"]);
+}

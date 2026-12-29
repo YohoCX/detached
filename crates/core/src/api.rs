@@ -6,11 +6,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::git::patch::{self, FilePatch};
-use crate::git::runner::{self, Kind};
 use crate::git::snapshot::{self, Restore};
 use crate::git::{
-    branches, checkout as smart, clone, compare, diff, log as logs, pull as pulls, remotes,
-    worktree,
+    branches, checkout as smart, checkout_of, clone, compare, diff, log as logs, pull as pulls,
+    remotes, worktree,
 };
 use crate::search::{find, quick};
 use crate::sessions::Workset;
@@ -395,11 +394,9 @@ pub fn read_loose(file: &Path) -> Result<Content> {
     diff::loose(file)
 }
 
-/// The root of the git repo holding `file`, if any.
-pub fn repo_root(s: &AppState, file: &Path) -> Option<PathBuf> {
-    let args = ["rev-parse", "--show-toplevel"];
-    let root = runner::out(&s.env(), file.parent()?, &args, Kind::Read).ok()?;
-    Some(PathBuf::from(root.trim()))
+/// The checkout holding `file`, if any; a private file of a plugin lies in the `.git` of one.
+pub fn repo_root(file: &Path) -> Option<PathBuf> {
+    checkout_of(file)
 }
 
 pub fn read_image(

@@ -260,6 +260,7 @@ everywhere!(private_files_stand_beside_those_of_a_repository, |place| {
     me.types("users");
     me.press("Create");
     me.sees("users.demo");
+    me.sees_no("Add api");
     me.press("New…");
     me.types("users");
     me.press("Create");

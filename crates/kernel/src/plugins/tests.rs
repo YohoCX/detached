@@ -1088,9 +1088,8 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     let local_takers = resolve(&mut host, task).unwrap();
     assert_eq!(local_takers.len(), 1);
     assert_eq!(local_takers[0].id, "demo");
-    let task = host.read(|cx| {
-        local_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
-    });
+    let task = host
+        .read(|cx| local_scope.plugin_file_read(cx, "demo".into(), "a.demo", text.clone(), None));
     let local_read = resolve(&mut host, task).unwrap();
     assert_eq!(local_read.marks.len(), 1);
 
@@ -1104,9 +1103,8 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     assert_eq!(takers.len(), 1);
     assert_eq!(takers[0].id, "demo");
 
-    let task = cx.read(|cx| {
-        remote_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
-    });
+    let task = cx
+        .read(|cx| remote_scope.plugin_file_read(cx, "demo".into(), "a.demo", text.clone(), None));
     let read = resolve(cx, task).unwrap();
     assert_eq!(
         read.marks,
@@ -1117,7 +1115,7 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     );
 
     let (query, run_task) = cx.read(|cx| {
-        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo".into(), text.clone(), 1, None)
+        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo", text.clone(), 1, None)
     });
     assert_ne!(query.id, 0);
     let run_out = resolve(cx, run_task).unwrap();
@@ -1126,7 +1124,7 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     assert_eq!(run_out.parts[0].text.as_deref(), Some("method not found"));
 
     let task = cx.read(|cx| {
-        remote_scope.plugin_file_complete(cx, "demo".into(), "a.demo".into(), "ru".into(), 1, 2)
+        remote_scope.plugin_file_complete(cx, "demo".into(), "a.demo", "ru".into(), 1, 2)
     });
     let comp = resolve(cx, task).unwrap();
     assert_eq!(comp.items.len(), 1);
@@ -1134,14 +1132,7 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
 
     // Cancel a remote run via its QueryId.
     let (hang_query, hang_task) = cx.read(|cx| {
-        remote_scope.plugin_file_run(
-            cx,
-            "demo".into(),
-            "a.demo".into(),
-            "run hang\n".into(),
-            1,
-            None,
-        )
+        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo", "run hang\n".into(), 1, None)
     });
     hang_query.cancel();
     let cancelled = resolve(cx, hang_task);

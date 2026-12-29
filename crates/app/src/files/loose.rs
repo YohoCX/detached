@@ -275,11 +275,14 @@ impl Render for Loose {
             (Body::Image(image), _) => content::image(image, &self.path, cx).into_any_element(),
             (Body::Placeholder(words), _) => head::instead(words.clone()),
         };
-        let add = self.repo.as_ref().map(|root| {
+        let add = self.repo.as_ref().and_then(|root| {
             let root = root.to_string_lossy().into_owned();
+            if (Workspace::get(cx).repo_in(self.scope.id(), &root)).is_some() {
+                return None;
+            }
             let path = PathBuf::from(&self.path);
             let scope = self.scope.clone();
-            button("loose.add", format!("Add {}", folder_name(&root)))
+            let add = button("loose.add", format!("Add {}", folder_name(&root)))
                 .tip("Adds the repository it is in to the workspace")
                 .on_click(move |_, _, cx| {
                     let (path, target, repo) = (path.clone(), scope.clone(), root.clone());
@@ -294,7 +297,8 @@ impl Render for Loose {
                         },
                     )
                     .detach();
-                })
+                });
+            Some(add)
         });
         let reading = self.can_edit().then(|| {
             let this = cx.weak_entity();

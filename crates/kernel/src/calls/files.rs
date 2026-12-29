@@ -239,8 +239,7 @@ pub(super) fn save(
             FileSource::Loose(path) => {
                 let file = absolute(Path::new(&path))?;
                 let result = diff::save_text_in(&core, file, &text, base)?;
-                let repo =
-                    api::repo_root(&core, file).and_then(|p| p.into_os_string().into_string().ok());
+                let repo = api::repo_root(file).and_then(|p| p.into_os_string().into_string().ok());
                 (file.to_path_buf(), repo, result)
             }
             _ => return Err(Error::Other("Historical files are read-only".into())),
@@ -317,7 +316,7 @@ pub(super) fn read(core: &AppState, source: FileSource, image: bool) -> Result<R
                     result => result?,
                 }),
             };
-            (data, api::repo_root(core, file))
+            (data, api::repo_root(file))
         }
     };
     Ok(Reply::FileRead(FileRead { data, repo }))
