@@ -34,7 +34,19 @@ use transcript::Past;
 pub(super) struct PastChats;
 
 impl DocKind for PastChats {
-    fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
+    fn view(&self, doc: &mut Doc, read_only: bool, window: &mut Window, cx: &mut App) -> AnyView {
+        let scope = Workspace::get(cx).scope().id().clone();
+        self.view_in(&scope, doc, read_only, window, cx)
+    }
+
+    fn view_in(
+        &self,
+        scope: &ScopeId,
+        doc: &mut Doc,
+        _: bool,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> AnyView {
         let Doc::PastChat {
             repo,
             provider,
@@ -44,16 +56,18 @@ impl DocKind for PastChats {
         else {
             return cx.new(|_| Empty).into();
         };
+        let scope = (!scope.workspace.is_empty())
+            .then(|| reach(scope, cx))
+            .flatten()
+            .unwrap_or_else(|| Workspace::get(cx).scope().clone());
         let chat = Earlier {
             provider: provider.clone(),
             repo: repo.clone(),
             id: id.clone(),
             title: title.clone(),
         };
-        cx.new(|cx| {
-            PastDoc(cx.new(|cx| Past::new(Workspace::get(cx).scope().clone(), chat, None, cx)))
-        })
-        .into()
+        cx.new(|cx| PastDoc(cx.new(|cx| Past::new(scope, chat, None, cx))))
+            .into()
     }
 
     fn id(&self, doc: &Doc) -> SharedString {

@@ -438,3 +438,73 @@ fn ctrl_tab_goes_along_the_strip_at_hand() {
     me.holding(Modifiers::control(), |me| me.key("ctrl-tab"));
     me.sees("first-42");
 }
+
+#[test]
+fn opening_in_a_hidden_panel_brings_it_into_sight() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut t = common::mission::topic(sb, &["api"]);
+        t.open_mr(
+            sb,
+            0,
+            142,
+            &[("lint", detached_forge_fake::Status::Success)],
+        );
+        common::write(&t.trees[0], [("notes.txt", "Mission notes\n")]);
+        sb.commit(&t.repos[0], "saved.md", "Saved hello\n", "Saved");
+        let mut dock: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/dock-0.5.0.json")).unwrap();
+        let doc = serde_json::json!({"File": {"repo": t.repos[0], "path": "saved.md"}});
+        let panel = serde_json::json!({"panel": {"doc": doc, "keep": true}});
+        dock["center"]["children"][0]["children"] =
+            serde_json::json!([{"panel_name": "doc", "children": [], "info": panel}]);
+        dock["center"]["children"][0]["info"]["tabs"]["active_index"] = serde_json::json!(0);
+        let ui = serde_json::json!({"dock.layout": dock});
+        common::write(&sb.state.config_dir, [("ui.json", ui.to_string())]);
+        of = Some(t);
+    });
+    let _topic = of.unwrap();
+    me.sizes(1600., 1000.);
+    me.press("Retry payments");
+    me.sees("What should we work on");
+    me.shows_the_panel();
+    me.sees("Checks passed, ready to merge");
+    me.press("!142");
+    me.sees("Waits twice as long after each failure.");
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("Mission notes");
+
+    // Back to a non-file panel doc uncovers the hidden panel.
+    me.press("Hide the panel");
+    me.sees("Show the panel");
+    me.key(BACK);
+    me.sees("Hide the panel");
+    me.sees("Waits twice as long after each failure.");
+
+    // Back from another page to a mission keeps its hidden panel hidden.
+    me.press("Hide the panel");
+    me.sees("Show the panel");
+    me.goes_to("Home");
+    me.key(BACK);
+    me.sees("Show the panel");
+
+    // The split chord uncovers the hidden panel and opens the lower half.
+    me.key("secondary-\\");
+    me.sees("Hide the panel");
+    me.line("dock");
+
+    // Opening a saved tab from History uncovers a hidden panel.
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.shows_the_panel();
+    me.press("Hide the panel");
+    me.sees("Show the panel");
+    me.goes_to("History");
+    me.press_by("Repository", "More");
+    me.press("Chats without a mission");
+    me.press("saved.md");
+    me.sees("Hide the panel");
+    me.sees("Saved hello");
+}

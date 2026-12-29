@@ -234,7 +234,7 @@ impl ChatView {
                 }
                 this.attached.extend(files);
                 this.put_in_box(&text, window, cx);
-                this.composer_changed(cx);
+                this.composer_changed(window, cx);
             });
         });
     }

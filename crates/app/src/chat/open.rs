@@ -9,7 +9,7 @@ use std::time::Duration;
 use detached_core::adapters::Provider;
 use detached_core::sessions::{self, MAIN};
 use futures::future::{Either, select};
-use gpui_kit::{App, Entity, Task, Window};
+use gpui_kit::{App, Entity, Task, Window, WindowId};
 use kernel::calls::{EARLIER, Earlier, GONE, OpenChat, Scope, ScopeId, Start};
 use kernel::chat::{self as model, Chat, Chats, provider_config};
 use kernel::doc::Doc;
@@ -213,6 +213,7 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
 /// Starts a new mission that goes on with a past conversation, its first message ready to send.
 pub(crate) fn go_on(scope: Scope, chat: Earlier, cx: &mut App) {
     if cx.has_global::<CreatingMission>() {
+        kernel::activity::say("A mission is being made", false, cx);
         return;
     }
     cx.set_global(CreatingMission);
@@ -236,15 +237,14 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
 const LATE: Duration = Duration::from_secs(12);
 
 /// Where the person is, whom a chat that comes late must not take away.
-type At = (ScopeId, String, Option<pages::Page>);
+type At = (Option<WindowId>, ScopeId, String, Option<pages::Page>);
 
 fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
     if shows && !panel_alone(cx) {
         show_chat(chat, cx);
     } else if now.0 == from.0
-        && now.1 == from.1
-        && chat.read(cx).scope() == &now.0
-        && chat.read(cx).owned_by(&now.0.workspace, &now.1)
+        && chat.read(cx).scope() == &now.1
+        && chat.read(cx).owned_by(&now.1.workspace, &now.2)
     {
         add_chat(chat_doc(chat, cx), cx);
     }
@@ -252,8 +252,9 @@ fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
 
 fn place(cx: &App) -> At {
     let w = Workspace::get(cx);
-    let page = crate::window::main_window(cx).map(|w| pages::current_in(w.window_id(), cx));
-    (w.scope().id().clone(), w.session_id().into(), page)
+    let window = crate::window::main_window(cx).map(|w| w.window_id());
+    let page = window.map(|id| pages::current_in(id, cx));
+    (window, w.scope().id().clone(), w.session_id().into(), page)
 }
 
 /// Whether something stands over the page.
@@ -281,6 +282,32 @@ pub(super) fn opening_chat(
     cx.spawn(async move |_| task.await.1)
 }
 
+fn come_local(
+    target: &ScopeId,
+    id: &str,
+    draft: Option<String>,
+    (from, was_over): (&At, bool),
+    cx: &mut App,
+) -> Option<Entity<Chat>> {
+    let chat = model::by_id(target, id, cx)?;
+    super::session::track(&chat, cx);
+    if let Some(draft) = draft {
+        super::session::seed_draft(&chat, draft, cx);
+    }
+    let now = place(cx);
+    let stays = |page: &pages::Page| Some(page) == from.3.as_ref();
+    let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
+    let same_mission = now.2 == from.2
+        || chat.read(cx).scope() == &now.1 && chat.read(cx).owned_by(&now.1.workspace, &now.2);
+    let shows = now.0 == from.0
+        && now.1 == from.1
+        && same_mission
+        && now.3.as_ref().is_none_or(shows)
+        && (was_over || !is_over(cx));
+    come(&chat, shows, from, &now, cx);
+    Some(chat)
+}
+
 fn open_task(
     scope: Scope,
     open: OpenChat,
@@ -290,8 +317,16 @@ fn open_task(
     let mission = matches!(open, OpenChat::GoOn(_));
     let past = match &open {
         OpenChat::Resume {
-            repo, provider, id, ..
-        } => Some((repo.clone(), model::provider(provider), id.clone())),
+            workset,
+            repo,
+            provider,
+            id,
+        } => Some((
+            workset.clone(),
+            repo.clone(),
+            model::provider(provider),
+            id.clone(),
+        )),
         _ => None,
     };
     let what = match open {
@@ -310,7 +345,12 @@ fn open_task(
                 Ok(opened) => Some(opened),
                 Err(e) => {
                     match past.filter(|_| e.to_string() == GONE) {
-                        Some((repo, p, id)) => open_gone_in_archive(repo, p, id, None, cx),
+                        Some((ws, repo, p, id))
+                            if place(cx) == from && (was_over || !is_over(cx)) =>
+                        {
+                            open_gone_in_archive((scope.id().clone(), ws), repo, p, id, None, cx);
+                        }
+                        Some(_) => {}
                         None => kernel::activity::say(e.to_string(), true, cx),
                     }
                     None
@@ -325,19 +365,8 @@ fn open_task(
             ..scope.id().clone()
         };
         if scope.id().is_local() {
-            let chat = cx.update(|cx| {
-                let chat = model::by_id(&target, &opened.id, cx)?;
-                super::session::track(&chat, cx);
-                if let Some(draft) = draft {
-                    super::session::seed_draft(&chat, draft, cx);
-                }
-                let now = place(cx);
-                let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
-                let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
-                let shows = now.2.as_ref().is_none_or(shows) && (was_over || !is_over(cx));
-                come(&chat, shows, &from, &now, cx);
-                Some(chat)
-            });
+            let chat =
+                cx.update(|cx| come_local(&target, &opened.id, draft, (&from, was_over), cx));
             return (true, chat);
         }
         let (coming, late) = cx.update(|cx| {
@@ -660,6 +689,7 @@ fn can_start(cx: &mut App) -> bool {
 }
 
 pub(super) fn open_gone_in_archive(
+    (scope, session): (ScopeId, String),
     repo: String,
     provider: &'static Provider,
     id: String,
@@ -675,7 +705,7 @@ pub(super) fn open_gone_in_archive(
         id,
         title,
     };
-    Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+    show_scoped(scope, session, doc, cx);
     kernel::activity::say("Folder is gone; opened read-only from History.", false, cx);
 }
 
@@ -697,8 +727,9 @@ pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
         return;
     }
     if !Path::new(&cwd).is_dir() {
+        let (ws, session) = owner_of(&cwd, cx);
         kernel::session::archive(id.clone(), true, cx).detach();
-        open_gone_in_archive(cwd, p, id, None, cx);
+        open_gone_in_archive((ScopeId::local(ws), session), cwd, p, id, None, cx);
         return;
     }
     if let Some((.., chat)) = open(cx)

@@ -141,17 +141,36 @@ fn watch_process(cx: &mut App, n: u64, w: Watched, name: String) -> Result<Strin
     let repo = &w.name;
     let p = proc::get(cx, &w.repo, &name).filter(|p| p.read(cx).running());
     let p = p.ok_or_else(|| Error::Other(format!("{name} does not run in {repo}.")))?;
-    let reply = format!("Watching {name} in {repo}: one message once it is ready or ends.");
+    let has_ready = p.read(cx).run.as_ref().map(|r| r.has_ready());
+    let reply = match has_ready {
+        Some(false) => format!(
+            "{name} in {repo} is running and has no `ready` pattern (add one with `define`, or read its log). Watching for its exit only."
+        ),
+        _ => format!("Watching {name} in {repo}: one message once it is ready or ends."),
+    };
     let said = format!("The process {name} in {repo}");
     let run = p.clone();
-    let check = move |cx: &App| match &run.read(cx).state {
-        _ if run.read(cx).ready => Some(format!("{said} is ready.")),
-        proc::State::Exited(code) => {
-            let code = code.map_or("a signal".into(), |c| format!("code {c}"));
-            Some(format!("{said} exited with {code}."))
+    let check = move |cx: &App| {
+        let p = run.read(cx);
+        if p.ready {
+            return Some(format!("{said} is ready."));
         }
-        proc::State::Failed(e) => Some(format!("{said} did not start: {e}")),
-        _ => None,
+        match &p.state {
+            proc::State::Running
+                if has_ready.is_none() && p.run.as_ref().is_some_and(|r| !r.has_ready()) =>
+            {
+                Some(format!(
+                    "{said} is running and has no `ready` pattern (add one with `define`, or read its log)."
+                ))
+            }
+            proc::State::Stopped => Some(format!("{said} stopped.")),
+            proc::State::Exited(code) => {
+                let code = code.map_or("a signal".into(), |c| format!("code {c}"));
+                Some(format!("{said} exited with {code}."))
+            }
+            proc::State::Failed(e) => Some(format!("{said} did not start: {e}")),
+            _ => None,
+        }
     };
     on_change(cx, n, w, format!("process: {name}"), &p, (), check);
     Ok(reply)

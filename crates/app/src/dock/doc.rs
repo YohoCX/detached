@@ -41,6 +41,17 @@ pub trait DocKind {
     }
     /// Built when the tab is first on screen; it may update `doc`, as a restored shell its id.
     fn view(&self, doc: &mut Doc, read_only: bool, window: &mut Window, cx: &mut App) -> AnyView;
+    /// Like `view`, with the tab's own workspace scope.
+    fn view_in(
+        &self,
+        _: &ScopeId,
+        doc: &mut Doc,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyView {
+        self.view(doc, read_only, window, cx)
+    }
     /// The tab's element id, stable for tests.
     fn id(&self, doc: &Doc) -> SharedString;
     fn title(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> SharedString;
@@ -180,7 +191,11 @@ impl DocTab {
             return view.clone();
         }
         let kind = self.kind.clone();
-        let view = kind.view(&mut self.doc, self.archived, window, cx);
+        let scope = ScopeId {
+            machine: self.machine.clone(),
+            workspace: self.workspace.clone().unwrap_or_default(),
+        };
+        let view = kind.view_in(&scope, &mut self.doc, self.archived, window, cx);
         if let Ok(stub) = view.clone().downcast::<super::ToolStub>() {
             let owner = cx.weak_entity();
             stub.update(cx, |stub, _| stub.owner = Some(owner));

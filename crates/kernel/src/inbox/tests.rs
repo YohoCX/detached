@@ -841,6 +841,91 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
 }
 
 #[gpui::test]
+fn watching_a_process_without_a_ready_pattern_says_so_at_once_and_watches_its_exit(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::processes::{self, Agents, Definition};
+    let f = boot(cx);
+    f.list(cx);
+    let (chat, watcher) = open(&f, "auto", "fake: say ready\nfake-wake: say awake", cx);
+    let command = if cfg!(windows) {
+        "powershell -NoProfile -Command \"while (-not (Test-Path stop-plain)) { Start-Sleep -Milliseconds 50 }; exit 2\""
+    } else {
+        "while [ ! -f stop-plain ]; do sleep 0.05; done; exit 2"
+    };
+    processes::save(
+        &f.core,
+        Path::new(&f.repo),
+        &Definition {
+            name: "plain".into(),
+            command: command.into(),
+            ready: None,
+            agents: Agents::Read,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    processes::save(
+        &f.core,
+        Path::new(&f.repo),
+        &Definition {
+            name: "with-ready".into(),
+            command: command.into(),
+            ready: Some("up".into()),
+            agents: Agents::Read,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let started = cx.update(|cx| proc::start(cx, &f.repo, "plain", false));
+    cx.foreground_executor().block_test(started).unwrap();
+
+    let q = format!(
+        r#"{{ repo(path: {:?}) {{ processes {{ name state ready }} }} }}"#,
+        f.repo
+    );
+    let read = cx.update(|cx| crate::host::query(cx, &Identity::owner(), &q));
+    let out = finish(cx, read).unwrap();
+    let procs = out["data"]["repo"]["processes"].as_array().unwrap();
+    let plain = procs.iter().find(|p| p["name"] == "plain").unwrap();
+    let with_ready = procs.iter().find(|p| p["name"] == "with-ready").unwrap();
+    assert_eq!(plain["state"], "RUNNING");
+    assert!(plain["ready"].is_null(), "{plain}");
+    assert_eq!(with_ready["ready"], json!(false), "{with_ready}");
+
+    let w = WatchAct {
+        repo: Some(f.repo.clone()),
+        process: Some("plain".into()),
+        ..WatchAct::default()
+    };
+    let reply = cx
+        .update(|cx| watch(cx, &watcher, &Identity::owner(), &w))
+        .unwrap();
+    assert!(
+        reply.contains("no `ready` pattern") && reply.contains("exit"),
+        "{reply}"
+    );
+    cx.run_until_parked();
+    assert!(inbox_of(&watcher, cx).is_empty());
+    assert_eq!(cx.read(|cx| Messages::get(cx).watches().count()), 1);
+
+    std::fs::write(Path::new(&f.repo).join("stop-plain"), "").unwrap();
+    wait_until(cx, |cx| !Messages::get(cx).inbox(&watcher).is_empty());
+    wait_until(cx, |cx| {
+        woken(&chat, cx) == 1 && chat.read(cx).state == State::Idle
+    });
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
+    let got = inbox_of(&watcher, cx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].from, DETACHED);
+    assert!(
+        got[0].text.ends_with("exited with code 2."),
+        "{}",
+        got[0].text
+    );
+}
+
+#[gpui::test]
 fn an_agent_hears_after_a_restart_that_its_process_is_no_longer_watched(cx: &mut TestAppContext) {
     let f = boot_on(cx, &claude::fake(), &[], &CLAUDE, |core| {
         let watched = detached_core::inbox::Watched {
@@ -2304,4 +2389,92 @@ fn stops_with_names_other_agents_stopped_with_a_session(cx: &mut TestAppContext)
             && matches!(w2.read(cx).state, State::Ended(_))
             && lead.read(cx).state == State::Idle
     });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut TestAppContext) {
+    use detached_core::owner::ShellMessage;
+    use detached_core::proc::pty::CommandBuilder;
+    use detached_core::sessions::{self, MAIN};
+
+    use crate::pty::{Place, Ptys};
+
+    let f = boot(cx);
+    f.list(cx);
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    let checkout = f.dir.path().join("topic");
+    detached_core::git::runner::out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &["worktree", "add", "-b", "topic", checkout.to_str().unwrap()],
+        detached_core::git::runner::Kind::Write,
+    )
+    .unwrap();
+    let set = sessions::adopt(&f.core, &ws, "Msg", &[checkout.to_str().unwrap().into()]).unwrap();
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
+    let spec = Spec::new(&CLAUDE, cwd.to_str().unwrap(), Kind::Chat);
+    let lead = cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.session_saved(&ws, set.clone(), false, cx));
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
+    });
+    wait_for(cx, Duration::from_secs(60), |cx| {
+        lead.read(cx).state == State::Idle
+    });
+    turn(&lead, "fake: say ready", cx);
+    let lead_id = lead.read_with(cx, |s, _| s.id.clone().unwrap());
+
+    let (_peer, peer_id) = open(&f, "default", "fake: say ready", cx);
+    group(&[&lead_id, &peer_id], &[], cx);
+
+    let ptys = cx.read(Ptys::get).clone();
+    let mut cmd = CommandBuilder::new("sleep");
+    cmd.arg("30");
+    let tab = ptys
+        .open_shell(
+            Place::new(ws.clone(), checkout).of_session(Some(set.id.clone())),
+            Some(cmd),
+            None,
+        )
+        .unwrap();
+    let mut main_cmd = CommandBuilder::new("sleep");
+    main_cmd.arg("30");
+    let other_dir = f.dir.path().join("elsewhere");
+    std::fs::create_dir(&other_dir).unwrap();
+    let main_tab = ptys
+        .open_shell(
+            Place::new(ws.clone(), other_dir).of_session(Some(MAIN.into())),
+            Some(main_cmd),
+            None,
+        )
+        .unwrap();
+
+    let groups = cx.read(|cx| shell_peers(cx, tab.as_u64(), None).unwrap());
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0].from, lead_id);
+    assert_eq!(groups[0].peers.len(), 1);
+    assert_eq!(groups[0].peers[0].conversation, peer_id);
+
+    let sent = cx.update(|cx| {
+        shell_send(
+            cx,
+            tab.as_u64(),
+            ShellMessage {
+                from: lead_id.clone(),
+                to: peer_id.clone(),
+                text: "hello from mission shell".into(),
+                generation: None,
+            },
+        )
+    });
+    finish(cx, sent).unwrap();
+    assert_eq!(inbox_of(&peer_id, cx)[0].text, "hello from mission shell");
+
+    let main_groups = cx.read(|cx| shell_peers(cx, main_tab.as_u64(), None).unwrap());
+    assert!(main_groups.is_empty(), "{main_groups:?}");
+
+    ptys.close(&ws, tab).unwrap();
+    ptys.close(&ws, main_tab).unwrap();
 }
