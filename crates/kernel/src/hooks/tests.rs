@@ -61,6 +61,8 @@ fn pipeline_failure_fires_once_with_payload_routes_notice_and_inbox_and_logs(
     sb.commit(&repo, "f", "x\n", "initial");
     let origin = format!("{}/group/app.git", forge.gitlab());
     sb.git(&repo, &["remote", "add", "origin", &origin]);
+    sb.git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    sb.git(&repo, &["branch", "-q", "--set-upstream-to=origin/main"]);
     let sha = sb.git(&repo, &["rev-parse", "HEAD"]);
     forge.reset(Seed {
         user: "tester".into(),

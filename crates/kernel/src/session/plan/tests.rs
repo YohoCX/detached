@@ -1494,7 +1494,7 @@ fn stopping_the_lead_pauses_a_list_whose_tasks_wait_in_next(cx: &mut TestAppCont
             CLAUDE.id,
             account.as_ref(),
             &[detached_core::backend::Limit {
-                name: "5h".into(),
+                name: "Week".into(),
                 used,
                 resets,
                 read_at,

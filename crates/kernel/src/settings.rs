@@ -53,6 +53,7 @@ pub struct Settings {
     invalid: Vec<String>,
     extra_invalid: HashSet<String>,
     loading: bool,
+    reloading: usize,
     host_boot: Option<String>,
 }
 
@@ -179,6 +180,7 @@ impl Settings {
             invalid: vec![],
             extra_invalid: HashSet::new(),
             loading: false,
+            reloading: 0,
             host_boot: remote.map(|(boot, _)| boot.to_owned()),
         };
         if let Some(snapshot) = snapshot {
@@ -288,6 +290,7 @@ pub(crate) fn init(cx: &mut App) {
         invalid: vec![],
         extra_invalid: HashSet::new(),
         loading: false,
+        reloading: 0,
         host_boot: None,
     });
     cx.set_global(Snapshot(s));
@@ -302,11 +305,22 @@ pub(crate) fn reload(cx: &mut App) {
 
 /// Re-reads local `settings.json` from disk and reloads the snapshot.
 pub fn reload_from_disk(cx: &mut App) {
+    let Some(snapshot) = cx.try_global::<Snapshot>().map(|s| s.0.clone()) else {
+        return;
+    };
     let core = crate::core(cx).clone();
+    snapshot.update(cx, |s, cx| {
+        s.revision = None;
+        s.reloading += 1;
+        cx.notify();
+    });
     let task = blocking::run(cx, move || core.reload_settings());
     crate::spawn(cx, async move |cx| {
         task.await;
-        cx.update(reload);
+        cx.update(|cx| {
+            snapshot.update(cx, |s, _| s.reloading = s.reloading.saturating_sub(1));
+            reload(cx);
+        });
     })
     .detach();
 }
@@ -318,7 +332,7 @@ pub(crate) fn refresh(cx: &mut App) {
     };
     let core = crate::core(cx).clone();
     let s = snapshot.read(cx);
-    if s.loading || s.revision == Some(core.revision()) {
+    if s.loading || s.reloading > 0 || s.revision == Some(core.revision()) {
         return;
     }
     snapshot.update(cx, |s, _| s.loading = true);
@@ -334,6 +348,13 @@ pub(crate) fn refresh(cx: &mut App) {
     crate::spawn(cx, async move |cx| {
         let (revision, value, issues, aside) = load.await;
         cx.update(|cx| {
+            if snapshot.read(cx).reloading > 0 {
+                for problem in aside {
+                    Activity::config_problem(&problem, cx);
+                }
+                snapshot.update(cx, |s, _| s.loading = false);
+                return;
+            }
             let was = snapshot.read(cx);
             let problem = value
                 .file_problem()

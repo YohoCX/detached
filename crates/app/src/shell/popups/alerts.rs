@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, Global, Subscription, SystemNotification,
-    SystemNotificationAction, WindowHandle, WindowId,
+    AnyWindowHandle, App, AppContext, Context, Entity, EntityId, Global, Subscription,
+    SystemNotification, SystemNotificationAction, WindowId,
 };
 use kernel::activity::{Activity, ToastSignal};
 use kernel::calls::ScopeId;
@@ -16,7 +16,7 @@ use kernel::waiting::Waiting;
 use kernel::workset::tasks::{self, Tasks};
 use kernel::workspace::Workspace;
 
-use super::ask_window::{self, AskWindow, is_ask};
+use super::ask_window::{self, is_ask};
 use crate::sessions::attention::{self, Attention};
 use crate::settings::{Tell, answers_over_apps, tell};
 use crate::shell::{main_active, main_window};
@@ -38,7 +38,7 @@ struct Desktop {
     alerts: HashMap<String, HashSet<String>>,
     /// The last notice looked at.
     notice: u64,
-    window: Option<WindowHandle<AskWindow>>,
+    window: Option<AnyWindowHandle>,
     /// Of every workspace, so that the count is right for those not opened yet too.
     tasks: HashMap<ScopeId, Interest<Tasks>>,
     _watch: [Subscription; 5],
@@ -144,6 +144,10 @@ pub(crate) fn dismiss(cx: &mut App) {
 
 fn desktop(cx: &App) -> Option<Entity<Desktop>> {
     Some(cx.try_global::<GlobalDesktop>()?.0.clone())
+}
+
+pub(crate) fn window_id(cx: &App) -> Option<WindowId> {
+    desktop(cx)?.read(cx).window.map(|w| w.window_id())
 }
 
 /// Tells it by the system until the person comes back, or until nothing of what `waits` does.

@@ -32,11 +32,12 @@ pub(crate) fn route(s: &mut State, req: &Req, rest: &str) -> Reply {
 pub(crate) fn repo(s: &State, i: usize) -> Value {
     let p = &s.projects[i];
     let (owner, name) = p.path.split_once('/').unwrap_or_default();
+    let rebase = s.allow_rebase_merge.get(&i).copied().unwrap_or(false);
     json!({
         "id": i + 1, "node_id": format!("R_{}", i + 1), "name": name, "full_name": p.path,
         "owner": { "login": owner }, "default_branch": p.default_branch,
         "html_url": format!("{}/ghe/{}", s.origin, p.path),
-        "allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": false,
+        "allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": rebase,
         "permissions": { "admin": false, "push": true, "pull": true },
     })
 }

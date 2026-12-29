@@ -295,6 +295,7 @@ fn hidden_pages_stop_polling_and_archived_missions_drop_their_docks() {
     me.goes_to("Pipelines");
     me.press("github");
     me.press("All repos");
+    me.press("All branches");
     me.sees("feature work");
 
     me.goes_to("Home");
