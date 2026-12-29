@@ -269,20 +269,6 @@ pub(crate) fn rounds_in(
     )
 }
 
-fn fix_hooks(
-    env: &detached_core::env::Env,
-    path: &Path,
-    base: &str,
-    branch: &str,
-    commits: &[[String; 3]],
-) -> String {
-    if commits.is_empty() {
-        String::new()
-    } else {
-        fix::hooks(env, path, base, branch).unwrap_or_default()
-    }
-}
-
 pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Rounds> {
     let mut rounds = council::for_repo(core, repo)?;
     let mut records = BTreeMap::new();
@@ -334,7 +320,7 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
         };
         let mut fixing = BTreeMap::new();
         for (run, s) in &runs {
-            for (id, f) in s.fixes.iter().filter(|(_, f)| !f.discarded) {
+            for (id, f) in &s.fixes {
                 let key = format!("{run}/{id}");
                 let commits = fix::commits(&env, path, &f.base, &f.branch).unwrap_or_default();
                 let check = f.recheck.as_ref().map(|r| {
@@ -353,8 +339,8 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
                     }
                 });
                 let state = FixState {
-                    hooks: fix_hooks(&env, path, &f.base, &f.branch, &commits),
                     commits,
+                    hooks: fix::hooks(&env, path, &f.base, &f.branch).unwrap_or_default(),
                     check,
                 };
                 fixing.insert((run.to_string(), id.clone()), state);

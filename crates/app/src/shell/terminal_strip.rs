@@ -1,13 +1,14 @@
 //! The terminal strip under the chat: its tabs and up to two shells, side by side where both can
 //! be read.
 
+use crate::util::presses;
 use gpui_kit::{
-    AnyElement, App, Axis, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
+    AnyElement, App, Axis, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, relative,
 };
 use kit::TestSupportExt;
-use kit::basis::{Icon, column, ring_inside, row, small, target, walks};
+use kit::basis::{Icon, column, ring_inside, row, small, target};
 use kit::controls::{
     Item, Menu, button, context_menu, cross, icon_button, item, menu, menu_button, tip,
 };
@@ -55,34 +56,11 @@ fn bar(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let focused = terminal::strip_focused(cx);
-    let (mut tab_els, mut focuses, mut renaming) = (Vec::new(), Vec::new(), false);
-    for (ix, tab) in tabs.iter().enumerate() {
-        let (el, focus, is_renaming) =
-            tab_item(ix, tab, (ix == shown, focused, tabs.len() > 1), window, cx);
-        tab_els.push(el);
-        focuses.push(focus);
-        renaming |= is_renaming;
-    }
-    let at = focuses
+    let tab_els: Vec<_> = tabs
         .iter()
-        .position(|f| f.is_focused(window))
-        .unwrap_or(shown);
-    let list = row()
-        .id("terminal.tabs")
-        .test_support()
-        .role(Role::TabList)
-        .min_w_0()
-        .gap(space::XS)
-        .overflow_x_scroll()
-        .track_scroll(scroll)
-        .children(tab_els);
-    let list = match !renaming && tabs.len() > 1 {
-        true => walks(list, Axis::Horizontal, at, tabs.len(), move |to, w, cx| {
-            pick(to, w, cx);
-            focuses[to].focus(w, cx);
-        }),
-        false => list,
-    };
+        .enumerate()
+        .map(|(ix, tab)| tab_item(ix, tab, (ix == shown, focused), tabs.len() > 1, window, cx))
+        .collect();
     let is_split = terminal::is_split(cx);
     let expanded = terminal::is_expanded(cx);
     let expand_tip = if expanded {
@@ -97,7 +75,17 @@ fn bar(
         .h(height::code_head())
         .px(space::SM)
         .gap(space::XS)
-        .child(list)
+        .child(
+            row()
+                .id("terminal.tabs")
+                .test_support()
+                .role(Role::TabList)
+                .min_w_0()
+                .gap(space::XS)
+                .overflow_x_scroll()
+                .track_scroll(scroll)
+                .children(tab_els),
+        )
         .child(new_button(cx))
         .child(div().flex_1())
         .child(
@@ -172,10 +160,14 @@ fn new_menu(host: Option<&(String, bool)>, cx: &App) -> Menu {
 fn tab_item(
     ix: usize,
     tab: &Entity<StripTab>,
-    (on, focused, has_others): (bool, bool, bool),
+    (on, focused): (bool, bool),
+    has_others: bool,
     window: &mut Window,
     cx: &mut App,
-) -> (AnyElement, FocusHandle, bool) {
+) -> AnyElement {
+    let key = ("terminal.tab.focus", tab.entity_id());
+    let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true));
+    let focus = focus.read(cx).clone();
     let t = tab.read(cx);
     let id = t.id();
     let title = t.title(cx);
@@ -183,14 +175,6 @@ fn tab_item(
     let badge = t.badge(cx);
     let renaming = terminal::rename_input(Some(tab), cx);
     let is_renaming = renaming.is_some();
-    let tab_focus = window
-        .use_keyed_state(
-            SharedString::from(format!("terminal.tab.focus.{id}")),
-            cx,
-            |_, cx| cx.focus_handle().tab_index(0).tab_stop(true),
-        )
-        .read(cx)
-        .clone();
     let c = colors(cx);
     let close_tab = tab.clone();
     let mid_tab = tab.clone();
@@ -206,7 +190,7 @@ fn tab_item(
     let face = row()
         .id(id.clone())
         .test_support()
-        .track_focus(&tab_focus)
+        .track_focus(&focus)
         .role(Role::Tab)
         .aria_toggled(on.into())
         .aria_selected(on && focused)
@@ -229,12 +213,10 @@ fn tab_item(
             (false, _) => d.text_color(c.t2).hover(|s| s.bg(c.hov).text_color(c.t1)),
         })
         .when(!is_renaming, |d| {
-            d.on_key_down(move |e: &KeyDownEvent, w, cx| {
-                if !e.keystroke.modifiers.modified()
-                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                {
-                    cx.stop_propagation();
+            d.on_key_down(move |e, w, cx| {
+                if focus.is_focused(w) && presses(e) {
                     pick(ix, w, cx);
+                    cx.stop_propagation();
                 }
             })
             .on_click(move |e, w, cx| {
@@ -262,13 +244,13 @@ fn tab_item(
         .flex_none()
         .max_w_full();
     if is_renaming {
-        return (face.into_any_element(), tab_focus, true);
+        return face.into_any_element();
     }
     let (place, what) = (("terminal.place", ix), (tab.clone(), title));
     let drop = move |from: &Entity<StripTab>, w: &mut Window, cx: &mut App| {
         terminal::move_strip_tab(from, ix, w, cx);
     };
-    let el = movable(place, Axis::Horizontal, ix, what, face, drop)
+    movable(place, Axis::Horizontal, ix, what, face, drop)
         .flex_none()
         .max_w_full()
         // A click that slips becomes a drag and is never a click.
@@ -277,8 +259,7 @@ fn tab_item(
             // Else the window takes the keyboard back from a shell that is only being opened.
             w.prevent_default();
         })
-        .into_any_element();
-    (el, tab_focus, false)
+        .into_any_element()
 }
 
 fn pick(ix: usize, window: &mut Window, cx: &mut App) {

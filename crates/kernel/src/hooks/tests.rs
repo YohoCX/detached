@@ -25,6 +25,8 @@ use crate::{forge, wait_until};
 fn setup_fake_hook(sb: &Sandbox) {
     let bin = sb.path("bin");
     fs::create_dir_all(&bin).unwrap();
+    // The app has it from its start; a hook of no repository runs in it.
+    fs::create_dir_all(&sb.state.data_dir).unwrap();
     fs::copy(
         detached_core::testutil::fake_hook(),
         bin.join(format!("fake-hook{EXE_SUFFIX}")),
@@ -275,6 +277,8 @@ fn fake_mr(number: u64, branch: &str, state: MrState) -> MergeRequest {
         has_conflicts: false,
         blocking: None,
         merge_methods: vec![],
+        squash: false,
+        delete_source_branch: false,
         can_delete_source_branch: true,
         auto_merge: false,
         pipeline: None,

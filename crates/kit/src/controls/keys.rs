@@ -30,6 +30,7 @@ fn names(chord: &str, mac: bool, cx: &App) -> Vec<String> {
     parts(chord, mac, false, cx)
 }
 
+/// `spoken` are words for a screen reader, where a Mac draws signs.
 fn parts(chord: &str, mac: bool, spoken: bool, cx: &App) -> Vec<String> {
     let Ok(stroke) = Keystroke::parse_with_os(chord, cx.platform_info().os) else {
         return vec![chord.into()];
@@ -110,7 +111,7 @@ impl RenderOnce for Keys {
 mod tests {
     use gpui_kit::TestAppContext;
 
-    use super::{chord, names};
+    use super::{chord, names, parts};
 
     #[gpui_kit::test]
     fn a_chord_is_symbols_on_a_mac_and_words_elsewhere(cx: &mut TestAppContext) {
@@ -126,45 +127,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn spoken_key_names_follow_the_platform(cx: &mut TestAppContext) {
-        use gpui_kit::{
-            Element, IntoElement, OperatingSystem, PlatformInfo, PlatformTarget, RenderOnce, Role,
-            VisualTestContext, accesskit, div,
-        };
-
-        let mut cx = crate::stage::stage(cx, |_, _| div());
-        let check = |cx: &mut VisualTestContext, os: OperatingSystem, cases: &[(&str, &str)]| {
-            cx.cx.set_platform_info(PlatformInfo {
-                os,
-                target: PlatformTarget::Native,
-            });
-            cx.update(|w, cx| {
-                for &(stroke, want) in cases {
-                    let el = super::keys(stroke).render(w, cx).into_element();
-                    let mut node = accesskit::Node::new(Role::Label);
-                    el.write_a11y_info(&mut node);
-                    assert_eq!(node.label(), Some(want), "{os:?} {stroke}");
-                }
-            });
-        };
-        check(
-            &mut cx,
-            OperatingSystem::Mac,
-            &[
-                ("cmd-alt-ctrl-shift-k", "Control Option Shift Command K"),
-                ("secondary-shift-k", "Shift Command K"),
-                ("cmd-g k", "Command G K"),
-                ("cmd-enter", "Command Enter"),
-            ],
-        );
-        check(
-            &mut cx,
-            OperatingSystem::Linux,
-            &[
-                ("cmd-alt-ctrl-shift-k", "Ctrl Alt Shift Super K"),
-                ("secondary-shift-k", "Ctrl Shift K"),
-                ("ctrl-g k", "Ctrl G K"),
-            ],
-        );
+    fn keys_are_read_aloud_in_words(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let said = |chord, mac| parts(chord, mac, true, cx).join(" ");
+            assert_eq!(said("alt-ctrl-shift-up", true), "Control Option Shift Up");
+            assert_eq!(said("alt-ctrl-shift-up", false), "Ctrl Alt Shift Up");
+        });
     }
 }

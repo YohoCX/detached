@@ -11,7 +11,9 @@ use kernel::calls::Pipe;
 use kernel::remote::{LinkState, Remote, knock};
 use kit::input::{InputEvent, InputState};
 
-use super::super::{client, client_fingerprint, client_id, connect, open, remember_host};
+use super::super::{
+    client, client_fingerprint, client_id, connect, host_name, open, remember_host,
+};
 use super::{
     Invitation, PairConfig, PipeOpener, deadline_from, endpoint_addr, own_name, pipe_opener,
 };
@@ -324,7 +326,12 @@ impl ConnectSheet {
             }
             None => connect(addr.clone(), invitation.workspace.clone(), cx),
         };
-        remember_host(invitation.name.clone(), addr, remote.clone(), cx);
+        // A machine that is known keeps the name the person gave it.
+        let name = match host_name(&invitation.host, cx) {
+            id if id == invitation.host => invitation.name.clone(),
+            name => name.to_owned(),
+        };
+        remember_host(name, addr, remote.clone(), cx);
         cx.global_mut::<PairConfig>().typed = None;
         if remote.read(cx).state() == &LinkState::Online {
             self.step = ConnectStep::Connected {

@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::discovery;
+use crate::knowledge::norm;
 use crate::sessions::finish::HISTORY;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
@@ -20,6 +21,7 @@ pub mod repo_defaults;
 mod upgrade;
 mod work_limit;
 pub use keymap::{Keymap, TerminalKeys};
+pub use upgrade::MOVED;
 pub(crate) use upgrade::{move_chords, upgrade};
 pub use work_limit::WorkLimit;
 
@@ -80,6 +82,12 @@ impl Workspace {
             ..Default::default()
         }
     }
+
+    fn exclude(&mut self, path: String) {
+        if !self.excluded_repos.contains(&path) {
+            self.excluded_repos.push(path);
+        }
+    }
 }
 
 const FILE: &str = "settings.json";
@@ -88,6 +96,12 @@ pub const DEFAULT_TEXT_SIZE: i32 = 100;
 pub const MIN_TEXT_SIZE: i32 = 80;
 pub const MAX_TEXT_SIZE: i32 = 200;
 pub const TEXT_SIZE_STEP: i32 = 10;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Appearance {
+    text_size: Option<i64>,
+}
 
 fn text_size_percent(percent: i64) -> i32 {
     let percent = percent.clamp(MIN_TEXT_SIZE.into(), MAX_TEXT_SIZE.into()) as i32;
@@ -171,9 +185,8 @@ fn backup_bad(file: &Path) -> std::io::Result<PathBuf> {
 
 impl Settings {
     pub fn text_size(&self) -> i32 {
-        self.other
-            .get(APPEARANCE)
-            .and_then(|block| block["textSize"].as_i64())
+        self.block::<Appearance>(APPEARANCE)
+            .and_then(|block| block.text_size)
             .map_or(DEFAULT_TEXT_SIZE, text_size_percent)
     }
 
@@ -224,18 +237,19 @@ impl Settings {
         let mut names: Vec<_> = self.recovery.invalid.keys().map(String::as_str).collect();
         macro_rules! check {
             ($name:expr, $ty:ty) => {
-                if self.other.contains_key($name) && self.block::<$ty>($name).is_none() {
+                if self.invalid::<$ty>($name) {
                     names.push($name);
                 }
             };
         }
-        check!(APPEARANCE, serde_json::Map<String, Value>);
+        check!(APPEARANCE, Appearance);
         check!(adapters::BLOCK, adapters::Config);
         check!(crate::asks::BLOCK, crate::asks::Rules);
         check!(chat_settings::BLOCK, chat_settings::Preset);
         check!(marks::BLOCK, marks::Council);
         check!("panels", marks::Council);
         check!("files", files::TreeSettings);
+        check!(crate::forge::BLOCK, crate::forge::Settings);
         check!(crate::git::pull::BLOCK, crate::git::pull::Config);
         check!(crate::os::KeepAwake::BLOCK, crate::os::KeepAwake);
         check!(secrets::BLOCK, BTreeMap<String, Vec<String>>);
@@ -249,6 +263,11 @@ impl Settings {
         check!(remote_nat::BLOCK, remote_nat::NatMappings);
         check!(repo_defaults::BLOCK, repo_defaults::Block);
         names
+    }
+
+    /// Whether a saved block under `name` cannot be read as `T`.
+    pub fn invalid<T: DeserializeOwned>(&self, name: &str) -> bool {
+        self.other.contains_key(name) && self.block::<T>(name).is_none()
     }
 
     /// The block a module keeps under its own top-level key; None when absent or not a `T`.
@@ -478,15 +497,7 @@ impl AppState {
                 s.workspaces.push(Workspace::new("Default".into()));
             }
             s.recovery.invalid.remove("workspaces");
-            let w = &mut s.workspaces[index];
-            if !w.folders.contains(&path) {
-                w.folders.push(path.clone());
-            }
-            let id = w.id.clone();
-            match read_only {
-                true => crate::knowledge::mark(s, id, path),
-                false => Ok(()),
-            }
+            s.add_folder(index, path, read_only)
         })?;
         let w = &settings.workspaces[index];
         Ok((w.id.clone(), self.repos_of(w)))
@@ -507,23 +518,41 @@ impl AppState {
     }
 
     pub fn exclude_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
-        self.update(|s| {
-            let w = s
-                .workspaces
-                .iter_mut()
-                .find(|w| w.id == id)
-                .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
-            if !w.excluded_repos.contains(&path) {
-                w.excluded_repos.push(path.clone());
-            }
-            crate::knowledge::prune_excluded(s, &id, &path);
-            Ok(())
-        })?;
-        Ok(self.list_repos(&id))
+        self.in_workspace(&id, |w| w.exclude(path))
     }
 
     pub fn include_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
-        self.in_workspace(&id, |w| w.excluded_repos.retain(|p| *p != path))
+        let path = norm(Path::new(&path));
+        self.in_workspace(&id, |w| {
+            w.excluded_repos.retain(|p| norm(Path::new(p)) != path)
+        })
+    }
+
+    /// Lists the repository at `to` in the place of the one at `from`, with what is set for it.
+    pub fn relocate_repo(&self, id: String, from: String, to: String) -> Result<Vec<RepoInfo>> {
+        let settings = lock(self)?;
+        crate::secrets::copy_repo(self, &id, &from, &to)?;
+        settings.update(|s| {
+            let index = (s.workspaces.iter().position(|w| w.id == id))
+                .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
+            let read_only = crate::knowledge::is_read_only_in(s, &id, Path::new(&from), None);
+            // The old path keeps its own, as another workspace may still have it.
+            copy(&mut s.repo_accounts, &from, &to);
+            copy(&mut s.forge_accounts, &from, &to);
+            copy(&mut s.mr_remotes, &from, &to);
+            repo_defaults::copy_repo(s, &id, &from, &to);
+            s.add_folder(index, to, read_only)?;
+            let w = &mut s.workspaces[index];
+            if !w.folders.contains(&from) {
+                w.exclude(from);
+                return Ok(());
+            }
+            w.folders.retain(|f| *f != from);
+            crate::knowledge::prune_folder(s, &id, &from);
+            Ok(())
+        })?;
+        drop(settings);
+        Ok(self.list_repos(&id))
     }
 
     /// A new empty workspace, or workspace `from` renamed when given: its id.
@@ -664,6 +693,31 @@ fn check_block_name(name: &str) -> Result<()> {
         return Err(Error::Other(format!("{name} is not a block")));
     }
     Ok(())
+}
+
+impl Settings {
+    /// Adds the folder to the workspace; what was taken off the list in it is listed again.
+    fn add_folder(&mut self, index: usize, path: String, read_only: bool) -> Result<()> {
+        let w = &mut self.workspaces[index];
+        let added = norm(Path::new(&path));
+        w.excluded_repos
+            .retain(|p| !norm(Path::new(p)).starts_with(&added));
+        if !w.folders.contains(&path) {
+            w.folders.push(path.clone());
+        }
+        let id = w.id.clone();
+        match read_only {
+            true => crate::knowledge::mark(self, id, path),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Gives `to` what `from` has, unless it has its own.
+fn copy<T: Clone>(map: &mut BTreeMap<String, T>, from: &str, to: &str) {
+    if let Some(value) = map.get(from).cloned() {
+        map.entry(to.to_owned()).or_insert(value);
+    }
 }
 
 fn put<T>(map: &mut BTreeMap<String, T>, key: String, value: Option<T>) {

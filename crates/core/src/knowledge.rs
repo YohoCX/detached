@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+pub(crate) use crate::os::real as norm;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::types::RepoInfo;
@@ -12,20 +13,6 @@ pub const BLOCK: &str = "knowledge";
 
 /// Workspace id -> read-only repository or folder paths.
 pub type Map = BTreeMap<String, Vec<String>>;
-
-pub(crate) fn norm(path: &Path) -> PathBuf {
-    if let Ok(real) = crate::os::canonical(path) {
-        return real;
-    }
-    for ancestor in path.ancestors().skip(1) {
-        if let Ok(real) = crate::os::canonical(ancestor)
-            && let Ok(rest) = path.strip_prefix(ancestor)
-        {
-            return real.join(rest);
-        }
-    }
-    path.to_path_buf()
-}
 
 fn covers(entry: &Path, target: &Path) -> bool {
     target == entry || target.starts_with(entry)
@@ -81,14 +68,18 @@ pub fn is_read_only_in(
     })
 }
 
+/// Whether the workspace leaves `at` out; a folder added inside of an excluded one is in.
+pub(crate) fn excluded(w: &crate::settings::Workspace, at: &Path) -> bool {
+    w.excluded_repos.iter().any(|out| {
+        let out = norm(Path::new(out));
+        let mut folders = w.folders.iter().map(|f| norm(Path::new(f)));
+        covers(&out, at) && !folders.any(|f| f != out && covers(&out, &f) && covers(&f, at))
+    })
+}
+
 fn in_workspace(w: &crate::settings::Workspace, target: &Path, main: Option<&Path>) -> bool {
-    let matched = |p: &Path| {
-        w.folders.iter().any(|f| covers(&norm(Path::new(f)), p))
-            && !w
-                .excluded_repos
-                .iter()
-                .any(|ex| covers(&norm(Path::new(ex)), p))
-    };
+    let matched =
+        |p: &Path| w.folders.iter().any(|f| covers(&norm(Path::new(f)), p)) && !excluded(w, p);
     matched(target) || main.is_some_and(matched)
 }
 
@@ -145,18 +136,6 @@ pub(crate) fn prune_folder(settings: &mut Settings, workspace: &str, removed: &s
                 let en = norm(Path::new(e));
                 !covers(&target, &en) || remaining.iter().any(|f| covers(f, &en))
             });
-            if entries.is_empty() {
-                map.remove(workspace);
-            }
-        }
-    });
-}
-
-pub(crate) fn prune_excluded(settings: &mut Settings, workspace: &str, excluded: &str) {
-    let target = norm(Path::new(excluded));
-    update_map(settings, |map| {
-        if let Some(entries) = map.get_mut(workspace) {
-            entries.retain(|e| !covers(&target, &norm(Path::new(e))));
             if entries.is_empty() {
                 map.remove(workspace);
             }
@@ -229,13 +208,11 @@ pub fn set_read_only(
                 }
                 if covers(&entry_norm, &target) {
                     // Making one repo writable inside a read-only folder keeps its siblings read-only.
-                    for repo in &repos {
-                        if repo.worktree_of.is_some() {
-                            continue;
-                        }
-                        let rn = norm(Path::new(&repo.path));
-                        if covers(&entry_norm, &rn) && !covers(&target, &rn) {
-                            next.push(repo.path.clone());
+                    let mains = repos.iter().filter(|r| r.worktree_of.is_none());
+                    for path in mains.map(|r| &r.path).chain(&ws.excluded_repos) {
+                        let at = norm(Path::new(path));
+                        if covers(&entry_norm, &at) && !covers(&target, &at) {
+                            next.push(path.clone());
                         }
                     }
                 } else {
@@ -402,7 +379,7 @@ mod tests {
         check_ro(branches::set_upstream(&sb.state, &work, "main", None).unwrap_err());
         check_ro(branches::delete(&sb.state, &work, "topic", false).unwrap_err());
         check_ro(
-            branches::delete_remote(&sb.state, &work, "origin", "main", &cancel, &noop)
+            branches::delete_remote(&sb.state, &work, ("origin", "main"), true, &cancel, &noop)
                 .unwrap_err(),
         );
         check_ro(branches::prune(&sb.state, &work, &cancel, &noop).unwrap_err());
@@ -489,18 +466,24 @@ mod tests {
         check_ro(tree::finder(&sb.state, &work, "r1", "a", &head).unwrap_err());
         check_ro(tree::merge(&sb.state, &work, "main", "topic").unwrap_err());
         check_ro(tree::discard(&sb.state, &work, "topic").unwrap_err());
+        let start = Start {
+            repo: work_str.clone(),
+            over: Over::Branch,
+            branch: "main".into(),
+            base: "main".into(),
+            mode: "review".into(),
+            depth: Depth::Quick,
+            ..Start::default()
+        };
+        check_ro(
+            council::run::look(&sb.state, &start, &cancel)
+                .err()
+                .unwrap(),
+        );
         check_ro(
             council::run::prepare(
                 &sb.state,
-                &Start {
-                    repo: work_str.clone(),
-                    over: Over::Branch,
-                    branch: "main".into(),
-                    base: "main".into(),
-                    mode: "review".into(),
-                    depth: Depth::Quick,
-                    ..Start::default()
-                },
+                &start,
                 "main",
                 "r1",
                 std::sync::Arc::new(|| Ok(crate::backend::Probe::Passed)),
@@ -575,6 +558,33 @@ mod tests {
         sb.state.remove_workspace(ws2.clone()).unwrap();
         assert!(paths(&sb.state.get_settings(), &ws2).is_empty());
         assert!(!is_read_only(&sb.state, &docs));
+    }
+
+    #[test]
+    fn a_repo_added_inside_an_excluded_one_is_only_read_as_its_row_says() {
+        let sb = Sandbox::new();
+        let (outer, inner) = (sb.path("ws/outer"), sb.path("ws/outer/inner"));
+        for repo in [&outer, &inner] {
+            std::fs::create_dir_all(repo).unwrap();
+            sb.git(repo, &["init", "-q", "-b", "main"]);
+        }
+        let path = |repo: &Path| repo.display().to_string();
+        let (ws, _) = add_folder(&sb.state, None, path(&sb.path("ws")), false).unwrap();
+        add_folder(&sb.state, Some(ws.clone()), path(&inner), false).unwrap();
+        sb.state.exclude_repo(ws.clone(), path(&outer)).unwrap();
+        let shown = set_read_only(&sb.state, &ws, path(&inner), true).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].read_only);
+        assert!(require_writable(&sb.state, &inner).is_err());
+        require_writable(&sb.state, &outer).unwrap();
+        let settings = sb.state.get_settings();
+        let place = |repo: &Path| crate::settings::repo_defaults::place(&settings, repo);
+        assert_eq!(place(&inner), Some((ws, path(&inner))));
+        assert_eq!(place(&outer), None);
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        sb.state.include_repo(ws.clone(), path(&outer)).unwrap();
+        sb.state.exclude_repo(ws.clone(), path(&outer)).unwrap();
+        assert!(require_writable(&sb.state, &inner).is_err());
     }
 
     #[test]

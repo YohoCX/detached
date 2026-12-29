@@ -109,7 +109,10 @@ pub(super) fn load_all(state: &AppState, at: At) -> Result<Vec<EnvData>> {
         vars.into_iter().for_each(|(k, v)| env.put(k, v, IN_MEMORY));
     }
 
-    for env in envs.values_mut().filter(|env| !env.name.is_empty()) {
+    if envs.is_empty() && !shared.places.is_empty() {
+        named(&mut envs, "");
+    }
+    for env in envs.values_mut() {
         for (k, v) in &shared.values {
             if !env.has(k) {
                 env.put(k.clone(), v.clone(), PUBLIC_FILE);

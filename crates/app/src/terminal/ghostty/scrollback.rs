@@ -59,16 +59,6 @@ pub(in crate::terminal) struct MatchSpan {
     pub selected: bool,
 }
 
-#[cfg(test)]
-thread_local! {
-    static SEARCH_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(in crate::terminal) fn take_search_runs() -> usize {
-    SEARCH_RUNS.with(|n| n.replace(0))
-}
-
 unsafe extern "C" {
     fn ghostty_search_new(alloc: *const c_void, out: *mut Handle, t: Handle) -> c_int;
     pub(super) fn ghostty_search_free(s: Handle);
@@ -161,12 +151,14 @@ impl Term {
             len: query.len(),
         };
         // SAFETY: live search and terminal handles; needle is copied by libghostty-vt.
-        if unsafe { ghostty_search_set(self.search, search_opt::NEEDLE, ptr(&needle)) } != OK {
-            return SearchStatus::default();
+        unsafe {
+            if ghostty_search_set(self.search, search_opt::NEEDLE, ptr(&needle)) != OK {
+                return SearchStatus::default();
+            }
+            self.search_active = true;
+            self.search_dirty = false;
+            ghostty_search_run(self.search);
         }
-        self.search_active = true;
-        self.search_urgent = true;
-        self.run_search();
         self.search_status()
     }
 
@@ -178,22 +170,6 @@ impl Term {
             }
         }
         self.search_active = false;
-        self.search_dirty = false;
-        self.search_urgent = false;
-    }
-
-    pub(in crate::terminal) fn search_pending(&self) -> Option<bool> {
-        let active = self.search_active && !self.search.is_null();
-        (active && (self.search_urgent || self.search_dirty)).then_some(self.search_urgent)
-    }
-
-    fn run_search(&mut self) {
-        #[cfg(test)]
-        SEARCH_RUNS.with(|n| n.set(n.get() + 1));
-        // SAFETY: live search and terminal handles.
-        unsafe {
-            ghostty_search_run(self.search);
-        }
         self.search_dirty = false;
     }
 
@@ -220,7 +196,6 @@ impl Term {
         }
         // select() scrolls after feeding, so viewport matches need a refresh on the new page.
         self.search_dirty = true;
-        self.search_urgent = true;
         self.revision = self.revision.wrapping_add(1);
         self.search_status()
     }
@@ -230,7 +205,11 @@ impl Term {
             return SearchStatus::default();
         }
         if self.search_dirty {
-            self.run_search();
+            // SAFETY: live search and terminal handles.
+            unsafe {
+                ghostty_search_run(self.search);
+            }
+            self.search_dirty = false;
         }
         self.search_status()
     }
@@ -240,7 +219,6 @@ impl Term {
             return Vec::new();
         }
         self.search_refresh();
-        self.search_urgent = false;
         let Some(sb) = self.scrollbar() else {
             return Vec::new();
         };

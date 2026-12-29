@@ -10,8 +10,8 @@ use super::{Line, Side, parse::ParseError};
 use crate::highlight::Language;
 
 const TAB: usize = 4;
-/// Longer lines are drawn cut, so shaping stays off multi-megabyte lines.
-pub(super) const DRAW_LIMIT: usize = 4_000;
+/// A longer line is drawn cut: to shape one of a megabyte takes seconds.
+pub(super) const DRAW_LIMIT: usize = 10_000;
 
 /// Cheap to clone.
 #[derive(Clone)]
@@ -170,7 +170,7 @@ pub(super) struct SourceLine {
     pub end: usize,
     /// The text with its tabs as spaces.
     pub shown: SharedString,
-    /// Cut text with "…" and its cut byte offset in `shown` when longer than `DRAW_LIMIT`.
+    /// Of a line past `DRAW_LIMIT`: what is drawn, and where in `shown` it was cut.
     drawn: Option<Box<(SharedString, usize)>>,
     /// Where each tab is in the line, and where its spaces end in `shown`.
     tabs: Vec<(usize, usize)>,
@@ -196,10 +196,7 @@ impl Text {
         let (shown, tabs) = without_tabs(text);
         let drawn = (shown.len() > DRAW_LIMIT).then(|| {
             let cut = shown.floor_char_boundary(DRAW_LIMIT);
-            let mut out = String::with_capacity(cut + '…'.len_utf8());
-            out.push_str(&shown[..cut]);
-            out.push('…');
-            Box::new((out.into(), cut))
+            Box::new((format!("{}…", &shown[..cut]).into(), cut))
         });
         self.lines.push(SourceLine {
             number,
@@ -241,7 +238,7 @@ fn without_tabs(text: &str) -> (SharedString, Vec<(usize, usize)>) {
 }
 
 impl SourceLine {
-    /// Text as drawn, and its cut byte offset in `shown` if truncated.
+    /// The text as it is drawn, and where in `shown` it was cut.
     pub fn drawn(&self) -> (&SharedString, Option<usize>) {
         match &self.drawn {
             Some(drawn) => (&drawn.0, Some(drawn.1)),

@@ -7,7 +7,7 @@ use detached_core::settings::Keymap;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    Keystroke, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Keystroke, Modifiers, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
@@ -97,12 +97,17 @@ impl Page {
         if self.editing.is_none() || self.saving || !self.capture.is_focused(window) {
             return false;
         }
-        if (k.key.eq_ignore_ascii_case("escape") && !k.modifiers.modified())
-            || (k.key.eq_ignore_ascii_case("tab")
-                && !k.modifiers.control
-                && !k.modifiers.alt
-                && !k.modifiers.platform)
-        {
+        let held = Modifiers {
+            shift: false,
+            ..k.modifiers
+        };
+        // Once there is something to save, Tab goes on to Save.
+        let leaves = match k.key.as_str() {
+            "escape" => !k.modifiers.modified(),
+            "tab" => !held.modified() && !self.recorded.is_empty(),
+            _ => false,
+        };
+        if leaves {
             return false;
         }
         let now = cx.background_executor().now();
@@ -488,14 +493,14 @@ impl Page {
                     .children(take)
             }));
         on_escape(bar, move |window, cx| {
-            this.update(cx, |p, cx| {
-                if p.editing.is_some() && !p.saving {
-                    p.finish(window, cx);
-                    return true;
+            let leaves = this.update(cx, |page, cx| {
+                let leaves = !page.saving;
+                if leaves {
+                    page.finish(window, cx);
                 }
-                false
-            })
-            .unwrap_or(false)
+                leaves
+            });
+            leaves.unwrap_or(false)
         })
     }
 }

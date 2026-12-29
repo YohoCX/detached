@@ -8,11 +8,11 @@ use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
 use detached_core::plugins::{self, Plugin, Scope};
 use detached_core::testutil::fake_tracker;
 use detached_forge_fake::{Forge, JiraSeed, Seed};
-use gpui_kit::{ElementId, Role, point, px};
+use gpui_kit::{ElementId, SharedString, point, px};
 use serde_json::json;
 
 use crate::common;
-use crate::hand::{Look, Person, Place, everywhere};
+use crate::hand::{Person, Place, everywhere};
 use crate::reviews::sent;
 use crate::work::begins_over;
 
@@ -115,6 +115,21 @@ everywhere!(an_issue_goes_from_the_list_into_work, |place| {
     me.sees("From an issue");
 });
 
+everywhere!(
+    an_issue_is_not_asked_about_where_nothing_is_written,
+    |place| {
+        let (me, _tracker) = &mut issues(place, |_| ());
+        me.goes_to("Repositories");
+        me.menu_of("github");
+        me.press("Read only");
+        me.goes_to("Issues");
+        me.press("Fix login timeout");
+        me.press("Ask agent");
+        me.sees("What should we work on in gitlab?");
+        me.finds_written("Fix login timeout");
+    }
+);
+
 everywhere!(a_card_is_moved_on_its_board, |place| {
     let (me, tracker) = &mut issues(place, |_| ());
     me.press("Board");
@@ -176,6 +191,20 @@ everywhere!(
         me.sees("Fix login timeout");
     }
 );
+
+everywhere!(a_card_dropped_twice_moves_once, |place| {
+    let (me, tracker) = &mut issues(place, |_| ());
+    me.press("Board");
+    me.sees("DET-102");
+    me.drags_twice_to("DET-101", "DET-102");
+    me.sees("slow networks (To Do)");
+    me.comes_to("the server does not have it", |_| {
+        !sent(tracker, "/DET-101/transitions").is_empty()
+    });
+    me.stands_still_for(1000);
+    me.sees_no("Could not move");
+    assert_eq!(sent(tracker, "/DET-101/transitions").len(), 1);
+});
 
 /// Puts `repo` on a pushed `branch`.
 fn on_branch(sb: &Sandbox, repo: &str, branch: &str) {
@@ -270,10 +299,14 @@ everywhere!(a_new_request_moves_its_issue_when_one_asks, |place| {
 
 /// Puts in the plugin of a tracker with the issues `ENG-1` and `ENG-2`.
 fn plugin(sb: &Sandbox, id: &str, name: &str, scope: &Scope) -> Plugin {
+    plugin_with(sb, id, name, scope, "")
+}
+
+fn plugin_with(sb: &Sandbox, id: &str, name: &str, scope: &Scope, arg: &str) -> Plugin {
     let dir = sb.path(id);
     let bin = format!("fake_tracker{EXE_SUFFIX}");
     let is = format!(
-        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\"]\n"
+        "detached = 2\nid = \"{id}\"\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"./{bin}\", \"{arg}\"]\n"
     );
     common::write(&dir, [("plugin.toml", is)]);
     fs::copy(fake_tracker(), dir.join(&bin)).unwrap();
@@ -375,69 +408,58 @@ fn a_board_rolls_one_way_at_a_time() {
 #[test]
 fn the_marked_issue_stays_in_sight_with_the_keyboard() {
     let (me, _tracker) = &mut issues(Place::Here, |seed| {
-        for n in 200..230 {
+        let mut far = seed.boards[0].columns[0].clone();
+        (far.name, far.status_ids) = ("Far".into(), vec!["94".into()]);
+        seed.boards[0].columns.push(far);
+        for n in 200..=230 {
             let mut more = seed.issues[1].clone();
             (more.key, more.summary) = (format!("DET-{n}"), format!("Small thing {n}"));
-            let key = more.key.clone();
+            if n == 230 {
+                (more.status, more.status_id) = ("Far".into(), "94".into());
+            }
+            seed.boards[0].sprints[0].issue_keys.push(more.key.clone());
+            seed.boards[0].issue_keys.push(more.key.clone());
             seed.issues.push(more);
-            seed.boards[0].sprints[0].issue_keys.push(key.clone());
-            seed.boards[0].issue_keys.push(key);
         }
-        for n in 1..=4 {
-            let mut more = seed.boards[0].columns[0].clone();
-            (more.name, more.status_ids) = (format!("Extra {n}"), vec![format!("9{n}")]);
-            seed.boards[0].columns.push(more);
-        }
-        let mut far = seed.issues[1].clone();
-        far.key = "DET-300".into();
-        far.summary = "Far card".into();
-        far.status = "Extra 4".into();
-        far.status_id = "94".into();
-        seed.issues.push(far);
-        seed.boards[0].sprints[0].issue_keys.push("DET-300".into());
-        seed.boards[0].issue_keys.push("DET-300".into());
     });
-    let marked_in = |look: &Look, view_id: &'static str, needle: &str| {
-        let box_el = look
-            .things
-            .iter()
-            .find(|e| e.path().last() == Some(&ElementId::from(view_id)))?;
-        let item = look.things.iter().find(|e| {
-            e.role() == Some(Role::ListItem)
-                && e.selected() == Some(true)
-                && e.label().is_some_and(|l| l.contains(needle))
-        })?;
-        let (v, b) = (box_el.bounds(), item.bounds());
-        Some(
-            b.left() >= v.left() - px(1.)
-                && b.right() <= v.right() + px(1.)
-                && b.top() >= v.top() - px(1.)
-                && b.bottom() <= v.bottom() + px(1.),
-        )
+    let mut marked = |keys: &[(&str, usize)], within: &str, key: &str| {
+        for (key, times) in keys {
+            (0..*times).for_each(|_| me.key(key));
+        }
+        me.comes_to(&format!("{key} is marked out of sight"), |look| {
+            let place = ElementId::from(SharedString::from(within.to_owned()));
+            let place = look.things.iter().find(|e| e.path().last() == Some(&place));
+            let mut marked = look.things.iter().filter(|e| {
+                let is_key = e.label().is_some_and(|label| label.contains(key));
+                e.selected() == Some(true) && is_key
+            });
+            let place = place.map(|e| e.bounds().dilate(px(1.)));
+            marked.any(|e| place.is_some_and(|place| e.bounds().is_contained_within(&place)))
+        });
+        me.press(if within == "jira.list" {
+            "Board"
+        } else {
+            "List"
+        });
     };
-    me.sizes(900., 600.);
-    me.goes_into("Search by words, key or JQL");
-    me.key("backspace");
-    me.key("end");
-    me.comes_to("marked issue in list went out of sight", |l| {
-        marked_in(l, "jira.list", "Far card") == Some(true)
+    marked(&[("down", 25)], "jira.list", "Small thing 2");
+    marked(&[("down", 25)], "jira.board.columns", "DET-2");
+}
+
+#[test]
+fn an_agent_moves_an_issue_whose_tracker_names_only_the_transition() {
+    let words = r#"Close it
+fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to": "Done"}}; say Moved"#;
+    let me = &mut begins_over(Place::Here, words, "{}", |sb, _| {
+        common::step_by_step(sb);
+        let p = plugin_with(sb, "linear", "Linear", &Scope::Global, "--omit-to-status");
+        plugins::set_on(&sb.state, &p, true).unwrap();
     });
-    me.key("home");
-    me.comes_to("first issue in list did not return to sight", |l| {
-        marked_in(l, "jira.list", "Fix login timeout") == Some(true)
-    });
+    me.sees("Move ENG-1 from In Progress to Done");
+    me.press("Update");
+    me.hears("Moved");
+    me.goes_to("More");
+    me.goes_to("Issues");
     me.press("Board");
-    me.sees("Small thing 200");
-    me.key("left");
-    for _ in 0..25 {
-        me.key("down");
-    }
-    me.comes_to("marked card in column went out of sight", |l| {
-        marked_in(l, "jira.board.columns", "DET-224") == Some(true)
-    });
-    me.key("right");
-    me.key("right");
-    me.comes_to("marked card in far column went out of sight", |l| {
-        marked_in(l, "jira.board.columns", "DET-300") == Some(true)
-    });
+    me.sees("PTY leak (Done)");
 }

@@ -1,12 +1,12 @@
 //! What each mode of the palette lists, the way through it, and what a picked row does.
 
-use std::collections::HashSet;
-use std::rc::Rc;
+use std::collections::{HashMap, HashSet};
 
 use detached_core::sessions::{MAIN, MAIN_NAME};
 use detached_core::types::RepoInfo;
-use gpui_kit::{App, Context, Focusable, ScrollStrategy, Window};
+use gpui_kit::{App, Context, Entity, Focusable, ScrollStrategy, Window};
 use kernel::calls::ScopeId;
+use kernel::chat::Chat;
 use kernel::doc::{Doc, Location};
 use kernel::own::own;
 use kernel::waiting::{Entry, Waiting};
@@ -15,7 +15,7 @@ use kit::basis::Icon;
 use kit::fuzzy;
 use kit::patterns::walk;
 
-use super::{Item, Mode, Palette, Row, Search, close, hits, mode};
+use super::{Item, Mode, Palette, Row, Search, Seen, close, hits, mode};
 use crate::actions::{self, Action};
 use crate::dock::RecentTab;
 use crate::{dock, files, repos, settings};
@@ -100,18 +100,7 @@ fn listed(groups: Vec<Group>) -> Vec<Row> {
 }
 
 impl Palette {
-    pub(super) fn rows(&self, window: &Window, cx: &App) -> Rc<Vec<Row>> {
-        if let Some(cached) = self.rows.borrow().as_ref() {
-            return Rc::clone(cached);
-        }
-        #[cfg(test)]
-        super::ROWS_BUILT.with(|n| n.set(n.get() + 1));
-        let rows = Rc::new(self.compute_rows(window, cx));
-        *self.rows.borrow_mut() = Some(Rc::clone(&rows));
-        rows
-    }
-
-    fn compute_rows(&self, window: &Window, cx: &App) -> Vec<Row> {
+    pub(super) fn rows(&self, window: &Window, cx: &App) -> Vec<Row> {
         let query = self.input.read(cx).value();
         match self.mode {
             Some(Mode::File) if !query.is_empty() => self.files.clone(),
@@ -138,8 +127,8 @@ impl Palette {
                 let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
                 hits(&items, &query)
             }
-            Some(Mode::Checkout(_)) => {
-                checkouts(Workspace::get(cx).repos_at_hand().to_vec(), &query)
+            Some(Mode::Checkout(_, writes)) => {
+                checkouts(crate::search::api::checkouts(writes, cx), &query)
             }
             Some(Mode::Session) => self.session_rows(query.trim(), cx),
             None => vec![],
@@ -267,16 +256,15 @@ impl Palette {
             .filter(|s| s.archived.is_some())
             .map(session_item)
             .collect();
-        let chats = match query.is_empty() {
-            true => hits(&other_chats(query, &recent, cx), query),
-            false => self.session_chats.clone(),
-        };
         let mut groups = vec![
             ("Needs you", hits(&waiting_items(cx), query)),
             ("Recent", hits(&recent_items(&recent, cx), "")),
             ("Missions", hits(&missions, query)),
             ("Tabs", hits(&tabs, query)),
-            ("Chats", chats),
+            (
+                "Chats",
+                self.session_hits(&other_chats(query, &recent, cx), query, cx),
+            ),
             ("Archived", hits(&archived, query)),
         ];
         let acts: Vec<_> = ["mission.new", "session.addRepo", "session.archive"]
@@ -323,27 +311,18 @@ impl Palette {
 
     /// The `n`th row that can be picked.
     pub(super) fn jump(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(window, cx);
-        if let Some(item) = rows
-            .iter()
-            .filter(|r| r.item.selectable())
-            .nth(n)
-            .map(|r| r.item.clone())
-        {
-            self.choose_item(item, window, cx);
+        let rows = self.rows(window, cx).into_iter();
+        if let Some(row) = rows.filter(|r| r.item.selectable()).nth(n) {
+            self.choose_item(row.item, window, cx);
         }
     }
 
     pub(super) fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let Some(item) = rows
-            .get(i)
-            .filter(|r| r.item.selectable())
-            .map(|r| r.item.clone())
-        else {
+        let Some(row) = rows.into_iter().nth(i).filter(|r| r.item.selectable()) else {
             return;
         };
-        self.choose_item(item, window, cx);
+        self.choose_item(row.item, window, cx);
     }
 
     pub(super) fn choose_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
@@ -628,63 +607,68 @@ pub(super) fn resolve_sel(rows: &[Row], sel: usize) -> usize {
         .unwrap_or(0)
 }
 
-pub(super) fn session_title_chats(query: &str, cx: &App) -> Vec<Row> {
-    session_hits(&other_chats(query, &[], cx), query, false, cx)
+fn seen(chat: &Chat, cx: &App) -> Vec<Seen> {
+    let sessions = chat.sessions.iter();
+    let seen = sessions.map(|s| (s.entity_id(), s.read(cx).items.writes()));
+    seen.collect()
 }
 
-pub(super) fn session_chats(query: &str, cx: &App) -> Vec<Row> {
-    session_hits(&other_chats(query, &[], cx), query, true, cx)
-}
+impl Palette {
+    fn session_hits(&self, items: &[Item], query: &str, cx: &App) -> Vec<Row> {
+        let mut rows = hits(items, query);
+        if query.is_empty() {
+            return rows;
+        }
+        let found: HashSet<_> = rows
+            .iter()
+            .filter_map(|r| match &r.item {
+                Item::Chat(_, _, c) => Some(std::rc::Rc::as_ptr(c)),
+                _ => None,
+            })
+            .collect();
+        for item in items {
+            let Item::Chat(_, owner, chat) = item else {
+                continue;
+            };
+            if found.contains(&std::rc::Rc::as_ptr(chat)) {
+                continue;
+            }
+            let matches = fuzzy::among(query, &[owner, &chat.tab.place])
+                || (chat.tab.chat.as_ref()).is_some_and(|chat| self.said(chat, query, cx));
+            if matches {
+                rows.push(Row {
+                    item: item.clone(),
+                    indices: vec![],
+                });
+            }
+        }
+        rows
+    }
 
-fn session_hits(items: &[Item], query: &str, bodies: bool, cx: &App) -> Vec<Row> {
-    let mut rows = hits(items, query);
-    if query.is_empty() {
-        return rows;
-    }
-    let found: HashSet<_> = rows
-        .iter()
-        .filter_map(|r| match &r.item {
-            Item::Chat(_, _, c) => Some(Rc::as_ptr(c)),
-            _ => None,
-        })
-        .collect();
-    // What was said is long: only the words as they are typed are looked for in it.
-    let q = query.as_bytes();
-    let lower = (!query.is_ascii()).then(|| query.to_lowercase());
-    let contains = |s: &str| match &lower {
-        Some(lower) => s.to_lowercase().contains(lower),
-        None => s
-            .as_bytes()
-            .windows(q.len())
-            .any(|w| w.eq_ignore_ascii_case(q)),
-    };
-    for item in items {
-        let Item::Chat(_, owner, chat) = item else {
-            continue;
-        };
-        if found.contains(&Rc::as_ptr(chat)) {
-            continue;
+    /// Whether the words as they are typed stand in the chat. What was said is long: it is read
+    /// again only for other words, or once more was said.
+    fn said(&self, chat: &Entity<Chat>, query: &str, cx: &App) -> bool {
+        let lower = query.to_lowercase();
+        let contains = |s: &str| s.to_lowercase().contains(&lower);
+        let c = chat.read(cx);
+        if c.queued(cx).iter().any(|text| contains(text)) {
+            return true;
         }
-        let matches = fuzzy::among(query, &[owner, &chat.tab.place])
-            || (bodies
-                && chat.tab.chat.as_ref().is_some_and(|entity| {
-                    #[cfg(test)]
-                    super::CHAT_READS.with(|n| n.set(n.get() + 1));
-                    let c = entity.read(cx);
-                    c.queued(cx).iter().any(|text| contains(text))
-                        || c.feed(cx).any(|(_, item)| match item {
-                            kernel::session::Item::Text(text) => contains(text),
-                            _ => item.asked().is_some_and(contains),
-                        })
-                }));
-        if matches {
-            rows.push(Row {
-                item: item.clone(),
-                indices: vec![],
-            });
+        let mut said = self.said.borrow_mut();
+        if said.0 != lower {
+            *said = (lower.clone(), HashMap::new());
         }
+        let now = seen(c, cx);
+        if let Some((_, has)) = said.1.get(&chat.entity_id()).filter(|(at, _)| *at == now) {
+            return *has;
+        }
+        let has = c.feed(cx).any(|(_, item)| match item {
+            kernel::session::Item::Text(text) => contains(text),
+            _ => item.asked().is_some_and(contains),
+        });
+        said.1.insert(chat.entity_id(), (now, has));
+        has
     }
-    rows
 }
 
 pub(super) fn session_name<'a>(id: &str, w: View<'a>) -> &'a str {

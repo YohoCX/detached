@@ -85,7 +85,7 @@ pub(in crate::plugins) fn ensure_binary(
     ensure_binary_at(&path, &lock, binary, cancel, stop)
 }
 
-fn ensure_binary_at(
+pub(in crate::plugins) fn ensure_binary_at(
     path: &Path,
     lock: &Mutex<()>,
     binary: &Binary,

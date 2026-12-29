@@ -108,36 +108,25 @@ impl ChatView {
         out
     }
 
-    /// Whether a digit typed now answers the question on screen.
-    pub(super) fn digits_ready(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn takes_digits(&self, window: &Window, cx: &App) -> bool {
         let input = self.input.read(cx);
         input.value().is_empty() && input.focus_handle(cx).is_focused(window)
     }
 
-    /// Drops inputs of asks that are no longer waiting; true if one held window focus.
-    pub(super) fn prune_asks(&mut self, window: &Window, cx: &App) -> bool {
-        let chat = self.session.read(cx);
-        let waits = |id: &str| {
-            chat.sessions.iter().any(|session| {
-                let s = session.read(cx);
-                let has = |it: &Item| Asked::of(it).is_some_and(|a| a.waits() && a.id == id);
-                s.is_waiting() && s.items.iter().rev().any(has)
-            })
-        };
-        let mut lost = false;
-        if let Some(telling) = &self.telling
-            && !waits(&telling.ask)
-        {
-            lost |= telling.input.read(cx).focus_handle(cx).is_focused(window);
-            self.telling = None;
-        }
-        lost || self.picked.iter().any(|(id, choices)| {
-            let page = self.pages.get(id).copied().unwrap_or(0);
-            choices.iter().enumerate().any(|(q, c)| {
-                c.other
-                    .as_ref()
-                    .is_some_and(|(i, _)| i.read(cx).focus_handle(cx).is_focused(window))
-                    && (q != page || !waits(id))
+    /// Whether the keyboard was left in the field of an ask that waits no more.
+    pub(super) fn lost_field(&self, window: &Window, cx: &App) -> bool {
+        let focused = |of: &Entity<InputState>| of.read(cx).focus_handle(cx).is_focused(window);
+        let telling = self.telling.iter().filter(|t| focused(&t.input));
+        let own = self.picked.iter().filter(|(_, choices)| {
+            let mut fields = choices.iter().filter_map(|c| c.other.as_ref());
+            fields.any(|(input, _)| focused(input))
+        });
+        let mut asks = telling.map(|t| &t.ask).chain(own.map(|(id, _)| id));
+        asks.next().is_some_and(|id| {
+            let chat = self.session.read(cx);
+            !self.waiting(cx).into_iter().any(|(session, item)| {
+                let items = &chat.sessions[session].read(cx).items;
+                Asked::of(&items[item]).is_some_and(|asked| asked.id == id)
             })
         })
     }
@@ -149,7 +138,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.digits_ready(window, cx) {
+        if !self.takes_digits(window, cx) {
             return;
         }
         let taken = match self.waiting(cx).first() {
@@ -157,7 +146,7 @@ impl ChatView {
             None => {
                 let shown = self.waiting_ask.as_ref();
                 let entry = shown.and_then(|id| Waiting::get(cx).ask(id)).cloned();
-                entry.is_some_and(|entry| self.waiting_picks.digit(&entry, event, window, cx))
+                entry.is_some_and(|entry| self.waiting_picks.digit(&entry, event, cx))
             }
         };
         if taken {
@@ -279,7 +268,7 @@ impl ChatView {
             .when_some(asked.danger, |a, d| a.part(danger(i, d)))
             .when_some(why, Ask::part);
         let card = match kind {
-            Kind::Questions => self.questions(card, i, asked, (online, online && ctx.digits), cx),
+            Kind::Questions => self.questions(card, i, asked, online, cx),
             _ => {
                 let parts = self.ask_parts(i, asked, kind, title, cx);
                 let card = parts.into_iter().fold(card, Ask::part);
@@ -410,7 +399,7 @@ impl ChatView {
         }
         let answer = AskAnswer::Permission(Answer::Rejected);
         Self::reply(&self.session, &telling.ask, answer, cx);
-        self.give(text, cx);
+        self.give(text, vec![], cx);
         self.untell(window, cx);
     }
 

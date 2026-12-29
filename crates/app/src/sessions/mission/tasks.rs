@@ -47,7 +47,8 @@ pub(super) struct Tasks {
     mission: String,
     all: Interest<All>,
     field: Option<(Writes, Entity<FieldState>, Subscription)>,
-    return_focus: Option<FocusHandle>,
+    /// What had the keyboard before the field.
+    before: Option<FocusHandle>,
     /// The field has just opened and is to be brought into view.
     opened: bool,
     /// Whether every task shows past the summary limit.
@@ -74,7 +75,7 @@ impl Tasks {
             mission: w.session_id().to_owned(),
             all: watch(cx),
             field: None,
-            return_focus: None,
+            before: None,
             opened: false,
             expanded: false,
         }
@@ -89,7 +90,6 @@ impl Tasks {
             self.mission = w.session_id().to_owned();
             self.expanded = false;
             self.field = None;
-            self.return_focus = None;
         }
     }
 
@@ -103,9 +103,7 @@ impl Tasks {
     }
 
     fn write(&mut self, what: Writes, window: &mut Window, cx: &mut Context<Mission>) {
-        if self.field.is_none() {
-            self.return_focus = window.focused(cx);
-        }
+        self.before = window.focused(cx);
         let hint = match what {
             Writes::Add => "What else is there to do?",
             Writes::Tell(_) => "What should its agent know?",
@@ -162,7 +160,6 @@ impl Tasks {
         let words = state.read(cx).value().trim().to_owned();
         if words.is_empty() {
             self.field = None;
-            self.return_focus = None;
             cx.notify();
             return;
         }
@@ -173,7 +170,6 @@ impl Tasks {
             }
             Writes::Tell(id) => {
                 self.field = None;
-                self.return_focus = None;
                 edit(Edit::tell(id, words), cx);
             }
         }
@@ -188,18 +184,16 @@ impl Tasks {
             .is_some_and(|(_, state, _)| empty(state))
         {
             self.field = None;
-            self.return_focus = None;
             cx.notify();
         }
     }
 
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Mission>) {
-        self.field = None;
-        match self.return_focus.take() {
+    /// Gives the keyboard back; what is written stays in the field.
+    fn give_back(&self, window: &mut Window, cx: &mut App) {
+        match &self.before {
             Some(focus) => focus.focus(window, cx),
             None => window.blur(cx),
         }
-        cx.notify();
     }
 
     /// Whether there is more to show than the head and its plus.
@@ -223,8 +217,8 @@ impl Tasks {
             if !focus.is_focused(window) {
                 return false;
             }
-            _ = mission.update(cx, |this, cx| this.tasks.cancel(window, cx));
-            true
+            let given = mission.update(cx, |this, cx| this.tasks.give_back(window, cx));
+            given.is_ok()
         });
         Some(line.into_any_element())
     }

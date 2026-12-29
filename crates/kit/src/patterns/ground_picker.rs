@@ -4,6 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::base::{Radio, RadioGroup, TestSupportExt};
 use gpui_kit::{
     App, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -11,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::basis::{
-    Ground, Icon, body, column, divider, panel, ring, row, still, target, tiny, walks_grid,
+    Ground, Icon, KEYS, body, column, divider, panel, ring, row, still, target, tiny,
 };
 use crate::controls::toggle;
 use crate::theme::{Colors, colors};
@@ -101,10 +102,12 @@ struct Walk {
 }
 
 impl Walk {
-    fn go(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.at = to;
-        self.focus[to].focus(window, cx);
-        cx.notify();
+    fn go(&mut self, to: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = to {
+            self.at = to;
+            self.focus[to].focus(window, cx);
+            cx.notify();
+        }
     }
 }
 
@@ -186,7 +189,7 @@ impl RenderOnce for GroundTiles {
                 (self.now.clone(), self.change.clone(), self.choose.clone());
             let walk = walk.clone();
             let press = move |window: &mut Window, cx: &mut App| {
-                walk.update(cx, |w, cx| w.go(n, window, cx));
+                walk.update(cx, |w, cx| w.go(Some(n), window, cx));
                 if n == own && (picked || ground == Ground::None) {
                     choose(window, cx);
                 } else if !picked {
@@ -231,16 +234,27 @@ impl RenderOnce for GroundTiles {
             (!of.is_empty()).then(|| row().w_full().children(of))
         })
         .collect();
-        let group = RadioGroup::new("grounds")
+        let go = |to: Option<usize>| {
+            let walk = walk.clone();
+            move |window: &mut Window, cx: &mut App| walk.update(cx, |w, cx| w.go(to, window, cx))
+        };
+        let (left, right) = (go(at.checked_sub(1)), go(Some((at + 1).min(own))));
+        let (up, down) = (
+            go(at.checked_sub(COLUMNS)),
+            go(Some((at + COLUMNS).min(own))),
+        );
+        RadioGroup::new("grounds")
             .aria_label("Background")
+            .key_context(KEYS)
+            .on_action(move |_: &SelectLeft, window, cx| left(window, cx))
+            .on_action(move |_: &SelectRight, window, cx| right(window, cx))
+            .on_action(move |_: &SelectUp, window, cx| up(window, cx))
+            .on_action(move |_: &SelectDown, window, cx| down(window, cx))
             .flex()
             .flex_col()
             .w_full()
             .gap(space::WORDS)
-            .children(rows);
-        walks_grid(group, at, own + 1, COLUMNS, move |to, window, cx| {
-            walk.update(cx, |w, cx| w.go(to, window, cx));
-        })
+            .children(rows)
     }
 }
 

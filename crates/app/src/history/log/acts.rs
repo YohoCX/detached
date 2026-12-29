@@ -2,6 +2,7 @@
 
 use gpui_kit::{ClipboardItem, Context, ScrollStrategy, Window};
 use kernel::calls::CommitComparison;
+use kernel::workspace::Workspace;
 use kit::controls::{Menu, item, menu};
 
 use super::Log;
@@ -14,19 +15,7 @@ type Act = fn(&mut Log, &str, &str, &mut Window, &mut Context<Log>);
 impl Log {
     /// The selected row nearest to where the arrows start.
     pub(super) fn lit(&self) -> Option<usize> {
-        if self.sel.is_empty() {
-            return None;
-        }
         let anchor = self.anchor();
-        if self
-            .rows
-            .get(anchor)
-            .is_some_and(|r| self.sel.contains(&r.sha))
-        {
-            return Some(anchor);
-        }
-        #[cfg(test)]
-        super::SCANS.with(|n| n.set(n.get() + 1));
         let picked = (0..self.rows.len()).filter(|i| self.sel.contains(&self.rows[*i].sha));
         picked.min_by_key(|i| i.abs_diff(anchor))
     }
@@ -47,6 +36,7 @@ impl Log {
         if !self.sel.contains(sha) {
             self.choose(i, Pick::One, false, cx);
         }
+        let read_only = Workspace::get(cx).is_read_only_in(self.scope.id(), &repo);
         let sha = sha.to_string();
         let scope = self.scope.id().clone();
         let log = cx.weak_entity();
@@ -75,9 +65,13 @@ impl Log {
             )),
             _ => all,
         };
-        all.item(act("log.browse", "Open in browser", Self::browse))
-            .item(act("log.copy", "Copy hash", Self::copy))
-            .line()
+        let all = all
+            .item(act("log.browse", "Open in browser", Self::browse))
+            .item(act("log.copy", "Copy hash", Self::copy));
+        if read_only {
+            return all;
+        }
+        all.line()
             .item(act(
                 "log.newBranch",
                 "New branch from here…",

@@ -40,8 +40,6 @@ use clipboard::{ClipboardRead, ClipboardReadReply, ClipboardReply, ClipboardWrit
 pub(super) use links::ViewportLinkMeta;
 #[cfg(test)]
 pub(super) use links::{Osc8Link, Osc8Span};
-#[cfg(test)]
-pub(super) use scrollback::take_search_runs;
 pub(super) use scrollback::{MatchSpan, SearchStatus};
 
 /// A cell of the screen, as the view draws it. Wide characters' spacers are left out.
@@ -113,7 +111,6 @@ pub struct Term {
     search: Handle,
     search_active: bool,
     search_dirty: bool,
-    search_urgent: bool,
     revision: u64,
     /// Where the callbacks send their events; boxed, as the terminal holds its address.
     listener: Box<Listener>,
@@ -158,7 +155,6 @@ impl Term {
             search: null_mut(),
             search_active: false,
             search_dirty: false,
-            search_urgent: false,
             revision: 0,
             listener,
             mode: Mode::default(),
@@ -376,7 +372,6 @@ impl Term {
         unsafe { ghostty_terminal_resize(self.t, cols, rows, w.into(), h.into()) };
         self.mode = self.modes();
         self.search_dirty = true;
-        self.search_urgent = true;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -394,7 +389,6 @@ impl Term {
         // SAFETY: a live handle and a ScrollViewport by value.
         unsafe { ghostty_terminal_scroll_viewport(self.t, ScrollViewport { tag, value }) };
         self.search_dirty = true;
-        self.search_urgent = true;
         self.revision = self.revision.wrapping_add(1);
     }
 

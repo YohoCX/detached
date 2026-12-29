@@ -1,6 +1,7 @@
 //! The palette over the window and its keys.
 
 use kernel::own::own;
+use std::rc::Rc;
 
 use gpui_kit::base::ElementExt;
 use gpui_kit::{
@@ -88,7 +89,7 @@ impl Render for Palette {
         let Some(mode) = self.mode else {
             return div();
         };
-        let rows = self.rows(window, cx);
+        let rows = Rc::new(self.rows(window, cx));
         self.sel = resolve_sel(&rows, self.sel);
         let title = mode.title();
         let typed = !self.input.read(cx).value().trim().is_empty();

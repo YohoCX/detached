@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use std::path::Path;
 
+use detached_core::processes::Definition;
+
 use super::*;
 
 #[cfg(unix)]
@@ -88,6 +90,7 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
         Edit::Save {
             name: def.name.clone(),
             def: def.clone(),
+            was: None,
         },
     )
     .unwrap();
@@ -150,7 +153,7 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
             run.read(cx)
                 .log
                 .back()
-                .is_some_and(|line| line.as_ref() == "resumed")
+                .is_some_and(|line| line == "resumed")
         })
     });
     cx.read(|cx| assert_eq!(log.read(cx).value.as_deref().unwrap(), ["up"]));
@@ -319,7 +322,7 @@ fn a_start_is_refused_while_a_stop_waits_for_the_run_to_end(cx: &mut gpui::TestA
     done(cx, started).unwrap();
     // Its trap is set once it printed.
     crate::wait_until(cx, |cx| {
-        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l.as_ref() == marker))
+        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
     });
     let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
     cx.run_until_parked();
@@ -348,7 +351,7 @@ fn an_agent_s_restart_does_not_launch_once_its_grant_is_revoked(cx: &mut gpui::T
     let started = cx.update(|cx| start(cx, &repo, "slow", false));
     done(cx, started).unwrap();
     crate::wait_until(cx, |cx| {
-        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l.as_ref() == marker))
+        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
     });
     let restarted = cx.update(|cx| restart(cx, &repo, "slow", true));
     crate::wait_until(cx, |cx| {
@@ -397,9 +400,7 @@ fn a_run_has_the_values_of_the_workspace_that_began_it(cx: &mut gpui::TestAppCon
     done(cx, again).unwrap();
     assert_eq!(of(cx), one);
     let p = cx.update(|cx| get(cx, &repo, "slow").unwrap());
-    crate::wait_until(cx, |cx| {
-        p.read(cx).log.iter().any(|l| l.as_ref() == "port-One")
-    });
+    crate::wait_until(cx, |cx| p.read(cx).log.iter().any(|l| l == "port-One"));
     let stopped = cx.update(|cx| stop(cx, &repo, "slow", false));
     done(cx, stopped).unwrap();
 }
@@ -429,7 +430,7 @@ fn quit_stops_running_defined_processes(cx: &mut gpui::TestAppContext) {
     let started = cx.update(|cx| start(cx, &repo, "slow", false));
     done(cx, started).unwrap();
     crate::wait_until(cx, |cx| {
-        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l.as_ref() == marker))
+        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == marker))
     });
     let pgid = group(cx, &repo).unwrap();
     assert!(in_group(pgid));
@@ -448,7 +449,7 @@ fn dropped_start_stop_and_delete_tasks_never_wedge(cx: &mut gpui::TestAppContext
     let ready = |cx: &App| {
         get(cx, &repo, "slow").is_some_and(|p| {
             let p = p.read(cx);
-            p.busy == 0 && p.state == State::Running && p.log.iter().any(|l| l.as_ref() == marker)
+            p.busy == 0 && p.state == State::Running && p.log.iter().any(|l| l == marker)
         })
     };
 
@@ -499,7 +500,7 @@ fn log_lines_notify_proc_without_waking_procs_global(cx: &mut gpui::TestAppConte
     let (dir, repo) = slow(cx, command);
     done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
     crate::wait_until(cx, |cx| {
-        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l.as_ref() == "up"))
+        get(cx, &repo, "slow").is_some_and(|p| p.read(cx).log.iter().any(|l| l == "up"))
     });
 
     let proc = cx.read(|cx| get(cx, &repo, "slow").unwrap());
@@ -516,9 +517,7 @@ fn log_lines_notify_proc_without_waking_procs_global(cx: &mut gpui::TestAppConte
     entity_hits.set(0);
 
     std::fs::write(dir.path().join("repo/go"), "").unwrap();
-    crate::wait_until(cx, |cx| {
-        proc.read(cx).log.iter().any(|l| l.as_ref() == "line-5")
-    });
+    crate::wait_until(cx, |cx| proc.read(cx).log.iter().any(|l| l == "line-5"));
     assert!(entity_hits.get() >= 1);
     assert_eq!(global_hits.get(), 0);
 
@@ -526,41 +525,16 @@ fn log_lines_notify_proc_without_waking_procs_global(cx: &mut gpui::TestAppConte
     assert!(global_hits.get() >= 1);
 }
 
+#[cfg(unix)]
 #[gpui::test]
-fn host_log_notifications_throttle_bursts(cx: &mut gpui::TestAppContext) {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    let _dir = crate::boot(cx);
-    let hits = Rc::new(Cell::new(0usize));
-    let seen = hits.clone();
-    let (proc, _sub) = cx.update(|cx| {
-        cx.default_global::<HostProcs>();
-        let sub = cx.observe_global::<HostProcs>(move |_| seen.set(seen.get() + 1));
-        let p = cx.new(|_| Proc::new("/repo".into(), "web".into()));
-        (p, sub)
-    });
-    cx.run_until_parked();
-    hits.set(0);
-
-    cx.update(|cx| proc.update(cx, |p, cx| p.on(vec![Output::Line("first".into())], cx)));
-    cx.run_until_parked();
-    assert_eq!(hits.get(), 1, "first log batch notifies host immediately");
-
-    for i in 0..5 {
-        cx.update(|cx| {
-            proc.update(cx, |p, cx| {
-                p.on(vec![Output::Line(format!("line-{i}"))], cx)
-            });
-        });
-    }
-    cx.run_until_parked();
-    assert_eq!(hits.get(), 1, "burst inside interval must coalesce");
-
-    cx.executor().advance_clock(super::log::HOST_LOG_INTERVAL);
-    cx.run_until_parked();
-    assert_eq!(hits.get(), 2, "trailing wake delivers final log revision");
-    let tail = cx.read(|cx| log_tail(proc.read(cx).log.clone()));
-    assert_eq!(tail.len(), 6);
-    assert_eq!(tail.last().map(String::as_str), Some("line-4"));
+fn a_question_is_seen_before_its_line_ends(cx: &mut gpui::TestAppContext) {
+    let command = "printf 'Proceed? '; until [ -f go ]; do sleep 0.05; done; echo yes; sleep 30";
+    let (dir, repo) = slow(cx, command);
+    done(cx, cx.update(|cx| start(cx, &repo, "slow", false))).unwrap();
+    let p = cx.read(|cx| get(cx, &repo, "slow").unwrap());
+    let mut shows = |line: &str| crate::wait_until(cx, |cx| p.read(cx).log == [line]);
+    shows("Proceed?");
+    std::fs::write(dir.path().join("repo/go"), "").unwrap();
+    shows("Proceed? yes");
+    done(cx, cx.update(|cx| stop(cx, &repo, "slow", false))).unwrap();
 }

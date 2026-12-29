@@ -1,5 +1,6 @@
 //! One file's diff in Changes, with the notes written on its lines.
 
+use detached_core::git::patch::FilePatch;
 use detached_core::types::DiffSide;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -63,12 +64,8 @@ impl Pane {
     fn landed(&mut self, cx: &mut Context<Self>) {
         let patch = self.patch.read(cx);
         let read = patch.doc.clone().zip(patch.of.clone());
-        let is_diff = matches!(patch.shown, Shown::Diff);
         let scope = Workspace::get(cx).scope().clone();
         self.pictures = read.and_then(|(doc, of)| Pictures::of(&scope, &doc, &of, cx));
-        if !is_diff {
-            (self.draft, self.at, self.hovered) = (None, None, None);
-        }
         cx.notify();
     }
 
@@ -316,20 +313,19 @@ impl Render for Pane {
         let Some(doc) = self.patch.read(cx).doc.clone() else {
             return pane.test_support();
         };
-        let lines = match self.patch.read(cx).counts {
-            Some((added, removed)) => format!(", {added} added, {removed} removed"),
-            None => String::new(),
+        let patch = self.patch.read(cx);
+        let lines = match &patch.of {
+            Some(FilePatch::Patch(_)) => {
+                let (added, removed) = patch.counts();
+                format!(", {added} added, {removed} removed")
+            }
+            _ => String::new(),
         };
         pane.role(Role::Group)
             .aria_label(SharedString::from(format!("{}{lines}", doc.path)))
             .test_support()
             .child(self.head(&doc, cx))
-            .children(Patch::reload_error(
-                &self.patch,
-                "changes.diff.failed",
-                "changes.diff.retry",
-                cx,
-            ))
+            .children(self.patch.read(cx).failed())
             .child(div().flex_1().min_h_0().child(self.body(&doc, cx)))
     }
 }

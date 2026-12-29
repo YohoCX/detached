@@ -9,6 +9,8 @@ pub(in crate::sessions) enum Checks {
     None,
     /// Not read yet.
     Unread,
+    /// The server did not answer.
+    Unknown,
     Running {
         done: usize,
         total: usize,
@@ -100,6 +102,10 @@ fn act(at: &At) -> Option<Act> {
         } => Act::Run,
         At::Open { review: true, .. } => Act::Review,
         At::Open {
+            checks: Checks::Unknown,
+            ..
+        }
+        | At::Open {
             blocked: Some(_), ..
         } => Act::Blocked,
         At::Open { .. } => Act::Ready,
@@ -187,6 +193,13 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
                 blocked: Some(why), ..
             },
         ) => place(capitalize(why)),
+        (
+            Act::Blocked,
+            At::Open {
+                checks: Checks::Unknown,
+                ..
+            },
+        ) => place("The checks could not be read".into()),
         (Act::Blocked, At::Uncompared) => place("The changes could not be read".into()),
         (Act::Blocked, _) => place("Merge requests could not be read".into()),
         (
@@ -295,6 +308,10 @@ mod tests {
         assert_eq!(
             one(open(Checks::Unread)),
             is("Reading the checks", Act::Run)
+        );
+        assert_eq!(
+            one(open(Checks::Unknown)),
+            is("The checks could not be read", Act::Blocked)
         );
         assert_eq!(one(At::Merged), is("Merged", Act::Finish));
         let unpushed = At::Unpushed {

@@ -175,7 +175,7 @@ pub fn again(s: &Subject) -> Start {
     }
 }
 
-/// What an agent's act asks for in `repo`: an MR, issue, document or question reads the repo's current branch.
+/// What an agent's act asks for in `repo`: an issue, document or question reads the repo's current branch.
 pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
     fn given(t: &Option<String>) -> Option<&str> {
         t.as_deref().map(str::trim).filter(|t| !t.is_empty())
@@ -219,6 +219,7 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
             let base = base_or_default(core, repo, base.as_deref());
             (branch.clone(), base, Over::Branch)
         }
+        CouncilOver::Mr(n) => (String::new(), String::new(), Over::Mr(*n)),
         other => {
             let at = out(
                 &core.env(),
@@ -233,11 +234,10 @@ pub fn start_of(core: &AppState, a: &CouncilAct, repo: &str) -> Result<Start> {
                 ));
             }
             let over = match other {
-                CouncilOver::Mr(n) => Over::Mr(*n),
                 CouncilOver::Issue(n) => Over::Issue(*n),
                 CouncilOver::Document(p) => Over::Document(p.clone()),
                 CouncilOver::Question(q) => Over::Question(q.clone()),
-                CouncilOver::Branch { .. } => unreachable!("matched above"),
+                CouncilOver::Branch { .. } | CouncilOver::Mr(_) => unreachable!("matched above"),
             };
             (at.clone(), at, over)
         }
@@ -314,17 +314,12 @@ fn known(
                 )
             })
         }) {
-            let lines = [
-                f.finding.line,
-                f.finding.end_line.unwrap_or(0).max(f.finding.line),
-            ];
-            let Ok((Some((line, _)), false)) = track::map(env, repo, from, &f.finding.file, lines)
-            else {
+            let Ok((Some(now), false)) = track::map(env, repo, from, &f.finding) else {
                 continue;
             };
             items.push((
                 f.at,
-                json!({"title": f.finding.title, "at": format!("{}:{line}", f.finding.file)}),
+                json!({"title": now.title, "at": format!("{}:{}", now.file, now.line)}),
             ));
         }
     }
@@ -387,7 +382,7 @@ pub fn subject(core: &AppState, s: &Start, fetch: Option<&Cancel>) -> Result<Sub
             }
         }
         Over::Document(path) => {
-            let at = format!("{head}:{}", path.trim_start_matches("./"));
+            let at = format!("{head}:{}", brief::git_path(path));
             out(&env, repo, &["cat-file", "-e", &at], Kind::Read)
                 .map_err(|_| Error::Other(format!("No {path} on {}", s.branch)))?;
             Of::Document { path: path.clone() }
@@ -560,6 +555,7 @@ impl Preview {
 
 /// The subject of `s` and its trust, its MR fetched when the repo lacks it.
 pub fn look(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
+    crate::knowledge::require_writable(core, Path::new(&s.repo))?;
     let subject = subject(core, s, Some(cancel))?;
     let p = marks::load(core);
     let trust = match s.untrusted {
@@ -640,7 +636,11 @@ pub fn task_of(s: &Start) -> String {
         Over::Mr(n) => format!("mr_{n}"),
         Over::Issue(n) => format!("issue_{n}"),
         Over::Document(path) => format!("doc_{}", task(path)),
-        Over::Question(q) => format!("question_{}", task(&q.chars().take(40).collect::<String>())),
+        Over::Question(q) => {
+            let name = task(&q.chars().take(40).collect::<String>());
+            let rest = (name != *q).then(|| format!("-{}", &crate::hash::sha256_hex(q)[..8]));
+            format!("question_{name}{}", rest.unwrap_or_default())
+        }
     }
 }
 
@@ -672,7 +672,6 @@ pub fn prepare(
     let cancelled = &|| cancel.load(std::sync::atomic::Ordering::SeqCst);
     let env = core.env();
     let repo = Path::new(&s.repo);
-    crate::knowledge::require_writable(core, repo)?;
     let pv = look(core, s, cancel)?;
     let subject = pv.subject.clone();
     brief::sha(&subject.head_sha)?;
@@ -854,23 +853,10 @@ pub fn repin(core: &AppState, p: &Prepared, run: &str) -> Result<()> {
 /// folder. The events say which branches stay.
 pub fn teardown(core: &AppState, p: &Prepared, run: &str) -> Vec<Event> {
     let repo = Path::new(&p.subject.repo);
-    let mut kept = vec![];
-    for f in &p.finders {
-        let Some(branch) = &f.branch else { continue };
-        match tree::finish(core, repo, &f.cwd, branch, &p.subject.head_sha) {
-            Ok(tree::Left::Nothing) => {}
-            Ok(left) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: branch.clone(),
-                dirty: left == tree::Left::Dirty,
-            }),
-            Err(e) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: format!("{branch} ({e})"),
-                dirty: true,
-            }),
-        }
-    }
+    let sha = &p.subject.head_sha;
+    let kept = (p.finders.iter())
+        .filter_map(|f| tree::leave(core, repo, (&f.cwd, &f.name), f.branch.as_ref()?, sha))
+        .collect();
     if p.trust.trusted {
         _ = tree::remove(core, repo, &p.pinned);
         tree::prune(core, run);

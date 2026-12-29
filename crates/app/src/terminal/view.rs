@@ -1,13 +1,13 @@
 //! A session's screen: its rows, the cursor and what lies over them, and the mouse.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, Bounds, Context, ElementInputHandler, Font, FontFallbacks, Hsla, InteractiveElement,
     IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, Rgba, Role, ScrollEvent, StatefulInteractiveElement,
-    Styled, Task, Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, size,
+    Styled, Window, accesskit, canvas, div, font, prelude::FluentBuilder, px, size,
 };
 use kernel::workspace::Workspace;
 use kit::basis::{panel, row, small, tiny};
@@ -223,44 +223,21 @@ fn attach_a11y<E: StatefulInteractiveElement>(
 type A11yOutput = (String, (usize, usize));
 type FrameData = (Vec<Vec<Piece>>, Fills, Option<Cursor>, Option<A11yOutput>);
 
-fn schedule_trailing(
-    slot: &mut Option<Task<()>>,
-    defer: Option<Duration>,
-    clear: fn(&mut Session),
-    cx: &Context<Session>,
-) {
-    match defer {
-        Some(delay) if slot.is_none() => {
-            *slot = Some(kernel::spawn_entity(cx, async move |this, cx| {
-                cx.background_executor().timer(delay).await;
-                let _ = this.update(cx, |s, cx| {
-                    clear(s);
-                    cx.notify();
-                });
-            }));
-        }
-        Some(_) => {}
-        None => *slot = None,
-    }
-}
-
 impl Session {
     fn frame_data(&mut self, window: &Window, cx: &Context<Self>, a11y_active: bool) -> FrameData {
-        let now = cx.background_executor().now();
         let mut a11y_defer = None;
-        let mut find_defer = None;
-        let (rows, fills, cursor, accessible) = {
+        let (rows, fills, cursor, find_status, accessible) = {
             let mut term = super::lock(&self.term);
-            let matches = match &mut self.find {
-                Some(find) => {
-                    find_defer = find.sync(&mut term, now);
-                    find.matches()
-                }
-                None => &[],
+            let (find_status, matches) = if self.find.is_some() {
+                let status = term.search_refresh();
+                let matches = term.viewport_matches();
+                (Some(status), matches)
+            } else {
+                (None, Vec::new())
             };
             ghostty::Colors::get(cx).apply(&mut term);
             let focused = self.focus.is_focused(window);
-            let (rows, fills, cursor) = rows(&mut term, focused, matches, colors(cx));
+            let (rows, fills, cursor) = rows(&mut term, focused, &matches, colors(cx));
             let row_texts: Vec<String> = rows
                 .iter()
                 .map(|pieces| pieces.iter().map(|p| p.text.as_str()).collect())
@@ -273,25 +250,23 @@ impl Session {
                 a11y_defer = defer;
                 (snap.text.text().to_owned(), snap.selected_char_range())
             });
-            (rows, fills, cursor, accessible)
+            (rows, fills, cursor, find_status, accessible)
         };
-        schedule_trailing(
-            &mut self.a11y_trailing,
-            a11y_defer,
-            |s| s.a11y_trailing = None,
-            cx,
-        );
-        if let Some(find) = &mut self.find {
-            schedule_trailing(
-                &mut find.trailing,
-                find_defer,
-                |s| {
-                    if let Some(find) = &mut s.find {
-                        find.trailing = None;
-                    }
-                },
-                cx,
-            );
+        match a11y_defer {
+            Some(delay) if self.a11y_trailing.is_none() => {
+                self.a11y_trailing = Some(kernel::spawn_entity(cx, async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update(cx, |s, cx| {
+                        s.a11y_trailing = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            Some(_) => {}
+            None => self.a11y_trailing = None,
+        }
+        if let Some(status) = find_status {
+            self.sync_find_count(status);
         }
         (rows, fills, cursor, accessible)
     }

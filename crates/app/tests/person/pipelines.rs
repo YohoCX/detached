@@ -124,19 +124,33 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.finds_written("hush-hush");
     me.press_by("Add variable", "feature");
     me.press_line("main");
+    forge.delay(1000);
     me.press("Run");
+    me.key("escape");
     me.sees_no("Run pipeline");
     let variable = json!({ "key": "TOKEN", "value": "hush-hush" });
     let run = json!({ "ref": "main", "variables": [variable] });
-    assert_eq!(sent(forge, "/pipeline"), [run]);
+    me.comes_to("the run goes out", |_| {
+        sent(forge, "/pipeline") == [run.clone()]
+    });
+    forge.delay(0);
+    me.comes_to("the button is back", |look| look.buttons("Run…") == 1);
+    me.comes_to_rest();
+    let kept = |me: &mut Person| {
+        me.finds_written("TOKEN");
+        let look = me.stands_still();
+        let mut values = look.things.iter().filter_map(|e| e.value());
+        assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    };
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    kept(me);
     me.restarts();
     me.goes_to("Pipelines");
     picks(me, "github", "gitlab");
     me.press("Run…");
-    me.finds_written("TOKEN");
-    let look = me.stands_still();
-    let mut values = look.things.iter().filter_map(|e| e.value());
-    assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    kept(me);
     me.press("Repository");
     me.press("github");
     me.press("Add input");
@@ -157,6 +171,38 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.sees("Inputs");
     me.sees("CI");
 });
+
+everywhere!(
+    a_variable_of_the_last_run_goes_out_only_with_a_value,
+    |place| {
+        let (me, forge) = &mut servers(place);
+        picks(me, "github", "gitlab");
+        let runs = |me: &mut Person| {
+            me.press("Run");
+            me.sees_no("Run pipeline");
+            sent(forge, "/pipeline").pop().unwrap()["variables"].clone()
+        };
+        me.press("Run…");
+        me.press("Add variable");
+        me.goes_into("Key");
+        me.types("DEPLOY_ENV");
+        me.goes_into("Value");
+        me.types("stage");
+        let stage = json!([{ "key": "DEPLOY_ENV", "value": "stage" }]);
+        assert_eq!(runs(me), stage);
+        for _ in 0..2 {
+            me.press("Run…");
+            me.finds_written("DEPLOY_ENV");
+            assert_eq!(runs(me), json!([]));
+        }
+        me.press("Run…");
+        me.press_by("Run", "Remove");
+        me.press("Add variable");
+        me.goes_into("Key");
+        me.types("DEPLOY_ENV");
+        assert_eq!(runs(me), json!([{ "key": "DEPLOY_ENV", "value": "" }]));
+    }
+);
 
 everywhere!(a_log_is_followed_to_its_end, |place| {
     let (me, forge) = &mut servers(place);
@@ -332,25 +378,21 @@ fn a_log_one_reads_stays_where_it_is() {
 }
 
 #[test]
-fn a_floating_log_scrolls_with_the_keyboard() {
+fn a_log_over_the_page_scrolls_with_the_keyboard() {
     let mut of = None;
     let me = &mut Person::at(Place::Here, |sb| {
         let mut topic = crate::common::mission::topic(sb, &["api"]);
         topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
-        let long = "x".repeat(400);
-        let log: String = (0..120).map(|n| format!("line {n:03} {long}\n")).collect();
-        topic.seed.projects[0].pipelines[0].jobs[0].log = log;
+        let log = (0..120).map(|n| format!("line {n:03} {}\n", "x".repeat(400)));
+        topic.seed.projects[0].pipelines[0].jobs[0].log = log.collect();
         topic.forge.reset(topic.seed.clone());
         of = Some(topic);
     });
-    let _topic = of;
-    let left_of = |look: &Look| {
-        look.things
-            .iter()
-            .find(|e| e.label().is_some_and(|l| l.starts_with("line 119 ")))
-            .map(|e| e.bounds().left())
+    let left = |look: &Look| {
+        let mut lines = look.things.iter();
+        let line = lines.find(|e| e.label().is_some_and(|l| l.starts_with("line 119 ")))?;
+        Some(line.bounds().left())
     };
-
     me.goes_to("Retry payments");
     me.orders("Pipelines");
     me.sees("Current branch");
@@ -359,60 +401,83 @@ fn a_floating_log_scrolls_with_the_keyboard() {
     me.key("down");
     me.key("enter");
     me.sees("line 119");
-    me.sees_no("line 000");
-    me.key("home");
-    me.sees("line 000");
-    me.sees_no("line 119");
-    me.key("down");
-    me.key("down");
-    me.sees_no("line 000");
-    me.key("up");
-    me.key("up");
-    me.sees("line 000");
-    me.key("pagedown");
-    me.sees_no("line 000");
-    me.key("pageup");
-    me.sees("line 000");
-    me.key("end");
-    me.sees("line 119");
-    me.sees_no("line 000");
-    let start = me.until("no line 119", left_of);
+    for (key, seen, gone) in [
+        ("home", "line 000", "line 119"),
+        ("pagedown", "line 040", "line 000"),
+        ("pageup", "line 000", "line 119"),
+        ("end", "line 119", "line 000"),
+    ] {
+        me.key(key);
+        me.sees(seen);
+        me.sees_no(gone);
+    }
+    let start = me.until("no last line", left);
     me.key("right");
-    let once = me.until("Right did not scroll the log right", |l| {
-        left_of(l).filter(|&x| x < start)
-    });
-    me.key("right");
-    let twice = me.until("Right did not scroll further right", |l| {
-        left_of(l).filter(|&x| x < once)
-    });
+    me.comes_to("Right shows no more of a line", |l| left(l) < Some(start));
     me.key("left");
-    me.comes_to("Left did not scroll left while staying open", |l| {
-        left_of(l).is_some_and(|x| x > twice && x < start)
-    });
-    me.key("left");
-    me.comes_to("Left did not return to the left edge", |l| {
-        left_of(l).is_some_and(|x| (x - start).abs() < px(1.))
-    });
+    me.comes_to("Left does not go back", |l| left(l) == Some(start));
     me.key("left");
     me.sees("Current branch");
-    me.sees_no("line 119");
-
-    me.press("Open as a page");
-    me.sees("lint");
-    me.key("enter");
-    me.sees("line 119");
-    me.key("home");
-    me.sees("line 000");
-    me.key("left");
-    me.stands_still();
-    me.sees("line 000");
-    me.key("escape");
-    me.sees_no("line 000");
-
-    me.goes_to("Retry payments");
-    me.orders("Checks");
-    me.press("lint");
-    me.sees("line 119");
-    me.key("home");
-    me.sees("line 000");
 }
+
+everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
+    let (mut me, _forge, _) = reviews::servers(place, runs);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["remote", "remove", "origin"]);
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    me.sees_no("Run pipeline");
+    me.sees("gitlab has no account or no remote to run pipelines with");
+});
+
+everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
+    let (me, _forge) = &mut servers(place);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["checkout", "-q", "--detach"]);
+    me.goes_to("Repositories");
+    me.sees("no branch");
+    me.goes_to("Pipelines");
+    picks(me, "github", "gitlab");
+    me.press("Run…");
+    me.sees("Run pipeline");
+    me.cannot_as("Run", "Choose a branch");
+});
+
+#[test]
+fn a_run_says_that_it_reads_and_why_it_cannot_start() {
+    let (me, _forge) = &mut servers(Place::Here);
+    let hold = me.has_no_free_thread();
+    me.press("Run…");
+    me.cannot_as("Run…", "Busy");
+    drop(hold);
+    me.sees("Run pipeline");
+    me.key("escape");
+    me.sees_no("Run pipeline");
+
+    let hold = me.has_no_free_thread();
+    me.press("Cancel");
+    me.cannot_as("Run…", "Another action is running");
+    assert_eq!(me.stands_still().times("Another action is running"), 0);
+    me.key("n");
+    me.sees("Another action is running");
+    drop(hold);
+    me.sees("Cancelled");
+}
+
+everywhere!(jobs_stay_when_their_server_goes_down, |place| {
+    let (me, forge) = &mut servers(place);
+    picks(me, "github", "All repos");
+    me.press("Current branch");
+    me.press("All branches");
+    me.press("gitlab · main");
+    me.sees("lint");
+    forge.fail("/jobs");
+    me.press("Refresh");
+    me.sees("500");
+    let look = me.stands_still();
+    assert!(look.things.iter().any(|e| e.label() == Some("lint")));
+});

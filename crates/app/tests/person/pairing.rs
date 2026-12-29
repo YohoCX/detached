@@ -118,6 +118,52 @@ fn two_computers_meet_by_a_code_and_the_same_words() {
 }
 
 #[test]
+fn a_new_code_leaves_a_machine_the_name_one_gave_it() {
+    let me = &mut beside();
+    for again in [false, true] {
+        let code = code(me);
+        gives(me, &code);
+        match again {
+            true => me.press("Done"),
+            false => agree(me),
+        }
+        me.over_there(|me| me.key("escape"));
+        me.key("secondary-o");
+        if !again {
+            let own = detached_core::os::host_name().unwrap();
+            me.press(&format!("More for {own}"));
+            me.press("Rename…");
+            me.key("secondary-a");
+            me.types("Attic");
+            me.key("enter");
+            me.key("escape");
+            me.key("secondary-o");
+        }
+        me.sees("Attic");
+        me.key("escape");
+    }
+}
+
+#[test]
+fn a_computer_that_waits_is_told_of_when_the_code_is_closed() {
+    let me = &mut beside();
+    let first = code(me);
+    me.over_there(|me| me.key("escape"));
+    gives(me, &first);
+    me.sees("Compare the words");
+    me.over_there(|me| {
+        me.goes_to("Home");
+        me.sees("Laptop wants in");
+        me.press("Compare");
+        me.sees("All four the same?");
+        me.key("escape");
+        me.press("Compare");
+        me.press("Same words");
+        me.sees("Waiting for the same answer on Laptop");
+    });
+}
+
+#[test]
 fn a_computer_comes_back_until_it_is_shut_out() {
     let me = &mut beside();
     let first = code(me);

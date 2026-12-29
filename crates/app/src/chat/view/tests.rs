@@ -9,11 +9,10 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Entity, TestAppContext, WindowBounds, WindowOptions, px, size,
 };
-use kernel::session::{Answer, Item, Session};
+use kernel::session::{Item, Session};
 use kernel::ui_state;
 
 use super::ChatView;
-use super::transcript::{ANSWER_TEXT_CALLS, HELD_SCANS};
 
 #[test]
 fn a_long_paste_stands_beside_the_words() {
@@ -188,61 +187,4 @@ fn streaming_tail_text_reuses_transcript_and_earlier_markdown_rows(cx: &mut Test
     assert_eq!(counts(cx, (0, 0)).0, builds_before + 1);
     assert_eq!(counts(cx, (0, 0)).2, 0);
     assert_eq!(counts(cx, (0, 2)).2, 3);
-}
-
-#[gpui_kit::test]
-fn unchanged_redraw_skips_held_scans_and_lazy_answer_text(cx: &mut TestAppContext) {
-    let mut items = vec![Item::User("Go".into())];
-    for n in 0..100 {
-        items.push(Item::Tool(Tool {
-            id: format!("t-{n}"),
-            kind: Some("Read".into()),
-            title: Some("a.rs".into()),
-            status: Some("completed".into()),
-            ..Tool::default()
-        }));
-    }
-    let ask = |id: &str, tool_id: &str, answer: Answer| Item::Ask {
-        id: id.into(),
-        tool: Tool {
-            id: tool_id.into(),
-            kind: Some("Bash".into()),
-            ..Tool::default()
-        },
-        answer,
-        always: None,
-        questions: vec![],
-        danger: None,
-    };
-    items.push(ask("ask-once", "t-97", Answer::Once));
-    items.push(ask("ask-rej", "t-98", Answer::Rejected));
-    items.push(ask("ask-wait", "t-99", Answer::Waiting));
-    items.push(Item::Text("Answer body.".into()));
-
-    HELD_SCANS.with(|n| n.set(0));
-    ANSWER_TEXT_CALLS.with(|n| n.set(0));
-    let (window, view, _) = opened(cx, items);
-    render(cx, window);
-    let held_first = HELD_SCANS.with(|n| n.get());
-    let answer_first = ANSWER_TEXT_CALLS.with(|n| n.get());
-    assert!(
-        held_first <= 200,
-        "held_by_ask scanned {held_first} items on initial draw of 100 tools"
-    );
-    assert_eq!(answer_first, 0, "answer_text ran eagerly on initial draw");
-
-    cx.read(|cx| {
-        let v = view.read(cx);
-        assert!(v.held_by_ask((0, 100)));
-        assert!(v.held_by_ask((0, 99)));
-        assert!(!v.held_by_ask((0, 98)));
-        assert!(!v.held_by_ask((0, 1)));
-    });
-
-    HELD_SCANS.with(|n| n.set(0));
-    ANSWER_TEXT_CALLS.with(|n| n.set(0));
-    view.update(cx, |_, cx| cx.notify());
-    render(cx, window);
-    assert_eq!(HELD_SCANS.with(|n| n.get()), 0);
-    assert_eq!(ANSWER_TEXT_CALLS.with(|n| n.get()), 0);
 }

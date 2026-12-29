@@ -36,12 +36,21 @@ answers VT queries with no client attached; every viewer rebuilds its screen fro
 5. On attach, `serve` replays retained changes. If the requested offset has expired and both
    ends support the same snapshot version, it sends the host emulator's state and its next
    offset. After `Ready` it streams live changes. A dropped link leaves the process running.
-6. Child exit, `close`, a lease drop or app quit removes the run. Disabling, removing or replacing
+6. Child exit, `close`, a lease drop or app quit removes the run; so does the removal of the worktree it
+   stands in, by the hook that `install` gives core (`AppState::on_leaving`). Disabling, removing or replacing
    a plugin closes its superseded hosted TUIs.
 
 ## Gotchas
 - IDs belong to the host boot and workspace; keep a `HostedPty` with its scope, on the disk too. A
   close or attach from another workspace fails as "ended".
+- A closed shell's programs get `SIGHUP` and `proc::GRACE` to end, 75 ms when the app quits. After
+  the shell's own `exit` they only get the `SIGHUP`, so what ignores it (`nohup`) lives on.
+- `Shell::work` tells every window and machine what runs in a shell: the machine looks every 2 s
+  while it has shells. Machines before 0.11.4 do not tell. A job is a child of the shell in a group of
+  its own that reads the terminal, so a prompt's helpers do not count; one started with `nohup` or in
+  a pipe whose first program ended is not seen.
+- What runs in a shell holds back the end of the mission or folder it was opened for, which ends the
+  shell too, and of the folder it is in now. A paused or background job counts like a program in front.
 - The journal keeps up to 8 MiB or 8,192 changes per PTY. An expired offset needs a compatible
   snapshot. A zero-size or invalid resize is refused.
 - One attached viewer controls input and size. Another viewer can request control while watching
@@ -51,7 +60,8 @@ answers VT queries with no client attached; every viewer rebuilds its screen fro
 
 ## Tests
 - `crates/kernel/src/pty.rs`: `the_pty_starts_the_selected_shell_in_login_mode`,
-  `history_keeps_only_offsets_inside_both_retention_limits`, `a_hosted_plugin_uses_its_spec_and_releases_its_id_on_exit`.
+  `history_keeps_only_offsets_inside_both_retention_limits`,
+  `a_shell_tells_what_runs_in_it_and_the_folder_it_is_in_now`, `a_hosted_plugin_uses_its_spec_and_releases_its_id_on_exit`.
 - `crates/kernel/src/calls.rs`: `a_host_pty_keeps_its_shell_and_size_when_the_client_leaves` (two
   headless kernels: output, input bursts, resize, replay, offset refusal, close).
 - `crates/core/src/os.rs`: `login_shell_prefers_the_account_then_the_environment`.

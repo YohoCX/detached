@@ -33,15 +33,13 @@ const HEAD: &str = "HEAD";
 /// Commits Quick Look can step to on each side.
 const AROUND: usize = 50;
 
-/// Keeps the bounds of the place it fills; redraws when `keep` says layout depends on it.
-fn measure(
-    keep: fn(&mut Log, Bounds<Pixels>) -> bool,
-    cx: &Context<Log>,
-) -> impl IntoElement + use<> {
+/// Keeps the width of the place it fills in `slot`.
+fn measure(slot: fn(&mut Log) -> &mut Pixels, cx: &Context<Log>) -> impl IntoElement + use<> {
     let this = cx.weak_entity();
     let measure = move |b: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
         _ = this.update(cx, |log, cx| {
-            if keep(log, b) {
+            if *slot(log) != b.size.width {
+                *slot(log) = b.size.width;
                 cx.notify();
             }
         });
@@ -231,15 +229,7 @@ impl Log {
             .flex_1()
             .min_h_0()
             .pl(space::SM)
-            .child(measure(
-                |log, b| {
-                    log.height = b.size.height;
-                    let changed = log.width != b.size.width;
-                    log.width = b.size.width;
-                    changed
-                },
-                cx,
-            ))
+            .child(measure(|log| &mut log.width, cx))
             .on_key_down(cx.listener(Self::key))
             .child(rows.track(&self.scroll));
         line_menu("log.menu", list, self.spot.clone(), make, window, cx).into_any_element()
@@ -247,17 +237,10 @@ impl Log {
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &e.keystroke.modifiers;
-        if keys.control || keys.alt || keys.platform {
-            return;
-        }
         match e.keystroke.key.as_str() {
-            "space" if !keys.shift => self.look(window, cx),
-            "down" => self.move_by(1, keys.shift, cx),
-            "up" => self.move_by(-1, keys.shift, cx),
-            "pagedown" => self.move_by(self.page() as isize, keys.shift, cx),
-            "pageup" => self.move_by(-(self.page() as isize), keys.shift, cx),
-            "home" => self.move_to(0, keys.shift, cx),
-            "end" => self.move_to(usize::MAX, keys.shift, cx),
+            "space" if !keys.control && !keys.alt && !keys.platform => self.look(window, cx),
+            "down" => self.step(true, keys.shift, cx),
+            "up" => self.step(false, keys.shift, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -340,14 +323,7 @@ impl Render for Log {
             .relative()
             .size_full()
             .gap_0()
-            .child(measure(
-                |log, b| {
-                    let changed = log.room != b.size.width;
-                    log.room = b.size.width;
-                    changed
-                },
-                cx,
-            ))
+            .child(measure(|log| &mut log.room, cx))
             .when(self.diff.is_some(), |d| {
                 d.on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {

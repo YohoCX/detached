@@ -551,6 +551,10 @@ mod tests {
         ] {
             assert!(find(removed).is_none(), "{removed} should be removed");
         }
+        for (old, new) in detached_core::settings::MOVED {
+            assert!(find(old).is_none(), "{old} is still a live action");
+            assert!(find(new).is_some(), "{new} is not a live action");
+        }
     }
 
     #[gpui_kit::test]

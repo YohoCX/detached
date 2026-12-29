@@ -170,49 +170,25 @@ fn what_lies_behind_is_chosen_at_the_foot_of_the_menu() {
 fn themes_are_walked_with_arrows() {
     let me = &mut Person::at(Place::Here, |sb| {
         common::pushed(sb, "api");
-        std::fs::create_dir_all(sb.state.config_dir.join("themes")).unwrap();
-        std::fs::write(
-            sb.state.config_dir.join("themes/mine.json"),
-            r##"{"name": "Mine", "dark": {"primary": "#ff0000"}}"##,
-        )
-        .unwrap();
+        let themes = sb.state.config_dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let mine = r##"{"name": "Mine", "dark": {"primary": "#ff0000"}}"##;
+        std::fs::write(themes.join("mine.json"), mine).unwrap();
     });
     me.key("secondary-,");
     me.sees("Mine");
     me.press("Graphite");
-    me.key("down");
-    me.comes_to("Down did not move focus to Mine", |l| {
-        l.called("Mine").iter().any(|e| e.focused() == Some(true))
-    });
-    me.key("up");
-    me.comes_to("Up did not move focus back to Graphite", |l| {
-        l.called("Graphite")
-            .iter()
-            .any(|e| e.focused() == Some(true))
-    });
-    me.key("end");
-    me.comes_to("End did not move focus to Mine", |l| {
-        l.called("Mine").iter().any(|e| e.focused() == Some(true))
-    });
-    me.key("home");
-    me.comes_to("Home did not move focus back to Graphite", |l| {
-        l.called("Graphite")
-            .iter()
-            .any(|e| e.focused() == Some(true))
-    });
-    me.key("right");
-    me.comes_to("Right did not move focus to Fleet", |l| {
-        l.called("Fleet").iter().any(|e| e.focused() == Some(true))
-    });
+    for (key, name) in [("down", "Mine"), ("up", "Graphite"), ("right", "Fleet")] {
+        me.key(key);
+        me.stands_at(name);
+    }
     me.key("enter");
     me.comes_to("Enter did not pick Fleet", |l| {
         l.called("Fleet").iter().any(|e| e.checked() == Some(true))
     });
     me.key("tab");
-    me.comes_to("Tab stopped on another theme tile", |l| {
-        let names = ["Graphite", "Fleet", "Dracula", "Catppuccin", "Mine"];
-        names
-            .iter()
-            .all(|name| !l.called(name).iter().any(|e| e.focused() == Some(true)))
+    me.comes_to("Tab stops at another theme", |l| {
+        let mut names = ["Graphite", "Fleet", "Dracula", "Catppuccin", "Mine"].iter();
+        !names.any(|name| l.has_keyboard(name))
     });
 }

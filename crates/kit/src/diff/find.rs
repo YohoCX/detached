@@ -83,11 +83,9 @@ impl Searched for State {
         }
         if self.mode == Mode::Unified {
             let (shown, cut) = self.file.line(place.side, place.ix).drawn();
-            let clamp = |at: usize| match cut {
-                Some(cut) if at > cut => shown.len(),
-                _ => at,
-            };
-            let [from, to] = [place.start, place.end].map(|at| self.along_to(&shown[..clamp(at)]));
+            let end = cut.unwrap_or(shown.len());
+            let [from, to] =
+                [place.start, place.end].map(|at| self.along_to(&shown[..at.min(end)]));
             let (left, width) = (-self.along.offset().x, self.along.bounds().size.width);
             // The numbers take some of the width.
             if from < left || to > left + width * 0.7 {

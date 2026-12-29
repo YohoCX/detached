@@ -6,14 +6,15 @@ use crate::actions;
 use crate::keymap::act_item;
 use crate::pages::Badge;
 use crate::panel::{self, Shelf};
+use crate::util::presses;
 use gpui_kit::base::dock::{NodeId, PanelId, TabGroupContext};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, AppContext, Axis, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
-use kit::basis::{Icon, ring_inside, row, small, target, walks};
+use kit::basis::{Icon, ring_inside, row, small, target};
 use kit::colors;
 use kit::controls::{Menu, context_menu, cross, dot, icon_button, item, menu, menu_button, tip};
 use kit::tokens::{DOT, ICON_SMALL, height, space, width};
@@ -137,7 +138,7 @@ impl Group {
         (badge, says): (Option<AnyElement>, Option<Badge>),
         window: &mut Window,
         cx: &mut App,
-    ) -> (AnyElement, FocusHandle) {
+    ) -> impl IntoElement + use<> {
         let l = &strip.labels[ix];
         let (on, id, closable) = (strip.active == ix, strip.ids[ix], strip.can_close[ix]);
         let icon_only = strip.icons && strip.tools[ix] && !on;
@@ -157,12 +158,8 @@ impl Group {
         let drag_fit = fit.clone();
         let drag_title = l.title.clone();
         let cache_key = (id, l.title.clone(), inline_close, l.unsaved);
-        let (pressed, key_select, menu_select, menu_closed) = (
-            select.clone(),
-            select.clone(),
-            select.clone(),
-            closed.clone(),
-        );
+        let (pressed, menu_select, menu_closed) = (select.clone(), select.clone(), closed.clone());
+        let (key_focus, key_select) = (tab_focus.clone(), select.clone());
         let kept = l.doc.clone();
         let tool = l
             .doc
@@ -180,13 +177,10 @@ impl Group {
 
         let face = tab_shell(l, strip, look, cx)
             .track_focus(&tab_focus)
-            .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                if !e.keystroke.modifiers.modified()
-                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                {
-                    cx.stop_propagation();
-                    super::rename::commit(window, cx);
+            .on_key_down(move |e, window, cx| {
+                if key_focus.is_focused(window) && presses(e) {
                     key_select(window, cx);
+                    cx.stop_propagation();
                 }
             })
             // On press: a click that slips past GPUI's 2px drag threshold is never a click.
@@ -239,61 +233,27 @@ impl Group {
                 cx,
             )
         };
-        let el = context_menu(l.id.clone(), face, make)
-            .map(|d| match strip.sole {
-                true => d.flex_shrink(1.),
-                false => d.flex_none(),
-            })
-            .into_any_element();
-        (el, tab_focus)
+        context_menu(l.id.clone(), face, make).map(|d| match strip.sole {
+            true => d.flex_shrink(1.),
+            false => d.flex_none(),
+        })
     }
 
     pub(super) fn tab_strip(
         &self,
-        strip: &TabStrip<'_>,
-        tabs: Vec<(usize, AnyElement, FocusHandle)>,
+        node: NodeId,
+        tabs: Vec<impl IntoElement>,
         end: AnyElement,
         more: Option<AnyElement>,
-        window: &Window,
     ) -> Div {
-        let node = strip.group.node();
         let fit = self.1.clone();
-        let (mut indices, mut items, mut focuses) = (Vec::new(), Vec::new(), Vec::new());
-        for (ix, el, focus) in tabs {
-            indices.push(ix);
-            items.push(el);
-            focuses.push(focus);
-        }
-        let at = focuses
-            .iter()
-            .position(|f| f.is_focused(window))
-            .or_else(|| indices.iter().position(|&ix| ix == strip.active))
-            .unwrap_or(0);
         let area = row()
             .flex_1()
             .h_full()
             .gap(space::XS)
             .overflow_hidden()
-            .children(items)
+            .children(tabs)
             .child(end);
-        let area = match indices.len() > 1 {
-            true => {
-                let group = strip.group.clone();
-                walks(
-                    area,
-                    Axis::Horizontal,
-                    at,
-                    indices.len(),
-                    move |to, window, cx| {
-                        super::rename::commit(window, cx);
-                        group.select_tab(indices[to], window, cx);
-                        panes::click(node, window, cx);
-                        focuses[to].focus(window, cx);
-                    },
-                )
-            }
-            false => area,
-        };
         row()
             .flex_1()
             .h_full()

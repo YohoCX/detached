@@ -7,8 +7,8 @@ use std::time::Duration;
 use detached_core::error::{Error, Result};
 use detached_core::git::discovery::RepoInfo;
 use detached_core::host::{Op, ProcAct};
-use detached_core::processes::scripts::{self, Candidate};
-use detached_core::processes::{self, Agents, Definition, Entry, Output, Run};
+use detached_core::processes::scripts::Candidate;
+use detached_core::processes::{self, Agents, Entry, Output, Run};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, Global, Subscription, Task};
@@ -22,11 +22,12 @@ use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::{View, Workspace};
 
 mod define;
+mod edit;
 mod environment;
-mod log;
 pub(crate) use define::define;
+pub use edit::Edit;
+pub(crate) use edit::edit;
 pub(crate) use environment::set as set_environment;
-pub(crate) use log::log_snapshot;
 
 /// The `kind` of the ask that an agent's `define` shows.
 pub const DEFINE: &str = "define";
@@ -51,7 +52,9 @@ pub struct Proc {
     pub state: State,
     pub ready: bool,
     pub ready_line: Option<String>,
-    pub log: VecDeque<Arc<str>>,
+    pub log: VecDeque<String>,
+    /// The last line of the log has not ended.
+    open: bool,
     workspace: String,
     log_revision: u64,
     mirrored_running: Option<bool>,
@@ -64,8 +67,6 @@ pub struct Proc {
     idle: Vec<oneshot::Sender<()>>,
     /// Takes the run's output; a new start drops the last run's.
     _drain: Option<Task<()>>,
-    /// Coalesces log-only wakes to remote hosts.
-    host_log: log::Throttle,
 }
 
 impl Proc {
@@ -77,6 +78,7 @@ impl Proc {
             ready: false,
             ready_line: None,
             log: VecDeque::new(),
+            open: false,
             workspace: String::new(),
             log_revision: 0,
             mirrored_running: None,
@@ -85,7 +87,6 @@ impl Proc {
             busy: 0,
             idle: vec![],
             _drain: None,
-            host_log: log::Throttle::default(),
         }
     }
 
@@ -108,18 +109,21 @@ impl Proc {
         }
         let mut status = false;
         for o in batch {
+            let open = matches!(o, Output::Open(_));
             match o {
-                Output::Line(l) => {
+                Output::Line(l) | Output::Open(l) => {
                     self.log_revision += 1;
-                    if self.log.len() == LOG {
+                    if std::mem::replace(&mut self.open, open) {
+                        self.log.pop_back();
+                    } else if self.log.len() == LOG {
                         self.log.pop_front();
                     }
-                    self.log.push_back(Arc::from(l));
+                    self.log.push_back(l);
                 }
                 Output::Ready => {
                     status = true;
                     self.ready = true;
-                    self.ready_line = self.log.back().map(|l| l.to_string());
+                    self.ready_line = self.log.back().cloned();
                 }
                 Output::Exit(code) => {
                     status = true;
@@ -129,10 +133,9 @@ impl Proc {
             }
         }
         if status {
-            self.host_log.sent(cx);
             changed(cx);
         } else {
-            self.notify_host_throttled(cx);
+            notify_host(cx);
             cx.notify();
         }
     }
@@ -445,101 +448,26 @@ pub fn log_in(cx: &mut App, scope: Scope, repo: &str, name: &str) -> Entity<Reso
     )
 }
 
-pub(crate) fn log_tail(lines: VecDeque<Arc<str>>) -> Vec<String> {
+pub(crate) fn log_tail(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Vec<String> {
+    let w = Workspace::get(cx);
+    let path = w.path_key_in(scope, repo);
+    let Some(run) = get(cx, repo, name).filter(|_| paths(scope, w).any(|p| p == path)) else {
+        return vec![];
+    };
     // JSON escaping can expand each byte sixfold.
     let mut left: usize = 4 * 1024 * 1024;
-    let mut tail: Vec<_> = lines
+    let mut tail: Vec<_> = run
+        .read(cx)
+        .log
         .iter()
         .rev()
         .map_while(|line| {
             left = left.checked_sub(line.len() + 1)?;
-            Some(line.to_string())
+            Some(line.clone())
         })
         .collect();
     tail.reverse();
     tail
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum Edit {
-    Create { name: String, def: Definition },
-    Save { name: String, def: Definition },
-    CreateCheck(Candidate),
-    Delete(String),
-    Control { name: String, op: Op },
-}
-
-pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> Task<Result<()>> {
-    let core = crate::core(cx).clone();
-    let ws = scope.workspace.clone();
-    let work = match edit {
-        Edit::Control { name, op } => {
-            return match op {
-                Op::Start => start_with(cx, Some(&scope.workspace), &repo, &name, false, false),
-                Op::Stop => stop(cx, &repo, &name, false),
-                Op::Restart => restart_with(cx, Some(&scope.workspace), &repo, &name, false, false),
-            };
-        }
-        Edit::Create { name, mut def } => {
-            // A form of 0.11.3 sends "off" for a new one, which nobody chose.
-            (def.name, def.agents) = (name, Agents::default());
-            let repo = repo.clone();
-            blocking::run(cx, move || processes::create(&core, (&*ws, &repo), &def))
-        }
-        Edit::Save { name, mut def } => {
-            def.name = name;
-            let repo = repo.clone();
-            blocking::run(cx, move || processes::save(&core, (&*ws, &repo), &def))
-        }
-        Edit::CreateCheck(candidate) => {
-            let repo = repo.clone();
-            blocking::run(cx, move || {
-                scripts::create_check(&core, (&*ws, &repo), candidate)
-            })
-        }
-        Edit::Delete(name) => {
-            let key = (repo.clone(), name.clone());
-            if !cx.default_global::<Procs>().deleting.insert(key.clone()) {
-                return Task::ready(Err(Error::Other(format!("{name} is being deleted."))));
-            }
-            let stopped = get(cx, &repo, &name).map(|p| halt(cx, p));
-            let scope = scope.clone();
-            return detached(
-                cx,
-                || Err(crate::app_closed()),
-                async move |cx| {
-                    if let Some(stopped) = stopped {
-                        stopped.await;
-                    }
-                    let done = cx.update(|cx| {
-                        blocking::run(cx, move || processes::remove(&core, (&*ws, &repo), &name))
-                    });
-                    let result = done.await;
-                    cx.update(|cx| {
-                        let gone = result.is_ok().then(|| get(cx, &key.0, &key.1)).flatten();
-                        let procs = cx.global_mut::<Procs>();
-                        procs.deleting.remove(&key);
-                        if let Some(p) = gone {
-                            procs.local.retain(|e| e != &p);
-                        }
-                        notify_host(cx);
-                        crate::invalidate::process_definitions_changed(cx, &scope, &key.0);
-                    });
-                    result
-                },
-            );
-        }
-    };
-    let scope = scope.clone();
-    crate::spawn_or(
-        cx,
-        || Err(crate::app_closed()),
-        async move |cx| {
-            let result = work.await;
-            cx.update(|cx| crate::invalidate::process_definitions_changed(cx, &scope, &repo));
-            result
-        },
-    )
 }
 
 fn or_current(workspace: Option<&str>, cx: &App) -> String {
@@ -703,7 +631,6 @@ fn run(
         p.busy += 1;
         p.log.clear();
         p.log_revision += 1;
-        p.host_log.clear();
         changed(cx);
     });
     let core = crate::core(cx).clone();
@@ -848,31 +775,15 @@ pub(crate) fn act_in(
     act.repo = Some(repo.path.clone());
     let name = act.name.as_str();
     let local_git = who.can.contains(&"report_step");
+    let ws = Some(scope.workspace.as_str());
     let (done, verb) = match act.op {
         Op::Start => (
-            start_with(
-                cx,
-                Some(&scope.workspace),
-                &repo.path,
-                name,
-                true,
-                local_git,
-            ),
+            start_with(cx, ws, &repo.path, name, true, local_git),
             "started",
         ),
-        Op::Stop => (
-            stop_with(cx, Some(&scope.workspace), &repo.path, name, true),
-            "stopped",
-        ),
+        Op::Stop => (stop_with(cx, ws, &repo.path, name, true), "stopped"),
         Op::Restart => (
-            restart_with(
-                cx,
-                Some(&scope.workspace),
-                &repo.path,
-                name,
-                true,
-                local_git,
-            ),
+            restart_with(cx, ws, &repo.path, name, true, local_git),
             "restarted",
         ),
     };

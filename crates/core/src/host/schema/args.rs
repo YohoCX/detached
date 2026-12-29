@@ -4,11 +4,11 @@ fn text(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
 
-pub(super) fn one_of(values: &[&str]) -> Value {
+fn one_of(values: &[&str]) -> Value {
     json!({"type": "string", "enum": values})
 }
 
-pub(super) fn object(props: Value, required: &[&str]) -> Value {
+fn object(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
@@ -39,7 +39,7 @@ pub(super) fn verdict() -> Value {
         json!({"finding": text("The finding's id"),
             "verdict": one_of(&["confirmed", "refined", "rejected", "immaterial", "pre_existing"]),
             "quote": text("The code as it is"), "body": text("Why"),
-            "same_as": text("When the brief shows earlier findings: the `ref` of the one this is the \
+            "same_as": text("When the brief shows earlier findings: the `id` of the one this is the \
                 same issue as; left out when it is none of them")}),
         &["finding", "verdict", "quote"],
     )
@@ -138,7 +138,8 @@ pub(super) fn watch() -> Value {
     object(
         json!({"repo": text("The repo's path; this session's when left out"),
             "process": text("A running process's name"),
-            "pipeline": text("A pipeline's id; the branch's newest when neither is given")}),
+            "pipeline": text("A pipeline's id; the branch's newest when neither is given"),
+            "stop": text("An active watch's id from `watches`, to cancel it")}),
         &[],
     )
 }
@@ -221,7 +222,7 @@ pub(super) fn define() -> Value {
         json!({"repo": text("The repo's path; this session's when left out"),
             "name": text("The process's name: letters, digits, '.', '_' or '-'"),
             "command": text("The shell command that runs it"),
-            "folder": text("Where it runs, relative to the repo; the repo when left out"),
+            "folder": text("Where it runs, relative to the repo; the repo when empty"),
             "ready": text("A regex: the first line of output it matches makes the process ready"),
             "profile": text("The env profile it runs with")}),
         &["name", "command"],
@@ -261,8 +262,9 @@ pub(super) fn forge() -> Value {
     object(
         json!({
             "op": one_of(&[
-                "open_mr", "comment", "reply", "resolve", "unresolve",
-                "retry_job", "cancel_pipeline", "run_pipeline", "approve", "merge"
+                "open_mr", "set_draft", "close_mr", "reopen_mr", "comment", "reply",
+                "resolve", "unresolve", "retry_job", "cancel_pipeline", "run_pipeline",
+                "approve", "merge"
             ]),
             "repo": text("The repo's path; this session's when left out"),
             "mr": {"type": "integer", "description": "Merge request number"},
@@ -273,7 +275,7 @@ pub(super) fn forge() -> Value {
             "title": text("MR title (for open_mr)"),
             "description": text("MR description (for open_mr)"),
             "target": text("Target branch (for open_mr; repo default when left out)"),
-            "draft": {"type": "boolean", "description": "Open as draft (for open_mr)"},
+            "draft": {"type": "boolean", "description": "Draft state (for open_mr, set_draft)"},
             "body": text("Comment or reply markdown text"),
             "ref": text("Branch or tag ref (for run_pipeline; current branch when left out)"),
             "workflow": text("GitHub workflow id or name (for run_pipeline)"),

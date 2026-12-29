@@ -157,17 +157,8 @@ fn close_locked(
             .as_ref()
             .map(|s| s.subject.head_sha.clone())
             .unwrap_or_default();
-        if let Ok(left) = tree::finish(core, path, &f.path(), &branch, &sha)
-            && left != tree::Left::Nothing
-        {
-            r.append(
-                record::now(),
-                &Event::Kept {
-                    participant: name,
-                    branch,
-                    dirty: left == tree::Left::Dirty,
-                },
-            )?;
+        if let Some(kept) = tree::leave(core, path, (&f.path(), &name), &branch, &sha) {
+            r.append(record::now(), &kept)?;
         }
     }
     _ = tree::remove(core, path, &root.join("pinned"));

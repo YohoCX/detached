@@ -350,7 +350,8 @@ fn hold(cx: &mut App, scope: &ScopeId, who: &Identity, needs: &[Need]) -> Held {
                 }
             }
             Need::Docs(repo) if !held.docs.iter().any(|(r, _)| r == repo) => {
-                let i = Interest::new(crate::docs::get(cx, repo), cx);
+                let route = crate::calls::Scope::local(scope.workspace.clone());
+                let i = Interest::new(crate::docs::get(cx, route, repo), cx);
                 held.docs.push((repo.clone(), i));
             }
             Need::Processes(repo) if !held.processes.iter().any(|(r, _)| r == repo) => {
@@ -561,6 +562,13 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
     let plugins_ws =
         allow_plugins.then(|| (!scope.workspace.is_empty()).then(|| scope.workspace.clone()));
     let (councils, council_disk) = councils(cx, who, visible_repos);
+    let watcher = who
+        .session
+        .as_deref()
+        .filter(|_| who.can.contains(&"watch"));
+    let watches = watcher.map_or_else(Vec::new, |id| {
+        m.watches().filter(|w| w.watcher == id).cloned().collect()
+    });
     Snap {
         repos,
         knowledge,
@@ -576,6 +584,7 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
         group: group.map_or(vec![], |(id, g)| {
             g.members.iter().filter(|x| *x != id).cloned().collect()
         }),
+        watches,
         councils,
         council_disk,
         env: None,
@@ -707,7 +716,7 @@ fn council_snap(
             file: f.finding.file.clone(),
             line: f.finding.line,
             title: f.finding.title.clone(),
-            body: f.finding.body.clone(),
+            body: f.told(),
             verdict: f
                 .verdict
                 .as_ref()
@@ -755,7 +764,7 @@ fn proc_snap(cx: &App, repo: &str, e: &Entry) -> Option<ProcSnap> {
         exit,
         ready: run.is_some_and(|p| p.ready),
         log: (def.allows(Agents::Read).map_err(|e| e.to_string()))
-            .map(|()| run.map_or(vec![], |p| p.log.iter().map(|l| l.to_string()).collect())),
+            .map(|()| run.map_or(vec![], |p| p.log.iter().cloned().collect())),
     })
 }
 

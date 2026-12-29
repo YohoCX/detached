@@ -11,9 +11,10 @@ use detached_core::error::{Error, Result};
 use detached_core::plugins::catalog::{Catalog, Version};
 use detached_core::plugins::{GitUpdate, Plugin, Scope, Secret, mcp::ToolInfo};
 use gpui_kit::{
-    AnyView, App, AppContext, AsyncWindowContext, Context, Entity, IntoElement, ParentElement,
-    PathPromptOptions, Render, Subscription, WeakEntity, Window,
+    AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, IntoElement,
+    ParentElement, PathPromptOptions, Render, Subscription, WeakEntity, Window,
 };
+use kernel::activity::{Level, Notice, ToastAction};
 use kernel::calls::Scope as Route;
 use kernel::plugins::Edit;
 use kernel::resource::Interest;
@@ -22,7 +23,7 @@ use kit::Tone;
 use kit::controls::FieldState;
 use kit::patterns::{said, settings_page};
 
-use crate::window::confirm;
+use crate::window::{confirm, in_sight};
 
 pub(super) fn installed(window: &mut Window, cx: &mut App) -> AnyView {
     page(Shows::Installed, window, cx)
@@ -210,6 +211,13 @@ impl Page {
         self.run_edit(edit, true, None, window, cx);
     }
 
+    /// Shows why an act failed; whether somebody sees it.
+    fn fail(&mut self, why: &str, cx: &mut Context<Self>) -> bool {
+        self.error = Some(why.to_owned());
+        cx.notify();
+        in_sight(cx.entity_id(), cx)
+    }
+
     fn run_edit(
         &mut self,
         edit: Edit,
@@ -221,15 +229,10 @@ impl Page {
         self.busy = true;
         self.error = None;
         let scope = self.scope.clone();
+        let done = scope.edit_plugin(cx, edit);
         crate::spawn_entity_in(window, cx, async move |page, cx| {
-            let result = async {
-                let task = page
-                    .update(cx, |_, cx| scope.edit_plugin(cx, edit))
-                    .map_err(|_| Error::Cancelled)?;
-                task.await
-            }
-            .await;
-            let (waits, error) = outcome(result);
+            let (waits, error) = outcome(done.await);
+            let seen = is_seen(&page, cx);
             let _ = page.update(cx, |p, cx| {
                 p.busy = false;
                 if error.is_none() {
@@ -246,11 +249,11 @@ impl Page {
                         p.tested = None;
                     }
                 }
-                p.error = error;
                 p.list.refresh(cx);
                 cx.notify();
             });
-            review(scope, waits, &page, cx);
+            told(&page, error, cx);
+            review(scope, waits, seen, &page, cx);
         })
         .detach();
         cx.notify();
@@ -423,14 +426,15 @@ impl Page {
                     Change::Remove(p) => Edit::Remove((&p).into()),
                     Change::Review(_) => return Ok(None),
                 };
-                let task = page
-                    .update(cx, |_, cx| scope.edit_plugin(cx, edit))
+                let task = cx
+                    .update(|_, cx| scope.edit_plugin(cx, edit))
                     .map_err(|_| Error::Cancelled)?;
                 task.await.map(Some)
             }
             .await;
             let applied = matches!(result, Ok(Some(_)));
             let (waits, error) = outcome(result.map(Option::flatten));
+            let seen = is_seen(&page, cx);
             let _ = page.update(cx, |p, cx| {
                 p.busy = false;
                 if error.is_none() {
@@ -456,11 +460,11 @@ impl Page {
                         }
                     }
                 }
-                p.error = error;
                 p.list.refresh(cx);
                 cx.notify();
             });
-            review(scope, waits, &page, cx);
+            told(&page, error, cx);
+            review(scope, waits, seen, &page, cx);
         })
         .detach();
         cx.notify();
@@ -566,15 +570,12 @@ impl Page {
             let done = task.await;
             let _ = page.update(cx, |page, cx| {
                 page.busy = false;
-                match done {
-                    Ok(()) => {
-                        page.secrets = None;
-                        page.tested = None;
-                    }
-                    Err(e) => page.error = Some(e.to_string()),
+                if done.is_ok() {
+                    (page.secrets, page.tested) = (None, None);
                 }
                 cx.notify();
             });
+            told(&page, done.err(), cx);
         })
         .detach();
         cx.notify();
@@ -592,20 +593,23 @@ impl Page {
         let task = self.scope.test_plugin_mcp(cx, (&p).into());
         kernel::spawn_entity(cx, async move |page, cx| {
             let done = task.await;
-            let _ = page.update(cx, |page, cx| {
-                page.busy = false;
-                match done {
-                    Ok(tools) => {
-                        page.tested = Some(TestResult {
-                            plugin_scope,
-                            plugin_id,
-                            tools,
-                        });
-                    }
-                    Err(e) => page.error = Some(e.to_string()),
+            let error = match done {
+                Ok(tools) => {
+                    let tested = Some(TestResult {
+                        plugin_scope,
+                        plugin_id,
+                        tools,
+                    });
+                    _ = page.update(cx, |page, _| page.tested = tested);
+                    None
                 }
+                Err(e) => Some(e),
+            };
+            _ = page.update(cx, |page, cx| {
+                page.busy = false;
                 cx.notify();
             });
+            told(&page, error, cx);
         })
         .detach();
         cx.notify();
@@ -693,23 +697,53 @@ async fn pick_folder(
 }
 
 /// The plugin that waits for a yes, or what went wrong.
-fn outcome(done: Result<Option<Plugin>>) -> (Option<Plugin>, Option<String>) {
+fn outcome(done: Result<Option<Plugin>>) -> (Option<Plugin>, Option<Error>) {
     match done {
         Ok(waits) => (waits, None),
-        Err(e) => (None, Some(e.to_string())),
+        Err(e) => (None, Some(e)),
     }
 }
 
-/// Shows what `plugin` would run, once the page it was added on has given way.
+fn told(page: &WeakEntity<Page>, error: Option<Error>, cx: &mut AsyncApp) {
+    match error {
+        Some(Error::Cancelled) | None => {}
+        Some(e) => crate::tell(page, cx, e.to_string(), Page::fail),
+    }
+}
+
+fn is_seen(page: &WeakEntity<Page>, cx: &mut AsyncApp) -> bool {
+    let seen = page.update(cx, |_, cx| in_sight(cx.entity_id(), cx));
+    seen.unwrap_or(false)
+}
+
+/// Shows what `plugin` would run, once the page it was added on has given way; a notice tells of
+/// it when that page was left.
 fn review(
     scope: Route,
     plugin: Option<Plugin>,
+    seen: bool,
     page: &WeakEntity<Page>,
     cx: &mut AsyncWindowContext,
 ) {
-    if let Some(plugin) = plugin {
+    let Some(plugin) = plugin else { return };
+    if seen {
         _ = page.update_in(cx, |_, window, cx| consent::ask(scope, plugin, window, cx));
+        return;
     }
+    let cx: &mut AsyncApp = cx;
+    cx.update(|cx| {
+        let open = ToastAction::Open {
+            what: "plugins",
+            of: plugin.manifest.id.clone(),
+        };
+        let notice = Notice {
+            level: Level::Warn,
+            title: format!("{} waits for your yes", plugin_title(&plugin)),
+            action: Some(("Look".into(), open)),
+            ..Notice::default()
+        };
+        kernel::activity::notify(notice, cx);
+    });
 }
 
 impl Render for Page {

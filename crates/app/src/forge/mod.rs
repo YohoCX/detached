@@ -2,6 +2,7 @@
 
 mod ansi;
 mod api;
+mod bare;
 mod chip;
 mod job_log;
 mod merge;
@@ -17,21 +18,17 @@ mod thread;
 pub use api::*;
 
 use detached_core::error::Error;
-use detached_core::said::Setup;
 use gpui_kit::{
     AnyView, App, AppContext, Div, FocusHandle, Focusable, IntoElement, ParentElement,
     SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
-use kit::controls::button;
-use kit::patterns::{Empty, empty};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
-use crate::settings;
 use crate::util::now;
 use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
@@ -256,33 +253,4 @@ fn named(name: &'static str, field: impl IntoElement) -> impl IntoElement {
 fn framed(inner: impl IntoElement) -> Div {
     let inner = div().w_full().min_w_0().max_w(width::page()).child(inner);
     row().w_full().justify_center().px(space::XL).child(inner)
-}
-
-/// Which of the repositories that cannot be read to tell of, with the reason: one that can be
-/// mended, when there is any.
-fn to_mend(troubles: impl Iterator<Item = (String, Setup)>) -> Option<(String, Setup)> {
-    troubles.min_by_key(|(_, problem)| matches!(problem, Setup::NoRemote(_)))
-}
-
-/// Why a forge view is empty, and the way to Settings; `name` is the repository's, in a view of
-/// several.
-fn setup_empty((repo, problem): (String, Setup), name: Option<&str>, what: &str) -> Empty {
-    let none = matches!(problem, Setup::NoAccount(_));
-    let alone = matches!(problem, Setup::NoRemote(_));
-    let text = match name {
-        Some(name) if none => format!("Connect GitLab or GitHub to see {what} of {name}"),
-        None if none => format!("Connect GitLab or GitHub to see {what}"),
-        Some(_) if alone => "No repository here has a remote on GitLab or GitHub".into(),
-        Some(name) => format!("{name}: {problem}"),
-        None => problem.into(),
-    };
-    let words = if none { "Connect…" } else { "Settings…" };
-    let connect = button("forge.connect", words).on_click(move |_, _, cx| match none {
-        true => settings::open(cx, "accounts"),
-        false => settings::open_project(cx, repo.clone()),
-    });
-    match alone {
-        true => empty(text),
-        false => empty(text).button(connect),
-    }
 }

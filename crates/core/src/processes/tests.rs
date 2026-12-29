@@ -41,6 +41,17 @@ fn a_line_loses_its_escapes_and_what_a_carriage_return_overwrote() {
 }
 
 #[test]
+fn strip_removes_osc_st_hyperlinks_and_charset_escapes() {
+    let plain = |s: &str| tidy(&strip(s));
+    assert_eq!(
+        plain("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"),
+        "link"
+    );
+    assert_eq!(plain("a\x1b(Bb\x1b)0c"), "abc");
+    assert_eq!(plain("left\x1b]0;unterminated"), "left");
+}
+
+#[test]
 fn lines_are_redacted_and_readiness_fires_once_on_the_line_as_printed() {
     let got = lines(
         &[("T", "s3cr3t-value"), ("P", "42"), ("PORT", "3000")],
@@ -61,6 +72,48 @@ fn lines_are_redacted_and_readiness_fires_once_on_the_line_as_printed() {
             line("partial"),
         ]
     );
+}
+
+#[test]
+fn a_line_not_ended_is_shown_redacted_and_again_when_it_ends() {
+    let got = Mutex::new(vec![]);
+    let out = |o: Output| got.lock().unwrap().push(o);
+    let mut lines = Lines {
+        pending: vec![],
+        skipping: false,
+        redact: redactions(["s3cr3t-token"]),
+        ready: Some(Regex::new("proceed").unwrap()),
+    };
+    lines.feed(b"Ok to proceed? s3cr3t-", &out);
+    assert!(lines.is_open());
+    lines.show_open(&out);
+    lines.feed(b"token (y)\n", &out);
+    assert!(!lines.is_open());
+    lines.feed(&[b'a'; LINE + 32], &out);
+    assert!(!lines.is_open(), "the rest of a cut line");
+    let got = got.into_inner().unwrap();
+    assert_eq!(
+        got[..3],
+        [
+            Output::Open("Ok to proceed? [redacted]".into()),
+            Output::Ready,
+            Output::Line("Ok to proceed? [redacted] (y)".into()),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_asks_for_the_cursor_gets_no_words_typed() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let def = Definition {
+        name: "cursor".into(),
+        command: r"printf '\033[6n'; sleep 0.3; echo end".into(),
+        ..Default::default()
+    };
+    let got = printed(&sb, &repo, &def);
+    assert_eq!(got, [Output::Line("end".into()), Output::Exit(Some(0))]);
 }
 
 #[test]
@@ -113,7 +166,8 @@ fn printed(sb: &Sandbox, repo: &Path, def: &Definition) -> Vec<Output> {
     let (tx, rx) = mpsc::channel();
     let _run = start(&sb.state, repo, def, move |o| _ = tx.send(o)).unwrap();
     let mut got = vec![];
-    for o in rx.iter().filter(|o| *o != Output::Line(String::new())) {
+    let shown = |o: &Output| !matches!(o, Output::Open(_)) && *o != Output::Line(String::new());
+    for o in rx.iter().filter(shown) {
         let exit = matches!(o, Output::Exit(_));
         got.push(o);
         if exit {
@@ -296,6 +350,26 @@ fn concurrent_creates_keep_the_winning_process_definition() {
 }
 
 #[test]
+fn a_change_is_refused_over_a_newer_definition_but_access_is_set_on_it() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let web = |command: &str, agents| Definition {
+        name: "web".into(),
+        command: command.into(),
+        agents,
+        ..Default::default()
+    };
+    let was = web("old", Agents::Start);
+    save(&sb.state, &repo, &web("new", Agents::Start)).unwrap();
+    assert!(change(&sb.state, &repo, &was, &web("mine", Agents::Start)).is_err());
+    assert!(change(&sb.state, &repo, &was, &was).is_err());
+    for agents in [Agents::Closed, Agents::Read] {
+        change(&sb.state, &repo, &was, &web("old", agents)).unwrap();
+        assert_eq!(get(&sb.state, &repo, "web").unwrap(), web("new", agents));
+    }
+}
+
+#[test]
 fn a_process_is_open_to_agents_until_a_person_closes_it() {
     for (line, agents) in [
         ("", Agents::Start),
@@ -450,6 +524,27 @@ fn stop_still_ends_what_outlived_the_leader() {
     run.stop();
     assert!(!group());
     assert!(matches!(rx.recv().unwrap(), Output::Exit(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_ends_a_child_with_a_group_of_its_own() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let def = Definition {
+        name: "server".into(),
+        command: "set -m; sleep 60 & echo $!; wait".into(),
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
+    let Output::Line(pid) = rx.recv().unwrap() else {
+        panic!("no pid");
+    };
+    let pid = pid.trim().parse().unwrap();
+    assert!(crate::testutil::alive(pid));
+    run.stop();
+    assert!(!crate::testutil::alive(pid));
 }
 
 #[test]

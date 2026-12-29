@@ -19,6 +19,9 @@ const HOMED: &str = ".chat-homes";
 pub struct Entry {
     #[serde(default)]
     pub archived: bool,
+    /// Its mission took it along, so it comes back with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    with_mission: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +33,9 @@ pub struct Entry {
     /// The owner's or the agent's title, over the one its first message gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The agent gave the title; any other is taken for the owner's, also one of 0.11.3.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
     /// The tokens in its context after its last answer, and how many there can be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<(u64, u64)>,
@@ -107,7 +113,8 @@ pub fn retry_pending(core: &AppState) {
 
 pub fn archive(core: &AppState, id: &str, archived: bool) -> Result<()> {
     edit(core, |all| {
-        all.entry(id.into()).or_default().archived = archived
+        let e = all.entry(id.into()).or_default();
+        (e.archived, e.with_mission) = (archived, false);
     })
     .map(drop)
 }
@@ -119,7 +126,7 @@ pub fn archive_session(
     folders: &[PathBuf],
 ) -> Result<()> {
     let roots = roots(folders);
-    archive_where(core, |e| {
+    archive_where(core, true, |e| {
         e.home
             .as_ref()
             .is_some_and(|h| h.workspace == workspace && h.session == session)
@@ -132,14 +139,14 @@ pub fn archive_paths(core: &AppState, folders: &[PathBuf]) -> Result<()> {
     if roots.is_empty() {
         return Ok(());
     }
-    archive_where(core, |e| {
+    archive_where(core, false, |e| {
         e.cwd.as_deref().is_some_and(|cwd| matches_any(cwd, &roots))
     })
 }
 
 pub fn archive_workspace(core: &AppState, workspace: &str, folders: &[PathBuf]) -> Result<()> {
     let roots = roots(folders);
-    archive_where(core, |e| {
+    archive_where(core, false, |e| {
         e.home.as_ref().is_some_and(|h| h.workspace == workspace)
             || e.cwd.as_deref().is_some_and(|cwd| matches_any(cwd, &roots))
     })
@@ -147,19 +154,17 @@ pub fn archive_workspace(core: &AppState, workspace: &str, folders: &[PathBuf]) 
 
 pub fn unarchive_session(core: &AppState, workspace: &str, session: &str) -> Result<()> {
     edit_when(core, |all| {
-        let mut changed = false;
-        for e in all.values_mut() {
-            if e.archived
-                && e.home
-                    .as_ref()
-                    .is_some_and(|h| h.workspace == workspace && h.session == session)
-                && e.cwd.as_deref().is_none_or(|cwd| !cwd_gone(cwd))
-            {
-                e.archived = false;
-                changed = true;
-            }
+        let of = |h: &Home| h.workspace == workspace && h.session == session;
+        let mut its: Vec<_> = (all.values_mut())
+            .filter(|e| e.archived && e.home.as_ref().is_some_and(of))
+            .collect();
+        // One archived by an older version has no marks: all its chats come back.
+        let marked = its.iter().any(|e| e.with_mission);
+        its.retain(|e| e.with_mission == marked && !e.cwd.as_deref().is_some_and(cwd_gone));
+        for e in &mut its {
+            (e.archived, e.with_mission) = (false, false);
         }
-        changed
+        !its.is_empty()
     })
     .map(drop)
 }
@@ -201,12 +206,12 @@ fn matches_any(cwd: &str, roots: &[(PathBuf, PathBuf)]) -> bool {
         .any(|(r, real_r)| raw.starts_with(r) || real.starts_with(real_r))
 }
 
-fn archive_where(core: &AppState, pred: impl Fn(&Entry) -> bool) -> Result<()> {
+fn archive_where(core: &AppState, with_mission: bool, pred: impl Fn(&Entry) -> bool) -> Result<()> {
     edit_when(core, |all| {
         let mut changed = false;
         for e in all.values_mut() {
             if !e.archived && pred(e) {
-                e.archived = true;
+                (e.archived, e.with_mission) = (true, with_mission);
                 changed = true;
             }
         }
@@ -215,16 +220,36 @@ fn archive_where(core: &AppState, pred: impl Fn(&Entry) -> bool) -> Result<()> {
     .map(drop)
 }
 
-/// Titles chat `id` with the first line of `title`.
+/// Titles chat `id` with the first line of its owner's `title`.
 pub fn retitle(core: &AppState, id: &str, title: &str) -> Result<String> {
+    put_title(core, id, title, false)
+}
+
+/// The same for the agent's `title`, refused once the owner gave one.
+pub fn retitle_by_agent(core: &AppState, id: &str, title: &str) -> Result<String> {
+    put_title(core, id, title, true)
+}
+
+fn put_title(core: &AppState, id: &str, title: &str, by_agent: bool) -> Result<String> {
     let Some(line) = title.lines().map(str::trim).find(|l| !l.is_empty()) else {
         return Err(Error::Other("Give the conversation a title".into()));
     };
     let title: String = line.chars().take(200).collect();
-    edit(core, |all| {
-        all.entry(id.into()).or_default().title = Some(title.clone())
+    let mut free = true;
+    edit_when(core, |all| {
+        let entry = all.entry(id.into()).or_default();
+        free = !by_agent || entry.by_agent || entry.title.is_none();
+        if free {
+            (entry.title, entry.by_agent) = (Some(title.clone()), by_agent);
+        }
+        free
     })?;
-    Ok(title)
+    match free {
+        true => Ok(title),
+        false => Err(Error::Other(
+            "The owner named this chat; keep its name.".into(),
+        )),
+    }
 }
 
 pub fn set_context(
@@ -456,6 +481,22 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_titles_a_chat_until_its_owner_does() {
+        let sb = Sandbox::new();
+        let agent = |title| super::retitle_by_agent(&sb.state, "a", title);
+        agent("Notes").unwrap();
+        assert_eq!(agent("Release notes").unwrap(), "Release notes");
+        super::retitle(&sb.state, "a", "Mine").unwrap();
+        assert!(agent("Again").unwrap_err().to_string().contains("owner"));
+        let title = super::index(&sb.state)["a"].title.clone();
+        assert_eq!(title.as_deref(), Some("Mine"));
+
+        let old = r#"{"b": {"title": "Of 0.11.3"}}"#;
+        std::fs::write(sb.state.data_dir.join(super::FILE), old).unwrap();
+        assert!(super::retitle_by_agent(&sb.state, "b", "Again").is_err());
+    }
+
+    #[test]
     fn an_ownership_write_failure_is_retried_on_read() {
         let sb = Sandbox::new();
         let file = sb.state.data_dir.join(super::FILE);
@@ -565,5 +606,29 @@ mod tests {
 
         super::archive_paths(&sb.state, &[std::path::PathBuf::new()]).unwrap();
         assert!(!super::index(&sb.state)["w2"].archived);
+    }
+
+    #[test]
+    fn a_mission_brings_back_only_the_chats_it_took_along() {
+        let sb = Sandbox::new();
+        let wt = sb.path("wt");
+        std::fs::create_dir_all(&wt).unwrap();
+        let home = |session: &str| Home {
+            workspace: "w1".into(),
+            session: session.into(),
+            ..Home::default()
+        };
+        for (id, session) in [("own", "s1"), ("its", "s1"), ("old", "s2")] {
+            super::place(&sb.state, id, wt.to_str().unwrap(), home(session)).unwrap();
+        }
+        super::archive(&sb.state, "own", true).unwrap();
+        super::archive_session(&sb.state, "w1", "s1", &[wt]).unwrap();
+        super::unarchive_session(&sb.state, "w1", "s1").unwrap();
+        let all = super::index(&sb.state);
+        assert!(all["own"].archived && !all["its"].archived);
+
+        super::archive(&sb.state, "old", true).unwrap();
+        super::unarchive_session(&sb.state, "w1", "s2").unwrap();
+        assert!(!super::index(&sb.state)["old"].archived);
     }
 }

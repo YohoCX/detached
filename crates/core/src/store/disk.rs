@@ -1,8 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io, thread};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 pub(crate) fn parent_dir(path: &Path) -> &Path {
     path.parent()
@@ -26,6 +26,34 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(parent_dir(path))?;
     io::Write::write_all(&mut tmp, bytes)?;
     persist_atomic(tmp, path)
+}
+
+/// Gives `put` the name `stem`, then `stem (2)` and so on, until it finds one that is not taken.
+pub fn under_free_name<T>(stem: &str, mut put: impl FnMut(String) -> io::Result<T>) -> Result<T> {
+    for n in 1..=1000 {
+        let name = match n {
+            1 => stem.to_owned(),
+            n => format!("{stem} ({n})"),
+        };
+        match put(name) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            done => return Ok(done?),
+        }
+    }
+    Err(Error::Other(
+        "Too many copies use this name. Pick another folder.".into(),
+    ))
+}
+
+/// Writes the file `stem.ext` into `folder` over no other, and says what it is called.
+pub fn fresh(folder: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf> {
+    under_free_name(stem, |name| {
+        let path = folder.join(format!("{name}.{ext}"));
+        let mut tmp = tempfile::NamedTempFile::new_in(folder)?;
+        io::Write::write_all(&mut tmp, bytes)?;
+        tmp.persist_noclobber(&path).map_err(|e| e.error)?;
+        Ok(path)
+    })
 }
 
 pub(crate) fn persist_atomic(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {

@@ -62,48 +62,6 @@ pub fn walks<E: InteractiveElement>(
     })
 }
 
-/// `group`, whose arrows, Home and End walk a grid of `n` things, `columns` to a row.
-pub(crate) fn walks_grid<E: InteractiveElement>(
-    group: E,
-    at: usize,
-    n: usize,
-    columns: usize,
-    go: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> E {
-    let (last, cols) = (n.saturating_sub(1), columns.max(1));
-    let step = Rc::new(
-        move |to: Option<usize>, window: &mut Window, cx: &mut App| {
-            if let Some(to) = to.filter(|&to| to != at && to < n) {
-                go(to, window, cx);
-            }
-        },
-    );
-    let on = |to| {
-        let step = step.clone();
-        move |window: &mut Window, cx: &mut App| step(to, window, cx)
-    };
-    let (left, right) = (on(at.checked_sub(1)), on(Some((at + 1).min(last))));
-    let (up, down) = (on(at.checked_sub(cols)), on(Some((at + cols).min(last))));
-    group
-        .key_context(KEYS)
-        .on_action(move |_: &SelectLeft, window, cx| left(window, cx))
-        .on_action(move |_: &SelectRight, window, cx| right(window, cx))
-        .on_action(move |_: &SelectUp, window, cx| up(window, cx))
-        .on_action(move |_: &SelectDown, window, cx| down(window, cx))
-        .on_key_down(move |e: &KeyDownEvent, window, cx| {
-            if e.keystroke.modifiers.modified() {
-                return;
-            }
-            let to = match e.keystroke.key.as_str() {
-                "home" => 0,
-                "end" => last,
-                _ => return,
-            };
-            step(Some(to), window, cx);
-            cx.stop_propagation();
-        })
-}
-
 type IndexAct = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// Keys for a vertical list: Up/Down/j/k/Home/End move, 1–9 pick and run, Enter runs, Space opens

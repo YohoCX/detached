@@ -51,6 +51,18 @@ everywhere!(docs_are_read_by_their_sections, |place| {
     me.sees("| a | b |");
 });
 
+#[test]
+fn docs_of_another_machine_are_checked_there() {
+    let me = &mut Person::at(Place::OtherMachine, docs);
+    let none = me.sb.path("no-git");
+    me.cx
+        .update(|_, cx| kernel::core(cx).env.write().unwrap().git = none);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Docs");
+    me.sees("stale");
+}
+
 everywhere!(an_index_of_docs_is_asked_of_an_agent, |place| {
     let me = &mut Person::at(place, docs);
     me.goes_to("Repositories");
@@ -115,13 +127,29 @@ everywhere!(skills_are_listed_and_turned_off, |place| {
 everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
-        common::pushed(sb, "docs");
+        let docs = common::pushed(sb, "docs");
+        let tree = sb.path("repos/typos").display().to_string();
+        sb.git(&docs, &["worktree", "add", "-qb", "typos", &tree]);
     });
     me.goes_to("Repositories");
     me.menu_of("docs");
     me.press("Read only");
     me.press("docs");
     me.sees_no("New mission here");
+    me.press_tab("Log");
+    me.menu_of("initial");
+    me.sees("Copy hash");
+    me.sees_no("New branch from here…");
+    me.sees_no("Checkout");
+    me.key("escape");
+    me.goes_to("Repositories");
+    me.press("1 worktree");
+    me.menu_of("typos");
+    me.sees("Fetch");
+    me.sees_no("New mission here");
+    me.key("escape");
+    me.press("docs");
+    me.press_tab("Files");
     me.press("README.md");
     me.sees("Read only");
     me.sees_no("Edit");
@@ -136,6 +164,13 @@ everywhere!(a_repository_that_is_only_read_takes_no_work, |place| {
     me.press_tab("Settings");
     me.press("Read only");
     me.sees("New mission here");
+    me.goes_to("Repositories");
+    me.menu_of("typos");
+    me.press("New mission here");
+    me.comes_to("docs alone is not picked", |look| {
+        let on = look.things.iter().filter(|e| e.checked() == Some(true));
+        on.filter_map(|e| e.label()).eq(["docs"])
+    });
 });
 
 #[test]
@@ -145,18 +180,7 @@ fn cited_places_in_a_doc_are_opened_with_the_keyboard() {
     me.press("api");
     me.press_tab("Docs");
     me.press("docs · src");
-    me.sees("src/w.rs:3");
-    let mut tabs = 0;
-    while !me
-        .stands_still_for(0)
-        .called("src/w.rs:3")
-        .first()
-        .is_some_and(|e| e.focused() == Some(true))
-    {
-        me.key("tab");
-        tabs += 1;
-        assert!(tabs < 80, "Tab does not come to the cited place");
-    }
+    me.walks_to("tab", "src/w.rs:3");
     me.key("enter");
     me.finds_written("the third line");
 }

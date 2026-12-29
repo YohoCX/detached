@@ -13,9 +13,8 @@ use detached_core::tracker::{Issue, SearchPage, TrackerInfo, TrackerSource};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, Role, ScrollHandle,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
 use kernel::jira as kernel_jira;
@@ -196,7 +195,6 @@ impl JiraView {
         self.page_offset = 0;
         self.cursor = None;
         self.page_history.clear();
-        self.list_scroll.set_offset(Point::default());
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {

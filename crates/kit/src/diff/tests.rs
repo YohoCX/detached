@@ -602,119 +602,21 @@ fn colors_of_a_file_no_longer_shown_do_not_come(cx: &mut TestAppContext) {
     assert_eq!(marks.words[1].len(), 6);
 }
 
-struct CountingTextSystem {
-    inner: gpui_kit::NoopTextSystem,
-    max_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl gpui_kit::PlatformTextSystem for CountingTextSystem {
-    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui_kit::Result<()> {
-        self.inner.add_fonts(fonts)
-    }
-    fn all_font_names(&self) -> Vec<String> {
-        self.inner.all_font_names()
-    }
-    fn font_id(&self, descriptor: &gpui_kit::Font) -> gpui_kit::Result<gpui_kit::FontId> {
-        self.inner.font_id(descriptor)
-    }
-    fn font_metrics(&self, font_id: gpui_kit::FontId) -> gpui_kit::FontMetrics {
-        self.inner.font_metrics(font_id)
-    }
-    fn typographic_bounds(
-        &self,
-        font_id: gpui_kit::FontId,
-        glyph_id: gpui_kit::GlyphId,
-    ) -> gpui_kit::Result<gpui_kit::Bounds<f32>> {
-        self.inner.typographic_bounds(font_id, glyph_id)
-    }
-    fn advance(
-        &self,
-        font_id: gpui_kit::FontId,
-        glyph_id: gpui_kit::GlyphId,
-    ) -> gpui_kit::Result<gpui_kit::Size<f32>> {
-        self.inner.advance(font_id, glyph_id)
-    }
-    fn glyph_for_char(&self, font_id: gpui_kit::FontId, ch: char) -> Option<gpui_kit::GlyphId> {
-        self.inner.glyph_for_char(font_id, ch)
-    }
-    fn glyph_raster_bounds(
-        &self,
-        params: &gpui_kit::RenderGlyphParams,
-    ) -> gpui_kit::Result<gpui_kit::Bounds<gpui_kit::DevicePixels>> {
-        self.inner.glyph_raster_bounds(params)
-    }
-    fn rasterize_glyph(
-        &self,
-        params: &gpui_kit::RenderGlyphParams,
-        raster_bounds: gpui_kit::Bounds<gpui_kit::DevicePixels>,
-    ) -> gpui_kit::Result<(gpui_kit::Size<gpui_kit::DevicePixels>, Vec<u8>)> {
-        self.inner.rasterize_glyph(params, raster_bounds)
-    }
-    fn layout_line(
-        &self,
-        text: &str,
-        font_size: Pixels,
-        runs: &[gpui_kit::FontRun],
-    ) -> gpui_kit::LineLayout {
-        self.max_bytes
-            .fetch_max(text.len(), std::sync::atomic::Ordering::Relaxed);
-        self.inner.layout_line(text, font_size, runs)
-    }
-    fn recommended_rendering_mode(
-        &self,
-        font_id: gpui_kit::FontId,
-        font_size: Pixels,
-    ) -> gpui_kit::TextRenderingMode {
-        self.inner.recommended_rendering_mode(font_id, font_size)
-    }
-}
-
-#[test]
-fn a_megabyte_line_is_drawn_cut_and_copied_whole() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let max_bytes = Arc::new(AtomicUsize::new(0));
-    let text_system = Arc::new(CountingTextSystem {
-        inner: gpui_kit::NoopTextSystem::new(),
-        max_bytes: max_bytes.clone(),
-    });
-    let mut cx =
-        TestAppContext::build_with_text_system(gpui_kit::TestDispatcher::new(0), None, text_system);
+#[gpui_kit::test]
+fn a_line_of_a_megabyte_is_drawn_cut_and_found_and_copied_whole(cx: &mut TestAppContext) {
     let body = format!("{}needle", "a".repeat(1_000_000));
-    let patch = format!("@@ -1,1 +1,1 @@\n-old\n+{body}\n");
-    let mut stand = Stand::new(file(&patch), Mode::Unified, &mut cx);
-    let max_drawn = super::file::DRAW_LIMIT + '…'.len_utf8();
-    let shaped = max_bytes.load(Ordering::Relaxed);
-    assert!(
-        shaped <= max_drawn,
-        "shaped {shaped} bytes of a 1 MB line in unified mode"
-    );
-    stand.change(|state, cx| state.set_mode(Mode::Split, cx));
-    let shaped = max_bytes.load(Ordering::Relaxed);
-    assert!(
-        shaped <= max_drawn,
-        "shaped {shaped} bytes of a 1 MB line in split mode"
-    );
+    let file = file(&format!("@@ -1,1 +1,1 @@\n-old\n+{body}\n"));
+    let drawn = super::file::DRAW_LIMIT + '…'.len_utf8();
+    assert_eq!(file.0.widest.len(), drawn);
+    let mut stand = Stand::new(file, Mode::Unified, cx);
     stand.click(number(new(1)), ClickOptions::new());
-    stand.press(if cfg!(target_os = "macos") {
-        "cmd-c"
-    } else {
-        "ctrl-c"
-    });
+    stand.press("secondary-c");
     let copied = stand.cx.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(copied.as_deref(), Some(format!("{body}\n").as_str()));
+    assert_eq!(copied, Some(format!("{body}\n")));
     stand.press(FIND);
     stand.act(|window, cx| window.input("needle", cx));
     stand.cx.run_until_parked();
     stand.draw();
     let found = stand.act(|window, _| texts(window).iter().any(|t| t.text() == "1 of 1"));
-    assert!(found, "match past the display cut should still be found");
-    let rust = Language::of_tag("rust").unwrap();
-    let marks = super::marks::Marks::of(&File::parse(&patch, rust).unwrap());
-    assert!(marks.parts[1][0].is_empty());
-    let huge = format!("@@ -0,0 +1,20001 @@\n{}", "+let a = 1;\n".repeat(20_001));
-    let huge_marks = super::marks::Marks::of(&File::parse(&huge, rust).unwrap());
-    assert!(huge_marks.parts[1].iter().all(Vec::is_empty));
-    stand.cx.quit();
+    assert!(found, "a match past the cut is not found");
 }

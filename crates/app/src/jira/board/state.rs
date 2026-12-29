@@ -3,9 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use detached_core::tracker::{Board, BoardColumn, BoardData, Issue, StatusCategory, extract_keys};
-use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, Point, ScrollHandle, Subscription, Window,
-};
+use gpui_kit::{App, AppContext, Context, Entity, FocusHandle, ScrollHandle, Subscription, Window};
 use kernel::calls::JiraBoards;
 use kernel::forge as kernel_forge;
 use kernel::jira as kernel_jira;
@@ -44,6 +42,8 @@ pub(in super::super) struct BoardState {
     pub assignee_filter: Option<AssigneeFilter>,
     pub type_filter: Option<String>,
     pub(super) optimistic: HashMap<String, OptimisticStatus>,
+    /// The cards whose move is on its way, and where to.
+    pub(super) moving: HashMap<String, BoardColumn>,
     pub focus: FocusHandle,
     pub(super) columns: ScrollHandle,
     pub(super) col_scrolls: Vec<ScrollHandle>,
@@ -80,6 +80,7 @@ impl BoardState {
             assignee_filter: None,
             type_filter: None,
             optimistic: HashMap::new(),
+            moving: HashMap::new(),
             columns: ScrollHandle::new(),
             col_scrolls: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -93,8 +94,6 @@ impl BoardState {
         self.user_picked = false;
         self.data = None;
         self.optimistic.clear();
-        self.col_scrolls.clear();
-        self.columns.set_offset(Point::default());
     }
 }
 
@@ -237,8 +236,6 @@ impl JiraView {
         self.board.selected_board_id = Some(board.id.clone());
         self.board.user_picked = true;
         self.board.optimistic.clear();
-        self.board.col_scrolls.clear();
-        self.board.columns.set_offset(Point::default());
         self.selected_key = None;
         ui_state::set(&board_state_key(self.source.as_ref()), &board.id, cx);
         self.watch_board_data(Some(board), cx);
@@ -311,6 +308,11 @@ impl JiraView {
             out.status_id = opt.status_id.clone();
             out.status = opt.status.clone();
             out.status_category = opt.category;
+        }
+        if let Some(to) = self.board.moving.get(&issue.key) {
+            out.status_id = to.statuses.first().cloned().unwrap_or_default();
+            out.status = to.name.clone();
+            out.status_category = to.category.unwrap_or(out.status_category);
         }
         out
     }
@@ -460,9 +462,8 @@ impl JiraView {
                 {
                     self.watch_detail(first.key.clone(), cx);
                 }
-                if let Some(key) = self.selected_key.as_deref()
-                    && let Some(at) = self.issues(cx).iter().position(|i| i.key == key)
-                {
+                let marked = |i: &Issue| Some(&i.key) == self.selected_key.as_ref();
+                if let Some(at) = self.issues(cx).iter().position(marked) {
                     self.list_scroll.scroll_to_item(at);
                 }
                 self.focus.focus(window, cx);

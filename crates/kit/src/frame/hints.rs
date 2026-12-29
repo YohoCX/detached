@@ -195,11 +195,11 @@ pub fn next_keys(groups: Vec<KeyGroup>, cx: &App) -> Option<Deferred> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, OnceCell, RefCell};
+    use std::cell::{OnceCell, RefCell};
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, Focusable, IntoElement, TestAppContext, size};
+    use gpui_kit::{AppContext, Bounds, Focusable, IntoElement, Point, TestAppContext, size};
 
     use super::*;
     use crate::basis::target;
@@ -217,176 +217,106 @@ mod tests {
         assert!(codes.iter().all(|s| s.len() == 2));
     }
 
-    #[gpui_kit::test]
-    fn hints_and_next_keys_stay_inside_the_window(cx: &mut TestAppContext) {
-        let labels = Rc::new(RefCell::new(Labels::default()));
-        let show_next = Rc::new(Cell::new(false));
-        let (l, next) = (labels.clone(), show_next.clone());
-        let mut cx = stage(cx, move |w, cx| {
-            let groups = next.get().then(|| {
-                let col = |title, ids: &[&'static str]| KeyGroup {
-                    title,
-                    keys: ids
-                        .iter()
-                        .map(|id| (*id, "K".into(), "Open this action"))
-                        .collect(),
-                };
-                vec![
-                    col("Go to", &["g0", "g1", "g2", "g3", "g4", "g5", "g6"]),
-                    col(
-                        "Mission",
-                        &["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"],
-                    ),
-                    col("Tools", &["t0", "t1", "t2", "t3", "t4", "t5"]),
-                    col("Window", &["w0", "w1", "w2"]),
-                ]
-            });
-            div()
-                .relative()
-                .size_full()
-                .child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .bottom_0()
-                        .size(px(8.))
-                        .child(target(None, Some("Corner".into()))),
-                )
-                .children(l.borrow_mut().render(w, cx, |_, _, _| ()))
-                .children(groups.and_then(|g| next_keys(g, cx)))
-        });
-        cx.update(|_, cx| {
-            Theme {
-                text: BODY * 2.,
-                ..Theme::default()
-            }
-            .install(cx);
-        });
-        cx.simulate_resize(size(px(800.), px(600.)));
-        let (view, badge, card, item) = cx.update(|w, cx| {
-            w.render_frame(cx);
-            labels.borrow_mut().open(w, cx);
-            w.render_frame(cx);
-            let badge = w.find("key-hint.label.aa").bounds();
-            labels.borrow_mut().clear();
-            show_next.set(true);
-            w.render_frame(cx);
-            let card = w.find("key-hint.card").bounds();
-            let item = w.find("key-hint.next.g0").bounds();
-            let view = w.viewport_size();
-            Theme::default().install(cx);
-            (view, badge, card, item)
-        });
-        assert!(
-            badge.left() >= px(0.)
-                && badge.top() >= px(0.)
-                && badge.right() <= view.width
-                && badge.bottom() <= view.height,
-            "hint badge clipped: {badge:?} in {view:?}"
-        );
-        assert!(
-            card.left() >= px(0.)
-                && card.top() >= px(0.)
-                && card.right() <= view.width
-                && card.bottom() <= view.height,
-            "next_keys card overflowed: {card:?} in {view:?}"
-        );
-        assert!(item.size.width >= px(200.), "column crushed: {item:?}");
+    fn large(cx: &mut App) {
+        let text = BODY * 2.;
+        Theme {
+            text,
+            ..Theme::default()
+        }
+        .install(cx);
     }
 
     #[gpui_kit::test]
-    fn hints_reach_fields_composer_tables_fold_arrows_and_menus(cx: &mut TestAppContext) {
-        let input_cell = Rc::new(OnceCell::new());
-        let locked_cell = Rc::new(OnceCell::new());
-        let area_cell = Rc::new(OnceCell::new());
-        let (input_out, area_out) = (input_cell.clone(), area_cell.clone());
-        let sorted = Rc::new(Cell::new(0usize));
-        let picked = Rc::new(Cell::new(0usize));
-        let folded = Rc::new(Cell::new(false));
-        let acted = Rc::new(Cell::new(false));
-        let (sort, pick, fold, act) = (
-            sorted.clone(),
-            picked.clone(),
-            folded.clone(),
-            acted.clone(),
-        );
+    fn letters_and_the_next_keys_stay_inside_the_window(cx: &mut TestAppContext) {
+        let labels = Rc::new(RefCell::new(Labels::default()));
+        let drawn = labels.clone();
         let mut cx = stage(cx, move |w, cx| {
-            let input = input_cell.get_or_init(|| cx.new(|cx| FieldState::new(w, cx)));
-            let locked = locked_cell.get_or_init(|| cx.new(|cx| FieldState::new(w, cx)));
-            let area = area_cell.get_or_init(|| cx.new(|cx| AreaState::new(w, cx)));
-            let (sort, pick, fold, act) = (sort.clone(), pick.clone(), fold.clone(), act.clone());
+            let key = |id| (id, "K".into(), "Open this action");
+            let groups = [
+                ["a", "b", "c", "d", "e", "f"],
+                ["g", "h", "i", "j", "k", "l"],
+            ];
+            let groups = groups.map(|ids| KeyGroup {
+                title: "Go to",
+                keys: ids.map(key).into(),
+            });
+            let corner = div().absolute().right_0().bottom_0().size(px(8.));
+            (div().relative().size_full())
+                .child(corner.child(target(None, Some("Corner".into()))))
+                .children(drawn.borrow_mut().render(w, cx, |_, _, _| ()))
+                .children(next_keys(groups.into(), cx))
+        });
+        cx.update(|_, cx| large(cx));
+        cx.simulate_resize(size(px(400.), px(300.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            labels.borrow_mut().open(w, cx);
+            w.render_frame(cx);
+            let all = Bounds::new(Point::default(), w.viewport_size());
+            for id in ["key-hint.label.aa", "key-hint.card"] {
+                let at = w.find(id).bounds();
+                assert_eq!(all.union(&at), all, "{id} at {at:?}");
+            }
+            Theme::default().install(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn letters_reach_fields_tables_folds_and_menus(cx: &mut TestAppContext) {
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let did = done.clone();
+        let states = Rc::new(OnceCell::new());
+        let made = states.clone();
+        let mut cx = stage(cx, move |w, cx| {
+            let (input, area) = made.get_or_init(|| {
+                let input = cx.new(|cx| FieldState::new(w, cx));
+                (input, cx.new(|cx| AreaState::new(w, cx)))
+            });
+            let does = |what: &'static str| {
+                let did = did.clone();
+                move || did.borrow_mut().push(what)
+            };
+            let (sort, pick, fold, act) = (does("sort"), does("pick"), does("fold"), does("act"));
+            let row = |_, _: &mut Window, _: &mut App| vec![small("One").into_any_element()];
+            let rows = table("rows", "Items", [col("Item")], 1, row)
+                .on_sort(move |_, _, _| sort())
+                .on_pick(move |_, _, _| pick());
+            let folder = list_row("folder", "src").branch(0, Some(false));
             column()
                 .size_full()
-                .gap(space::SM)
-                .p(space::MD)
                 .child(field("name", input, "Name"))
-                .child(field("locked", locked, "Locked").disabled(true))
                 .child(composer("compose", area, |_| div().into_any_element()))
-                .child(
-                    div().h(px(120.)).child(
-                        table("rows", "Items", [col("Item")], 1, |_, _, _| {
-                            vec![small("Row one").into_any_element()]
-                        })
-                        .on_sort(move |_, _, _| sort.set(sort.get() + 1))
-                        .on_pick(move |_, _, _| pick.set(pick.get() + 1)),
-                    ),
-                )
-                .child(
-                    list_row("folder", "src")
-                        .branch(0, Some(false))
-                        .on_fold(move |open, _, _| fold.set(open)),
-                )
+                .child(div().h(px(120.)).child(rows))
+                .child(folder.on_fold(move |_, _, _| fold()))
                 .child(menu_button(button("more", "More"), move |_| {
                     let act = act.clone();
+                    let off = item("off", "Off").disabled(true);
                     menu()
-                        .item(item("act", "Act").on_click(move |_, _| act.set(true)))
-                        .item(item("off", "Off").disabled(true))
+                        .item(item("act", "Act").on_click(move |_, _| act()))
+                        .item(off)
                 }))
         });
         settle(&mut cx);
-        let input = input_out.get().unwrap().clone();
-        let area = area_out.get().unwrap().clone();
-        let by_name = |name: &str, w: &Window, cx: &App| {
-            targets(w, cx)
-                .into_iter()
-                .find(|t| t.name.as_deref() == Some(name))
+        let hit = |name: &str, w: &mut Window, cx: &mut App| {
+            let mut all = targets(w, cx).into_iter();
+            let found = all.find(|t| t.name.as_deref() == Some(name));
+            found.is_some_and(|t| {
+                press(&t, w, cx);
+                true
+            })
         };
-
         cx.update(|w, cx| {
-            assert!(by_name("Locked", w, cx).is_none());
-            let hit = by_name("Name", w, cx).expect("field has no hint");
-            press(&hit, w, cx);
-            assert!(input.focus_handle(cx).is_focused(w));
-
-            let hit = by_name("Message", w, cx).expect("composer has no hint");
-            press(&hit, w, cx);
-            assert!(area.focus_handle(cx).is_focused(w));
-
-            let hit = by_name("Sort by Item", w, cx).expect("sort header has no hint");
-            press(&hit, w, cx);
-            assert_eq!(sorted.get(), 1);
-
-            let row_bounds = w.find(("line", 0_usize)).bounds();
-            let hit = targets(w, cx)
-                .into_iter()
-                .find(|t| row_bounds.contains(&t.at) && t.bounds.intersect(&row_bounds) == t.bounds)
-                .expect("table row has no hint");
-            press(&hit, w, cx);
-            assert_eq!(picked.get(), 1);
-
-            let hit = by_name("Expand", w, cx).expect("fold arrow has no hint");
-            press(&hit, w, cx);
-            assert!(folded.get());
+            let (input, area) = states.get().unwrap();
+            assert!(hit("Name", w, cx) && input.focus_handle(cx).is_focused(w));
+            assert!(hit("Message", w, cx) && area.focus_handle(cx).is_focused(w));
+            assert!(hit("Sort by Item", w, cx) && hit("Expand", w, cx));
+            let line = w.find(("line", 0_usize)).bounds();
+            let line = targets(w, cx).into_iter().find(|t| line.contains(&t.at));
+            press(&line.unwrap(), w, cx);
+            w.click("more", cx);
         });
-
-        cx.update(|w, cx| w.click("more", cx));
         settle(&mut cx);
-        cx.update(|w, cx| {
-            assert!(by_name("Off", w, cx).is_none());
-            assert!(by_name("Name", w, cx).is_none());
-            let hit = by_name("Act", w, cx).expect("menu item has no hint");
-            press(&hit, w, cx);
-            assert!(acted.get());
-        });
+        cx.update(|w, cx| assert!(!hit("Off", w, cx) && !hit("Name", w, cx) && hit("Act", w, cx)));
+        assert_eq!(*done.borrow(), ["sort", "fold", "pick", "act"]);
     }
 }

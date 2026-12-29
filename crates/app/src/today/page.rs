@@ -1,9 +1,10 @@
 //! The page: a title in words, the field, then what is not empty.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use detached_core::api::SessionBase;
+use detached_core::sessions::acceptance::Row;
 use detached_core::types::MrFilter;
 use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
@@ -12,6 +13,7 @@ use gpui_kit::{
 use kernel::forge::Listed;
 use kernel::resource::Interest;
 use kernel::waiting::Waiting;
+use kernel::workset::acceptance;
 use kernel::workspace::Workspace;
 use kit::basis::{column, row, tiny};
 use kit::patterns::page;
@@ -24,12 +26,8 @@ use crate::chat::AskPicks;
 use crate::sessions::{self, NextStep};
 use crate::{pages, repos};
 
+const SECOND: Duration = Duration::from_secs(1);
 const CALM: Duration = Duration::from_secs(20);
-
-#[cfg(test)]
-thread_local! {
-    static FOLLOWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 pub(super) struct Today {
     pub(super) field: Entity<Field>,
@@ -37,11 +35,11 @@ pub(super) struct Today {
     /// The mission whose merge into several repositories was asked for once.
     pub(super) confirm: Option<String>,
     pub(super) reviews: HashMap<String, Interest<Listed>>,
+    pub(super) previews: HashMap<String, Interest<Vec<Row>>>,
     /// By the mission's id.
     pub(super) steps: HashMap<String, NextStep>,
     /// The repositories that are up to date are unfolded.
     pub(super) shows_done: bool,
-    working: Entity<work::Working>,
     bases: HashMap<String, Interest<SessionBase>>,
     tasks: Option<(
         kernel::calls::ScopeId,
@@ -57,16 +55,14 @@ impl Today {
         let watch = vec![
             Workspace::observe(cx, |this: &mut Self, cx| this.changed(cx)),
             repos::observe_sync(cx),
-            cx.observe(&Waiting::global(cx), |this, _, cx| this.redraw(cx)),
+            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&kernel::settings::Settings::global(cx), |_, _, cx| {
                 cx.notify()
             }),
-            cx.observe(&kernel::inbox::Messages::global(cx), |this, _, cx| {
-                this.redraw(cx)
-            }),
-            cx.observe_global::<kernel::chat::Chats>(|this, cx| this.redraw(cx)),
-            kernel::council::live::observe_all(cx, |this, cx| this.redraw(cx)),
-            kernel::council::fixes::observe_all(cx, |this, cx| this.redraw(cx)),
+            cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
+            cx.observe_global::<kernel::chat::Chats>(|_, cx| cx.notify()),
+            kernel::council::live::observe_all(cx, |_, cx| cx.notify()),
+            kernel::council::fixes::observe_all(cx, |_, cx| cx.notify()),
             cx.observe_window_activation(window, |_, window, cx| {
                 away::activated(window.is_window_active(), cx);
                 cx.notify();
@@ -78,9 +74,9 @@ impl Today {
             picks: AskPicks::default(),
             confirm: None,
             reviews: HashMap::new(),
+            previews: HashMap::new(),
             steps: HashMap::new(),
             shows_done: false,
-            working: cx.new(|_| work::Working::new()),
             bases: HashMap::new(),
             tasks: None,
             shown: None,
@@ -88,23 +84,16 @@ impl Today {
         }
     }
 
-    fn redraw(&mut self, cx: &mut Context<Self>) {
-        self.working.update(cx, |_, cx| cx.notify());
-        cx.notify();
-    }
-
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.shown.is_some() {
             self.follow(cx);
         }
-        self.redraw(cx);
+        cx.notify();
     }
 
     /// Holds what the page shows from the forge and git, for the missions and repositories there
     /// are now.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        FOLLOWS.with(|n| n.set(n.get() + 1));
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         if !scope.is_connected() {
@@ -146,6 +135,7 @@ impl Today {
                 Interest::observe_view(base, false, |this, cx| this.changed(cx), cx)
             });
         }
+        let mut ahead = HashSet::new();
         let sets = sets.iter().filter(|s| sessions::has_commits_ahead(s, cx));
         let sets: Vec<_> = sets.collect();
         self.steps
@@ -153,47 +143,51 @@ impl Today {
         for set in sets {
             let step = self.steps.entry(set.id.clone());
             step.or_insert_with_key(|id| NextStep::of(id, cx));
+            let key = format!("{}\0{:?}", set.id, set.members);
+            self.previews.entry(key.clone()).or_insert_with(|| {
+                Interest::shared_view(acceptance::preview(cx, scope.clone(), set), cx)
+            });
+            ahead.insert(key);
         }
+        self.previews.retain(|key, _| ahead.contains(key));
     }
 
     /// Keeps the page fresh, and lets go of all it holds once another one is open.
     fn watch(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let mut first = true;
+            let mut due = cx.background_executor().now();
             loop {
-                let keep = this.update_in(cx, |this, window, cx| {
+                let pause = this.update_in(cx, |this, window, cx| {
                     if !pages::is_open(pages::TODAY, window, cx) {
                         this.reviews.clear();
+                        this.previews.clear();
                         this.steps.clear();
                         this.bases.clear();
                         this.tasks = None;
                         this.shown = None;
-                        return false;
+                        return None;
                     }
-                    if std::mem::take(&mut first) {
+                    // The seconds of what works only draw; what changes is followed by itself.
+                    let now = cx.background_executor().now();
+                    if now >= due {
                         this.follow(cx);
+                        due = now + CALM;
                     }
                     cx.notify();
-                    true
+                    let works = work::any_working(cx);
+                    Some(if works { SECOND } else { CALM })
                 });
-                if !matches!(keep, Ok(true)) {
-                    return;
-                }
-                cx.background_executor().timer(CALM).await;
+                let Ok(Some(pause)) = pause else { return };
+                cx.background_executor().timer(pause).await;
             }
         })
     }
 
-    fn needs(
-        &self,
-        needs: &[Need],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn needs(&self, needs: &[Need], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut cards = Vec::new();
         for (i, need) in needs.iter().enumerate() {
             let named = i == 0 || needs[i - 1].of != need.of || need.of.is_none();
-            cards.extend(self.need(i, need, named, window, cx));
+            cards.extend(self.need(i, need, named, cx));
         }
         let head = row()
             .px(space::SM)
@@ -215,10 +209,10 @@ impl Render for Today {
             self.shown = Some(self.watch(window, cx));
         }
         let needs = needs::needs(cx);
-        self.picks.retain_waiting(window, cx);
-        let cards = (!needs.is_empty()).then(|| self.needs(&needs, window, cx));
+        self.picks.retain_waiting(cx);
+        let cards = (!needs.is_empty()).then(|| self.needs(&needs, cx));
         let ready = self.ready(cx);
-        let working = work::any_working(cx).then(|| self.working.clone());
+        let working = work::working(cx);
         let reviews = reviews::section_of(&self.reviews, cx);
         let away = away::section_of(cx);
         let repositories = self.repositories(cx);
@@ -231,102 +225,5 @@ impl Render for Today {
             .children(away)
             .children(repositories)
             .map(|page| div().size_full().child(page))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-    use std::collections::BTreeMap;
-    use std::rc::Rc;
-    use std::sync::Arc;
-
-    use detached_core::adapters::PROVIDERS;
-    use detached_core::backend::{Kind, Spec};
-    use detached_core::git::testutil::Sandbox;
-    use detached_core::sessions::MAIN;
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, WindowOptions};
-    use kernel::session::{Session, State as RunState};
-    use kernel::ui_state;
-
-    use super::*;
-
-    #[gpui_kit::test]
-    fn working_ticks_redraw_home_without_running_follow(cx: &mut TestAppContext) {
-        let sb = Sandbox::new();
-        let folder = sb.path("ws");
-        std::fs::create_dir(&folder).unwrap();
-        let repo = folder.display().to_string();
-        detached_core::api::add_folder(&sb.state, None, repo.clone()).unwrap();
-        let Sandbox { dir, state } = sb;
-        cx.executor().allow_parking();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_reduce_motion(true);
-            crate::actions::init(cx);
-            ui_state::init(dir.path(), cx);
-            crate::keymap::bind(&BTreeMap::new(), cx);
-            kernel::init(Arc::new(state), cx);
-            crate::register(cx);
-            crate::appearance::init(cx);
-        });
-        kernel::wait_until(cx, |cx| {
-            kernel::settings::Settings::ready(cx)
-                && !Workspace::get(cx).local_id().workspace.is_empty()
-        });
-        let today_notifies = Rc::new(Cell::new(0usize));
-        let working_notifies = Rc::new(Cell::new(0usize));
-        let seen_today = today_notifies.clone();
-        let seen_working = working_notifies.clone();
-        let (window, today, _obs) = cx.update(|cx| {
-            let ws = Workspace::get(cx).local_id().workspace.clone();
-            let chat = kernel::chat::local(ws, MAIN.into(), repo.clone(), 0, vec![], cx);
-            let session = Session::test_session(Spec::new(PROVIDERS[0], &repo, Kind::Chat), cx);
-            session.update(cx, |s, _| s.state = RunState::Running);
-            chat.update(cx, |c, cx| c.attach_worker(session, cx));
-            let (window, today) = gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-                cx.new(|cx| Today::new(w, cx))
-            })
-            .unwrap();
-            let working = today.read(cx).working.clone();
-            let obs = (
-                cx.observe(&today, move |_, _| seen_today.set(seen_today.get() + 1)),
-                cx.observe(&working, move |_, _| {
-                    seen_working.set(seen_working.get() + 1)
-                }),
-            );
-            (window, today, obs)
-        });
-
-        FOLLOWS.with(|n| n.set(0));
-        cx.update_window(window, |_, w, cx| w.render_frame(cx))
-            .unwrap();
-        cx.run_until_parked();
-        assert!(cx.read(work::any_working));
-        assert!(FOLLOWS.with(|n| n.get()) >= 1);
-
-        FOLLOWS.with(|n| n.set(0));
-        today_notifies.set(0);
-        working_notifies.set(0);
-        for _ in 0..5 {
-            cx.executor().advance_clock(Duration::from_secs(1));
-            cx.run_until_parked();
-        }
-        assert!(
-            working_notifies.get() >= 5,
-            "working seconds must still tick"
-        );
-        assert_eq!(
-            today_notifies.get(),
-            0,
-            "1-second ticks must not re-render whole Home"
-        );
-        assert_eq!(
-            FOLLOWS.with(|n| n.get()),
-            0,
-            "1-second ticks must not re-run Today::follow"
-        );
-        let _ = today;
     }
 }

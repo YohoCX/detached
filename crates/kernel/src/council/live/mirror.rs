@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext};
@@ -9,8 +10,7 @@ use crate::calls::ScopeId;
 use crate::resource::{self, Input, On};
 use crate::session::resources::Usage;
 
-/// Minimum activity advance before resyncing a running participant's quiet timer to clients.
-const QUIET_SYNC: Duration = Duration::from_secs(15);
+static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Projection {
@@ -55,10 +55,10 @@ struct Participant {
     attempt: u32,
     status: Status,
     quiet: Duration,
-    activity: Option<(String, Option<Usage>)>,
-    /// Host-only timestamp of last activity, omitted from the wire for 0.11.3 compatibility.
+    /// The ten seconds in which it last did something, for the host to know when to tell it.
     #[serde(skip)]
-    last: Option<Instant>,
+    beat: u64,
+    activity: Option<(String, Option<Usage>)>,
 }
 
 impl Snapshot {
@@ -66,10 +66,7 @@ impl Snapshot {
     fn told(&self) -> Self {
         let mut told = self.clone();
         (told.offset, told.events) = (0, vec![]);
-        told.live.iter_mut().for_each(|l| {
-            l.quiet = Duration::ZERO;
-            l.last = None;
-        });
+        told.live.iter_mut().for_each(|l| l.quiet = Duration::ZERO);
         told
     }
 }
@@ -101,29 +98,26 @@ impl Projection {
                         live: p
                             .live
                             .iter()
-                            .map(|l| {
-                                let running =
-                                    l.status == Status::Running && p.phase == Phase::Running;
-                                Participant {
-                                    name: l.name.clone(),
-                                    role: l.role.clone(),
-                                    stage: l.stage,
-                                    model: l.model.clone(),
-                                    finding: l.finding.clone(),
-                                    attempt: l.attempt,
-                                    status: l.status,
-                                    activity: l
-                                        .activity(cx)
-                                        .map(|(entry, sample)| (entry.into(), sample)),
-                                    quiet: if running {
-                                        Duration::from_secs(
-                                            now.saturating_duration_since(l.last).as_secs(),
-                                        )
-                                    } else {
-                                        Duration::ZERO
-                                    },
-                                    last: running.then_some(l.last),
-                                }
+                            .map(|l| (l, l.status == Status::Running && p.phase == Phase::Running))
+                            .map(|(l, runs)| Participant {
+                                name: l.name.clone(),
+                                role: l.role.clone(),
+                                stage: l.stage,
+                                model: l.model.clone(),
+                                finding: l.finding.clone(),
+                                attempt: l.attempt,
+                                status: l.status,
+                                activity: l
+                                    .activity(cx)
+                                    .map(|(entry, sample)| (entry.into(), sample)),
+                                quiet: match runs {
+                                    true => now.saturating_duration_since(l.last),
+                                    false => Duration::ZERO,
+                                },
+                                beat: match runs {
+                                    true => l.last.saturating_duration_since(*BEGAN).as_secs() / 10,
+                                    false => 0,
+                                },
                             })
                             .collect(),
                         tokens: p.tokens(cx),
@@ -138,25 +132,11 @@ impl Projection {
     }
 
     pub(crate) fn patch(&self, before: &Self) -> Patch {
-        let quiet_synced = |a: &Participant, b: &Participant| match (a.last, b.last) {
-            (Some(now), Some(was)) => now.saturating_duration_since(was) < QUIET_SYNC,
-            (None, None) => true,
-            _ => false,
-        };
         let mut runs = BTreeMap::new();
         for (id, run) in &self.runs {
             let old = before.runs.get(id);
-            let same = old.is_some_and(|old| {
-                old.told() == run.told()
-                    && old.events.len() == run.events.len()
-                    && old.events.last() == run.events.last()
-                    && run
-                        .live
-                        .iter()
-                        .zip(&old.live)
-                        .all(|(a, b)| quiet_synced(a, b))
-            });
-            if same {
+            // The other side counts on by itself since the last sign of life it was told of.
+            if old.is_some_and(|old| old.events == run.events && old.told() == run.told()) {
                 continue;
             }
             let mut update = run.clone();
@@ -306,118 +286,43 @@ impl Patch {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use detached_core::council::record::Event;
     use gpui::TestAppContext;
 
     use super::*;
 
     #[gpui::test]
-    fn a_wake_without_change_sends_an_empty_patch(cx: &mut TestAppContext) {
+    fn another_machine_is_told_of_signs_of_life_and_not_of_silence(cx: &mut TestAppContext) {
         let _dir = crate::boot(cx);
         let scope = ScopeId::local("ws".into());
         let council = cx.update(|cx| {
             let now = Council::now(cx);
-            let run = cx.new(|cx| {
-                let mut c = Council::new(
-                    scope.clone(),
-                    Start::default(),
-                    "task".into(),
-                    "run-1".into(),
-                    cx,
-                );
-                c.phase = Phase::Running;
-                let mut row = super::super::live(
-                    "a",
-                    "critic",
-                    Stage::Find,
-                    "m",
-                    "",
-                    PathBuf::new(),
-                    String::new(),
-                    (None, vec![]),
-                    now,
-                );
-                row.status = Status::Running;
-                c.live.push(row);
-                c
+            let (start, none) = (Start::default(), Default::default);
+            let run = cx.new(|cx| Council::new(scope.clone(), start, none(), "run".into(), cx));
+            run.update(cx, |c, _| {
+                let brief = (None, vec![]);
+                let stage = Stage::Find;
+                let row = super::super::live("a", "", stage, "", "", "".into(), none(), brief, now);
+                (c.phase, c.live) = (Phase::Running, vec![row]);
+                c.live[0].status = Status::Running;
             });
             cx.global_mut::<Councils>().all.push(run.clone());
             run
         });
-
-        let before = cx.read(|cx| Projection::capture(&scope, cx));
-        cx.executor().advance_clock(Duration::from_secs(1));
-        let after = cx.read(|cx| Projection::capture(&scope, cx));
-        assert!(
-            after.patch(&before).is_empty(),
-            "a wake without a state change should send an empty patch"
-        );
-
-        cx.executor().advance_clock(Duration::from_secs(59));
-        let at_minute = cx.read(|cx| Projection::capture(&scope, cx));
-        assert!(
-            at_minute.runs["run-1"].live[0].quiet >= Duration::from_secs(60),
-            "quiet duration must still reach 60s on time"
-        );
-        assert!(
-            at_minute.patch(&before).is_empty(),
-            "idle quiet drift alone should not send a patch"
-        );
-
-        cx.update(|cx| {
-            let now = Council::now(cx);
-            council.update(cx, |c, _| c.live[0].last = now);
-        });
-        let active = cx.read(|cx| Projection::capture(&scope, cx));
-        assert!(
-            !active.patch(&at_minute).is_empty(),
-            "activity after being quiet must resync the client's quiet timer"
-        );
-        assert_eq!(active.runs["run-1"].live[0].quiet, Duration::ZERO);
-
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.update(|cx| {
-            let now = Council::now(cx);
-            council.update(cx, |c, _| c.live[0].last = now);
-        });
-        let burst = cx.read(|cx| Projection::capture(&scope, cx));
-        assert!(
-            burst.patch(&active).is_empty(),
-            "rapid streaming activity within QUIET_SYNC should not spam patches"
-        );
-
-        cx.update(|cx| {
-            council.update(cx, |c, _| {
-                c.events.push((
-                    1,
-                    Event::Asker {
-                        session: "s1".into(),
-                    },
-                ));
-            });
-        });
-        let with_one = cx.read(|cx| Projection::capture(&scope, cx));
-        let first_patch = with_one.patch(&burst);
-        assert!(!first_patch.is_empty());
-        assert_eq!(first_patch.runs["run-1"].as_ref().unwrap().offset, 0);
-        assert_eq!(first_patch.runs["run-1"].as_ref().unwrap().events.len(), 1);
-
-        cx.update(|cx| {
-            council.update(cx, |c, _| {
-                c.events.push((
-                    2,
-                    Event::Asker {
-                        session: "s2".into(),
-                    },
-                ));
-            });
-        });
-        let with_two = cx.read(|cx| Projection::capture(&scope, cx));
-        let second_patch = with_two.patch(&with_one);
-        assert!(!second_patch.is_empty());
-        assert_eq!(second_patch.runs["run-1"].as_ref().unwrap().offset, 1);
-        assert_eq!(second_patch.runs["run-1"].as_ref().unwrap().events.len(), 1);
+        let told = |cx: &mut TestAppContext| cx.read(|cx| Projection::capture(&scope, cx));
+        let mut known = told(cx);
+        for _ in 0..7 {
+            cx.executor().advance_clock(Duration::from_secs(10));
+            assert!(told(cx).patch(&known).is_empty());
+        }
+        let mut heard = 0;
+        for _ in 0..30 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.update(|cx| council.update(cx, |c, cx| c.live[0].last = Council::now(cx)));
+            let now = told(cx);
+            heard += usize::from(!now.patch(&known).is_empty());
+            // Something else changed: what is known moves on without a patch of the run.
+            known = now;
+        }
+        assert!((3..=4).contains(&heard), "told {heard} times");
     }
 }

@@ -10,6 +10,7 @@ use super::mode::{Mode, Role};
 use super::record::{Found, Idea, Of, Subject};
 use crate::env::Env;
 use crate::error::{Error, Result};
+use crate::git::files::slashed;
 use crate::git::runner::{self, Kind, Opts};
 use crate::host;
 
@@ -298,6 +299,11 @@ const EARLIER: &str = "\n\nBeside the finding is `earlier`: findings earlier rou
     finding is the same issue as, however worded, whatever its lens or class; leave it out when it \
     is none of them.";
 
+/// A path an agent or a person wrote, as git names it.
+pub fn git_path(path: &str) -> String {
+    slashed(path).trim_start_matches("./").into()
+}
+
 /// Whether `quote` is in `file` at `sha` within a few lines of `line`..`end`; Err says why not. The
 /// blob is read raw, with no filter.
 pub fn quote(
@@ -309,7 +315,7 @@ pub fn quote(
     end: Option<u32>,
     quote: &str,
 ) -> std::result::Result<(), String> {
-    let spec = format!("{sha}:{}", file.trim_start_matches("./"));
+    let spec = format!("{sha}:{}", git_path(file));
     let out = runner::run(
         env,
         repo,

@@ -16,7 +16,7 @@ use kit::highlight::Language;
 use kit::patterns::{Banner, banner};
 
 use super::content::describe;
-use super::lines::{LineChange, change_order, line_changes, line_counts, order, start_of};
+use super::lines::{LineChange, count, line_changes, order, starts};
 
 pub(crate) enum Shown {
     Reading,
@@ -35,11 +35,10 @@ pub(crate) struct Patch {
     /// What `state` shows, by the patch it came from.
     pub(crate) of: Option<FilePatch>,
     pub(crate) shown: Shown,
-    /// Error from the latest reload while `of` stays readable.
-    pub(crate) error: Option<SharedString>,
+    /// Why the last reading failed, while an earlier one shows.
+    error: Option<SharedString>,
     pub(crate) state: Entity<State>,
     pub(crate) changes: Rc<Vec<LineChange>>,
-    pub(crate) counts: Option<(usize, usize)>,
     /// A new file or a deleted one, which has nothing for the other column.
     pub(crate) whole: bool,
     /// The line to open at in place of the first change.
@@ -62,20 +61,13 @@ fn gone(patch: &str) -> bool {
     head(patch).any(|line| line == "+++ /dev/null")
 }
 
-struct Read {
-    file: Result<File, String>,
-    changes: Vec<LineChange>,
-    counts: Option<(usize, usize)>,
-}
-
 /// Off the UI thread: the text of `patch` as the diff draws it, or why it cannot.
-fn read(path: &str, patch: &FilePatch) -> Read {
+fn read(path: &str, patch: &FilePatch) -> (Result<File, String>, Vec<LineChange>) {
     let language = Language::of_path(path);
     let changes = match patch {
         FilePatch::Patch(text) => line_changes(text),
         _ => vec![],
     };
-    let counts = matches!(patch, FilePatch::Patch(_)).then(|| line_counts(&changes));
     let file = match patch {
         FilePatch::Patch(text) if !text.contains("\n@@ ") => Err(match gone(text) {
             true => "An empty file, deleted.".into(),
@@ -93,11 +85,7 @@ fn read(path: &str, patch: &FilePatch) -> Read {
         FilePatch::Sides(sides) => {
             let (what, how) = match (&sides.left, &sides.right) {
                 (Content::Missing, Content::Missing) => {
-                    return Read {
-                        file: Err("No file here.".into()),
-                        changes,
-                        counts,
-                    };
+                    return (Err("No file here.".into()), changes);
                 }
                 (Content::Missing, now) => (now, "new"),
                 (was, Content::Missing) => (was, "deleted"),
@@ -106,11 +94,7 @@ fn read(path: &str, patch: &FilePatch) -> Read {
             Err(format!("{}, {how}.", describe(what)))
         }
     };
-    Read {
-        file,
-        changes,
-        counts,
-    }
+    (file, changes)
 }
 
 impl Patch {
@@ -124,7 +108,6 @@ impl Patch {
             error: None,
             state: cx.new(|cx| State::new(Mode::Unified, cx)),
             changes: Rc::default(),
-            counts: None,
             whole: false,
             at: None,
             _read: Task::ready(()),
@@ -136,9 +119,6 @@ impl Patch {
         if self.doc == doc && self.at == at {
             return;
         }
-        if self.doc != doc && !matches!(self.shown, Shown::Diff) {
-            self.shown = Shown::Reading;
-        }
         self.patch = doc.as_ref().map(|doc| {
             let patch = super::changes::patch(self.scope.clone(), doc, cx);
             Interest::observe_view(patch, true, landed, cx)
@@ -148,7 +128,6 @@ impl Patch {
         self.of = None;
         self.error = None;
         self.changes = Rc::default();
-        self.counts = None;
         self._read = Task::ready(());
         self.landed(cx);
     }
@@ -170,45 +149,42 @@ impl Patch {
         }
     }
 
-    /// Banner for a reload error that keeps the last-seen diff readable underneath.
-    pub(crate) fn reload_error(
-        patch: &Entity<Self>,
-        id: &'static str,
-        retry: &'static str,
-        cx: &App,
-    ) -> Option<Banner> {
-        let p = patch.read(cx);
-        let (error, resource) = (p.error.clone()?, p.patch.as_ref()?.resource().clone());
-        let again = button(retry, "Read it again")
-            .on_click(move |_, _, cx| resource.update(cx, |r, cx| r.refresh(cx)));
-        Some(banner(id, error).tone(Tone::Bad).button(again))
+    /// Lines added and removed.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let all = self.changes.iter();
+        all.fold((0, 0), |(new, old), c| {
+            (new + count(c.new), old + count(c.old))
+        })
+    }
+
+    pub(crate) fn failed(&self) -> Option<Banner> {
+        let (error, patch) = (self.error.clone()?, self.patch.as_ref()?.resource().clone());
+        let again = button("diff.again", "Read it again")
+            .on_click(move |_, _, cx| patch.update(cx, |patch, cx| patch.refresh(cx)));
+        Some(banner("diff.failed", error).tone(Tone::Bad).button(again))
     }
 
     /// The first line that differs.
     pub(crate) fn first_change(&self) -> Option<Line> {
-        self.changes.first().map(start_of)
+        starts(&self.changes).first().copied()
     }
 
     /// The change after `at` or before it, round the end.
     pub(crate) fn change_from(&self, at: Option<Line>, forward: bool) -> Option<Line> {
-        let all = &self.changes;
-        if all.is_empty() {
-            return None;
-        }
-        let Some(at) = at.map(|line| order(all, line)) else {
-            return Some(start_of(if forward { &all[0] } else { all.last()? }));
-        };
-        let ix = match forward {
+        let at = at.map(|line| order(&self.changes, line));
+        let all = starts(&self.changes);
+        let key = |line: &&Line| order(&self.changes, **line);
+        let to = match forward {
             true => {
-                let i = all.partition_point(|c| change_order(c) <= at);
-                if i < all.len() { i } else { 0 }
+                let mut after = all.iter().filter(|line| at.is_none_or(|at| key(line) > at));
+                after.next().or(all.first())
             }
-            false => all
-                .partition_point(|c| change_order(c) < at)
-                .checked_sub(1)
-                .unwrap_or(all.len() - 1),
+            false => {
+                let mut before = all.iter().filter(|line| at.is_none_or(|at| key(line) < at));
+                before.next_back().or(all.last())
+            }
         };
-        Some(start_of(&all[ix]))
+        to.copied()
     }
 
     fn landed(&mut self, cx: &mut Context<Self>) {
@@ -220,19 +196,12 @@ impl Patch {
             return;
         };
         let Some(patch) = loaded.value.clone() else {
-            self._read = Task::ready(());
             if let Some(error) = &loaded.error {
-                self.of = None;
-                self.changes = Rc::default();
-                self.counts = None;
-                self.whole = false;
-                self.error = None;
                 self.shown = Shown::Words(error.clone().into());
-                cx.emit(Landed);
             }
             return;
         };
-        self.error = loaded.error.clone().map(SharedString::from);
+        self.error = loaded.error.clone().map(Into::into);
         if self.of.as_ref() == Some(&patch) {
             self._read = Task::ready(());
             return;
@@ -243,19 +212,25 @@ impl Patch {
             (patch, read)
         });
         self._read = cx.spawn(async move |this, cx| {
-            let (patch, read) = job.await;
-            this.update(cx, |this, cx| this.put(patch, read, cx)).ok();
+            let (patch, (file, changes)) = job.await;
+            this.update(cx, |this, cx| this.put(patch, file, changes, cx))
+                .ok();
         });
     }
 
-    fn put(&mut self, patch: FilePatch, read: Read, cx: &mut Context<Self>) {
+    fn put(
+        &mut self,
+        patch: FilePatch,
+        file: Result<File, String>,
+        changes: Vec<LineChange>,
+        cx: &mut Context<Self>,
+    ) {
         let first = self.of.is_none();
         self.whole = matches!(&patch, FilePatch::Patch(text)
             if gone(text) || head(text).any(|line| line == "--- /dev/null"));
         self.of = Some(patch);
-        self.changes = Rc::new(read.changes);
-        self.counts = read.counts;
-        self.shown = match read.file {
+        self.changes = Rc::new(changes);
+        self.shown = match file {
             Ok(file) => {
                 let top = self.state.read(cx).top();
                 self.state.update(cx, |state, cx| state.set_file(file, cx));
@@ -279,154 +254,5 @@ impl Patch {
     pub(crate) fn scroll_to(&self, line: Line, cx: &mut Context<Self>) {
         let from = Line::new(line.side, line.number.saturating_sub(4).max(1));
         self.state.update(cx, |state, cx| state.scroll_to(from, cx));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Barrier, RwLock};
-
-    use detached_core::git::testutil::Sandbox;
-    use futures::StreamExt;
-    use futures::channel::mpsc;
-    use gpui_kit::TestAppContext;
-    use kernel::workspace::Workspace;
-
-    use super::*;
-    use crate::files::Side;
-
-    #[gpui_kit::test]
-    fn a_patch_keeps_a_after_a_b_a_and_shows_reload_errors(cx: &mut TestAppContext) {
-        let sb = Sandbox::new();
-        let repo = sb.path("repo");
-        std::fs::create_dir(&repo).unwrap();
-        sb.git(&repo, &["init", "-q"]);
-        sb.commit(&repo, "a.txt", "base\n", "init");
-        std::fs::write(repo.join("a.txt"), "A\n").unwrap();
-        let Sandbox { dir, state } = sb;
-
-        cx.executor().allow_parking();
-        let (tx, mut rx) = mpsc::unbounded();
-        let (patch, res, _sub) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            kernel::ui_state::init(dir.path(), cx);
-            kernel::init(Arc::new(state), cx);
-            let scope = Workspace::get(cx).scope().clone();
-            let doc = DiffDoc {
-                repo: repo.display().to_string(),
-                path: "a.txt".into(),
-                orig_path: None,
-                left: Side::Head,
-                right: Side::Worktree,
-            };
-            let res = super::super::changes::patch(scope.clone(), &doc, cx);
-            let patch = cx.new(|cx| Patch::new(scope, cx));
-            let sub = cx.subscribe(&patch, move |_, _: &Landed, _| {
-                let _ = tx.unbounded_send(());
-            });
-            patch.update(cx, |p, cx| p.show(Some(doc), None, cx));
-            (patch, res, sub)
-        });
-
-        cx.foreground_executor().block_test(rx.next()).unwrap();
-        kernel::wait_until(cx, kernel::settings::Settings::ready);
-        cx.run_until_parked();
-        let a = cx.read(|cx| {
-            let p = patch.read(cx);
-            assert!(matches!(p.shown, Shown::Diff));
-            p.of.clone().unwrap()
-        });
-        let b = FilePatch::Unchanged("B\n".into());
-
-        let ready = Arc::new(Barrier::new(blocking::THREADS + 1));
-        let gate = Arc::new(RwLock::new(()));
-        let held = gate.write().unwrap();
-        let blocked: Vec<_> = (0..blocking::THREADS)
-            .map(|_| {
-                let (ready, gate) = (ready.clone(), gate.clone());
-                cx.update(|cx| {
-                    blocking::run(cx, move || {
-                        ready.wait();
-                        drop(gate.read().unwrap());
-                    })
-                })
-            })
-            .collect();
-        ready.wait();
-
-        for next in [b, a.clone()] {
-            cx.update(|cx| {
-                res.update(cx, |r, cx| {
-                    r.value = Some(next);
-                    r.error = None;
-                    cx.notify();
-                });
-            });
-            cx.run_until_parked();
-        }
-
-        let drained = Arc::new(Barrier::new(blocking::THREADS + 1));
-        let drain: Vec<_> = (0..blocking::THREADS)
-            .map(|_| {
-                let drained = drained.clone();
-                cx.update(|cx| blocking::run(cx, move || _ = drained.wait()))
-            })
-            .collect();
-        drop(held);
-        drained.wait();
-        for task in blocked.into_iter().chain(drain) {
-            cx.foreground_executor().block_test(task);
-        }
-        cx.run_until_parked();
-        assert_eq!(
-            cx.read(|cx| patch.read(cx).of.clone()),
-            Some(a.clone()),
-            "in-flight B read overwrote A after A -> B -> A"
-        );
-
-        while rx.try_recv().is_ok() {}
-        cx.update(|cx| {
-            res.update(cx, |r, cx| {
-                r.value = Some(a.clone());
-                r.error = Some("disk failed".into());
-                cx.notify();
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let p = patch.read(cx);
-            assert!(
-                matches!(p.shown, Shown::Diff),
-                "last-seen diff should stay readable on reload error"
-            );
-            assert_eq!(p.of.as_ref(), Some(&a));
-            assert_eq!(
-                p.error.as_deref(),
-                Some("disk failed"),
-                "reload error should surface over stale diff"
-            );
-        });
-
-        cx.update(|cx| {
-            res.update(cx, |r, cx| {
-                r.value = None;
-                r.error = Some("disk failed".into());
-                cx.notify();
-            });
-        });
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let p = patch.read(cx);
-            assert!(
-                matches!(&p.shown, Shown::Words(w) if w.as_ref() == "disk failed"),
-                "missing-value error should replace the diff"
-            );
-            assert!(p.of.is_none());
-            assert!(p.error.is_none());
-        });
-        assert!(
-            rx.try_recv().is_ok(),
-            "Landed should fire when error clears stale state so stale pictures clear"
-        );
     }
 }

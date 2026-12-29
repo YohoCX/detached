@@ -3,11 +3,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use detached_core::api;
 use detached_core::error::{Error, Result};
 use detached_core::sessions::Workset;
 use detached_core::state::{AppState, Cancel};
 use detached_core::types::MrFilter;
+use detached_core::{api, chat_index};
 use futures::channel::mpsc;
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, select};
 use futures::{SinkExt, Stream, StreamExt, stream};
@@ -137,7 +137,7 @@ pub(super) fn dispatch_write(
         Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
         Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
         Call::RetitleChat { id, title } => {
-            let done = crate::session::retitle(id, title, cx);
+            let done = crate::session::retitle(id, title, chat_index::retitle, cx);
             cx.spawn(async move |_| done.await.map(|_| Reply::Written))
         }
         call @ (Call::StartCouncil(_)
@@ -325,8 +325,8 @@ fn job(cx: &App, scope: &ScopeId, call: &Call) -> Option<Job> {
             Box::new(move || ports.collect().map(Reply::Ports))
         }
         Call::ProcessLog { repo, name } => {
-            let lines = proc::log_snapshot(cx, scope, repo, name);
-            Box::new(move || Ok(Reply::ProcessLog(proc::log_tail(lines))))
+            let log = proc::log_tail(cx, scope, repo, name);
+            Box::new(move || Ok(Reply::ProcessLog(log)))
         }
         Call::RemoteInfo => {
             let info = remote::host_info(cx);
@@ -574,6 +574,10 @@ fn dispatch_workspace_read(ctx: &ReadCtx, captured: Captured, call: Call) -> Res
             let ws = (!workspace.is_empty()).then_some(workspace.as_str());
             detached_core::skills::Skills::load_in(core, ws, repo.as_deref()).map(Reply::Skills)
         }
+        Call::Docs { repo } => Ok(Reply::Docs(detached_core::docs::Docs::load(
+            &core.env(),
+            Path::new(&repo),
+        ))),
         Call::EnvOverrides { checkout } => {
             crate::secrets::overrides(core, workspace, &checkout).map(Reply::EnvOverrides)
         }

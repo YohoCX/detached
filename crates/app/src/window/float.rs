@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription,
     WeakEntity, Window, WindowId, deferred, div,
 };
@@ -62,13 +62,14 @@ impl Peek {
 fn open_as_page(page: Page, window: &mut Window, cx: &mut App) {
     pages::open_page(page, window, cx);
     window.blur(cx);
-    let page = pages::current(window, cx);
-    if let Some(float) = of(window, cx) {
-        float.update(cx, |float, cx| {
-            float.focus_page = Some(page);
-            cx.notify();
-        });
-    }
+    window.on_next_frame(|w, cx| {
+        let id = pages::current(w, cx).id;
+        if let Some(view) = pages::view(w, cx)
+            && let Some(focus) = pages::focus_of(&id, &view, cx)
+        {
+            w.focus(&focus, cx);
+        }
+    });
 }
 
 impl Render for Peek {
@@ -113,7 +114,6 @@ struct Float {
     shown: Option<(&'static str, AnyView)>,
     /// What is chosen for the sheet under it.
     over: Option<AnyView>,
-    focus_page: Option<Page>,
     _missions: Subscription,
 }
 
@@ -144,7 +144,6 @@ pub(crate) fn register(cx: &mut App) {
             peek: None,
             shown: None,
             over: None,
-            focus_page: None,
             _missions: Workspace::observe(cx, |float: &mut Float, cx| {
                 if let Some(peek) = &float.peek
                     && peek.read(cx).of != mission(cx)
@@ -163,21 +162,6 @@ pub(crate) fn register(cx: &mut App) {
 
 impl Render for Float {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(page) = self.focus_page.take()
-            && self.peek.is_none()
-            && self.shown.is_none()
-            && self.over.is_none()
-            && !super::covered(window, cx)
-        {
-            window.defer(cx, move |w, cx| {
-                if pages::current(w, cx) == page
-                    && let Some(view) = pages::view(w, cx)
-                    && let Some(focus) = pages::focus_of(&page.id, &view, cx)
-                {
-                    w.focus(&focus, cx);
-                }
-            });
-        }
         // Settings let the ground through, and a sheet stands in the place of the peek it came from.
         let peek =
             (self.peek.clone()).filter(|_| self.shown.is_none() && !super::covered(window, cx));
@@ -284,6 +268,22 @@ fn peek_in(id: WindowId, cx: &App) -> Option<Entity<Peek>> {
     of_id(id, cx)?.read(cx).peek.clone()
 }
 
+/// The item looked at over the page.
+pub(super) fn peeked(id: WindowId, cx: &App) -> Option<EntityId> {
+    let peek = peek_in(id, cx)?;
+    Some(peek.read(cx).stack.last()?.view.entity_id())
+}
+
+/// The sheet and what is chosen for it.
+pub(super) fn sheets(id: WindowId, cx: &App) -> Vec<EntityId> {
+    let Some(float) = of_id(id, cx) else {
+        return vec![];
+    };
+    let float = float.read(cx);
+    let shown = float.shown.iter().map(|(_, view)| view);
+    shown.chain(&float.over).map(AnyView::entity_id).collect()
+}
+
 fn pop_over(window: &mut Window, cx: &mut App) -> bool {
     peek_in(window.window_handle().window_id(), cx)
         .is_some_and(|peek| peek.update(cx, |peek, cx| peek.pop(window, cx)))
@@ -324,6 +324,15 @@ pub(crate) fn sink(window: &Window, cx: &mut App) {
     set(None, window, cx);
 }
 
+/// Takes the sheet `view` away; false when it is not there any more.
+pub(crate) fn sink_it(view: EntityId, window: &Window, cx: &mut App) -> bool {
+    let there = sheets(window.window_handle().window_id(), cx).first() == Some(&view);
+    if there {
+        sink(window, cx);
+    }
+    there
+}
+
 /// Shows `view` over the sheet that asks for it, which stays as it is.
 pub(crate) fn float_over(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) {
     close_others(cx);
@@ -351,6 +360,15 @@ pub(crate) fn clear(window: &Window, cx: &mut App) {
 
 pub(crate) fn afloat(window: &Window, cx: &App) -> Option<&'static str> {
     Some(of(window, cx)?.read(cx).shown.as_ref()?.0)
+}
+
+/// Whether the sheet `name` stands in some window.
+pub(crate) fn is_afloat(name: &str, cx: &App) -> bool {
+    let mut floats = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| of_id(w.window_id(), cx));
+    floats.any(|float| float.read(cx).shown.as_ref().is_some_and(|s| s.0 == name))
 }
 
 fn is_covered(cx: &App) -> bool {

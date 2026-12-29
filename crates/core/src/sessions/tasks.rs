@@ -100,6 +100,9 @@ pub struct Task {
     pub at_once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// Of the call that made it, so a repeated one finds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
 }
 
 impl Task {
@@ -165,6 +168,17 @@ pub struct Run {
     /// Words for the worker it has not read yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+impl Run {
+    /// Takes out the notes that its worker has.
+    pub fn told(&mut self, notes: &[String]) {
+        for note in notes {
+            if let Some(at) = self.notes.iter().position(|n| n == note) {
+                self.notes.remove(at);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,7 +256,7 @@ impl List {
     /// The list as its lead reads it, without what only the runner needs.
     pub fn for_lead(mut self) -> Self {
         for task in &mut self.tasks {
-            (task.run, task.at_once) = (None, false);
+            (task.run, task.at_once, task.receipt) = (None, false, None);
         }
         (self.lead, self.told_idle) = (None, false);
         self.news.clear();
@@ -295,7 +309,9 @@ pub fn all(core: &AppState, workspace: &str) -> Result<BTreeMap<String, List>> {
             continue;
         };
         match read(&dir.join(FILE)) {
-            Ok(list) if !list.tasks.is_empty() || !list.decided.is_empty() => {
+            Ok(list)
+                if !(list.tasks.is_empty() && list.decided.is_empty() && list.over.is_empty()) =>
+            {
                 all.insert(id.to_owned(), list);
             }
             Ok(_) => {}

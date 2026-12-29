@@ -43,6 +43,7 @@ everywhere!(git_runs_no_more_often_than_it_has_to, |place| {
     });
 });
 
+/// The words of a poll that finds nothing cost the server less often.
 #[test]
 fn home_asks_quiet_repositories_every_five_minutes() {
     let mut of = None;
@@ -55,44 +56,27 @@ fn home_asks_quiet_repositories_every_five_minutes() {
         of = Some(forge);
     });
     let forge = of.unwrap();
-    let (gitlab, github) = ("/gitlab/api/graphql", "/ghe/api/graphql");
-    me.sees("Add feature");
-    me.comes_to("github asked once", |_| {
-        forge.requests().iter().any(|r| r.path == github)
-    });
-    me.stands_still();
-
-    let asks = |from: usize, path: &str| {
-        forge.requests()[from..]
-            .iter()
-            .filter(|r| r.path == path)
-            .count()
+    let asked = |path: &str| {
+        let all = forge.requests();
+        all.iter().filter(|r| r.path == path).count()
     };
-    let start = forge.requests().len();
+    let (busy, quiet) = ("/gitlab/api/graphql", "/ghe/api/graphql");
+    me.sees("Add feature");
+    me.comes_to("the quiet one is not asked", |_| asked(quiet) > 0);
+    me.stands_still();
+    let (first, before) = (asked(busy), asked(quiet));
     for minute in 1..=4 {
         me.waits(60);
-        me.comes_to("waiting review polls every minute", |_| {
-            asks(start, gitlab) >= minute
-        });
+        me.comes_to("no poll in a minute", |_| asked(busy) >= first + minute);
     }
     me.stands_still();
-    assert_eq!(
-        asks(start, github),
-        0,
-        "quiet repository polled before 5 minutes: {:?}",
-        &forge.requests()[start..]
-    );
-
+    assert_eq!(asked(quiet), before);
     me.waits(61);
-    me.comes_to("quiet repository polls at 5 minutes", |_| {
-        asks(start, github) >= 1
-    });
+    me.comes_to("no poll in five minutes", |_| asked(quiet) > before);
 
     me.goes_to("History");
     me.waits(31);
-    let reopen = forge.requests().len();
+    let before = asked(quiet);
     me.goes_to("Home");
-    me.comes_to("reopening Home asks both repositories at once", |_| {
-        asks(reopen, gitlab) >= 1 && asks(reopen, github) >= 1
-    });
+    me.comes_to("Home shows what is old", |_| asked(quiet) > before);
 }

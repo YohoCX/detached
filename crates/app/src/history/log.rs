@@ -14,14 +14,7 @@ use gpui_kit::{
 mod acts;
 mod filters;
 mod rows;
-#[cfg(test)]
-mod tests;
 mod view;
-
-#[cfg(test)]
-thread_local! {
-    pub(super) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 use filters::{FIELDS, Filters, LogFilters, PATH};
 
@@ -84,8 +77,6 @@ pub struct Log {
     spot: Spot,
     /// The list's width, which decides whether rows show the author.
     width: Pixels,
-    /// The list's height, for Page Up and Page Down.
-    height: Pixels,
     /// The whole log's width: a narrow one stacks its parts.
     room: Pixels,
     filters: Filters,
@@ -193,7 +184,6 @@ impl Log {
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
             width: px(0.),
-            height: px(0.),
             room: px(0.),
             filters: Filters::default(),
             own: repo.map(|repo| Filters {
@@ -401,8 +391,6 @@ impl Log {
     }
 
     fn index(&self, sha: &str) -> Option<usize> {
-        #[cfg(test)]
-        SCANS.with(|n| n.set(n.get() + 1));
         self.rows.iter().position(|r| r.sha == sha)
     }
 
@@ -411,24 +399,8 @@ impl Log {
         self.cursor = self.anchor.clone();
     }
 
-    fn at(&self, mark: &(usize, String)) -> usize {
-        if self.rows.get(mark.0).is_some_and(|r| r.sha == mark.1) {
-            return mark.0;
-        }
-        self.index(&mark.1).unwrap_or(mark.0)
-    }
-
     fn anchor(&self) -> usize {
-        self.at(&self.anchor)
-    }
-
-    fn cursor(&self) -> usize {
-        self.at(&self.cursor)
-    }
-
-    pub(super) fn page(&self) -> usize {
-        let rows = (self.height / kit::tokens::height::row()).floor() as usize;
-        rows.saturating_sub(1).max(1)
+        self.index(&self.anchor.1).unwrap_or(self.anchor.0)
     }
 
     pub(super) fn select_path(
@@ -495,30 +467,23 @@ impl Log {
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
-    fn move_by(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+    /// Up or down from the cursor, or row 0 when nothing is selected.
+    fn step(&mut self, down: bool, extends: bool, cx: &mut Context<Self>) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
-        let to = match self.sel.is_empty() {
-            true => 0,
-            false => self
-                .cursor()
-                .min(last)
-                .saturating_add_signed(delta)
-                .min(last),
-        };
-        self.move_to(to, extend, cx);
-    }
-
-    fn move_to(&mut self, to: usize, extend: bool, cx: &mut Context<Self>) {
-        let Some(last) = self.rows.len().checked_sub(1) else {
-            return;
-        };
-        let how = match extend && !self.sel.is_empty() {
+        let at = self.index(&self.cursor.1).unwrap_or(self.cursor.0);
+        let i = match (self.sel.is_empty(), down) {
+            (true, _) => 0,
+            (false, true) => at + 1,
+            (false, false) => at.saturating_sub(1),
+        }
+        .min(last);
+        let how = match extends && !self.sel.is_empty() {
             true => Pick::Range,
             false => Pick::One,
         };
-        self.choose(to.min(last), how, false, cx);
+        self.choose(i, how, false, cx);
     }
 
     fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {

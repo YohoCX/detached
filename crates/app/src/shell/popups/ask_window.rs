@@ -49,11 +49,15 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<AnyWindowHandl
         display_id: display.map(|d| d.id()),
         ..WindowOptions::default()
     };
+    // Of the kit, for Tab to go round in it.
     let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            let waiting = cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify());
+            let waiting = cx.observe(&Waiting::global(cx), |this: &mut AskWindow, _, cx| {
+                this.picks.retain_waiting(cx);
+                cx.notify();
+            });
             AskWindow {
                 picks: AskPicks::with_digits(),
                 shown: key,
@@ -79,7 +83,7 @@ impl AskWindow {
         }
         let (asks, at) = self.asks(cx);
         if let Some(What::Entry(entry)) = asks.get(at).map(|need| &need.what)
-            && self.picks.digit(entry, event, window, cx)
+            && self.picks.digit(entry, event, cx)
         {
             cx.notify();
         }
@@ -130,10 +134,7 @@ impl AskWindow {
 }
 
 impl Render for AskWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.picks.retain_waiting(window, cx) {
-            window.focus(&self.focus, cx);
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (asks, at) = self.asks(cx);
         let body = asks.get(at).and_then(|need| {
             let What::Entry(entry) = &need.what else {
@@ -144,15 +145,7 @@ impl Render for AskWindow {
             let head = self.head(need, (at, asks.len()), next, cx);
             let id = SharedString::from(need.key.clone());
             let picks = &self.picks;
-            let card = chat::ask_card(
-                ("ask.window", 0),
-                id,
-                entry,
-                picks,
-                |v| &mut v.picks,
-                window,
-                cx,
-            )?;
+            let card = chat::ask_card(("ask.window", 0), id, entry, picks, |v| &mut v.picks, cx)?;
             Some((head, card))
         });
         let shown = body.map(|(head, card)| {

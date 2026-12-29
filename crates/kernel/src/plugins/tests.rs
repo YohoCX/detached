@@ -914,12 +914,16 @@ fn cancelling_a_catalog_install_op_stops_the_download_and_cleans_up(cx: &mut Tes
     drop(release);
     let core = cx.read(|cx| crate::core(cx).clone());
     assert!(plugins::list(&core, None).unwrap().is_empty());
-    let left: Vec<_> = fs::read_dir(core.data_dir.join("plugins"))
+    let mut left: Vec<_> = fs::read_dir(core.data_dir.join("plugins"))
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(left, ["catalog.json"]);
+    left.sort();
+    assert_eq!(
+        left,
+        [".catalog.lock", "catalog.json", "catalog.json.minisig"]
+    );
 }
 
 #[gpui::test]

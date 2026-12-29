@@ -3,6 +3,7 @@
 use detached_core::sessions::tasks::State;
 
 use crate::common;
+use crate::common::mission::topic;
 use crate::hand::{Look, Person, Place, everywhere};
 
 fn with_keys(keys: &str) -> Person {
@@ -175,108 +176,105 @@ fn a_letter_of_ones_own_stays_a_letter_where_one_writes() {
 
 #[test]
 fn a_shortcut_is_saved_and_cleared_with_the_keyboard() {
+    let keys = |look: &Look, is: fn(&str) -> bool| {
+        let mut rows = look.things.iter();
+        rows.any(|e| e.label() == Some("Go to file") && e.description().is_some_and(is))
+    };
     let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
     me.opens_settings("General", "Keys");
     me.press("Go to file");
     me.key("ctrl-f12");
     me.key("tab");
     me.key("enter");
-    me.sees_no("No keys");
     me.sees("Reset");
-    me.comes_to("the recorded key is not in the list", |l| {
-        l.things.iter().any(|e| {
-            e.label() == Some("Go to file")
-                && e.description()
-                    .is_some_and(|d| d.to_ascii_lowercase().contains("f12"))
-        })
+    me.comes_to("the new keys are not kept", |l| {
+        keys(l, |k| k.contains("f12"))
     });
     me.press("Go to file");
     me.key("tab");
     me.key("escape");
     me.sees_no("No keys");
-    me.sees("Go to file");
-    me.press("Go to file");
-    me.key("tab");
-    me.key("enter");
-    me.sees_no("No keys");
-    me.comes_to("the shortcut was not cleared", |l| {
-        l.things
-            .iter()
-            .any(|e| e.label() == Some("Go to file") && e.description() == Some(""))
+    me.comes_to("Escape changed the keys", |l| {
+        keys(l, |k| k.contains("f12"))
     });
+    me.press("Go to file");
+    me.press("No keys");
+    me.comes_to("the keys are still there", |l| keys(l, str::is_empty));
 }
 
 #[test]
-fn mission_tasks_are_walked_and_escaped_with_the_keyboard() {
+fn tasks_are_moved_and_a_new_one_is_left_with_the_keyboard() {
     let mut of = None;
     let me = &mut Person::at(Place::Here, |sb| {
-        let t = common::mission::topic(sb, &["api"]);
-        t.add_task(sb, "First task", State::Later);
-        t.add_task(sb, "Second task", State::Later);
-        of = Some(t);
+        let topic = topic(sb, &["api"]);
+        topic.add_task(sb, "First task", State::Later);
+        topic.add_task(sb, "Second task", State::Later);
+        of = Some(topic);
     });
     me.press("Retry payments");
     me.shows_the_panel();
-    me.sees("First task");
-    me.sees("Second task");
     me.press("Add a task");
     me.types("Draft task");
     me.key("escape");
-    me.comes_to("escape did not close the task field", |l| {
-        !l.things.iter().any(|e| e.label() == Some("A task"))
-    });
-    me.sees_no("Draft task");
+    me.stands_still();
+    me.finds_written("Draft task");
     me.press("First task");
     me.key("down");
     me.key("shift-f10");
-    me.sees("Move up");
-    me.sees("It is done");
     me.press_item("Move up");
     me.sees_over("Second task", "First task");
     me.press("Second task");
-    me.key("tab");
-    me.comes_to("task action is not reachable by keyboard", |l| {
-        l.called("Start now")
-            .iter()
-            .any(|e| e.focused() == Some(true))
-    });
-    me.key("tab");
-    me.comes_to("task menu button is not reachable by keyboard", |l| {
-        l.called("More").iter().any(|e| e.focused() == Some(true))
-    });
+    me.walks_to("tab", "Start now");
     me.drags_to("Second task", "First task");
     me.sees_over("First task", "Second task");
 }
 
 #[test]
-fn letters_reach_the_mission_title_and_composer() {
+fn letters_reach_the_name_of_the_mission_and_the_message() {
     let me = &mut Person::at(Place::Here, |sb| {
-        let t = common::mission::topic(sb, &["api"]);
-        t.add_task(sb, "First task", State::Later);
+        topic(sb, &["api"]).add_task(sb, "First task", State::Later);
     });
     me.press("Retry payments");
     me.shows_the_panel();
-    me.key("secondary-2");
-    me.press("First task");
-    me.key("f");
-    let look = me.stands_still();
-    let title = letters(&look, "Retry payments").expect("mission title has no hint");
-    assert!(letters(&look, "Message").is_some(), "composer has no hint");
-    for letter in title.chars() {
-        me.key(&letter.to_string());
+    for (name, field) in [
+        ("Retry payments", "Name of the mission"),
+        ("Message", "Message"),
+    ] {
+        me.press("First task");
+        me.key("f");
+        let look = me.stands_still();
+        let code = letters(&look, name).unwrap_or_else(|| panic!("no letters at {name}"));
+        code.chars().for_each(|c| me.key(&c.to_string()));
+        me.comes_to(field, |l| {
+            let mut fields = l.things.iter().filter(|e| e.label() == Some(field));
+            fields.any(|e| e.focused() == Some(true))
+        });
+        me.key("escape");
     }
-    me.comes_to("mission title hint did not start renaming", |l| {
-        l.things
-            .iter()
-            .any(|e| e.label() == Some("Name of the mission") && e.focused() == Some(true))
-    });
+}
+
+#[test]
+fn a_shortcut_for_council_survives_startup_migration() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| of = Some(topic(sb, &["api"])));
+    let _topic = of;
+    me.opens_settings("General", "Keys");
+    me.press("Council");
+    me.key("ctrl-f12");
+    me.press("Save");
+    me.sees("Reset");
     me.key("escape");
-    me.key("f");
+    let next = me.closes();
+    me.sb.state.run_startup_chores();
+    me.opens(next);
+    me.press("Retry payments");
+    me.sees("retry.rs");
+    me.key("ctrl-f12");
     let look = me.stands_still();
-    let box_hint = letters(&look, "Message").expect("composer has no hint");
-    for letter in box_hint.chars() {
-        me.key(&letter.to_string());
-    }
-    me.types("hello");
-    me.finds_written("hello");
+    assert_eq!(
+        look.called("Statistics of roles").len(),
+        1,
+        "Council shortcut should open Council{}",
+        look.describe()
+    );
 }

@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::common;
 use crate::common::mission::topic;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Person, Place, everywhere, no_free_thread};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(work_begins_on_a_branch_of_ones_own_choice, |place| {
@@ -200,6 +200,7 @@ everywhere!(
         // What another mission has merged there.
         me.sb
             .commit(&repos[2], "other.txt", "other", "Another mission");
+        me.sees("main, 1 to push");
         me.press("Merge");
         me.sees("Merge into the main branch of api, ui?");
         me.press("Not now");
@@ -489,27 +490,73 @@ everywhere!(
     }
 );
 
-everywhere!(enter_in_the_branch_field_confirms_a_valid_name, |place| {
+everywhere!(enter_closes_the_sheet_of_a_branch_that_can_be, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
     me.press("New branch from main");
-    me.sees("Branch of the new mission");
     me.types("two words");
-    me.key("enter");
     me.sees("Git takes no spaces");
-    me.sees("Branch of the new mission");
     me.key("enter");
     me.stands_still();
     me.sees("Branch of the new mission");
     me.key("secondary-a");
     me.types("fix/search");
+    me.sees_no("Git takes no spaces");
     me.key("enter");
     me.sees_no("Branch of the new mission");
     me.sees("fix/search from main");
-    me.press("fix/search from main");
-    me.sees("Branch of the new mission");
-    me.key("secondary-a");
-    me.key("backspace");
-    me.key("enter");
-    me.sees_no("Branch of the new mission");
-    me.sees("New branch from main");
+});
+
+everywhere!(
+    a_mission_with_an_unreadable_repository_is_not_ready,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+            let index = sb.git(&topic.trees[1], &at);
+            let whole = fs::read(&index).unwrap();
+            fs::write(&index, "no index").unwrap();
+            of = Some((topic, index, whole));
+        });
+        let (_topic, index, whole) = of.unwrap();
+        me.sees("1/2 checked · Unavailable");
+        assert_eq!(me.stands_still().times("Ready to ship"), 0);
+        fs::write(index, whole).unwrap();
+        me.sees("Ready to ship");
+    }
+);
+
+#[test]
+fn work_that_waits_for_the_agents_is_given_back() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let next = me.closes();
+    let mut busy = None;
+    me.opens_and(next, |cx| busy = Some(no_free_thread(cx)));
+    me.key("secondary-n");
+    me.types("Refund\nfake: say Refunds wait");
+    me.press("Start");
+    me.press("Starting");
+    me.types(", then stop");
+    me.finds_written("Refunds wait, then stop");
+    me.press("Start");
+    drop(busy);
+    me.hears("Refunds wait, then stop");
+}
+
+everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
+    let words = "Mend it\nfake: say Working; wait gate";
+    let me = &mut begins_to(place, words, "{}");
+    me.hears("Working");
+    me.goes_to("Home");
+    me.sees("Working now");
+    let edge = me.line("menu.edge").at.left();
+    me.comes_to("its time is not told", |look| {
+        let rows = look.called("Mend it").into_iter();
+        let mut on_home = rows.filter(|e| e.bounds().left() > edge);
+        on_home.any(|e| {
+            let words = look.words(e);
+            let mut last = words.split_whitespace().filter_map(|w| w.strip_suffix('s'));
+            last.any(|n| n.parse::<u32>().is_ok())
+        })
+    });
 });

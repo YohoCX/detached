@@ -306,72 +306,33 @@ everywhere!(a_repository_without_commits_or_a_page_says_so, |place| {
 });
 
 #[test]
-fn commits_are_ranged_and_jumped_with_the_keyboard() {
+fn commits_are_ranged_with_the_keyboard() {
     let me = &mut Person::at(Place::Here, |sb| {
-        let api = sb.path("repos/api");
-        std::fs::create_dir(&api).unwrap();
-        sb.git(&api, &["init", "-q"]);
-        let mut all = String::new();
-        for n in 1..=40 {
-            let who = "committer Ann <ann@example.com>";
-            let at = 1_700_000_000 + n;
-            let says = format!("data <<END\nStep {n}\nEND\n\n");
-            write!(all, "commit refs/heads/main\n{who} {at} +0000\n{says}").unwrap();
+        let api = common::pushed(sb, "api");
+        for n in 1..=3 {
+            sb.commit(&api, "a.txt", &n.to_string(), &format!("Step {n}"));
         }
-        let mut git = Command::new(sb.state.env().git);
-        let git = git.args(["fast-import", "--quiet"]).current_dir(&api);
-        let mut git = git.stdin(Stdio::piped()).spawn().unwrap();
-        git.stdin.take().unwrap().write_all(all.as_bytes()).unwrap();
-        assert!(git.wait().unwrap().success());
     });
     let picked = |look: &Look| {
         let some = look.things.iter().filter(|e| e.selected() == Some(true));
-        let some = some.filter(|e| e.visible()).filter_map(|e| e.label());
-        some.filter(|l| l.starts_with("Step"))
-            .map(String::from)
-            .collect::<Vec<_>>()
+        let some = some
+            .filter_map(|e| e.label())
+            .filter(|l| l.starts_with("Step"));
+        some.map(String::from).collect::<Vec<_>>()
     };
     me.goes_to("Repositories");
     me.press("api");
     me.press_tab("Log");
-    me.sees("40 commits");
-    me.sizes(1200., 600.);
-    me.press("Step 40");
-    me.key("shift-down");
-    me.comes_to("Shift+Down did not widen the range", |l| {
-        picked(l) == ["Step 40", "Step 39"]
-    });
-    me.sees(" → ");
-    me.key("shift-down");
-    me.comes_to("second Shift+Down did not widen the range", |l| {
-        picked(l) == ["Step 40", "Step 39", "Step 38"]
-    });
-    me.key("shift-up");
-    me.comes_to("Shift+Up did not narrow the range", |l| {
-        picked(l) == ["Step 40", "Step 39"]
-    });
-    me.key("end");
-    me.comes_to("End did not jump to the last commit", |l| {
-        picked(l) == ["Step 1"]
-    });
-    me.key("home");
-    me.comes_to("Home did not jump to the first commit", |l| {
-        picked(l) == ["Step 40"]
-    });
-    me.key("pagedown");
-    me.comes_to("PageDown did not jump past the next commit", |l| {
-        picked(l)
-            .first()
-            .and_then(|s| s.strip_prefix("Step ")?.parse::<u32>().ok())
-            .is_some_and(|n| n < 38)
-    });
-    me.key("pageup");
-    me.comes_to("PageUp did not jump back to the top", |l| {
-        picked(l) == ["Step 40"]
-    });
-    me.key("shift-end");
-    me.comes_to("Shift+End did not extend to the last commit", |l| {
-        let sel = picked(l);
-        sel.len() > 2 && sel.last().map(String::as_str) == Some("Step 1")
-    });
+    me.press("Step 3");
+    for (key, all) in [
+        ("shift-down", &["Step 3", "Step 2"][..]),
+        ("shift-down", &["Step 3", "Step 2", "Step 1"]),
+        ("shift-up", &["Step 3", "Step 2"]),
+        ("down", &["Step 1"]),
+    ] {
+        me.key(key);
+        me.comes_to(&format!("{key} does not pick {all:?}"), |l| {
+            picked(l) == all
+        });
+    }
 }

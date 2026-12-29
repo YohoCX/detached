@@ -1,7 +1,6 @@
 //! Finding words in a text: a bar over its corner, the keys, and the search off the UI thread.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, EntityId, FocusHandle,
@@ -25,8 +24,6 @@ actions!(kit_find, [Next, Previous]);
 pub(crate) const AROUND: usize = 3;
 
 const CONTEXT: &str = "KitFind";
-/// Observer-driven re-searches coalesce while text streams.
-const RECHECK: Duration = Duration::from_millis(250);
 
 pub(crate) fn init(cx: &mut App) {
     let on = Some(CONTEXT);
@@ -49,11 +46,7 @@ pub trait Searched: Focusable + Sized {
     type Place: Clone + Send + 'static;
 
     fn searched(&self, cx: &App) -> Self::Text;
-    /// Updates `prev` with the current text; default rebuilds it whole.
-    fn refresh_searched(&self, _prev: &Self::Text, cx: &App) -> Self::Text {
-        self.searched(cx)
-    }
-    /// Cheap check before building `searched`: whether `text` still matches `self`.
+    /// Whether `text` is still what is said, told without building it anew.
     fn is_current(&self, text: &Self::Text, cx: &App) -> bool;
     /// Every place of `words`, in order. It may take long.
     fn places(text: &Self::Text, words: &Regex) -> Vec<Self::Place>;
@@ -76,9 +69,6 @@ pub struct Find<S: Searched> {
     /// None while nothing is looked for.
     places: Option<Rc<Vec<S::Place>>>,
     at: usize,
-    rechecked_at: Option<Instant>,
-    recheck_pending: bool,
-    _recheck: Task<()>,
     _search: Task<()>,
     _watch: [Subscription; 2],
 }
@@ -92,8 +82,9 @@ impl<S: Searched> Find<S> {
             _ => {}
         });
         let changed = cx.observe(state, |find, _, cx| {
-            if find.is_open && !find.is_current(cx) && find.pattern(cx).is_some() {
-                find.recheck(cx);
+            // A search that runs looks at this itself when it ends.
+            if find.is_open && !find.is_searching && find.places.is_some() && !find.is_current(cx) {
+                find.search(false, cx);
             }
         });
         Self {
@@ -105,9 +96,6 @@ impl<S: Searched> Find<S> {
             is_searching: false,
             places: None,
             at: 0,
-            rechecked_at: None,
-            recheck_pending: false,
-            _recheck: Task::ready(()),
             _search: Task::ready(()),
             _watch: [typed, changed],
         }
@@ -131,7 +119,7 @@ impl<S: Searched> Find<S> {
     /// The same, unless the text has changed since they were found.
     pub fn fresh(&self, cx: &App) -> Option<(&Rc<Vec<S::Place>>, usize)> {
         self.found()
-            .filter(|_| self.is_current(cx) && !self.is_searching)
+            .filter(|_| !self.is_searching && self.is_current(cx))
     }
 
     pub fn present(&self, cx: &App) -> Option<S::Place> {
@@ -173,80 +161,29 @@ impl<S: Searched> Find<S> {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_open = false;
-        self.is_searching = false;
-        self.rechecked_at = None;
-        self.recheck_pending = false;
-        self._recheck = Task::ready(());
-        self._search = Task::ready(());
         self.state.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
-    fn recheck(&mut self, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        let wait = self
-            .rechecked_at
-            .map(|at| RECHECK.saturating_sub(now.saturating_duration_since(at)))
-            .unwrap_or_default();
-        if wait.is_zero() {
-            self.run_search(false, cx);
-            self.rechecked_at = Some(now);
-            return;
-        }
-        if self.recheck_pending {
-            return;
-        }
-        self.recheck_pending = true;
-        self._recheck = cx.spawn(async move |find, cx| {
-            cx.background_executor().timer(wait).await;
-            let _ = find.update(cx, |find, cx| {
-                find.recheck_pending = false;
-                if find.is_open && !find.is_current(cx) && find.pattern(cx).is_some() {
-                    find.run_search(false, cx);
-                    find.rechecked_at = Some(cx.background_executor().now());
-                }
-            });
-        });
-    }
-
     /// Looks through the text again, and then goes to the nearest place if `goes`.
     pub fn search(&mut self, goes: bool, cx: &mut Context<Self>) {
-        self.rechecked_at = None;
-        self.run_search(goes, cx);
-    }
-
-    fn run_search(&mut self, goes: bool, cx: &mut Context<Self>) {
-        self.recheck_pending = false;
-        self._recheck = Task::ready(());
+        let text = self.state.read(cx).searched(cx);
+        self.text = Some(text.clone());
+        cx.notify();
         let pattern = self.pattern(cx);
         self.is_searching = pattern.is_some();
         let Some(pattern) = pattern else {
             self.places = None;
             self._search = Task::ready(());
-            cx.notify();
             return;
         };
-        let current = self
-            .text
-            .as_ref()
-            .filter(|prev| self.state.read(cx).is_current(prev, cx))
-            .cloned();
-        let text = match current {
-            Some(text) => text,
-            None => {
-                let text = match &self.text {
-                    Some(prev) => self.state.read(cx).refresh_searched(prev, cx),
-                    None => self.state.read(cx).searched(cx),
-                };
-                self.text = Some(text.clone());
-                text
-            }
-        };
-        cx.notify();
         let places = cx.background_spawn(async move { S::places(&text, &pattern) });
         self._search = cx.spawn(async move |find, cx| {
             let places = places.await;
             let _ = find.update(cx, |find, cx| {
+                if !find.is_current(cx) {
+                    return find.search(goes, cx);
+                }
                 let near = find.nearest(&places, false, cx);
                 find.is_searching = false;
                 find.places = Some(places.into());
@@ -467,6 +404,7 @@ pub fn find_bar(
     panel(cx)
         .occlude()
         .w(width::find())
+        .max_w_full()
         .p(space::XS)
         .rounded(radius::CARD)
         .child(column().gap(space::XS).child(line).children(under))
@@ -490,15 +428,14 @@ pub fn over_corner(bar: impl IntoElement, cx: &App) -> Div {
 mod tests {
     use std::cell::Cell;
 
-    use gpui_kit::{Render, TestAppContext, VisualTestContext, WindowOptions};
+    use gpui_kit::{TestAppContext, VisualTestContext};
 
     use super::*;
 
     struct Doc {
         focus: FocusHandle,
-        rev: usize,
-        text: String,
-        builds: Rc<Cell<usize>>,
+        text: Rc<str>,
+        builds: Cell<usize>,
     }
 
     impl Focusable for Doc {
@@ -508,146 +445,63 @@ mod tests {
     }
 
     impl Searched for Doc {
-        type Text = (usize, String);
+        type Text = std::sync::Arc<str>;
         type Place = usize;
 
         fn searched(&self, _: &App) -> Self::Text {
             self.builds.set(self.builds.get() + 1);
-            (self.rev, self.text.clone())
+            (&*self.text).into()
         }
 
         fn is_current(&self, text: &Self::Text, _: &App) -> bool {
-            text.0 == self.rev
+            **text == *self.text
         }
 
-        fn places(text: &Self::Text, words: &Regex) -> Vec<Self::Place> {
-            words.find_iter(&text.1).map(|m| m.start()).collect()
+        fn places(text: &Self::Text, words: &Regex) -> Vec<usize> {
+            words.find_iter(text).map(|m| m.start()).collect()
         }
 
         fn selected_words(&self, _: &App) -> String {
             String::new()
         }
 
-        fn is_ahead(&self, _: &Self::Place, _: Option<&Self::Place>, _: bool) -> bool {
+        fn is_ahead(&self, _: &usize, _: Option<&usize>, _: bool) -> bool {
             true
         }
 
-        fn go_to(&mut self, _: &Self::Place, _: &mut Context<Self>) {}
-    }
-
-    struct Host(Entity<Find<Doc>>);
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
+        fn go_to(&mut self, _: &usize, _: &mut Context<Self>) {}
     }
 
     #[gpui_kit::test]
-    fn unchanged_text_is_not_rebuilt_for_find(cx: &mut TestAppContext) {
-        cx.update(crate::stage::dress);
-        let builds = Rc::new(Cell::new(0usize));
+    fn a_text_is_built_once_for_each_change_and_what_comes_is_found(cx: &mut TestAppContext) {
         let doc = cx.new(|cx| Doc {
             focus: cx.focus_handle(),
-            rev: 1,
             text: "one two one".into(),
-            builds: builds.clone(),
+            builds: Cell::new(0),
         });
-        let doc_ref = doc.clone();
-        let window = cx.update(|cx| {
-            cx.open_window(WindowOptions::default(), |window, cx| {
-                let find = cx.new(|cx| Find::new(&doc_ref, window, cx));
-                cx.new(|_| Host(find))
-            })
-            .unwrap()
+        let mut found = None;
+        let mut cx = crate::stage::stage(cx, |_, _| div());
+        cx.update(|window, cx| {
+            let find = cx.new(|cx| Find::new(&doc, window, cx));
+            find.update(cx, |f, cx| f.show(Some("one".into()), window, cx));
+            found = Some(find);
         });
-        let host = window.root(cx).unwrap();
-        let find = cx.read(|cx| host.read(cx).0.clone());
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.update(|window, cx| find.update(cx, |f, cx| f.show(Some("one".into()), window, cx)));
-        cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, cx| find.read(cx).fresh(cx).unwrap().0.len()),
-            2
-        );
-
-        builds.set(0);
-        assert_eq!(
-            cx.update(|_, cx| find.read(cx).fresh(cx).unwrap().0.len()),
-            2
-        );
-        assert_eq!(builds.get(), 0, "fresh() rebuilt unchanged text");
-
-        cx.update(|_, cx| doc.update(cx, |_, cx| cx.notify()));
-        cx.run_until_parked();
-        assert_eq!(builds.get(), 0, "observer rebuilt unchanged text");
-
-        cx.update(|window, cx| find.update(cx, |f, cx| f.show(Some("two".into()), window, cx)));
-        cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, cx| find.read(cx).fresh(cx).unwrap().0.len()),
-            1
-        );
-        assert_eq!(builds.get(), 0, "query change rebuilt unchanged text");
-
-        cx.update(|_, cx| {
-            doc.update(cx, |d, cx| {
-                d.rev = 2;
-                d.text.push_str(" two");
+        let find = found.unwrap();
+        let finds = |cx: &mut VisualTestContext, text: Option<&str>, count, builds| {
+            doc.update(cx, |doc, cx| {
+                doc.text = text.map_or(doc.text.clone(), Into::into);
                 cx.notify();
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, cx| find.read(cx).fresh(cx).unwrap().0.len()),
-            2
-        );
-        assert_eq!(builds.get(), 1, "document change should rebuild text once");
-
-        // Rapid streaming bursts coalesce behind RECHECK and flush on the trailing edge.
-        for rev in 3..=7 {
-            cx.update(|_, cx| {
-                doc.update(cx, |d, cx| {
-                    d.rev = rev;
-                    d.text.push_str(" two");
-                    cx.notify();
-                });
             });
             cx.run_until_parked();
-        }
-        assert_eq!(
-            builds.get(),
-            1,
-            "streaming burst should throttle re-searches"
-        );
-        cx.executor().advance_clock(RECHECK);
+            for _ in 0..3 {
+                let fresh = cx.read(|cx| find.read(cx).fresh(cx).map(|(all, _)| all.len()));
+                assert_eq!(fresh, Some(count));
+            }
+            assert_eq!(cx.read(|cx| doc.read(cx).builds.take()), builds);
+        };
         cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, cx| find.read(cx).fresh(cx).unwrap().0.len()),
-            7
-        );
-        assert_eq!(
-            builds.get(),
-            2,
-            "trailing throttle should catch final state"
-        );
-
-        // Empty query never builds searched() even as the document changes.
-        builds.set(0);
-        cx.update(|window, cx| find.update(cx, |f, cx| f.show(Some(String::new()), window, cx)));
-        cx.update(|_, cx| {
-            doc.update(cx, |d, cx| {
-                d.rev = 8;
-                d.text.push_str(" two");
-                cx.notify();
-            });
-        });
-        cx.executor().advance_clock(RECHECK);
-        cx.run_until_parked();
-        assert_eq!(
-            builds.get(),
-            0,
-            "empty find query should not build searched text"
-        );
+        cx.read(|cx| doc.read(cx).builds.take());
+        finds(&mut cx, None, 2, 0);
+        finds(&mut cx, Some("one two one one"), 3, 1);
     }
 }

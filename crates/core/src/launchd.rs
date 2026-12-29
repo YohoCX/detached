@@ -12,6 +12,11 @@ use tempfile::NamedTempFile;
 
 const LABEL: &str = "com.w-devs.detached.host";
 
+/// The host's job as launchctl names it.
+pub(crate) fn job() -> String {
+    format!("gui/{}/{LABEL}", os::uid())
+}
+
 fn login_file() -> Result<PathBuf> {
     let home = std::env::home_dir().ok_or_else(|| Error::Other("No home directory.".into()))?;
     Ok(home

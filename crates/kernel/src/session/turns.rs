@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::mem::take;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -53,7 +54,11 @@ impl Session {
             return cx.notify();
         }
         if self.open.is_none() || self.state != State::Idle {
-            let _ = self.return_prompt(submission);
+            self.give_back(submission);
+            return cx.notify();
+        }
+        if self.restores() {
+            self.queue.push_back(submission);
             return cx.notify();
         }
         let own = submission.prompt.text.starts_with('/') && !self.renewal.leaves;
@@ -64,7 +69,11 @@ impl Session {
             inbox::user_turn(cx, id);
         }
         self.retries = 0;
-        let submission = submission.given_after(&self.items);
+        if let Some(given) = self.given.take() {
+            self.queue.push_front(submission);
+            return self.give(given, cx);
+        }
+        let submission = self.to_give(submission);
         self.record_prompt(&submission, self.items.len());
         self.give(submission, cx);
     }
@@ -78,7 +87,7 @@ impl Session {
     /// Whether the agent has its last prompt: it said or did something since, or ended its turn.
     pub(crate) fn has_heard(&self) -> bool {
         let since = self.items.iter().rev();
-        let mut since = since.take_while(|i| !matches!(i, Item::User(_)));
+        let mut since = since.take_while(|i| !i.is_user_turn());
         self.state == State::Idle && !self.cancelled
             || since.any(|i| {
                 matches!(
@@ -92,15 +101,22 @@ impl Session {
             })
     }
 
+    /// What a woken turn says does not answer the person's message.
+    pub(super) fn given_is_heard(&mut self) {
+        let given = self.given.take_if(|_| !self.woken);
+        self.heard.extend(given.and_then(|given| given.receipt));
+    }
+
     /// Drops what an agent of an earlier run has heard after all.
     pub(crate) fn forget_heard(&mut self) {
-        let (heard, waits) = std::mem::take(&mut self.queue)
+        let (heard, waits) = take(&mut self.queue)
             .into_iter()
             .partition::<VecDeque<_>, _>(|waits| waits.is_heard(&self.items));
         self.queue = waits;
-        let receipts = heard.into_iter().filter_map(|heard| heard.receipt);
-        self.prompt_states
-            .extend(receipts.map(|id| (id, PromptState::Sent)));
+        for receipt in heard.into_iter().filter_map(|heard| heard.receipt) {
+            self.heard.push(receipt.clone());
+            self.prompt_states.insert(receipt, PromptState::Sent);
+        }
     }
 
     fn record_prompt(&mut self, submission: &Submission, at: usize) {
@@ -159,11 +175,11 @@ impl Session {
         let at = self.items.len();
         // Later stream chunks belong after this prompt, even if they arrive before its receipt.
         self.whole = at;
-        self.steering = self.queue.pop_front().map(|submission| Steering {
-            submission: submission.given_after(&self.items),
+        let next = self.queue.pop_front();
+        self.steering = next.map(|submission| Steering {
+            submission: self.to_give(submission),
             at,
             return_on_rejection: false,
-            returned: VecDeque::new(),
         });
         self.task(cx, async move |this, cx| {
             let outcome = rx.await.unwrap_or(backend::SteerOutcome::Unknown);
@@ -171,16 +187,16 @@ impl Session {
         });
     }
 
-    /// Puts `text` into the running turn of a worker.
-    pub(super) fn steer(&mut self, text: String, cx: &mut Context<Self>) {
-        self.queue.push_back(Prompt::from(text).into());
+    /// Puts `submission` into the running turn of a worker.
+    pub(super) fn steer(&mut self, submission: Submission, cx: &mut Context<Self>) {
+        self.queue.push_back(submission);
         self.steer_next(cx);
     }
 
     fn steered(&mut self, outcome: backend::SteerOutcome, cx: &mut Context<Self>) {
         use backend::SteerOutcome::*;
 
-        let Some(mut pending) = self.steering.take() else {
+        let Some(pending) = self.steering.take() else {
             return;
         };
         let submission = pending.submission;
@@ -189,6 +205,7 @@ impl Session {
                 self.record_prompt(&submission, pending.at.min(self.items.len()));
                 if let Some(id) = submission.receipt {
                     let state = if matches!(outcome, Accepted) {
+                        self.heard.push(id.clone());
                         PromptState::Sent
                     } else {
                         PromptState::Unconfirmed
@@ -206,12 +223,9 @@ impl Session {
                     self.steer_next(cx);
                 }
             }
-            Rejected if pending.return_on_rejection => {
-                pending.returned.push_front(submission);
-            }
+            Rejected if pending.return_on_rejection => self.give_back(submission),
             Rejected => self.queue.push_front(submission),
         }
-        self.return_submissions(pending.returned);
         if self.state == State::Idle && self.resume_at.is_none() {
             self.next_turn(cx);
             self.arm_hibernation(cx);
@@ -352,16 +366,21 @@ impl Session {
             Some(receipt) => {
                 prompt_rows::first(&self.prompt_rows, receipt, user && !prompt.parts.is_empty())
             }
-            None => self.items.iter().rposition(|i| match i {
-                Item::User(t) => user && *t == prompt.text,
-                Item::Attached(_) => !user,
-                _ => false,
-            }),
+            None => {
+                let from = self.history.min(self.items.len());
+                let own = self.items[from..].iter().rposition(|i| match i {
+                    Item::User(t) => user && *t == prompt.text,
+                    Item::Attached(_) => !user,
+                    _ => false,
+                });
+                own.map(|i| from + i)
+            }
         };
         if let Some(i) = at {
             let attached = matches!(self.items.get(i + 1), Some(Item::Attached(_)));
             let count = 1 + usize::from(user && attached);
             self.items.drain(i..i + count);
+            self.whole = self.whole.min(self.items.len());
             self.structure_rev += 1;
             prompt_rows::splice(&mut self.prompt_rows, i, count, 0);
             self.reindex_tools(i);
@@ -384,10 +403,14 @@ impl Session {
             prompt.text.push_str(&words);
         }
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
-            if submission.receipt.is_some() {
+            // After a crash the next agent is given it, and may have it by now.
+            let over =
+                self.cancelled || matches!(self.state, State::Ended(End::Closed | End::Trust));
+            // What the app says by itself was never counted in the chat.
+            if over && submission.given.is_some() {
                 self.retract(&submission);
+                self.give_back(submission);
             }
-            let _ = self.return_prompt(submission);
             return cx.notify();
         };
         let began = cx.background_executor().now();
@@ -440,31 +463,22 @@ impl Session {
                 }
                 self.return_queue();
                 self.fail(format!("The prompt did not reach the agent: {e}"));
-                self.unwake();
+                if self.woken {
+                    self.refund_wake(cx);
+                    return self.wake_cancelled(cx);
+                }
             }
         }
         self.arm_hibernation(cx);
         cx.notify();
     }
 
-    pub(crate) fn return_prompt(&mut self, submission: Submission) -> Option<Prompt> {
+    /// Gives a message the agent has not heard back to who wrote it.
+    pub(crate) fn give_back(&mut self, submission: Submission) {
         match submission.receipt {
-            Some(id) => {
-                self.prompt_states.insert(id, PromptState::Returned);
-                None
-            }
-            None => Some(submission.prompt),
+            Some(id) => _ = self.prompt_states.insert(id, PromptState::Returned),
+            None => self.returned.push(submission),
         }
-    }
-
-    /// Takes the message out for as long as it is edited.
-    pub fn take_queued(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Submission> {
-        let index = self
-            .queue
-            .iter()
-            .position(|submission| submission.queue_key == key)?;
-        cx.notify();
-        self.queue.remove(index)
     }
 
     pub(crate) fn can_reinsert(&self) -> bool {
@@ -497,54 +511,14 @@ impl Session {
         }
     }
 
-    pub(crate) fn reinsert_queued(&mut self, submission: Submission, cx: &mut Context<Self>) {
-        if let Some(receipt) = &submission.receipt {
-            self.prompt_states
-                .insert(receipt.clone(), PromptState::Queued);
-        }
-        let index = self
-            .queue
-            .iter()
-            .position(|p| p.place > submission.place)
-            .unwrap_or(self.queue.len());
-        self.queue.insert(index, submission);
-        self.steer_next(cx);
-        cx.notify();
-    }
-
-    pub(super) fn return_queue(&mut self) {
-        let queued = std::mem::take(&mut self.queue);
-        if let Some(pending) = &mut self.steering {
-            pending.return_on_rejection = true;
-            pending.returned.extend(queued);
-        } else {
-            self.return_submissions(queued);
-        }
-    }
-
     /// Returns what was queued before `ended`; what was said after one saw the end goes out.
     pub(super) fn return_older(&mut self, ended: u64) {
-        let queued = std::mem::take(&mut self.queue).into_iter();
+        let edited = self.editing.take_if(|edited| edited.queue_key >= ended);
+        let queued = take(&mut self.queue).into_iter();
         let (before, after) = queued.partition(|submission| submission.queue_key < ended);
         self.queue = before;
         self.return_queue();
-        self.queue = after;
-    }
-
-    fn return_submissions(&mut self, queued: VecDeque<Submission>) {
-        let all: Vec<_> = queued
-            .into_iter()
-            .filter_map(|p| self.return_prompt(p))
-            .collect();
-        if !all.is_empty() {
-            self.returned = Some(
-                all.iter()
-                    .map(|p| p.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            );
-            self.kept = all.into_iter().flat_map(|p| p.parts).collect();
-        }
+        (self.queue, self.editing) = (after, edited);
     }
 
     /// Cancels the running turn and returns the queued prompts.
@@ -564,6 +538,9 @@ impl Session {
         self.assembly_resume = None;
         self.assembly = None;
         self.return_queue();
+        if self.state != State::Running {
+            self.given = None;
+        }
         self.stop_turn(cx);
         cx.notify();
     }

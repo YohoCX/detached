@@ -31,7 +31,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   closes once the cancelled turn has listed its changes.
 - `answer(id, Answer)`, `answer_questions(id, answers)`, `ask_rule(id)`: permission asks.
 - `set(Setting)`: model, effort or mode; deferred while starting or in woken turns.
-- `restore(id, RestoreAction)`: plan, confirm or cancel going back to before a `Changes` item.
+- `restore(id, RestoreAction)`: plan, confirm or cancel going back to before a `Changes` item; prompts wait meanwhile.
 - State reads: `busy`, `is_working`, `quiet`, `is_waiting`, `is_passive`, `is_mirror`,
   `is_worker`, `restart_due`, `wake_requested`, `option`, `configured_mode`, `limits_settled`.
 - `summary` holds what the lists say of an agent, without its words; a list follows it with
@@ -41,7 +41,7 @@ wakes, and `remote`, which mirrors sessions to clients. Callees: `core::backend`
   without start snapshots, so actions, Stop, queue, wakes and the `Item::End` work as in a
   prompted turn ([decision](../../../decisions/2026-12-11-self-started-turns.md)).
 - `set_visible` drives hibernation; `take_over(previous)` carries a wake, restarts, queue, cut
-  turn and how full the context is into the session that goes on. The chat index keeps the last for a restart.
+  turn, the message that was not heard (`given`) and how full the context is into the session that goes on. The chat index keeps the last for a restart.
 - `append_transcript`, `discard_replayed`: rows added after a terminal handoff; drop replayed history.
 - `reserve_terminal(id)`, `release_terminal(id)`: hold a conversation for a CLI tab.
 - `all(cx)`: live sessions. `State`, `End`, `Answer`, `Back`, `Item`, `PromptState`, `Seat`.

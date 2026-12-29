@@ -23,7 +23,7 @@ use kit::tokens::{space, width};
 use super::api::{Annotation, DiffDoc, DiffOptions, OnAdd, OnClose, Side};
 use super::code::Code;
 use super::goto::{Goto, GotoLine};
-use super::lines::{change_order, order, other_line, start_of};
+use super::lines::{other_line, starts};
 use super::patch::{Landed, Patch, Shown};
 use super::pictures::Pictures;
 use super::{head, viewer};
@@ -138,9 +138,6 @@ impl DiffView {
         self.reveal = true;
         if doc != self.doc {
             self.focus_viewer = None;
-            self.pictures = None;
-            self.goto = None;
-            self.conflict = false;
             (self.hovered, self.at) = (None, None);
             self.doc = doc.clone();
         }
@@ -161,7 +158,6 @@ impl DiffView {
             if !self.conflict {
                 self.goto = None;
             }
-            (self.hovered, self.at) = (None, None);
             return cx.notify();
         }
         let first = std::mem::take(&mut self.reveal);
@@ -256,12 +252,9 @@ impl DiffView {
         if patch.of.is_none() {
             return "Loading…".into();
         }
-        let on = self.at.and_then(|at| {
-            let key = order(&patch.changes, at);
-            let ix = patch.changes.partition_point(|c| change_order(c) < key);
-            (patch.changes.get(ix).map(start_of) == Some(at)).then_some(ix)
-        });
-        match (patch.changes.len(), on) {
+        let all = starts(&patch.changes);
+        let on = self.at.and_then(|at| all.iter().position(|l| *l == at));
+        match (all.len(), on) {
             (0, _) => "No lines changed".into(),
             (n, Some(ix)) => format!("{} of {n}", ix + 1),
             (n, None) => kit::fmt::count(n, "change", "changes"),
@@ -483,12 +476,7 @@ impl Render for DiffView {
             })
             .child(self.head(cx))
             .children(conflicted.map(head::conflicts))
-            .children(Patch::reload_error(
-                &self.patch,
-                "diff.failed",
-                "diff.retry",
-                cx,
-            ))
+            .children(self.patch.read(cx).failed())
             .child(
                 div()
                     .id("diff.body")

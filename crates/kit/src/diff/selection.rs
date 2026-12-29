@@ -57,10 +57,8 @@ impl Run {
 
     fn key(&self, shown: usize) -> u64 {
         let line = self.line();
-        let at = match line.drawn().1 {
-            Some(cut) if shown > cut => line.shown.len(),
-            _ => shown,
-        };
+        let is_past = line.drawn().1.is_some_and(|cut| shown > cut);
+        let at = if is_past { line.shown.len() } else { shown };
         key(self.side, line.bytes.start + line.byte(at))
     }
 
@@ -243,23 +241,13 @@ impl LineText {
             }
         }
         if let Some(cut) = cut {
-            let mut tail: Option<HighlightStyle> = None;
-            styles.retain_mut(|(run, style)| {
-                if run.start >= cut {
-                    tail = Some(match tail {
-                        Some(was) => was.highlight(*style),
-                        None => *style,
-                    });
-                    return false;
-                }
-                if run.end > cut {
-                    run.end = shown.len();
-                }
-                true
-            });
-            if let Some(style) = tail {
-                styles.push((cut..shown.len(), style));
+            // What lies past the cut is lit on the "…".
+            let past = styles.extract_if(.., |(run, _)| run.start >= cut);
+            let past = past.map(|(_, style)| style).reduce(|a, b| a.highlight(b));
+            for (run, _) in &mut styles {
+                run.end = if run.end > cut { shown.len() } else { run.end };
             }
+            styles.extend(past.map(|style| (cut..shown.len(), style)));
         }
         StyledText::new(shown.clone()).with_highlights(flatten(0..shown.len(), styles))
     }

@@ -46,7 +46,8 @@ fn an_mr_s_issue_s_document_s_or_question_s_task_is_never_a_branch_s() {
     let (mr, issue) = (of(Over::Mr(7)), of(Over::Issue(7)));
     let doc = of(Over::Document("PLAN.md".into()));
     let q = of(Over::Question("Why? ".repeat(20)));
-    assert_eq!(q, format!("question_{}", "Why--".repeat(8)));
+    let hash = &crate::hash::sha256_hex("Why? ".repeat(20))[..8];
+    assert_eq!(q, format!("question_{}-{hash}", "Why--".repeat(8)));
     for branch in [
         "mr-7",
         "mr/7",
@@ -71,13 +72,17 @@ fn a_task_s_name_never_ends_in_a_dot_or_a_space() {
             ..Start::default()
         })
     };
-    assert_eq!(q("Is it done. Or is it?"), "question_Is-it-done.-Or-is-it-");
-    assert_eq!(q("Keep x one..."), "question_Keep-x-one");
-    assert_eq!(
-        q(&format!("{}. and more", "a".repeat(39))),
-        format!("question_{}", "a".repeat(39))
-    );
-    assert_eq!(q("x "), "question_x-");
+    let hashed = |text: &str, name: &str| {
+        let hash = &crate::hash::sha256_hex(text)[..8];
+        assert_eq!(q(text), format!("question_{name}-{hash}"));
+    };
+    hashed("Is it done. Or is it?", "Is-it-done.-Or-is-it-");
+    hashed("Keep x one...", "Keep-x-one");
+    let long = "a".repeat(39);
+    hashed(&format!("{long}. and more"), &long);
+    hashed("x ", "x-");
+    assert_eq!(q("Why"), "question_Why");
+    assert_ne!(q("Как работает поиск?"), q("Почему падает тест?"));
     assert_eq!(task("PLAN."), "PLAN");
 }
 
@@ -209,6 +214,9 @@ fn an_act_starts_a_mode_over_its_subject_on_the_current_branch() {
         who: serde_json::from_value(who).unwrap(),
         ..picked.clone()
     };
+    sb.git(&repo, &["checkout", "-q", "--detach"]);
+    let mr = start_of(&sb.state, &act("review", CouncilOver::Mr(7)), &at).unwrap();
+    assert_eq!(mr.over, Over::Mr(7));
     let chosen = who(json!({"agents": {"risks": {"model": "opus"}}}));
     assert_eq!(start_of(&sb.state, &chosen, &at).unwrap().who, chosen.who);
     assert_eq!(

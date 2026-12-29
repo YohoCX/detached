@@ -1,23 +1,19 @@
 //! Terminal find bar and counter over screen and scrollback (counter model from shellio, MIT;
 //! see `LICENSE-shellio.txt`).
 
-use std::time::{Duration, Instant};
-
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, StatefulInteractiveElement, Subscription, Task, Window, div,
+    ParentElement, StatefulInteractiveElement, Subscription, Window, div,
 };
 use kit::basis::{Icon, tiny};
 use kit::controls::{FieldEvent, FieldState, field, icon_button};
 use kit::find::{find_bar, over_corner};
 use kit::input::Escape;
 
-use super::ghostty::{MatchSpan, SearchStatus, Term};
+use super::ghostty::SearchStatus;
 use super::session::Session;
 use crate::keymap;
-
-const SEARCH_WINDOW: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SearchCount {
@@ -53,61 +49,11 @@ impl SearchCount {
     }
 }
 
-#[derive(Default)]
-struct SearchCache {
-    matches: Vec<MatchSpan>,
-    searched_at: Option<Instant>,
-}
-
-impl SearchCache {
-    fn sync(
-        &mut self,
-        query: &str,
-        term: &mut Term,
-        now: Instant,
-    ) -> (Option<SearchCount>, Option<Duration>) {
-        if query.is_empty() {
-            self.matches.clear();
-            self.searched_at = None;
-            return (Some(SearchCount::Empty), None);
-        }
-        let Some(urgent) = term.search_pending() else {
-            return (None, None);
-        };
-        if !urgent && let Some(at) = self.searched_at {
-            let elapsed = now.saturating_duration_since(at);
-            if let Some(left) = SEARCH_WINDOW.checked_sub(elapsed).filter(|d| !d.is_zero()) {
-                return (None, Some(left));
-            }
-        }
-        let status = term.search_refresh();
-        self.matches = term.viewport_matches();
-        self.searched_at = Some(now);
-        (Some(SearchCount::from_status(query, status)), None)
-    }
-}
-
 pub(super) struct FindBar {
     input: Entity<FieldState>,
     query: String,
     count: SearchCount,
-    cache: SearchCache,
-    pub(super) trailing: Option<Task<()>>,
     _sub: Subscription,
-}
-
-impl FindBar {
-    pub(super) fn sync(&mut self, term: &mut Term, now: Instant) -> Option<Duration> {
-        let (count, defer) = self.cache.sync(&self.query, term, now);
-        if let Some(count) = count {
-            self.count = count;
-        }
-        defer
-    }
-
-    pub(super) fn matches(&self) -> &[MatchSpan] {
-        &self.cache.matches
-    }
 }
 
 impl Session {
@@ -143,8 +89,6 @@ impl Session {
             input,
             query: String::new(),
             count: SearchCount::Empty,
-            cache: SearchCache::default(),
-            trailing: None,
             _sub: sub,
         });
         cx.notify();
@@ -195,6 +139,12 @@ impl Session {
             find.count = SearchCount::from_status(&query, status);
         }
         cx.notify();
+    }
+
+    pub(super) fn sync_find_count(&mut self, status: SearchStatus) {
+        if let Some(find) = &mut self.find {
+            find.count = SearchCount::from_status(&find.query, status);
+        }
     }
 
     pub(super) fn render_find_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -249,7 +199,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::ghostty::take_search_runs;
+    use crate::terminal::ghostty::Term;
     use crate::terminal::session::Grid;
 
     #[test]
@@ -330,62 +280,5 @@ mod tests {
 
         term.search_clear();
         assert!(term.viewport_matches().is_empty());
-    }
-
-    #[test]
-    fn search_cache_throttles_output_and_refreshes_immediately_on_user_actions() {
-        let mut term = Term::new(None, None).unwrap();
-        term.resize(Grid { cols: 40, rows: 5 }, 8, 16);
-        term.advance(b"needle-0\r\n");
-        let t0 = Instant::now();
-        let mut cache = SearchCache::default();
-
-        let _ = take_search_runs();
-        term.search_set("needle");
-        assert_eq!(take_search_runs(), 1);
-        let (count, defer) = cache.sync("needle", &mut term, t0);
-        assert_eq!(count, Some(SearchCount::Found(1)));
-        assert_eq!(defer, None);
-        assert_eq!(cache.matches.len(), 1);
-        assert_eq!(take_search_runs(), 0);
-
-        let (count, defer) = cache.sync("needle", &mut term, t0 + Duration::from_millis(10));
-        assert_eq!((count, defer), (None, None));
-        assert_eq!(take_search_runs(), 0);
-
-        for i in 1..=20 {
-            term.advance(format!("needle-{i}\r\n").as_bytes());
-            let at = t0 + Duration::from_millis(i * 5);
-            let (count, defer) = cache.sync("needle", &mut term, at);
-            assert_eq!(count, None);
-            assert!(defer.is_some());
-        }
-        assert_eq!(take_search_runs(), 0);
-
-        let t1 = t0 + SEARCH_WINDOW;
-        let (count, defer) = cache.sync("needle", &mut term, t1);
-        assert_eq!(count, Some(SearchCount::Found(21)));
-        assert_eq!(defer, None);
-        assert_eq!(take_search_runs(), 1);
-
-        term.scroll(1);
-        let (count, defer) = cache.sync("needle", &mut term, t1 + Duration::from_millis(5));
-        assert_eq!(count, Some(SearchCount::Found(21)));
-        assert_eq!(defer, None);
-        assert_eq!(take_search_runs(), 1);
-
-        term.search_next();
-        let _ = take_search_runs();
-        let (count, defer) = cache.sync("needle", &mut term, t1 + Duration::from_millis(10));
-        assert_eq!(
-            count,
-            Some(SearchCount::Selected {
-                selected: 0,
-                total: 21
-            })
-        );
-        assert_eq!(defer, None);
-        assert_eq!(take_search_runs(), 1);
-        assert!(cache.matches.iter().any(|m| m.selected));
     }
 }

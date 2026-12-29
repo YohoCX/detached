@@ -85,20 +85,10 @@ enum MatchKind {
     Selected,
 }
 
-#[cfg(test)]
-thread_local! {
-    static MATCH_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn match_at(row_matches: &[&MatchSpan], col: usize) -> MatchKind {
+fn match_at(matches: &[&MatchSpan], col: usize) -> MatchKind {
     let mut kind = MatchKind::None;
-    for m in row_matches {
-        #[cfg(test)]
-        MATCH_CHECKS.with(|n| n.set(n.get() + 1));
-        if m.start_col > col {
-            break;
-        }
-        if col <= m.end_col {
+    for m in matches {
+        if (m.start_col..=m.end_col).contains(&col) {
             if m.selected {
                 return MatchKind::Selected;
             }
@@ -170,35 +160,20 @@ pub(super) fn rows(
     matches: &[MatchSpan],
     t: Colors,
 ) -> (Vec<Vec<Piece>>, Fills, Option<Cursor>) {
-    let mut by_row: Vec<Vec<&MatchSpan>> = Vec::new();
-    for m in matches {
-        if by_row.len() <= m.row {
-            by_row.resize_with(m.row + 1, Vec::new);
-        }
-        by_row[m.row].push(m);
-    }
-    for row in &mut by_row {
-        row.sort_unstable_by_key(|m| m.start_col);
-    }
     let mut cursor = None;
     let mut rows: Vec<Vec<Piece>> = Vec::new();
     let mut fills = Fills::default();
-    let mut at = (usize::MAX, 0usize);
+    let mut in_row = (None, Vec::new());
     term.screen(|c| {
         cursor = cursor.or(c.cursor);
         if rows.len() <= c.row {
             rows.resize_with(c.row + 1, Vec::new);
         }
-        if at.0 != c.row {
-            at = (c.row, 0);
+        if in_row.0 != Some(c.row) {
+            let matches = matches.iter().filter(|m| m.row == c.row);
+            in_row = (Some(c.row), matches.collect());
         }
-        let row_matches = by_row.get(c.row).map_or(&[][..], Vec::as_slice);
-        while at.1 < row_matches.len() && row_matches[at.1].end_col < c.col {
-            #[cfg(test)]
-            MATCH_CHECKS.with(|n| n.set(n.get() + 1));
-            at.1 += 1;
-        }
-        let hit = match_at(&row_matches[at.1..], c.col);
+        let hit = match_at(&in_row.1, c.col);
         let (style, ground) = style(&c, focused, hit, t);
         if let Some(ground) = ground {
             fills.ground(c.row, c.col, 1 + usize::from(c.wide), ground);
@@ -337,30 +312,6 @@ mod tests {
         assert_eq!(
             row_labels(&grid, true),
             Some(vec!["hi".to_string(), "ok".to_string()])
-        );
-    }
-
-    #[test]
-    fn match_lookup_sweeps_each_row_in_linear_time() {
-        let mut term = Term::new(None, None).unwrap();
-        term.resize(super::super::session::Grid { cols: 80, rows: 40 }, 8, 16);
-        let line = "a ".repeat(25);
-        for r in 0..40 {
-            term.advance(line.as_bytes());
-            if r + 1 < 40 {
-                term.advance(b"\r\n");
-            }
-        }
-        term.search_set("a");
-        let matches = term.viewport_matches();
-        assert_eq!(matches.len(), 1_000);
-        let colors = colors_of(file::DEFAULT, true).unwrap();
-        MATCH_CHECKS.with(|n| n.set(0));
-        rows(&mut term, false, &matches, colors);
-        let checks = MATCH_CHECKS.with(|n| n.get());
-        assert!(
-            checks <= 40 * 80 + 2 * matches.len(),
-            "checked {checks} matches across 40x80 cells for 1000 matches"
         );
     }
 }

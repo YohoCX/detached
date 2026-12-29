@@ -183,13 +183,14 @@ pub(crate) fn find_in_chat(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Changes the place as the person wants it, which no longer changes by itself.
+/// Changes the place as the person wants it. A panel they showed or hid no longer comes by itself.
 pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx: &mut App) {
     let key = layout_key(cx);
     let places = &mut own::<Layouts>(cx).places;
     let place = places.entry(key).or_default();
+    let hidden = place.hidden;
     change(place);
-    place.awaited = false;
+    place.awaited &= place.hidden == hidden;
     super::save_current(cx);
     super::sync_chat_visibility(cx);
     window.refresh();
@@ -225,7 +226,7 @@ pub(crate) fn set_panel_width(to: Option<f32>, window: &mut Window, cx: &mut App
 pub(crate) fn hide_panel(window: &mut Window, cx: &mut App) {
     set_place(
         |place| {
-            place.hidden = true;
+            (place.hidden, place.awaited) = (true, false);
             place.fill = Fill::Beside;
         },
         window,

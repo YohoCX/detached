@@ -228,6 +228,16 @@ fn install_inner(service: bool, cx: &mut App) {
     .detach();
 }
 
+fn watch_blocks(cx: &mut App) {
+    fn check(cx: &mut App) {
+        Settings::check_block::<hosts::SavedHosts>(hosts::HOSTS_BLOCK, cx);
+        Settings::check_block::<Relays>(RELAY_BLOCK, cx);
+    }
+    check(cx);
+    cx.observe(&Settings::global(cx), |_, cx| check(cx))
+        .detach();
+}
+
 fn host_key(data: &Path) -> Result<SecretKey> {
     let key = detached_core::remote::host_key(data, || SecretKey::generate().to_bytes())?;
     Ok(SecretKey::from_bytes(&key))

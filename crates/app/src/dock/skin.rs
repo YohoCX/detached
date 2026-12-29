@@ -432,8 +432,7 @@ impl TabGroupRenderer for Group {
             .into_iter()
             .map(|ix| {
                 let marks = (meta.badges[ix].take(), meta.says[ix].take());
-                let (el, focus) = self.tab_item(ix, &strip_ctx, marks, window, cx);
-                (ix, el, focus)
+                self.tab_item(ix, &strip_ctx, marks, window, cx)
             })
             .collect();
         let more = (!hidden.is_empty())
@@ -446,7 +445,7 @@ impl TabGroupRenderer for Group {
         let lead = ends.and_then(|ends| (ends.lead)(window, cx));
         let trail = ends.and_then(|ends| (ends.trail)(cx));
         let end = strip_end(node, count);
-        let strip = self.tab_strip(&strip_ctx, tabs, end, more, window);
+        let strip = self.tab_strip(node, tabs, end, more);
         div()
             .id(("tabs", node.as_u64() as usize))
             .flex()

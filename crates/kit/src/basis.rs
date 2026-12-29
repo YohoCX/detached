@@ -25,7 +25,7 @@ pub(crate) use ground::still;
 pub use ground::{Backdrop, Ground, Mist, Over, Zones, ground, mist};
 pub use hold::hold;
 pub use icon::{Icon, Spinner, spinner, spinner_in};
-pub(crate) use keyboard::{KEYS, init, walks_grid};
+pub(crate) use keyboard::{KEYS, init};
 pub use keyboard::{ListKeys, filter_keys, list_keys, on_escape, section_keys, walks};
 pub use scroll::{List, Scroll, brings, list, scroll};
 pub(crate) use sight::{brought, inside};

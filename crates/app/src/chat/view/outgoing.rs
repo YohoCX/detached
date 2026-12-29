@@ -1,13 +1,13 @@
 use detached_core::backend::{Part, Prompt};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::agents::Edit;
 use kernel::calls::{ChatAction, Scope as HostScope, WriteOutcome};
 use kernel::chat::Chat;
-use kernel::session::PromptState;
+use kernel::session::{self, PromptState};
 use kit::Tone;
 use kit::basis::{column, row, small, tiny};
 use kit::controls::{button, fill};
@@ -21,6 +21,8 @@ use crate::chat::{connected, route};
 
 struct Delivery {
     receipt: String,
+    /// It does not wait for the end of the turn.
+    now: bool,
     outcome: Option<WriteOutcome<()>>,
     checked: Option<PromptState>,
     checking: bool,
@@ -90,6 +92,7 @@ impl Outgoing {
             },
             delivery: sent.receipt.map(|receipt| Delivery {
                 receipt,
+                now: sent.now,
                 outcome: Some(WriteOutcome::Unknown),
                 checked: None,
                 checking: false,
@@ -99,20 +102,47 @@ impl Outgoing {
 
     /// What of it outlives the app, until its agent has it.
     pub(super) fn keep(&mut self, chat: &Entity<Chat>, cx: &mut App) -> Option<Sent> {
+        let there = |d: &Delivery| chat.read(cx).prompt_state(&d.receipt, cx).is_some();
+        if self.delivery.as_ref().is_some_and(there) {
+            self.can_be_lost();
+        }
         let checked = self.delivery.as_ref().and_then(|d| d.checked);
         let arrived =
             checked == Some(PromptState::Sent) || self.status(chat.read(cx), cx) == Status::Sent;
-        let files = self.draft.attached.iter_mut();
         if arrived {
-            files.for_each(|a| a.saved = None);
+            self.forget_copies();
             return None;
         }
+        let files = self.draft.attached.iter_mut();
         Some(Sent {
             files: files.filter_map(|a| keep_copy(a, cx)).collect(),
             receipt: self.delivery.as_ref().map(|d| d.receipt.clone()),
+            now: self.delivery.as_ref().is_some_and(|d| d.now),
             text: self.draft.text.text().to_string(),
             pasted: self.draft.pasted.clone(),
         })
+    }
+
+    /// From now on its machine has it only while that says so: a crash there may lose it.
+    pub(super) fn can_be_lost(&mut self) {
+        if let Some(delivery) = &mut self.delivery {
+            if matches!(delivery.outcome, Some(WriteOutcome::Confirmed(()))) {
+                delivery.outcome = Some(WriteOutcome::Unknown);
+            }
+            (delivery.checked).take_if(|state| *state == PromptState::Queued);
+        }
+    }
+
+    pub(super) fn rewrite(&mut self, text: String, cx: &mut Context<Self>) {
+        self.draft.text = text.into();
+        self.draft.pasted.clear();
+        cx.notify();
+    }
+
+    pub(super) fn forget_copies(&mut self) {
+        for file in &mut self.draft.attached {
+            file.saved = None;
+        }
     }
 
     pub(super) fn status(&self, chat: &Chat, cx: &App) -> Status {
@@ -124,7 +154,8 @@ impl Outgoing {
         }
         if let Some(state) = delivery.checked {
             return match state {
-                PromptState::Sent | PromptState::Queued => Status::Accepted,
+                PromptState::Queued => Status::Accepted,
+                PromptState::Sent => Status::Sent,
                 PromptState::Returned => Status::Returned,
                 PromptState::Unconfirmed => Status::Unconfirmed,
             };
@@ -206,7 +237,33 @@ impl Draft {
     }
 }
 
+/// A message that is not in the chat yet, and the names of its files.
+pub(super) fn on_its_way(
+    id: impl Into<ElementId>,
+    text: String,
+    files: String,
+) -> impl IntoElement {
+    let said = [text.as_str(), files.as_str()];
+    let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
+    bubble(id, format!("You: {}", said.join("\n")))
+        .when(!text.is_empty(), |b| {
+            b.child(div().w_full().whitespace_normal().child(text))
+        })
+        .when(!files.is_empty(), |b| b.child(small(files).dim().wraps()))
+}
+
 impl ChatView {
+    /// The messages that do not stand in the queue or the chat.
+    pub(super) fn on_way(&self, cx: &App) -> Vec<Entity<Outgoing>> {
+        let chat = self.session.read(cx);
+        let on_way = self.outgoing.iter().filter(|entry| {
+            let entry = entry.read(cx);
+            !entry.in_transcript(chat, cx)
+                && !matches!(entry.status(chat, cx), Status::Queued | Status::Sent)
+        });
+        on_way.cloned().collect()
+    }
+
     pub(super) fn take_draft(&mut self, cx: &App) -> Draft {
         Draft {
             text: self.input.read(cx).content(),
@@ -220,6 +277,9 @@ impl ChatView {
         let Prompt { text, parts, .. } = prompt;
         let parts = parts.into_iter().map(Attached::restored);
         self.attached.extend(parts);
+        if text.is_empty() {
+            return self.composer_changed(cx);
+        }
         self.input.update(cx, |s, cx| {
             let input = s.value();
             if input.is_empty() {
@@ -303,24 +363,46 @@ impl ChatView {
     }
 
     pub(super) fn send_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.session.read(cx).agent_missing(cx)
-            && let Some(now) = self.unsent.take()
-        {
-            self.send(now, window, cx);
+        let chat = self.session.read(cx);
+        let Some(now) = self.unsent.filter(|_| !chat.agent_missing(cx)) else {
+            return;
+        };
+        let before = self.outgoing.last().map(|sent| sent.read(cx));
+        match before.map(|before| before.status(chat, cx)) {
+            None | Some(Status::Queued | Status::Sent) => {
+                self.unsent = None;
+                self.send(now, window, cx);
+            }
+            Some(Status::Sending | Status::Accepted | Status::Checking) if connected(chat, cx) => {}
+            // It stays in the box: alone it would be read without what was said before it.
+            Some(_) => self.unsent = None,
         }
     }
 
-    /// Gives `text` to the agent at once, past what is written in the box.
-    pub(super) fn give(&mut self, text: String, cx: &mut Context<Self>) {
-        let prompt = Prompt::from(text.clone());
-        if self.session.read(cx).is_mirror() {
+    /// Gives a message to the agent at once, past what is written in the box. One that the chat
+    /// does not take goes there.
+    pub(super) fn give(&mut self, text: String, attached: Vec<Attached>, cx: &mut Context<Self>) {
+        let prompt = Prompt {
+            text: text.clone(),
+            parts: attached.iter().map(|a| a.part.clone()).collect(),
+            ..Prompt::default()
+        };
+        let chat = self.session.read(cx);
+        let taken = if !chat.is_mirror() {
+            (self.session).update(cx, |chat, cx| chat.send(prompt.clone(), cx))
+        } else if route(chat.scope(), cx).is_some() {
             let draft = Draft {
                 text: text.into(),
+                attached,
                 ..Draft::default()
             };
-            self.hand_over(draft, prompt, true, cx);
+            self.hand_over(draft, prompt.clone(), true, cx);
+            true
         } else {
-            self.session.update(cx, |s, cx| s.send(prompt, cx));
+            false
+        };
+        if !taken {
+            (self.session).update(cx, |chat, cx| chat.give_to_box(prompt, cx));
         }
     }
 
@@ -335,6 +417,7 @@ impl ChatView {
             draft,
             delivery: Some(Delivery {
                 receipt: detached_core::backend::random(),
+                now,
                 outcome: None,
                 checked: None,
                 checking: false,
@@ -343,7 +426,7 @@ impl ChatView {
         Self::observe_outgoing(&entry, cx);
         self.outgoing.push(entry.clone());
         self.transcript = None;
-        Self::write_prompt(scope, chat, entry, prompt, !now, cx);
+        Self::write_prompt(scope, chat, entry, prompt, cx);
     }
 
     fn write_prompt(
@@ -351,16 +434,17 @@ impl ChatView {
         chat: String,
         entry: Entity<Outgoing>,
         prompt: Prompt,
-        waits: bool,
         cx: &mut App,
     ) {
-        let receipt = entry.update(cx, |p, cx| {
+        let sent = entry.update(cx, |p, cx| {
             let d = p.delivery.as_mut()?;
             d.outcome = None;
             cx.notify();
-            Some(d.receipt.clone())
+            Some((d.receipt.clone(), !d.now))
         });
-        let Some(receipt) = receipt else { return };
+        let Some((receipt, waits)) = sent else {
+            return;
+        };
         let done = scope.chat_action(
             cx,
             chat,
@@ -405,7 +489,7 @@ impl ChatView {
                 let Some(delivery) = &p.delivery else { return };
                 let id = chat.id().to_owned();
                 if !matches!(delivery.outcome, Some(WriteOutcome::Unknown)) {
-                    return Self::write_prompt(scope, id, entry, prompt, true, cx);
+                    return Self::write_prompt(scope, id, entry, prompt, cx);
                 }
                 let chat = self.session.clone();
                 let check = scope.prompt_receipt(cx, id.clone(), delivery.receipt.clone());
@@ -434,7 +518,7 @@ impl ChatView {
                                     && connected(chat, cx)
                                     && entry.read(cx).can_retry(chat, cx) =>
                             {
-                                Self::write_prompt(scope, id, entry, prompt, true, cx);
+                                Self::write_prompt(scope, id, entry, prompt, cx);
                             }
                             Ok(_) => {}
                             Err(reason) => {
@@ -479,24 +563,21 @@ impl ChatView {
         self.composer_changed(cx);
     }
 
-    /// The one sent from here that says `text` and waits on its machine.
-    pub(super) fn waiting_there(&self, text: &str, cx: &App) -> Option<usize> {
+    /// The one sent from here that waits on its machine as `queued`.
+    pub(super) fn waiting_there(&self, queued: &session::Queued, cx: &App) -> Option<usize> {
         let chat = self.session.read(cx);
         self.outgoing.iter().position(|entry| {
             let entry = entry.read(cx);
             let draft = &entry.draft;
-            entry.status(chat, cx) == Status::Queued
-                && prompt_text(draft.text.text(), &draft.pasted) == text
+            match (&queued.receipt, &entry.delivery) {
+                (Some(receipt), Some(delivery)) => *receipt == delivery.receipt,
+                (Some(_), None) => false,
+                (None, _) => {
+                    entry.status(chat, cx) == Status::Queued
+                        && prompt_text(draft.text.text(), &draft.pasted) == queued.text
+                }
+            }
         })
-    }
-
-    pub(super) fn rewrite_outgoing(&self, was: &str, text: String, cx: &mut App) {
-        if let Some(at) = self.waiting_there(was, cx) {
-            self.outgoing[at].update(cx, |entry, _| {
-                entry.draft.text = text.into();
-                entry.draft.pasted.clear();
-            });
-        }
     }
 
     /// A message on its way: the bubble, and under it how far it is and what can be done.
@@ -545,13 +626,7 @@ impl ChatView {
             .map(|a| a.part.chip().name)
             .collect();
         let files = files.join(", ");
-        let said = [text.as_str(), files.as_str()];
-        let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
-        let bubble = bubble(("chat.item", i), format!("You: {}", said.join("\n")))
-            .when(!text.is_empty(), |b| {
-                b.child(div().w_full().whitespace_normal().child(text))
-            })
-            .when(!files.is_empty(), |b| b.child(small(files).dim().wraps()));
+        let bubble = on_its_way(("chat.item", i), text, files);
         let reason = reason.map(|reason| {
             div()
                 .id(("chat.delivery.reason", i))

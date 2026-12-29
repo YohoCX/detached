@@ -92,6 +92,17 @@ pub(super) fn delete_sessions(
             for id in ids {
                 let (ws, core) = (scope.workspace.clone(), core.clone());
                 let step = async {
+                    // In History its chats keep what waits in their queues, should the mission stay.
+                    let (w, i, c) = (ws.clone(), id.clone(), core.clone());
+                    let archived = cx.update(|cx| {
+                        crate::blocking::run(cx, move || {
+                            let live = sessions::get(&c, &w, &i)?.archived.is_none();
+                            live.then(|| sessions::archive(&c, &w, &i)).transpose()
+                        })
+                    });
+                    if let Some(set) = archived.await? {
+                        cx.update(|cx| workset::publish(&scope, Some(&set), cx));
+                    }
                     stop_session_work(&scope, &ws, &id, cx).await?;
                     let (w, i) = (ws.clone(), id.clone());
                     let left = cx
