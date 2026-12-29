@@ -87,7 +87,7 @@ impl ChatView {
         };
         let card = card.children(self.question_choices((i, page), asked, question, online, cx));
         let input = self.picked.get(id).and_then(|c| c.get(page));
-        let input = input.and_then(|c| c.other.as_ref());
+        let input = input.filter(|_| online).and_then(|c| c.other.as_ref());
         let fault = self.question_error(id, page, question, cx);
         let card = match input {
             Some((input, _)) => card.child(
@@ -234,10 +234,19 @@ impl ChatView {
     pub(super) fn answered_questions(&self, asked: Asked<'_>, cx: &App) -> Vec<AnyElement> {
         let picked = self.picked.get(asked.id);
         let rows = asked.questions.iter().enumerate().map(|(q, question)| {
-            let choice = picked.and_then(|c| c.get(q));
-            let answer = choice.map(|c| {
-                let picked = c.options.iter().map(|&o| question.options[o].label.clone());
-                picked.chain(c.typed(cx)).collect::<Vec<_>>().join(", ")
+            let answer = asked.answers.get(&question.question).cloned();
+            let answer = answer.or_else(|| {
+                let choice = picked.filter(|_| asked.answer == Answer::Once)?.get(q)?;
+                let picked = choice
+                    .options
+                    .iter()
+                    .map(|&o| question.options[o].label.clone());
+                Some(
+                    picked
+                        .chain(choice.typed(cx))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
             });
             column()
                 .gap_0()
@@ -277,6 +286,12 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let choice = self.choice(key, q);
+        if multi && choice.other.is_some() {
+            choice.other = None;
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
         if !multi {
             choice.options.clear();
         }

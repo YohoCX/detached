@@ -176,13 +176,16 @@ pub enum Item {
         id: String,
         tool: Tool,
         answer: Answer,
-        /// What an "Always" answer would allow, for the card; None when Always takes no rule.
         always: Option<Rule>,
-        /// Questions for the user, answered by `answer_questions`.
         questions: Vec<Question>,
-        /// Why only the owner may answer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         danger: Option<Box<Danger>>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_lead: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        answers: BTreeMap<String, String>,
     },
     /// What a turn changed in one repo's worktree, between two snapshots.
     Changes {

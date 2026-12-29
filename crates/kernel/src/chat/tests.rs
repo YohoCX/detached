@@ -529,18 +529,9 @@ fn end_chat_refuses_terminal_mode_and_stops_busy_agent_before_closing(cx: &mut T
         (&mut done).now_or_never().is_none(),
         "End chat must wait for the busy agent to stop"
     );
-    let mut finished = None;
-    for _ in 0..15 {
-        cx.run_until_parked();
-        if let Some(res) = (&mut done).now_or_never() {
-            finished = Some(res);
-            break;
-        }
-        cx.executor().advance_clock(Duration::from_secs(1));
-    }
-    finished
-        .expect("End chat finishes after stopping agent")
-        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(15));
+    wait_until(cx, |cx| by_id(&scope, &chat_id, cx).is_none());
+    cx.foreground_executor().block_test(done).unwrap();
     assert!(matches!(
         session.read_with(cx, |s, _| s.state.clone()),
         Run::Ended(_)

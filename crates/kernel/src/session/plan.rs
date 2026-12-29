@@ -552,6 +552,90 @@ pub(crate) fn halt(cx: &mut App, ids: &[String], workers: &[EntityId]) {
         named(&c.lead)
             || worker.is_some_and(|w| named(&w.read(cx).id) || workers.contains(&w.entity_id()))
     });
+    pause_led(cx, ids, workers);
+}
+
+/// Pauses lists led by stopped chats that still have `Next` tasks, even with no live run.
+fn pause_led(cx: &mut App, ids: &[String], workers: &[EntityId]) {
+    if ids.is_empty() || cx.try_global::<Sessions>().is_none() {
+        return;
+    }
+    let mut owners: BTreeSet<Owner> = plans(cx)
+        .held
+        .iter()
+        .chain(plans(cx).passes.keys())
+        .cloned()
+        .collect();
+    for s in super::all(cx) {
+        let run = s.read(cx);
+        let hit =
+            run.id.as_ref().is_some_and(|id| ids.contains(id)) || workers.contains(&s.entity_id());
+        if hit && let Some(owner) = &run.who.workset {
+            owners.insert(owner.clone());
+        }
+    }
+    for ws in &Settings::get(cx).workspaces {
+        let scope = ScopeId::local(ws.id.clone());
+        if let Some(lists) = workset::tasks::loaded_all(cx, &scope) {
+            for (session, list) in lists {
+                let led = list.lead.as_ref().is_some_and(|l| ids.contains(&l.id));
+                let next = list.tasks.iter().any(|t| t.state == TaskState::Next);
+                if !list.paused && led && next {
+                    owners.insert((ws.id.clone(), session.clone()));
+                }
+            }
+        }
+    }
+    if owners.is_empty() {
+        return;
+    }
+    let ids = ids.to_vec();
+    let claims = plans(cx).claims.clone();
+    crate::spawn(cx, async move |cx| {
+        let _claiming = claims.lock().await;
+        let paused = cx.update(|cx| {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || {
+                let mut paused = vec![];
+                for owner in owners {
+                    let Ok(list) = tasks::list(&core, &owner.0, &owner.1) else {
+                        continue;
+                    };
+                    let should_pause = |list: &List| {
+                        !list.paused
+                            && list.lead.as_ref().is_some_and(|l| ids.contains(&l.id))
+                            && list.tasks.iter().any(|t| t.state == TaskState::Next)
+                    };
+                    if !should_pause(&list) {
+                        continue;
+                    }
+                    let done = tasks::change(&core, &owner.0, &owner.1, |list| {
+                        if !should_pause(list) {
+                            return Ok(false);
+                        }
+                        list.paused = true;
+                        for task in &mut list.tasks {
+                            if task.state == TaskState::Next {
+                                (task.why, task.at_once) = (None, false);
+                            }
+                        }
+                        Ok(true)
+                    });
+                    if matches!(done, Ok((_, true))) {
+                        paused.push(owner);
+                    }
+                }
+                paused
+            })
+        });
+        let paused = paused.await;
+        cx.update(|cx| {
+            for owner in paused {
+                changed(cx, &owner);
+            }
+        });
+    })
+    .detach();
 }
 
 /// `halt` for all the tasks of a mission.

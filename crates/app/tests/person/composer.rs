@@ -2,7 +2,7 @@
 
 use detached_core::backend::SlashCommand;
 use detached_core::chat_settings::Preset;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestEventExt, TestWindowExt};
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere};

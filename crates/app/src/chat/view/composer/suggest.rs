@@ -301,7 +301,7 @@ impl ChatView {
             .as_ref()
             .is_none_or(|s| s.word != word || s.items != items)
         {
-            self.suggest = (!items.is_empty()).then(|| Suggest {
+            self.suggest = (!items.is_empty()).then_some(Suggest {
                 at: 0,
                 word,
                 items,

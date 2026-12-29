@@ -495,6 +495,8 @@ mod tests {
             host: Version {
                 protocol: 0,
                 build: "0.10.0".into(),
+                plugin_files: false,
+                level: 0,
             },
         };
         assert_eq!(reach(&incompatible), Reach::Update);
