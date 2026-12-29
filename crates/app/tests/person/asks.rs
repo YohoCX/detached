@@ -761,6 +761,7 @@ fn the_small_window_keeps_typing_on_escape_and_updates_when_offline() {
         windows.windows().len() == 1
     });
     me.press("Right");
+    me.press("Send answer");
     me.sees(r#"answered {"Which one?":"Right"}"#);
 
     let me = &mut begins(
@@ -817,8 +818,9 @@ everywhere!(
         let me = &mut begins_over(place, words, "{}", common::mark_trusted);
         me.hears("Payments wait");
         common::start_alerts(&mut me.cx, true);
-        let push = "fake: bash git push origin main; say Pushed";
-        me.says(push);
+        let api = me.tree("feature/mission");
+        let push = format!("git -C '{}' push origin main", api.display());
+        me.says(&format!("fake: bash {push}; say Pushed"));
         let push_label = "Always let it push to main in api";
         let push_tip = "From now on it may push to main in api, with no question";
         me.looks_away();
@@ -840,10 +842,9 @@ everywhere!(
                 .is_empty()
         });
         me.goes_into("Message");
-        me.says("fake: bash git push origin main; say Pushed again");
+        me.says(&format!("fake: bash {push}; say Pushed again"));
         me.hears("Pushed again");
 
-        let api = me.tree("feature/mission");
         let brief = "Clean it\nfake: bash docker stop foreign-redis; say Clean done";
         let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
         let act = act.to_string().replace(';', "\\u003b");

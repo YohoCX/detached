@@ -1,8 +1,10 @@
 //! A merge request is read, talked over and merged, on GitLab and on GitHub.
 
 use detached_core::api;
-use detached_core::types::MrAction;
+use detached_core::types::{MergeRequest, MrAction, MrFilter};
 use detached_forge_fake::{Forge, Kind, MrState, Seed, Status};
+use kernel::forge::Listed;
+use kernel::resource::find_named;
 use serde_json::{Value, json};
 
 use crate::common;
@@ -662,25 +664,61 @@ everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
     me.press("github");
     me.press("gitlab");
     me.sees("No merge requests");
+    let repo = me.sb.path("repos/gitlab");
+    let wait_ahead = |me: &mut Person, ahead: u32| {
+        common::wait_until(&mut me.cx, |cx| {
+            cx.read(|cx| {
+                let w = kernel::workspace::Workspace::get(cx);
+                w.repos().iter().any(|r| {
+                    w.name_of(&r.path) == "gitlab"
+                        && kernel::repo::Repo::get(cx, &r.path)
+                            .and_then(|r| r.status())
+                            .is_some_and(|s| s.ahead == ahead)
+                })
+            })
+        });
+    };
+    me.sb.commit(&repo, "late.txt", "late\n", "late work");
+    wait_ahead(me, 1);
+    me.press("Create");
+    me.sees("1 commit is not pushed");
+    me.sees_no("New merge request");
+    me.sb.git(&repo, &["reset", "--hard", "-q", "HEAD~1"]);
+    wait_ahead(me, 0);
+    // let watch setup finish reloading the empty list before seeding !1 on the forge
+    if place == Place::OtherMachine {
+        me.over_there(|host| {
+            common::wait_until(&mut host.cx, |cx| cx.read(kernel::invalidate::watching));
+        });
+        me.waits(1);
+        common::wait_until(&mut me.cx, |cx| {
+            cx.read(|cx| {
+                let w = kernel::workspace::Workspace::get(cx);
+                let found = w.repos().iter().find(|r| w.name_of(&r.path) == "gitlab");
+                let Some(info) = found else {
+                    return false;
+                };
+                let scope = w.scope().id();
+                let mrs = format!("mrs\0{}\0{:?}", info.path, MrFilter::Open);
+                let mr = kernel::repo::Repo::get(cx, &info.path)
+                    .and_then(|r| r.status())
+                    .and_then(|s| {
+                        let (b, u) = (s.branch.as_ref()?, s.upstream.as_ref()?);
+                        Some(format!("mr\0{}\0{b}\0{u}", info.path))
+                    });
+                let mrs_done =
+                    find_named::<Listed>(cx, scope, &mrs).is_some_and(|r| !r.read(cx).loading());
+                let mr_done = mr.as_deref().is_none_or(|key| {
+                    find_named::<Option<MergeRequest>>(cx, scope, key)
+                        .is_none_or(|r| !r.read(cx).loading())
+                });
+                mrs_done && mr_done
+            })
+        });
+    }
     forge.reset(with_mr.unwrap());
     me.press("Create");
     me.sees("!1 is open already for this branch");
-    me.sees_no("New merge request");
-    let repo = me.sb.path("repos/gitlab");
-    me.sb.commit(&repo, "late.txt", "late\n", "late work");
-    common::wait_until(&mut me.cx, |cx| {
-        cx.read(|cx| {
-            let w = kernel::workspace::Workspace::get(cx);
-            w.repos().iter().any(|r| {
-                w.name_of(&r.path) == "gitlab"
-                    && kernel::repo::Repo::get(cx, &r.path)
-                        .and_then(|r| r.status())
-                        .is_some_and(|s| s.ahead == 1)
-            })
-        })
-    });
-    me.press("Create");
-    me.sees("1 commit is not pushed");
     me.sees_no("New merge request");
     assert!(forge.writes().is_empty());
 });

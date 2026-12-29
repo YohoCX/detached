@@ -1531,6 +1531,7 @@ fn a_lead_answer_records_by_lead_and_reason_without_an_extra_note(cx: &mut TestA
         assert!(said.contains("answered"), "{said}");
         wait_until(cx, |cx| {
             report(&conductor, cx).is_some_and(|text| text.contains(picked))
+                && conductor.read(cx).state == State::Idle
         });
         worker.read_with(cx, |s, _| {
             let got = s.items.iter().find_map(|item| match item {

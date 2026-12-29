@@ -705,12 +705,11 @@ impl Turn<'_> {
                 .map(String::from)
         };
         let first = || first_prompt(&self.shared.lock().unwrap().id);
+        let is_wake = text
+            .strip_prefix(WAKE)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"));
         let steps = script("fake: ", text)
-            .or_else(|| {
-                (text == WAKE)
-                    .then(|| script("fake-wake: ", &first()))
-                    .flatten()
-            })
+            .or_else(|| is_wake.then(|| script("fake-wake: ", &first())).flatten())
             .or_else(|| script("fake-resume: ", &first()))
             .or_else(|| {
                 self.shared.lock().unwrap().fake["prompt_script"]

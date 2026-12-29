@@ -277,10 +277,10 @@ impl Markdown {
                 offset_in_item: px(0.),
             });
         }
-        if let Some(id) = self.sought_heading.clone()
-            && (self.scroll_heading(&id, cx) || self.rest.is_empty())
+        if self.rest.is_empty()
+            && let Some(id) = self.sought_heading.take()
         {
-            self.sought_heading = None;
+            self.scroll_heading(&id, cx);
         }
         if let Some(piece) = self.rest.pop() {
             self.fed += piece.len();
@@ -446,13 +446,14 @@ impl Markdown {
         let id = String::from_utf8_lossy(&id).into_owned();
         self.sought = None;
         self.sought_heading = None;
-        if !self.scroll_heading(&id, cx) && (self.preparing.is_some() || !self.rest.is_empty()) {
+        self.scroll_heading(&id, cx);
+        if self.preparing.is_some() || !self.rest.is_empty() {
             self.sought_heading = Some(id);
             cx.notify();
         }
     }
 
-    fn scroll_heading(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    fn scroll_heading(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut found = None;
         self.state.update(cx, |s, cx| {
             let text = s.rendered_text();
@@ -478,7 +479,6 @@ impl Markdown {
         if let Some(block) = found {
             self.placed = block;
         }
-        found.is_some()
     }
 
     /// Those loaded; it asks for the others.

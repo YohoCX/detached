@@ -103,7 +103,12 @@ fn install_plugin(sb: &Sandbox, id: &str, bin: &Path, bin_name: &str, toml: &str
     if !exe.exists() {
         fs::copy(bin, &exe).unwrap();
     }
-    sb.state.env.write().unwrap().path = dir.display().to_string();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        let paths = std::iter::once(dir).chain(std::env::split_paths(&env.path));
+        let joined = std::env::join_paths(paths).unwrap();
+        env.path = joined.to_string_lossy().into_owned();
+    }
     let src = sb.path("src").join(id);
     fs::create_dir_all(&src).unwrap();
     fs::write(src.join("plugin.toml"), toml).unwrap();

@@ -4,12 +4,12 @@ use gpui_kit::{
 };
 use kernel::proc::{self as procs, Proc};
 use kernel::resource::Interest;
-use kit::Tone;
 use kit::basis::{Icon, column, row, tiny};
 use kit::controls::button;
 use kit::fmt::count;
 use kit::patterns::banner;
 use kit::tokens::{height, space};
+use kit::{TestTextExt, Tone};
 
 use super::{Processes, Row, tracked};
 
@@ -217,9 +217,10 @@ impl Processes {
             } else {
                 String::new()
             };
+            let line = SharedString::from(line);
             tracked(("processes.log.line", ix))
                 .h(height::line())
-                .child(line)
+                .child(line.clone().test_text(line))
         });
         let size = (count, widest);
         let lines = self.log_list.view("processes.log.lines", size, line, cx);
