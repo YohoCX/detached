@@ -588,3 +588,37 @@ fn commit_details_branches_and_load_errors_can_be_retried() {
     me.has_the_line_again();
     me.sees("src/old.rs");
 }
+
+#[test]
+fn modified_navigation_keys_pass_through_log_and_commit_details() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        _ = seed(sb);
+        crate::past::mission(sb, "web");
+    });
+    opens(me);
+    me.press("Tidy up");
+    me.sees("Why it was untidy.");
+
+    // Modified Space and Alt+Down in the commit list pass through instead of acting on commits.
+    me.key("shift-space");
+    assert_eq!(me.stands_still().times("Open in a tab"), 0);
+    me.key("alt-down");
+    me.sees("web · topic-web");
+
+    // Modified Space, Cmd/Ctrl+Down, and Alt+Down in commit details pass through too.
+    opens(me);
+    me.press("notes.txt");
+    me.key("shift-space");
+    assert_eq!(me.stands_still().times("Open in a tab"), 0);
+    me.key("secondary-down");
+    let look = me.stands_still();
+    assert!(
+        look.things
+            .iter()
+            .any(|e| e.label() == Some("notes.txt") && e.selected() == Some(true)),
+        "{}",
+        look.describe()
+    );
+    me.key("alt-down");
+    me.sees("web · topic-web");
+}

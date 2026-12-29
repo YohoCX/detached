@@ -238,8 +238,11 @@ impl Log {
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &e.keystroke.modifiers;
+        if keys.control || keys.alt || keys.platform || keys.function {
+            return;
+        }
         match e.keystroke.key.as_str() {
-            "space" if !keys.control && !keys.alt && !keys.platform => self.look(window, cx),
+            "space" if !keys.shift => self.look(window, cx),
             "down" => self.step(true, keys.shift, cx),
             "up" => self.step(false, keys.shift, cx),
             _ => return,

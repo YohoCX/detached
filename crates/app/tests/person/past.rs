@@ -1135,3 +1135,43 @@ everywhere!(
         });
     }
 );
+
+#[test]
+fn a_late_mission_resume_leaves_current_work_alone_and_notifies() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        for name in ["api", "web", "docs"] {
+            past(sb, name);
+        }
+    });
+
+    // Leaving History while Bring back runs notifies instead of yanking back to the mission.
+    me.goes_to("History");
+    me.press("api work");
+    let held = me.work_waits();
+    me.press("Bring back");
+    me.goes_to("Repositories");
+    drop(held);
+    me.sees("api work is back");
+    let look = me.stands_still();
+    assert!(look.says("Repositories"), "{}", look.describe());
+    assert_eq!(look.times("api · topic-api"), 0, "{}", look.describe());
+    me.press_by("api work is back", "Open");
+    me.sees("api · topic-api");
+
+    // Opening another archived mission in History keeps it open instead of closing or yanking.
+    me.goes_to("History");
+    me.press("web work");
+    let held = me.work_waits();
+    me.press("Bring back");
+    me.press("Back");
+    me.press("docs work");
+    drop(held);
+    me.sees("web work is back");
+    let look = me.stands_still();
+    assert!(
+        look.says("docs work") && look.buttons("Bring back") > 0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.times("web · topic-web"), 0, "{}", look.describe());
+}

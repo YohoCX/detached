@@ -1,6 +1,6 @@
 //! What other verticals call on `waiting`.
 
-use gpui_kit::{App, Entity};
+use gpui_kit::{App, Entity, Window};
 use kernel::calls::{CommitComparison, Scope, ScopeId};
 use kernel::doc::{DiffDoc, Doc};
 pub(crate) use kernel::waiting::asks_in;
@@ -9,6 +9,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 
 use crate::remote::machine_name;
+use crate::window::{self, Since};
 use crate::{chat, council};
 
 pub(crate) fn checkout_name(entry: &Entry, cx: &App) -> String {
@@ -141,10 +142,18 @@ fn show_doc(entry: &Entry, doc: Doc, cx: &mut App) {
     chat::show_scoped(scope, set, doc, cx);
 }
 
-pub(crate) fn open(entry: &Entry, cx: &mut App) {
+#[derive(Default)]
+struct OpenSeq(u64);
+
+pub(crate) fn open(entry: &Entry, window: Option<&Window>, cx: &mut App) {
     if !Waiting::get(cx).entries().any(|pending| pending == entry) {
         return;
     }
+    let seq = {
+        let state = kernel::own::own::<OpenSeq>(cx);
+        state.0 += 1;
+        state.0
+    };
     let repo = entry.repo.as_str();
     let doc = match &entry.kind {
         Kind::Ask { session, .. } => {
@@ -166,56 +175,11 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
             task,
             round,
             finding,
-            review,
             ..
         } => {
             let scope_id = scope_of(entry, cx);
-            let scope = route(entry, cx);
-            let mut shas = vec![review.head.clone()];
-            if let Some(oldest) = &review.oldest {
-                shas.push(oldest.clone());
-            }
-            let preferred = review.file.clone();
-            if let Some(scope) = scope {
-                let (entry, repo, task, round, finding) = (
-                    entry.clone(),
-                    repo.to_owned(),
-                    task.clone(),
-                    round.clone(),
-                    finding.clone(),
-                );
-                let job = scope.commit_details(cx, repo.clone(), shas, CommitComparison::Range);
-                kernel::spawn(cx, async move |cx| {
-                    let details = job.await.ok();
-                    cx.update(|cx| {
-                        let doc = details
-                            .and_then(|view| {
-                                let file = preferred
-                                    .as_deref()
-                                    .and_then(|p| view.files.iter().find(|f| f.path == p))
-                                    .or_else(|| view.files.first())?;
-                                Some(Doc::Diff(DiffDoc {
-                                    repo: repo.clone(),
-                                    path: file.path.clone(),
-                                    orig_path: file.orig_path.clone(),
-                                    left: view.left,
-                                    right: view.right,
-                                }))
-                            })
-                            .unwrap_or_else(|| {
-                                council::round_doc(
-                                    &scope_id,
-                                    &repo,
-                                    &task,
-                                    &round,
-                                    Some(&finding),
-                                    cx,
-                                )
-                            });
-                        show_doc(&entry, doc, cx);
-                    });
-                })
-                .detach();
+            if let Some(scope) = route(entry, cx) {
+                open_fix(entry, &scope_id, &scope, seq, window, cx);
                 return;
             }
             council::round_doc(&scope_id, repo, task, round, Some(finding), cx)
@@ -234,6 +198,80 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
         }
     };
     show_doc(entry, doc, cx);
+}
+
+fn open_fix(
+    entry: &Entry,
+    scope_id: &ScopeId,
+    scope: &Scope,
+    seq: u64,
+    window: Option<&Window>,
+    cx: &mut App,
+) {
+    let Kind::Fix {
+        task,
+        round,
+        finding,
+        review,
+        ..
+    } = &entry.kind
+    else {
+        return;
+    };
+    let mut shas = vec![review.head.clone()];
+    if let Some(oldest) = &review.oldest {
+        shas.push(oldest.clone());
+    }
+    let preferred = review.file.clone();
+    let since = match window {
+        Some(window) => Since::now(window, cx),
+        None => Since::in_app(cx),
+    };
+    let target = window
+        .map(|w| w.window_handle())
+        .or_else(|| window::main_window(cx));
+    let (entry, scope_id, repo, task, round, finding) = (
+        entry.clone(),
+        scope_id.clone(),
+        entry.repo.clone(),
+        task.clone(),
+        round.clone(),
+        finding.clone(),
+    );
+    let job = scope.commit_details(cx, repo.clone(), shas, CommitComparison::Range);
+    kernel::spawn(cx, async move |cx| {
+        let details = job.await.ok();
+        cx.update(|cx| {
+            let Some(target) = target else { return };
+            _ = target.update(cx, |_, window, cx| {
+                if !since.here(window, cx)
+                    || kernel::own::own::<OpenSeq>(cx).0 != seq
+                    || !Waiting::get(cx).entries().any(|pending| pending == &entry)
+                {
+                    return;
+                }
+                let doc = details
+                    .and_then(|view| {
+                        let file = preferred
+                            .as_deref()
+                            .and_then(|p| view.files.iter().find(|f| f.path == p))
+                            .or_else(|| view.files.first())?;
+                        Some(Doc::Diff(DiffDoc {
+                            repo: repo.clone(),
+                            path: file.path.clone(),
+                            orig_path: file.orig_path.clone(),
+                            left: view.left,
+                            right: view.right,
+                        }))
+                    })
+                    .unwrap_or_else(|| {
+                        council::round_doc(&scope_id, &repo, &task, &round, Some(&finding), cx)
+                    });
+                show_doc(&entry, doc, cx);
+            });
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

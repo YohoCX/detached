@@ -33,7 +33,7 @@ impl Today {
             let key = need.key.clone();
             button(id(name, i), label)
                 .quiet()
-                .on_click(cx.listener(move |_, _, _, cx| open(&key, cx)))
+                .on_click(cx.listener(move |_, _, window, cx| open(&key, window, cx)))
         };
         let head = named.then(|| {
             let name = mission(need.of.as_ref(), cx);
@@ -135,10 +135,10 @@ impl Today {
     }
 }
 
-fn open(key: &str, cx: &mut App) {
+fn open(key: &str, window: &mut Window, cx: &mut App) {
     let needs = super::needs::needs(cx);
     if let Some(need) = needs.iter().find(|need| need.key == key) {
-        need.open(cx);
+        need.open(Some(window), cx);
     }
 }
 

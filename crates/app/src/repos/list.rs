@@ -33,6 +33,7 @@ use super::{State, take_off};
 use crate::pages::{self, PageSpec, Place};
 use crate::settings;
 use add::Add;
+pub(crate) use add::{open_add, open_add_or};
 pub(crate) use rows::behind;
 use rows::{
     Badge, Group, Kind, Row, WorktreeRow, groups, is_merged_into, matches_find, repo_state,
@@ -75,14 +76,6 @@ pub(super) fn register(cx: &mut App) {
     crate::seen::on::<Repositories>(Repositories::set_seen, cx);
 }
 
-pub(crate) fn open_add(window: &mut Window, cx: &mut App) {
-    pages::open(pages::REPOSITORIES, window, cx);
-    let view = pages::view(window, cx).and_then(|v| v.downcast::<Repositories>().ok());
-    if let Some(view) = view {
-        view.update(cx, |this, cx| this.open_add(window, cx));
-    }
-}
-
 pub(super) fn menu_of(path: &str, cx: &mut App) -> kit::controls::Menu {
     let w = Workspace::get(cx);
     let repo = w.repos().iter().find(|r| r.path == path);
@@ -103,6 +96,7 @@ struct Repositories {
     find: Entity<FieldState>,
     /// The sheet that adds, and whether it shows: closed, it keeps what was typed.
     add: Option<(Entity<Add>, bool)>,
+    on_cancel: Option<fn(&mut App)>,
     /// By worktree; nothing when it has no commits of its own.
     merged: HashMap<String, (MergedKey, Option<bool>)>,
     checking: HashMap<String, MergedKey>,
@@ -126,6 +120,7 @@ impl Repositories {
             needs_hand: false,
             wide: false,
             add: None,
+            on_cancel: None,
             merged: HashMap::new(),
             checking: HashMap::new(),
             tasks: None,
@@ -164,6 +159,9 @@ impl Repositories {
             .take()
             .filter(|_| !done)
             .map(|(add, _)| (add, false));
+        if !done && let Some(cancel) = self.on_cancel.take() {
+            cancel(cx);
+        }
         cx.notify();
     }
 
@@ -198,6 +196,8 @@ impl Repositories {
         self.seen = seen;
         if seen {
             self.sync_worktrees(cx);
+        } else if let Some(cancel) = self.on_cancel.take() {
+            cancel(cx);
         }
         if let Some(tasks) = &mut self.tasks {
             tasks.hold(seen, cx);

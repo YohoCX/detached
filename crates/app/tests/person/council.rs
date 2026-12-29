@@ -1214,3 +1214,35 @@ fn accepting_fix_settings_does_not_steal_focus_from_chat() {
     me.types("in chat");
     me.finds_written("still in chat");
 }
+
+#[test]
+fn a_late_fix_diff_from_home_does_not_steal_another_page() {
+    let (me, _topic) = &mut finds(Place::Here);
+    me.press("Start a Council");
+    me.press("Let agents work on this branch");
+    me.sees("you allowed this branch");
+    me.press("Start");
+    me.sees("Six is too much");
+    role(&me.sb, "f1", DONE);
+    me.press_by("Defer", "Fix it");
+    me.press("Change what it is told");
+    me.types("\nfake: write src/retry.rs mended; commit Mend it\n");
+    me.press("Start");
+    me.sees("re-check passed: fix ready");
+    me.goes_to("Home");
+    me.sees("Take this fix?");
+
+    let held = me.work_waits();
+    me.press_by("Take this fix?", "Open");
+    me.goes_to("History");
+    drop(held);
+    me.sees("1 mission ");
+    let look = me.stands_still();
+    assert!(look.says("1 mission "), "{}", look.describe());
+    assert_eq!(look.times("retry.rs"), 0, "{}", look.describe());
+
+    me.goes_to("Home");
+    me.sees("Take this fix?");
+    me.press_by("Take this fix?", "Open");
+    me.sees("retry.rs");
+}

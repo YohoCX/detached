@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use detached_core::error::Error;
 use detached_core::git::worktree::Preview;
 use detached_core::said::Refusal;
 use detached_core::sessions::{Candidate, Member, Request, Stage, Workset};
@@ -8,14 +7,14 @@ use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, Render, Task, WeakEntity, Window,
 };
-use kernel::activity::{Activity, Level, Notice, ToastAction};
+use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{EditSession, RunWorkset, Scope, ScopeId, WorksetRun};
 use kernel::own::{owned, set_own};
 use kernel::workset::Change;
 use kernel::workspace::Workspace;
 use kit::controls::{FieldEvent, FieldState};
 
-use super::away::{archive_now, at_work};
+use super::away::{archive_now, at_work, finish_resume};
 
 mod view;
 pub(crate) use super::away::{archive, archive_set};
@@ -239,49 +238,17 @@ pub(crate) fn drop_members_now(scope: Scope, id: String, repos: Vec<String>, cx:
     .detach();
 }
 
-pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
-    let recreate = set
-        .members
-        .iter()
-        .any(|m| m.stage != Stage::Pending && !m.state.usable());
-    let mode = Manage::Resume {
-        id: set.id,
-        name: set.name,
-        members: set.members,
-        recreate,
-    };
-    resume_mode(scope, mode, window, cx);
-}
-
-pub(super) fn resume_recreate(
+pub(super) fn ask_recreate(
     scope: Scope,
     id: String,
     name: String,
+    members: Vec<Member>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mode = Manage::Resume {
-        id,
-        name,
-        members: vec![],
-        recreate: true,
-    };
-    resume_mode(scope, mode, window, cx);
-}
-
-fn resume_mode(scope: Scope, mode: Manage, window: &mut Window, cx: &mut App) {
-    let auto = matches!(
-        mode,
-        Manage::Resume {
-            recreate: false,
-            ..
-        }
-    );
+    let mode = Manage::Resume { id, name, members };
     let at = Workspace::get(cx).scope().id().clone();
     manage(&at, scope, mode, window, cx);
-    if auto && let Some(sheet) = sheet(&at, window, cx) {
-        sheet.update(cx, |s, cx| s.commit_manage(window, cx));
-    }
 }
 
 /// The run that makes worktrees of the mission `id` again.
@@ -395,7 +362,6 @@ enum Manage {
         id: String,
         name: String,
         members: Vec<Member>,
-        recreate: bool,
     },
 }
 
@@ -556,14 +522,7 @@ impl Sheet {
         self.stop = false;
         let (scope, mode) = (m.scope.clone(), m.mode.clone());
         match mode {
-            Manage::Resume {
-                id, recreate: true, ..
-            } => self.run(scope, RunWorkset::Resume(id), window, cx),
-            Manage::Resume {
-                id,
-                recreate: false,
-                ..
-            } => self.commit(scope, EditSession::Resume(id), window, cx),
+            Manage::Resume { id, .. } => self.run(scope, RunWorkset::Resume(id), window, cx),
             Manage::Archive(set) => match at_work(&scope, &set, cx) {
                 Some(why) => {
                     self.error = Some(why);
@@ -589,30 +548,14 @@ impl Sheet {
         }
         self.busy = true;
         self.error = None;
-        let resume = matches!(edit, EditSession::Resume(_));
         let task = scope.edit_session(cx, edit);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = task.await;
             _ = this.update_in(cx, |s, _, cx| {
                 s.busy = false;
                 match result {
-                    Ok(Some(set)) => {
-                        s.close(cx);
-                        if resume {
-                            finish_resume(&scope, &set, cx);
-                        }
-                    }
-                    Ok(None) => s.close(cx),
-                    Err(e) => {
-                        if matches!(e, Error::Refused(Refusal::Recreate(_)))
-                            && let Some(Dialog::Manage(m)) = &mut s.dialog
-                            && let Manage::Resume { recreate, .. } = &mut m.mode
-                            && !*recreate
-                        {
-                            *recreate = true;
-                        }
-                        s.fail(e, cx);
-                    }
+                    Ok(_) => s.close(cx),
+                    Err(e) => s.fail(e, cx),
                 }
             });
         })
@@ -624,6 +567,7 @@ impl Sheet {
         self.busy = true;
         self.stop = false;
         self.error = None;
+        let since = crate::window::Since::now(window, cx);
         let reopening = matches!(run, RunWorkset::Resume(_))
             || matches!(&self.dialog, Some(Dialog::Result(_, set)) if set.archived.is_some());
         let changed: Vec<_> = match &run {
@@ -669,7 +613,7 @@ impl Sheet {
                 }
                 if reopening && set.archived.is_none() {
                     s.close(cx);
-                    finish_resume(&scope, &set, cx);
+                    finish_resume(&scope, &set, since.here(window, cx), cx);
                     return;
                 }
                 match &s.dialog {
@@ -714,9 +658,7 @@ impl Sheet {
             Some(Dialog::Result(_, set)) => *set = value,
             Some(Dialog::Manage(m)) => match &mut m.mode {
                 Manage::Archive(set) => *set = value,
-                Manage::Resume {
-                    id, name, members, ..
-                } => {
+                Manage::Resume { id, name, members } => {
                     *id = value.id;
                     *name = value.name;
                     *members = value.members;
@@ -771,26 +713,4 @@ fn valid(f: &Form) -> bool {
             .iter()
             .filter(|r| r.checked)
             .all(|r| r.adopt || matches!(r.preview, Some(Ok(_))))
-}
-
-pub(super) fn finish_resume(scope: &Scope, set: &Workset, cx: &mut App) {
-    if Workspace::get(cx).scope().id() == scope.id() {
-        select(scope, &set.id, cx);
-    } else {
-        let open = ToastAction::Place {
-            scope: scope.id().clone(),
-            session: Some(set.id.clone()),
-        };
-        let notice = Notice {
-            title: format!("{} is back", set.name),
-            action: Some(("Open".into(), open)),
-            duration_ms: Some(10_000),
-            ..Notice::default()
-        };
-        kernel::activity::notify(notice, cx);
-    }
-}
-
-fn select(scope: &Scope, id: &str, cx: &mut App) {
-    Workspace::global(cx).update(cx, |w, cx| w.select_saved_session(scope.id(), id, cx));
 }
