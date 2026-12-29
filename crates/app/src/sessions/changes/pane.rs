@@ -165,11 +165,15 @@ impl Pane {
             doc.path.replace('/', " / "),
             was.map_or(String::new(), |was| format!(", was {was}"))
         );
+        let patch = self.patch.read(cx);
+        let next = patch.doc.as_ref().filter(|next| *next != doc);
+        // The buttons are for the file picked last, also while the one before is still shown.
+        let picked = next.unwrap_or(doc);
         let at = Location {
-            repo: doc.repo.clone(),
+            repo: picked.repo.clone(),
             rev: None,
-            path: doc.path.clone(),
-            line: self.at(cx),
+            path: picked.path.clone(),
+            line: self.at(cx).filter(|_| next.is_none()),
             doc: None,
         };
         let edit = self.pictures.is_none().then(|| {
@@ -180,9 +184,7 @@ impl Pane {
                     panel::open_doc(Doc::File(at.clone()), window, cx);
                 })
         });
-        let whole = doc.clone();
-        let patch = self.patch.read(cx);
-        let next = patch.doc.as_ref().filter(|next| *next != doc);
+        let whole = picked.clone();
         let reads = next.map(|next| {
             let name = next.path.rsplit('/').next().unwrap_or_default();
             small(format!("Reading {name}…")).faint()
