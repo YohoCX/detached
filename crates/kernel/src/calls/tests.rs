@@ -485,7 +485,9 @@ fn dropping_app_during_in_flight_writes_resolves_to_unknown(cx: &mut TestAppCont
     let foreground = cx.foreground_executor();
     let pipe = foreground.block_test(pipes.next()).unwrap();
     let _feed = host.update(|cx| serve_local(cx, pipe));
-    client.run_until_parked();
+    crate::wait_until(&mut client, |cx| {
+        remote.read(cx).state() == &LinkState::Online
+    });
     let remote_write = client.read(|cx| {
         let scope = remote.read(cx).scope().clone();
         let boot = Activity::global(cx)
