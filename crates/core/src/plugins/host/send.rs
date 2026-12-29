@@ -302,7 +302,7 @@ fn fill(text: &str, env: Option<&EnvData>, form: bool) -> Result<Filled> {
         let env = env.ok_or_else(|| Error::Other(format!("No environment gives `{name}`")))?;
         let start = out.len();
         let mut put = |value: &str| match form {
-            true => out.push_str(&percent_encoded(value)),
+            true => out.push_str(&crate::forge::enc(value)),
             false => out.push_str(value),
         };
         if let Some(value) = env.secrets.get(name) {
@@ -316,14 +316,6 @@ fn fill(text: &str, env: Option<&EnvData>, form: bool) -> Result<Filled> {
     }
     out.push_str(rest);
     Ok(Filled { text: out, secrets })
-}
-
-fn percent_encoded(value: &str) -> String {
-    let byte = |b: u8| match b {
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).into(),
-        _ => format!("%{b:02X}"),
-    };
-    value.bytes().map(byte).collect()
 }
 
 /// Where the scheme, the host and the port of `url` end.

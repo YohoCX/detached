@@ -1,6 +1,6 @@
 //! What differs between Unix and Windows: process groups, local and UTC time, opening a path.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::Result;
@@ -10,6 +10,7 @@ mod front;
 mod hardlink;
 mod memory;
 mod open;
+mod paths;
 pub mod ports;
 mod process;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -24,6 +25,8 @@ pub use dirs::{cache_dir, config_dir, data_dir, data_local_dir, home_dir};
 pub use hardlink::is_hardlinked;
 pub use memory::{Memory, memory};
 pub use open::open_path;
+pub(crate) use paths::lexical;
+pub use paths::{canonical, real};
 #[cfg(target_os = "macos")]
 pub(crate) use process::child_pids;
 #[cfg(windows)]
@@ -152,60 +155,6 @@ pub fn utc(t: i64) -> libc::tm {
         libc::gmtime_s(&mut tm, &t);
         tm
     }
-}
-
-#[cfg(any(windows, test))]
-fn strip_verbatim_drive(path: &Path) -> &Path {
-    if let Some(s) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
-        && let [drive, b':', ..] = s.as_bytes()
-        && drive.is_ascii_alphabetic()
-    {
-        Path::new(s)
-    } else {
-        path
-    }
-}
-
-/// `p` real, and on Windows without the `\\?\` that `canonicalize` adds to a drive path.
-pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
-    let p = p.canonicalize()?;
-    #[cfg(windows)]
-    {
-        let stripped = strip_verbatim_drive(&p);
-        if stripped.as_os_str() != p.as_os_str() {
-            return Ok(stripped.to_path_buf());
-        }
-    }
-    Ok(p)
-}
-
-/// Canonicalizes the deepest existing ancestor of `path` so removed paths still match symlinks.
-pub fn real(path: &Path) -> PathBuf {
-    for parent in path.ancestors() {
-        if let Ok(real) = canonical(parent)
-            && let Ok(remainder) = path.strip_prefix(parent)
-        {
-            return if remainder.as_os_str().is_empty() {
-                real
-            } else {
-                lexical(&real.join(remainder))
-            };
-        }
-    }
-    lexical(path)
-}
-
-/// `path` without `.` and `..`, read from its text alone.
-pub(crate) fn lexical(path: &Path) -> PathBuf {
-    let mut clean = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => drop(clean.pop()),
-            Component::CurDir => {}
-            part => clean.push(part),
-        }
-    }
-    clean
 }
 
 /// Makes a rename in `dir` durable; Windows opens no folder as a file and needs no such sync.
@@ -766,26 +715,6 @@ mod tests {
         kill(0, false);
         kill(u32::MAX, true);
         kill(u32::MAX, false);
-    }
-
-    #[test]
-    fn strip_verbatim_drive_strips_drive_prefix_only() {
-        assert_eq!(
-            strip_verbatim_drive(Path::new(r"\\?\C:\Users\alice\file.txt")),
-            Path::new(r"C:\Users\alice\file.txt")
-        );
-        assert_eq!(
-            strip_verbatim_drive(Path::new(r"\\?\UNC\server\share\file.txt")),
-            Path::new(r"\\?\UNC\server\share\file.txt")
-        );
-        assert_eq!(
-            strip_verbatim_drive(Path::new(r"C:\Users\alice\file.txt")),
-            Path::new(r"C:\Users\alice\file.txt")
-        );
-        assert_eq!(
-            strip_verbatim_drive(Path::new("/tmp/file.txt")),
-            Path::new("/tmp/file.txt")
-        );
     }
 
     #[cfg(unix)]
