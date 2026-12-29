@@ -1153,6 +1153,36 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
 }
 
 #[test]
+fn command_preview_round_trips_arguments_from_both_unix_and_windows() {
+    let unix = serde_json::json!({
+        "program": "/usr/bin/echo",
+        "args": [{"Unix": b"-n".to_vec()}, {"Unix": b"hello".to_vec()}],
+        "confirmation": "Run?",
+        "title": "Echo",
+    });
+    let windows = serde_json::json!({
+        "program": r"C:\tools\echo.exe",
+        "args": [
+            {"Windows": "-n".encode_utf16().collect::<Vec<_>>()},
+            {"Windows": "hello".encode_utf16().collect::<Vec<_>>()},
+        ],
+        "confirmation": "Run?",
+        "title": "Echo",
+    });
+    for (wire, native) in [(unix, cfg!(unix)), (windows, cfg!(windows))] {
+        let preview: CommandPreview = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&preview).unwrap(), wire);
+        let texts: Vec<_> = preview.args.iter().map(Arg::text).collect();
+        assert_eq!(texts, ["-n", "hello"]);
+        assert_eq!(preview.args_os().is_ok(), native);
+    }
+    assert_eq!(
+        serde_json::to_value(Arg::from("-n")).unwrap(),
+        serde_json::to_value(std::ffi::OsString::from("-n")).unwrap()
+    );
+}
+
+#[test]
 fn a_workspace_with_its_own_plugin_does_not_hear_what_the_global_one_asks() {
     let sb = Sandbox::new();
     let ws = sb.state.save_workspace("Test".into(), None).unwrap();

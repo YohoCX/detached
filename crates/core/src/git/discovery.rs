@@ -56,7 +56,7 @@ impl RepoInfo {
 pub fn discover(folders: &[String], excluded: &[String]) -> Vec<RepoInfo> {
     let mut repos = BTreeMap::new();
     for f in folders {
-        let f = f.trim_end_matches('/');
+        let f = crate::any_path::trimmed(f);
         walk(Path::new(f), 0, f, excluded, &mut repos);
     }
     repos.into_values().collect()
@@ -104,7 +104,7 @@ pub fn add_linked_trees(
         for tree in trees.iter().filter(|t| t.prunable.is_none()) {
             let real = canon(&tree.path);
             let below = real.strip_prefix(&root).ok();
-            let name = below.map(|p| p.to_string_lossy().into_owned());
+            let name = below.map(|p| super::files::slashed(&p.to_string_lossy()));
             match known.iter().position(|k| *k == real) {
                 Some(i) => {
                     repos[i].worktree_of = Some(main.path.clone());
@@ -397,5 +397,32 @@ mod tests {
             "shop/web",
         ];
         assert_eq!(names, want);
+    }
+
+    #[test]
+    fn linked_worktrees_under_nested_branches_keep_forward_slashes() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let folder = sb.path("repos");
+        let repo = folder.join("api");
+        fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.commit(&repo, "a.txt", "a\n", "init");
+        let tree = crate::git::worktree::place(&sb.state.data_dir, &repo, &folder, "feat/login");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        sb.git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "feat/login",
+                tree.to_str().unwrap(),
+            ],
+        );
+        let folder_s = folder.to_str().unwrap().to_string();
+        let mut repos = discover(&[folder_s], &[]);
+        add_linked(&sb.state, &mut repos, &[]);
+        let wt = repos.iter().find(|r| r.worktree_of.is_some()).unwrap();
+        assert_eq!(wt.name, "feat/login");
     }
 }

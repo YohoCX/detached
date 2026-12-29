@@ -135,10 +135,11 @@ const SCRIPT_EXTS: &[&str] = &[
 /// Pure link policy: allowlists `http`, `https`, `mailto`, local `file://`, and absolute or `~/`
 /// paths while refusing control, invisible, and bidi characters.
 pub fn policy(url: &str, home: Option<&Path>) -> std::result::Result<LinkTarget, Refusal> {
-    policy_for(url, home, cfg!(windows))
+    policy_on(url, home, cfg!(windows))
 }
 
-fn policy_for(
+/// Like [`policy`], with `windows` selecting whether drive-letter paths count as local files.
+pub fn policy_on(
     url: &str,
     home: Option<&Path>,
     windows: bool,
@@ -158,14 +159,17 @@ fn policy_for(
     if url.starts_with('/') {
         return Ok(LinkTarget::File(PathBuf::from(url)));
     }
-    if let Some(rest) = url.strip_prefix("~/") {
+    if let Some(rest) = url
+        .strip_prefix("~/")
+        .or_else(|| windows.then(|| url.strip_prefix(r"~\")).flatten())
+    {
         if rest.starts_with(['/', '\\']) {
             return Err(Refusal::RelativePath);
         }
         let home = home.ok_or(Refusal::Missing)?;
         return Ok(LinkTarget::File(home.join(rest)));
     }
-    if windows && is_windows_drive_path(url) {
+    if windows && crate::any_path::is_drive(url) {
         return Ok(LinkTarget::File(PathBuf::from(url)));
     }
     let Some((scheme, rest)) = split_scheme(url) else {
@@ -297,11 +301,69 @@ pub fn is_network_path(bytes: &[u8]) -> bool {
     matches!(bytes, [b'/' | b'\\', b'/' | b'\\', ..]) || bytes.starts_with(br"\??\")
 }
 
-fn is_windows_drive_path(s: &str) -> bool {
-    matches!(
-        s.as_bytes(),
-        [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\' | b'/', ..]
-    )
+/// Splits a trailing line place (`:n`, `:n:m`, `:n-m`, `#Ln`, `#Ln-Lm`, `#LnCm`) off `text`.
+pub fn split_place(text: &str) -> (&str, Option<u32>) {
+    if is_remote_url(text) {
+        return (text, None);
+    }
+    if let Some((head, anchor)) = text.rsplit_once('#')
+        && let Some(line) = hash_line(anchor)
+    {
+        return (head, Some(line));
+    }
+    let Some((head, tail)) = text.rsplit_once(':') else {
+        return (text, None);
+    };
+    if head.is_empty() {
+        return (text, None);
+    }
+    if let Some((start, end)) = tail.split_once('-') {
+        return match (parse_pos(start), parse_pos(end)) {
+            (Some(line), Some(_)) => (head, Some(line)),
+            _ => (text, None),
+        };
+    }
+    let Some(num) = parse_pos(tail) else {
+        return (text, None);
+    };
+    if let Some((path, line_str)) = head.rsplit_once(':')
+        && is_digits(line_str)
+    {
+        return match parse_pos(line_str) {
+            Some(line) if !path.is_empty() => (path, Some(line)),
+            _ => (text, None),
+        };
+    }
+    (head, Some(num))
+}
+
+fn is_remote_url(text: &str) -> bool {
+    split_scheme(text).is_some_and(|(scheme, rest)| scheme != "file" && rest.starts_with("//"))
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_pos(s: &str) -> Option<u32> {
+    is_digits(s)
+        .then(|| s.parse::<u32>().ok())
+        .flatten()
+        .filter(|&n| n > 0)
+}
+
+fn hash_line(anchor: &str) -> Option<u32> {
+    let rest = anchor.strip_prefix('L')?;
+    if let Some(n) = parse_pos(rest) {
+        return Some(n);
+    }
+    if let Some((a, b)) = rest.split_once("-L") {
+        return parse_pos(a).filter(|_| parse_pos(b).is_some());
+    }
+    if let Some((a, b)) = rest.split_once('C') {
+        return parse_pos(a).filter(|_| parse_pos(b).is_some());
+    }
+    None
 }
 
 fn split_scheme(url: &str) -> Option<(String, &str)> {
@@ -360,7 +422,7 @@ fn file_path_for(rest: &str, windows: bool) -> std::result::Result<PathBuf, Refu
     // Strip the leading `/` in `file:///C:/...` on Windows.
     let local = decoded
         .strip_prefix('/')
-        .filter(|tail| windows && is_windows_drive_path(tail))
+        .filter(|tail| windows && crate::any_path::is_drive(tail))
         .unwrap_or(&decoded);
     Ok(PathBuf::from(local))
 }
