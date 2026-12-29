@@ -1496,6 +1496,9 @@ fn transitions_name_their_state_in_menus_notices_and_chats() {
     me.press_by("Cancel", "Create");
     me.sees("Moved DET-102 to In Review");
     me.sees_no("Moved DET-102 to Send to QA");
+    me.sees("Open as a page");
+    me.key("escape");
+    me.sees_no("Open as a page");
 
     // An agent transition by numeric id records the resolved state in the chat transcript.
     me.goes_to("Home");
