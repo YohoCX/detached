@@ -52,7 +52,7 @@ impl Version {
             protocol: 18,
             build: env!("CARGO_PKG_VERSION").into(),
             plugin_files: true,
-            level: 2,
+            level: 3,
         }
     }
 
@@ -314,9 +314,7 @@ pub(crate) async fn within<T>(
     let timer = cx.background_executor().timer(duration);
     pin_mut!(future);
     match select(timer, future).await {
-        Either::Left(_) => Err(Error::Other(
-            "The other machine did not answer in time".into(),
-        )),
+        Either::Left(_) => Err(Error::Link("The other machine did not answer in time")),
         Either::Right((result, _)) => result,
     }
 }

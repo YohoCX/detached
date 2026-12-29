@@ -65,18 +65,23 @@ pub fn missions_of(scope: &Scope, cx: &App) -> Task<Result<Record>> {
     let Machine::Host(host) = scope.id().machine.clone() else {
         return cx.spawn(async move |_| asked.await.map(Record::now));
     };
-    let (scope, core) = (scope.clone(), crate::core(cx).clone());
+    let core = crate::core(cx).clone();
     let closed = || Err(crate::app_closed());
     crate::spawn_or(cx, closed, async move |cx| {
         let asked = asked.await;
-        let away = !scope.is_connected();
         let job = move || match asked {
             Ok(lines) => {
                 let record = Record::now(lines);
                 record.keep(&core, &host).ok();
                 Ok(record)
             }
-            Err(error) => (Record::kept(&core, &host).filter(|_| away)).ok_or(error),
+            Err(error) => match Record::kept(&core, &host) {
+                Some(mut record) => {
+                    record.kept = true;
+                    Ok(record)
+                }
+                None => Err(error),
+            },
         };
         cx.update(|cx| blocking::run(cx, job)).await
     })

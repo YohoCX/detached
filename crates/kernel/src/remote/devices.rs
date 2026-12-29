@@ -27,18 +27,18 @@ pub enum Access {
     Off,
     Unknown,
     Revoked,
+    Gone,
 }
 
 impl From<Access> for Error {
     fn from(access: Access) -> Self {
-        Self::Other(
-            match access {
-                Access::Off => "Remote access is off",
-                Access::Unknown => "This device is unknown to the host",
-                Access::Revoked => "This device was revoked",
-            }
-            .into(),
-        )
+        let msg = match access {
+            Access::Off => "Remote access is off",
+            Access::Unknown => "This device is unknown to the host",
+            Access::Revoked => "This device was revoked",
+            Access::Gone => "This workspace was deleted on the host",
+        };
+        Self::Other(msg.into())
     }
 }
 

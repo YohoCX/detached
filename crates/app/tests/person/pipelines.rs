@@ -536,3 +536,77 @@ fn a_local_job_log_retries_transient_errors_with_backoff() {
     let _ = std::net::TcpStream::connect(addr);
     let _ = handle.join();
 }
+
+everywhere!(try_again_repeats_a_failed_pipeline_action, |place| {
+    let (mut me, forge, seed) = reviews::servers(place, runs);
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    me.sees("Cancel");
+    me.stands_still();
+
+    let mut empty = seed.clone();
+    empty.projects.clear();
+    forge.reset(empty.clone());
+    me.press("Run…");
+    me.sees("404");
+    forge.reset(seed.clone());
+    me.press("Try again");
+    me.sees("Run pipeline");
+    assert!(
+        forge
+            .requests()
+            .iter()
+            .any(|r| r.path.ends_with("/actions/workflows")),
+        "Try again did not reopen Run…: {:?}",
+        forge.requests()
+    );
+    me.key("escape");
+    me.sees_no("Run pipeline");
+
+    picks(&mut me, "github", "gitlab");
+    let mut missing = seed.clone();
+    missing.projects[0].pipelines.retain(|p| p.id != 110);
+    let mut cancelled = seed.clone();
+    cancelled.projects[0].pipelines[0].status = Status::Cancelled;
+
+    for (button, path, restore) in [
+        ("Start deploy", "/jobs/112/play", seed.clone()),
+        ("Cancel", "/pipelines/110/cancel", seed.clone()),
+        ("Retry", "/pipelines/110/retry", cancelled),
+    ] {
+        me.sees(button);
+        me.stands_still();
+        forge.reset(missing.clone());
+        me.press(button);
+        me.sees("404");
+        forge.reset(restore);
+        me.press("Try again");
+        match button {
+            "Start deploy" => me.comes_to("Start deploy did not run", |l| {
+                let live = l.called("Cancel");
+                l.buttons("Start deploy") == 0 && live.iter().any(|e| e.disabled() != Some(true))
+            }),
+            "Cancel" => me.sees("Cancelled"),
+            _ => {
+                me.sees("Cancel");
+                me.sees_no("Cancelled");
+            }
+        }
+        assert!(
+            forge.writes().iter().any(|w| w.path.ends_with(path)),
+            "Try again after {button} only refreshed: {:?}",
+            forge.requests()
+        );
+    }
+
+    me.sees("Cancel");
+    me.stands_still();
+    forge.reset(empty);
+    me.press("Refresh");
+    me.sees("404");
+    forge.reset(seed);
+    me.press("Try again");
+    me.sees_no("404");
+    me.sees("feature work");
+});

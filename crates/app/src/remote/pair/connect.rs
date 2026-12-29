@@ -340,6 +340,12 @@ impl ConnectSheet {
             cx.notify();
             return;
         }
+        if !matches!(
+            remote.read(cx).state(),
+            LinkState::Connecting | LinkState::Reconnecting
+        ) {
+            remote.read(cx).retry();
+        }
         self._remote_sub = Some(cx.observe(&remote, |this, remote, cx| {
             this.check_remote_sync(remote, cx);
         }));

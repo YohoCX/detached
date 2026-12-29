@@ -138,15 +138,31 @@ pub(crate) struct Sync {
     roster: Roster,
 }
 
+const SYNC_OK: Duration = Duration::from_secs(30);
+const SYNC_RETRY: Duration = Duration::from_secs(3);
+const SYNC_RETRY_MAX: Duration = Duration::from_secs(60);
+
+fn next_sync_delay(ok: bool, backoff: &mut Duration) -> Duration {
+    if ok {
+        *backoff = SYNC_RETRY;
+        SYNC_OK
+    } else {
+        let delay = *backoff;
+        *backoff = (*backoff * 2).min(SYNC_RETRY_MAX);
+        delay
+    }
+}
+
 pub(crate) async fn sync(
     endpoint: Endpoint,
     http: reqwest::Client,
     mut updates: watch::Receiver<Option<Sync>>,
 ) {
     let mut home = endpoint.home_relay_status();
+    let mut backoff = SYNC_RETRY;
     loop {
         let current = updates.borrow_and_update().clone();
-        let mut retry = Duration::from_secs(30);
+        let mut failed = false;
         if let Some(current) = current.filter(|current| !current.relays.is_empty()) {
             let pushes = current.relays.iter().map(|relay| async {
                 let signed = Signed::sign(
@@ -157,18 +173,27 @@ pub(crate) async fn sync(
                 )?;
                 post(&http, relay, ALLOWLIST_PATH, &signed).await
             });
-            if join_all(pushes).await.iter().any(Result::is_err) {
-                retry = Duration::from_secs(3);
-            }
+            failed = join_all(pushes).await.iter().any(Result::is_err);
         }
-        let closed = tokio::select! {
-            change = updates.changed() => change.is_err(),
-            change = home.updated() => change.is_err(),
-            _ = tokio::time::sleep(retry) => false,
-            _ = endpoint.closed() => true,
+        let delay = next_sync_delay(!failed, &mut backoff);
+        let reset = tokio::select! {
+            change = updates.changed() => {
+                if change.is_err() {
+                    break;
+                }
+                true
+            }
+            change = home.updated() => {
+                if change.is_err() {
+                    break;
+                }
+                true
+            }
+            _ = tokio::time::sleep(delay) => false,
+            _ = endpoint.closed() => break,
         };
-        if closed {
-            break;
+        if reset {
+            backoff = SYNC_RETRY;
         }
     }
 }
@@ -207,4 +232,20 @@ pub(crate) fn http(tls: rustls::ClientConfig) -> Result<reqwest::Client> {
         .timeout(Duration::from_secs(3))
         .tls_backend_preconfigured(tls)
         .build()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_backoff_doubles_to_cap_and_resets_on_success() {
+        let mut backoff = SYNC_RETRY;
+        let delays: Vec<_> = (0..6)
+            .map(|_| next_sync_delay(false, &mut backoff))
+            .collect();
+        assert_eq!(delays, [3, 6, 12, 24, 48, 60].map(Duration::from_secs));
+        assert_eq!(next_sync_delay(true, &mut backoff), SYNC_OK);
+        assert_eq!(next_sync_delay(false, &mut backoff), SYNC_RETRY);
+    }
 }

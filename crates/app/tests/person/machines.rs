@@ -1,15 +1,18 @@
 //! Another machine as it is seen from here.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use detached_app::remote;
+use detached_core::accounts::store::TokenStore;
 use detached_core::api;
 use detached_core::error::{Error, Result};
 use detached_core::processes;
 use detached_core::state::Cancel;
 use detached_core::update::Install;
 use detached_core::update::testutil::{Server, keys};
-use detached_remote::{PathKind, SecretKey, enrollment_code};
+use detached_remote::{EndpointAddr, PathKind, SecretKey, enrollment_code};
 use gpui_kit::{App, SystemNotificationResponse, Task, VisualTestContext};
 use kernel::remote::NetEndpoint;
 use kernel::update::{HostInstaller, Update, serve_host};
@@ -608,4 +611,71 @@ fn a_page_opened_while_its_machine_is_away_is_read_when_it_is_back() {
         me.sees(words);
         me.sees_no("Home cannot be reached now");
     }
+}
+
+#[test]
+fn a_local_fault_says_so_instead_of_blaming_the_other_machine() {
+    const LOCKED: &str = "Keychain: locked";
+    struct LockedTokens(Arc<AtomicUsize>);
+    impl TokenStore for LockedTokens {
+        fn get(&self, _: &str) -> Result<Option<String>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(Error::Other(LOCKED.into()))
+        }
+        fn set(&self, _: &str, _: &str) -> Result<()> {
+            Err(Error::Other(LOCKED.into()))
+        }
+        fn delete(&self, _: &str) -> Result<()> {
+            Err(Error::Other(LOCKED.into()))
+        }
+    }
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let me = &mut Person::at(Place::Here, |_| ());
+    let next = me.closes();
+    me.sb.state.tokens = Arc::new(LockedTokens(hits.clone()));
+    me.opens(next);
+    let link = me.cx.update(|_, cx| {
+        remote::install(false, cx);
+        let addr = EndpointAddr::new(SecretKey::generate().public());
+        let link = remote::connect(addr, "ws".into(), cx);
+        remote::register_host("Home".into(), link.clone(), cx);
+        remote::switch_to_host(link.clone(), cx);
+        link
+    });
+    // Wait for the first dial to fail on the locked key store before advancing the virtual clock.
+    common::wait_until(&mut me.cx, |cx| {
+        hits.load(Ordering::SeqCst) > 0 && cx.update(|_, cx| link.read(cx).attempt() >= 1)
+    });
+    me.waits(35);
+    me.sees("Retry now");
+    let look = me.stands_still();
+    assert!(
+        look.times(LOCKED) > 0,
+        "machine page hid local error{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Home is unreachable"), 0, "{}", look.describe());
+    assert_eq!(look.times("awake and online"), 0, "{}", look.describe());
+
+    me.key("secondary-o");
+    me.sees("Home");
+    let look = me.stands_still();
+    assert!(
+        look.times(LOCKED) > 0,
+        "Places hid local error{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Offline"), 0, "{}", look.describe());
+
+    me.key("escape");
+    comes_home(me);
+    me.sees("Home");
+    let look = me.stands_still();
+    assert!(
+        look.times(LOCKED) > 0,
+        "Machines hid local error{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Does not answer"), 0, "{}", look.describe());
 }

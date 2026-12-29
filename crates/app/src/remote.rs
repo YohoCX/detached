@@ -259,7 +259,9 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                         }
                         let slot = format!("remote-endpoint:{}", state.data_dir.display());
                         let key = match state.tokens.get(&slot)? {
-                            Some(raw) => serde_json::from_str(&raw)?,
+                            Some(raw) => serde_json::from_str(&raw).map_err(|e| {
+                                Error::Other(format!("Credential store: invalid key ({e})"))
+                            })?,
                             None => {
                                 let key = SecretKey::generate();
                                 state.tokens.set(&slot, &serde_json::to_string(&key)?)?;
@@ -274,7 +276,7 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                 .await?;
             let (started, mut incoming) = Link::bind(key, relays, calls::MAX_FRAME)
                 .await
-                .map_err(other)?;
+                .map_err(|e| Error::Other(format!("Local network error: {e:#}")))?;
             if serve {
                 cx.update(|cx| {
                     kernel::spawn(cx, async move |cx| {

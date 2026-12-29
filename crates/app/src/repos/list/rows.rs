@@ -319,9 +319,10 @@ pub(super) fn describe_status(
     let status_err = status.and_then(Result::err);
     let outcome_err = outcome.filter(|o| !o.ok).map(|o| o.text.as_str());
     let error = status_err.or(outcome_err).or(auto_fetch_error);
+    let fetch_error = status_err.is_none() && outcome_err.is_none() && auto_fetch_error.is_some();
 
     let Some(s) = status.and_then(Result::ok) else {
-        let (state, needs_hand) = unloaded_badge(error, auto_fetch_error.is_some(), offline);
+        let (state, needs_hand) = unloaded_badge(error, fetch_error, offline);
         return CheckoutState {
             branch: None,
             state,
@@ -334,7 +335,7 @@ pub(super) fn describe_status(
         || s.in_progress.is_some()
         || (!worktree && s.branch.is_none())
         || error.is_some();
-    let state = status_badge(s, error, auto_fetch_error.is_some(), worktree, merged_clean);
+    let state = status_badge(s, error, fetch_error, worktree, merged_clean);
     CheckoutState {
         branch,
         state,
@@ -404,7 +405,7 @@ fn status_badge(
     merged_clean: bool,
 ) -> Option<Badge> {
     let (tone, mut words) = stands(s);
-    if tone == Tone::Dim
+    if tone != Tone::Bad
         && let Some(err) = error
     {
         return Some(error_badge(err, fetch_error));

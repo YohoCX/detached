@@ -190,6 +190,7 @@ fn page(window: &mut Window, cx: &mut App) -> AnyView {
             focus,
             entries: None,
             fault: None,
+            act_fault: None,
             checks: HashMap::new(),
             form: None,
             draft: None,
@@ -219,6 +220,8 @@ struct Page {
     focus: FocusHandle,
     entries: Option<Vec<Entry>>,
     fault: Option<String>,
+    /// Failure of the last action; kept across reloads.
+    act_fault: Option<String>,
     /// Per account; none while it is checked.
     checks: HashMap<String, Option<VerifyResult>>,
     form: Option<Form>,
@@ -304,6 +307,7 @@ impl Page {
     }
 
     fn open(&mut self, entry: Option<&Entry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.act_fault = None;
         if entry.is_none() && self.draft.is_some() {
             self.form = self.draft.take();
             return cx.notify();
@@ -366,6 +370,7 @@ impl Page {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.act_fault = None;
         let Some(form) = self.form.as_mut().filter(|f| !f.busy) else {
             return;
         };
@@ -438,6 +443,7 @@ impl Page {
     }
 
     fn remove(&mut self, entry: &Entry, cx: &mut Context<Self>) {
+        self.act_fault = None;
         let id = entry.id.clone();
         let done = match entry.service {
             Jira => self.scope.edit_jira(cx, JiraEdit::RemoveAccount(id)),
@@ -450,7 +456,7 @@ impl Page {
             let done = done.await;
             _ = this.update(cx, |page, cx| {
                 if let Err(e) = done {
-                    page.fault = Some(e.to_string());
+                    page.act_fault = Some(e.to_string());
                 }
                 page.reload(cx);
                 cx.notify();
@@ -468,6 +474,7 @@ impl Page {
             button(id, label).on_click(cx.listener(move |page, _, window, cx| match id {
                 "edit" | "newToken" => page.open(Some(&entry), window, cx),
                 "verify" => {
+                    page.act_fault = None;
                     page.check(&entry, cx);
                     cx.notify();
                 }
@@ -593,6 +600,7 @@ impl Render for Page {
             .track_focus(&self.focus)
             .children(host)
             .children((self.fault.clone()).map(|e| said("accounts.error", e, Tone::Bad)))
+            .children((self.act_fault.clone()).map(|e| said("accounts.actError", e, Tone::Bad)))
             .children(none)
             .child(settings().children(rows))
             .children(self.form.as_ref().map(|f| self.form(f, cx)))

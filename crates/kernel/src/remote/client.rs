@@ -44,6 +44,7 @@ pub struct Remote {
     gate: Gate,
     state: LinkState,
     last_seen: Option<Instant>,
+    last_error: Option<String>,
     attempt: u32,
     devices: Option<Devices>,
     snapshot_gen: u64,
@@ -105,6 +106,7 @@ impl Remote {
                 gate,
                 state: LinkState::Connecting,
                 last_seen: None,
+                last_error: None,
                 attempt: 0,
                 devices: None,
                 snapshot_gen: 0,
@@ -128,6 +130,10 @@ impl Remote {
 
     pub fn last_seen(&self) -> Option<Instant> {
         self.last_seen
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
     }
 
     pub fn attempt(&self) -> u32 {
@@ -185,15 +191,38 @@ impl Remote {
         }
     }
 
+    fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        if self.last_error != error {
+            self.last_error = error;
+            cx.notify();
+        }
+    }
+
+    fn resuming(&mut self, cx: &mut Context<Self>) {
+        let state = if self.last_seen.is_some() {
+            LinkState::Reconnecting
+        } else {
+            LinkState::Connecting
+        };
+        self.attempt = self.attempt.saturating_add(1);
+        cx.notify();
+        self.set_state(state, cx);
+    }
+
     fn refused(&mut self, access: Access, cx: &mut Context<Self>) {
         if let Some((_, stop)) = self.gate.borrow_mut().take() {
             let _ = stop.send(access);
         }
+        self.last_error = None;
         self.set_devices(None, cx);
         let state = LinkState::Refused(access);
-        if access == Access::Revoked && self.state != state {
-            Settings::clear_remote(cx, &self.scope.id().machine);
-            Self::forget(self.scope.id(), cx);
+        if self.state != state {
+            if access == Access::Revoked {
+                Settings::clear_remote(cx, &self.scope.id().machine);
+                Self::forget(self.scope.id(), cx);
+            } else if access == Access::Gone {
+                Self::forget(self.scope.id(), cx);
+            }
         }
         self.set_state(state, cx);
     }
@@ -240,9 +269,7 @@ async fn follow(
     cx: &mut AsyncApp,
 ) {
     let started = cx.background_executor().now();
-    let mut down_base = None;
-    let mut retry = false;
-    let mut backoff = RETRY;
+    let (mut down_base, mut retry, mut backoff) = (None, false, RETRY);
     let mut story = Story::new(scope.clone(), started);
     loop {
         let now = cx.background_executor().now();
@@ -288,24 +315,8 @@ async fn follow(
             };
             if manual {
                 let now = cx.background_executor().now();
-                down_base = Some(now);
-                down_at = now + DOWN_AFTER;
-                backoff = RETRY;
-                if this
-                    .update(cx, |remote, cx| {
-                        if !matches!(remote.state, LinkState::Refused(Access::Revoked)) {
-                            let state = if remote.last_seen.is_some() {
-                                LinkState::Reconnecting
-                            } else {
-                                LinkState::Connecting
-                            };
-                            remote.attempt = remote.attempt.saturating_add(1);
-                            cx.notify();
-                            remote.set_state(state, cx);
-                        }
-                    })
-                    .is_err()
-                {
+                (down_base, down_at, backoff) = (Some(now), now + DOWN_AFTER, RETRY);
+                if this.update(cx, Remote::resuming).is_err() {
                     return;
                 }
             } else if cx.background_executor().now() >= down_at {
@@ -329,7 +340,7 @@ async fn follow(
         let (mut pipe, welcome, snapshot) = match greeted {
             Ok(greeted) => greeted,
             Err(error) => {
-                story.failed(&error, cx);
+                record_error(&this, &mut story, &error, cx);
                 continue;
             }
         };
@@ -351,12 +362,10 @@ async fn follow(
                 }),
             )
             | (Welcome::Refused { refused: access }, _) => {
-                story.failed(&access.into(), cx);
-                if this
-                    .update(cx, |remote, cx| remote.refused(access, cx))
-                    .is_err()
-                {
-                    return;
+                match on_refused(access, pipe, &this, &mut story, &mut retries, cx).await {
+                    None => return,
+                    Some(Some(at)) => (down_base, retry, backoff) = (Some(at), false, RETRY),
+                    Some(None) => {}
                 }
                 continue;
             }
@@ -366,8 +375,10 @@ async fn follow(
                     &Error::Other("its Detached is of another version".into()),
                     cx,
                 );
+                while retries.try_recv().is_ok() {}
                 if this
                     .update(cx, |remote, cx| {
+                        remote.last_error = None;
                         remote.set_state(LinkState::Incompatible { client, host }, cx);
                     })
                     .is_err()
@@ -377,17 +388,15 @@ async fn follow(
                 if retries.next().await.is_none() {
                     return;
                 }
-                down_base = Some(cx.background_executor().now());
-                retry = false;
+                (down_base, retry, backoff) = (Some(cx.background_executor().now()), false, RETRY);
                 continue;
             }
             _ => {
-                story.failed(&protocol(), cx);
+                record_error(&this, &mut story, &protocol(), cx);
                 continue;
             }
         };
-        down_base = None;
-        backoff = RETRY;
+        (down_base, backoff) = (None, RETRY);
         let applied = this.update(cx, |remote, cx| {
             let devices = apply(&scope, &ticket, snapshot, true, cx)?;
             remote.snapshot_gen = remote.snapshot_gen.saturating_add(1);
@@ -395,6 +404,7 @@ async fn follow(
             *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone(), version));
             resource::input(cx, Input::Reconnected(&scope));
             remote.attempt = 0;
+            remote.last_error = None;
             remote.last_seen = Some(cx.background_executor().now());
             remote.set_state(LinkState::Online, cx);
             Ok::<_, Error>(())
@@ -402,21 +412,52 @@ async fn follow(
         match applied {
             Ok(Ok(())) => story.connected(cx),
             Ok(Err(error)) => {
-                story.failed(&error, cx);
+                record_error(&this, &mut story, &error, cx);
                 continue;
             }
             Err(_) => return,
         }
         match receive(&mut pipe, &this, &scope, &ticket, cx).await {
             Ok(access) => {
-                story.failed(&access.into(), cx);
-                if this.update(cx, |r, cx| r.refused(access, cx)).is_err() {
-                    return;
+                match on_refused(access, pipe, &this, &mut story, &mut retries, cx).await {
+                    None => return,
+                    Some(Some(at)) => (down_base, retry, backoff) = (Some(at), false, RETRY),
+                    Some(None) => {}
                 }
             }
-            Err(error) => story.failed(&error, cx),
+            Err(error) => record_error(&this, &mut story, &error, cx),
         }
     }
+}
+
+fn record_error(this: &WeakEntity<Remote>, story: &mut Story, error: &Error, cx: &mut AsyncApp) {
+    story.failed(error, cx);
+    let msg = error.to_string();
+    let _ = this.update(cx, |remote, cx| remote.set_error(Some(msg), cx));
+}
+
+/// Applies `access` and parks until manual retry for terminal refusals.
+async fn on_refused(
+    access: Access,
+    pipe: Pipe,
+    this: &WeakEntity<Remote>,
+    story: &mut Story,
+    retries: &mut mpsc::Receiver<()>,
+    cx: &mut AsyncApp,
+) -> Option<Option<Instant>> {
+    drop(pipe);
+    story.failed(&access.into(), cx);
+    let park = matches!(access, Access::Revoked | Access::Gone);
+    if park {
+        while retries.try_recv().is_ok() {}
+    }
+    this.update(cx, |r, cx| r.refused(access, cx)).ok()?;
+    if park {
+        retries.next().await?;
+        this.update(cx, Remote::resuming).ok()?;
+        return Some(Some(cx.background_executor().now()));
+    }
+    Some(None)
 }
 
 /// Asks for the workspace: the host's answer, and the first frame where the two understand each other.

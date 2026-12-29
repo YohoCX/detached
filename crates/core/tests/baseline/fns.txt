@@ -31,6 +31,6 @@ crates/kernel/src/council/live/participant.rs watch 122
 crates/kernel/src/finish.rs finish_session 130
 crates/kernel/src/plugins.rs change 150
 crates/kernel/src/pty.rs spawn 160
-crates/kernel/src/remote/client.rs follow 185
+crates/kernel/src/remote/client.rs follow 167
 crates/kernel/src/session/open.rs start 124
 crates/kernel/src/session/work.rs start 133

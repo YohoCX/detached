@@ -144,9 +144,9 @@ impl HostRecord {
         }
     }
 
-    /// Links each workspace the machine has and lets go of those it no longer has, but for the
-    /// one that is open.
+    /// Links each workspace the machine has and lets go of those it no longer has.
     fn link_workspaces(&mut self, id: &str, cx: &mut Context<Hosts>) {
+        let prev = self.workspaces.clone();
         let scope = self.remote.read(cx).scope().clone();
         if let Some(workspaces) = host_workspaces(scope.id(), cx) {
             self.workspaces = workspaces;
@@ -154,29 +154,92 @@ impl HostRecord {
         if self.workspaces.is_empty() {
             return;
         }
+        let online = self.remote.read(cx).state() == &LinkState::Online;
         for (workspace, _) in self.workspaces.clone() {
             let link = Remote::workspace(&scope, workspace, cx);
+            if online && matches!(link.read(cx).state(), LinkState::Refused(_)) {
+                link.read(cx).retry();
+            }
             self.hold(id, link, cx);
         }
-        let open: Vec<_> = Workspace::all(cx).map(|w| w.scope_id().clone()).collect();
-        let mut gone = Vec::new();
-        self.links.retain(|(link, _)| {
-            let scope = link.read(cx).scope().id();
-            let stays = open.contains(scope)
-                || self.workspaces.iter().any(|(id, _)| *id == scope.workspace);
-            if !stays {
-                gone.push(scope.clone());
-            }
-            stays
-        });
-        if gone.contains(scope.id()) {
-            self.remote = self.links[0].0.clone();
-            self.last_state = self.remote.read(cx).state().clone();
-        }
+        let gone: Vec<_> = self
+            .links
+            .iter()
+            .map(|(link, _)| link.read(cx).scope().id().clone())
+            .filter(|s| self.workspaces.iter().all(|(ws, _)| ws != &s.workspace))
+            .collect();
         for scope in gone {
-            Remote::forget(&scope, cx);
-            Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&scope, cx));
+            let name = prev
+                .iter()
+                .find(|(ws, _)| ws == &scope.workspace)
+                .map(|(_, name)| name.as_str());
+            self.drop_workspace(id, &scope, name, cx);
         }
+    }
+
+    /// Drops a workspace that is gone on its machine and moves any window showing it off it.
+    fn drop_workspace(
+        &mut self,
+        host_id: &str,
+        gone: &ScopeId,
+        name: Option<&str>,
+        cx: &mut Context<Hosts>,
+    ) {
+        self.workspaces.retain(|(ws, _)| ws != &gone.workspace);
+        let fallback_scope = self
+            .links
+            .iter()
+            .find(|(l, _)| l.read(cx).scope().id() == gone)
+            .map(|(l, _)| l.read(cx).scope().clone())
+            .unwrap_or_else(|| self.remote.read(cx).scope().clone());
+        self.links.retain(|(l, _)| l.read(cx).scope().id() != gone);
+        if self.links.is_empty()
+            && let Some((ws_id, _)) = self.workspaces.first().cloned()
+        {
+            let link = Remote::workspace(&fallback_scope, ws_id, cx);
+            self.hold(host_id, link, cx);
+        }
+        let next = self
+            .links
+            .iter()
+            .map(|(l, _)| l)
+            .filter(|l| Workspace::window_of(l.read(cx).scope().id(), cx).is_none())
+            .max_by_key(|l| l.read(cx).state() == &LinkState::Online)
+            .or_else(|| self.links.first().map(|(l, _)| l))
+            .cloned();
+        if self.remote.read(cx).scope().id() == gone {
+            self.settings_sub = None;
+            if let Some(link) = &next {
+                self.remote = link.clone();
+                self.last_state = link.read(cx).state().clone();
+                if self.last_state == LinkState::Online {
+                    let next_scope = link.read(cx).scope().id().clone();
+                    self.observe_settings(host_id, &next_scope, cx);
+                    self.refresh_contact(cx);
+                }
+            } else {
+                self.last_state = self.remote.read(cx).state().clone();
+            }
+        }
+        let gone = gone.clone();
+        let host_name = self.name.clone();
+        let ws_name = name.map(str::to_owned);
+        // deferred so Workspace observers do not re-enter Hosts while borrowed
+        cx.defer(move |cx| {
+            let target = next
+                .as_ref()
+                .map(|l| l.read(cx).scope().clone())
+                .filter(|s| Workspace::window_of(s.id(), cx).is_none());
+            Remote::forget(&gone, cx);
+            let moved = Workspace::global(cx).update(cx, |w, cx| w.leave_scope(&gone, target, cx));
+            if moved && !gone.workspace.is_empty() {
+                let words = match ws_name.as_deref().filter(|n| !n.is_empty()) {
+                    Some(ws) => format!("{ws} was deleted on {host_name}"),
+                    None => format!("That workspace was deleted on {host_name}"),
+                };
+                kernel::activity::say(words, false, cx);
+            }
+        });
     }
 
     fn observe_settings(&mut self, id: &str, scope: &ScopeId, cx: &mut Context<Hosts>) {
@@ -297,6 +360,19 @@ impl Hosts {
             return;
         };
         let saved = rec.saved(cx);
+        if state == LinkState::Refused(Access::Gone) {
+            let name = rec
+                .workspaces
+                .iter()
+                .find(|(ws, _)| ws == &scope.workspace)
+                .map(|(_, name)| name.clone());
+            rec.drop_workspace(host_id, &scope, name.as_deref(), cx);
+            let next = rec.saved(cx);
+            if next != saved {
+                self.save(host_id.to_owned(), next, cx);
+            }
+            return cx.notify();
+        }
         if state == LinkState::Online {
             rec.observe_settings(host_id, &scope, cx);
             rec.link_workspaces(host_id, cx);
@@ -462,6 +538,7 @@ pub(super) fn build_view(
     let scope = r.scope().id().clone();
     let state = r.state().clone();
     let attempt = r.attempt();
+    let dial_error = r.last_error().map(str::to_owned);
     let path = live_path(host_id, cx);
     let last_seen_at = rec.and_then(|rec| rec.last_seen_at);
     let revoked_at = rec.and_then(|rec| rec.revoked_at);
@@ -485,6 +562,7 @@ pub(super) fn build_view(
         remote,
         state,
         attempt,
+        dial_error,
         path,
         last_seen_at,
         last_work,

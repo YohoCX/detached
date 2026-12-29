@@ -41,7 +41,14 @@ pub(super) fn link_banner(host: &HostView) -> Option<AnyElement> {
         }
         LinkState::Down => (
             Tone::Bad,
-            format!("{name} is unreachable. Chats and changes can be read, sending waits."),
+            match host.local_error() {
+                Some(err) => format!(
+                    "This computer could not connect to {name}: {err}. Chats and changes can be read, sending waits."
+                ),
+                None => {
+                    format!("{name} is unreachable. Chats and changes can be read, sending waits.")
+                }
+            },
         ),
         _ => return None,
     };
@@ -73,15 +80,26 @@ pub(super) fn blocking_view(host: &HostView, cx: &App) -> Option<AnyElement> {
 }
 
 fn down(host: &HostView) -> AnyElement {
-    let seen = host.last_seen_at.map_or(String::new(), |ts| {
-        let path = host.path.as_ref().map(|path| format!(", {}", path.short()));
-        let ago = util::ago_text(ts, util::now());
-        format!("Last seen {ago}{}. ", path.unwrap_or_default())
-    });
-    let line = format!(
-        "{seen}The link comes back by itself once {} is awake and online.",
-        host.name
-    );
+    let (title, line) = match host.local_error() {
+        Some(err) => (
+            format!("Could not connect to {}", host.name),
+            format!("This computer could not start the connection: {err}"),
+        ),
+        None => {
+            let seen = host.last_seen_at.map_or(String::new(), |ts| {
+                let path = host.path.as_ref().map(|path| format!(", {}", path.short()));
+                let ago = util::ago_text(ts, util::now());
+                format!("Last seen {ago}{}. ", path.unwrap_or_default())
+            });
+            (
+                format!("{} is unreachable", host.name),
+                format!(
+                    "{seen}The link comes back by itself once {} is awake and online.",
+                    host.name
+                ),
+            )
+        }
+    };
     let id = host.id.clone();
     let acts = vec![
         retry("shell.hostDown.retry", host).main(),
@@ -103,7 +121,7 @@ fn down(host: &HostView) -> AnyElement {
     });
     state_page(
         "shell.hostDown",
-        format!("{} is unreachable", host.name),
+        title,
         ("shell.hostDown.lastSeen", line),
         acts,
         work,
@@ -144,6 +162,15 @@ fn refused(host: &HostView, access: Access, cx: &App) -> AnyElement {
             format!("{name} lets no other computers in"),
             (line, words.into()),
             vec![retry("shell.hostRefused.retry", host).main(), switch],
+            None,
+        );
+    }
+    if access == Access::Gone {
+        return state_page(
+            id,
+            "Workspace deleted",
+            (line, format!("This workspace was deleted on {name}.")),
+            vec![switch],
             None,
         );
     }

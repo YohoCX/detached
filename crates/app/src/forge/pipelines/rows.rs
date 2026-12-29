@@ -158,7 +158,7 @@ impl Pipelines {
         }
         let rows = self.cached_rows(cx);
         if !rows.is_empty() {
-            let bar = self.note.clone().or(stale_error).or(first_error);
+            let bar = stale_error.or(first_error);
             return (self.render_list(rows, ringed, cx), bar, false);
         }
         super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
@@ -176,7 +176,7 @@ impl Pipelines {
             (self.none_empty(cx), false)
         };
         let body = scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element();
-        let bar = self.note.clone().or(stale_error).or(first_error);
+        let bar = stale_error.or(first_error);
         (body, bar, setup_off)
     }
 
@@ -205,8 +205,7 @@ impl Pipelines {
             .and_then(|hosts| hosts.read(cx).value.as_ref()?.setup.clone());
         let rows = (has_list && !list_empty).then(|| self.cached_rows(cx));
         if let Some(rows) = rows.filter(|r| !r.is_empty()) {
-            let bar_note = self.note.clone().or(error);
-            return (self.render_list(rows, ringed, cx), bar_note, false);
+            return (self.render_list(rows, ringed, cx), error, false);
         }
         super::runs::sync_list(&self.list, &mut self.list_keys, Vec::new());
         let setup_off = setup.is_some();
@@ -219,10 +218,7 @@ impl Pipelines {
             (true, true, ..) => self.none_empty(cx),
             (true, false, ..) => self.no_match_empty(cx),
         };
-        let bar_note = self
-            .note
-            .clone()
-            .or_else(|| has_list.then_some(error).flatten());
+        let bar_note = has_list.then_some(error).flatten();
         let body = scroll("pipelines.empty", self.placed(state).pb(space::XL)).into_any_element();
         (body, bar_note, setup_off)
     }
