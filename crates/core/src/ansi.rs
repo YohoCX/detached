@@ -1,6 +1,6 @@
-//! Terminal escape sequence length for ANSI strippers.
+//! The escapes of a terminal.
 
-/// Byte length of the escape sequence starting at `s` (`s` begins with `\x1b`).
+/// The bytes of the escape that `s` begins with.
 pub(crate) fn escape_len(s: &str) -> usize {
     let b = s.as_bytes();
     let next_char = |tail: &str| tail.chars().next().map_or(0, char::len_utf8);

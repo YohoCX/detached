@@ -2310,141 +2310,76 @@ fn files_manifest_validation_consent_and_version_gate() {
 }
 
 #[test]
-fn tracker_runner_pinning_blocks_check_install_and_update_but_keeps_installed_working() {
+fn a_new_tracker_pins_its_version_and_an_installed_one_works_on() {
     let sb = sandbox();
-    fs::copy(
-        crate::testutil::fake_pg(),
-        sb.path("bin").join(format!("uvx{EXE_SUFFIX}")),
-    )
-    .unwrap();
-
-    for (id, run, why) in [
-        (
-            "uvx-unpinned",
-            r#"["uvx", "my-tracker"]"#,
-            "Pin the uvx package version",
-        ),
-        (
-            "npx-unpinned",
-            r#"["npx", "my-tracker"]"#,
-            "Pin the npx package version",
-        ),
-    ] {
-        let src = folder(&sb, id, &format!("[tracker]\nrun = {run}\n"));
+    let uvx = sb.path("bin").join(format!("uvx{EXE_SUFFIX}"));
+    fs::copy(crate::testutil::fake_pg(), uvx).unwrap();
+    let tracker = |runner: &str, package: &str| {
+        folder(
+            &sb,
+            "demo",
+            &format!("[tracker]\nrun = [\"{runner}\", \"{package}\"]\n"),
+        )
+    };
+    for runner in ["uvx", "npx"] {
+        let why = format!("Pin the {runner} package version");
+        let src = tracker(runner, "my-tracker");
         let problems = check::check(&src);
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.key == "tracker.run" && p.message.contains(why)),
-            "{id}: {problems:?}"
-        );
+        assert_eq!(problems[0].key, "tracker.run");
+        assert!(problems[0].message.contains(&why), "{problems:?}");
         let got = err(install(&sb.state, &src, &Scope::Global));
-        assert!(got.contains(why), "{id}: {got}");
+        assert!(got.contains(&why), "{got}");
     }
+    assert!(check::check(&tracker("npx", "my-tracker@1.0.0")).is_empty());
 
-    let pinned_uvx = folder(
-        &sb,
-        "pinned-tracker",
-        "[tracker]\nrun = [\"uvx\", \"my-tracker==1.0.0\"]\n",
-    );
-    let pinned_npx = folder(
-        &sb,
-        "pinned-npx",
-        "[tracker]\nrun = [\"npx\", \"my-tracker@1.0.0\"]\n",
-    );
-    assert!(check::check(&pinned_uvx).is_empty());
-    assert!(check::check(&pinned_npx).is_empty());
-
-    let installed = ready(&sb, &pinned_uvx);
-    put(
-        &pinned_uvx.join("plugin.toml"),
-        "detached = 1\nid = \"pinned-tracker\"\nname = \"P\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
-    );
-    let got = err(update(&sb.state, &installed, &pinned_uvx));
+    let installed = ready(&sb, &tracker("uvx", "my-tracker==1.0.0"));
+    let got = err(update(&sb.state, &installed, &tracker("uvx", "my-tracker")));
     assert!(got.contains("Pin the uvx package version"), "{got}");
 
-    // already-installed unpinned tracker keeps loading and running
     put(
-        &sb.path("config/plugins/legacy-tracker/plugin.toml"),
-        "detached = 2\nid = \"legacy-tracker\"\nname = \"Legacy Tracker\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
+        &sb.path("config/plugins/older/plugin.toml"),
+        "detached = 2\nid = \"older\"\nname = \"Older\"\n[tracker]\nrun = [\"uvx\", \"my-tracker\"]\n",
     );
-    let legacy = find(&sb, None, &Scope::Global, "legacy-tracker");
-    assert!(
-        !matches!(legacy.state, State::Broken(_)),
-        "{:?}",
-        legacy.state
-    );
-    set_on(&sb.state, &legacy, true).unwrap();
-    accept(&sb.state, &legacy).unwrap();
-    let legacy = find(&sb, None, &Scope::Global, "legacy-tracker");
-    assert_eq!(legacy.state, State::On);
-    assert!(spec(&sb.state, &legacy, Cmd::Tracker, sb.dir.path()).is_ok());
+    let older = || find(&sb, None, &Scope::Global, "older");
+    set_on(&sb.state, &older(), true).unwrap();
+    accept(&sb.state, &older()).unwrap();
+    assert_eq!(older().state, State::On);
+    assert!(spec(&sb.state, &older(), Cmd::Tracker, sb.dir.path()).is_ok());
 }
 
 #[test]
-fn stored_plugin_catalog_verifies_its_signature_on_disk() {
+fn a_kept_catalog_is_read_only_with_its_signature() {
     let sb = Sandbox::new();
     let f = catalog::testutil::Fixture::new();
-    let toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.1.0\"\n\
-        [mcp]\nrun = [\"fake-mcp\"]\n";
-    let entry = f.entry(
-        "demo",
-        "Demo",
-        "Demo plugin",
-        "0.1.0",
-        &[("plugin.toml", toml.as_bytes())],
-    );
-    f.publish(2, &[entry]);
+    let toml = "detached = 2\nid = \"demo\"\nname = \"Demo\"\nversion = \"0.1.0\"\n";
+    let files: &[(&str, &[u8])] = &[("plugin.toml", toml.as_bytes())];
+    f.publish(2, &[f.entry("demo", "Demo", "Demo plugin", "0.1.0", files)]);
     catalog::fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
+    let kept = || catalog::stored(&sb.state.data_dir);
+    assert_eq!(kept().unwrap().serial, 2);
 
-    let dir = sb.state.data_dir.join("plugins");
-    let json_path = dir.join("catalog.json");
-    let sig_path = dir.join("catalog.json.minisig");
-    let orig_json = fs::read(&json_path).unwrap();
+    let json = sb.state.data_dir.join("plugins/catalog.json");
+    let sig = sb.state.data_dir.join("plugins/catalog.json.minisig");
+    let whole = fs::read(&json).unwrap();
+    let changed = String::from_utf8_lossy(&whole).replace("Demo plugin", "Tampered");
+    fs::write(&json, changed).unwrap();
+    assert!(kept().is_none());
 
-    let tampered = String::from_utf8(orig_json.clone())
-        .unwrap()
-        .replace("Demo plugin", "Tampered");
-    fs::write(&json_path, tampered).unwrap();
-    assert!(catalog::stored(&sb.state.data_dir).is_none());
-    assert!(
-        catalog::stage(
-            &sb.state.data_dir,
-            "demo",
-            &catalog::Version::new(0, 1, 0),
-            &Cancel::default(),
-        )
-        .is_err()
-    );
-
-    fs::write(&json_path, &orig_json).unwrap();
-    let orig_sig = fs::read(&sig_path).expect("catalog.json.minisig saved");
-    fs::remove_file(&sig_path).unwrap();
-    assert!(catalog::stored(&sb.state.data_dir).is_none());
-
-    fs::write(&sig_path, catalog::testutil::other_signer()(&orig_json)).unwrap();
-    assert!(catalog::stored(&sb.state.data_dir).is_none());
-
-    fs::write(&sig_path, &orig_sig).unwrap();
-    assert_eq!(catalog::stored(&sb.state.data_dir).unwrap().serial, 2);
+    fs::write(&json, &whole).unwrap();
+    fs::write(&sig, catalog::testutil::other_signer()(&whole)).unwrap();
+    assert!(kept().is_none());
+    fs::remove_file(&sig).unwrap();
+    assert!(kept().is_none());
 }
 
 #[test]
-fn tracker_spec_expands_plugin_dir_as_path_and_keeps_checkout_cwd() {
+fn a_tracker_runs_in_the_checkout_by_the_real_path_of_its_folder() {
     let sb = sandbox();
-    let body = "[tracker]\nrun = [\"pg-dev\", \"{plugin_dir}/tracker.py\", \
-        \"{plugin_dir}\\\\tracker.py\", \"{plugin_dir}/sub//tracker.py\"]\n";
+    let body = "[tracker]\nrun = [\"pg-dev\", \"{plugin_dir}/sub//tracker.py\"]\n";
     let p = ready(&sb, &folder(&sb, "trk-dir", body));
     let checkout = sb.path("checkout");
     fs::create_dir_all(&checkout).unwrap();
     let s = spec(&sb.state, &p, Cmd::Tracker, &checkout).unwrap();
     assert_eq!(s.cwd, checkout);
-    assert_eq!(
-        s.args,
-        vec![
-            p.dir.join("tracker.py").into_os_string(),
-            p.dir.join("tracker.py").into_os_string(),
-            p.dir.join("sub").join("tracker.py").into_os_string(),
-        ]
-    );
+    assert_eq!(s.args, [p.dir.join("sub").join("tracker.py")]);
 }

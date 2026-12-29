@@ -424,7 +424,7 @@ impl Failures {
 }
 
 fn is_failure(line: &str) -> bool {
-    // a passed suite of a failed job counts its failures too
+    // A passed suite of a failed job counts its failures too
     FAILURE.is_match(&line.replace(" 0 fail", ""))
 }
 

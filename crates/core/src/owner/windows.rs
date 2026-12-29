@@ -56,7 +56,7 @@ fn win(r: u32) -> io::Result<()> {
 pub fn listen(path: &Path) -> io::Result<Listener> {
     let name = wide(path.as_os_str());
     let sd = owner_only()?;
-    // a pipe nobody answers behind is a previous owner still closing its handles
+    // A former owner that ends holds the pipe a moment and answers nobody.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let pipe = loop {
         match create(&name, sd, true) {

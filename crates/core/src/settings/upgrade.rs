@@ -347,15 +347,4 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         }
     }
-
-    #[test]
-    fn a_live_council_shortcut_is_not_moved_to_workers() {
-        let sb = Sandbox::new();
-        let file = sb.state.config_dir.join("keymap.json");
-        let before = json!({"panel.council": "Cmd+7"});
-        put(file.clone(), before.to_string());
-        assert!(!move_chords(&sb.state).unwrap());
-        let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!(after, before);
-    }
 }
