@@ -148,6 +148,8 @@ struct Changes {
     from: From,
     /// Whose files these are.
     of: String,
+    /// The mission in whose panel it stands: every open one has such a view.
+    at: String,
     repos: Vec<RepoChanges>,
     /// The one repository shown.
     only: Option<String>,
@@ -171,6 +173,11 @@ struct Changes {
 
 fn follow(this: &mut Changes, cx: &mut Context<Changes>) {
     this.follow(cx);
+}
+
+fn mission_key(cx: &App) -> String {
+    let w = Workspace::get(cx);
+    w.scope().id().ui_key("changes", &[w.session_id()])
 }
 
 fn place(file: &ChangedFile) -> String {
@@ -203,6 +210,7 @@ impl Changes {
         Self {
             from: From::Base,
             of: String::new(),
+            at: mission_key(cx),
             repos: Vec::new(),
             only: None,
             fixed: false,
@@ -229,8 +237,7 @@ impl Changes {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let w = Workspace::get(cx);
-        let of = w.scope().id().ui_key("changes", &[w.session_id()]);
+        let of = mission_key(cx);
         if self.of != of {
             self.of = of;
             self.anew = true;
@@ -274,6 +281,9 @@ impl Changes {
 
     /// Takes what another view asked for.
     fn take(&mut self, cx: &mut Context<Self>) {
+        if self.at != mission_key(cx) {
+            return;
+        }
         let Some(want) = take_own::<Want>(cx) else {
             return;
         };

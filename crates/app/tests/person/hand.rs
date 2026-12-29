@@ -495,6 +495,15 @@ impl Person {
         no_free_thread(&mut self.cx)
     }
 
+    /// The app where the work is done has no free thread until what it gives is dropped.
+    pub fn work_waits(&mut self) -> impl Sized + use<> {
+        no_free_thread(
+            self.host
+                .as_mut()
+                .map_or(&mut self.cx, |host| &mut host.app),
+        )
+    }
+
     /// Nothing is saved until what it gives is dropped.
     pub fn saves_nothing(&mut self) -> impl Sized + use<> {
         let (go, gate) = std::sync::mpsc::channel::<()>();

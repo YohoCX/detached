@@ -381,3 +381,25 @@ everywhere!(
         me.sees("api / new.txt, was old.txt");
     }
 );
+
+everywhere!(
+    a_diff_says_which_file_it_is_of_while_the_next_is_read,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = seed(sb);
+            fs::write(api.join("first.txt"), "first words\n").unwrap();
+            fs::write(api.join("second.txt"), "second words\n").unwrap();
+        });
+        opens(me);
+        me.press("first.txt");
+        me.sees("api / first.txt");
+        me.sees_no("Reading");
+        let held = me.work_waits();
+        me.press("second.txt");
+        me.sees("Reading second.txt…");
+        me.sees("api / first.txt");
+        drop(held);
+        me.sees("api / second.txt");
+        me.sees_no("Reading");
+    }
+);

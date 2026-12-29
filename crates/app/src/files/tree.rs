@@ -61,14 +61,23 @@ struct Listing {
     files: Interest<Dir>,
     private: Interest<Vec<kernel::plugins::files::PrivateGroup>>,
     children: HashMap<String, Interest<Dir>>,
-    prev: Option<Entity<Resource<Dir>>>,
+    /// What is shown until `files` are read, with its ref.
+    prev: Option<(Option<String>, Entity<Resource<Dir>>)>,
 }
 
 impl Listing {
     fn listed<'a>(&self, cx: &'a App) -> Option<&'a Resource<Dir>> {
         self.files
             .loaded(cx)
-            .or_else(|| Some(self.prev.as_ref()?.read(cx)))
+            .or_else(|| Some(self.prev.as_ref()?.1.read(cx)))
+    }
+
+    /// The ref the rows on screen are of.
+    fn listed_rev(&self, cx: &App) -> Option<&String> {
+        match &self.prev {
+            Some((rev, _)) if self.files.loaded(cx).is_none() => rev.as_ref(),
+            _ => self.rev.as_ref(),
+        }
     }
 }
 
@@ -159,7 +168,7 @@ impl Tree {
             let prev = old.and_then(|root| {
                 let loaded = root.files.loaded(cx);
                 loaded
-                    .map(|_| root.files.resource().clone())
+                    .map(|_| (root.rev.clone(), root.files.resource().clone()))
                     .or_else(|| root.prev.clone())
             });
             let file = files(cx, &repo, rev.clone());
@@ -309,7 +318,7 @@ impl Tree {
                 };
                 let loc = Location {
                     repo: line.repo.clone(),
-                    rev: listing.rev.clone(),
+                    rev: listing.listed_rev(cx).cloned(),
                     path: line.path().into(),
                     line: None,
                     doc: None,
@@ -509,7 +518,7 @@ impl Render for Tree {
         let local = w.scope().id().is_local();
         let shown = match w.shown() {
             Some(Doc::File(loc)) => lines.iter().position(|line| {
-                let rev = self.roots.get(&line.repo).and_then(|r| r.rev.as_ref());
+                let rev = self.roots.get(&line.repo).and_then(|r| r.listed_rev(cx));
                 line.repo == loc.repo && line.path() == loc.path && rev == loc.rev.as_ref()
             }),
             _ => None,

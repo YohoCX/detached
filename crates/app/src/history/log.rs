@@ -255,6 +255,10 @@ impl Log {
                 self.load(cx);
             }
         }
+        let left = self.filters.repo != repo;
+        if left {
+            self.timers[PATH] = None;
+        }
         let f = self.edit_filters(cx);
         if f.repo != repo {
             (f.repo, f.refs) = (repo, LogRefs::All);
@@ -267,8 +271,8 @@ impl Log {
         self.jump = None;
         self.diff = None;
         let fields = self.filters.fields.iter().zip(&f.fields);
-        for (input, (old, new)) in self.inputs.iter().zip(fields) {
-            if old != new && input.read(cx).value().as_ref() != new {
+        for (i, (input, (old, new))) in self.inputs.iter().zip(fields).enumerate() {
+            if (old != new || left && i == PATH) && input.read(cx).value().as_ref() != new {
                 input.update(cx, |i, cx| i.set_value(new.clone(), window, cx));
             }
         }
