@@ -54,10 +54,9 @@ fn drafts(scope: &ScopeId, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<
     tabs.chain(unseen).collect()
 }
 
-/// What a finish does not stop itself, by its mission; a host answers for its own.
+/// What a finish does not stop itself, by its mission.
 pub(super) fn blockers(scope: &ScopeId, target: &Target, cx: &App) -> Vec<String> {
     let sets = missions(scope, target, cx).into_iter();
-    let sets = sets.filter(|_| scope.is_local());
     sets.filter_map(|set| blocker(scope, set, None, Except::Finish, cx))
         .collect()
 }

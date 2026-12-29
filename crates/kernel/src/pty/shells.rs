@@ -68,6 +68,15 @@ impl Work {
             false => shell.job().map_or(Self::Idle, Self::Behind),
         }
     }
+
+    /// What runs, or the folder `cwd` of a program without a name.
+    fn name(self, cwd: &Path) -> Option<String> {
+        match self {
+            Self::Idle => None,
+            Self::Front(Some(name)) | Self::Behind(name) => Some(name),
+            Self::Front(None) => Some(format!("a command in {}", cwd.display())),
+        }
+    }
 }
 
 /// What was seen to run in the shells, and whether someone looks.
@@ -131,6 +140,22 @@ pub fn told(scope: &ScopeId, shell: &HostedPty, cx: &App) -> Option<Work> {
     let shells = shells(scope, cx)?.into_iter();
     let mut shells = shells.filter(|(pty, _)| pty.same(shell));
     shells.next()?.1.work
+}
+
+/// `Ptys::at_work_in`, as another machine tells it.
+pub(crate) fn told_in(
+    scope: &ScopeId,
+    paths: &[&str],
+    mission: Option<&str>,
+    cx: &App,
+) -> Option<String> {
+    let hit = |p: &Place| {
+        let of = mission.is_some() && p.session.as_deref() == mission;
+        of || paths.iter().any(|path| p.cwd.starts_with(path))
+    };
+    let shells = shells(scope, cx)?.into_iter().map(|(_, shell)| shell);
+    let mut hits = shells.filter(|s| hit(&s.place));
+    hits.find_map(|s| s.work?.name(&s.place.cwd))
 }
 
 /// Makes `ptys` those of the app; every change of its shells rings `Shells`.
@@ -254,11 +279,7 @@ impl Ptys {
                 if !of && !inside(&place.cwd) && !inside(&cwd) {
                     return None;
                 }
-                match Work::of(&shell) {
-                    Work::Idle => None,
-                    Work::Front(Some(name)) | Work::Behind(name) => Some(name),
-                    Work::Front(None) => Some(format!("a command in {}", cwd.display())),
-                }
+                Work::of(&shell).name(&cwd)
             })
     }
 

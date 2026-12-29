@@ -1726,6 +1726,55 @@ fn finish_session_force_asks_user_before_discarding_uncommitted_work(cx: &mut Te
 
 #[cfg(unix)]
 #[gpui::test]
+fn finish_session_stops_what_goes_on_in_the_mission_unless_a_command_holds_it(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::processes::{self, Definition};
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let def = Definition {
+        name: "dev".into(),
+        command: "sleep 60".into(),
+        ..Default::default()
+    };
+    processes::save(&f.core, Path::new(&f.repo), &def).unwrap();
+    let started = cx.update(|cx| crate::proc::start(cx, &checkout, "dev", false));
+    cx.foreground_executor().block_test(started).unwrap();
+    let runs = |cx: &App| !crate::proc::running_local(cx).is_empty();
+    wait_until(cx, runs);
+    let root = sessions::chat_root(&f.core, &ws, &id).unwrap();
+    let spec = Spec::new(f.provider, root.join("other").to_str().unwrap(), Kind::Chat);
+    let other =
+        cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws.clone(), id.clone()), cx));
+    other.update(cx, |s, cx| s.prompt("stall".into(), cx));
+    wait_until(cx, |cx| other.read(cx).turn_at().is_some());
+    chat.update(cx, |s, _| {
+        s.set(Setting::Mode(Mode::Auto.as_str().into())).unwrap()
+    });
+
+    let act = act_prompt(&json!({"action": "finish_session", "args": {}}));
+    let hold = |by: fn(&[&str], &App) -> Option<String>, cx: &mut TestAppContext| {
+        cx.update(|cx| crate::workset::register_shell_blocker(cx, by))
+    };
+    hold(|_, _| Some("vim".into()), cx);
+    let refused = turn(&chat, &format!("background server; {act}"), cx);
+    assert!(refused.contains("vim is running"), "{refused}");
+    assert!(cx.read(runs) && state(&other, cx) == State::Running);
+    assert!(chat.read_with(cx, |s, _| !s.tasks.is_empty()));
+
+    hold(|_, _| None, cx);
+    chat.update(cx, |s, cx| s.prompt(act, cx));
+    wait_until(cx, |cx| matches!(chat.read(cx).state, State::Ended(_)));
+    assert!(!cx.read(runs));
+    assert_eq!(state(&other, cx), State::Ended(End::Closed));
+    assert!(!Path::new(&checkout).exists());
+    assert!(sessions::get(&f.core, &ws, &id).unwrap().archived.is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn finishing_suppresses_trust_recheck_until_cleared(cx: &mut TestAppContext) {
     let f = boot(cx, &[]);
     let s = open(&f, Kind::Chat, cx);

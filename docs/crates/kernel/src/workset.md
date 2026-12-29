@@ -21,8 +21,10 @@ Acceptance and assembly have their own docs
   `has_commits_ahead(cx, member)` reads it, loading nothing.
 - `Change`: `Provision(base)` or `Remove { force, drop_member, expected }`, sent by
   `calls::worksets` for one or more members.
-- `blocker(scope, set, repos, cx)`: why a session (or the listed members) cannot be changed now,
-  as a sentence; `None` when idle. `Except` leaves out what the caller stops itself. `register_shell_blocker` lets the app add its terminals.
+- `blocker(scope, set, repos, except, cx)`: why a session (or the listed members) cannot be changed now,
+  as a sentence; `None` when idle. `Except` leaves out what the caller stops itself: a finish, by a person
+  or an agent, stops agents, tasks and processes, never a Council or a command in a terminal.
+  `register_shell_blocker` lets the app add its terminals; another machine tells of its shells.
 - `blocker_in(scope, path, cx)`: the same of any worktree, a mission's or not.
 - `running_work(cx)`: one line per local worker, running Council and task, for the app's
   close, quit and update-restart prompts.
