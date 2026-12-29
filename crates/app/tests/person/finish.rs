@@ -193,13 +193,13 @@ everywhere!(finish_tells_what_it_could_not_read, |place| {
     let mut of = None;
     let me = &mut Person::at(place, |sb| {
         let mut topic = topic(sb, &["api"]);
-        topic.open_mr(sb, 0, 142, &[]);
+        topic.open_mr(sb, 0, 142, &[("test", Status::Success)]);
         of = Some(topic);
     });
     let topic = of.unwrap();
     me.press("Retry payments");
     me.shows_the_panel();
-    me.sees("!142");
+    me.sees("Checks passed, ready to merge");
     topic.forge.fail("/merge_requests");
     me.restarts();
     // The threads of the other machine cannot be held.
