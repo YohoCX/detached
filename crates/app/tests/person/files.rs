@@ -382,7 +382,7 @@ fn historical_files_and_other_pages_do_not_reveal_on_disk() {
     me.sees("api");
     no_reveal(me);
     me.goes_to("History");
-    me.sees("Missions show up here once you start one.");
+    me.sees("1 mission ·");
     no_reveal(me);
     me.goes_to("Repositories");
     me.press("api");

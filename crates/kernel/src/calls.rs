@@ -392,6 +392,23 @@ impl Scope {
         )
     }
 
+    pub fn gate_log(
+        &self,
+        cx: &App,
+        repo: String,
+        id: String,
+        offset: u64,
+    ) -> Task<Result<detached_core::processes::gate::LogPage>> {
+        self.query(
+            cx,
+            Call::GateLog { repo, id, offset },
+            |reply| match reply {
+                Reply::GateLog(page) => Ok(page),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn edit_process(&self, cx: &App, repo: String, edit: proc::Edit) -> Task<Result<()>> {
         self.edit(cx, Call::EditProcess { repo, edit }, written)
     }

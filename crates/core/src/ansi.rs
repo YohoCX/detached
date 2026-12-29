@@ -36,9 +36,25 @@ pub(crate) fn escape_len(s: &str) -> usize {
     1 + next_char(&s[1..])
 }
 
+/// `text` without terminal escapes and control characters other than newline, return and tab.
+pub fn strip(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if matches!(c, '\n' | '\r' | '\t') || !c.is_control() {
+            out.push(c);
+        }
+        rest = match c {
+            '\x1b' => &rest[escape_len(rest)..],
+            c => &rest[c.len_utf8()..],
+        };
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::escape_len;
+    use super::{escape_len, strip};
 
     #[test]
     fn escape_len_measures_csi_osc_charset_and_two_byte_escapes() {
@@ -50,5 +66,13 @@ mod tests {
         assert_eq!(escape_len("\x1b)0rest"), 3);
         assert_eq!(escape_len("\x1b=rest"), 2);
         assert_eq!(escape_len("\x1b"), 1);
+    }
+
+    #[test]
+    fn strip_removes_escapes_and_keeps_lines() {
+        assert_eq!(
+            strip("\x1b[31merror:\x1b[0m bad\n\t\x1b]8;;https://ex.com\x1b\\link\x1b]8;;\x1b\\\n"),
+            "error: bad\n\tlink\n"
+        );
     }
 }

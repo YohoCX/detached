@@ -150,9 +150,11 @@ impl Mission {
             MissionState::Working(_) => button(id, name),
             _ => button(id, name).main(),
         };
+        let fixing = act == Act::Fix && self.fixing(cx);
         let main = main
             .icon(icon)
-            .disabled(self.runs(cx))
+            .busy(fixing)
+            .disabled(self.runs(cx) || fixing)
             .on_click(cx.listener(move |this, _, w, cx| this.go(act, &of, w, cx)));
         split_button(main, "What else can be done", make)
             .wide()
@@ -190,7 +192,17 @@ impl Mission {
                 let ask = resolve_prompt(&of, cx);
                 tell(ask, cx).detach();
             }
-            Act::Fix => fix(&of, cx),
+            Act::Fix => {
+                if self.fixing(cx) {
+                    return;
+                }
+                let w = Workspace::get(cx);
+                let of_mission = (w.scope().id().clone(), w.session_id().to_owned());
+                if fix(cx.weak_entity(), self.facts.read(cx), &of, cx) {
+                    self.fixing = Some(of_mission);
+                    cx.notify();
+                }
+            }
             Act::Push => {
                 let paths: std::collections::HashSet<&str> =
                     of.iter().map(|r| r.path.as_str()).collect();
@@ -228,8 +240,13 @@ fn rows<'a>(facts: &'a Facts, cx: &'a App) -> impl Iterator<Item = &'a Row> {
 /// The work that has no merge request and could have one.
 fn wants_request<'a>(facts: &'a Facts, cx: &'a App) -> impl Iterator<Item = &'a Row> {
     let all = facts.repos.iter().zip(facts.stands(cx));
-    all.filter(|(_, stand)| matches!(stand.at, At::Changed { hosted: true, .. }))
-        .filter_map(|(repo, _)| facts.row(&repo.path, cx))
+    all.filter(|(_, stand)| {
+        matches!(
+            stand.at,
+            At::Changed { hosted: true, .. } | At::CheckFailed { hosted: true }
+        )
+    })
+    .filter_map(|(repo, _)| facts.row(&repo.path, cx))
 }
 
 /// An item that acts on the view.
@@ -245,7 +262,8 @@ fn act(
 
 /// What else could be done now.
 fn more(view: &Entity<Mission>, next: Act, paths: &[String], cx: &App) -> Menu {
-    let of = view.read(cx).facts.read(cx).repos_at(paths);
+    let facts = view.read(cx).facts.read(cx);
+    let of = facts.repos_at(paths);
     let mrs = of.iter().enumerate();
     let mrs = mrs.filter_map(|(n, r)| Some((n, r, r.mr(cx)?)));
     let menu = mrs.fold(menu(), |menu, (n, r, mr)| {
@@ -268,6 +286,26 @@ fn more(view: &Entity<Mission>, next: Act, paths: &[String], cx: &App) -> Menu {
         })
     });
     let menu = again.into_iter().fold(menu, Menu::item);
+    let recheck = (next == Act::Fix
+        && of.iter().any(|r| {
+            facts.row(&r.path, cx).is_some_and(|row| {
+                matches!(row.gate, Ok(Status::Failed(_))) && can_run_check(row, cx)
+            })
+        }))
+    .then(|| {
+        let paths = paths.to_vec();
+        act(
+            "recheck",
+            "Run the repository's check",
+            view,
+            move |this, _, cx| {
+                let may = |row: &Row| paths.contains(&row.checkout) && can_run_check(row, cx);
+                accept(this.facts.read(cx), Action::Check, may, cx);
+            },
+        )
+        .grey(view.read(cx).runs(cx).then_some("already running"))
+    });
+    let menu = recheck.into_iter().fold(menu, Menu::item);
     menu.line()
         .item(act("refresh", "Look again", view, |this, _, cx| {
             this.facts.update(cx, |facts, cx| facts.refresh(cx));
@@ -298,10 +336,12 @@ fn no_request_reason(
     if stands.iter().any(|s| matches!(s.at, At::Uncompared)) {
         return Some("changes could not be read");
     }
-    if stands
-        .iter()
-        .any(|s| matches!(s.at, At::Changed { hosted: false, .. }))
-    {
+    if stands.iter().any(|s| {
+        matches!(
+            s.at,
+            At::Changed { hosted: false, .. } | At::CheckFailed { hosted: false }
+        )
+    }) {
         return Some(if to_main {
             "work goes to main"
         } else {
@@ -320,10 +360,12 @@ fn no_request_reason(
 fn no_request(facts: &Facts, cx: &App) -> Option<&'static str> {
     let stands = facts.stands(cx);
     let to_main = facts.repos.iter().zip(&stands).any(|(repo, stand)| {
-        matches!(stand.at, At::Changed { hosted: false, .. })
-            && facts
-                .row(&repo.path, cx)
-                .is_some_and(|row| goes_to_main(&row.repo, cx))
+        matches!(
+            stand.at,
+            At::Changed { hosted: false, .. } | At::CheckFailed { hosted: false }
+        ) && facts
+            .row(&repo.path, cx)
+            .is_some_and(|row| goes_to_main(&row.repo, cx))
     });
     no_request_reason(
         facts.looked(cx),
@@ -492,12 +534,17 @@ pub(super) fn git(view: Entity<Mission>) -> impl IntoElement {
             tell(COMMIT.into(), cx).detach();
         });
         let all = item("all", "Show all changes").on_click(changes::show_all);
+        let check_why = view
+            .read(cx)
+            .runs(cx)
+            .then_some("already running")
+            .or_else(|| no_check(facts, cx));
         // What cannot be done now stays in its place: an open menu does not jump.
         menu()
             .item(request.grey(no_request(facts, cx)))
             .item(push.grey(no_push(facts, cx)))
             .line()
-            .item(check.grey(no_check(facts, cx)))
+            .item(check.grey(check_why))
             .item(message.grey(no_message(facts, cx)))
             .item(commit.grey(no_commit(facts, cx)))
             .line()
@@ -532,6 +579,7 @@ mod tests {
                 clean,
             }),
             gate,
+            gate_log: None,
             target: Ok("main".into()),
             behind: None,
             merge: Ok(Merge::NoCommits),

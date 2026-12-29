@@ -242,7 +242,7 @@ impl ChatView {
             if self.outgoing.is_empty() {
                 self.send_again(kept.sent, cx);
             }
-            self.composer_changed(cx);
+            self.composer_changed(window, cx);
         }
     }
 

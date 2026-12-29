@@ -379,6 +379,7 @@ fn usage_query_returns_period_totals_and_grouped_rows() {
     let _dir = sb.dir;
     let snap = Snap {
         core: Some(Arc::new(sb.state)),
+        plugins_ws: Some(None),
         ..Snap::default()
     };
     let (out, needs, _) = run(
