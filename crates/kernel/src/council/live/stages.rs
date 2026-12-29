@@ -227,12 +227,12 @@ impl Council {
             Stage::Find => {}
             Stage::Merge => {
                 let heads: Vec<&Found> = self.state.heads().collect();
-                if heads.len() < 2 {
-                    return self.schedule(cx);
+                if heads.len() >= 2 {
+                    let brief = brief::merge(&p.merge, &p.data["ask"], &heads);
+                    let seat = p.mode.after("merge");
+                    self.add("merge", next, seat, brief, (None, vec![]), cx);
                 }
-                let brief = brief::merge(&p.merge, &p.data["ask"], &heads);
-                let seat = p.mode.after("merge");
-                self.add("merge", next, seat, brief, (None, vec![]), cx);
+                self.schedule(cx);
             }
             Stage::Verify => self.verify(&p, cx),
             Stage::Rebut => self.start_rebut_round(&p, 1, cx),

@@ -385,3 +385,54 @@ fn dropped_verifiers_keep_their_tokens_and_cost_and_notes_replay() {
         500
     );
 }
+
+#[test]
+fn events_after_run_ended_do_not_grow_duration() {
+    let mut s = State::default();
+    let start = 1_000;
+    let end = start + 6 * 60 * 1_000;
+    let next_day = start + 24 * 60 * 60 * 1_000;
+    s.apply(start, &started("f1", "opus", Stage::Find));
+    s.apply(start + 10_000, &found("f1", "f1-1", Severity::Major));
+    s.apply(end, &Event::RunEnded(End::Done { gate: None }));
+    assert_eq!(s.last, end);
+    assert_eq!(s.run("t", "r").duration_ms, 6 * 60 * 1_000);
+
+    let after = [
+        Event::Disposition {
+            finding: "f1-1".into(),
+            disposition: Disposition::Dismissed,
+            reason: Some("intended".into()),
+        },
+        Event::Fix {
+            finding: "f1-1".into(),
+            branch: "fix/f1-1".into(),
+            tree: "/tmp/fix".into(),
+            base: "abc".into(),
+        },
+        Event::Recheck {
+            finding: "f1-1".into(),
+            run: "r2".into(),
+        },
+        Event::FixMerged {
+            finding: "f1-1".into(),
+        },
+        Event::FixDiscarded {
+            finding: "f1-1".into(),
+        },
+        Event::Kept {
+            participant: "f1".into(),
+            branch: "detached-run/r/f1".into(),
+            dirty: true,
+        },
+        Event::BranchDone {
+            branch: "detached-run/r/f1".into(),
+            merged: true,
+        },
+    ];
+    for (i, e) in after.iter().enumerate() {
+        s.apply(next_day + i as i64 * 1_000, e);
+    }
+    assert_eq!(s.last, end);
+    assert_eq!(s.run("t", "r").duration_ms, 6 * 60 * 1_000);
+}
