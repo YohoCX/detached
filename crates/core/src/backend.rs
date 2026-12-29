@@ -428,11 +428,11 @@ pub struct Caps {
     pub limits: bool,
     pub stop_task: bool,
     pub steer: bool,
+    pub hears_why: bool,
     pub blocks: &'static [&'static str],
 }
 
-/// What a session may load of the repo's and the user's settings; every kind has the host's MCP
-/// server alone.
+/// What a session may load of the repo's and the user's settings; its MCP server is the host's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     /// The chat, and a trusted subject's finders: the repo's settings once trusted.

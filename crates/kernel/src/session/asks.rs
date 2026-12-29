@@ -9,7 +9,7 @@ use detached_core::said::Rule;
 use gpui::Context;
 
 use super::access::Worker;
-use super::{AUTO, Answer, Item, Session, State, guard};
+use super::{AUTO, Answer, Item, Session, State, Submission, guard};
 use crate::settings::Settings;
 use crate::waiting;
 
@@ -18,6 +18,17 @@ impl Session {
     /// without the agent hearing more than an allow.
     pub fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
         self.answer_because(id, answer, None, cx)
+    }
+
+    /// Refuses the ask `id` of a worker, whom nobody writes to, and says `why`.
+    pub(crate) fn refuse(&mut self, id: &str, why: &str, cx: &mut Context<Self>) -> Result<()> {
+        self.answer_because(id, Answer::Rejected, Some(why.into()), cx)?;
+        if self.backend.caps_for(self.spec.provider).hears_why {
+            self.note(format!("Refused by you: {why}"));
+        } else {
+            self.steer(Submission::from(backend::Prompt::from(why)), cx);
+        }
+        Ok(())
     }
 
     /// As `answer`; a refusal tells the agent `why`.

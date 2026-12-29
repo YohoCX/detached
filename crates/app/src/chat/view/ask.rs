@@ -375,6 +375,15 @@ impl ChatView {
         if text.is_empty() || self.send_paused(cx) {
             return;
         }
+        if self.session.read(cx).is_worker(cx) {
+            let ask = telling.ask.clone();
+            let told = (self.session).update(cx, |chat, cx| chat.refuse(&ask, &text, cx));
+            match told {
+                Ok(()) => self.untell(window, cx),
+                Err(e) => kernel::activity::say(e.to_string(), true, cx),
+            }
+            return;
+        }
         let answer = AskAnswer::Permission(Answer::Rejected);
         Self::reply(&self.session, &telling.ask, answer, cx);
         self.give(text, vec![], cx);

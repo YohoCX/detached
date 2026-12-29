@@ -197,6 +197,27 @@ everywhere!(what_workers_ask_is_answered_in_the_lead_s_chat, |place| {
 });
 
 #[test]
+fn a_no_to_a_worker_says_what_to_do_instead() {
+    let words = "Retry payments\nfake: say Payments wait";
+    let me = &mut begins_over(Place::Here, words, "{}", common::mark_trusted);
+    me.sees("Payments wait");
+    let api = me.tree("feature/mission");
+    let brief = "Clean it\nfake: bash docker stop foreign-redis; say Cleaned";
+    let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
+    let act = act.to_string().replace(';', "\\u003b");
+    me.says(&format!("Share it out\nfake: act {act}; say Shared"));
+    me.sees("Stop the container foreign-redis");
+    me.press("Add a tool");
+    me.press_by("Checks", "Agents");
+    me.press_page("Clean it");
+    me.press("Tell it what to do");
+    me.types("Stop ours alone");
+    me.key("enter");
+    me.sees("Refused by you: Stop ours alone");
+    me.hears("Cleaned");
+}
+
+#[test]
 fn an_ask_is_answered_over_the_other_apps() {
     let me = &mut begins(Place::Here, "Retry payments\nfake: say Payments wait");
     me.sees("Payments wait");

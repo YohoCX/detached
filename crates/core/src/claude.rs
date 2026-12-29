@@ -86,6 +86,7 @@ impl Backend for Direct {
             limits: true,
             stop_task: true,
             steer: true,
+            hears_why: true,
             blocks: &[
                 ".claude/settings.json",
                 ".claude/settings.local.json",
@@ -407,8 +408,7 @@ fn start_in(
     Ok(live)
 }
 
-/// What the chat says of a `claude` it cannot talk to: the terminal, and the vetted floor with what
-/// keeps it from updating itself.
+/// What the chat says of a `claude` it cannot talk to: the terminal, the vetted floor, the update.
 fn unsupported(
     p: &Provider,
     catalog: Option<&adapters::Catalog>,

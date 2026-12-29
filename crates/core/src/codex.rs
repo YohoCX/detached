@@ -43,6 +43,7 @@ impl Backend for Codex {
             limits: true,
             stop_task: true,
             steer: true,
+            hears_why: false,
             blocks: &[],
         }
     }
