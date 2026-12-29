@@ -1719,7 +1719,7 @@ fn host_account_and_check_edits_invalidate_subscribed_remote_workspace(cx: &mut 
 
     let (mrs, pipes, defs) = cx.update(|cx| {
         let m = crate::forge::mrs(cx, remote_scope.clone(), &repo, MrFilter::Open);
-        let p = crate::forge::pipelines(cx, remote_scope.clone(), &repo, None, true);
+        let p = crate::forge::pipelines(cx, remote_scope.clone(), &repo, None, true, None);
         let d = crate::proc::definitions_in(cx, remote_scope.clone(), &repo);
         (
             Interest::new(m, cx),

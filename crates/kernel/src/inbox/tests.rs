@@ -996,7 +996,7 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     forge.reset(seed(vec![pipeline(6, Status::Success)]));
     let held = cx.update(|cx| {
         let scope = crate::workspace::Workspace::get(cx).scope().clone();
-        Interest::new(forge::pipelines(cx, scope, &a, None, false), cx)
+        Interest::new(forge::pipelines(cx, scope, &a, None, false, None), cx)
     });
     wait_until(cx, |cx| held.loaded(cx).is_some_and(|r| r.value.is_some()));
     let w = WatchAct {
@@ -1105,7 +1105,7 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     outage();
     let exact_res = cx.update(|cx| {
         let scope = crate::workspace::Workspace::get(cx).scope().clone();
-        forge::pipelines(cx, scope, &a, None, true)
+        forge::pipelines(cx, scope, &a, None, true, None)
     });
     cx.update(|cx| watch(cx, "failed", &Identity::owner(), &exact))
         .unwrap();

@@ -256,7 +256,7 @@ impl WatchedRuns {
     }
 
     fn attach(&mut self, mr: Option<u64>, all: bool, cx: &mut Context<Self>) {
-        let r = forge::pipelines(cx, self.scope.clone(), &self.repo, mr, all);
+        let r = forge::pipelines(cx, self.scope.clone(), &self.repo, mr, all, None);
         self.runs = Some((mr, Interest::view(r, cx)));
     }
 }

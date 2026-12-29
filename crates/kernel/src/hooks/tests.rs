@@ -143,7 +143,7 @@ run = ["fake-hook", "record", {:?}, "{{plugin_dir}}/reply.json"]
     let held = cx.update(|cx| {
         let current = Workspace::get(cx).current().unwrap().to_string();
         let scope = Workspace::get(cx).scope().clone();
-        Interest::new(forge::pipelines(cx, scope, &current, None, false), cx)
+        Interest::new(forge::pipelines(cx, scope, &current, None, false, None), cx)
     });
     wait_until(cx, |cx| {
         events_file.exists()
