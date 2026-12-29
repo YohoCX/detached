@@ -571,6 +571,16 @@ pub fn set_forward_opener(
 }
 
 pub fn start(host_id: String, remote: u16, local: u16, open_after: bool, cx: &mut App) {
+    if remote == 0 {
+        return;
+    }
+    if is_host_removed(&host_id, cx) {
+        return kernel::activity::say("That machine is no longer connected", true, cx);
+    }
+    if Forwards::host_refused(&host_id, cx) {
+        let name = host_name(&host_id, cx);
+        return kernel::activity::say(format!("{name} refused the connection"), true, cx);
+    }
     let forwards = Forwards::global(cx);
     forwards.update(cx, |f, cx| {
         let open = open_after.then(|| "http://localhost".into());

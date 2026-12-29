@@ -578,3 +578,63 @@ fn loading_and_failed_searches_never_claim_empty_or_offer_new_mission() {
     let look = me.stands_still();
     assert_eq!(look.times("New mission"), 0, "{}", look.describe());
 }
+
+#[test]
+fn search_find_and_places_close_settings_when_navigating() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        sb.commit(&tree, "Retry.rs", "fn retry() {}\n", "Retry");
+        sb.commit(&tree, "notes.txt", "retry-7\n", "Note");
+        let other = detached_core::api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let dir = sb.path("other");
+        fs::create_dir(&dir).unwrap();
+        detached_core::api::add_folder(&sb.state, Some(other), dir.display().to_string()).unwrap();
+    });
+
+    me.opens_settings("General", "Appearance");
+    me.sees("Change the text size");
+    me.taps_shift_twice();
+    me.types("Alerts");
+    me.press_line("Alerts");
+    me.sees("Never");
+
+    me.taps_shift_twice();
+    me.types("Machines");
+    me.press_line("Machines");
+    me.sees("Connect a machine");
+    me.sees_no("Never");
+
+    me.opens_settings("General", "Appearance");
+    me.sees("Change the text size");
+    me.taps_shift_twice();
+    me.types("api work");
+    me.press_line("api work");
+    me.sees("What should we work on in api work?");
+    me.sees_no("Change the text size");
+
+    me.opens_settings("General", "Appearance");
+    me.sees("Change the text size");
+    me.key("secondary-p");
+    me.types("Retry.rs");
+    me.press_line("Retry.rs");
+    me.finds_written("fn retry()");
+    me.sees_no("Change the text size");
+
+    me.opens_settings("General", "Appearance");
+    me.sees("Change the text size");
+    me.key("secondary-shift-f");
+    me.types("retry-7");
+    me.sees("1 match in 1 file");
+    me.key("enter");
+    me.finds_written("retry-7");
+    me.sees_no("Change the text size");
+
+    me.opens_settings("General", "Appearance");
+    me.sees("Change the text size");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.sees_no("Change the text size");
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| Workspace::get(cx).name(cx) == Some("Other"))
+    });
+}

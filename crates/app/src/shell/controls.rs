@@ -24,15 +24,22 @@ pub(crate) fn label_key(key: &gpui_kit::Keystroke, w: &mut Window, cx: &mut App)
     }
 }
 
-pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
-    pages::open(pages::TODAY, window, cx);
-}
-
-pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
-    pages::open(pages::MISSION, window, cx);
+pub(super) fn hide_narrow_menu(window: &mut Window, cx: &mut App) {
     if kit::frame::narrow(window) {
         set_menu(false, window, cx);
     }
+}
+
+pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
+    crate::settings::close(cx);
+    pages::open(pages::TODAY, window, cx);
+    hide_narrow_menu(window, cx);
+}
+
+pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
+    crate::settings::close(cx);
+    pages::open(pages::MISSION, window, cx);
+    hide_narrow_menu(window, cx);
 }
 
 pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {

@@ -1062,3 +1062,45 @@ fn plugin_log_tab_says_loading_while_reading() {
     drop(held);
     me.sees("Nothing in the log yet.");
 }
+
+everywhere!(
+    a_plugin_tab_remembers_its_picked_repository_across_restarts,
+    |place| {
+        const TAB: &str = r#"detached = 2
+id = "ops-repo"
+name = "Ops"
+
+[[tabs]]
+id = "alerts"
+title = "Alerts"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Alert"], ["owner", "Owner"]]
+"#;
+        let me = &mut Person::at(place, |sb| {
+            _ = topic(sb, &["api", "web"]);
+            has(sb, "ops-repo", TAB);
+            rows(sb, alert("alpha"));
+        });
+        me.press("Retry payments");
+        me.orders("Ops · Alerts");
+        me.sees("Alerts · api");
+        me.sees("Alert alpha · Owner ann");
+
+        me.press_by("Refresh", "api");
+        me.press("web");
+        me.sees("Alerts · web");
+        me.sees_no("Alerts · api");
+
+        me.press_tab("Mission");
+        me.orders("Ops · Alerts");
+        me.sees("Alerts · api");
+        me.sees("Alerts · web");
+
+        me.press("Close Alerts · api");
+        me.sees_no("Alerts · api");
+        me.restarts();
+        me.goes_to("Retry payments");
+        me.sees("Alerts · web");
+        assert_eq!(me.stands_still().times("Alerts · api"), 0);
+    }
+);

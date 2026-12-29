@@ -144,7 +144,11 @@ impl Name {
             _ = handle.update(cx, |_, window, cx| {
                 let waits = window::sink_it(sheet, window, cx);
                 if let Some(workspace) = id.filter(|_| new && waits) {
-                    open(ScopeId { machine, workspace }, None, window, cx);
+                    let target = ScopeId { machine, workspace };
+                    match window::covered(window, cx) {
+                        true => super::switch_only(target, cx),
+                        false => open(target, None, window, cx),
+                    }
                 }
             });
         });

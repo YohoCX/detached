@@ -453,8 +453,7 @@ impl Form {
 
     fn landed(&mut self, went: Vec<Opened>, window: &mut Window, cx: &mut Context<Self>) {
         self.pending = false;
-        let shown = window::afloat(window, cx) == Some(FORM);
-        let stale = self.stale(cx);
+        let shown = window::afloat(window, cx) == Some(FORM) && !self.stale(cx);
         let failed = went.iter().any(|(_, went)| went.is_err());
         let several = went.len() > 1;
         if went.iter().any(|(_, went)| went.is_ok()) {
@@ -472,17 +471,14 @@ impl Form {
                     if let Some(line) = self.lines.iter_mut().find(|line| line.repo == *repo) {
                         line.error = Some(why.clone());
                     }
-                    if stale {
-                        failed_to_create(why, cx);
+                    if !shown {
+                        failed_to_create(&self.scope, repo, several, why, cx);
                     }
                 }
             }
         }
         cx.notify();
         if failed {
-            if !shown && !stale {
-                window::float(FORM, cx.entity(), window, cx);
-            }
             return;
         }
         ui_state::remove(&self.key, cx);
@@ -573,12 +569,15 @@ impl Form {
     }
 }
 
-fn failed_to_create(why: &str, cx: &mut App) {
-    failed(
-        "Could not create merge request",
-        &Error::Other(why.into()),
-        cx,
-    );
+fn failed_to_create(scope: &Scope, repo: &str, several: bool, why: &str, cx: &mut App) {
+    let title = match several {
+        true => format!(
+            "Could not create merge request in {}",
+            Workspace::get(cx).name_of_in(scope.id(), repo)
+        ),
+        false => "Could not create merge request".into(),
+    };
+    failed(&title, &Error::Other(why.into()), cx);
 }
 
 fn created(
@@ -592,7 +591,7 @@ fn created(
     let number = super::mr::number(mr);
     let w = Workspace::get(cx);
     let place = match several {
-        true => format!(" in {}", w.name_of(repo)),
+        true => format!(" in {}", w.name_of_in(scope.id(), repo)),
         false => String::new(),
     };
     let doc = Doc::Mr {
