@@ -92,6 +92,34 @@ everywhere!(
 );
 
 everywhere!(
+    a_worktree_that_could_not_be_made_says_so_and_offers_only_what_helps,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            let kept = sb.state.data_dir.join("workspaces").join(&topic.ws);
+            let kept = kept.join("sessions").join(&topic.set.id);
+            let mut set = serde_json::to_value(&topic.set).unwrap();
+            set["members"][1]["stage"] = "pending".into();
+            set["members"][1]["error"] = "The branch is taken".into();
+            fs::write(kept.join("manifest.json"), set.to_string()).unwrap();
+            let api = topic.repos[0].display().to_string();
+            sb.state.remove_folder(topic.ws.clone(), api).unwrap();
+            of = Some(topic);
+        });
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.sees("api: unavailable; web: worktree not created");
+        me.press("Repair…");
+        me.sees("The branch is taken");
+        me.comes_to("web cannot be made", |look| look.buttons("Create") == 1);
+        me.comes_to("api is offered again", |look| {
+            look.buttons("Create it again") == 0
+        });
+    }
+);
+
+everywhere!(
     a_worktree_is_made_and_removed_on_the_page_of_its_repository,
     |place| {
         let me = &mut Person::at(place, |sb| {

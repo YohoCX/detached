@@ -1,5 +1,7 @@
 //! What keeps the repositories of a mission from going on.
 
+use std::collections::BTreeMap;
+
 use detached_core::sessions::{Member, MemberState, Workset};
 use gpui_kit::{AnyElement, App, IntoElement};
 use kernel::activity::Activity;
@@ -44,14 +46,19 @@ fn trees(set: &Workset, cx: &App) -> Vec<AnyElement> {
         banner("mission.making", words).tone(Tone::Runs)
     });
     let trouble = |id, of: &[&Member], first: bool| {
-        let state = of.first()?.state.label().to_lowercase();
+        let mut states = BTreeMap::<_, Vec<_>>::new();
+        for m in of {
+            states.entry(m.state.label()).or_default().push(*m);
+        }
+        let states = states.iter();
+        let words = states.map(|(state, of)| format!("{}: {}", names(of), state.to_lowercase()));
+        let words = words.collect::<Vec<_>>().join("; ");
         let archived = set.clone();
         let out = button("mission.archive", "Archive")
             .quiet()
             .on_click(move |_, w, cx| archive_now(archived.clone(), w, cx));
-        let words = format!("{}: {state}", names(of));
         let banner = banner(id, words).tone(Tone::Waits);
-        Some(if first { banner.button(out) } else { banner })
+        (!of.is_empty()).then(|| if first { banner.button(out) } else { banner })
     };
     let gone = trouble("mission.gone", &gone, true).map(|banner| {
         let repos: Vec<_> = gone.iter().map(|m| m.repo.clone()).collect();
