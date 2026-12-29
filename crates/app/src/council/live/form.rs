@@ -16,8 +16,9 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Task, Window, WindowId,
 };
-use kernel::calls::{Scope, ScopeId};
+use kernel::calls::{CouncilRef, Scope, ScopeId};
 use kernel::council::Rounds;
+use kernel::council::live::{self, Council, Phase};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -107,9 +108,11 @@ struct Form {
     typing: Option<Task<()>>,
     /// Holds words of the owner that no run has taken yet.
     typed: bool,
+    /// Watches the run that was started with them until it works.
+    started: Option<Subscription>,
     _repo: Option<Subscription>,
     _settings: Subscription,
-    _item: Subscription,
+    _typed: [Subscription; 2],
     _tasks: Vec<Task<()>>,
 }
 
@@ -148,8 +151,14 @@ impl Form {
         let budget = input("", "Budget in tokens (optional)", window, cx);
         let _item = cx.subscribe(&item, |f: &mut Form, _, e: &FieldEvent, cx| {
             if matches!(e, FieldEvent::Change) {
-                f.typed = true;
+                f.touched();
                 f.edited(cx)
+            }
+        });
+        let _budget = cx.subscribe(&budget, |f: &mut Form, _, e: &FieldEvent, cx| {
+            if matches!(e, FieldEvent::Change) {
+                f.touched();
+                cx.notify();
             }
         });
         let waiting_status = branch.is_empty()
@@ -195,9 +204,10 @@ impl Form {
             generation: 0,
             typing: None,
             typed: false,
+            started: None,
             _repo,
             _settings: cx.observe(&settings, |this: &mut Form, _, cx| this.check(cx)),
-            _item,
+            _typed: [_item, _budget],
             _tasks: vec![],
         };
         f.recall(cx);
@@ -270,6 +280,43 @@ impl Form {
             ..Default::default()
         };
         (start, missing)
+    }
+
+    fn touched(&mut self) {
+        (self.typed, self.started) = (true, None);
+    }
+
+    /// Lets the words go once `run` works with them; one that cannot start leaves them here.
+    fn follow(&mut self, run: CouncilRef, cx: &mut Context<Self>) {
+        let CouncilRef {
+            repo,
+            task,
+            run: id,
+        } = &run;
+        let Some(council) = live::find_in(self.scope.id(), cx, repo, task, id) else {
+            self.started = Some(live::observe_all(cx, move |f: &mut Self, cx| {
+                let CouncilRef {
+                    repo,
+                    task,
+                    run: id,
+                } = &run;
+                if live::find_in(f.scope.id(), cx, repo, task, id).is_some() {
+                    f.follow(run.clone(), cx);
+                }
+            }));
+            return;
+        };
+        self.started = Some(cx.observe(&council, Self::settle));
+        self.settle(council, cx);
+    }
+
+    fn settle(&mut self, run: Entity<Council>, cx: &mut Context<Self>) {
+        match run.read(cx).phase {
+            Phase::Preparing => return,
+            Phase::Failed(_) => {}
+            _ => self.typed = false,
+        }
+        self.started = None;
     }
 
     /// An input changed: the preview is stale until the typing pauses.
@@ -371,7 +418,7 @@ impl Form {
             form.update(cx, |f, cx| {
                 let name = if base { &mut f.base } else { &mut f.branch };
                 *name = to.name();
-                f.typed = true;
+                f.touched();
                 f.check(cx);
             });
         };
@@ -399,7 +446,11 @@ impl Render for Form {
         let face = sheet(SHEET, "Start a Council", |w, cx| window::sink(w, cx))
             .child(steps)
             .child(self.estimated(cx))
-            .act(cancel.on_click(|_, window, cx| window::sink(window, cx)))
+            .act(cancel.on_click(cx.listener(|f, _, window, cx| {
+                // The question stays for the next opening, a number is quick to write again.
+                f.budget.update(cx, |b, cx| b.set_value("", window, cx));
+                window::sink(window, cx);
+            })))
             .act(self.starts(cx));
         column()
             .id("council.form")

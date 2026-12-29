@@ -645,3 +645,23 @@ fn a_council_beyond_a_lost_line_is_told_as_old() {
     me.has_the_line_again();
     me.sees("Nothing found in this round.");
 }
+
+everywhere!(a_question_stays_when_its_council_cannot_start, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.press("What to review");
+    me.press("Question");
+    me.press("Brainstorm");
+    me.goes_into("Your question");
+    me.types("What next?");
+    me.goes_into("Budget");
+    me.types("50k");
+    me.sees("they only read");
+    me.sb.commit(&topic.trees[0], "late.txt", "late", "Late");
+    me.press("Start");
+    me.sees("moved since you looked");
+    me.press_tab("Mission");
+    me.press("Start a Council");
+    me.finds_written("What next?");
+    me.finds_written("50k");
+});

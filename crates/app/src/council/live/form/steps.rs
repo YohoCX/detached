@@ -265,9 +265,11 @@ impl Form {
             _ = this.update_in(cx, |f, window, cx| {
                 f.busy = false;
                 match result {
-                    Ok(()) => {
-                        f.typed = false;
-                        window::sink(window, cx);
+                    Ok(run) => {
+                        f.follow(run, cx);
+                        if window::afloat(window, cx) == Some(super::SHEET) {
+                            window::sink(window, cx);
+                        }
                     }
                     Err(e) => f.preview = Some(Err(e.to_string())),
                 }
