@@ -339,7 +339,11 @@ impl Chat {
 
     fn keep_heard(&self, cx: &mut App) {
         let heard = |s: &Entity<Session>| s.update(cx, |s, _| std::mem::take(&mut s.heard));
-        let new: Vec<_> = self.sessions.iter().flat_map(heard).collect();
+        self.hear(self.sessions.iter().flat_map(heard).collect(), cx);
+    }
+
+    /// Keeps `new` for a window that asks again after a lost answer.
+    pub(crate) fn hear(&self, new: Vec<String>, cx: &mut App) {
         if new.is_empty() {
             return;
         }

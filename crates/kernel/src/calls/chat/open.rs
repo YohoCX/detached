@@ -205,7 +205,9 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
                     if let Some(effort) = start.effort {
                         chat.set(Setting::Effort(effort), cx)?;
                     }
-                    let mut first = Submission::new(start.prompt, start.receipt);
+                    // Not on the message: no window holds its words to give them back.
+                    chat.hear(start.receipt.into_iter().collect(), cx);
+                    let mut first = Submission::from(start.prompt);
                     first.prompt.chips.clear();
                     check(chat, &first.prompt, cx)?;
                     chat.begin(start.begin, first, cx);
