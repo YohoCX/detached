@@ -44,12 +44,20 @@ fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> 
         });
         let (trees, done) = done.map_err(|_| Error::Cancelled)?;
         done.await?;
+        // One that stays in History comes back with its tabs, as an archived one.
+        let mut gone = vec![];
+        for id in &ids {
+            let left = cx.update(|_, cx| scope.preview_delete(cx, vec![id.clone()]));
+            if left.map_err(|_| Error::Cancelled)?.await.is_err() {
+                gone.push(id);
+            }
+        }
         // What was typed while the missions went.
         let late = cx.update(|_, cx| drafts::keep(&unsaved(&scope, &ids, cx), cx));
         files.extend(late.map_err(|_| Error::Cancelled)?.await?);
         let _ = cx.update(|window, cx| {
             close_shells(&scope, &trees, window, cx);
-            for id in &ids {
+            for id in gone {
                 drafts::close_tabs(scope.id(), id, window, cx);
             }
             files
