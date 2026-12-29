@@ -13,7 +13,7 @@ use gpui_kit::{
 use kernel::blocking;
 use kit::Tone;
 use kit::controls::{button, segmented, toggle};
-use kit::patterns::{said, setting, settings, settings_page, stepper, theme_tile};
+use kit::patterns::{motion_toggle, said, setting, settings, settings_page, stepper, theme_tile};
 use kit::theme::file::File;
 use kit::tokens::space;
 
@@ -82,16 +82,11 @@ impl Page {
 
 fn backgrounds(cx: &App) -> impl IntoElement + use<> {
     let now = ground::background(cx);
-    let still = !now.ground.moves();
-    let motion = toggle("settings.ground.motion", "Motion")
-        .on(now.motion && !still)
-        .disabled(still)
-        .when(still, |t| t.tip("This background does not move"))
-        .on_change(|on, _, cx| {
-            let mut to = ground::background(cx);
-            to.motion = on;
-            ground::set_background(to, cx);
-        });
+    let motion = motion_toggle("settings.ground.motion", &now, |on, _, cx| {
+        let mut to = ground::background(cx);
+        to.motion = on;
+        ground::set_background(to, cx);
+    });
     let behind = toggle("settings.ground.behind", "Behind the chat")
         .on(now.behind_chat)
         .on_change(|on, _, cx| {

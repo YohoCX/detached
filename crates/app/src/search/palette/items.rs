@@ -193,8 +193,13 @@ impl Palette {
         let settings = settings::pages(cx).into_iter();
         pages.extend(settings.map(|(id, title, group)| Item::Settings { id, title, group }));
         let mut there = hits(&pages, query);
-        let has = |p: &Item| matches!(p, Item::Settings { id, .. } if settings::holds(id, query));
-        pages.retain(|p| there.is_empty() && has(p));
+        let seen = |id: &str| {
+            there
+                .iter()
+                .any(|r| matches!(r.item, Item::Settings { id: got, .. } if got == id))
+        };
+        let has = |id: &str| !seen(id) && settings::holds(id, query);
+        pages.retain(|p| matches!(p, Item::Settings { id, .. } if has(id)));
         let (plugins, actions): (Vec<_>, Vec<_>) = all_actions(window, cx)
             .filter(|(a, _)| !titles.iter().any(|title| title == a.title))
             .map(|(a, off)| Item::Action(a, off))

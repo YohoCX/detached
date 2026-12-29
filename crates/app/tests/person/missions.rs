@@ -3,12 +3,14 @@
 use std::fs;
 
 use detached_core::git::worktree::RECIPE;
-use detached_core::sessions::tasks::State;
+use detached_core::plugins;
+use detached_core::sessions::tasks::{Edit, State};
 use detached_core::{api, sessions};
+use gpui_kit::test::TestEventExt;
 
 use crate::common;
 use crate::common::mission::topic;
-use crate::hand::{Person, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(
@@ -255,3 +257,92 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+#[test]
+fn a_long_mission_row_shows_its_own_tip_and_no_tip_over_a_rows_menu() {
+    let long = "Retry payments that failed at the bank and tell the customer what happened";
+    let task = "Check the bank timeout before retrying";
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        let at = sb.path("trees/api");
+        let at_text = at.display().to_string();
+        sb.git(&api, &["worktree", "add", "-qb", "retry", &at_text]);
+        let ws = common::mission::workspace(sb);
+        let set = sessions::adopt(&sb.state, &ws, long, &[at_text]).unwrap();
+        let add = Edit::add(task.into(), State::Later);
+        sessions::tasks::edit(&sb.state, &ws, &set.id, &add).unwrap();
+        let dir = sb.path("bases");
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = r#"detached = 2
+id = "bases"
+name = "Bases"
+
+[[tabs]]
+id = "databases"
+title = "Databases"
+source = ["git", "--version"]
+columns = [["name", "Database"]]
+"#;
+        fs::write(dir.join("plugin.toml"), manifest).unwrap();
+        let p = plugins::install(&sb.state, &dir, &plugins::Scope::Global).unwrap();
+        plugins::accept(&sb.state, &p).unwrap();
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    let shown = |look: &Look, text: &str| {
+        look.texts
+            .iter()
+            .filter(|t| t.visible() && t.text() == text)
+            .count()
+    };
+    let look = me.stands_still();
+    let title = look
+        .texts
+        .iter()
+        .find(|t| t.visible() && t.text() == long)
+        .expect("the mission row is drawn")
+        .bounds()
+        .center();
+    let mission_tip = format!("{long}\n");
+    let has_mission_tip = |look: &Look| {
+        look.texts
+            .iter()
+            .filter(|t| t.visible() && t.text().starts_with(&mission_tip))
+            .count()
+    };
+    me.cx.update(|w, cx| w.pointer_move(title, None, cx));
+    me.waits(1);
+    let look = Look::of(&mut me.cx);
+    assert_eq!(has_mission_tip(&look), 1, "{}", look.describe());
+    assert_eq!(shown(&look, long), 1, "{}", look.describe());
+    me.menu_of(long);
+    me.sees("Archive");
+    me.waits(1);
+    let look = Look::of(&mut me.cx);
+    assert_eq!(has_mission_tip(&look), 0, "{}", look.describe());
+    assert_eq!(shown(&look, long), 1, "{}", look.describe());
+    me.key("escape");
+
+    me.goes_to("More");
+    me.sees("Databases");
+    for (row, tip, base, item) in [
+        ("Databases", "Bases · Databases", 0, "Customize menu"),
+        (task, task, 1, "Do it next"),
+    ] {
+        if row == task {
+            me.goes_to(long);
+            me.shows_the_panel();
+            me.press_tab("Mission");
+            me.sees(task);
+        }
+        me.points_at(row);
+        me.waits(1);
+        let look = Look::of(&mut me.cx);
+        assert_eq!(shown(&look, tip), base + 1, "{}", look.describe());
+        me.menu_of(row);
+        me.sees(item);
+        me.waits(1);
+        let look = Look::of(&mut me.cx);
+        assert_eq!(shown(&look, tip), base, "{}", look.describe());
+        me.key("escape");
+    }
+}

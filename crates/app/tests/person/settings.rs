@@ -591,3 +591,46 @@ everywhere!(
         me.sees_no("no remote is on GitLab or GitHub");
     }
 );
+
+#[test]
+fn search_finds_git_keeps_setting_hits_and_reaches_repository_tabs_by_keys() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    me.taps_shift_twice();
+    me.types("agent");
+    me.sees("Installed agents");
+    me.press_line("Repositories");
+    me.sees("Agents may work here");
+    me.key("/");
+    me.types("git");
+    me.sees("Accounts");
+    assert_eq!(me.stands_still().buttons("Updates"), 1);
+    let git = api::env_info(&me.sb.state);
+    me.sees(&git.git_path);
+    me.key("escape");
+    me.types("worktree");
+    me.sees("Adopt worktrees");
+    me.sees("Worktrees");
+    me.key("down");
+    me.types("zzz");
+    me.sees("Nothing found");
+    me.key("enter");
+    me.sees("Nothing found");
+    me.key("/");
+    me.key("escape");
+    me.types("worktree");
+    me.sees("Worktrees");
+    me.key("down");
+    me.key("enter");
+    me.sees("New worktree");
+    me.sees_no("Workspaces");
+    me.goes_to("Home");
+    me.key("secondary-,");
+    me.key("/");
+    me.types("worktree");
+    me.sees("Worktrees");
+    me.key("enter");
+    me.key("j");
+    me.key("enter");
+    me.sees("New worktree");
+    me.sees_no("Workspaces");
+}

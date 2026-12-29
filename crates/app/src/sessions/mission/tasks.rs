@@ -15,8 +15,8 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, brings, row, small, spinner_in};
 use kit::controls::{
-    Button, FieldEvent, FieldState, Menu, State as MarkState, button, context_menu, dot, field,
-    icon_button, item, mark, menu,
+    Button, FieldEvent, FieldState, Menu, State as MarkState, button, dot, field, icon_button,
+    item, mark, menu,
 };
 use kit::patterns::{ListRow, Section, list_row, movable, section};
 use kit::tokens::{ICON_SMALL, space};
@@ -348,9 +348,7 @@ impl Tasks {
         let (state, near) = (task.state, neighbours(list, task));
         let list = Rc::new(list.clone());
         let for_menu = list.clone();
-        let row = context_menu(("mission.task.menu", id as usize), row, move |_| {
-            acts(id, state, near, &for_menu)
-        });
+        let row = row.right_click(move |_| acts(id, state, near, &for_menu));
         if !waits(state) {
             return row.into_any_element();
         }

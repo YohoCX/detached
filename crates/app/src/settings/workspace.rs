@@ -3,7 +3,7 @@
 use detached_core::settings::Workspace as Saved;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Window,
+    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Subscription, Window,
     prelude::FluentBuilder,
 };
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
@@ -19,14 +19,20 @@ use crate::actions;
 use crate::repos::{self, workspace_then};
 use crate::util::shorten_home;
 
-struct Page;
+struct Page {
+    _windows: Subscription,
+}
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         Workspace::observe(cx, |_, cx| cx.notify()).detach();
         cx.observe(&Settings::global(cx), |_, _, cx| cx.notify())
             .detach();
-        Page
+        let me = cx.weak_entity();
+        let _windows = kernel::workspace::observe_all(cx, move |cx| {
+            me.update(cx, |_, cx| cx.notify()).ok();
+        });
+        Page { _windows }
     })
     .into()
 }
@@ -42,16 +48,24 @@ fn folders(n: usize) -> String {
     }
 }
 
-/// The workspaces of the machine of `scope`, the one in use marked.
-fn list(all: &[Saved], scope: &Scope) -> impl IntoElement + use<> {
+/// The workspaces of the machine of `scope`, marking the one here and any open in another window.
+fn list(all: &[Saved], scope: &Scope, cx: &App) -> impl IntoElement + use<> {
     let rows = all.iter().enumerate().map(|(n, w)| {
+        let target = ScopeId {
+            machine: scope.id().machine.clone(),
+            workspace: w.id.clone(),
+        };
         let current = w.id == scope.id().workspace;
-        let about = match current {
-            true => format!("{} · In use", folders(w.folders.len())),
-            false => folders(w.folders.len()),
+        let elsewhere = !current && crate::window::elsewhere(&target, cx).is_some();
+        let count = folders(w.folders.len());
+        let about = match (current, elsewhere) {
+            (true, _) => format!("{count} · In use"),
+            (false, true) => format!("{count} · In another window"),
+            (false, false) => count,
         };
         let of = || (scope.id().machine.clone(), w.id.clone(), w.name.clone());
-        let (renamed, used, deleted) = (of(), of(), of());
+        let (renamed, deleted) = (of(), of());
+        let use_label = if elsewhere { "Go to window" } else { "Use" };
         setting(("settings.workspace.row", n), w.name.clone())
             .about(about)
             .control(
@@ -63,9 +77,8 @@ fn list(all: &[Saved], scope: &Scope) -> impl IntoElement + use<> {
                     }),
             )
             .when(!current, |row| {
-                row.control(button("use", "Use").on_click(move |_, _, cx| {
-                    let (machine, workspace, _) = used.clone();
-                    repos::switch_only(ScopeId { machine, workspace }, cx)
+                row.control(button("use", use_label).on_click(move |_, _, cx| {
+                    repos::switch_only(target.clone(), cx);
                 }))
                 .control(
                     button("delete", "Delete")
@@ -178,7 +191,7 @@ impl Render for Page {
             .on_click(move |_, window, cx| repos::new_workspace(machine.clone(), window, cx));
         settings_page("settings.workspace", "Workspaces", [new])
             .children(host)
-            .child(list(&all, &scope))
+            .child(list(&all, &scope, cx))
             .child(repositories)
             .children((!mains.is_empty()).then(|| bases(&mains, &scope)))
             .when(!removed.is_empty(), |page| {

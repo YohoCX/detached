@@ -1,6 +1,6 @@
 //! How the app looks: its theme, the size of its text and what lies behind it.
 
-use gpui_kit::{PinchEvent, TouchPhase, rgb};
+use gpui_kit::{PinchEvent, Role, TouchPhase, rgb};
 use kit::theme::Colors;
 
 use crate::common;
@@ -164,4 +164,34 @@ fn what_lies_behind_is_chosen_at_the_foot_of_the_menu() {
     me.comes_to("the snow is gone", |l| {
         l.called("Snow").iter().any(|e| e.checked() == Some(true))
     });
+}
+
+#[test]
+fn motion_reads_the_same_in_settings_and_in_the_background_popover() {
+    let me = &mut repository();
+    me.sizes(1200., 1600.);
+    let motion = |me: &mut Person| {
+        let look = me.stands_still();
+        let switch = look
+            .called("Motion")
+            .into_iter()
+            .find(|e| e.role() == Some(Role::Switch))
+            .unwrap_or_else(|| panic!("no Motion switch{}", look.describe()));
+        (switch.disabled() == Some(true), switch.checked())
+    };
+    for (ground, expected) in [
+        ("Depth", (true, Some(false))),
+        ("Aurora", (false, Some(true))),
+        ("Sunset", (true, Some(false))),
+    ] {
+        me.press("Background");
+        me.press(ground);
+        let popover = motion(me);
+        me.key("escape");
+        me.key("secondary-,");
+        let settings = motion(me);
+        me.key("escape");
+        assert_eq!(popover, expected, "{ground} in Background popover");
+        assert_eq!(settings, expected, "{ground} in Settings > Appearance");
+    }
 }

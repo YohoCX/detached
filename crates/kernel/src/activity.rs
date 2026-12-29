@@ -244,16 +244,15 @@ impl Activity {
             title: text.into(),
             ..Notice::default()
         };
-        let mut last = n.clone();
-        let before = self.notices.iter().find(|old| {
-            last.id = old.id;
-            if !error {
+        if !error {
+            let mut last = n.clone();
+            if let Some(id) = self.notices.iter().find_map(|old| {
+                last.id = old.id;
                 last.title.clone_from(&old.title);
+                (*old == last).then_some(old.id)
+            }) {
+                self.dismiss(id, cx);
             }
-            **old == last
-        });
-        if let Some(id) = before.map(|old| old.id) {
-            self.dismiss(id, cx);
         }
         self.notify(n, cx);
     }
@@ -384,6 +383,16 @@ impl Activity {
         let id = self.last_notice;
         n.id = id;
         n.window = workspace::window(cx);
+        let failure = n.level == Level::Error || n.signal == Some(ToastSignal::Fail);
+        if failure {
+            let mut same = n.clone();
+            if let Some(old_id) = self.notices.iter().find_map(|old| {
+                same.id = old.id;
+                (*old == same).then_some(old.id)
+            }) {
+                self.dismiss(old_id, cx);
+            }
+        }
         // What can be brought back is told by its name, which may be the words of a prompt.
         let acts = |(_, action): &(String, ToastAction)| {
             use ToastAction::{BringBack, BringBackChat};
@@ -399,7 +408,7 @@ impl Activity {
                 .join("\n");
             self.record(n.level, text, cx);
         }
-        let auto_ms = if n.level == Level::Error || n.signal == Some(ToastSignal::Fail) {
+        let auto_ms = if failure {
             0
         } else {
             n.duration_ms

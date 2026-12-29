@@ -16,9 +16,7 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{On, column, ring_inside, row, target, tiny};
-use kit::controls::{
-    FieldEvent, FieldState, Menu, State, button, context_menu, field, item, mark, menu, tip,
-};
+use kit::controls::{FieldEvent, FieldState, Menu, State, button, field, item, mark, menu, tip};
 use kit::patterns::{empty, list_row, movable};
 use kit::tokens::{height, space, width};
 use serde::{Deserialize, Serialize};
@@ -600,24 +598,16 @@ fn mission(
         .join("\n");
     let of = Rc::new(of);
     let open = of.clone();
-    let row = row.on_click(move |_, window, cx| open.open(window, cx));
-    let words = SharedString::from(format!("{name}\n{about}"));
-    let row = div()
-        .id(SharedString::from(format!("sessions.about.{id}")))
-        .test_support()
-        .aria_label(SharedString::from(about))
-        .tooltip(tip(words))
-        .child(row);
     let shell = cx.entity().downgrade();
     let is_mission = matches!(*of, Of::Mission(_));
-    let row = context_menu(
-        SharedString::from(format!("sessions.menu.{id}")),
-        row,
-        move |cx| match &*of {
+    let words = SharedString::from(format!("{name}\n{about}"));
+    let row = row
+        .tip(words)
+        .on_click(move |_, window, cx| open.open(window, cx))
+        .right_click(move |cx| match &*of {
             Of::Mission(set) => acts(set, Spot::Menu, shell.clone(), cx),
             Of::Chat(chat) => chat.menu(cx),
-        },
-    );
+        });
     if !is_mission {
         return row.into_any_element();
     }

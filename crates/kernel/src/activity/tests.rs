@@ -400,3 +400,73 @@ fn log_persists_last_200_with_secrets_redacted_across_restart(cx: &mut TestAppCo
     assert_eq!(entries[0].text, "Auth failed: Bearer [redacted]");
     assert_eq!(entries[0].level, Level::Error);
 }
+
+#[gpui::test]
+fn repeating_the_same_failure_replaces_its_notice_and_counts_it_in_the_log(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, activity) = boot(cx);
+    let fail = |title: &str, body: Option<&str>| Notice {
+        level: Level::Error,
+        title: title.into(),
+        body: body.map(str::to_owned),
+        ..Notice::default()
+    };
+    let details = "fatal: transport 'https' not allowed";
+    activity.update(cx, |a, cx| {
+        for _ in 0..3 {
+            a.notify_with_details(fail("Fetch failed for api", None), Some(details.into()), cx);
+        }
+        for _ in 0..2 {
+            a.notify_with_details(
+                fail("Fetched 0 of 1 repositories", Some("api: offline")),
+                Some(details.into()),
+                cx,
+            );
+        }
+        a.notify_with_details(
+            fail("Fetched 0 of 1 repositories", Some("web: offline")),
+            Some(details.into()),
+            cx,
+        );
+        for _ in 0..2 {
+            a.notify(
+                Notice {
+                    signal: Some(ToastSignal::Fail),
+                    title: "CI failed".into(),
+                    ..Notice::default()
+                },
+                cx,
+            );
+        }
+    });
+    activity.read_with(cx, |a, _| {
+        let notices: Vec<_> = a
+            .notices
+            .iter()
+            .map(|n| (n.title.as_str(), n.body.as_deref()))
+            .collect();
+        assert_eq!(
+            notices,
+            [
+                ("Fetch failed for api", None),
+                ("Fetched 0 of 1 repositories", Some("api: offline")),
+                ("Fetched 0 of 1 repositories", Some("web: offline")),
+                ("CI failed", None),
+            ]
+        );
+        let counts: Vec<_> = a
+            .log
+            .iter()
+            .map(|e| (e.text.lines().next().unwrap(), e.count))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("Fetch failed for api", 3),
+                ("Fetched 0 of 1 repositories", 2),
+                ("Fetched 0 of 1 repositories", 1),
+            ]
+        );
+    });
+}
