@@ -134,3 +134,24 @@ everywhere!(
         me.comes_to_rest();
     }
 );
+
+everywhere!(
+    a_mission_archived_before_it_could_be_prepared_never_begins,
+    |place| {
+        let me = &mut begins_over(place, WORK, "{}", |_, api| {
+            std::fs::write(api.join(".git/worktrees"), "").unwrap();
+        });
+        me.sees("Could not prepare api: ");
+        me.press("Archive");
+        me.sees("is in History");
+        let next = me.closes();
+        let api = me.sb.path("repos/api");
+        std::fs::remove_file(api.join(".git/worktrees")).unwrap();
+        me.opens(next);
+        me.goes_to("Home");
+        me.sees("Nothing needs you");
+        me.comes_to_rest();
+        let trees = me.sb.git(&api, &["worktree", "list"]);
+        assert_eq!(trees.lines().count(), 1, "{trees}");
+    }
+);
