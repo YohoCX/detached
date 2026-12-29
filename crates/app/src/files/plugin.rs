@@ -368,28 +368,25 @@ impl PluginFile {
         });
     }
 
-    fn env_ui_key(&self, cx: &App) -> Option<String> {
+    /// Where the environment picked for the file is kept, then where earlier versions had it: with
+    /// the slashes of git, and a private file by its own path.
+    fn env_keys(&self, cx: &App) -> Option<[String; 3]> {
         let file = self.file.as_ref()?;
         let from = file.opened(cx).from;
-        self.env_key(from.as_ref().or(file.repo.as_ref()).unwrap_or(&file.path))
-    }
-
-    fn env_key(&self, of: &str) -> Option<String> {
-        Some(self.file.as_ref()?.scope.id().ui_key("plugin.env", &[of]))
+        let of = from.as_ref().or(file.repo.as_ref()).unwrap_or(&file.path);
+        let keys = [of, &of.replace('\\', "/"), &file.path];
+        Some(keys.map(|of| file.scope.id().ui_key("plugin.env", &[of])))
     }
 
     fn remembered_env(&self, cx: &App) -> Option<String> {
-        let key = self.env_ui_key(cx)?;
-        // Earlier versions knew no repository of a private file.
-        let old = || ui_state::get(&self.env_key(&self.file.as_ref()?.path)?, cx);
-        ui_state::get::<String>(&key, cx)
-            .or_else(old)
+        let mut keys = self.env_keys(cx)?.into_iter();
+        keys.find_map(|key| ui_state::get::<String>(&key, cx))
             .filter(|s| !s.is_empty())
     }
 
     fn pick_env(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.selected_env = name.clone();
-        if let Some(key) = self.env_ui_key(cx) {
+        if let Some([key, ..]) = self.env_keys(cx) {
             ui_state::set(&key, name.unwrap_or_default(), cx);
         }
         self.show_environments(cx);
