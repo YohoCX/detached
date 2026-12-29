@@ -133,3 +133,8 @@ failed; an unreadable `docs/INDEX.md` was told as missing; Home hid review error
 - Reading/error states replace empty copy in `Find`, `Palette`, `Worktrees`, `Agents`, `LogView`, `BranchesTab`, and
   `repo_settings`; loading repos stay on Home (`Reading…`), read-only repos offer no Commit/Push/Pull, and
   `api::find_repos` checks `metadata`/`read_dir`.
+- Keep `Log` on broken plugins (`installed::Page::acts`, `plugins::a_broken_plugin_still_opens_its_log`).
+- Keep cached plugin rows and selection under a `Try again` banner on failed polls (`plugins::tab::View`, `rows.rs`;
+  `plugins::a_failed_poll_keeps_a_plugin_table_visible`).
+- Show `No branch` in `Repository::head` only when read (`repos::repository_page_shows_no_branch_only_when_detached`).
+- Keep cached Council entries on refresh error in `Waiting` (`waiting::tests::failed_rounds_refresh_keeps_waiting`).

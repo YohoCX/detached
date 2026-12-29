@@ -466,7 +466,9 @@ impl State {
         if self.at == 0 {
             self.at = at;
         }
-        self.last = at;
+        if self.ended.is_none() {
+            self.last = at;
+        }
         match e {
             Event::RunStarted(s) => self.started = Some((**s).clone()),
             Event::Stage { stage } => {

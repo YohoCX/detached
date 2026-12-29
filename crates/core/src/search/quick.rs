@@ -17,10 +17,16 @@ const CAP: usize = 256;
 
 type Key = (String, Option<String>);
 
+#[derive(Default)]
+struct Cached {
+    map: CapMap<Key, Arc<Vec<String>>, CAP>,
+    rev: u64,
+}
+
 /// File lists per (repo, rev), cleared per repo on every status refresh (after each operation and
 /// on focus).
 #[derive(Default)]
-pub struct Cache(Mutex<CapMap<Key, Arc<Vec<String>>, CAP>>);
+pub struct Cache(Mutex<Cached>);
 
 impl Cache {
     pub fn paths(&self, env: &Env, repo: &str, rev: Option<&str>) -> Result<Arc<Vec<String>>> {
@@ -34,17 +40,37 @@ impl Cache {
         rev: Option<&str>,
         cancel: Option<&Cancel>,
     ) -> Result<Arc<Vec<String>>> {
+        self.get_or_walk(repo, rev, || {
+            files::paths_with(env, Path::new(repo), rev, cancel)
+        })
+    }
+
+    fn get_or_walk(
+        &self,
+        repo: &str,
+        rev: Option<&str>,
+        walk: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<Arc<Vec<String>>> {
         let key = (repo.to_string(), rev.map(String::from));
-        if let Some(p) = self.0.lock().unwrap().get(&key) {
-            return Ok(p.clone());
+        let before = {
+            let cached = self.0.lock().unwrap();
+            if let Some(p) = cached.map.get(&key) {
+                return Ok(p.clone());
+            }
+            cached.rev
+        };
+        let p = Arc::new(walk()?);
+        let mut cached = self.0.lock().unwrap();
+        if cached.rev == before {
+            cached.map.insert(key, p.clone());
         }
-        let p = Arc::new(files::paths_with(env, Path::new(repo), rev, cancel)?);
-        self.0.lock().unwrap().insert(key, p.clone());
         Ok(p)
     }
 
     pub fn invalidate(&self, repo: &str) {
-        self.0.lock().unwrap().retain(|(r, _), _| r != repo);
+        let mut cached = self.0.lock().unwrap();
+        cached.rev = cached.rev.wrapping_add(1);
+        cached.map.retain(|(r, _), _| r != repo);
     }
 }
 
@@ -203,7 +229,8 @@ mod tests {
     fn cache_evicts_oldest_entries_past_cap() {
         let cache = Cache::default();
         {
-            let mut map = cache.0.lock().unwrap();
+            let mut cached = cache.0.lock().unwrap();
+            let map = &mut cached.map;
             for i in 0..(CAP + 4) {
                 map.insert((format!("repo-{i}"), None), list(&["a.rs"]));
             }
@@ -218,7 +245,32 @@ mod tests {
                 .0
                 .lock()
                 .unwrap()
+                .map
                 .contains_key(&("repo-4".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn an_invalidate_during_a_walk_does_not_cache_the_stale_list() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let (env, repo) = (sb.state.env(), work.to_str().unwrap());
+        let cache = Cache::default();
+
+        let stale = cache
+            .get_or_walk(repo, None, || {
+                let list = files::paths_with(&env, &work, None, None)?;
+                std::fs::write(work.join("made.txt"), "").unwrap();
+                cache.invalidate(repo);
+                Ok(list)
+            })
+            .unwrap();
+        assert!(!stale.contains(&"made.txt".to_string()));
+        assert!(
+            cache
+                .paths(&env, repo, None)
+                .unwrap()
+                .contains(&"made.txt".to_string())
         );
     }
 

@@ -22,7 +22,7 @@ pub use badge::{Badge, badge_of, initial};
 pub(crate) use focus::{focus_of, ring, unfocused};
 pub use focus::{ring_inside, unselecting};
 pub(crate) use ground::still;
-pub use ground::{Backdrop, Ground, Mist, Over, Zones, ground, mist};
+pub use ground::{Backdrop, Ground, Mist, Over, Zones, ground, mist, retry_picture};
 pub(crate) use hold::hold_modal;
 pub use hold::{give_back, held, hold, last_hold, modal_held};
 pub use icon::{Icon, Spinner, spinner, spinner_in};

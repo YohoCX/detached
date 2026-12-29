@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::{AnyElement, App, Corners, Empty, IntoElement, PathPromptOptions, px};
 use kernel::ground::{Choice, Kind, ground, set_ground};
-use kit::basis::Ground;
+use kit::basis::{Ground, retry_picture};
 use kit::frame::{Frame, Over, mist};
 use kit::patterns::{Background, GroundTiles, ground_tiles};
 use kit::theme::within;
@@ -100,6 +100,7 @@ fn choose_picture(cx: &mut App) {
                     ..background(cx)
                 };
                 set_background(to, cx);
+                retry_picture(cx);
             });
         }
     })

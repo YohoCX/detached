@@ -309,3 +309,35 @@ fn a_broken_own_theme_tells_its_fault_after_a_restart() {
     assert!(look.says("themes/my-theme.json"), "{}", look.describe());
     assert!(!look.says("there is no theme named"), "{}", look.describe());
 }
+
+#[test]
+fn a_failed_background_picture_is_retried_when_chosen_again() {
+    const PNG_1X1: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let me = &mut repository();
+    let pic = me.sb.path("wall.png");
+    std::fs::write(&pic, "not a picture").unwrap();
+    me.key("secondary-,");
+    me.press("Your picture");
+    me.picks_file(pic.clone());
+    me.sees("Could not show wall.png");
+    me.press("Dismiss");
+    me.sees_no("Could not show wall.png");
+
+    me.press("Your picture");
+    me.picks_file(pic.clone());
+    me.sees("Could not show wall.png");
+    me.press("Dismiss");
+    me.sees_no("Could not show wall.png");
+
+    std::fs::write(&pic, PNG_1X1).unwrap();
+    me.press("Your picture");
+    me.picks_file(pic);
+    me.stands_still();
+    me.sees_no("Could not show wall.png");
+}

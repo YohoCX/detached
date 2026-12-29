@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AppContext, Bounds, Context, IntoElement, Pixels, Render, RenderImage, Size, Styled,
-    Subscription, Task, Window, canvas, fill, point, px, size,
+    App, AppContext, Bounds, Context, Global, IntoElement, Pixels, Render, RenderImage, Size,
+    Styled, Subscription, Task, Window, canvas, fill, point, px, size,
 };
 use image::Frame;
 
@@ -24,6 +24,15 @@ const COARSE: f32 = 2.;
 const STEP: u32 = 128;
 /// The widest picture of a person that is kept, in dots of the screen.
 const WIDEST: f32 = 2880.;
+
+struct PictureRetry;
+
+impl Global for PictureRetry {}
+
+/// Forgets a custom picture that was already asked for, so choosing the same file loads it again.
+pub fn retry_picture(cx: &mut App) {
+    cx.set_global(PictureRetry);
+}
 
 /// What a picture was made for.
 #[derive(Clone, PartialEq)]
@@ -52,7 +61,7 @@ pub(super) struct Scene {
     moved: Duration,
     seen: Option<std::time::Instant>,
     tick: Option<Task<()>>,
-    _watch: [Subscription; 2],
+    _watch: [Subscription; 3],
 }
 
 impl Scene {
@@ -65,6 +74,12 @@ impl Scene {
             }
         });
         let seen = cx.observe_window_visibility(window, |_, _, _, cx| cx.notify());
+        let retried = cx.observe_global::<PictureRetry>(|s, cx| {
+            if matches!(s.asked.as_ref().map(|w| &w.kind), Some(Ground::Picture(_))) {
+                s.asked = None;
+                cx.notify();
+            }
+        });
         Self {
             look,
             on_fault: None,
@@ -76,7 +91,7 @@ impl Scene {
             moved: Duration::ZERO,
             seen: None,
             tick: None,
-            _watch: [left, seen],
+            _watch: [left, seen, retried],
         }
     }
 
@@ -89,7 +104,7 @@ impl Scene {
             .extend(self.shown.take().into_iter().flat_map(|s| s.layers));
     }
 
-    pub(super) fn moves(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+    pub(super) fn moves(&self, window: &Window, cx: &App) -> bool {
         self.look.kind.moves()
             && self.look.motion
             && window.visibility().is_visible()
