@@ -301,10 +301,14 @@ pub fn pinch_text(cx: &App) -> bool {
     ui_state::get(PINCH_TEXT, cx).unwrap_or_default()
 }
 
-pub fn set_pinch_text(on: bool, window: &mut Window, cx: &mut App) {
+pub fn set_pinch_text(on: bool, cx: &mut App) {
     ui_state::set(PINCH_TEXT, on, cx);
-    kit::frame::whole(window);
-    cx.refresh_windows();
+    cx.defer(|cx| {
+        for handle in cx.windows() {
+            _ = handle.update(cx, |_, window, _| kit::frame::whole(window));
+        }
+        cx.refresh_windows();
+    });
 }
 
 /// Shows the text `steps` larger at once and saves its size when the fingers let go.

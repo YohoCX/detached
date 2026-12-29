@@ -10,7 +10,7 @@ use detached_core::update::{Install, Release};
 use detached_forge_fake::Forge;
 use detached_remote::{EndpointAddr, SecretKey};
 use gpui_kit::{
-    App, Bounds, DisplayId, SystemNotificationResponse, VisualTestContext, point, px, size,
+    App, Bounds, DisplayId, Point, SystemNotificationResponse, VisualTestContext, point, px, size,
 };
 use kernel::activity::{self, Level, Notice, ToastSignal};
 use kernel::remote::Remote;
@@ -225,6 +225,17 @@ fn a_chat_in_a_second_window_does_not_sleep() {
     me.says("Look\nfake: session; say Same one");
     me.hears("Same one");
     assert_eq!(me.stands_still().times("resumed "), 0);
+}
+
+#[test]
+fn no_window_stays_enlarged_when_a_pinch_changes_the_text() {
+    let me = &mut two();
+    let mut other = me.cx.clone();
+    other.update(|w, _| w.magnify(2., Point::default()));
+    me.goes_to_the_window_of("Default");
+    me.opens_settings("General", "Appearance");
+    me.press("Change the text size");
+    assert_eq!(other.update(|w, _| w.magnification().0), 1.);
 }
 
 /// A person who looks away from the window over Default when a chat in Other begins to wait.
