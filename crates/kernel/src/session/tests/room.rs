@@ -1167,6 +1167,7 @@ fn auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits(cx: &mut T
     let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     assert!(!chat.read_with(cx, |s, _| s.spec.session_chat));
+    let _held = hold_sessions(cx);
     let work = json!({"action": "work", "args": {"repo": checkout, "brief": "fake: say Worker finished."}});
     let prompt = format!("act {work}");
 

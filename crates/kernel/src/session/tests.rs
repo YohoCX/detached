@@ -527,6 +527,14 @@ pub(super) fn turn_json(s: &Entity<Session>, prompt: &str, cx: &mut TestAppConte
     values.next().unwrap().unwrap()
 }
 
+/// Holds every session made from now on: a quick worker is gone before the turn of its lead ends.
+pub(super) fn hold_sessions(cx: &mut TestAppContext) -> gpui::Subscription {
+    let held = std::cell::RefCell::new(vec![]);
+    cx.update(|cx| {
+        cx.observe_new(move |_: &mut Session, _, cx| held.borrow_mut().push(cx.entity()))
+    })
+}
+
 pub(super) fn act_prompt(act: &Value) -> String {
     format!("act {}", act.to_string().replace(';', r"\u003b"))
 }

@@ -643,7 +643,7 @@ fn a_real_claude_reads_a_repo_s_status_through_the_host_tools(cx: &mut TestAppCo
     assert!(!asked(&s, cx));
     answered(0);
     let named = [
-        "http",
+        "http:",
         "detached_read",
         "detached_act",
         "fixture-not-for-agents",

@@ -1751,6 +1751,7 @@ fn plugin_broker_session_toggle_and_worker_plugins(cx: &mut TestAppContext) {
     });
     wait_until(cx, |cx| conductor.read(cx).state == State::Idle);
 
+    let _held = hold_sessions(cx);
     let run_worker = |work: Value, cx: &mut TestAppContext| -> Vec<String> {
         let reply = turn(&conductor, &format!("act {work}"), cx);
         // The report of the worker before may wake the agent in the same turn.
