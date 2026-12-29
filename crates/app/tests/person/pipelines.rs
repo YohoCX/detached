@@ -1198,7 +1198,7 @@ everywhere!(
                 .count()
         };
         let before = hits(101);
-        me.press_tab("Mission");
+        me.press_tab("Checkouts");
         me.press("gitlab build");
         me.sees("no such file");
         me.sees_no("gitlab lints");
@@ -1209,13 +1209,13 @@ everywhere!(
         missing.projects[0].pipelines[0]
             .jobs
             .retain(|j| j.id != 102);
-        me.press_tab("Mission");
+        me.press_tab("Checkouts");
         me.sees("gitlab unit");
         forge.reset(missing);
         me.press("gitlab unit");
         me.sees("404");
         forge.reset(seed);
-        me.press_tab("Mission");
+        me.press_tab("Checkouts");
         me.press("gitlab unit");
         me.sees("unit boom");
         me.sees_no("404");
