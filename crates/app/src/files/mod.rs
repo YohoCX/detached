@@ -35,17 +35,13 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock;
+use crate::dock::{self, doc_visible, tabs_in};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
 use loose::LooseDocs;
 use view::{Files, Of};
 use viewer::ViewerDocs;
-
-pub(crate) fn forget_results(scope: &kernel::calls::ScopeId, cx: &mut App) {
-    result::forget_workspace(scope, cx);
-}
 
 fn run_reveal(path: PathBuf, cx: &App) -> Task<CoreResult<()>> {
     crate::util::outside(path, detached_core::os::reveal_path, cx)
@@ -107,7 +103,7 @@ pub(super) fn shown_on_screen(doc: &Doc, window: Option<&Window>, cx: &App) -> b
     }
     pages::is_open(pages::MISSION, window, cx)
         && !pages::is_floating(window, cx)
-        && dock::doc_visible(doc, cx)
+        && doc_visible(doc, cx)
 }
 
 fn resolve_reveal(window: Option<&Window>, cx: &App) -> Option<ResolvedReveal> {

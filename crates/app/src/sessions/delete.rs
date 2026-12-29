@@ -22,7 +22,7 @@ use kit::tokens::space;
 
 use super::away::{at_work, close_shells};
 use super::finish::drafts;
-use crate::dock::DocTab;
+use crate::dock::{DocTab, forget_session};
 use crate::settings;
 use crate::util::names_in;
 
@@ -60,7 +60,7 @@ fn delete(scope: Scope, id: String, window: &mut Window, cx: &mut App) -> Task<R
                     kernel::chat::forget_mission(scope.id(), &id, cx);
                 }
             }
-            crate::dock::forget_session(scope.id(), &id, cx);
+            forget_session(scope.id(), &id, cx);
             files
                 .into_iter()
                 .for_each(|file| drafts::say_kept(file, cx));

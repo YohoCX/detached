@@ -25,7 +25,7 @@ crates/kernel/src/council.rs history 126
 crates/kernel/src/council/fixes.rs action 153
 crates/kernel/src/council/launch.rs start 162
 crates/kernel/src/plugins.rs change 150
-crates/kernel/src/pty.rs spawn 159
+crates/kernel/src/pty.rs spawn 158
 crates/kernel/src/remote/client.rs follow 185
 crates/kernel/src/session/open.rs start 121
 crates/kernel/src/session/work.rs start 133

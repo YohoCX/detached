@@ -25,7 +25,7 @@ pub(crate) use mission::{await_first, open as open_mission};
 use gpui_kit::{App, Window};
 
 use crate::actions::{self, Registration};
-use crate::dock;
+use crate::dock::{self, forget_session};
 use crate::pages::{self, PageSpec, Place};
 use crate::window;
 use kernel::workspace::Workspace;

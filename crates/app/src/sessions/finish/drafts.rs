@@ -13,7 +13,7 @@ use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::dock::{DocTab, remove_doc, tabs_in};
+use crate::dock::{DocTab, forget_session, remove_doc, tabs_in};
 use crate::util::base_name;
 
 pub(in crate::sessions) use crate::dock::{Unseen, unseen};
@@ -110,7 +110,7 @@ pub(crate) fn keep_of_ended(window: &mut Window, cx: &mut App) {
                 }
             }
             for id in &ended {
-                crate::dock::forget_session(&scope, id, cx);
+                forget_session(&scope, id, cx);
             }
             unseen.into_iter().for_each(|d| say_kept(d.file, cx));
         });

@@ -19,6 +19,8 @@ use kit::patterns::{banner, col, empty, tab, table, tabs};
 use kit::tokens::{ICON_SMALL, height, radius, space};
 use kit::{TestSupportExt, Tone};
 
+use super::tabs_in;
+
 /// A mark by its title and its number among those with the same title: lines move with each edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MarkId {
@@ -91,7 +93,7 @@ fn doc_path(doc: &kernel::doc::Doc) -> Option<String> {
 
 /// Drops cached run results for `path` once no open tab shows it in `scope`.
 pub(super) fn forget_file(scope: &ScopeId, path: &str, cx: &mut App) {
-    let still_open = crate::dock::tabs_in(scope, cx).into_iter().any(|tab| {
+    let still_open = tabs_in(scope, cx).into_iter().any(|tab| {
         let tab = tab.read(cx);
         !tab.archived() && doc_path(&tab.doc).as_deref() == Some(path)
     });
@@ -101,7 +103,7 @@ pub(super) fn forget_file(scope: &ScopeId, path: &str, cx: &mut App) {
 }
 
 /// Drops all cached run results belonging to `scope`.
-pub(super) fn forget_workspace(scope: &ScopeId, cx: &mut App) {
+pub(crate) fn forget_workspace(scope: &ScopeId, cx: &mut App) {
     if let Some(all) = cx.try_global_mut::<Results>() {
         all.0.retain(|(s, _, _), _| s != scope);
     }

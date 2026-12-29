@@ -161,7 +161,7 @@ path_dock crates/app/src/nav.rs 1
 path_dock crates/app/src/plugins/api.rs 2
 path_dock crates/app/src/plugins/ext_doc.rs 1
 path_dock crates/app/src/plugins/mod.rs 8
-path_dock crates/app/src/plugins/tab.rs 2
+path_dock crates/app/src/plugins/tab.rs 1
 path_dock crates/app/src/processes.rs 2
 path_dock crates/app/src/remote/api.rs 2
 path_dock crates/app/src/remote/register.rs 1
