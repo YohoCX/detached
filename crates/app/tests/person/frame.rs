@@ -104,6 +104,7 @@ fn a_look_into_the_chat_does_not_keep_the_first_changes_away() {
 fn the_chat_alone_brings_back_only_what_was_there() {
     let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
     me.goes_to("api work");
+    me.shows_the_panel();
     me.press_field("Message");
     me.key("secondary-2");
     me.sees("Show the menu");
