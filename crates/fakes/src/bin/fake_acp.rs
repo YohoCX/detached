@@ -172,6 +172,10 @@ fn main() {
         let reply =
             |result: Value| send(&out, json!({"jsonrpc": "2.0", "id": id, "result": result}));
         match method {
+            "initialize" if std::env::var_os("FAKE_ACP_DIE").is_some() => {
+                eprintln!("fake_acp: no key in the keychain");
+                std::process::exit(3);
+            }
             "initialize"
                 if std::env::var_os("FAKE_ACP_HANG")
                     .is_some_and(|f| fs::exists(f).unwrap_or(false)) => {}

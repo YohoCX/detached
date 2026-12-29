@@ -971,7 +971,25 @@ fn a_codex_chat_turns_off_each_server_of_the_user_s_config_and_the_project_layer
     let (acp, sb) = (Acp::default(), codex());
     let user = "model = \"x\"\n[mcp_servers.mine]\ncommand = \"srv\"\n\
         [mcp_servers.mine.env]\nTOKEN = \"secret\"\n[mcp_servers.both]\nurl = \"https://x.test\"\n";
-    std::fs::write(sb.path("codex-home/config.toml"), user).unwrap();
+    let home = sb.path("person");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(home.join(".codex/config.toml"), user).unwrap();
+    let mut env = sb.state.env.write().unwrap();
+    let homes = ["CODEX_HOME", "HOME", "USERPROFILE"];
+    env.vars.retain(|(k, _)| !homes.contains(&k.as_str()));
+    // Windows sets no HOME.
+    let (set, unset) = match cfg!(windows) {
+        true => ("USERPROFILE", "HOME"),
+        false => ("HOME", "USERPROFILE"),
+    };
+    for (key, value) in [
+        ("CODEX_HOME", ""),
+        (unset, ""),
+        (set, home.to_str().unwrap()),
+    ] {
+        env.vars.push((key.into(), value.into()));
+    }
+    drop(env);
     let layer = sb.dir.path().join(".codex");
     std::fs::create_dir_all(&layer).unwrap();
     let project = "[mcp_servers.repo]\ncommand = \"r\"\n[mcp_servers.both]\nenabled = true\n";
@@ -1601,6 +1619,20 @@ fn a_hung_start_fails_at_its_deadline_and_frees_the_slot_for_the_next() {
     assert!(e.to_string().contains("did not start"), "{e}");
     std::fs::remove_file(&hang).unwrap();
     assert!(acp.live(&CODEX, hung(), wait()).is_ok());
+}
+
+#[test]
+fn an_agent_that_dies_at_its_start_is_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec(dir.path());
+    spec.env.push(("FAKE_ACP_DIE".into(), "1".into()));
+    let e = Acp::default().live(&CODEX, spec, wait()).err().unwrap();
+    let e = e.to_string();
+    assert!(
+        e.contains("code 3") && e.contains("no key in the keychain"),
+        "{e}"
+    );
+    assert!(!e.contains("did not answer"), "{e}");
 }
 
 #[test]

@@ -64,8 +64,7 @@ pub struct Provider {
     pub login: &'static [&'static str],
     /// The vendor's installer as typed in a shell: Unix, then Windows.
     pub installer: [&'static str; 2],
-    /// Passed from the app's env when set: the login, cloud and proxy variables the provider
-    /// documents.
+    /// Passed from the app's env when set: the login and cloud variables the provider documents.
     pub env: &'static [&'static str],
     /// The files a session loads only once their items are trusted, as globs from a tree's root.
     pub trust: &'static [&'static str],
@@ -222,9 +221,7 @@ pub static CLAUDE: Provider = Provider {
         "ANTHROPIC_FOUNDRY_BASE_URL",
         "ANTHROPIC_FOUNDRY_API_KEY",
         "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "NODE_EXTRA_CA_CERTS",
+        "CLAUDE_CODE_GIT_BASH_PATH",
     ],
     trust: &[
         ".claude/settings.json",
@@ -285,7 +282,7 @@ pub static CODEX: Provider = Provider {
         "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
         "irm https://chatgpt.com/codex/install.ps1 | iex",
     ],
-    env: &["CODEX_HOME"],
+    env: &["CODEX_HOME", "OPENAI_BASE_URL"],
     trust: &[".codex/**", ".agents/skills/*/SKILL.md"],
     modes: &[
         ModeSpec {
@@ -337,8 +334,7 @@ pub static ANTIGRAVITY: Provider = Provider {
         "GOOGLE_API_KEY",
         "GOOGLE_CLOUD_PROJECT",
         "GOOGLE_APPLICATION_CREDENTIALS",
-        "HTTPS_PROXY",
-        "NO_PROXY",
+        "GOOGLE_GEMINI_BASE_URL",
     ],
     trust: &[".agents/**", ".agent/**", "_agents/**", "_agent/**"],
     modes: &[

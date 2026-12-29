@@ -51,6 +51,12 @@ pub(crate) fn console(
     })
 }
 
+impl Console {
+    pub(crate) fn running(&self, cx: &App) -> bool {
+        self.session.read(cx).running()
+    }
+}
+
 impl Render for Console {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = |id: &'static str, name: &'static str, text: SharedString| {

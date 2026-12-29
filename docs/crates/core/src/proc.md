@@ -15,9 +15,11 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 
 ## Public API
 - `ALLOWED`: the env names every agent gets when set (shell, locale, temp, SSH agent, XDG, display,
-  Windows basics). `env(extra, get)` keeps `ALLOWED` and `extra` that `get` has.
+  Windows basics). `NETWORK`: proxies and certificates, for every agent too. `env(extra, get)` keeps
+  those of both and of `extra` that `get` has.
 - `parent(env)`: the lookup an agent's env reads: `PATH` from the login shell, then the display env,
-  then core's vars, then the process's own.
+  then core's vars, then the process's own, then what only the login shell sets. An
+  `ANTHROPIC_API_KEY` of the login shell counts only beside its `ANTHROPIC_BASE_URL`.
 - `GRACE` (5 s): from a term to a kill, and from a host's exit to the term.
 - `Spec { program, args, cwd, env, temporary_dir }`: `env` is the whole env; the temp dir lives
   until the child is reaped.
@@ -34,9 +36,10 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
 
 ## Flow
 1. `spawn_guarded` builds `<current exe> --detached-agent-leash <program> <env names…> "" <args>`
-   and puts the control pipe's read end on fd 3 (`proc/leash.rs`). A run with private scratch
-   also passes the leash its locked file descriptor. The agent inherits the temp paths through its
-   environment, and the leash retains the lock through descendant reaping.
+   (on Linux by `/proc/self/exe`, which outlives an update) and puts the control pipe's read end on
+   fd 3 (`proc/leash.rs`). A run with private scratch also passes the leash its locked file
+   descriptor. The agent inherits the temp paths through its environment, and the leash retains the
+   lock through descendant reaping.
 2. `Proc::start` clears the env, sets `spec.env`, pipes stdio and spawns, retrying a busy
    executable (`unbusy`); a thread keeps the stderr tail, another waits for the exit (`proc.rs:180`).
 3. `run_agent_leash` returns at once without the flag; with it, `run` clears the env, copies only
@@ -70,15 +73,17 @@ runs of defined processes in [kernel::proc](../../kernel/src/proc.md).
   stdin EOF, so a command that starts a new session and loses its parent in between can survive
   (docs/TECHDEBT.md).
 - Dropping a `Pty` ends its reader and writer threads even while the shell holds the slave.
-- `pty` signals reach only the foreground process group; a defined process's whole group is
+- `pty` signals reach only the foreground process group; a defined process's whole session is
   stopped by `processes::Stopper`.
 - Windows uses Job Objects and ConPTY (docs/decisions/2026-12-16-windows-resumed.md).
 
 ## Tests
-- `crates/core/src/proc.rs`: `the_env_holds_only_allowed_names_and_the_extra_ones_that_are_set`,
+- `crates/core/src/proc/vars.rs`: `the_env_holds_only_allowed_names_and_the_extra_ones_that_are_set`,
   `the_parent_takes_path_from_the_login_shell_and_core_vars_first`,
   `display_env_overrides_display_variables_for_agents`,
-  `a_temporary_directory_stays_until_the_child_exits`,
+  `an_agent_gets_what_only_the_login_shell_sets_and_an_api_key_only_with_its_address`.
+- `crates/core/src/proc/leash.rs`: `an_agent_starts_after_an_update_replaced_the_app` (Linux).
+- `crates/core/src/proc.rs`: `a_temporary_directory_stays_until_the_child_exits`,
   `a_busy_program_is_spawned_again_and_another_error_is_not`.
 - `crates/core/src/proc/agent_temp.rs`: independent scratch, cleanup on exit and an orphaned
   run whose lease stays held until its supervisor exits.
