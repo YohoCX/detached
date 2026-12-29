@@ -569,6 +569,9 @@ struct RawCouncilAct {
     agent: AgentChoice,
     #[serde(default)]
     agents: BTreeMap<String, AgentChoice>,
+    /// Older agents and chats still name one.
+    #[serde(default, rename = "budget")]
+    _budget: serde::de::IgnoredAny,
 }
 
 impl From<RawCouncilAct> for CouncilAct {

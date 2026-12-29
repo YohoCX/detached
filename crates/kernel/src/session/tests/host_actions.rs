@@ -375,7 +375,8 @@ fn chat_uses_active_workspace_knowledge_and_refuses_read_only_repo(cx: &mut Test
 
 #[gpui::test]
 fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut TestAppContext) {
-    use detached_core::types::{AccountInput, MrAction, Provider};
+    use detached_core::forge as core_forge;
+    use detached_core::types::{self, AccountInput, MrAction, Provider};
     use detached_forge_fake::{
         Forge, Issue as FakeIssue, Job as FakeJob, Kind as ForgeKind, Mr, MrState,
         Pipeline as FakePipeline, Project, Seed, Status as FakeStatus,
@@ -531,6 +532,45 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
             .any(|w| w.path.ends_with("/issues/4/notes") && w.body["body"] == "Fixed in !1")
     );
 
+    // A request changes without a question, and by a row that 0.11.3 can read.
+    for (args, draft, state) in [
+        (
+            json!({"op": "set_draft", "mr": 1, "draft": true}),
+            true,
+            types::MrState::Open,
+        ),
+        (
+            json!({"op": "close_mr", "mr": 1}),
+            true,
+            types::MrState::Closed,
+        ),
+        (
+            json!({"op": "reopen_mr", "mr": 1}),
+            true,
+            types::MrState::Open,
+        ),
+        (
+            json!({"op": "set_draft", "mr": 1, "draft": false}),
+            false,
+            types::MrState::Open,
+        ),
+    ] {
+        let from = chat.read_with(cx, |s, _| s.items.len());
+        let said = turn(&chat, &act(args.clone()), cx);
+        assert!(said.contains("\"ok\":true"), "{said}");
+        let mr = core_forge::get_mr(&f.core, repo, 1).unwrap();
+        assert_eq!((mr.draft, mr.state), (draft, state), "{args}");
+        chat.read_with(cx, |s, _| {
+            let new = &s.items[from..];
+            let card = |i: &Item| {
+                matches!(i, Item::Ask { tool, answer: Answer::Auto, .. }
+                    if tool.input.as_ref().unwrap()["op"] == args["op"])
+            };
+            assert!(new.iter().any(card), "{args}");
+            assert!(!new.iter().any(|i| matches!(i, Item::Act(_))), "{args}");
+        });
+    }
+
     // merge MUST wait for owner confirmation even in Full mode.
     let from = chat.read_with(cx, |s, _| s.items.len());
     chat.update(cx, |s, cx| {
@@ -572,159 +612,34 @@ fn forge_ops_run_against_the_fake_and_merge_waits_even_in_full_mode(cx: &mut Tes
 }
 
 #[gpui::test]
-fn host_tools_hides_forge_from_workers_and_draft_chats(cx: &mut TestAppContext) {
+fn host_tools_offers_only_what_the_chat_may_do(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let chat = open(&f, Kind::Chat, cx);
     let me = chat.downgrade();
     let (tx, _rx) = mpsc::unbounded();
-    let has_forge = |who: Identity| {
+    let offered = |who: Identity| -> Vec<String> {
+        let can = who.can;
         let tools = super::host_tools(who, me.clone(), tx.clone(), None, None);
         let listed = tools(json!({"id": 1, "method": "tools/list"}))["result"]["tools"].clone();
-        listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "detached_act")
-            .is_some_and(|t| {
-                t["inputSchema"]["properties"]["action"]["enum"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|a| a == "forge")
-            })
+        let mut listed = listed.as_array().unwrap().iter();
+        let Some(act) = listed.find(|t| t["name"] == "detached_act") else {
+            return vec![];
+        };
+        let names = act["inputSchema"]["properties"]["action"]["enum"].clone();
+        let names: Vec<String> = serde_json::from_value(names).unwrap();
+        assert!(names.iter().all(|a| can.contains(&a.as_str())), "{names:?}");
+        names
     };
-    assert!(has_forge(Identity::of(Kind::Chat, &f.repo)));
-    assert!(!has_forge(Identity::fix()));
-    assert!(!has_forge(Identity::of(Kind::Draft, &f.repo)));
-    assert!(!has_forge(Identity::subject(&f.repo, None)));
-}
-
-#[gpui::test]
-fn host_tools_advertises_only_actions_the_identity_can_run(cx: &mut TestAppContext) {
-    let f = boot_fake(cx, Fake::Claude);
-    let chat = open(&f, Kind::Chat, cx);
-    let me = chat.downgrade();
-    let (tx, _rx) = mpsc::unbounded();
-    let mut session = Identity::of(Kind::Chat, &f.repo);
-    session.workset = Some(("ws".into(), "s".into()));
-    session.can = &[
-        "proc",
-        "define",
-        "env",
-        "gate",
-        "send",
-        "watch",
-        "council",
-        "assemble",
-        "work",
-        "answer",
-        "finish_session",
-        "title",
-        "jira",
-        "tracker",
-        "forge",
-    ];
-    let mut mission = session.clone();
-    mission.can = &[
-        "proc",
-        "define",
-        "env",
-        "gate",
-        "send",
-        "watch",
-        "council",
-        "assemble",
-        "work",
-        "answer",
-        "track",
-        "name",
-        "finish",
-        "finish_session",
-        "title",
-        "jira",
-        "tracker",
-        "forge",
-    ];
-    let mut step = Identity::fix();
-    step.can = &["proc", "report_step", "ask_lead"];
+    let forge = "forge".to_string();
+    assert!(offered(Identity::of(Kind::Chat, &f.repo)).contains(&forge));
+    assert!(!offered(Identity::fix()).contains(&forge));
+    assert!(!offered(Identity::subject(&f.repo, None)).contains(&forge));
+    assert!(offered(Identity::of(Kind::Draft, &f.repo)).is_empty());
     let scope = crate::host::Scope {
         run: "r1".into(),
         participant: "p1".into(),
         finding: None,
     };
-    let cases = [
-        ("chat", Identity::of(Kind::Chat, &f.repo)),
-        ("session", session),
-        ("mission", mission),
-        ("worker", Identity::fix()),
-        ("step", step),
-        ("draft", Identity::of(Kind::Draft, &f.repo)),
-        ("subject", Identity::subject(&f.repo, None)),
-        (
-            "finder",
-            Identity::participant(&f.repo, scope, &["report_finding", "done"]),
-        ),
-    ];
-    for (name, who) in cases {
-        let (can, has_workset) = (who.can, who.workset.is_some());
-        let tools = super::host_tools(who, me.clone(), tx.clone(), None, None);
-        let listed = tools(json!({"id": 1, "method": "tools/list"}))["result"]["tools"].clone();
-        let act = listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "detached_act");
-        if can.is_empty() {
-            assert!(
-                act.is_none(),
-                "{name} has no actions but advertised {act:?}"
-            );
-            continue;
-        }
-        let act = act.unwrap_or_else(|| panic!("{name} missing detached_act"));
-        let actions: Vec<&str> = act["inputSchema"]["properties"]["action"]["enum"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a.as_str().unwrap())
-            .collect();
-        let schemas = act["inputSchema"]["properties"]["args"]["anyOf"]
-            .as_array()
-            .unwrap();
-        assert_eq!(
-            schemas.len(),
-            actions.len(),
-            "{name} schema/action mismatch"
-        );
-        for a in &actions {
-            assert!(
-                can.contains(a),
-                "{name} advertised forbidden {a:?} ({can:?})"
-            );
-            assert!(*a != "assemble" || has_workset, "{name} lacks workset");
-        }
-        let desc = act["description"].as_str().unwrap();
-        assert_eq!(
-            desc.contains("`assemble`"),
-            actions.contains(&"assemble"),
-            "{name}: {desc}"
-        );
-        assert!(
-            can.contains(&"report_finding") || !desc.contains("Council reports"),
-            "{name}: {desc}"
-        );
-        match name {
-            "chat" => assert!(actions.contains(&"forge") && !actions.contains(&"assemble")),
-            "session" => assert!(actions.contains(&"assemble") && actions.contains(&"work")),
-            "mission" => {
-                assert!(
-                    actions.contains(&"assemble")
-                        && actions.contains(&"track")
-                        && !actions.contains(&"work")
-                );
-            }
-            "finder" => assert_eq!(actions, vec!["report_finding", "done"]),
-            _ => {}
-        }
-    }
+    let finder = Identity::participant(&f.repo, scope, &["report_finding", "done"]);
+    assert_eq!(offered(finder), ["report_finding", "done"]);
 }

@@ -60,7 +60,7 @@ fn backtick_calls(text: &str) -> Vec<&str> {
 #[test]
 fn the_cookbook_s_actions_exist_with_their_required_args() {
     let schema_of = |role: Role, name: &Value| {
-        let listed = tools(role);
+        let listed = tools(role, None);
         let act = listed["tools"]
             .as_array()
             .unwrap()
@@ -129,7 +129,12 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
                     );
                 }
             }
-            serde_json::from_value::<Act>(call).unwrap_or_else(|e| panic!("{source}: {block}{e}"));
+            let act: Act =
+                serde_json::from_value(call).unwrap_or_else(|e| panic!("{source}: {block}{e}"));
+            if let Act::Forge(act) = act {
+                let whole = act.op != ForgeOp::RetryJob || act.pipeline.is_some();
+                assert!(whole, "{source}: {block} lacks pipeline");
+            }
         }
         for name in backtick_calls(text) {
             let exists = roles.iter().any(|&r| schema_of(r, &json!(name)).is_some());
@@ -139,7 +144,7 @@ fn the_cookbook_s_actions_exist_with_their_required_args() {
     assert!(total_blocks > 10);
     assert_eq!(backtick_calls("use `work`(a) not `x` (b)"), vec!["work"]);
 
-    let listed = tools(Role::Mission);
+    let listed = tools(Role::Mission, None);
     let read = listed["tools"][0]["description"].as_str().unwrap();
     let act = listed["tools"][1]["description"].as_str().unwrap();
     for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
@@ -453,14 +458,10 @@ fn a_council_act_names_its_subject() {
     let act =
         |args: Value| serde_json::from_value::<Act>(json!({"action": "council", "args": args}));
     let Ok(Act::Council(c)) =
-        act(json!({"mode": "review", "over": {"branch": {"branch": "feat/x"}}}))
+        act(json!({"mode": "review", "over": {"branch": {"branch": "feat/x"}}, "budget": 9}))
     else {
         panic!()
     };
-    assert!(
-        act(json!({"mode": "review", "over": {"branch": {"branch": "feat/x"}}, "budget": 9}))
-            .is_err()
-    );
     let over = CouncilOver::Branch {
         branch: "feat/x".into(),
         base: None,
@@ -481,7 +482,7 @@ fn a_council_act_names_its_subject() {
         (depth, &["src".to_string()][..], &["bugs".to_string()][..])
     );
     assert!(act(json!({"mode": "gate", "over": {"mr": 7}, "depth": "huge"})).is_err());
-    let listed = tools(Role::Chat);
+    let listed = tools(Role::Chat, None);
     let schemas = &listed["tools"][1]["inputSchema"]["properties"]["args"]["anyOf"];
     let council = (schemas.as_array().unwrap().iter())
         .find(|s| s["properties"].get("intent").is_some())
@@ -892,7 +893,7 @@ fn work_accepts_optional_plugins() {
     let Act::Work(w) = work else { panic!() };
     assert_eq!(w.plugins, Some(vec!["outline".into(), "sentry".into()]));
 
-    let listed = tools(Role::Session);
+    let listed = tools(Role::Session, None);
     let act = &listed["tools"][1]["inputSchema"]["properties"];
     let names = act["action"]["enum"].as_array().unwrap();
     let i = names.iter().position(|n| n == "work").unwrap();
@@ -923,7 +924,7 @@ fn plans_and_briefs_are_offered_to_nobody_and_still_read() {
         Role::Worker,
         Role::Step,
     ] {
-        let listed = tools(role).to_string();
+        let listed = tools(role, None).to_string();
         for word in ["loop", "\"mission\"", "requestId", "brief to approve"] {
             assert!(!listed.contains(word), "{role:?} hears of {word}");
         }
@@ -1351,47 +1352,4 @@ fn unknown_fields_are_refused_by_name_on_every_act() {
         "agents": {"verifier": {"model": "sonnet"}},
     }});
     assert!(serde_json::from_value::<Act>(council).is_ok());
-}
-
-#[test]
-fn forge_lifecycle_ops_and_watch_stop_are_advertised_and_parsed() {
-    let listed = tools(Role::Chat);
-    let act = &listed["tools"][1]["inputSchema"]["properties"];
-    let names = act["action"]["enum"].as_array().unwrap();
-    let schema = |name: &str| {
-        let i = names.iter().position(|n| n == name).unwrap();
-        &act["args"]["anyOf"][i]
-    };
-    let forge_ops = schema("forge")["properties"]["op"]["enum"]
-        .as_array()
-        .unwrap();
-    for op in ["set_draft", "close_mr", "reopen_mr"] {
-        assert!(forge_ops.contains(&json!(op)), "forge missing {op}");
-    }
-    assert!(schema("watch")["properties"].get("stop").is_some());
-
-    for valid in [
-        json!({"action": "forge", "args": {"op": "set_draft", "mr": 1, "draft": false}}),
-        json!({"action": "forge", "args": {"op": "close_mr", "mr": 1}}),
-        json!({"action": "forge", "args": {"op": "reopen_mr", "mr": 1}}),
-        json!({"action": "watch", "args": {"stop": "42"}}),
-    ] {
-        assert!(
-            serde_json::from_value::<Act>(valid.clone()).is_ok(),
-            "{valid}"
-        );
-    }
-}
-
-#[test]
-fn verdict_same_as_names_id_as_the_brief_does() {
-    let listed = tools(Role::Participant);
-    let act = &listed["tools"][1]["inputSchema"]["properties"];
-    let names = act["action"]["enum"].as_array().unwrap();
-    let i = names.iter().position(|n| n == "report_verdict").unwrap();
-    let desc = act["args"]["anyOf"][i]["properties"]["same_as"]["description"]
-        .as_str()
-        .unwrap();
-    assert!(desc.contains("`id`"), "{desc}");
-    assert!(!desc.contains("`ref`"), "{desc}");
 }

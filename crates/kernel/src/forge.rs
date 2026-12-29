@@ -62,20 +62,9 @@ enum Prepared {
         source: NewMr,
         card: Tool,
     },
-    SetDraft {
+    Change {
         mr: u64,
-        draft: bool,
-        danger: Danger,
-        card: Tool,
-    },
-    CloseMr {
-        mr: u64,
-        danger: Danger,
-        card: Tool,
-    },
-    ReopenMr {
-        mr: u64,
-        danger: Danger,
+        action: MrAction,
         card: Tool,
     },
     CommentMr {
@@ -136,9 +125,7 @@ impl Prepared {
     fn card(&self) -> Tool {
         match self {
             Prepared::OpenMr { card, .. }
-            | Prepared::SetDraft { card, .. }
-            | Prepared::CloseMr { card, .. }
-            | Prepared::ReopenMr { card, .. }
+            | Prepared::Change { card, .. }
             | Prepared::CommentMr { card, .. }
             | Prepared::CommentIssue { card, .. }
             | Prepared::Reply { card, .. }
@@ -153,11 +140,9 @@ impl Prepared {
 
     fn danger(&self) -> Option<Danger> {
         match self {
-            Prepared::SetDraft { danger, .. }
-            | Prepared::CloseMr { danger, .. }
-            | Prepared::ReopenMr { danger, .. }
-            | Prepared::Approve { danger, .. }
-            | Prepared::Merge { danger, .. } => Some(danger.clone()),
+            Prepared::Approve { danger, .. } | Prepared::Merge { danger, .. } => {
+                Some(danger.clone())
+            }
             Prepared::RetryJob { danger, .. } | Prepared::RunPipeline { danger, .. } => {
                 danger.clone()
             }
@@ -168,9 +153,7 @@ impl Prepared {
     fn invalidation(&self, repo: String) -> Option<On> {
         match self {
             Prepared::OpenMr { .. }
-            | Prepared::SetDraft { .. }
-            | Prepared::CloseMr { .. }
-            | Prepared::ReopenMr { .. }
+            | Prepared::Change { .. }
             | Prepared::CommentMr { .. }
             | Prepared::Reply { .. }
             | Prepared::Resolve { .. }
@@ -193,9 +176,9 @@ fn prepare_act(
     let path = Path::new(repo_path);
     match act.op {
         ForgeOp::OpenMr => prepare::open_mr(core, path, repo_path, repo_name, act),
-        ForgeOp::SetDraft => prepare::set_draft(core, path, repo_path, act),
-        ForgeOp::CloseMr => prepare::close_mr(core, path, repo_path, act),
-        ForgeOp::ReopenMr => prepare::reopen_mr(core, path, repo_path, act),
+        ForgeOp::SetDraft | ForgeOp::CloseMr | ForgeOp::ReopenMr => {
+            prepare::change(core, path, repo_path, act)
+        }
         ForgeOp::Comment => prepare::comment(repo_path, act),
         ForgeOp::Reply => prepare::reply(core, path, repo_path, act),
         ForgeOp::Resolve | ForgeOp::Unresolve => prepare::resolve(repo_path, act),
@@ -229,17 +212,9 @@ fn run_prepared(
                 "draft": mr.draft,
             }))
         }
-        Prepared::SetDraft { mr, draft, .. } => {
-            mr_act(mr, MrAction::SetDraft { draft })?;
-            Ok(json!({"ok": true, "mr": mr, "draft": draft}))
-        }
-        Prepared::CloseMr { mr, .. } => {
-            mr_act(mr, MrAction::Close)?;
-            Ok(json!({"ok": true, "mr": mr, "state": "closed"}))
-        }
-        Prepared::ReopenMr { mr, .. } => {
-            mr_act(mr, MrAction::Reopen)?;
-            Ok(json!({"ok": true, "mr": mr, "state": "open"}))
+        Prepared::Change { mr, action, .. } => {
+            mr_act(mr, action)?;
+            Ok(json!({"ok": true, "mr": mr}))
         }
         Prepared::CommentMr { mr, body, .. } => {
             mr_act(mr, MrAction::Comment { body })?;
@@ -358,6 +333,8 @@ pub(crate) fn act(
             let prep = prepared.await?;
             let card = prep.card();
             let danger = prep.danger();
+            // The row in the chat goes to other computers, and 0.11.3 cannot read these: the card stays.
+            let told = !matches!(prep, Prepared::Change { .. });
             let on = prep.invalidation(repo_path.clone());
             let (said, answer) = oneshot::channel();
             let reply = Reply::new(move |a| _ = said.send(a));
@@ -390,7 +367,9 @@ pub(crate) fn act(
                     if let Some(on) = on {
                         invalidate::publish(cx, &scope, [on].into());
                     }
-                    me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    if told {
+                        me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
+                    }
                 });
             }
             result

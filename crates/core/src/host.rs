@@ -15,9 +15,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use serde_json::{Value, json};
 
 pub use actions::*;
-#[cfg(test)]
 use schema::tools;
-use schema::tools_for;
 
 use crate::backend::Tools;
 
@@ -180,6 +178,7 @@ pub fn server_with(
     server_for(role, None, plugins, answer)
 }
 
+/// The server of `role`, which offers the actions of `can` alone when it is given.
 pub fn server_for(
     role: Role,
     can: Option<&'static [&'static str]>,
@@ -287,7 +286,7 @@ fn list_result(
     plugins: Option<&dyn PluginHost>,
     notifier: Option<&Arc<Notifier>>,
 ) -> Value {
-    let mut listed = tools_for(role, can);
+    let mut listed = tools(role, can);
     if allow_plugins
         && let Some(plugins) = plugins
         && let Some(arr) = listed["tools"].as_array_mut()
@@ -336,11 +335,6 @@ fn call_builtin(
             )
         {
             return Err("This worker can only call proc, report_step or ask_lead.".into());
-        }
-        if role == Role::Draft
-            && let Call::Act(a) = &call
-        {
-            return Err(format!("This session cannot {}.", a.name()));
         }
         if matches!(role, Role::Participant | Role::Worker)
             && matches!(
