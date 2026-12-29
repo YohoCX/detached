@@ -212,3 +212,35 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
     me.types("nd");
     me.finds_written("mend");
 });
+
+everywhere!(
+    a_terminal_of_another_mission_stays_in_the_switcher_when_typed,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            past::mission(sb, "api");
+            past::mission(sb, "web");
+        });
+        me.goes_to("api work");
+        me.press("Terminal");
+        me.types(&crate::terminals::says_42("srv"));
+        me.key("enter");
+        me.sees("srv-42");
+        me.press("Search or run a command");
+        me.types("Rename terminal tab");
+        me.key("enter");
+        me.types("deploy");
+        me.key("enter");
+        me.press_tab("deploy");
+        me.goes_to("web work");
+        me.sees_no("srv-42");
+        me.key("secondary-k");
+        me.sees("deploy");
+        me.types("deploy");
+        me.press_line("deploy");
+        me.sees("srv-42");
+        me.press_field("Message");
+        me.key("secondary-k");
+        me.types("deploy");
+        me.press_line("deploy");
+    }
+);

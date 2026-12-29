@@ -165,7 +165,7 @@ pub(super) struct Keeper {
     now: Option<Place>,
     opened: bool,
     rest: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Keeper {
@@ -182,13 +182,24 @@ impl Keeper {
                 // The bounds of another display come before its id.
                 cx.observe_window_display(window, Self::moved),
                 cx.on_release(|this, cx| this.save(cx)),
+                cx.on_app_quit(|this, cx| {
+                    this.save(cx);
+                    std::future::ready(())
+                }),
             ],
         }
     }
 
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.read(window, cx);
+        // Opening into fullscreen briefly reports windowed bounds before it settles.
+        let settling = !self.opened
+            && self.last.mode != Mode::Windowed
+            && now.as_ref().is_some_and(|p| p.mode == Mode::Windowed);
+        if !settling {
+            self.now = now;
+        }
         if self.opened {
-            self.now = self.read(window, cx);
             self.rest = Self::rest(REST, window, cx);
         }
     }

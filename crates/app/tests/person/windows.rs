@@ -354,3 +354,24 @@ fn a_window_on_another_machine_comes_back_there() {
     }
     host.quit();
 }
+
+#[test]
+fn a_window_resized_right_after_opening_keeps_its_size() {
+    let me = &mut two();
+    me.sizes(900., 650.);
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    assert_eq!(
+        me.cx.update(|w, _| w.bounds().size),
+        size(px(900.), px(650.))
+    );
+    me.sizes(1050., 680.);
+    me.restarts();
+    me.goes_to_the_window_of("Other");
+    assert_eq!(
+        me.cx.update(|w, _| w.bounds().size),
+        size(px(1050.), px(680.))
+    );
+}

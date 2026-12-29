@@ -195,21 +195,21 @@ impl Work<'_> {
 
 /// Work that goes on, and files that are not saved.
 pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Left> {
-    let row = |icon, what: String, then| Left {
-        icon,
-        repo: None,
-        what: what.into(),
-        then,
-    };
-    let jobs = plan::jobs(scope.id(), target, unseen, cx).into_iter();
-    jobs.filter_map(|job| {
-        let (icon, then) = match &job {
-            Job::Draft { .. } => (Icon::Edit, "kept as a draft"),
-            Job::Agent { .. } => (Icon::Agent, "stops"),
-            Job::Process { .. } => (Icon::Server, "stops"),
-            Job::Archive { .. } | Job::Tabs { .. } => return None,
-        };
-        Some(row(icon, plan::label(&job), then))
-    })
-    .collect()
+    let jobs = plan::jobs(scope.id(), target, unseen, cx);
+    jobs.iter()
+        .filter_map(|job| {
+            let (icon, then) = match job {
+                Job::Draft { .. } => (Icon::Edit, "kept as a draft"),
+                Job::Agent { .. } => (Icon::Agent, "stops"),
+                Job::Process { .. } => (Icon::Server, "stops"),
+                Job::Archive { .. } | Job::Tabs { .. } => return None,
+            };
+            Some(Left {
+                icon,
+                repo: plan::owner(scope.id(), target, job, &jobs, cx),
+                what: plan::label(job).into(),
+                then,
+            })
+        })
+        .collect()
 }

@@ -385,3 +385,38 @@ fn a_shell_that_ignores_its_end_is_ended() {
         !detached_core::testutil::alive(pid)
     });
 }
+
+#[test]
+fn an_unfocused_shell_drags_a_selection_and_opens_a_link() {
+    let me = &mut Person::at(Place::Here, |sb| _ = crate::past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.press("Terminal");
+    let lines = os(
+        r"printf 'err%s-42\nhttps://example.com/%s\n' or one",
+        r#"echo ('err' + 'or-42'); echo ('https://example.com/' + 'one')"#,
+    );
+    runs(me, lines);
+    me.sees("error-42");
+    me.sees("https://example.com/one");
+    let at = me.place_of("error-42");
+    me.press_field("Message");
+    me.marks("error-42");
+    me.clicks(at, true);
+    me.press("Copy");
+    me.has_copied("error-42");
+    me.cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("other".into())));
+    me.press_field("Message");
+    me.clicks(at, false);
+    me.clicks(at, true);
+    me.press("Copy");
+    me.has_copied("error-42");
+    let url = link(me, "https://example.com/one");
+    me.press_field("Message");
+    let held = me.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    me.cx.simulate_click(url, held);
+    assert_eq!(
+        me.cx.opened_url().as_deref(),
+        Some("https://example.com/one")
+    );
+}

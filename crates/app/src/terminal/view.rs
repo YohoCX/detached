@@ -395,23 +395,28 @@ impl Session {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_click = None;
+        self.focus_click_at = None;
+        self.pressed_link = None;
+        self.reported = None;
         if e.button == MouseButton::Right && !self.reports(&e.modifiers) {
             window.focus(&self.focus, cx);
             return self.show_menu(e.position, window, cx);
         }
-        if !self.focus.is_focused(window) {
-            window.focus(&self.focus, cx);
-            self.focus_click = Some(e.button);
-            return;
-        }
-        self.focus_click = None;
-        self.pressed_link = None;
-        self.reported = None;
         if e.button == MouseButton::Left
             && is_mod_click(&e.modifiers, cx)
             && let Some(link) = self.link_at(e.position)
         {
+            window.focus(&self.focus, cx);
             self.pressed_link = Some(link);
+            return;
+        }
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+            self.focus_click = Some(e.button);
+            if e.button == MouseButton::Left && !self.reports(&e.modifiers) {
+                self.focus_click_at = Some(e.position);
+            }
             return;
         }
         let Some(at) = self.cell_at(e.position) else {
@@ -438,8 +443,17 @@ impl Session {
             }
             return;
         }
-        if self.focus_click == e.pressed_button || self.pressed_link.is_some() {
+        if self.pressed_link.is_some() {
             return;
+        }
+        if self.focus_click == e.pressed_button {
+            let Some(start) = self.focus_click_at.filter(|&at| at != e.position) else {
+                return;
+            };
+            self.focus_click = None;
+            self.focus_click_at = None;
+            self.select(Gesture::Press, start);
+            self.pressed = true;
         }
         let (Some(pressed), Some(at)) = (e.pressed_button, self.cell_at(e.position)) else {
             return;
@@ -457,6 +471,7 @@ impl Session {
     fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.focus_click == Some(e.button) {
             self.focus_click = None;
+            self.focus_click_at = None;
             return;
         }
         if e.button == MouseButton::Left

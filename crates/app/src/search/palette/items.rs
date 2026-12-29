@@ -236,18 +236,17 @@ impl Palette {
                 false => hits(&items, ""),
             };
         }
-        let recent = if query.is_empty() {
-            dock::recent_tabs(cx)
-        } else {
-            vec![]
-        };
+        let recent: Vec<_> = dock::recent_tabs(cx)
+            .into_iter()
+            .filter(|tab| query.is_empty() || !matches!(tab.doc, Doc::Chat { .. }))
+            .collect();
         let mut missions = vec![Item::Session(MAIN.into(), MAIN_NAME.into())];
         missions.extend(
             (w.sessions().iter())
                 .filter(|s| s.visible())
                 .map(session_item),
         );
-        let tabs: Vec<_> = dock::switchable_tabs(cx, query.is_empty())
+        let tabs: Vec<_> = dock::switchable_tabs(cx)
             .into_iter()
             .map(|(id, title)| Item::Tab(title, id))
             .collect();
@@ -257,7 +256,7 @@ impl Palette {
             .collect();
         let mut groups = vec![
             ("Needs you", hits(&waiting_items(cx), query)),
-            ("Recent", hits(&recent_items(&recent, cx), "")),
+            ("Recent", hits(&recent_items(&recent, cx), query)),
             ("Missions", hits(&missions, query)),
             ("Tabs", hits(&tabs, query)),
             (
