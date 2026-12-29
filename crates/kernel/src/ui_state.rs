@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use detached_core::error::Result;
 use detached_core::settings::{FileProblem, read_json};
@@ -27,6 +27,8 @@ pub struct UiState {
     on_disk: Arc<Mutex<u64>>,
     dirty: bool,
     pending: Option<Task<()>>,
+    /// The first change that is not on its way to the disk.
+    first: Option<Instant>,
     /// The last write failed, and the person was told.
     failed: bool,
     quitting: bool,
@@ -168,10 +170,15 @@ fn schedule_write(cx: &mut App) {
     if s.quitting {
         return flush(cx);
     }
+    let mut first = s.first;
+    let rest = blocking::until_rest(&mut first, DEBOUNCE, cx);
     let task = crate::spawn(cx, async move |cx| {
-        cx.background_executor().timer(DEBOUNCE).await;
+        cx.background_executor().timer(rest).await;
         let done = cx.update(|cx| {
-            let write = cx.try_global::<UiState>()?.write();
+            cx.try_global::<UiState>()?;
+            let s = cx.global_mut::<UiState>();
+            s.first = None;
+            let write = s.write();
             Some(blocking::save(cx, write))
         });
         if let Some(done) = done {
@@ -189,7 +196,8 @@ fn schedule_write(cx: &mut App) {
             });
         }
     });
-    cx.default_global::<UiState>().pending = Some(task);
+    let s = cx.default_global::<UiState>();
+    (s.pending, s.first) = (Some(task), first);
 }
 
 /// Writes what is not on disk yet, before it returns.
@@ -198,7 +206,7 @@ pub fn flush(cx: &mut App) {
         return;
     }
     let s = cx.global_mut::<UiState>();
-    s.pending = None;
+    (s.pending, s.first) = (None, None);
     if let Err(e) = s.write()() {
         logger::warn("ui.json", format!("Could not save it: {e}"));
     }
@@ -369,6 +377,21 @@ mod tests {
             init(dir.path(), cx);
             assert_eq!(get::<f64>("size.repos", cx), None);
         });
+    }
+
+    #[gpui::test]
+    async fn one_who_types_without_a_rest_is_written_too(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| init(dir.path(), cx));
+        cx.executor().allow_parking();
+        for n in 0..20 {
+            cx.update(|cx| set("today.draft", format!("{n} words"), cx));
+            cx.executor().advance_clock(DEBOUNCE / 2);
+            cx.run_until_parked();
+        }
+        cx.update(|cx| blocking::save(cx, || ())).await;
+        let written = std::fs::read_to_string(dir.path().join("ui.json")).unwrap();
+        assert!(written.contains("words"));
     }
 
     #[gpui::test]

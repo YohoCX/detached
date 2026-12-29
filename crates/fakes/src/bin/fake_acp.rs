@@ -27,7 +27,8 @@
 //! - `act <json>` calls the host's `detached_act` with those arguments through the session's first
 //!   MCP server, over HTTP, initialized once per session as Codex does, and says its answer.
 //!
-//! While the file `$FAKE_ACP_HANG` exists it never answers `initialize`; a session whose cwd holds
+//! While the file `$FAKE_ACP_HANG` exists it never answers `initialize`, while
+//! `$CODEX_HOME/fake-never-opens` does no `session/new`; a session whose cwd holds
 //! `deaf-cancel` ignores `session/cancel`.
 //!
 //! A prompt's `acp-wake: <steps>` line is what the host's wake line, `You have new messages`, runs
@@ -195,6 +196,7 @@ fn main() {
                     "authMethods": [],
                 }))
             }
+            "session/new" if codex_file("fake-never-opens").is_some_and(|f| f.exists()) => {}
             "session/new" | "session/load" => {
                 let load = method == "session/load";
                 let sid = match params["sessionId"].as_str().filter(|_| load) {
@@ -563,13 +565,13 @@ const WAKE: &str = "You have new messages";
 /// Begins what the host hands over from an earlier conversation, others' steps among it.
 const HANDED: &str = "This conversation goes on from an earlier one.";
 
-fn rollout(id: &str, folder: &str) -> Option<PathBuf> {
+fn codex_file(name: &str) -> Option<PathBuf> {
     let home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(folder)
-            .join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
-    )
+    Some(PathBuf::from(home).join(name))
+}
+
+fn rollout(id: &str, folder: &str) -> Option<PathBuf> {
+    codex_file(&format!("{folder}/rollout-2026-11-23T12-00-00-{id}.jsonl"))
 }
 
 /// What a load of the session replays: its log once a prompt had steps of its own, else one turn.
@@ -1131,7 +1133,7 @@ impl Turn<'_> {
                 self.sessions.lock().unwrap().get_mut(self.sid).unwrap().mcp = mcp;
                 self.say(&said);
             }
-            "Continue" => self.say(&format!("said {step}")),
+            "Continue" | "Go" => self.say(&format!("said {step}")),
             _ => return Err(Stop::Error(format!("unknown step {step}"))),
         }
         Ok(())

@@ -2,6 +2,8 @@
 
 mod kept;
 
+use std::time::Instant;
+
 use detached_core::drafts::Draft;
 use detached_core::git::diff::{format_text, text_version};
 use detached_core::types::Content;
@@ -57,6 +59,8 @@ pub(super) struct Code {
     /// Saves asked for during a save; each hears whether that one went well.
     waiting: Vec<oneshot::Sender<bool>>,
     _keep: Task<()>,
+    /// The first change that is not on its way to the disk.
+    first: Option<Instant>,
     /// The last write of the draft failed, and the person was told.
     not_kept: bool,
     disk: Option<String>,
@@ -97,6 +101,7 @@ impl Code {
             saving: false,
             waiting: vec![],
             _keep: Task::ready(()),
+            first: None,
             not_kept: false,
             disk: None,
             external: None,

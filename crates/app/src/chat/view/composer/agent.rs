@@ -39,6 +39,8 @@ fn about(mode: Mode) -> &'static str {
 /// `action` on the chat, then back to the text.
 fn act(me: &WeakEntity<ChatView>, action: ChatAction, window: &mut Window, cx: &mut App) {
     me.update(cx, |this, cx| {
+        // A message that waits was for the chat as it was.
+        this.unsent = None;
         crate::chat::command(&this.session, action, cx);
         this.focus(window, cx);
     })

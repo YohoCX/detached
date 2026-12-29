@@ -136,6 +136,26 @@ everywhere!(
     }
 );
 
+#[test]
+fn an_issue_that_comes_while_a_mission_starts_waits_for_the_next_one() {
+    let (me, _tracker) = &mut issues(Place::Here, |_| ());
+    me.press("Fix login timeout");
+    me.sees("Ask agent");
+    me.goes_to("Home");
+    me.press_field("Message");
+    me.types("fake: say It began");
+    me.comes_to_rest();
+    let busy = me.has_no_free_thread();
+    me.key("enter");
+    me.goes_to("Issues");
+    me.press("Ask agent");
+    drop(busy);
+    me.hears("It began");
+    me.goes_to("Home");
+    me.finds_written("Fix login timeout");
+    assert_eq!(me.stands_still().times("It began"), 0);
+}
+
 everywhere!(
     what_is_written_in_a_second_chat_outlives_a_finish,
     |place| {

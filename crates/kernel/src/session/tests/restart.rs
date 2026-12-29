@@ -253,6 +253,16 @@ fn what_waits_stays_with_a_conversation_in_history_and_goes_with_a_deleted_one(
     cx.foreground_executor().block_test(away).unwrap();
     assert_eq!(copies(&f), 1);
     edit.archived = None;
+    let name = format!("{}.jsonl", edit.id);
+    let projects = std::fs::read_dir(f.dir.path().join("claude-config/projects")).unwrap();
+    let mut files = projects.map(|p| p.unwrap().path().join(&name));
+    let file = files.find(|f| f.exists()).unwrap();
+    let aside = f.dir.path().join("aside");
+    std::fs::rename(&file, &aside).unwrap();
+    let kept = cx.read(|cx| scope.edit_chat_history(cx, edit.clone()));
+    cx.foreground_executor().block_test(kept).unwrap_err();
+    assert_eq!(copies(&f), 1);
+    std::fs::rename(&aside, &file).unwrap();
     let gone = cx.read(|cx| scope.edit_chat_history(cx, edit));
     cx.foreground_executor().block_test(gone).unwrap();
     wait_until(cx, |_| copies(&f) == 0);

@@ -8,6 +8,7 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::jira;
 use detached_core::plugins::catalog::testutil::{Fixture, other_signer};
 use detached_core::plugins::{self, Scope};
+use detached_core::state::AppState;
 use detached_core::testutil::{fake_hook, fake_mcp, fake_pg};
 use detached_forge_fake::JiraSeed;
 use kernel::plugins::CatalogSource;
@@ -232,10 +233,20 @@ everywhere!(a_plugin_gets_the_values_one_sets, |place| {
     me.press("Strict mode");
     me.press("Output format");
     me.press("json");
+    let lock = |core: &AppState| core.config_dir.join(".settings.lock");
+    me.another_saves(|core| {
+        _ = fs::remove_file(lock(core));
+        fs::create_dir(lock(core)).unwrap();
+    });
     me.press_field("Default query");
     me.key("secondary-a");
     me.types("mine");
     me.key("enter");
+    me.sees("os error");
+    me.finds_written("mine");
+    me.another_saves(|core| fs::remove_dir(lock(core)).unwrap());
+    me.key("enter");
+    me.sees_no("os error");
     me.key("escape");
     me.press("Settings");
     me.press_tab("Plugins");

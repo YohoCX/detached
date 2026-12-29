@@ -466,6 +466,7 @@ fn an_app_begun_anew_asks_for_a_repository_and_an_agent() {
     me.sees_no("Add a repository");
     me.key("secondary-n");
     me.types("Fix the readme");
+    me.finds_written("Fix the readme");
     me.cannot("Start");
     me.sees("It starts once an agent is set up");
     me.press("Turn on Codex");
@@ -519,6 +520,8 @@ fn half_a_task_goes_along_to_another_machine() {
     me.press_by("New branch from main", "Home");
     me.press_item(common::HERE);
     me.finds_written("Half a task");
+    me.restarts();
+    me.finds_written("Half a task");
 }
 
 everywhere!(
@@ -540,6 +543,21 @@ everywhere!(
         me.sees("Ready to ship");
     }
 );
+
+#[test]
+fn what_is_typed_before_the_work_is_read_outlives_the_app() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let next = me.closes();
+    let mut busy = None;
+    me.opens_and(next, |cx| busy = Some(no_free_thread(cx)));
+    me.key("secondary-n");
+    me.types("Half a task");
+    drop(busy);
+    me.restarts();
+    me.finds_written("Half a task");
+    me.restarts();
+    me.finds_written("Half a task");
+}
 
 #[test]
 fn work_that_waits_for_the_agents_is_given_back() {

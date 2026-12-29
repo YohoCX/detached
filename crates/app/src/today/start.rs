@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use kernel::agents::{Agents, Edit};
 use kernel::calls::{ScopeId, Start};
-use kernel::own::{Own, set_own, take_own};
+use kernel::own::{Own, owned, set_own, take_own};
 use kernel::remote::LinkState;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -33,6 +33,7 @@ use crate::chat;
 use crate::pages::{self, Work};
 use crate::util::{folder_name, repo_folders};
 use crate::who::{Chosen, OnPick, Picked, Who};
+use crate::window::elsewhere;
 use crate::{jira, remote, repos, settings, util};
 
 const ASK: &str = "What should we work on?";
@@ -60,11 +61,8 @@ pub(super) struct Field {
     _watch: [Subscription; 7],
 }
 
-/// What was typed before the window's workspace was read, or for another machine.
-struct Early {
-    text: String,
-    asked: bool,
-}
+/// Start was pressed before the window's workspace was read.
+struct Asked;
 
 /// What is picked for the words that are not sent yet.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -113,22 +111,31 @@ impl Field {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scope = Workspace::get(cx).scope().id().clone();
         let mut draft: String = ui_state::get(&key("draft", &scope), cx).unwrap_or_default();
-        let mut asked = false;
-        let early = take_own::<Early>(cx);
-        let came = early.is_some();
-        if let Some(early) = early {
-            asked = early.asked && draft.is_empty();
-            draft = under(&draft, &early.text);
+        // What was typed before the workspace was read.
+        let early = ScopeId {
+            workspace: String::new(),
+            ..scope.clone()
+        };
+        let mut asked = owned::<Asked>(cx).is_some();
+        if scope != early {
+            asked = take_own::<Asked>(cx).is_some() && draft.is_empty();
+            if let Some(words) = ui_state::get::<String>(&key("draft", &early), cx) {
+                draft = under(&draft, &words);
+                ui_state::set(&key("draft", &scope), &draft, cx);
+                ui_state::remove(&key("draft", &early), cx);
+            }
         }
-        let picks: Option<Picks> = ui_state::get(&key("picks", &scope), cx);
-        let picks = picks.filter(|_| !draft.is_empty()).unwrap_or_default();
+        if draft.is_empty() {
+            ui_state::remove(&key("picks", &scope), cx);
+        }
+        let picks: Picks = ui_state::get(&key("picks", &scope), cx).unwrap_or_default();
         let agent = picks.agent.as_deref();
         let agent = PROVIDERS.into_iter().find(|p| Some(p.id) == agent);
         let text = cx.new(|cx| {
             let mut text = AreaState::new(window, cx)
                 .auto_grow(2, 10)
                 .submit_on_enter(true);
-            fill(&mut text, draft.clone(), window, cx);
+            fill(&mut text, draft, window, cx);
             text
         });
         let agents = Agents::in_scope(cx, &scope);
@@ -154,7 +161,7 @@ impl Field {
             cx.subscribe_in(&text, window, |this, text, event, window, cx| match event {
                 FieldEvent::Change => {
                     let text = text.read(cx).value().to_string();
-                    this.keep(text, false, cx);
+                    this.keep(text, cx);
                 }
                 FieldEvent::PressEnter { shift: false, .. } => this.start(window, cx),
                 _ => {}
@@ -182,9 +189,6 @@ impl Field {
             issues: Issues::default(),
             _watch: watch,
         };
-        if came {
-            field.keep(draft, asked, cx);
-        }
         field.follow(cx);
         field.load_issues(cx);
         field.take(window, cx);
@@ -192,16 +196,15 @@ impl Field {
         field
     }
 
-    fn keep(&self, text: String, asked: bool, cx: &mut App) {
-        match self.scope.workspace.is_empty() {
-            true => set_own(Early { text, asked }, cx),
-            false if text.is_empty() => ui_state::remove(&key("draft", &self.scope), cx),
+    fn keep(&self, text: String, cx: &mut App) {
+        match text.is_empty() {
+            true => ui_state::remove(&key("draft", &self.scope), cx),
             false => ui_state::set(&key("draft", &self.scope), text, cx),
         }
     }
 
     fn put(&self, text: String, window: &mut Window, cx: &mut App) {
-        self.keep(text.clone(), false, cx);
+        self.keep(text.clone(), cx);
         self.text
             .update(cx, |field, cx| fill(field, text, window, cx));
     }
@@ -217,13 +220,16 @@ impl Field {
         ui_state::set(&key("picks", &self.scope), picks, cx);
     }
 
-    /// Takes the words along to the machine one goes to.
-    fn leave(&self, cx: &mut App) {
-        let text = self.text.read(cx).value().to_string();
-        if !text.trim().is_empty() {
-            ui_state::remove(&key("draft", &self.scope), cx);
-            set_own(Early { text, asked: false }, cx);
+    /// Takes the words along to where one goes, unless another window shows that.
+    fn leave(&self, to: &ScopeId, cx: &mut App) {
+        let text = self.text.read(cx).value();
+        if text.trim().is_empty() || *to == self.scope || elsewhere(to, cx).is_some() {
+            return;
         }
+        let there = key("draft", to);
+        let was: String = ui_state::get(&there, cx).unwrap_or_default();
+        ui_state::set(&there, under(&was, &text), cx);
+        ui_state::remove(&key("draft", &self.scope), cx);
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -389,7 +395,7 @@ impl Field {
     /// Gives back words that wait for the machine.
     fn let_go(&mut self, cx: &mut Context<Self>) {
         self.asked = false;
-        self.keep(self.text.read(cx).value().to_string(), false, cx);
+        take_own::<Asked>(cx);
         cx.notify();
     }
 
@@ -406,7 +412,9 @@ impl Field {
                 self.look(cx);
             }
             self.asked = true;
-            self.keep(text, true, cx);
+            if self.scope.workspace.is_empty() {
+                set_own(Asked, cx);
+            }
             return cx.notify();
         }
         if takes(&self.scope, cx).is_empty()
@@ -538,31 +546,23 @@ impl Field {
         let this = self.me.clone();
         let face = button("today.machine", here).quiet().icon(Icon::Machine);
         Some(menu_button(face, move |cx| {
-            let leave = |here: bool| {
-                let this = this.clone();
-                move |cx: &mut App| {
-                    if !here {
-                        _ = this.update(cx, |this, cx| this.leave(cx));
-                    }
-                }
-            };
-            let here = at == kernel::calls::Machine::Local;
-            let leaves = leave(here);
+            let field = this.clone();
             let local = item("today.machine.local", util::LOCAL_NAME)
-                .checked(here)
+                .checked(at == kernel::calls::Machine::Local)
                 .on_click(move |_, cx| {
-                    leaves(cx);
+                    let to = Workspace::home(cx);
+                    _ = field.update(cx, |field, cx| field.leave(&to, cx));
                     remote::switch_to_local(cx);
                 });
             let hosts = remote::hosts(cx).into_iter();
             hosts.fold(menu().item(local), |menu, host| {
                 let id = SharedString::from(format!("today.machine.{}", host.id));
                 let to = host.remote.clone();
-                let here = at == host.scope.machine;
-                let leaves = leave(here);
-                let item = item(id, host.name.clone()).checked(here);
+                let field = this.clone();
+                let item = item(id, host.name.clone()).checked(at == host.scope.machine);
                 menu.item(item.on_click(move |_, cx| {
-                    leaves(cx);
+                    let scope = to.read(cx).scope().id().clone();
+                    _ = field.update(cx, |field, cx| field.leave(&scope, cx));
                     remote::switch_to_host(to.clone(), cx);
                 }))
             })

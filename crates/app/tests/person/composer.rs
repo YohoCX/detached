@@ -177,6 +177,30 @@ fn one_writes_on_and_sends_while_the_machine_of_a_chat_begins_anew() {
 }
 
 #[test]
+fn a_message_that_waits_does_not_go_by_itself_once_one_changes_it_or_its_chat() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let waits = |me: &mut Person, change: &dyn Fn(&mut Person)| {
+        me.types("fake: say Too early");
+        me.starts_anew_there_silently();
+        me.sees_no("Waits for its machine");
+        me.key("enter");
+        change(me);
+        me.news_comes();
+        me.sees("Payments wait");
+        me.stands_still_for(700);
+        me.finds_written("fake: say Too early");
+        me.key("secondary-a");
+        me.key("backspace");
+    };
+    waits(me, &|me| me.types(" or not"));
+    waits(me, &|me| {
+        me.press("Default model");
+        me.press("opus");
+    });
+}
+
+#[test]
 fn a_message_that_cannot_go_now_stays_in_the_box_and_one_is_told() {
     let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
     me.sees("Payments wait");

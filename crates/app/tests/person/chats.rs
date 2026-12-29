@@ -2,7 +2,7 @@
 
 use crate::common;
 use crate::hand::{Person, Place, everywhere, own};
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// Three missions, the last on top.
 fn three(place: Place) -> Person {
@@ -258,6 +258,34 @@ fn a_mission_whose_folder_is_gone_is_still_read() {
     me.goes_to("Second");
     me.sees("The transcript is unavailable.");
 }
+
+everywhere!(
+    a_chat_closed_while_its_next_agent_starts_keeps_its_talk,
+    |place| {
+        let words = "Retry payments\nfake: say From Claude";
+        let me = &mut begins_over(place, words, "{}", |sb, _| common::codex(sb));
+        me.hears("From Claude");
+        me.press("Default model");
+        me.press("Agent");
+        me.press("Codex");
+        me.sees("Codex goes on from your next message");
+        let never = me.sb.path("codex-home/fake-never-opens");
+        std::fs::write(&never, "").unwrap();
+        me.says("And you?\nfake: say Both\nacp: say Both");
+        me.sees("Starting Codex");
+        match place {
+            Place::OtherMachine => me.starts_anew_there(),
+            _ => me.restarts(),
+        }
+        std::fs::remove_file(never).unwrap();
+        me.goes_to("Retry payments");
+        me.hears("From Claude");
+        me.key("enter");
+        me.hears("Both");
+        me.hears("From Claude");
+        me.sees_no("The transcript is unavailable.");
+    }
+);
 
 everywhere!(an_ended_chat_is_read_in_history_and_goes_on, |place| {
     let me = &mut Person::at(place, |sb| {

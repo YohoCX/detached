@@ -96,6 +96,8 @@ pub struct MrPage {
     pub(super) merge: MergeWidget,
     pipelines: Option<Entity<Pipelines>>,
     refs: Refs,
+    /// They are asked for again once the request was read again.
+    stale: bool,
     commit: Option<(String, Entity<CommitDetails>)>,
     file: Option<FileChange>,
     /// On GitHub the PR diff's hunks of the file, which take line comments.
@@ -227,6 +229,7 @@ impl MrPage {
             merge: MergeWidget::default(),
             pipelines: None,
             refs: Refs::Unresolved,
+            stale: false,
             commit: None,
             file: None,
             hunks: Rc::default(),
@@ -249,7 +252,7 @@ impl MrPage {
             (&old.base_sha, &old.start_sha, &old.head_sha)
                 != (&m.base_sha, &m.start_sha, &m.head_sha)
         });
-        if changed {
+        if mem::take(&mut self.stale) || changed {
             self.refs = Refs::Unresolved;
         }
         let old = mem::take(&mut self.threads);
@@ -275,7 +278,10 @@ impl MrPage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.refs = Refs::Unresolved;
+        self.stale = true;
+        if !matches!(self.refs, Refs::Ready(_)) {
+            self.refs = Refs::Unresolved;
+        }
         if let Some(runs) = &self.pipelines {
             runs.update(cx, |runs, cx| runs.refresh(cx));
         }
