@@ -11,48 +11,11 @@ use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
-use crate::dock::{self, DocTab, remove_doc, unseen_files};
+use crate::dock::{self, DocTab, remove_doc};
 use crate::util::base_name;
 
 pub(super) fn doc_id(doc: &Doc) -> String {
     serde_json::to_string(doc).unwrap_or_default()
-}
-
-/// A draft from before a restart, in a tab that was not on screen since.
-#[derive(Clone)]
-pub(in crate::sessions) struct Unseen {
-    pub session: String,
-    pub doc: Doc,
-    pub file: PathBuf,
-}
-
-impl Unseen {
-    pub fn name(&self) -> String {
-        base_name(&self.file.to_string_lossy()).to_owned()
-    }
-}
-
-pub(in crate::sessions) fn unseen(
-    scope: &ScopeId,
-    sessions: &[String],
-    cx: &App,
-) -> Task<Vec<Unseen>> {
-    let files = sessions.iter().flat_map(|session| {
-        let files = unseen_files(scope, session, cx).into_iter();
-        files.map(|(doc, file)| (session.clone(), doc, scope.draft_key(file)))
-    });
-    let files: Vec<_> = files.collect();
-    let data = kernel::core(cx).data_dir.clone();
-    kernel::blocking::run(cx, move || {
-        let files = files.into_iter();
-        let drafts = files.filter(|(_, _, key)| key.load(&data).is_some());
-        let unseen = |(session, doc, key): (_, _, Key)| Unseen {
-            session,
-            doc,
-            file: key.file(),
-        };
-        drafts.map(unseen).collect()
-    })
 }
 
 /// The tabs of `sessions` with text that is not saved.

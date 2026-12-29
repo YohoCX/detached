@@ -22,8 +22,8 @@ use kernel::workspace::Workspace;
 use kernel::{activity, ui_state};
 use kit::controls::{FieldEvent, FieldState};
 
+use crate::dock::{self, Unseen};
 use crate::settings;
-use drafts::Unseen;
 use left::{Left, Stock};
 
 /// How long the merge requests are waited for before the sheet shows without them.
@@ -157,7 +157,7 @@ impl Sheet {
             Target::Workspace => Task::ready(Ok(Summary::default())),
         };
         let sessions = plan::sessions(self.scope.id(), &self.target, cx);
-        let unseen = drafts::unseen(self.scope.id(), &sessions, cx);
+        let unseen = dock::unseen(self.scope.id(), &sessions, cx);
         self._fill = Some(cx.spawn_in(window, async move |this, cx| {
             let words = |s: Summary| [s.goal, s.outcome, s.checks, s.remaining];
             let said = [typed, draft.await.ok().map(words)];

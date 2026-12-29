@@ -9,8 +9,9 @@ use gpui_kit::AsyncWindowContext;
 use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
 
-use super::drafts::{Unseen, close_tabs, doc_id, ensure_current_drafts, keep, unsaved, unseen};
+use super::drafts::{close_tabs, doc_id, ensure_current_drafts, keep, unsaved};
 use super::plan::agents;
+use crate::dock::{Unseen, unseen};
 
 pub(super) async fn execute(
     scope: &Scope,
