@@ -264,7 +264,7 @@ impl ChatView {
         let mut before = items[..from.1].iter().rev();
         let alone = !before
             .by_ref()
-            .take_while(|it| !matches!(it, Item::User(_)))
+            .take_while(|it| !it.is_user_turn())
             .any(|it| is_work(&it));
         let mut after = items[to.1 + 1..].iter();
         let end = after.find(|it| is_work(it) || matches!(it, Item::End { .. }))?;

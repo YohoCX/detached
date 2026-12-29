@@ -126,8 +126,8 @@ impl Palette {
                 let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
                 hits(&items, &query)
             }
-            Some(Mode::Checkout(_)) => {
-                checkouts(Workspace::get(cx).repos_at_hand().to_vec(), &query)
+            Some(Mode::Checkout(_, writes)) => {
+                checkouts(crate::search::api::checkouts(writes, cx), &query)
             }
             Some(Mode::Session) => self.session_rows(query.trim(), cx),
             None => vec![],

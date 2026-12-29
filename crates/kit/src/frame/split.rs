@@ -14,9 +14,9 @@ use crate::controls::{Shared, item, menu};
 use crate::theme::colors;
 use crate::tokens::{GRIP, HAIR, RING, part, radius, space};
 
-/// The split whose edge is being dragged.
+/// The split whose edge is being dragged, and how it was drawn when that began.
 #[derive(Clone)]
-struct Edge(ElementId);
+struct Edge(ElementId, Drawn);
 
 impl Render for Edge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -121,7 +121,7 @@ impl Split {
     fn grip(&self, drawn: Drawn, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
         let c = colors(cx);
         let (below, first, alone) = (self.below, self.first, self.alone);
-        let (least, edge) = (self.least(), Edge(self.id.clone()));
+        let (least, edge) = (self.least(), Edge(self.id.clone(), Drawn::default()));
         let line = div()
             .rounded_full()
             .group_hover("grip", |s| s.bg(c.t3))
@@ -150,6 +150,7 @@ impl Split {
         let shown = menu.drawn(window, cx);
         let fold = self.on_fold.clone();
         let focus = focus_of(&self.id, window, cx);
+        let at_start = drawn.clone();
         div()
             .id("grip")
             .test_support()
@@ -170,7 +171,10 @@ impl Split {
                     .cursor_col_resize(),
             })
             .children(ring(&focus, radius::JOINT, window, cx))
-            .on_drag(edge, |edge, _, _, cx| cx.new(|_| edge.clone()))
+            .on_drag(edge, move |edge, _, _, cx| {
+                edge.1.set(at_start.get());
+                cx.new(|_| edge.clone())
+            })
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.modifiers.modified() {
                     return;
@@ -238,9 +242,11 @@ impl RenderOnce for Split {
         let part = || div().flex().flex_col().min_w_0().min_h_0();
         let whole = div().id(self.id).test_support().relative().on_drag_move(
             move |e: &DragMoveEvent<Edge>, window, cx| {
-                if e.drag(cx).0 != id {
+                let Edge(of, start) = e.drag(cx);
+                if *of != id {
                     return;
                 }
+                let (whole_was, side_was) = start.get();
                 let (whole, at) = match below {
                     true => (e.bounds.size.height, e.bounds.bottom() - e.event.position.y),
                     false if first => (e.bounds.size.width, e.event.position.x - e.bounds.left()),
@@ -248,6 +254,12 @@ impl RenderOnce for Split {
                 };
                 if let Some(fold) = fold.as_ref().filter(|_| at < least / 2.) {
                     cx.stop_active_drag(window);
+                    // On the way here it went down to its least.
+                    let was = match alone {
+                        true => side_was.as_f32(),
+                        false => side_was / whole_was,
+                    };
+                    resize(Some(was), window, cx);
                     return fold(window, cx);
                 }
                 let to = match alone {
@@ -385,6 +397,21 @@ mod tests {
             drag(&mut cx, (x * -(whole - 10.), y * -(whole - 10.)));
             assert!(kept.folded.get());
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_side_that_folds_keeps_the_size_it_had(cx: &mut TestAppContext) {
+        let (mut cx, kept) = shown(cx, |s| s);
+        drag(&mut cx, (-100., 0.));
+        let had = kept.to.get().unwrap();
+        let from = cx.update(|w, _| w.find("grip").bounds().center());
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        for by in [20., 200., 290.] {
+            let to = point(from.x + px(by), from.y);
+            cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        }
+        assert!(kept.folded.get());
+        assert!((kept.to.get().unwrap() - had).abs() < 0.005);
     }
 
     #[gpui_kit::test]

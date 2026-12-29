@@ -20,7 +20,7 @@ const STOP: &[&str] = &[
     "work", "read", "are", "its", "into", "why", "where", "which",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     /// Listed in the index.
     Module,
@@ -31,7 +31,7 @@ pub enum Kind {
     Unindexed,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Doc {
     /// Relative to the repo, with `/`.
     pub path: String,
@@ -53,7 +53,7 @@ pub struct Doc {
 }
 
 /// A named part of a doc and its text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Section {
     pub heading: String,
     /// Its starting line, from 1.
@@ -63,7 +63,7 @@ pub struct Section {
     pub cites: Vec<(String, u32)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Docs {
     /// Whether the repo has `docs/INDEX.md`.
     pub index: bool,

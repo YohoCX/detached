@@ -26,7 +26,8 @@ enum Mode {
     Recent,
     Session,
     Tabs,
-    Checkout(&'static str),
+    /// By its title, and whether the checkout is written in.
+    Checkout(&'static str, bool),
 }
 
 impl Mode {
@@ -40,7 +41,7 @@ impl Mode {
             Mode::Recent => "Recent files",
             Mode::Session => "Switch mission or tab",
             Mode::Tabs => "Switch tab",
-            Mode::Checkout(title) => title,
+            Mode::Checkout(title, _) => title,
         }
     }
 }
@@ -137,7 +138,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     window::overlay(cx, palette);
     window::overlay(cx, find);
     dock::register_focus_blocker(cx, "search.overlay", overlay_open);
-    dock::register_checkout_picker(cx, |title, f, w, cx| choose_checkout(title, f, w, cx));
+    dock::register_checkout_picker(cx, |title, f, w, cx| {
+        choose_checkout(title, false, f, w, cx)
+    });
     vec![actions::register(cx, "keymap.sheet", shortcuts::toggle)]
 }
 

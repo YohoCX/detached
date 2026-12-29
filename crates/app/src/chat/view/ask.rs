@@ -377,7 +377,7 @@ impl ChatView {
         }
         let answer = AskAnswer::Permission(Answer::Rejected);
         Self::reply(&self.session, &telling.ask, answer, cx);
-        self.give(text, cx);
+        self.give(text, vec![], cx);
         self.untell(window, cx);
     }
 

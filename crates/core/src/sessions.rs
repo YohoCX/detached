@@ -44,6 +44,9 @@ pub struct Workset {
     /// Its name is its first prompt's, until the agent or the owner names it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prompted: bool,
+    /// Its agent named it, not the owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_agent: bool,
     /// Unix milliseconds.
     #[serde(deserialize_with = "in_ms")]
     created: i64,
@@ -78,6 +81,9 @@ pub struct Member {
     generation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<crate::plugins::Provider>,
+    /// It is being made right now, so its state is not a failure; only in a listing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +134,7 @@ impl Workset {
             draft: false,
             awaiting_repos: false,
             prompted: false,
+            by_agent: false,
             created: crate::council::record::now(),
         }
     }
@@ -236,6 +243,7 @@ impl Candidate {
             registration: None,
             generation: None,
             provider: None,
+            busy: false,
         };
         member.comparison_base = Some(member.base_here(&core.env()));
         member.bind(registration)?;
@@ -505,6 +513,10 @@ fn read_worksets(
                     },
                 }
             };
+            member.busy = matches!(
+                member.state,
+                MemberState::CopyFailed | MemberState::InstallFailed
+            ) && core.session_op_busy(&manifest_path, Path::new(&member.repo));
             if member.stage == Stage::Removing && member.state == MemberState::Missing {
                 member.stage = Stage::Removed;
                 member.state = MemberState::Removed;
@@ -623,6 +635,24 @@ pub(crate) fn require_free(core: &AppState, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Lets git forget the gone worktree that still holds `branch`, unless a mission but `except` claims it.
+pub(crate) fn free_branch(
+    core: &AppState,
+    except: Option<&str>,
+    repo: &Path,
+    branch: &str,
+) -> Result<()> {
+    let Some(gone) = worktree::gone_holder(&core.env(), repo, branch)? else {
+        return Ok(());
+    };
+    if let Some(owner) = owned(core, except)?.get(&real(&gone)) {
+        return Err(Error::Other(format!(
+            "{branch} is in the worktree of the mission {owner}, whose folder is not there now."
+        )));
+    }
+    worktree::forget(core, repo, &gone)
+}
+
 fn require_workspace(core: &AppState, workspace: &str) -> Result<crate::settings::Workspace> {
     if segment(workspace)
         && let Some(workspace) = core
@@ -689,6 +719,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         draft: false,
         awaiting_repos: false,
         prompted: false,
+        by_agent: false,
         created: crate::council::record::now(),
     };
     let parent = root(core).join(workspace).join("sessions");

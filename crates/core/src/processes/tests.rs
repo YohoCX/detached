@@ -307,6 +307,26 @@ fn concurrent_creates_keep_the_winning_process_definition() {
 }
 
 #[test]
+fn a_change_is_refused_over_a_newer_definition_but_access_is_set_on_it() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let web = |command: &str, agents| Definition {
+        name: "web".into(),
+        command: command.into(),
+        agents,
+        ..Default::default()
+    };
+    let was = web("old", Agents::Start);
+    save(&sb.state, &repo, &web("new", Agents::Start)).unwrap();
+    assert!(change(&sb.state, &repo, &was, &web("mine", Agents::Start)).is_err());
+    assert!(change(&sb.state, &repo, &was, &was).is_err());
+    for agents in [Agents::Closed, Agents::Read] {
+        change(&sb.state, &repo, &was, &web("old", agents)).unwrap();
+        assert_eq!(get(&sb.state, &repo, "web").unwrap(), web("new", agents));
+    }
+}
+
+#[test]
 fn a_process_is_open_to_agents_until_a_person_closes_it() {
     for (line, agents) in [
         ("", Agents::Start),

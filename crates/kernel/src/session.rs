@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use detached_core::asks::Danger;
 use detached_core::backend::{
-    self, Account, Backend, Chip, Config, ContextPart, Failure, Limit, Mode, Model, Part, Piece,
+    self, Account, Backend, Chip, Config, ContextPart, Failure, Limit, Mode, Model, Piece,
     Question, Setting, SlashCommand, Spec, StopReason, Tool, TurnConfig, Update,
 };
 use detached_core::docs::Need;
@@ -263,7 +263,7 @@ pub struct Session {
     mirrored_revision: u64,
     mirrored_queue: Vec<(String, Vec<Chip>)>,
     /// None from a machine that gives no keys.
-    mirrored_keys: Option<Vec<u64>>,
+    mirrored_keys: Option<Vec<(u64, Option<String>)>>,
     mirrored_worker: bool,
     mirrored_turn_began_ms: Option<i64>,
     mirrored_metrics: Option<Metrics>,
@@ -314,19 +314,23 @@ pub struct Session {
     /// Prompts given while the session starts or a turn runs, one turn each once it has ended well.
     pub queue: VecDeque<Submission>,
     /// The last removed ones first.
-    removed: VecDeque<Submission>,
+    pub(crate) removed: VecDeque<Submission>,
     steering: Option<Steering>,
     /// The message of this turn, while the agent has shown no sign that it has it.
     given: Option<Submission>,
     prompt_states: BTreeMap<String, PromptState>,
     /// The last transcript item of each remote prompt carries its delivery status.
     prompt_rows: PromptRows,
-    /// The attachments of `returned`, which come back with its text.
-    pub kept: Vec<Part>,
     /// A prompt to send in the next session, with `queue` behind it.
     pub unsent: Option<Submission>,
-    /// A prompt to put back in the composer.
-    pub returned: Option<String>,
+    /// What the agent has not heard, for its chat to give back to the box.
+    pub(crate) returned: Vec<Submission>,
+    /// Receipts of what the agent has heard, for its chat to keep.
+    pub(crate) heard: Vec<String>,
+    /// What was said in the rows that `discard_replayed` took.
+    replayed: Vec<Item>,
+    /// Out of the queue while a person changes it.
+    pub editing: Option<Submission>,
     /// Stopped by its owner: what has not gone out goes to `returned`, not to the next session.
     gives_back: bool,
     /// The agent refused a switch since this was last taken: what it kept is in `config`.
@@ -603,7 +607,8 @@ impl Session {
 
     /// What to keep over a restart of the app.
     pub(crate) fn unheard(&self) -> impl Iterator<Item = &Submission> {
-        self.given.iter().chain(self.pending_prompts())
+        let waits = self.pending_prompts().chain(&self.editing);
+        self.given.iter().chain(waits)
     }
 
     pub fn is_passive(&self) -> bool {
@@ -634,11 +639,10 @@ impl Session {
             return;
         }
         let history = std::mem::take(&mut self.history);
-        let notes = self
-            .items
-            .drain(..history)
-            .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)))
-            .collect::<Vec<_>>();
+        let (notes, talk): (Vec<_>, Vec<_>) = (self.items.drain(..history))
+            .partition(|i| matches!(i, Item::Note(_) | Item::Error(_)));
+        self.replayed
+            .extend(talk.into_iter().filter(Item::is_user_turn));
         let removed = history - notes.len();
         self.whole = self.whole.saturating_sub(removed);
         if let Some(pending) = &mut self.steering {

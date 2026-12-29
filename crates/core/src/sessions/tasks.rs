@@ -167,6 +167,17 @@ pub struct Run {
     pub notes: Vec<String>,
 }
 
+impl Run {
+    /// Takes out the notes that its worker has.
+    pub fn told(&mut self, notes: &[String]) {
+        for note in notes {
+            if let Some(at) = self.notes.iter().position(|n| n == note) {
+                self.notes.remove(at);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     pub text: String,
@@ -295,7 +306,9 @@ pub fn all(core: &AppState, workspace: &str) -> Result<BTreeMap<String, List>> {
             continue;
         };
         match read(&dir.join(FILE)) {
-            Ok(list) if !list.tasks.is_empty() || !list.decided.is_empty() => {
+            Ok(list)
+                if !(list.tasks.is_empty() && list.decided.is_empty() && list.over.is_empty()) =>
+            {
                 all.insert(id.to_owned(), list);
             }
             Ok(_) => {}

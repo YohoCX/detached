@@ -502,12 +502,12 @@ pub(super) fn remove(tab: &Entity<DocTab>, window: &mut Window, cx: &mut App) ->
 
 pub(crate) fn terminal_below_in(cwd: Option<String>, w: &mut Window, cx: &mut App) {
     super::hooks::enter_session(w, cx);
-    let Some(cwd) = super::hooks::local_shell_folder(cwd, cx) else {
+    let Some(cwd) = super::hooks::shell_folder(cwd, cx) else {
         return;
     };
     super::area(w, cx);
     match find_cwd(&cwd, cx) {
         Some(ix) => show_at(ix, w, cx),
-        None => super::hooks::open_local_below(cwd, w, cx),
+        None => super::hooks::open_below(cwd, w, cx),
     }
 }

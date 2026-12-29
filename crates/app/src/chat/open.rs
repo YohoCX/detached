@@ -4,11 +4,13 @@ pub(super) mod history;
 mod rename;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use detached_core::adapters::Provider;
 use detached_core::sessions::{self, MAIN};
+use futures::future::{Either, select};
 use gpui_kit::{App, Entity, Task, Window};
-use kernel::calls::{EARLIER, Earlier, OpenChat, Scope, ScopeId, Start};
+use kernel::calls::{EARLIER, Earlier, GONE, OpenChat, Scope, ScopeId, Start};
 use kernel::chat::{self as model, Chat, Chats, provider_config};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
@@ -16,9 +18,12 @@ use kernel::workspace::Workspace;
 use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
 use crate::dock::{self, add_chat, panel_alone};
-use crate::pages::{self, Work};
+use crate::pages;
 pub(super) use control::active_stoppable;
-pub(crate) use control::{answer, command, confirm_stop, connected, route, stop, try_command};
+pub(crate) use control::{
+    answer, answer_once, ask_command, command, confirm_stop, connected, is_answered, route, stop,
+    try_command,
+};
 pub(super) use ended::bring_back;
 
 /// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.
@@ -227,6 +232,8 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
     opening(scope, open, draft, cx).detach();
 }
 
+const LATE: Duration = Duration::from_secs(12);
+
 /// Where the person is, whom a chat that comes late must not take away.
 type At = (ScopeId, String, Option<pages::Page>);
 
@@ -251,6 +258,16 @@ pub(super) fn opening(
     cx: &mut App,
 ) -> Task<bool> {
     let mission = matches!(open, OpenChat::GoOn(_));
+    let past = match &open {
+        OpenChat::Resume {
+            repo, provider, id, ..
+        } => Some((repo.clone(), model::provider(provider), id.clone())),
+        _ => None,
+    };
+    let what = match open {
+        OpenChat::GoOn(_) | OpenChat::Start(_) => "The mission",
+        _ => "The chat",
+    };
     let from = place(cx);
     let done = scope.open_chat(cx, open);
     let open = async move |cx: &mut gpui_kit::AsyncApp| {
@@ -262,7 +279,10 @@ pub(super) fn opening(
             match done {
                 Ok(opened) => Some(opened),
                 Err(e) => {
-                    kernel::activity::say(e.to_string(), true, cx);
+                    match past.filter(|_| e.to_string() == GONE) {
+                        Some((repo, p, id)) => open_gone_in_archive(repo, p, id, None, cx),
+                        None => kernel::activity::say(e.to_string(), true, cx),
+                    }
                     None
                 }
             }
@@ -287,24 +307,38 @@ pub(super) fn opening(
             });
             return true;
         }
-        let wait = cx.update(|cx| projected(target, opened.id, cx));
-        if let Some(chat) = wait.await {
-            cx.update(|cx| {
-                if let Some(draft) = draft {
-                    super::session::seed_draft(&chat, draft, cx);
-                }
-                let now = place(cx);
-                come(&chat, now == from, &from, &now, cx);
-            });
-        } else {
-            cx.update(|cx| kernel::activity::say("Waiting for the host chat", true, cx));
+        let (coming, late) = cx.update(|cx| {
+            let coming = comes(target.clone(), opened.id, cx);
+            (coming, cx.background_executor().timer(LATE))
+        });
+        let shows = move |chat: Option<Entity<Chat>>, cx: &mut App| {
+            let Some(chat) = chat else { return };
+            if let Some(draft) = draft {
+                super::session::seed_draft(&chat, draft, cx);
+            }
+            let now = place(cx);
+            come(&chat, now == from, &from, &now, cx);
+        };
+        match select(coming, late).await {
+            Either::Left((chat, _)) => cx.update(|cx| shows(chat, cx)),
+            Either::Right((_, coming)) => cx.update(|cx| {
+                let there = crate::remote::machine_name(&target.machine, cx);
+                let text = format!("{what} has started on {there}. It opens here once it comes.");
+                kernel::activity::say(text, false, cx);
+                kernel::spawn(cx, async move |cx| {
+                    let chat = coming.await;
+                    cx.update(|cx| shows(chat, cx));
+                })
+                .detach();
+            }),
         }
         true
     };
     kernel::spawn_or(cx, || false, open)
 }
 
-pub(super) fn projected(scope: ScopeId, id: String, cx: &mut App) -> Task<Option<Entity<Chat>>> {
+/// The chat `id`, once its machine has sent it.
+fn comes(scope: ScopeId, id: String, cx: &mut App) -> Task<Option<Entity<Chat>>> {
     if let Some(chat) = model::by_id(&scope, &id, cx) {
         return Task::ready(Some(chat));
     }
@@ -320,15 +354,23 @@ pub(super) fn projected(scope: ScopeId, id: String, cx: &mut App) -> Task<Option
     kernel::spawn_or(
         cx,
         || None,
-        async move |cx| {
+        async move |_| {
             let _watch = watch;
-            let deadline = cx
-                .background_executor()
-                .timer(std::time::Duration::from_secs(12));
-            match futures::future::select(rx, deadline).await {
-                futures::future::Either::Left((Ok(chat), _)) => Some(chat),
-                _ => None,
-            }
+            rx.await.ok()
+        },
+    )
+}
+
+/// `comes`, but no longer than a person waits.
+pub(super) fn projected(scope: ScopeId, id: String, cx: &mut App) -> Task<Option<Entity<Chat>>> {
+    let coming = comes(scope, id, cx);
+    let late = cx.background_executor().timer(LATE);
+    kernel::spawn_or(
+        cx,
+        || None,
+        async move |_| match select(coming, late).await {
+            Either::Left((chat, _)) => chat,
+            Either::Right(_) => None,
         },
     )
 }
@@ -371,6 +413,12 @@ fn open_in_host(repo: Option<String>, prompt: Option<String>, cx: &mut App) -> b
 
 /// Opens a chat on the machine of the mission; true once that machine has it and `prompt`.
 pub(crate) fn open_there(repo: Option<String>, prompt: Option<String>, cx: &mut App) -> Task<bool> {
+    if prompt.is_none()
+        && let Some(chat) = empty_there(repo.as_deref(), cx)
+    {
+        show_chat(&chat, cx);
+        return Task::ready(true);
+    }
     let w = Workspace::get(cx);
     let open = OpenChat::New {
         workset: w.session_id().into(),
@@ -378,6 +426,19 @@ pub(crate) fn open_there(repo: Option<String>, prompt: Option<String>, cx: &mut 
         prompt: prompt.map(|p| (detached_core::backend::random(), p.into())),
     };
     opening(w.scope().clone(), open, None, cx)
+}
+
+/// The chat with nothing in it that the machine of the mission has on `repo`, or on all.
+fn empty_there(repo: Option<&str>, cx: &App) -> Option<Entity<Chat>> {
+    let mut all = registered(cx).map(|(.., chat)| chat);
+    let found = all.find(|chat| {
+        let c = chat.read(cx);
+        owned_here(c, cx)
+            && repo.map_or(c.all_repos, |repo| c.repo == repo)
+            && c.untouched(cx)
+            && !super::session::has_draft(chat, cx)
+    });
+    found.cloned()
 }
 
 pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {
@@ -437,15 +498,7 @@ fn read_only_target(path: &str, cx: &App) -> bool {
 
 /// Home, with the repository in view picked for the new mission.
 pub(crate) fn new_mission_here(window: &mut Window, cx: &mut App) {
-    let main = dock::active_repo(cx).map(|path| {
-        let repo = Workspace::get(cx).repos().iter().find(|r| r.path == path);
-        repo.and_then(|r| r.worktree_of.clone()).unwrap_or(path)
-    });
-    let work = Work {
-        repos: main.into_iter().collect(),
-        ..Work::default()
-    };
-    pages::new_work(work, window, cx);
+    pages::new_work_over(dock::active_repo(cx), window, cx);
 }
 
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.
@@ -481,6 +534,10 @@ fn reveal(chat: &Entity<Chat>, cx: &mut App) {
 
 /// Opens a fresh chat on `repo` with `draft` prefilled in the composer.
 pub fn compose(repo: String, draft: String, cx: &mut App) {
+    if read_only_target(&repo, cx) {
+        kernel::activity::say("Cannot start a chat in a read-only repository", false, cx);
+        return;
+    }
     let w = Workspace::get(cx);
     if !w.scope().id().is_local() {
         let (scope, workset) = (w.scope().clone(), w.session_id().into());
@@ -548,7 +605,7 @@ pub(super) fn open_gone_in_archive(
         title,
     };
     Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
-    kernel::activity::say("Folder is gone; opened read-only from archive.", false, cx);
+    kernel::activity::say("Folder is gone; opened read-only from History.", false, cx);
 }
 
 /// Shows `p`'s past conversation `id`: in the chat that has it, else in a chat on `cwd` with

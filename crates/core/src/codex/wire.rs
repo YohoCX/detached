@@ -316,41 +316,50 @@ pub(super) fn thought(v: &Value) -> String {
         .join("\n")
 }
 
+/// What a person sent: the words, then the files by their names in the chat.
+pub(super) fn message(content: &Value) -> Vec<Update> {
+    let mut out = vec![];
+    let mut words = vec![];
+    let (mut chips, mut label) = (vec![], None);
+    for input in array(content) {
+        match input["type"].as_str() {
+            Some("text" | "input_text") => {
+                let t = text(&input["text"]);
+                if let Some(name) = backend::Chip::label_of(t) {
+                    label = Some(name);
+                } else if let Some(chip) = Part::chip_of_text(t) {
+                    chips.push(chip.named(label.take()));
+                } else {
+                    words.push(t);
+                }
+            }
+            Some("image" | "localImage" | "input_image") => {
+                let url = input.get("url").or(input.get("image_url"));
+                let mime = url
+                    .map_or("", text)
+                    .strip_prefix("data:")
+                    .and_then(|v| v.split(';').next())
+                    .unwrap_or("image/png");
+                chips.push(backend::Chip::image(mime).named(label.take()));
+            }
+            _ => {}
+        }
+    }
+    if !words.is_empty() {
+        out.push(Update::User(words.join("\n")));
+    }
+    if !chips.is_empty() {
+        out.push(Update::Attached(chips));
+    }
+    out
+}
+
 pub(super) fn past_turn(turn: &Value) -> Vec<Update> {
     let mut out = vec![];
     for item in array(&turn["items"]) {
         match item["type"].as_str() {
             Some("userMessage") => {
-                let mut words = vec![];
-                let (mut chips, mut label) = (vec![], None);
-                for input in array(&item["content"]) {
-                    match input["type"].as_str() {
-                        Some("text") => {
-                            let t = text(&input["text"]);
-                            if let Some(name) = backend::Chip::label_of(t) {
-                                label = Some(name);
-                            } else if let Some(chip) = Part::chip_of_text(t) {
-                                chips.push(chip.named(label.take()));
-                            } else {
-                                words.push(t);
-                            }
-                        }
-                        Some("image" | "localImage") => {
-                            let mime = text(&input["url"])
-                                .strip_prefix("data:")
-                                .and_then(|v| v.split(';').next())
-                                .unwrap_or("image/png");
-                            chips.push(backend::Chip::image(mime).named(label.take()));
-                        }
-                        _ => {}
-                    }
-                }
-                if !words.is_empty() {
-                    out.push(Update::User(words.join("\n")));
-                }
-                if !chips.is_empty() {
-                    out.push(Update::Attached(chips));
-                }
+                out.extend(message(&item["content"]));
             }
             Some("agentMessage" | "plan") => out.push(Update::Text(text(&item["text"]).into())),
             Some("reasoning") => out.push(Update::Thought(thought(item))),

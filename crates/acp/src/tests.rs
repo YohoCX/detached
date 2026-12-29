@@ -1482,6 +1482,14 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
             .any(|u| matches!(u, Update::Text(s) if s == "All fixed."))
     );
 
+    for path in [
+        format!("../brain/{id}"),
+        format!("./{id}"),
+        logs.display().to_string(),
+    ] {
+        assert!(acp.transcript(&sb.state, &spec, &path).is_err(), "{path}");
+    }
+
     acp.delete(&sb.state, &spec, id).unwrap();
     assert!(acp.adapters.lock().unwrap().is_empty());
 }
@@ -1665,6 +1673,36 @@ fn a_setting_the_agent_never_acknowledges_fails_and_the_prompt_goes_on() {
     open.prompt(&"say go".into()).unwrap();
     assert!(refused.recv_timeout(wait()).unwrap().is_err());
     assert_eq!(said(&rx), "go");
+}
+
+#[test]
+fn a_prompt_goes_on_once_a_setting_is_given_up() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    open.live.set_ms.store(u64::MAX, Ordering::SeqCst);
+    std::fs::write(sb.path("hold-config"), "").unwrap();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(|_| ()))).unwrap();
+    open.prompt(&"say go".into()).unwrap();
+    open.abandon_setting_ack();
+    assert_eq!(said(&rx), "go");
+}
+
+#[test]
+fn a_setting_for_an_agent_that_is_gone_answers_who_asked() {
+    let (acp, sb) = (Acp::default(), codex());
+    let (open, rx, _) = codex_chat(&acp, &sb);
+    let demux = || open.live.demux.lock().unwrap();
+    // The setting comes before the end of the agent is known.
+    let state = demux().configs.remove(&open.id).unwrap();
+    open.kill();
+    closed(&rx);
+    demux().configs.insert(open.id.clone(), state);
+    let (tx, refused) = mpsc::channel();
+    let setting = Setting::Model("gpt-5.5-mini".into());
+    open.set_with_ack(setting, Some(Box::new(move |r| _ = tx.send(r))))
+        .unwrap();
+    assert!(refused.recv_timeout(wait()).unwrap().is_err());
 }
 
 #[test]

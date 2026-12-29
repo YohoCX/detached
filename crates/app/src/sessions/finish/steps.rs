@@ -1,5 +1,7 @@
 //! Doing what a finish says, one job at a time.
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
@@ -9,26 +11,30 @@ use gpui_kit::AsyncWindowContext;
 use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
 
-use super::drafts::{Unseen, close_tabs, doc_id, ensure_current_drafts, keep, unsaved, unseen};
-use super::plan::agents;
+use super::drafts::{close_tabs, doc_id, ensure_current_drafts, keep, unsaved, unseen};
+use super::plan::{agents, at_work};
 
 pub(super) async fn execute(
     scope: &Scope,
     record: &Record,
     job: Job,
+    kept: &mut BTreeSet<PathBuf>,
     cx: &mut AsyncWindowContext,
 ) -> Result<String> {
     match job {
         Job::Draft { session, doc, .. } => {
-            let kept = cx.update(|_, cx| {
+            let saved = cx.update(|_, cx| {
                 let mut tabs = unsaved(scope.id(), |id| id == session, cx);
                 tabs.retain(|tab| doc_id(&tab.read(cx).doc) == doc);
                 (keep(&tabs, cx), unseen(scope.id(), &[session], cx))
             });
-            let (kept, unseen) = kept.map_err(|_| Error::Cancelled)?;
-            let on_disk = |draft: &Unseen| doc_id(&draft.doc) == doc;
-            let kept = !kept.await?.is_empty() || unseen.await.iter().any(on_disk);
-            Ok(match kept {
+            let (saved, unseen) = saved.map_err(|_| Error::Cancelled)?;
+            let mut files = saved.await?;
+            let on_disk = unseen.await.into_iter().filter(|d| doc_id(&d.doc) == doc);
+            files.extend(on_disk.map(|draft| draft.file));
+            let any = !files.is_empty();
+            kept.extend(files);
+            Ok(match any {
                 true => "Draft saved".into(),
                 false => "No unsaved draft remains in this tab".into(),
             })
@@ -38,7 +44,7 @@ pub(super) async fn execute(
                 .update(|_, cx| {
                     agents(scope.id(), cx).into_iter().any(|a| {
                         let a = a.read(cx);
-                        a.workspace() == scope.id() && a.entry_id() == entry && a.busy()
+                        a.workspace() == scope.id() && a.entry_id() == entry && at_work(a)
                     })
                 })
                 .map_err(|_| Error::Cancelled)?;
@@ -54,7 +60,7 @@ pub(super) async fn execute(
                     .update(|_, cx| {
                         agents(scope.id(), cx).into_iter().any(|a| {
                             let a = a.read(cx);
-                            a.workspace() == scope.id() && a.entry_id() == entry && a.busy()
+                            a.workspace() == scope.id() && a.entry_id() == entry && at_work(a)
                         })
                     })
                     .map_err(|_| Error::Cancelled)?;

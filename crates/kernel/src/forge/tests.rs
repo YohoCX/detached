@@ -747,7 +747,7 @@ fn open_mr_rechecks_branch_and_push_state_and_allows_fork_same_branch() {
     // Unpushed commit added while waiting for confirmation is rejected on execute.
     let prep = prepare_act(&sb.state, &path, "app", &open_act("Feat", None)).unwrap();
     sb.commit(&repo, "g", "y\n", "unpushed");
-    let err = run_prepared(&sb.state, &path, prep).unwrap_err();
+    let err = run_prepared(&sb.state, &path, prep, &mut None).unwrap_err();
     assert!(err.contains("unpushed"), "{err}");
     assert!(forge.writes().is_empty());
 
@@ -759,7 +759,7 @@ fn open_mr_rechecks_branch_and_push_state_and_allows_fork_same_branch() {
     let prep = prepare_act(&sb.state, &path, "app", &open_act("Feat", None)).unwrap();
     sb.git(&repo, &["update-ref", "refs/remotes/origin/other", "HEAD"]);
     sb.git(&repo, &["switch", "-c", "other", "--track", "origin/other"]);
-    let err = run_prepared(&sb.state, &path, prep).unwrap_err();
+    let err = run_prepared(&sb.state, &path, prep, &mut None).unwrap_err();
     assert!(err.contains("changed"), "{err}");
     assert!(forge.writes().is_empty());
 
@@ -775,6 +775,20 @@ fn open_mr_rechecks_branch_and_push_state_and_allows_fork_same_branch() {
         )
         .is_ok()
     );
+
+    // What was asked for one project does not go to another that the remote names by then.
+    let comment = ForgeAct {
+        op: ForgeOp::Comment,
+        mr: Some(1),
+        body: Some("Looks right".into()),
+        ..open_act("", None)
+    };
+    let prep = prepare_act(&sb.state, &path, "app", &comment).unwrap();
+    let other = format!("{}/fork/app.git", forge.gitlab());
+    sb.git(&repo, &["remote", "set-url", "origin", &other]);
+    let err = run_prepared(&sb.state, &path, prep, &mut None).unwrap_err();
+    assert!(err.contains("project changed"), "{err}");
+    assert!(forge.writes().is_empty());
 }
 
 #[test]

@@ -435,6 +435,32 @@ fn trust_summary_names_remote_and_normalizes_origin() {
 }
 
 #[test]
+fn one_thing_of_the_trust_leaves_the_rest() {
+    use TrustPart::{Forks, Remote, Trusted};
+    let sb = Sandbox::new();
+    let repos = repos(&sb, 1);
+    let (ws, repo) = (open(&sb), name(&repos[0]));
+    let trust = || {
+        let trust = effective(&sb.state.get_settings(), &ws, &repo).trust;
+        (trust.value.trusted, trust.value.forks, trust.value.remote)
+    };
+    let upstream = || Some("upstream".to_owned());
+    for part in [Trusted(true), Forks(true), Remote(upstream())] {
+        edit_default(&sb.state, &ws, DefaultEdit::TrustPart(part)).unwrap();
+    }
+    assert_eq!(trust(), (true, true, upstream()));
+    let own = |part| {
+        edit_exception(&sb.state, &ws, &repo, ExceptionEdit::TrustPart(part)).unwrap();
+        trust()
+    };
+    assert_eq!(own(Forks(false)), (true, false, upstream()));
+    assert_eq!(own(Trusted(false)), (false, false, upstream()));
+    assert_eq!(own(Trusted(true)), (true, false, upstream()));
+    assert_eq!(own(Forks(true)), (true, true, upstream()));
+    assert!(!effective(&sb.state.get_settings(), &ws, &repo).has_own());
+}
+
+#[test]
 fn a_computer_on_0_11_3_reads_a_closed_check_and_an_open_one_it_wrote() {
     let check = |agents| CheckSpec {
         command: "make".into(),

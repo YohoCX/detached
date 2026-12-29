@@ -125,19 +125,33 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.finds_written("hush-hush");
     me.press_by("Add variable", "feature");
     me.press_line("main");
+    forge.delay(1000);
     me.press("Run");
+    me.key("escape");
     me.sees_no("Run pipeline");
     let variable = json!({ "key": "TOKEN", "value": "hush-hush" });
     let run = json!({ "ref": "main", "variables": [variable] });
-    assert_eq!(sent(forge, "/pipeline"), [run]);
+    me.comes_to("the run goes out", |_| {
+        sent(forge, "/pipeline") == [run.clone()]
+    });
+    forge.delay(0);
+    me.comes_to("the button is back", |look| look.buttons("Run…") == 1);
+    me.comes_to_rest();
+    let kept = |me: &mut Person| {
+        me.finds_written("TOKEN");
+        let look = me.stands_still();
+        let mut values = look.things.iter().filter_map(|e| e.value());
+        assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    };
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    kept(me);
     me.restarts();
     me.goes_to("Pipelines");
     picks(me, "github", "gitlab");
     me.press("Run…");
-    me.finds_written("TOKEN");
-    let look = me.stands_still();
-    let mut values = look.things.iter().filter_map(|e| e.value());
-    assert!(!values.any(|v| v.contains("hush")), "a secret was kept");
+    kept(me);
     me.press("Repository");
     me.press("github");
     me.press("Add input");
@@ -158,6 +172,38 @@ everywhere!(a_new_run_goes_out_as_the_form_says, |place| {
     me.sees("Inputs");
     me.sees("CI");
 });
+
+everywhere!(
+    a_variable_of_the_last_run_goes_out_only_with_a_value,
+    |place| {
+        let (me, forge) = &mut servers(place);
+        picks(me, "github", "gitlab");
+        let runs = |me: &mut Person| {
+            me.press("Run");
+            me.sees_no("Run pipeline");
+            sent(forge, "/pipeline").pop().unwrap()["variables"].clone()
+        };
+        me.press("Run…");
+        me.press("Add variable");
+        me.goes_into("Key");
+        me.types("DEPLOY_ENV");
+        me.goes_into("Value");
+        me.types("stage");
+        let stage = json!([{ "key": "DEPLOY_ENV", "value": "stage" }]);
+        assert_eq!(runs(me), stage);
+        for _ in 0..2 {
+            me.press("Run…");
+            me.finds_written("DEPLOY_ENV");
+            assert_eq!(runs(me), json!([]));
+        }
+        me.press("Run…");
+        me.press_by("Run", "Remove");
+        me.press("Add variable");
+        me.goes_into("Key");
+        me.types("DEPLOY_ENV");
+        assert_eq!(runs(me), json!([{ "key": "DEPLOY_ENV", "value": "" }]));
+    }
+);
 
 everywhere!(a_log_is_followed_to_its_end, |place| {
     let (me, forge) = &mut servers(place);
@@ -360,3 +406,65 @@ everywhere!(
         assert_eq!(sent(&forge, "/pipeline"), [run]);
     }
 );
+
+everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
+    let (mut me, _forge, _) = reviews::servers(place, runs);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["remote", "remove", "origin"]);
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    me.press("Run…");
+    me.press("Repository");
+    me.press("gitlab");
+    me.sees_no("Run pipeline");
+    me.sees("gitlab has no account or no remote to run pipelines with");
+});
+
+everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
+    let (me, _forge) = &mut servers(place);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["checkout", "-q", "--detach"]);
+    me.goes_to("Repositories");
+    me.sees("no branch");
+    me.goes_to("Pipelines");
+    picks(me, "github", "gitlab");
+    me.press("Run…");
+    me.sees("Run pipeline");
+    me.cannot_as("Run", "Choose a branch");
+});
+
+#[test]
+fn a_run_says_that_it_reads_and_why_it_cannot_start() {
+    let (me, _forge) = &mut servers(Place::Here);
+    let hold = me.has_no_free_thread();
+    me.press("Run…");
+    me.cannot_as("Run…", "Busy");
+    drop(hold);
+    me.sees("Run pipeline");
+    me.key("escape");
+    me.sees_no("Run pipeline");
+
+    let hold = me.has_no_free_thread();
+    me.press("Cancel");
+    me.cannot_as("Run…", "Another action is running");
+    assert_eq!(me.stands_still().times("Another action is running"), 0);
+    me.key("n");
+    me.sees("Another action is running");
+    drop(hold);
+    me.sees("Cancelled");
+}
+
+everywhere!(jobs_stay_when_their_server_goes_down, |place| {
+    let (me, forge) = &mut servers(place);
+    picks(me, "github", "All repos");
+    me.press("Current branch");
+    me.press("All branches");
+    me.press("gitlab · main");
+    me.sees("lint");
+    forge.fail("/jobs");
+    me.press("Refresh");
+    me.sees("500");
+    let look = me.stands_still();
+    assert!(look.things.iter().any(|e| e.label() == Some("lint")));
+});

@@ -6,10 +6,12 @@ mod tab;
 
 pub(crate) use api::*;
 
-use detached_core::error::Error;
-use detached_core::plugins::{ActionOutput, Plugin, Scope, State};
-use gpui_kit::{App, ClipboardItem, IntoElement, ParentElement, SharedString, Styled, Window};
-use kernel::activity::Notice;
+use detached_core::error::{Error, Result};
+use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
+use gpui_kit::{
+    App, AsyncApp, ClipboardItem, IntoElement, ParentElement, SharedString, Styled, Window,
+};
+use kernel::activity::{Level, Notice, ToastAction};
 use kernel::plugins::{ActionResult, CommandPreview, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -38,6 +40,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         settings::installed,
     );
     crate::settings::register_page_after(cx, "plugins", "catalog", "Catalog", settings::catalog);
+    let page = |_: &str, _: &mut Window, cx: &mut App| crate::settings::open(cx, "plugins");
+    crate::notices::opens("plugins", page, cx);
     vec![]
 }
 
@@ -88,13 +92,23 @@ fn run_global(plugin_id: &str, action_id: &str, window: &mut Window, cx: &mut Ap
             task.await.map(Some)
         }
         .await;
-        let _ = cx.update(|_, cx| match result {
-            Ok(Some(out)) => show_output(out, cx),
-            Ok(None) | Err(Error::Cancelled) => {}
-            Err(e) => kernel::activity::say(e.to_string(), true, cx),
+        let result = result.map(|out| {
+            if let Some(out) = out {
+                _ = cx.update(|_, cx| show_output(out, cx));
+            }
         });
+        told(result, cx);
     })
     .detach();
+}
+
+/// Says why an act failed, wherever the person is by then.
+fn told(done: Result<()>, cx: &mut AsyncApp) {
+    if let Err(e) = done
+        && !matches!(e, Error::Cancelled)
+    {
+        cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+    }
 }
 
 /// Asks before `preview` runs, when its plugin wants that; `on` is the picked row.

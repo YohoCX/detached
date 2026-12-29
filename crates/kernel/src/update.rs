@@ -18,6 +18,8 @@ use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::ScopeId;
 
+/// How long an accepted restart may take before another is let through.
+const RESTART_WAIT: Duration = Duration::from_secs(30);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where releases come from and where a package downloads to.
@@ -291,14 +293,22 @@ impl Update {
             || Err(crate::app_closed()),
             async move |this, cx| {
                 let result = done.await;
-                // A queued restart keeps the service busy until it exits.
+                let free = |update: &mut Self, cx: &mut Context<Self>| {
+                    update.host_busy = false;
+                    cx.notify();
+                };
                 if result.is_err() {
-                    this.update(cx, |update, cx| {
-                        update.host_busy = false;
-                        cx.notify();
-                    })
-                    .ok();
+                    _ = this.update(cx, free);
+                    return result;
                 }
+                // The service goes with an accepted restart, unless nothing looks after it.
+                _ = this.update(cx, |_, cx| {
+                    crate::spawn_entity(cx, async move |this, cx| {
+                        cx.background_executor().timer(RESTART_WAIT).await;
+                        _ = this.update(cx, free);
+                    })
+                    .detach();
+                });
                 result
             },
         )
@@ -542,11 +552,16 @@ mod tests {
             ]
         );
         assert!(!cx.read(serving_host));
-        let repeat = cx.update(|cx| target.confirm(cx, HostAction::Restart));
-        assert!(matches!(
-            foreground.block_test(repeat),
-            WriteOutcome::Refused(_)
-        ));
+        let restart = |cx: &mut TestAppContext| {
+            let repeat = cx.update(|cx| target.confirm(cx, HostAction::Restart));
+            foreground.block_test(repeat)
+        };
+        assert!(matches!(restart(cx), WriteOutcome::Refused(_)));
+        // It never went: nothing looks after it.
+        cx.run_until_parked();
+        cx.executor().advance_clock(RESTART_WAIT);
+        cx.run_until_parked();
+        assert!(matches!(restart(cx), WriteOutcome::Confirmed(())));
     }
 
     /// The kernel with an update feed on `server`, as an install of `install` at version 0.3.0;

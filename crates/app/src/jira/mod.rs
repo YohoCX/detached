@@ -62,6 +62,7 @@ fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     window::sink(window, cx);
     crate::search::choose_checkout(
         "Create branch for issue",
+        true,
         move |repo, _, cx| {
             let scope_id = scope.id().clone();
             let branch = name.clone();
@@ -105,25 +106,24 @@ fn create_branch_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
 
 fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     window::sink(window, cx);
-    pages::close_over(window, cx);
     let brief = issue_brief(&issue);
+    let ask = move |repo, window: &mut Window, cx: &mut App| {
+        pages::close_over(window, cx);
+        crate::chat::compose(repo, brief, cx);
+    };
     let w = Workspace::get(cx);
-    if w.session_repos().is_empty() {
+    let mut writable = w
+        .session_repos()
+        .iter()
+        .filter(|r| !w.is_read_only(&r.path));
+    let Some(first) = writable.next().map(|r| r.path.clone()) else {
         kernel::activity::say("Select a repository to chat about", false, cx);
         return;
+    };
+    if w.session_id() != MAIN {
+        return ask(first, window, cx);
     }
-    if w.session_id() != MAIN
-        && let Some(first) = w.session_repos().first()
-    {
-        crate::chat::compose(first.path.clone(), brief, cx);
-        return;
-    }
-    crate::search::choose_checkout(
-        "Choose checkout for issue chat",
-        move |repo, _, cx| crate::chat::compose(repo, brief, cx),
-        window,
-        cx,
-    );
+    crate::search::choose_checkout("Choose checkout for issue chat", true, ask, window, cx);
 }
 
 fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {

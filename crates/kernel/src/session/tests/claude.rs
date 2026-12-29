@@ -1,6 +1,6 @@
 //! Claude's own, on `fake_claude`: what the host spawns it with, its rule keys and what it blocks.
 
-use detached_core::backend::{Chip, Part, Prompt};
+use detached_core::backend::{Chip, Prompt};
 use detached_core::chat_index;
 use detached_core::store::{Kind as StoreKind, RepoStore};
 
@@ -788,8 +788,8 @@ fn cancel_returns_every_queued_prompt_joined(cx: &mut TestAppContext) {
         );
         s.cancel(cx);
         assert!(s.queue.is_empty());
-        assert_eq!(s.returned.as_deref(), Some("say two\n\nsay three\n\nfour"));
-        assert_eq!(s.kept, [file]);
+        assert_eq!(returned(s), ["say two", "say three", "four"]);
+        assert_eq!(s.returned.last().unwrap().prompt.parts, [file]);
     });
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     s.read_with(cx, |s, _| {
@@ -809,7 +809,7 @@ fn a_failed_turn_returns_the_queue_and_starts_nothing(cx: &mut TestAppContext) {
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     s.read_with(cx, |s, _| {
         assert!(s.queue.is_empty());
-        assert_eq!(s.returned.as_deref(), Some("say two\n\nsay three"));
+        assert_eq!(returned(s), ["say two", "say three"]);
         assert!(
             !s.items
                 .iter()
@@ -833,7 +833,7 @@ fn a_session_ended_by_trust_hands_its_queue_to_the_next_one_in_order(cx: &mut Te
     s.read_with(cx, |s, _| {
         assert_eq!(s.unsent.as_ref().unwrap().prompt.text, "say two");
         assert_eq!(s.queued_text(), ["say three"]);
-        assert!(s.returned.is_none());
+        assert!(s.returned.is_empty());
     });
 }
 
@@ -866,8 +866,8 @@ fn a_queued_prompt_taken_out_leaves_the_rest(cx: &mut TestAppContext) {
     let f = boot(cx, &[]);
     let s = running_with_two_queued(&f, "wait never", cx);
     s.update(cx, |s, cx| {
-        let taken = s.take_queued(s.queue[0].queue_key, cx).unwrap();
-        assert_eq!(taken.prompt, "say two".into());
+        assert!(s.take_queued(s.queue[0].queue_key, cx));
+        assert_eq!(s.editing.as_ref().unwrap().prompt, "say two".into());
         assert_eq!(s.queued_text(), ["say three"]);
         s.cancel(cx);
     });
@@ -1412,7 +1412,7 @@ fn a_secret_to_a_new_address_asks_the_owner_and_the_answer_holds(cx: &mut TestAp
         let start = chat.read_with(cx, |s, _| s.items.len());
         chat.update(cx, |s, cx| s.prompt(format!("mcp {msg}"), cx));
         wait_until(cx, |cx| asked(&chat, start, cx).is_some());
-        let question = format!("Send TOKEN to {place}");
+        let question = format!("Send TOKEN of dev to {place}");
         let files = &f.core.plugin_files;
         assert_eq!(files.question(None, "demo"), Some(question.clone()));
         let (id, _) = cx.read(|cx| asked(&chat, start, cx)).unwrap();

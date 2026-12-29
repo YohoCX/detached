@@ -465,12 +465,11 @@ sleep 60;"#;
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("detached");
         std::fs::copy(crate::testutil::agent_host(), &app).unwrap();
-        let mut host = Command::new(&app)
-            .args(["--host", "/bin/echo", "the agent runs"])
+        let mut host = Command::new(&app);
+        host.args(["--host", "/bin/echo", "the agent runs"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::piped());
+        let mut host = crate::proc::unbusy(|| host.spawn()).unwrap();
         let mut out = BufReader::new(host.stdout.take().unwrap()).lines();
         assert_eq!(out.next().unwrap().unwrap(), "ready");
         std::fs::remove_file(&app).unwrap();

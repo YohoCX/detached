@@ -46,7 +46,7 @@ impl Global for Saves {}
 struct Saved(mpsc::Receiver<()>);
 
 /// Of a disk that does not answer.
-const SAVES: Duration = Duration::from_secs(5);
+const SAVES: Duration = Duration::from_secs(20);
 
 impl Drop for Saved {
     fn drop(&mut self) {

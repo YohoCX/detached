@@ -48,7 +48,15 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
         .iter()
         .flat_map(|m| [&m.repo, &m.path])
         .flat_map(|p| {
-            [On::Status, On::Head, On::Refs, On::Fetched, On::MrRemote].map(|on| on(p.clone()))
+            [
+                On::Status,
+                On::Head,
+                On::Refs,
+                On::Fetched,
+                On::MrRemote,
+                On::ProcessDefinitions,
+            ]
+            .map(|on| on(p.clone()))
         })
         .collect();
     let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));
@@ -237,6 +245,17 @@ fn busy(cx: &App, workspace: &str, id: &str, rows: &[Selection]) -> bool {
     })
 }
 
+fn held(cx: &App, ws: &str, id: &str, rows: &[Selection], action: &Action) -> Option<String> {
+    if busy(cx, ws, id, rows) {
+        return Some("Wait for the mission's agents to finish.".into());
+    }
+    // A rebase under a task would have it bring the old commits in again.
+    let task = session::plan::at_work(cx, id, None).filter(|_| matches!(action, Action::Rebase))?;
+    Some(format!(
+        "A worker is on the task \"{task}\". Let it end first."
+    ))
+}
+
 pub(crate) fn start(
     cx: &mut App,
     scope: ScopeId,
@@ -255,10 +274,8 @@ pub(crate) fn start(
     if run.read(cx).running {
         return Task::ready(Err(Error::Other("The last step still runs.".into())));
     }
-    if busy(cx, &workspace, &id, &rows) {
-        return Task::ready(Err(Error::Other(
-            "Wait for the mission's agents to finish.".into(),
-        )));
+    if let Some(why) = held(cx, &workspace, &id, &rows, &action) {
+        return Task::ready(Err(Error::Other(why)));
     }
     run.update(cx, |r, cx| {
         r.running = true;
@@ -312,11 +329,13 @@ pub(crate) fn start(
                     }
                     if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
                         invalidate::status_in(cx, &scope, &row.repo).detach();
-                        if let Some(target) =
-                            row.target_checkout().filter(|p| *p != row.repo.as_str())
-                        {
+                        let target = row.target_checkout().filter(|p| *p != row.repo.as_str());
+                        if let Some(target) = target {
                             invalidate::status_in(cx, &scope, target).detach();
                         }
+                    }
+                    if let Outcome::Published(Ok(mr)) = outcome {
+                        crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
                     }
                     if matches!(outcome, Outcome::Published(_)) {
                         invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());

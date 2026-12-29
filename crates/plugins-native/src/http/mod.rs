@@ -12,28 +12,37 @@ mod tools;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 type Values = BTreeMap<String, String>;
 
-/// What scripts kept by `client.global.set`, by repository.
+/// What scripts kept by `client.global.set`, by repository and environment.
 #[derive(Default)]
-struct State(BTreeMap<PathBuf, Values>);
+struct State(BTreeMap<(PathBuf, String), Values>);
 
 pub fn run() {
     server::serve(io::stdin().lock(), io::stdout().lock());
 }
 
 impl State {
-    fn kept(&self, file: &Path) -> Values {
-        self.0.get(&repository(file)).cloned().unwrap_or_default()
+    fn kept(&self, file: &Path, environment: &str) -> Values {
+        let place = (repository(file), environment.to_owned());
+        self.0.get(&place).cloned().unwrap_or_default()
     }
 
-    fn keep(&mut self, file: &Path, values: Values) {
-        self.0.insert(repository(file), values);
+    fn keep(&mut self, file: &Path, environment: &str, values: Values) {
+        let place = (repository(file), environment.to_owned());
+        self.0.insert(place, values);
+    }
+
+    /// The names kept in any environment.
+    fn names(&self, file: &Path) -> BTreeSet<&String> {
+        let repository = repository(file);
+        let kept = self.0.iter().filter(|((of, _), _)| *of == repository);
+        kept.flat_map(|(_, values)| values.keys()).collect()
     }
 }
 

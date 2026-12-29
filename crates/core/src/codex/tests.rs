@@ -99,6 +99,55 @@ fn archive_reads_rollouts_without_an_adapter_or_a_final_newline() {
 }
 
 #[test]
+fn a_past_message_keeps_its_name_and_its_pictures() {
+    let (sb, home) = history_home();
+    let dir = home.join("sessions/2026/11/23");
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = sb.dir.path().display().to_string();
+    let id = "38d60b10-15d8-4def-a954-2ffb285421d1";
+    let url = "data:image/jpeg;base64,AA==";
+    let text = |text: &str| json!({"type": "input_text", "text": text});
+    let rows = [
+        json!({"type": "session_meta", "payload": {"id": id, "cwd": repo}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            text("\n  Fix it"), text("[Image 1]"), text("<image>"),
+            {"type": "input_image", "image_url": url}, text("</image>")]}}),
+        json!({"type": "event_msg", "payload": {"type": "user_message",
+            "message": "\n  Fix it[Image 1]", "images": [url]}}),
+        json!({"type": "event_msg", "payload": {"type": "user_message",
+            "message": "And this", "images": [url]}}),
+    ];
+    let rows = rows.map(|row| row.to_string()).join("\n");
+    std::fs::write(
+        dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
+        rows,
+    )
+    .unwrap();
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let codex = backend();
+    let past = codex.archive_past(&sb.state, &CODEX, &[repo]).chats;
+    assert_eq!(past[0].title, "Fix it[Image 1]");
+    let shown = codex.transcript(&sb.state, &spec, id).unwrap();
+    let named = |name: &str| {
+        Update::Attached(vec![
+            seam::Chip::image("image/jpeg").named(Some(name.into())),
+        ])
+    };
+    let unnamed = Update::Attached(vec![seam::Chip::image("image/jpeg")]);
+    assert_eq!(
+        shown,
+        [
+            Update::User("\n  Fix it".into()),
+            named("Image 1"),
+            Update::Break,
+            Update::User("And this".into()),
+            unnamed,
+            Update::Break,
+        ]
+    );
+}
+
+#[test]
 fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
     let (sb, home) = history_home();
     let dir = home.join("archived_sessions");

@@ -6,7 +6,7 @@ files chat 1
 files history 2
 files remote 1
 history shell 3
-jira chat 2
+jira chat 1
 jira forge 2
 keymap shell 1
 keymap terminal 1

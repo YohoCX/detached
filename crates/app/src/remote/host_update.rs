@@ -71,30 +71,33 @@ impl HostUpdates {
         let done = target.confirm(cx, action);
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
-            this.update(cx, |host, cx| {
+            _ = this.update(cx, |host, cx| {
                 host.busy = false;
-                host.message = Some(match result {
-                    WriteOutcome::Confirmed(()) => {
-                        host.status = None;
-                        ("Host restart requested".into(), false)
-                    }
-                    WriteOutcome::Refused(Error::Cancelled) => {
-                        ("Host action cancelled".into(), false)
-                    }
-                    WriteOutcome::Refused(error) => (error.to_string(), true),
-                    WriteOutcome::Unknown => {
-                        host.status = None;
-                        (
-                            "The host disconnected before confirming the outcome. Check again after \
-                             reconnecting."
-                                .into(),
-                            true,
-                        )
-                    }
-                });
+                if !matches!(result, WriteOutcome::Refused(_)) {
+                    host.status = None;
+                }
                 cx.notify();
-            })
-            .ok();
+            });
+            let (words, failed) = match result {
+                WriteOutcome::Confirmed(()) => ("Host restart requested".into(), false),
+                WriteOutcome::Refused(Error::Cancelled) => ("Host action cancelled".into(), false),
+                WriteOutcome::Refused(error) => (error.to_string(), true),
+                WriteOutcome::Unknown => (
+                    "The host disconnected before confirming the outcome. Check again after \
+                     reconnecting."
+                        .into(),
+                    true,
+                ),
+            };
+            let show = |host: &mut Self, words: &str, cx: &mut Context<Self>| {
+                host.message = Some((words.to_owned(), failed));
+                cx.notify();
+                crate::window::in_sight(cx.entity_id(), cx)
+            };
+            match failed {
+                true => crate::tell(&this, cx, words, show),
+                false => _ = this.update(cx, |host, cx| show(host, &words, cx)),
+            }
         })
         .detach();
         cx.notify();

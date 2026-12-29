@@ -336,7 +336,11 @@ impl Render for Files {
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
             let field = field("files.ask", &self.ask, "Ask to change this file").trail(send);
-            div().flex_none().pt(space::SM).child(field)
+            div()
+                .flex_none()
+                .pt(space::SM)
+                .child(field)
+                .child(kit::basis::anchor("files.foot"))
         });
         let nothing = match self.tree {
             Some(_) => "Pick a file in the tree.",

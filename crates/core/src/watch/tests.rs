@@ -123,13 +123,15 @@ impl T {
         all
     }
 
-    /// What `f` marked, up to a commit in `control` made after it: events come in order, and
-    /// the commit's ref moves last but for what marks nothing, so no part of it is left over.
+    /// What `f` marked, up to a new branch in `control` made after it: events come in order. Each has
+    /// a name of its own, as a late event of the one before must not end the wait.
     fn after(&self, f: impl FnOnce()) -> Batch {
         f();
-        self.commit("control");
-        let control = self.path("control");
-        let mut b = self.until(|b| b.refs.contains_key(&control));
+        self.n.set(self.n.get() + 1);
+        let branch = format!("refs/heads/after-{}", self.n.get());
+        self.git("control", &["update-ref", &branch, "HEAD"]);
+        let (control, branch) = (self.path("control"), Some(branch));
+        let mut b = self.until(|b| b.refs.get(&control).is_some_and(|r| r.contains(&branch)));
         b.repos.remove(&control);
         b.refs.remove(&control);
         b
@@ -293,16 +295,18 @@ fn a_linked_worktree_commit_marks_it_and_a_ref_moved_in_the_main_repo_marks_both
         moved(&["main", "wt"], &[Some("refs/heads/side")], &t)
     );
     let b = t.after(|| t.git("wt", &["branch", "topic/one"]));
-    // Linux may tell of the new folder alone: some ref moved.
-    let refs = &b.refs[&t.path("main")];
-    assert!(refs.contains(&Some("refs/heads/topic/one".into())) || refs.contains(&None));
+    // Linux may tell of a new folder alone: some ref moved.
+    let told = |b: &Batch, name: &str| {
+        let refs = &b.refs[&t.path("main")];
+        refs.contains(&Some(name.into())) || refs.contains(&None)
+    };
+    assert!(told(&b, "refs/heads/topic/one"));
     let b = t.after(|| {
         let server = "refs/remotes/origin/main";
         t.git("wt", &["symbolic-ref", "refs/remotes/origin/HEAD", server]);
         t.git("wt", &["update-ref", server, "HEAD"]);
     });
-    let server = ["HEAD", "main"].map(|r| Some(format!("refs/remotes/origin/{r}")));
-    assert!(server.iter().all(|r| b.refs[&t.path("main")].contains(r)));
+    assert!(told(&b, "refs/remotes/origin/HEAD") && told(&b, "refs/remotes/origin/main"));
     let b = t.after(|| t.commit("main"));
     assert_eq!(b.repos, set(&["main", "wt"], &t));
     assert_eq!(

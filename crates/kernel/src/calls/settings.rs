@@ -77,8 +77,36 @@ impl SettingsEdit {
     pub(super) fn level(&self) -> u32 {
         match self {
             Self::Asks(..) | Self::AskAgain(_) | Self::NewMissions(_) | Self::Price { .. } => 1,
-            Self::AgentEnvironments(_) => 2,
+            Self::AgentEnvironments(_)
+            | Self::RepoDefault {
+                edit: DefaultEdit::TrustPart(_),
+                ..
+            }
+            | Self::RepoException {
+                edit: ExceptionEdit::TrustPart(_),
+                ..
+            } => 2,
             _ => 0,
+        }
+    }
+
+    /// The same for a machine that knows only the whole of a trust.
+    fn whole(self, settings: &Settings) -> Self {
+        match self {
+            Self::RepoDefault { workspace, edit } => Self::RepoDefault {
+                edit: edit.whole(settings, &workspace),
+                workspace,
+            },
+            Self::RepoException {
+                workspace,
+                repo,
+                edit,
+            } => Self::RepoException {
+                edit: edit.whole(settings, &workspace, &repo),
+                workspace,
+                repo,
+            },
+            edit => edit,
         }
     }
 }
@@ -92,6 +120,11 @@ impl Scope {
     }
 
     pub fn edit_settings(&self, cx: &App, edit: SettingsEdit) -> Task<Result<Option<Account>>> {
+        let older = matches!(self.connection(), Ok(Some(c)) if c.version.level < edit.level());
+        let edit = match crate::settings::Settings::in_scope(cx, self.id()) {
+            Some(settings) if older => edit.whole(settings),
+            _ => edit,
+        };
         self.edit(cx, Call::EditSettings(edit), |reply| match reply {
             Reply::Written => Ok(None),
             Reply::AccountSaved(account) => Ok(Some(account)),

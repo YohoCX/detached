@@ -185,6 +185,24 @@ fn a_closed_window_ends_nothing_that_it_showed() {
 }
 
 #[test]
+fn a_change_of_a_waiting_message_outlives_its_window() {
+    let me = &mut two();
+    begins(me, "Clean up\nfake: say Payments wait; wait gate");
+    me.sees("Payments wait");
+    me.types("Refunds too");
+    me.key("enter");
+    me.press("Refunds too");
+    me.types(" and fees");
+    me.finds_written("Refunds too and fees");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.goes_to("Clean up");
+    me.sees("Refunds too and fees");
+}
+
+#[test]
 fn a_file_not_saved_holds_back_only_its_own_window() {
     let me = &mut two();
     let edits = |me: &mut Person| {
@@ -373,4 +391,33 @@ fn settings_workspaces_shows_workspaces_open_in_another_window() {
     let look = me.stands_still();
     assert_eq!(look.buttons("Go to window"), 0, "{}", look.describe());
     assert_eq!(look.buttons("Use"), 2, "{}", look.describe());
+}
+
+#[test]
+fn a_window_opened_on_another_machine_still_knows_this_computer() {
+    let me = &mut Person::at(Place::OtherWorkspace, |sb| _ = common::pushed(sb, "web"));
+    let home = Sandbox::new();
+    let folder = home.clone_pair("api").display().to_string();
+    let office = home.state.save_workspace("Office".into(), None).unwrap();
+    home.state.add_folder(Some(office.clone()), folder).unwrap();
+    let mut host = common::boot_app(&mut me.cx.new_app(), &home);
+    host.update(|_, cx| goes_on(&home, cx));
+    let line = common::Line::to(&mut host);
+    let addr = EndpointAddr::from(SecretKey::generate().public());
+    me.cx.update(|_, cx| {
+        let dial = line.dial();
+        let open = move || std::future::ready(dial());
+        let remote = Remote::connect(addr.id.to_string(), office.clone(), open, cx);
+        remote::remember_host("Home".into(), addr.clone(), remote, cx);
+    });
+    me.key("secondary-o");
+    me.types("Office");
+    me.menu_of("Office");
+    me.tries("Open in a new window");
+    me.is_taken_to("Office");
+    me.goes_to("Machines");
+    me.comes_to("this computer does not list its repository", |look| {
+        look.times("1 repository") == 2
+    });
+    host.quit();
 }

@@ -150,6 +150,16 @@ impl Forge {
         lock(&self.state).delay = ms;
     }
 
+    /// Fails API paths containing `part` with 500; empty clears it.
+    pub fn fail(&self, part: &str) {
+        lock(&self.state).fail = part.into();
+    }
+
+    /// Answers changes with 502 and does not make them, while `on`.
+    pub fn breaks(&self, on: bool) {
+        lock(&self.state).broken = on;
+    }
+
     /// When true, GitLab `/trace` ignores `Range` headers and replies 200 with the full log.
     pub fn set_ignore_range(&self, ignore: bool) {
         lock(&self.state).ignore_range = ignore;
@@ -162,6 +172,17 @@ impl Forge {
         let p = projects.position(|p| p.forge == forge && p.path == path);
         let live = s.live.entry((p.expect("project exists"), mr)).or_default();
         live.reviewers.push(user.into());
+    }
+
+    /// Whether a merge request on GitLab asks to be squashed and to delete its branch.
+    pub fn ask_tidy(&self, path: &str, mr: u64, tidy: bool) {
+        let mut s = lock(&self.state);
+        let mut projects = s.projects.iter();
+        let p = projects.position(|p| p.forge == Kind::Gitlab && p.path == path);
+        s.live
+            .entry((p.expect("project exists"), mr))
+            .or_default()
+            .tidy = tidy;
     }
 
     /// Sets optional MR metadata (labels, conflicts, required approvals) without changing the seed.
@@ -228,6 +249,8 @@ pub(crate) struct State {
     pub requests: Vec<Request>,
     pub writes: Vec<Write>,
     pub delay: u64,
+    fail: String,
+    broken: bool,
     /// The last id given to a new pipeline, job or review.
     pub next: u64,
     /// By project index and MR number.
@@ -365,10 +388,16 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     if gh.is_none() && req.header("private-token") != Some("gitlab-token") {
         return Reply::json(401, json!({ "message": "401 Unauthorized" }));
     }
+    if !s.fail.is_empty() && path.contains(&s.fail) {
+        return Reply::json(500, json!({ "message": "500 Internal Server Error" }));
+    }
     let query = req.body["query"]
         .as_str()
         .is_some_and(|q| q.starts_with("query"));
     if req.method != "GET" && !query {
+        if s.broken {
+            return Reply::json(502, json!({ "message": "Bad gateway" }));
+        }
         let (method, body) = (req.method.clone(), req.body.clone());
         s.writes.push(Write { method, path, body });
     }

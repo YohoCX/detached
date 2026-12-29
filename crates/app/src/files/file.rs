@@ -236,6 +236,10 @@ impl FileView {
         self.code.read(cx).unsaved()
     }
 
+    pub(super) fn runs(&self, cx: &App) -> bool {
+        self.code.read(cx).runs(cx)
+    }
+
     pub(super) fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
         if !self.editable(cx) {
             return None;

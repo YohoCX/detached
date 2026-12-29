@@ -259,18 +259,14 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 tracker::get_issue(core, ws, None, key).map_err(|e| e.to_string())?;
             let tr =
                 tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
-            let status = if tr.to_status.is_empty() {
-                &tr.name
-            } else {
-                &tr.to_status
-            };
+            let target = info.source.target_of(tr);
             Ok(Prepared {
                 op: PreparedOp::Transition {
                     key: detail.issue.key,
                     summary: detail.issue.summary,
                     from: detail.issue.status,
-                    to: tracker::transition_target(Some(&info.source), tr),
-                    to_status: status.clone(),
+                    to: target,
+                    to_status: tr.leads_to().to_owned(),
                 },
                 info,
             })
@@ -510,6 +506,11 @@ pub(crate) fn act(
                 Ok(Answer::Reject) => return Err("Declined by the user.".into()),
                 _ => return Err(CANCELLED.into()),
             }
+            let id = prepared.info.source.account_id().map(str::to_owned);
+            let moved = match &prepared.op {
+                PreparedOp::Transition { to, .. } => Some(to.clone()),
+                _ => None,
+            };
             let run = cx.update(|cx| {
                 if !me.read(cx).same_turn(Some(at)) {
                     return Err(CANCELLED.to_string());
@@ -523,11 +524,10 @@ pub(crate) fn act(
             })?;
             let (key, status) = run.await?;
             cx.update(|cx| {
-                invalidate::publish(
-                    cx,
-                    &scope,
-                    [On::Jira, On::JiraIssue(key.clone())].into_iter().collect(),
-                );
+                if let Some(to) = &moved {
+                    crate::hooks::issue_transitioned(&scope.workspace, &key, to, id.as_deref(), cx);
+                }
+                invalidate::publish(cx, &scope, [On::Jira, On::JiraIssue(key.clone())].into());
                 let recorded = if as_jira_alias {
                     Act::Jira(act)
                 } else {

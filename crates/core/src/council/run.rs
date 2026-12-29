@@ -560,6 +560,7 @@ impl Preview {
 
 /// The subject of `s` and its trust, its MR fetched when the repo lacks it.
 pub fn look(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
+    crate::knowledge::require_writable(core, Path::new(&s.repo))?;
     let subject = subject(core, s, Some(cancel))?;
     let p = marks::load(core);
     let trust = match s.untrusted {
@@ -672,7 +673,6 @@ pub fn prepare(
     let cancelled = &|| cancel.load(std::sync::atomic::Ordering::SeqCst);
     let env = core.env();
     let repo = Path::new(&s.repo);
-    crate::knowledge::require_writable(core, repo)?;
     let pv = look(core, s, cancel)?;
     let subject = pv.subject.clone();
     brief::sha(&subject.head_sha)?;
@@ -854,23 +854,10 @@ pub fn repin(core: &AppState, p: &Prepared, run: &str) -> Result<()> {
 /// folder. The events say which branches stay.
 pub fn teardown(core: &AppState, p: &Prepared, run: &str) -> Vec<Event> {
     let repo = Path::new(&p.subject.repo);
-    let mut kept = vec![];
-    for f in &p.finders {
-        let Some(branch) = &f.branch else { continue };
-        match tree::finish(core, repo, &f.cwd, branch, &p.subject.head_sha) {
-            Ok(tree::Left::Nothing) => {}
-            Ok(left) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: branch.clone(),
-                dirty: left == tree::Left::Dirty,
-            }),
-            Err(e) => kept.push(Event::Kept {
-                participant: f.name.clone(),
-                branch: format!("{branch} ({e})"),
-                dirty: true,
-            }),
-        }
-    }
+    let sha = &p.subject.head_sha;
+    let kept = (p.finders.iter())
+        .filter_map(|f| tree::leave(core, repo, (&f.cwd, &f.name), f.branch.as_ref()?, sha))
+        .collect();
     if p.trust.trusted {
         _ = tree::remove(core, repo, &p.pinned);
         tree::prune(core, run);

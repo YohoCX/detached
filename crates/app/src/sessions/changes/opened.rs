@@ -92,8 +92,11 @@ impl Changes {
 
     /// Goes `by` files up or down the list, also from one that has gone from it.
     pub(super) fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let all = self.repos.iter().filter(|repo| self.shows(repo));
-        let all: Vec<_> = all.filter_map(|r| self.found(r, cx)).flatten().collect();
+        let all: Vec<_> = self
+            .shown()
+            .filter_map(|r| self.found(r, cx))
+            .flatten()
+            .collect();
         let to = self.picked.as_ref().map_or(0, |doc| {
             if let Some(at) = all.iter().position(|f| f.doc == *doc) {
                 return at.saturating_add_signed(by);
