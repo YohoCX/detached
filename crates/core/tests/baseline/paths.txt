@@ -167,7 +167,7 @@ path_dock crates/app/src/remote/api.rs 2
 path_dock crates/app/src/remote/register.rs 1
 path_dock crates/app/src/repos/list/menus.rs 1
 path_dock crates/app/src/repos/mod.rs 6
-path_dock crates/app/src/repos/places/sheets.rs 2
+path_dock crates/app/src/repos/places/sheets.rs 1
 path_dock crates/app/src/search/mod.rs 3
 path_dock crates/app/src/search/palette.rs 3
 path_dock crates/app/src/search/palette/items.rs 7
