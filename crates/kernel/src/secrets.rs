@@ -150,8 +150,8 @@ pub(crate) fn edit(core: &AppState, workspace: &str, edit: EnvEdit) -> Result<()
         _ if vars.is_empty() && !new && place != Place::Everywhere => {
             secrets::remove(core, &place, &profile)
         }
-        Some(was) if !vars.is_empty() => secrets::save_over(core, &place, &profile, &vars, &was),
-        _ => secrets::save_in(core, &place, &profile, &vars, new),
+        Some(was) => secrets::save_over(core, &place, &profile, &vars, &was),
+        None => secrets::save_in(core, &place, &profile, &vars, new),
     }
 }
 
