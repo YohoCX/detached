@@ -30,5 +30,5 @@ rustc --version
 zig version
 
 export GHOSTTY_VT_DIR=$PWD/target/ghostty-vt
-make check
+make check check-screens
 xvfb-run -a make smoke

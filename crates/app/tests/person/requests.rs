@@ -605,6 +605,9 @@ fn a_hidden_request_failure_notifies_without_reopening_and_names_its_workspace_r
     me.press_by("Could not create merge request in web", "Dismiss");
 
     topic.forge.fail("");
+    me.press("What else can be done");
+    me.press("Look again");
+    me.sees_no("Merge requests could not be read");
     asks(me);
     me.finds_written("Payments wait longer");
     topic.forge.holds(Some("/merge_requests"));
@@ -657,6 +660,9 @@ fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() 
     me.finds_written("still in chat");
 
     topic.forge.fail("");
+    me.press("What else can be done");
+    me.press("Look again");
+    me.sees_no("Merge requests could not be read");
     asks(me);
     me.finds_written("Keep these words");
 }

@@ -224,9 +224,17 @@ impl Look {
         self.called_among(name, |_| true)
     }
 
+    pub fn has_field(&self, name: &str) -> bool {
+        self.things
+            .iter()
+            .any(|e| field(e) && e.label() == Some(name) && e.visible())
+    }
+
     pub fn has_keyboard(&self, name: &str) -> bool {
-        let mut called = self.called(name).into_iter();
-        called.any(|e| e.focused() == Some(true))
+        let focused = |e: &ElementSnapshot| e.focused() == Some(true);
+        let input = |e: &&ElementSnapshot| field(e) && e.label() == Some(name) && e.visible();
+        let button = self.called(name).into_iter().any(focused);
+        button || self.things.iter().filter(input).any(focused)
     }
 
     fn called_among(

@@ -177,7 +177,8 @@ in a directory of your choice).
 
 ```sh
 make app         # the app at release speed, on your real config directory
-make check       # fmt, clippy, cargo test (core, unit and headless UI tests)
+make check       # fmt, clippy, cargo test (core and unit tests)
+make check-screens # the headless UI tests
 make ui-test     # the UI tests only
 make smoke       # boots, draws one frame and exits, on a throwaway config directory
 make sign-setup  # once: the "Detached Dev" signing identity that make build uses

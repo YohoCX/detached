@@ -568,7 +568,8 @@ everywhere!(
         me.sees_no("Global");
         me.press_by("Models", "Missions");
         me.sees("Retry payments · 1 turn");
-        me.sees_no("No mission");
+        me.sees_no("No mission ·");
+        assert_eq!(me.stands_still().times("No mission"), 0);
     }
 );
 
