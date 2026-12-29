@@ -136,6 +136,48 @@ fn a_notice_goes_by_itself_after_another_window_closed_under_its_letters() {
     me.sees_no("Copied");
 }
 
+#[test]
+fn a_window_leaves_a_workspace_that_its_machine_no_longer_has() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "web"));
+    let home = Sandbox::new();
+    let [office, _] = ["Office", "Lab"].map(|name| {
+        let folder = home.clone_pair(name).display().to_string();
+        let id = home.state.save_workspace(name.into(), None).unwrap();
+        home.state.add_folder(Some(id.clone()), folder).unwrap();
+        id
+    });
+    let mut host = common::boot_app(&mut me.cx.new_app(), &home);
+    host.update(|_, cx| goes_on(&home, cx));
+    let line = common::Line::to(&mut host);
+    let addr = EndpointAddr::from(SecretKey::generate().public());
+    let dial = line.dial();
+    me.cx.update(|_, cx| {
+        let open = move || std::future::ready(dial());
+        let remote = Remote::connect(addr.id.to_string(), office, open, cx);
+        remote::remember_host("Home".into(), addr, remote, cx);
+    });
+    for name in ["Office", "Lab"] {
+        me.goes_to_the_window_of("Default");
+        me.key("secondary-o");
+        me.types(name);
+        me.menu_of(name);
+        me.tries("Open in a new window");
+        me.is_taken_to(name);
+        me.goes_to_the_window_of("Default");
+        me.key("secondary-o");
+        me.types(name);
+        me.menu_of(name);
+        me.tries("Delete…");
+        me.press("Delete");
+        let windows = me.cx.clone();
+        me.comes_to(&format!("a window stays over {name}"), |_| {
+            windows.windows().len() == 1
+        });
+    }
+    me.sees("Nothing needs you");
+    host.quit();
+}
+
 /// What the system still shows.
 fn told(me: &Person) -> Vec<String> {
     let all = me.cx.delivered_system_notifications().into_iter();
