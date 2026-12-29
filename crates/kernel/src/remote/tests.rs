@@ -12,7 +12,7 @@ use detached_core::git::testutil::Sandbox;
 use detached_core::testutil;
 use detached_core::types::RepoInfo;
 use futures::channel::mpsc;
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use gpui::{Entity, Task, TestAppContext};
 
 use crate::activity::Activity;
@@ -1978,4 +1978,284 @@ fn streaming_chat_chunks_do_not_recapture_unchanged_subsystems(cx: &mut TestAppC
             council::Phase::Ended | council::Phase::Failed(_)
         )
     });
+}
+
+fn slow_pair(bytes_per_sec: usize, executor: gpui::BackgroundExecutor) -> (Pipe, Pipe) {
+    let (client, client_back) = Pipe::pair();
+    let (host_back, host) = Pipe::pair();
+    for (mut rx, mut tx) in [
+        (client_back.rx, host_back.tx),
+        (host_back.rx, client_back.tx),
+    ] {
+        let timer = executor.clone();
+        executor
+            .spawn(async move {
+                while let Some(frame) = rx.next().await {
+                    let ms = (frame.len() as u64 * 1000) / bytes_per_sec as u64;
+                    if ms > 0 {
+                        timer.timer(Duration::from_millis(ms)).await;
+                    }
+                    if tx.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+    }
+    (client, host)
+}
+
+fn boot_slow_host(
+    cx: &mut TestAppContext,
+) -> (
+    TestAppContext,
+    tempfile::TempDir,
+    ScopeId,
+    Entity<chat::Chat>,
+) {
+    use detached_core::adapters::{BLOCK, CLAUDE, Config};
+    use detached_core::sessions::MAIN;
+
+    let mut host = cx.new_app();
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    sb.commit(&repo, "README.md", "hi\n", "init");
+    let repo_str = repo.display().to_string();
+    sb.state.add_folder(None, repo_str.clone()).unwrap();
+    let fake = detached_core::testutil::claude::fake();
+    sb.state
+        .set_block(
+            BLOCK,
+            Config {
+                cli: [(CLAUDE.id.into(), fake.display().to_string())].into(),
+                codex: false,
+                ..Config::default()
+            },
+        )
+        .unwrap();
+    let Sandbox { dir, state } = sb;
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let local = host.read(|cx| Workspace::get(cx).local_id().clone());
+    manage(&host, Command::SetEnabled(true)).unwrap();
+    let fast_owner = device_pipe(&host, "owner");
+    let pairing = join(cx, &fast_owner, invite(&host)).unwrap();
+    manage(
+        &host,
+        Command::Approve {
+            knock: pairing.knock.id.clone(),
+        },
+    )
+    .unwrap();
+    cx.foreground_executor()
+        .block_test(pairing.wait(std::future::ready(true)))
+        .unwrap();
+    let chat = host.update(|cx| {
+        let c = chat::local(
+            local.workspace.clone(),
+            MAIN.into(),
+            repo_str,
+            0,
+            vec![],
+            cx,
+        );
+        assert!(c.update(cx, |c, cx| c.send("fake: say hi", cx)));
+        c
+    });
+    crate::wait_until(&mut host, |cx| {
+        !chat.read(cx).busy(cx)
+            && chat
+                .read(cx)
+                .current()
+                .is_some_and(|s| !s.read(cx).items.is_empty())
+    });
+    (host, dir, local, chat)
+}
+
+#[gpui::test]
+fn a_slow_link_carries_a_big_snapshot_and_a_large_prompt(cx: &mut TestAppContext) {
+    use detached_core::backend::{Part, Prompt};
+
+    use crate::calls::ChatAction;
+
+    let _client = crate::boot(cx);
+    let (mut host, _dir, local, chat) = boot_slow_host(cx);
+    let foreground = cx.foreground_executor().clone();
+    let chat_id = host.update(|cx| {
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            s.items
+                .push(crate::session::Item::Text("x".repeat(2 * 1024 * 1024)));
+            cx.notify();
+        });
+        chat.read(cx).id().to_owned()
+    });
+    cx.run_until_parked();
+
+    let bg = host.read(|cx| cx.background_executor().clone());
+    let (tx, mut rx) = mpsc::unbounded();
+    host.update(|cx| {
+        crate::spawn(cx, async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                cx.update(|cx| crate::calls::serve(cx, pipe, "owner".into()))
+                    .detach();
+            }
+        })
+        .detach();
+    });
+    let slow_owner = {
+        let bg = bg.clone();
+        move || {
+            let (client, server) = slow_pair(80 * 1024, bg.clone());
+            std::future::ready(
+                tx.unbounded_send(server)
+                    .map(|_| client)
+                    .map_err(|_| closed()),
+            )
+        }
+    };
+    let remote =
+        cx.update(|cx| Remote::connect("home".into(), local.workspace.clone(), slow_owner, cx));
+    for _ in 0..40 {
+        tick(cx, Duration::from_secs(1));
+        if cx.read(|cx| remote.read(cx).state() == &LinkState::Online) {
+            break;
+        }
+    }
+    cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+    for _ in 0..15 {
+        tick(cx, Duration::from_secs(1));
+    }
+    cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+
+    let prompt = Prompt {
+        text: "fake: say ok".into(),
+        parts: vec![Part::Image {
+            mime: "image/png".into(),
+            data: vec![0x5a; 5 * 1024 * 1024],
+        }],
+        ..Prompt::default()
+    };
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let mut send = cx
+        .read(|cx| {
+            scope.chat_action(
+                cx,
+                chat_id,
+                ChatAction::Prompt {
+                    receipt: "big-image".into(),
+                    prompt,
+                    waits: false,
+                },
+            )
+        })
+        .fuse();
+    let mut outcome = None;
+    for _ in 0..120 {
+        if let Some(done) = (&mut send).now_or_never() {
+            outcome = Some(done);
+            break;
+        }
+        tick(cx, Duration::from_secs(1));
+    }
+    assert!(matches!(outcome, Some(WriteOutcome::Confirmed(()))));
+
+    // An unpaired stranger still times out after OPEN_TIMEOUT.
+    let (mut client, server_pipe) = slow_pair(80 * 1024, bg);
+    let mut served = host
+        .read(|cx| crate::calls::serve(cx, server_pipe, "stranger".into()))
+        .fuse();
+    foreground
+        .block_test(client.tx.send(vec![b'a'; 1024 * 1024]))
+        .unwrap();
+    for _ in 0..6 {
+        tick(cx, Duration::from_secs(1));
+    }
+    assert!(served.now_or_never().is_some_and(|r| r.is_err()));
+
+    host.update(|cx| chat.update(cx, |c, cx| c.end(cx)));
+}
+
+#[gpui::test]
+fn a_slow_first_snapshot_page_gets_silence_not_dial(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    foreground.block_test(async {
+        assert!(matches!(
+            feed.recv().await.unwrap(),
+            Request::Subscribe { .. }
+        ));
+        feed.send(&Welcome::Version(Version::current()))
+            .await
+            .unwrap();
+    });
+    for _ in 0..6 {
+        tick(cx, Duration::from_secs(1));
+    }
+    foreground.block_test(async {
+        feed.send(&Frame {
+            ticket: ticket("slow-first", 1),
+            seq: 0,
+            body: Body::Snapshot(Box::new(snapshot("ok", 1, REPO))),
+            invalidations: BTreeSet::new(),
+            device_changes: Vec::new(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(feed.recv::<u64>().await.unwrap(), 0);
+    });
+    cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
+}
+
+#[gpui::test]
+fn unknown_invalidations_from_a_newer_host_do_not_drop_the_link(cx: &mut TestAppContext) {
+    let _client = crate::boot(cx);
+    let (remote, mut pipes) = mock(cx);
+    let foreground = cx.foreground_executor();
+    let mut feed = foreground.block_test(pipes.next()).unwrap();
+    foreground.block_test(welcome(
+        &mut feed,
+        &ticket("boot", 1),
+        snapshot("ok", 1, REPO),
+    ));
+    let reads = Rc::new(Cell::new(0));
+    let _held = cx.update(|cx| {
+        let scope = remote.read(cx).scope().clone();
+        let reads = reads.clone();
+        let watched = resource::named(
+            cx,
+            scope,
+            "turns".into(),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            vec![On::Turns],
+            move |_, _| {
+                reads.set(reads.get() + 1);
+                Task::ready(Ok(()))
+            },
+        );
+        Interest::new(watched, cx)
+    });
+    cx.run_until_parked();
+    let before = reads.get();
+
+    let frame = serde_json::json!({
+        "ticket": { "boot": "boot", "stream": 1 },
+        "seq": 1,
+        "body": "Pulse",
+        "invalidations": ["Turns", "FutureEvent", { "FutureArg": "x" }],
+    });
+    foreground.block_test(async {
+        feed.send(&frame).await.unwrap();
+        assert_eq!(feed.recv::<u64>().await.unwrap(), 1);
+    });
+    cx.run_until_parked();
+    assert_eq!(reads.get(), before + 1);
+    cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Online));
 }

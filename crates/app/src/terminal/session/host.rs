@@ -74,7 +74,7 @@ impl Session {
                             kernel::activity::say(words, true, cx);
                             shared::settled(cx);
                         });
-                        _ = this.update(cx, Session::exited);
+                        _ = this.update(cx, |s, cx| s.exited(true, cx));
                         return;
                     }
                 };
@@ -110,7 +110,7 @@ impl Session {
             if let Some(remote) = Remote::get(scope.id(), cx) {
                 cx.observe(&remote, |session: &mut Self, remote, cx| {
                     if *remote.read(cx).state() == LinkState::Refused(Access::Revoked) {
-                        session.exited(cx);
+                        session.exited(true, cx);
                     } else {
                         cx.notify();
                     }
@@ -428,7 +428,7 @@ fn apply_state(
         }
     }
     if state.exited {
-        s.exited(cx);
+        s.exited(true, cx);
     }
     if state.ready || state.exited || state.leader.is_some() {
         cx.notify();

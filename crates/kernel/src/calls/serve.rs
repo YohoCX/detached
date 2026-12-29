@@ -10,8 +10,8 @@ use super::council;
 use super::dispatch::{dispatch, dispatch_write};
 use super::pages;
 use super::{
-    Call, OPEN_TIMEOUT, Pipe, Reply, Request, Response, ScopeId, closed, decode, encode, invalid,
-    until_disconnect,
+    Call, MAX_FRAME, OPEN_TIMEOUT, Pipe, Reply, Request, Response, ScopeId, closed, decode, encode,
+    invalid, transfer_timeout, until_disconnect,
 };
 use crate::pty;
 use crate::remote::devices;
@@ -36,10 +36,19 @@ fn serve_peer(cx: &App, pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
 
 /// What a call begins with; one that this version does not know is refused in words.
 async fn opening(cx: &AsyncApp, pipe: &mut Pipe, peer: Option<&str>) -> Result<Option<Request>> {
-    let frame = within(cx, OPEN_TIMEOUT, async {
-        pipe.rx.next().await.ok_or_else(closed)
-    })
-    .await?;
+    let paired = match peer {
+        None => true,
+        Some(id) => {
+            devices::ready(cx).await?;
+            cx.update(|cx| devices::access(cx, id).is_ok())
+        }
+    };
+    let limit = if paired {
+        transfer_timeout(OPEN_TIMEOUT, MAX_FRAME)
+    } else {
+        OPEN_TIMEOUT
+    };
+    let frame = within(cx, limit, async { pipe.rx.next().await.ok_or_else(closed) }).await?;
     let error = match decode(&frame) {
         Ok(first) => return Ok(Some(first)),
         Err(error) => error,
@@ -90,9 +99,6 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         }
         Some(first) => first,
     };
-    if peer.is_some() {
-        devices::ready(cx).await?;
-    }
     let check = || cx.update(|cx| peer.as_deref().map_or(Ok(()), |id| devices::access(cx, id)));
     let first = match first {
         Request::Subscribe { workspace, version } => {

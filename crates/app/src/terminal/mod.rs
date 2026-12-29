@@ -93,12 +93,48 @@ fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mu
 }
 
 fn docked_session(id: u64, cx: &App) -> Option<&Entity<Session>> {
+    (id != 0).then_some(())?;
     cx.try_global::<Global_>()?
         .0
         .read(cx)
         .docked
         .iter()
         .find(|s| document_id(s, cx) == id || s.entity_id().as_u64() == id)
+}
+
+fn docked_doc<'a>(doc: &Doc, cx: &'a App) -> Option<&'a Entity<Session>> {
+    docked_doc_in(doc, None, cx)
+}
+
+fn docked_doc_in<'a>(
+    doc: &Doc,
+    scope: Option<&ScopeId>,
+    cx: &'a App,
+) -> Option<&'a Entity<Session>> {
+    let Doc::Terminal { id, .. } = doc else {
+        return None;
+    };
+    if let Some(s) = docked_session(*id, cx) {
+        return Some(s);
+    }
+    let shell = shared::shell_of(doc)?;
+    let w = Workspace::get(cx);
+    let target = if shell.is_local() {
+        w.local_id()
+    } else {
+        scope.unwrap_or_else(|| w.scope().id())
+    };
+    cx.try_global::<Global_>()?
+        .0
+        .read(cx)
+        .docked
+        .iter()
+        .find(|s| {
+            let s = s.read(cx);
+            !s.ended
+                && s.host_target()
+                    .is_some_and(|(sc, pty)| sc.id() == target && pty.same(&shell))
+        })
 }
 
 type Palette = std::sync::Arc<std::sync::Mutex<ghostty::Colors>>;
@@ -165,6 +201,7 @@ struct TerminalDocs;
 
 impl DocKind for TerminalDocs {
     fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
+        let existing = docked_doc(doc, cx).cloned();
         let shell = shared::shell_of(doc);
         let Doc::Terminal { id, cwd, .. } = doc else {
             unreachable!()
@@ -178,8 +215,8 @@ impl DocKind for TerminalDocs {
         let cwd = PathBuf::from(&*cwd);
         let lives =
             shell.filter(|s| !s.is_local() || Ptys::get(cx).keeps(&here.id().workspace, s.id));
-        let session = if let Some(s) = docked_session(*id, cx) {
-            Some(s.clone())
+        let session = if let Some(s) = existing {
+            Some(s)
         } else if let Some(shell) = lives {
             let scope = if shell.is_local() { here } else { scope };
             let session = Session::attach_hosted(cwd, scope, shell, cx).ok();
@@ -227,8 +264,8 @@ impl DocKind for TerminalDocs {
         if let Some(s) = view.and_then(|v| v.clone().downcast::<Session>().ok()) {
             return s.read(cx).tab_title(cx).into();
         }
-        if let Doc::Terminal { id, cwd, .. } = doc {
-            if let Some(s) = docked_session(*id, cx) {
+        if let Doc::Terminal { cwd, .. } = doc {
+            if let Some(s) = docked_doc(doc, cx) {
                 return s.read(cx).tab_title(cx).into();
             }
             if let Some(Work::Front(Some(name))) = told(doc, cx) {
@@ -240,10 +277,10 @@ impl DocKind for TerminalDocs {
     }
 
     fn tip(&self, doc: &Doc, cx: &App) -> Option<SharedString> {
-        let Doc::Terminal { id, cwd, .. } = doc else {
+        let Doc::Terminal { cwd, .. } = doc else {
             return None;
         };
-        let session = docked_session(*id, cx).map(|s| s.read(cx));
+        let session = docked_doc(doc, cx).map(|s| s.read(cx));
         let path = session
             .as_ref()
             .map(|s| s.cwd.display().to_string())
@@ -260,10 +297,7 @@ impl DocKind for TerminalDocs {
     }
 
     fn badge(&self, doc: &Doc, cx: &App) -> Option<AnyElement> {
-        let Doc::Terminal { id, .. } = doc else {
-            return None;
-        };
-        let session = docked_session(*id, cx)?.read(cx);
+        let session = docked_doc(doc, cx)?.read(cx);
         let mission_machine = &Workspace::get(cx).scope().id().machine;
         let term_machine = session
             .host_target()
@@ -319,10 +353,7 @@ impl DocKind for TerminalDocs {
     fn running(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
         let mounted = view
             .and_then(|v| v.clone().downcast::<Session>().ok())
-            .or_else(|| match doc {
-                Doc::Terminal { id, .. } => docked_session(*id, cx).cloned(),
-                _ => None,
-            });
+            .or_else(|| docked_doc(doc, cx).cloned());
         let work = match mounted {
             Some(s) => s.read(cx).work(),
             // Not drawn since the app began.

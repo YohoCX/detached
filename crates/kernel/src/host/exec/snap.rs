@@ -26,7 +26,7 @@ pub struct Snap {
     pub council_disk: Option<CouncilDisk>,
     pub env: Option<Env>,
     pub core: Option<Arc<AppState>>,
-    /// Whether this run may ask a forge; one that may not says `Need::Forge`.
+    /// Whether this run may ask a server; one that may not says `Need::Server`.
     pub asks: bool,
     pub workspace: Option<String>,
     pub allow_plugins: bool,
@@ -210,5 +210,5 @@ pub enum Need {
     Docs(String),
     Processes(String),
     Agents,
-    Forge,
+    Server,
 }

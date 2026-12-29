@@ -351,6 +351,31 @@ pub fn confirm_restart(
     );
 }
 
+/// Like `confirm_restart`, when a service manager stops the app itself.
+pub(crate) fn confirm_host_restart(
+    run: impl FnOnce(&mut Window, &mut App) -> Task<bool> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let tabs = unsaved_tabs(cx);
+    let discard = tabs.clone();
+    panes::confirm_unsaved(
+        tabs,
+        move |discarded, w, cx| {
+            let done = run(w, cx);
+            kernel::spawn(cx, async move |cx| {
+                if done.await && discarded {
+                    let tasks = cx.update(|cx| discard_tabs(&discard, cx));
+                    futures::future::join_all(tasks).await;
+                }
+            })
+            .detach();
+        },
+        window,
+        cx,
+    );
+}
+
 /// The other window that has the tab.
 fn elsewhere(tab: &Entity<DocTab>, window: &Window, cx: &App) -> Option<AnyWindowHandle> {
     let mut all = every::<Layouts>(cx);
