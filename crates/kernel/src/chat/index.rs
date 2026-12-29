@@ -24,6 +24,7 @@ struct Index {
     real_cwds: HashMap<String, PathBuf>,
     revision: u64,
     history: u64,
+    failed: bool,
     pending: Option<Task<()>>,
     /// Runs once the index has the last change.
     waiting: Vec<Then>,
@@ -96,8 +97,12 @@ fn update_index(
                     index.all = Some(all);
                     index.real_cwds = real_cwds;
                     index.history = index.history.max(history);
+                    index.failed = false;
                 }
                 Err(e) => {
+                    let index = cx.default_global::<Index>();
+                    index.failed = true;
+                    index.history = index.history.max(history);
                     crate::activity::say(format!("Could not save the chat's place: {e}"), true, cx);
                 }
             }
@@ -116,6 +121,12 @@ fn update_index(
 
 pub(super) fn index(cx: &App) -> Option<&BTreeMap<String, Entry>> {
     cx.try_global::<Index>()?.all.as_ref()
+}
+
+/// Whether the local chat index finished its first read.
+pub fn indexed(cx: &App) -> bool {
+    cx.try_global::<Index>()
+        .is_some_and(|i| i.all.is_some() || i.failed)
 }
 
 /// Ownership recorded in the local index, when the conversation has an entry.
@@ -392,7 +403,9 @@ pub fn when_indexed(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
         .try_global::<session::HistoryRevision>()
         .map_or(0, |h| h.0);
     let index = cx.default_global::<Index>();
-    if index.all.is_some() && index.pending.is_none() && index.history >= history {
+    if index.pending.is_none()
+        && ((index.all.is_some() && index.history >= history) || index.failed)
+    {
         then(cx);
     } else {
         index.waiting.push(Box::new(then));

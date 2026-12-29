@@ -29,6 +29,7 @@ use crate::council::live;
 use crate::inbox::{self, DETACHED};
 use crate::invalidate;
 use crate::resource::On;
+use crate::settings::Settings;
 use crate::{blocking, workset};
 
 /// How soon a task that waits for memory, a limit or the owner's edits is looked at again.
@@ -181,21 +182,27 @@ pub(super) fn report(
 
 /// Goes on with every list after a start of the app.
 pub(crate) fn recover(cx: &mut App) {
-    let core = crate::core(cx).clone();
-    let found = blocking::run(cx, move || {
-        let stopped = tasks::stop_old_plans(&core);
-        let mut owners = vec![];
-        for ws in core.get_settings().workspaces {
-            for (id, list) in tasks::all(&core, &ws.id).unwrap_or_default() {
-                let open = |t: &Entry| matches!(t.state, TaskState::Now | TaskState::Next);
-                if !list.over.is_empty() || list.tasks.iter().any(open) {
-                    owners.push((ws.id.clone(), id));
-                }
-            }
-        }
-        (stopped, owners)
-    });
     crate::spawn(cx, async move |cx| {
+        Settings::when_ready(cx).await;
+        let (core, broken) = cx.update(|cx| (crate::core(cx).clone(), work::settings_broken(cx)));
+        let found = cx.update(|cx| {
+            blocking::run(cx, move || {
+                let stopped = tasks::stop_old_plans(&core);
+                let mut owners = vec![];
+                if !broken {
+                    for ws in core.get_settings().workspaces {
+                        for (id, list) in tasks::all(&core, &ws.id).unwrap_or_default() {
+                            let open =
+                                |t: &Entry| matches!(t.state, TaskState::Now | TaskState::Next);
+                            if !list.over.is_empty() || list.tasks.iter().any(open) {
+                                owners.push((ws.id.clone(), id));
+                            }
+                        }
+                    }
+                }
+                (stopped, owners)
+            })
+        });
         let (stopped, owners) = found.await;
         cx.update(|cx| {
             for plan in stopped {

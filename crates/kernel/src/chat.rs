@@ -42,8 +42,8 @@ pub use prepare::{Held, Preparing};
 pub use queue::gone;
 
 pub use index::{
-    archived_at, archived_at_cached, entry_title, history_owned, owned_by, placed, restore,
-    title_of, when_indexed,
+    archived_at, archived_at_cached, entry_title, history_owned, indexed, owned_by, placed,
+    restore, title_of, when_indexed,
 };
 pub(crate) use index::{context_of, init, number_of};
 pub use registry::{

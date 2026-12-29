@@ -914,3 +914,109 @@ fn a_plan_that_ran_at_the_update_stops_in_the_list_and_its_lead_hears_of_it(
     m.until(2, TaskState::Done, cx);
     assert!(m.has("w.txt"));
 }
+
+#[gpui::test]
+fn recover_waits_for_settings_and_skips_broken_settings(cx: &mut TestAppContext) {
+    use std::sync::mpsc;
+
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks;
+    use detached_core::settings::{Settings as CoreSettings, WorkLimit};
+
+    let m = mission("true", cx);
+    m.edit(Edit::pause(true), cx);
+    m.track(
+        json!({"items": [item("Work", "a.txt", "write a.txt a; commit a; report-step Done")]}),
+        cx,
+    );
+    assert_eq!(m.task(1).state, TaskState::Next);
+
+    WorkLimit::None.save(&m.f.core).unwrap();
+    tasks::change(&m.f.core, &m.owner.0, &m.owner.1, |list| {
+        list.paused = false;
+        Ok(())
+    })
+    .unwrap();
+
+    // Hold all blocking threads so settings::init's load waits behind a gate after recover().
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let mut releases = Vec::new();
+    for _ in 0..blocking::THREADS {
+        let entered = entered_tx.clone();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        releases.push(go_tx);
+        cx.update(|cx| {
+            blocking::run(cx, move || {
+                _ = entered.send(());
+                _ = go_rx.recv();
+            })
+            .detach();
+        });
+    }
+    for _ in 0..blocking::THREADS {
+        entered_rx.recv().unwrap();
+    }
+
+    let (mid_entered_tx, mid_entered_rx) = mpsc::channel();
+    let (mid_go_tx, mid_go_rx) = mpsc::channel::<()>();
+    cx.update(|cx| {
+        recover(cx);
+        blocking::run(cx, move || {
+            _ = mid_entered_tx.send(());
+            _ = mid_go_rx.recv();
+        })
+        .detach();
+        crate::settings::init(cx);
+    });
+    drop(releases.pop());
+    mid_entered_rx.recv().unwrap();
+    cx.run_until_parked();
+    drop(mid_go_tx);
+    releases.clear();
+
+    wait_until(cx, |cx| {
+        crate::settings::loaded(cx)
+            && (m.task(1).state == TaskState::Done || m.task(1).why.is_some())
+            && plans(cx).passes.is_empty()
+            && !any(cx)
+    });
+    assert_eq!(m.task(1).state, TaskState::Next);
+    assert!(!m.has("a.txt"));
+
+    m.f.core
+        .change_block(BLOCK, |c: &mut Config| c.council = CouncilStart::Free)
+        .unwrap();
+    tasks::change(&m.f.core, &m.owner.0, &m.owner.1, |list| {
+        list.tasks[0].why = None;
+        Ok(())
+    })
+    .unwrap();
+    let file = m.f.core.config_dir.join("settings.json");
+    let mut raw: serde_json::Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    raw.insert(marks::BLOCK.into(), json!("broken"));
+    std::fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let broken = CoreSettings::load(&m.f.core.config_dir);
+    assert!(broken.invalid::<marks::Council>(marks::BLOCK));
+    let core = Arc::new(AppState::new(
+        m.f.core.config_dir.clone(),
+        broken,
+        m.f.core.env(),
+        m.f.core.tokens.clone(),
+    ));
+    let mut fresh = cx.new_app();
+    fresh.update(|cx| crate::init(core, cx));
+    wait_until(&mut fresh, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx) && blocking::idle(cx)
+    });
+    fresh.run_until_parked();
+    wait_until(&mut fresh, |cx| {
+        plans(cx).passes.is_empty() && !any(cx) && blocking::idle(cx)
+    });
+    fresh.run_until_parked();
+    wait_until(&mut fresh, |cx| {
+        plans(cx).passes.is_empty() && !any(cx) && blocking::idle(cx)
+    });
+    assert_eq!(m.task(1).state, TaskState::Next);
+    assert!(!m.has("a.txt"));
+}

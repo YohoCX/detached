@@ -192,3 +192,28 @@ fn themes_are_walked_with_arrows() {
         !names.any(|name| l.has_keyboard(name))
     });
 }
+
+#[test]
+fn a_broken_own_theme_tells_its_fault_after_a_restart() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let themes = sb.state.config_dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let theme = r##"{"name": "My theme", "light": {"primary": "#ff0000"}, "dark": {"primary": "#ff0000"}}"##;
+        std::fs::write(themes.join("my-theme.json"), theme).unwrap();
+    });
+    let file = me.sb.state.config_dir.join("themes/my-theme.json");
+    me.key("secondary-,");
+    me.press("My theme");
+    let cx = me.cx.clone();
+    me.comes_to("the theme does not show", |_| {
+        cx.read(|cx| kit::colors(cx).pri) == rgb(0xff0000).into()
+    });
+    let next = me.closes();
+    std::fs::write(&file, r#"{ "name": "My theme", }"#).unwrap();
+    me.opens(next);
+    me.sees("Theme My theme not loaded");
+    let look = me.stands_still();
+    assert!(look.says("themes/my-theme.json"), "{}", look.describe());
+    assert!(!look.says("there is no theme named"), "{}", look.describe());
+}
