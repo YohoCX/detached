@@ -86,9 +86,13 @@ pub(super) fn build_report(items: Vec<TurnItem>, pricing: &Pricing) -> Report {
                 provider: item.provider.clone(),
                 repo: (!item.repo_key.is_empty()).then(|| item.repo_label.clone()),
                 cwd: item.cwd.clone(),
+                workspace: item.workspace.clone(),
                 last_at_ms: item.finished_at_ms,
                 totals: Totals::default(),
             });
+        if session.workspace.is_none() {
+            session.workspace.clone_from(&item.workspace);
+        }
         session.last_at_ms = session.last_at_ms.max(item.finished_at_ms);
         add(&mut session.totals);
     }
@@ -139,6 +143,9 @@ fn merge_legacy(dst: &mut Report, src: &Report) {
     merge_rows(&mut dst.by_mission, &src.by_mission);
     for row in &src.by_session {
         if let Some(existing) = dst.by_session.iter_mut().find(|s| s.id == row.id) {
+            if existing.workspace.is_none() {
+                existing.workspace.clone_from(&row.workspace);
+            }
             existing.last_at_ms = existing.last_at_ms.max(row.last_at_ms);
             existing.totals.merge_from(&row.totals);
         } else {

@@ -24,6 +24,31 @@ fn the_menu_stays_as_one_arranged_it() {
     me.sees_over("Usage", "Machines");
 }
 
+#[gpui_kit::test]
+fn customizing_the_menu_keeps_alt_arrows_from_switching_missions() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        crate::past::mission(sb, "api");
+        crate::past::mission(sb, "web");
+    });
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    me.press("More");
+    me.press("Customize menu");
+    me.sees("Done");
+    for key in ["alt-down", "alt-up"] {
+        me.key(key);
+        let look = me.stands_still();
+        assert!(look.says("Nothing needs you"), "{key}{}", look.describe());
+        assert_eq!(look.buttons("Done"), 1, "{key}{}", look.describe());
+    }
+    me.press_by("Machines", "Move to More");
+    me.key("alt-down");
+    let look = me.stands_still();
+    assert!(look.says("Nothing needs you"), "{}", look.describe());
+    assert_eq!(look.buttons("Done"), 1, "{}", look.describe());
+    me.press("Done");
+}
+
 everywhere!(what_went_wrong_is_in_the_log, |place| {
     let me = &mut Person::at(place, |sb| {
         let api = common::pushed(sb, "api");

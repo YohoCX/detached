@@ -1238,3 +1238,91 @@ everywhere!(merged_worktrees_show_after_fetch_without_pulling, |place| {
     me.sees("2 worktrees are merged and clean");
     me.sees("1 to pull");
 });
+
+everywhere!(
+    stopping_a_bulk_fetch_or_prune_stops_the_whole_batch,
+    |place| {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let me = &mut Person::at(place, |sb| {
+            let url = format!("http://{}/repo.git", silent.local_addr().unwrap());
+            for name in ["r1", "r2", "r3", "r4", "r5", "r6"] {
+                let repo = common::repo(sb, name);
+                sb.git(&repo, &["remote", "add", "origin", &url]);
+                sb.git(&repo, &["config", "remote.origin.proxy", ""]);
+            }
+        });
+        me.goes_to("Repositories");
+        me.sees("r6");
+
+        me.press("Fetch");
+        me.sees("Fetching 0 of 6");
+        me.press("Stop");
+        me.sees("Fetched 0 of 6 repositories, 6 stopped");
+        me.sees_no("Fetching");
+        me.sees_no("Stop");
+
+        me.press_by("Add", "More");
+        me.press("Forget branches gone from the servers");
+        me.sees("Prune r");
+        me.press("Stop");
+        me.sees("Pruned 0 of 6 repositories, 6 stopped");
+        me.sees_no("Stop");
+    }
+);
+
+everywhere!(
+    repository_page_shows_no_branch_only_when_detached,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let detached = common::pushed(sb, "detached");
+            sb.git(&detached, &["checkout", "-q", "--detach"]);
+        });
+        me.goes_to("Repositories");
+        me.press("api");
+        me.sees("main");
+
+        let api = me
+            .cx
+            .read(|cx| Workspace::get(cx).current().unwrap().to_owned());
+        me.cx.update(|_, cx| {
+            kernel::repo::Repo::update(cx, &api, |r, cx| {
+                r.status = None;
+                cx.notify();
+            });
+        });
+        me.comes_to("main stayed after clearing status", |l| {
+            l.buttons("main") == 0
+        });
+        let look = me.stands_still();
+        assert!(!look.says("No branch"), "{}", look.describe());
+
+        let there = |me: &mut Person, does: &mut dyn FnMut(&mut Person)| match place {
+            Place::OtherMachine => me.over_there(does),
+            _ => does(me),
+        };
+        let mut git = me.sb.path("no-git");
+        let mut swap = |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                let env = &mut kernel::core(cx).env.write().unwrap().git;
+                std::mem::swap(env, &mut git);
+            });
+        };
+        there(me, &mut |me| {
+            swap(me);
+            me.cx
+                .update(|_, cx| kernel::invalidate::status(cx, &api).detach());
+            common::settle(&me.cx);
+        });
+        me.sees("Try again");
+        let look = me.stands_still();
+        assert!(!look.says("No branch"), "{}", look.describe());
+        there(me, &mut swap);
+        me.press("Try again");
+        me.sees("main");
+
+        me.goes_to("Repositories");
+        me.press("detached");
+        me.sees("No branch");
+    }
+);

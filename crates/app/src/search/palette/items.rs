@@ -468,7 +468,7 @@ impl Palette {
                 crate::shell::enter_session(window, cx);
                 chat.open(cx);
             }
-            Item::Waiting(_, entry) => waiting::open(&entry, cx),
+            Item::Waiting(_, entry) => waiting::open(&entry, Some(window), cx),
             Item::Mr { repo, number, .. } => dock::show_mr(repo, number, window, cx),
             Item::Branch { repo, target, .. } => {
                 repos::checkout(cx, &repo, target).detach();

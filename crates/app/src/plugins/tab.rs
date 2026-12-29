@@ -622,6 +622,8 @@ impl View {
             .as_ref()
             .filter(|_| action.needs_row())
             .map(|row| row_label(row, &tab.columns));
+        let title = action.title.clone();
+        let since = crate::window::Since::now(window, cx);
         let tab = self.target(p);
         let id = id.to_owned();
         let scope = self.scope.clone();
@@ -631,16 +633,28 @@ impl View {
             let result = async {
                 let preview = prep.await?;
                 let agreed = view
-                    .update_in(cx, |_, window, cx| {
-                        super::agreed(&preview, target, window, cx)
+                    .update_in(cx, |v, window, cx| {
+                        let stay = since.here(window, cx)
+                            && v.shown(cx)
+                            && !v.readonly
+                            && v.cwd() == tab.cwd;
+                        stay.then(|| super::agreed(&preview, target, window, cx))
                     })
-                    .map_err(|_| Error::Cancelled)?;
+                    .ok()
+                    .flatten();
+                let Some(agreed) = agreed else {
+                    _ = cx.update(|_, cx| {
+                        kernel::activity::say(format!("{title} was not run"), false, cx);
+                    });
+                    return Err(Error::Cancelled);
+                };
                 if !agreed.await {
                     return Ok(());
                 }
                 let task = view
                     .update(cx, |v, cx| {
-                        if v.readonly {
+                        if v.readonly || v.cwd() != tab.cwd {
+                            kernel::activity::say(format!("{title} was not run"), false, cx);
                             return Err(Error::Cancelled);
                         }
                         Ok(scope.run_plugin_action(cx, tab, id, row, preview))

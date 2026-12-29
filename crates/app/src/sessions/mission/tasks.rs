@@ -3,9 +3,8 @@
 use detached_core::sessions::tasks::{Edit, List, State, Stuck, Task};
 use detached_core::settings::WorkLimit;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global,
-    IntoElement, ParentElement, Pixels, ScrollHandle, Styled, Subscription, WeakEntity, Window,
-    div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement,
+    ParentElement, Pixels, ScrollHandle, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use kernel::calls::{Scope, ScopeId};
 use kernel::resource::Interest;
@@ -57,18 +56,9 @@ impl Writing {
     }
 }
 
-/// The task of a mission whose answer is written as soon as that mission shows.
-struct Answers(ScopeId, String, u32);
-
-impl Global for Answers {}
-
-pub(crate) fn answer(scope: ScopeId, mission: String, task: u32, cx: &mut App) {
-    cx.set_global(Answers(scope, mission, task));
-}
-
 pub(super) struct Tasks {
-    of: ScopeId,
-    mission: String,
+    pub(super) of: ScopeId,
+    pub(super) mission: String,
     all: Interest<All>,
     _settings: Option<Subscription>,
     field: Option<Writing>,
@@ -175,12 +165,12 @@ impl Tasks {
         cx.notify();
     }
 
-    /// The task to answer that was asked for from elsewhere.
-    pub fn asked(&self, cx: &mut App) -> Option<u32> {
-        let Answers(of, mission, task) = cx.try_global()?;
-        let task = (*of == self.of && *mission == self.mission).then_some(*task)?;
-        cx.remove_global::<Answers>();
-        Some(task)
+    pub fn waiting(&self, id: u32, cx: &App) -> Option<bool> {
+        Some(
+            self.list(cx)?
+                .task(id)
+                .is_some_and(|t| t.state == State::Waiting),
+        )
     }
 
     /// Words begun for the same target stay.

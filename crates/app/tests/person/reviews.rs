@@ -671,23 +671,32 @@ everywhere!(a_branch_that_can_have_no_request_says_why, |place| {
 everywhere!(
     a_busy_github_repository_finds_my_requests_and_tells_when_the_list_is_cut,
     |place| {
-        let (me, _forge, _) = &mut servers(place, |seed| {
-            let mrs = &mut seed.projects[1].mrs;
-            let mut mine = mrs[0].clone();
-            (mine.number, mine.title, mine.author) = (1, "My old request".into(), "TESTER".into());
-            mrs.clear();
-            mrs.push(mine.clone());
-            for n in 2..=61 {
-                let mut other = mine.clone();
-                (other.number, other.title, other.author) =
-                    (n, format!("Other {n}"), "maria".into());
-                other.source_branch = format!("other-{n}");
-                mrs.push(other);
+        let (me, forge, _) = &mut servers(place, |seed| {
+            for (idx, who) in [(0, "tester"), (1, "TESTER")] {
+                let mrs = &mut seed.projects[idx].mrs;
+                let mut mine = mrs[0].clone();
+                (mine.number, mine.title, mine.author) = (1, "My old request".into(), who.into());
+                mrs.clear();
+                mrs.push(mine.clone());
+                for n in 2..=61 {
+                    let mut other = mine.clone();
+                    (other.number, other.title, other.author) =
+                        (n, format!("Other {n}"), "maria".into());
+                    other.source_branch = format!("other-{n}");
+                    mrs.push(other);
+                }
             }
         });
         me.goes_to("More");
         me.goes_to("Merge requests");
         me.sees("The 50 changed last");
+        me.goes_into("Search merge requests");
+        me.types("My old request");
+        me.sees("Only the 50 changed last were searched.");
+        me.press("Open on the web");
+        let gh_web = format!("{}/ghe/owner/app/pulls", forge.url());
+        common::wait_until(&mut me.cx, |cx| cx.opened_url().as_ref() == Some(&gh_web));
+        me.press("Clear search");
         me.press("State");
         me.press("Mine");
         me.sees("My old request");
@@ -695,6 +704,24 @@ everywhere!(
         me.press("State");
         me.press("All states");
         me.sees("The 50 changed last");
+
+        me.press("github");
+        me.press("gitlab");
+        me.press("State");
+        me.press("Open");
+        me.sees("The 50 changed last");
+        me.goes_into("Search merge requests");
+        me.types("My old request");
+        me.sees("Only the 50 changed last were searched.");
+        me.press("Open on the web");
+        let gl_web = format!("{}/gitlab/group/app/-/merge_requests", forge.url());
+        common::wait_until(&mut me.cx, |cx| cx.opened_url().as_ref() == Some(&gl_web));
+        me.press("Clear search");
+        me.sees("Other 61");
+        me.press("State");
+        me.press("Mine");
+        me.sees("My old request");
+        me.sees_no("The 50 changed last");
     }
 );
 

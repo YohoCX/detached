@@ -11,10 +11,11 @@ pub use detached_core::types::CheckoutTarget;
 pub(crate) use super::branches::{
     Chosen, all_names, branch_button, branch_pick, land, lands, remote_names, short_names,
 };
-pub(crate) use super::list::{behind, open_add};
+pub(crate) use super::list::{behind, open_add, open_add_or};
 pub use super::picker::{RepoScope, apply_repo_scope, repo_controls, repo_menu};
 pub(crate) use super::places::ready_workspace;
 pub use super::repository::{RepoTab, open, open_tab, register_tab, shown};
+pub(crate) use super::sync::stop_sync;
 
 use super::sync::{Kind, pull_button, sync_one};
 use super::{Selection, State, places};

@@ -334,9 +334,14 @@ pub(crate) fn history(bytes: &[u8], read_only: bool) -> Option<Vec<Update>> {
             }))
         .then(Vec::new);
     };
-    // A compaction boundary has no parent; the bound keeps a cycle from looping.
+    let boundary =
+        |l: &&Value| read_only && l["type"] == "system" && l["subtype"] == "compact_boundary";
+    // A compaction boundary has no parent; read-only follows logicalParentUuid past it.
     let chain = std::iter::successors(Some(leaf), |l| {
-        by_id.get(l["parentUuid"].as_str()?).copied()
+        let parent = l["parentUuid"]
+            .as_str()
+            .or_else(|| read_only.then(|| l["logicalParentUuid"].as_str()).flatten())?;
+        by_id.get(parent).copied()
     });
     let chain: Vec<&Value> = chain.take(lines.len()).collect();
     let ids: HashSet<&str> = chain.iter().filter_map(|l| l["uuid"].as_str()).collect();
@@ -354,10 +359,15 @@ pub(crate) fn history(bytes: &[u8], read_only: bool) -> Option<Vec<Update>> {
     let shown = lines
         .iter()
         .filter(kept)
-        .filter(message)
+        .filter(|l| message(l) || boundary(l))
         .filter(|l| l["isMeta"] != true && l["isCompactSummary"] != true);
     let mut model = None;
     for l in shown {
+        if boundary(&l) {
+            out.extend(model.take().map(past_turn));
+            out.push(Update::Note("The conversation was compacted here".into()));
+            continue;
+        }
         let from = out.len();
         updates(l, &mut names, &mut out, read_only);
         if out[from..].iter().any(|u| matches!(u, Update::User(_)))

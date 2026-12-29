@@ -110,12 +110,9 @@ impl Page {
                     .on_click(cx.listener(move |page, _, _, cx| page.test_mcp(p.clone(), cx))),
             );
         }
-        if !broken {
-            let p = p.clone();
-            acts.push(
-                of("logs", "Log").on_click(move |_, w, cx| super::super::open_logs(&p, w, cx)),
-            );
-        }
+        let plugin = p.clone();
+        let logs = of("logs", "Log");
+        acts.push(logs.on_click(move |_, w, cx| super::super::open_logs(&plugin, w, cx)));
         if self.scope.id().is_local() {
             let dir = p.dir.clone();
             acts.push(
@@ -186,14 +183,10 @@ impl Page {
         let of = (p.scope.clone(), p.manifest.id.clone());
         let open = self.open.contains(&of);
         let here = |scope: &Scope, id: &str| scope == &p.scope && id == p.manifest.id;
-        let update = update.filter(|_| !matches!(p.state, State::Broken(_)));
-        let warning = (!matches!(p.state, State::Broken(_)))
-            .then(|| p.manifest.tracker_warning())
-            .flatten();
-        let theme_note = (!matches!(p.state, State::Broken(_))
-            && p.scope != Scope::Global
-            && !p.manifest.themes.is_empty())
-        .then_some("Its themes show when it is installed for every workspace");
+        let broken = matches!(p.state, State::Broken(_));
+        let warning = (!broken).then(|| p.manifest.tracker_warning()).flatten();
+        let theme_note = (!broken && p.scope != Scope::Global && !p.manifest.themes.is_empty())
+            .then_some("Its themes show when it is installed for every workspace");
         let (line, tone) = state(p, update);
         let title = plugin_title(p);
         let look = (p.state == State::Consent).then(|| {
@@ -232,8 +225,9 @@ impl Page {
             .says(id("state"), line)
             .tone(tone)
             .when_some(update, |r, next| {
+                let label = if broken { "Install again" } else { "Update" };
                 let change = Change::UpdateCatalog(p.clone(), next.version.clone());
-                r.control(self.act(id("catalog_update"), "Update", change, cx).main())
+                r.control(self.act(id("catalog_update"), label, change, cx).main())
             })
             .when_some(look, Setting::control)
             .control(more)

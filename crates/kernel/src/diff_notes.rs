@@ -105,8 +105,7 @@ impl Review {
         ui_state::set(&self.key, notes, cx);
     }
 
-    pub fn prompt(&self, cx: &App) -> Option<String> {
-        let notes = self.notes(cx);
+    pub fn prompt_for(notes: &[Note]) -> Option<String> {
         if notes.is_empty() {
             return None;
         }
@@ -124,6 +123,10 @@ impl Review {
             );
         }
         Some(prompt)
+    }
+
+    pub fn prompt(&self, cx: &App) -> Option<String> {
+        Self::prompt_for(&self.notes(cx))
     }
 }
 

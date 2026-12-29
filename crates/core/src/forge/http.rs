@@ -316,10 +316,7 @@ impl Api {
                     .and_then(|l| l.split(',').find(|p| p.contains("rel=\"next\"")))
                     .and_then(|p| p.split(';').next())
                     .map(|u| u.trim().trim_matches(['<', '>']).to_string())
-                    .filter(|u| {
-                        u.strip_prefix(&self.base)
-                            .is_some_and(|r| r.starts_with('/'))
-                    })
+                    .filter(|u| same_base(u, &self.base))
             } else {
                 let sep = if first.contains('?') { '&' } else { '?' };
                 r.header("x-next-page")
@@ -552,6 +549,21 @@ pub(super) fn optional<T>(r: Result<T>) -> Result<Option<T>> {
     }
 }
 
+fn same_base(url: &str, base: &str) -> bool {
+    fn split(s: &str) -> Option<(&str, &str)> {
+        let rest = s.find("://")? + 3;
+        let slash = s[rest..].find('/').map_or(s.len(), |i| rest + i);
+        Some((&s[..slash], &s[slash..]))
+    }
+    let (Some((u_origin, u_path)), Some((b_origin, b_path))) = (split(url), split(base)) else {
+        return false;
+    };
+    u_origin.eq_ignore_ascii_case(b_origin)
+        && u_path
+            .strip_prefix(b_path)
+            .is_some_and(|r| r.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,6 +684,63 @@ mod tests {
         drop(cache);
         done.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(addr);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn github_link_pagination_matches_scheme_and_host_case_insensitively() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let base = "https://GHE.Corp.com/api/v3";
+        assert!(same_base(
+            "https://ghe.corp.com/api/v3/repos/o/r/comments?page=2",
+            base
+        ));
+        assert!(same_base("HTTPS://GHE.CORP.COM/api/v3/repos", base));
+        assert!(!same_base("https://ghe.corp.com/api/v3x/elsewhere", base));
+        assert!(!same_base("http://ghe.corp.com/api/v3/repos", base));
+        assert!(!same_base("https://other.corp.com/api/v3/repos", base));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for page in 1..=2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    line.clear();
+                }
+                let link = if page == 1 {
+                    format!("Link: <http://{addr}/ghe/api/v3/items?page=2>; rel=\"next\"\r\n")
+                } else {
+                    String::new()
+                };
+                let body = format!("[{page}]");
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{link}\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let account = Account {
+            id: "a".into(),
+            provider: Provider::GithubEnterprise,
+            base_url: format!("HTTP://127.0.0.1:{}/ghe", addr.port()),
+            username: "me".into(),
+            label: "GHE".into(),
+        };
+        let api = Api::new(
+            account,
+            "tok".into(),
+            Arc::new(super::super::Cache::default()),
+        );
+        let got = api.list("/items", None, 10).unwrap();
+        assert_eq!(got, [serde_json::json!(1), serde_json::json!(2)]);
         server.join().unwrap();
     }
 }

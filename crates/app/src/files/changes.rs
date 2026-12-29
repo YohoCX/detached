@@ -13,6 +13,7 @@ use crate::panel;
 use crate::util::{Status, base_name, dir_name, status_of, tone, word};
 use kernel::calls::{Scope, ScopeId};
 use kernel::doc::{Doc, Location};
+use kernel::repo::Repo;
 use kernel::resource::{self, On, Policy, Resource};
 use kernel::workspace::Workspace;
 use kit::controls::{Menu, item, menu};
@@ -127,6 +128,29 @@ pub(crate) fn changed_row(id: impl Into<ElementId>, change: &FileChange) -> List
         })
 }
 
+/// Path to ask `git log` for: an uncommitted rename has no commits at its new path yet.
+pub(crate) fn history_path(
+    repo: &str,
+    path: &str,
+    worktree: bool,
+    orig: Option<&str>,
+    cx: &App,
+) -> String {
+    if worktree {
+        if let Some(from) = Repo::get(cx, repo)
+            .and_then(|r| r.status())
+            .and_then(|s| s.changes.iter().find(|c| c.path == path))
+            .and_then(|c| c.orig_path.as_deref())
+        {
+            return from.to_owned();
+        }
+        if let Some(from) = orig {
+            return from.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
 /// What can be done with a changed file; `text` has the diff's keyboard when it is in sight.
 pub(crate) fn changed_menu(
     doc: &DiffDoc,
@@ -149,8 +173,12 @@ pub(crate) fn changed_menu(
         act_item("find.here", "Find in the diff", cx)
             .on_click(move |window, cx| kit::find::open_at(text.clone(), window, cx))
     });
+    let orig = (doc.left == Side::Head)
+        .then_some(doc.orig_path.as_deref())
+        .flatten();
+    let history = history_path(&doc.repo, &doc.path, doc.right == Side::Worktree, orig, cx);
     let all = find.into_iter().fold(menu().item(edit), Menu::item);
-    let all = all.item(history_item(&doc.repo, &doc.path)).line();
+    let all = all.item(history_item(&doc.repo, &history)).line();
     let full = crate::util::checkout_path(&doc.repo, &doc.path);
     let reveal = !deleted && doc.right == Side::Worktree;
     path_items(all, Some(&doc.path), &full, reveal, cx)
