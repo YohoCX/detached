@@ -78,6 +78,8 @@ pub struct JiraView {
     pub(super) source: Option<TrackerSource>,
     pub(super) mode: ViewMode,
     jql_input: Entity<FieldState>,
+    /// The tracker for which the fields are filled in.
+    typed_for: Option<TrackerSource>,
     pub(super) active_jql: String,
     pub(super) page_offset: u32,
     pub(super) cursor: Option<String>,
@@ -126,6 +128,7 @@ impl JiraView {
             source: None,
             mode,
             jql_input,
+            typed_for: None,
             active_jql: Self::default_query_for(None),
             page_offset: 0,
             cursor: None,
@@ -223,7 +226,12 @@ impl JiraView {
             self.source = sources.first().map(|info| info.source.clone());
         }
         let source_changed = self.source != prev_source;
-        if source_changed && (self.active_jql == DEFAULT_JQL || self.active_jql.is_empty()) {
+        let left = source_changed && prev_source.is_some();
+        if left {
+            self.selected_key = None;
+        }
+        if left || source_changed && (self.active_jql == DEFAULT_JQL || self.active_jql.is_empty())
+        {
             self.active_jql = Self::default_query_for(self.source.as_ref());
         }
         if sources.is_empty() {
@@ -348,12 +356,8 @@ impl JiraView {
             .unwrap_or_default()
     }
 
-    fn switch_source(&mut self, src: TrackerSource, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_jira_source() != src.is_jira() {
-            self.active_jql = Self::default_query_for(Some(&src));
-            self.jql_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
+    fn switch_source(&mut self, src: TrackerSource, cx: &mut Context<Self>) {
+        self.active_jql = Self::default_query_for(Some(&src));
         self.source = Some(src);
         self.reset_page();
         self.detail = None;
@@ -391,9 +395,9 @@ impl JiraView {
                     m.item(
                         item(("menu.item", i), info.label.clone())
                             .checked(checked)
-                            .on_click(move |window, cx| {
+                            .on_click(move |_, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.switch_source(src.clone(), window, cx);
+                                    this.switch_source(src.clone(), cx);
                                 });
                             }),
                     )
@@ -525,6 +529,14 @@ impl Focusable for JiraView {
 
 impl Render for JiraView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.source.is_some()
+            && self.typed_for != self.source
+            && std::mem::replace(&mut self.typed_for, self.source.clone()).is_some()
+        {
+            for field in [&self.jql_input, &self.board.filter_input] {
+                field.update(cx, |field, cx| field.set_value("", window, cx));
+            }
+        }
         let placeholder = Self::placeholder_for(self.source.as_ref());
         let needs_placeholder =
             *self.jql_input.read(cx).presentation().placeholder() != placeholder;

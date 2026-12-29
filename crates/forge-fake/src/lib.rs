@@ -150,6 +150,11 @@ impl Forge {
         lock(&self.state).delay = ms;
     }
 
+    /// Holds back what is asked under a path with these words, until another call with None.
+    pub fn holds(&self, path: Option<&str>) {
+        lock(&self.state).held = path.map(Into::into);
+    }
+
     /// Answers changes with 502 and does not make them, while `on`.
     pub fn breaks(&self, on: bool) {
         lock(&self.state).broken = on;
@@ -233,6 +238,7 @@ pub(crate) struct State {
     pub requests: Vec<Request>,
     pub writes: Vec<Write>,
     pub delay: u64,
+    held: Option<String>,
     broken: bool,
     /// The last id given to a new pipeline, job or review.
     pub next: u64,
@@ -275,6 +281,24 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The state again once an answer under `path` may go.
+fn slowed<'a>(
+    s: MutexGuard<'_, State>,
+    state: &'a Mutex<State>,
+    path: &str,
+) -> MutexGuard<'a, State> {
+    let mut delay = Duration::from_millis(s.delay);
+    drop(s);
+    loop {
+        thread::sleep(delay);
+        let s = lock(state);
+        if !s.held.as_ref().is_some_and(|held| path.contains(held)) {
+            return s;
+        }
+        delay = Duration::from_millis(5);
+    }
+}
+
 fn handle(state: &Mutex<State>, req: &Req) -> Reply {
     let ok = || Reply::json(200, Value::Null);
     let mut s = lock(state);
@@ -298,10 +322,7 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         _ => {}
     }
     if req.path.contains(".git/") {
-        let delay = Duration::from_millis(s.delay);
-        drop(s);
-        thread::sleep(delay);
-        s = lock(state);
+        s = slowed(s, state, &req.path);
     }
     if let Some(r) = mrs::control(&mut s, req) {
         return r;
@@ -327,10 +348,7 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
             path: path.clone(),
         });
         s.answering += 1;
-        let delay = Duration::from_millis(s.delay);
-        drop(s);
-        thread::sleep(delay);
-        let mut s = lock(state);
+        let mut s = slowed(s, state, &req.path);
         s.answering -= 1;
         if !jira::check_auth(&s.jira, cloud, req) {
             return Reply::json(401, json!({ "errorMessages": ["Unauthorized"] }));
@@ -360,10 +378,7 @@ fn handle(state: &Mutex<State>, req: &Req) -> Reply {
         path: path.clone(),
     });
     s.answering += 1;
-    let delay = Duration::from_millis(s.delay);
-    drop(s);
-    thread::sleep(delay);
-    let mut s = lock(state);
+    let mut s = slowed(s, state, &req.path);
     s.answering -= 1;
     if gh.is_some() && req.header("authorization") != Some("Bearer ghe-token") {
         return Reply::json(401, json!({ "message": "Bad credentials" }));

@@ -422,3 +422,82 @@ fake: act {"action": "tracker", "args": {"op": "transition", "key": "ENG-1", "to
     me.press("Board");
     me.sees("PTY leak (Done)");
 }
+
+everywhere!(
+    a_card_dropped_as_one_leaves_its_board_moves_only_there,
+    |place| {
+        let other = Forge::start().unwrap();
+        other.seed_jira(JiraSeed::sample());
+        let (me, tracker) = &mut tracked(place, |sb, _, _| {
+            let second = JiraAccountInput {
+                label: "Second".into(),
+                ..account(&other)
+            };
+            jira::save_account(&sb.state, second).unwrap();
+        });
+        me.goes_to("More");
+        me.goes_to("Issues");
+        me.sees("Fix login timeout");
+        me.press("Board");
+        me.sees("DET-101");
+        let tracks = |me: &mut Person, now: &str, next: &str| {
+            me.press(now);
+            me.press(next);
+            me.sees("DET-101");
+        };
+        let first = me.until("a tracker is picked", |look| {
+            ["Jira Cloud", "Second"]
+                .into_iter()
+                .find(|name| look.buttons(name) > 0)
+        });
+        let second = if first == "Second" {
+            "Jira Cloud"
+        } else {
+            "Second"
+        };
+        let (here, there) = match first {
+            "Second" => (&other, &*tracker),
+            _ => (&*tracker, &other),
+        };
+        here.holds(Some("/transitions"));
+        me.drags_to("DET-101", "DET-102");
+        tracks(me, first, second);
+        me.sees("slow networks (In Progress)");
+        here.holds(None);
+        me.comes_to("its own tracker has it", |_| {
+            !sent(here, "/DET-101/transitions").is_empty()
+        });
+        me.stands_still_for(500);
+        assert!(sent(there, "/DET-101/transitions").is_empty());
+        me.sees("slow networks (In Progress)");
+        tracks(me, second, first);
+        me.sees("slow networks (To Do)");
+    }
+);
+
+everywhere!(words_typed_for_one_tracker_do_not_search_another, |place| {
+    let other = Forge::start().unwrap();
+    other.seed_jira(JiraSeed::sample());
+    let (me, _tracker) = &mut tracked(place, |sb, _, _| {
+        let second = JiraAccountInput {
+            label: "Second".into(),
+            ..account(&other)
+        };
+        jira::save_account(&sb.state, second).unwrap();
+    });
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.sees("Fix login timeout");
+    me.goes_into("Search by words, key or JQL");
+    me.types("shortcut");
+    me.key("enter");
+    me.sees_no("Fix login timeout");
+    let (now, next) = me.until("a tracker is picked", |look| {
+        [("Jira Cloud", "Second"), ("Second", "Jira Cloud")]
+            .into_iter()
+            .find(|(now, _)| look.buttons(now) > 0)
+    });
+    me.press(now);
+    me.press(next);
+    me.sees("Fix login timeout");
+});

@@ -18,4 +18,4 @@ test_sleep crates/core/src/testutil.rs 3
 test_sleep crates/fakes/src/bin/fake_acp.rs 1
 test_sleep crates/fakes/src/bin/fake_claude.rs 3
 test_sleep crates/fakes/src/bin/fake_hook.rs 1
-test_sleep crates/forge-fake/src/lib.rs 3
+test_sleep crates/forge-fake/src/lib.rs 1
