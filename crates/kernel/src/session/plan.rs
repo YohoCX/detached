@@ -242,7 +242,8 @@ pub(crate) fn look(cx: &mut App, owner: Owner) {
         loop {
             if let Err(e) = pass(cx, &owner).await {
                 cx.update(|cx| {
-                    crate::activity::say(format!("The task list stopped. {e}"), true, cx)
+                    crate::activity::say(format!("The task list stopped. {e}"), true, cx);
+                    look_later(cx, owner.clone());
                 });
             }
             let again = cx.update(|cx| {
@@ -405,10 +406,17 @@ fn step_by_step(list: &List, led: Option<bool>) -> Option<String> {
 }
 
 /// Looks at the missions with a task that waits, as a place under the owner's limit is free.
-fn freed(cx: &mut App, owner: &Owner) {
+fn freed(cx: &mut App, owner: &Owner, now: bool) {
     let resting = plans(cx).runs.values().filter(|c| c.rests);
     let waiting = plans(cx).held.iter().chain(resting.map(|c| &c.owner));
-    let all: BTreeSet<_> = waiting.chain([owner]).cloned().collect();
+    let all: BTreeSet<_> = waiting
+        .chain(now.then_some(owner))
+        .filter(|o| now || *o != owner)
+        .cloned()
+        .collect();
+    if all.is_empty() {
+        live::poke(cx, None);
+    }
     all.into_iter().for_each(|owner| look(cx, owner));
 }
 

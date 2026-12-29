@@ -177,7 +177,7 @@ impl Council {
         self.emit(Event::Resumed, cx);
         let now = Self::now(cx);
         for l in &mut self.live {
-            if l.status == Status::Running && !l.prompted {
+            if l.status == Status::Running {
                 l.last = now;
             }
         }
