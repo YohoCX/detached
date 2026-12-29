@@ -270,7 +270,7 @@ impl Screen {
                     .ok();
             }
         });
-        let line = bar().middle(div().min_w_0().child(groups));
+        let line = bar().middle(div().min_w_0().child(groups.fit()));
         match menu {
             Some(menu) => line.lead(menu),
             None => line.lead(small("Settings").strong()),

@@ -191,8 +191,11 @@ impl RenderOnce for Bar {
         });
         let before = grab("bar.before", window, cx).test_support();
         let after = grab("bar.after", window, cx).test_support();
+        // Beside what stands in the middle only the empty places give way.
+        let full = self.middle.is_some();
         let left = row()
             .flex_1()
+            .when(full, |d| d.min_w_auto())
             .h_full()
             .children(lights)
             .children(self.lead)
@@ -200,7 +203,7 @@ impl RenderOnce for Bar {
         let right = row()
             .h_full()
             .map(|d| match self.middle {
-                Some(_) => d.flex_1(),
+                Some(_) => d.flex_1().min_w_auto(),
                 None => d.flex_none(),
             })
             .child(after.flex_1().h_full())

@@ -2,7 +2,7 @@
 
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use kit::Tone;
@@ -25,7 +25,14 @@ impl Log {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let graph = self.graph.then(|| graph::width(self.lanes.min(LANES)));
+        // The words of the commit keep most of the row; before the first draw it has no width.
+        let most = match self.width {
+            Pixels::ZERO => Pixels::MAX,
+            width => width / 3.,
+        };
+        let graph = self
+            .graph
+            .then(|| graph::width(self.lanes.min(LANES)).min(most));
         let room = self.width - graph.unwrap_or_default();
         let issue = self.issue(ix, window, cx);
         let commit = &self.rows[ix];

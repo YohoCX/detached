@@ -116,7 +116,7 @@ pub fn frame(bar: Bar, page: impl IntoElement) -> Frame {
 
 /// Whether the menu slides over the page rather than standing beside it.
 pub fn narrow(window: &Window) -> bool {
-    window.viewport_size().width < width::narrow()
+    super::edge::inner_width(window) < width::narrow()
 }
 
 impl Frame {

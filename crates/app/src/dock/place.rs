@@ -1,6 +1,6 @@
 //! How the chat and the panel of a mission share the page.
 
-use gpui_kit::{App, Focusable, Pixels, Window, px};
+use gpui_kit::{App, Focusable, Pixels, Window};
 use kernel::doc::Doc;
 use kernel::own::{own, owned};
 use kit::tokens::{files as file_size, part, space, width, window as size};
@@ -10,9 +10,6 @@ use crate::sizes;
 
 use super::{DocTab, Layouts, chats, current_area, docs, file_tabs, layout_key, panes, tools};
 
-/// Under these, until one drags the line between them, one of the two has the page.
-const CHAT_FIRST: f32 = 420.;
-const PANEL_FIRST: f32 = 400.;
 const STEP: f32 = 0.03;
 const LIST_WIDTH: &str = "size.mission.list";
 const FILE_WIDTH: &str = "size.mission.file";
@@ -93,8 +90,12 @@ fn share(
     if let Some(part) = chosen {
         return both((room * part).min(room - least).max(least));
     }
-    let panel_first = if wide { wide_first() } else { px(PANEL_FIRST) };
-    if room < px(CHAT_FIRST) + panel_first {
+    let panel_first = if wide {
+        wide_first()
+    } else {
+        size::panel_first()
+    };
+    if room < size::chat_first() + panel_first {
         return alone(chat_focused);
     }
     let want = if wide {
@@ -103,7 +104,7 @@ fn share(
         // It takes the empty sides of the chat.
         size::panel().max(room - chat_most())
     };
-    both(want.min(room - px(CHAT_FIRST)))
+    both(want.min(room - size::chat_first()))
 }
 
 /// Whether the panel is showing an open file or diff, which widens it.
@@ -201,7 +202,7 @@ pub(crate) fn set_place(change: impl FnOnce(&mut Place), window: &mut Window, cx
 pub(crate) fn bring_panel(cx: &mut App) {
     let key = layout_key(cx);
     let layouts = own::<Layouts>(cx);
-    let fits = layouts.room.get() >= px(CHAT_FIRST + PANEL_FIRST);
+    let fits = layouts.room.get() >= size::chat_first() + size::panel_first();
     let Some(place) = layouts.places.get_mut(&key).filter(|p| fits && p.awaited) else {
         return;
     };
@@ -280,6 +281,8 @@ pub(crate) fn toggle_fill(fill: Fill, window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::px;
+
     use super::*;
 
     fn at(room: f32, place: Place, chat_focused: bool) -> Columns {

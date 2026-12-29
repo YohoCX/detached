@@ -309,7 +309,7 @@ fn body(
         return pane(shown).into_any_element();
     };
     let (first, second) = (shown.min(other), shown.max(other));
-    let below = wide < term_size::SPLIT_DEFAULT * 2.;
+    let below = wide < term_size::split() * 2.;
     let key = if below { UNDER_HEIGHT } else { SPLIT_WIDTH };
     let size = sizes::size(key, relative(0.5), cx);
     let both = split(
