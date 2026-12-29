@@ -176,3 +176,34 @@ everywhere!(
         });
     }
 );
+
+everywhere!(last_turn_follows_the_latest_chat_and_empty_turns, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.sizes(1600., 1000.);
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.says("First chat\nfake: in api; write first.rs fn first() {}; say First done");
+    me.hears("First done");
+
+    me.goes_to("Home");
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.says("Second chat\nfake: in web; write second.rs fn second() {}; say Second done");
+    me.hears("Second done");
+
+    me.shows_the_panel();
+    me.press_tab("Changes");
+    me.press("Last turn");
+    me.sees("second.rs");
+    assert_eq!(me.stands_still().times("first.rs"), 0);
+
+    me.press_field("Message");
+    me.says("Thanks\nfake: say Welcome");
+    me.hears("Welcome");
+    me.sees("The last turn changed no files.");
+    assert_eq!(me.stands_still().times("second.rs"), 0);
+});

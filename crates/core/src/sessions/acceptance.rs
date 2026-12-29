@@ -31,6 +31,8 @@ pub struct Row {
     pub base: ComparisonBase,
     pub commit: std::result::Result<Commit, String>,
     pub gate: std::result::Result<gate::Status, Unusable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_log: Option<String>,
     pub target: std::result::Result<String, String>,
     /// How many commits of the target it does not have; none from an older host, which did not count.
     #[serde(default)]
@@ -158,9 +160,12 @@ fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
         Err(_) if member.state == MemberState::Ready => stray::on_no_branch(&env, checkout),
         _ => None,
     };
-    let gate = match &commit {
-        Ok(c) => gate::status(core, (workspace, checkout), &c.branch, &c.sha),
-        Err(why) => Err(why.clone().into()),
+    let (gate, gate_log) = match &commit {
+        Ok(c) => match gate::status_with_log(core, (workspace, checkout), &c.branch, &c.sha) {
+            Ok((status, log_id)) => (Ok(status), log_id),
+            Err(why) => (Err(why), None),
+        },
+        Err(why) => (Err(why.clone().into()), None),
     };
     let plan = plan_merge(PlanInput {
         env: &env,
@@ -178,6 +183,7 @@ fn row(core: &AppState, workspace: &str, member: &Member) -> Row {
         base,
         commit,
         gate,
+        gate_log,
         target,
         behind: Some(plan.behind),
         merge: plan.merge,

@@ -25,13 +25,22 @@ use super::api::mark;
 
 const MB: usize = 1 << 20;
 
-/// A job's log, followed while the job runs.
+enum Source {
+    Job {
+        project: Project,
+        pipeline: Option<u64>,
+        id: u64,
+    },
+    Gate {
+        id: String,
+    },
+}
+
+/// A job's or repository check's log, followed while a job runs.
 pub struct JobLog {
     scope: Scope,
     repo: String,
-    project: Project,
-    pipeline: Option<u64>,
-    id: u64,
+    source: Source,
     name: String,
     parser: LogParser,
     /// The indexes in `parser.lines` outside folded sections, or of what failed.
@@ -61,22 +70,29 @@ pub struct JobLog {
 
 impl JobLog {
     pub fn new(doc: Doc, cx: &mut Context<Self>) -> Self {
-        let Doc::Job {
-            repo,
-            project,
-            pipeline,
-            id,
-            name,
-        } = doc
-        else {
-            unreachable!("the shell's pages are MRs and job logs")
+        let (repo, name, source) = match doc {
+            Doc::Job {
+                repo,
+                project,
+                pipeline,
+                id,
+                name,
+            } => (
+                repo,
+                name,
+                Source::Job {
+                    project,
+                    pipeline,
+                    id,
+                },
+            ),
+            Doc::CheckLog { repo, id, name } => (repo, name, Source::Gate { id }),
+            _ => unreachable!("the shell's pages are MRs and job logs"),
         };
         let mut this = JobLog {
             scope: Workspace::get(cx).scope().clone(),
             repo,
-            project,
-            pipeline,
-            id,
+            source,
             name,
             parser: LogParser::default(),
             rows: vec![],
@@ -128,11 +144,19 @@ impl JobLog {
 
     /// The job as the list of its pipeline has it.
     fn known_job(&self, cx: &mut App) -> Option<Job> {
+        let Source::Job {
+            project,
+            pipeline,
+            id,
+        } = &self.source
+        else {
+            return None;
+        };
         let scope = self.scope.clone();
-        let jobs = forge::jobs(cx, scope, &self.repo, &self.project, self.pipeline?);
+        let jobs = forge::jobs(cx, scope, &self.repo, project, (*pipeline)?);
         let stages = jobs.read(cx).value.as_ref()?;
         let mut all = stages.iter().flat_map(|stage| &stage.jobs);
-        all.find(|job| job.id == self.id).cloned()
+        all.find(|job| job.id == *id).cloned()
     }
 
     fn apply_chunk(
@@ -160,25 +184,29 @@ impl JobLog {
     }
 
     fn fetch(&mut self, restart: bool, cx: &mut Context<Self>) {
+        let Source::Job {
+            project,
+            pipeline,
+            id,
+        } = &self.source
+        else {
+            return self.fetch_gate(restart, cx);
+        };
+        let (scope, repo, project, id, pipeline) = (
+            self.scope.clone(),
+            self.repo.clone(),
+            project.clone(),
+            *id,
+            *pipeline,
+        );
         let mut offset = if restart { 0 } else { self.next };
         let mut replacing = restart && !self.rows.is_empty();
-        let mut raw = if restart {
-            String::new()
-        } else {
-            self.tail.clone()
-        };
+        let mut raw = (!restart).then(|| self.tail.clone()).unwrap_or_default();
         let mut done = !restart && self.complete;
         self.retrying = self.error.is_some();
         if !replacing && self.error.is_none() && !done {
             self.following = true;
         }
-        let (scope, repo, project, id, pipeline) = (
-            self.scope.clone(),
-            self.repo.clone(),
-            self.project.clone(),
-            self.id,
-            self.pipeline,
-        );
         if let Some(job) = self.known_job(cx) {
             self.job = Some(job);
         }
@@ -273,6 +301,63 @@ impl JobLog {
         });
     }
 
+    fn fetch_gate(&mut self, restart: bool, cx: &mut Context<Self>) {
+        let Source::Gate { id } = &self.source else {
+            return;
+        };
+        let id = id.clone();
+        let mut offset = if restart { 0 } else { self.next };
+        let mut raw = (!restart).then(|| self.tail.clone()).unwrap_or_default();
+        self.retrying = false;
+        self.following = true;
+        let (scope, repo) = (self.scope.clone(), self.repo.clone());
+        cx.notify();
+        self._fetch = kernel::spawn_entity(cx, async move |this, cx| {
+            loop {
+                let page = cx.update(|cx| scope.gate_log(cx, repo.clone(), id.clone(), offset));
+                let page = match page.await {
+                    Ok(page) => page,
+                    Err(e) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.error = Some(e.to_string());
+                            this.following = false;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                let next = page.next_offset.unwrap_or(offset + page.text.len() as u64);
+                let more = page.next_offset.is_some_and(|n| n > offset);
+                offset = next;
+                raw += &page.text;
+                let cut = offset > 20 * MB as u64;
+                if cut {
+                    trim_tail(&mut raw);
+                }
+                if cut && more {
+                    continue;
+                }
+                let chunk = JobLogChunk {
+                    text: page.text,
+                    next: offset,
+                    complete: !more,
+                    more,
+                };
+                if this
+                    .update(cx, |this, cx| {
+                        this.apply_chunk(&chunk, offset, &raw, false, cut, cx);
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if !more {
+                    return;
+                }
+            }
+        });
+    }
+
     // Past the display limit, keep only the final complete lines.
     fn parse(&mut self, chunk: &JobLogChunk, raw: Option<&str>, cx: &mut Context<Self>) {
         self.error = None;
@@ -319,7 +404,10 @@ impl JobLog {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let at = format!("{} #{}", self.project.path, self.id);
+        let at = match &self.source {
+            Source::Job { project, id, .. } => format!("{} #{id}", project.path),
+            Source::Gate { .. } => Workspace::get(cx).name_of(&self.repo).to_owned(),
+        };
         let live = self.job.as_ref().is_none_or(|job| job.live_log);
         let news = match (self.retrying, self.following) {
             (true, _) => {
@@ -350,8 +438,9 @@ impl JobLog {
             };
             button("job.open", label).on_click(move |_, _, cx| crate::util::open_link(&url, cx))
         });
-        let failures = job.filter(|job| job.status == PipelineStatus::Failed);
-        let failures = failures.map(|_| {
+        let show_failures = matches!(self.source, Source::Gate { .. })
+            || job.is_some_and(|job| job.status == PipelineStatus::Failed);
+        let failures = show_failures.then(|| {
             button("job.failures", "Only failures")
                 .quiet()
                 .toggles(self.only_failures)

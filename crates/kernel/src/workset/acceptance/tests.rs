@@ -329,6 +329,7 @@ fn run_failures_clear_when_state_moves_or_action_succeeds() {
         }),
         barred: None,
         gate,
+        gate_log: None,
         target: Ok("main".into()),
         behind: Some(Ok(0)),
         merge: Ok(Merge::Rebase {
