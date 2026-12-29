@@ -1,6 +1,6 @@
 //! The Overview tab: what the request says, how it merges, its review and its threads.
 
-use detached_core::types::{MergeRequest, MrAction, MrState};
+use detached_core::types::{MergeRequest, MrAction, MrState, ReviewVerdict};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
@@ -91,7 +91,11 @@ impl MrPage {
                     ))
                 })
                 .when(!pending.matches(m), |d| {
-                    d.child(warn("These comments are on an earlier revision."))
+                    let words = match pending.can_send(m) {
+                        true => "The pull request moved since these comments were written.",
+                        false => "These comments are on an earlier revision.",
+                    };
+                    d.child(warn(words))
                 })
         });
         column()
@@ -197,19 +201,37 @@ impl MrPage {
     }
 
     fn verdict(&self, m: &MergeRequest, cx: &Context<Self>) -> Vec<Button> {
-        let approve = MrAction::Approve {
-            head_sha: m.head_sha.clone(),
-        };
+        let stale = self
+            .pending_review
+            .as_ref()
+            .is_some_and(|p| !p.can_send(m))
+            .then_some("These comments are on an earlier revision");
         let approve = match (m.approved, is_gitlab(m)) {
-            (true, true) => Some(("Unapprove", MrAction::Unapprove)),
+            (true, true) => Some(
+                button("mr.approve", "Unapprove")
+                    .disabled(self.busy)
+                    .on_click(self.run(MrAction::Unapprove, cx)),
+            ),
             (true, false) => None,
-            (false, _) => Some(("Approve", approve)),
+            (false, true) => Some(
+                button("mr.approve", "Approve")
+                    .disabled(self.busy)
+                    .on_click(self.run(
+                        MrAction::Approve {
+                            head_sha: m.head_sha.clone(),
+                        },
+                        cx,
+                    )),
+            ),
+            (false, false) => Some(
+                button("mr.approve", "Approve")
+                    .disabled(self.busy)
+                    .grey(stale)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.send_review(ReviewVerdict::Approve, window, cx);
+                    })),
+            ),
         };
-        let approve = approve.map(|(words, action)| {
-            button("mr.approve", words)
-                .disabled(self.busy)
-                .on_click(self.run(action, cx))
-        });
         let changes = button("mr.request_changes", "Request changes").quiet();
         let changes = match is_gitlab(m) {
             true => {
@@ -220,9 +242,12 @@ impl MrPage {
             }
             false => {
                 let blank = self.review.read(cx).value().trim().is_empty();
+                let why = stale.or_else(|| blank.then_some("Write the review first"));
                 (changes.disabled(self.busy))
-                    .grey(blank.then_some("Write the review first"))
-                    .on_click(cx.listener(|this, _, window, cx| this.request_changes(window, cx)))
+                    .grey(why)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.send_review(ReviewVerdict::RequestChanges, window, cx);
+                    }))
             }
         };
         approve.into_iter().chain([changes]).collect()
@@ -233,24 +258,32 @@ impl MrPage {
         let Some(pending) = &self.pending_review else {
             return vec![];
         };
+        let retry = pending.attempted && !self.busy;
+        let verdict = if retry {
+            pending.verdict
+        } else {
+            ReviewVerdict::Comment
+        };
         let blank = self.review.read(cx).value().trim().is_empty();
         let why = if m.state != MrState::Open {
             Some("The pull request is not open")
-        } else if !pending.matches(m) {
+        } else if !pending.can_send(m) {
             Some("These comments are on an earlier revision")
-        } else if blank {
+        } else if blank && verdict != ReviewVerdict::Approve {
             Some("Write the review first")
         } else {
             None
         };
-        let words = match pending.attempted && !self.busy {
+        let words = match retry {
             true => "Send again",
             false => "Submit review",
         };
         let submit = button("mr.review.submit", words)
             .busy(self.busy)
             .grey(why)
-            .on_click(cx.listener(|this, _, window, cx| this.submit_review(window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.send_review(verdict, window, cx);
+            }));
         let discard = button("mr.review.discard", "Discard review")
             .quiet()
             .disabled(self.busy)

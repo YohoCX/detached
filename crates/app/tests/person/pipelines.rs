@@ -1162,3 +1162,61 @@ fn failed_job_recovers_metadata_after_jobs_failure_and_hides_fold_arrows_in_only
     me.press("error: build step");
     me.sees_no("inside build");
 }
+
+everywhere!(
+    reopening_a_job_log_keeps_its_filter_and_retries_errors,
+    |place| {
+        let (mut me, forge, seed) = reviews::servers(place, |seed| {
+            let gitlab = &mut seed.projects[0].pipelines[0];
+            gitlab.status = Status::Failed;
+            gitlab.jobs[0].status = Status::Failed;
+            gitlab.jobs[0].log = "gitlab lints\nerror: no such file\nbye\n".into();
+            gitlab.jobs.push(Job {
+                id: 102,
+                name: "unit".into(),
+                stage: "test".into(),
+                status: Status::Failed,
+                log: "unit start\nerror: unit boom\n".into(),
+                downstream: false,
+            });
+        });
+        me.sizes(1600., 900.);
+        me.press("New chat");
+        me.sees("gitlab build");
+        me.press("gitlab build");
+        me.sees("gitlab lints");
+        me.press("Only failures");
+        me.sees_no("gitlab lints");
+        me.sees("no such file");
+        let hits = |id: u64| {
+            let suffix = format!("/jobs/{id}/trace");
+            forge
+                .requests()
+                .into_iter()
+                .filter(|r| r.path.ends_with(&suffix))
+                .count()
+        };
+        let before = hits(101);
+        me.press_tab("Mission");
+        me.press("gitlab build");
+        me.sees("no such file");
+        me.sees_no("gitlab lints");
+        me.stands_still();
+        assert_eq!(hits(101), before);
+
+        let mut missing = seed.clone();
+        missing.projects[0].pipelines[0]
+            .jobs
+            .retain(|j| j.id != 102);
+        me.press_tab("Mission");
+        me.sees("gitlab unit");
+        forge.reset(missing);
+        me.press("gitlab unit");
+        me.sees("404");
+        forge.reset(seed);
+        me.press_tab("Mission");
+        me.press("gitlab unit");
+        me.sees("unit boom");
+        me.sees_no("404");
+    }
+);
