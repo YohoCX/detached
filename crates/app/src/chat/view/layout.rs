@@ -1,25 +1,22 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 
 use detached_core::sessions::NEW_MISSION;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    App, Context, Div, FollowMode, InteractiveElement, IntoElement, ListOffset, ParentElement,
-    Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, list,
-    prelude::FluentBuilder, px,
+    App, Context, Div, EntityId, FollowMode, InteractiveElement, IntoElement, ListOffset,
+    ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    canvas, div, list, prelude::FluentBuilder, px,
 };
 use kernel::doc::Location;
+use kernel::session::Item;
 use kit::basis::{Icon, column, row, title};
 use kit::controls::{Menu, button, item, menu};
 use kit::tokens::{height, space, width};
 
-use super::ChatView;
 use super::transcript::Transcript;
+use super::{At, ChatView, UnreadAt};
 use crate::files;
-
-/// A chat that changed so long ago and was not drawn since is not on screen.
-const AWAY: Duration = Duration::from_secs(1);
 
 impl ChatView {
     /// A chat without messages: the box in the middle, past conversations under it.
@@ -66,10 +63,52 @@ impl ChatView {
         self.list.set_follow_mode(FollowMode::Tail);
     }
 
-    /// Notes what was read, and where the list came to stand by itself.
+    pub(in crate::chat) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if !visible {
+            self.unread = self.stick.then(|| self.unread_anchor(cx)).flatten();
+        } else if self.unread.is_some() {
+            cx.notify();
+        }
+    }
+
+    fn unread_anchor(&self, cx: &App) -> Option<UnreadAt> {
+        let placed = self.placed.as_ref()?;
+        let chat = self.session.read(cx);
+        let last = placed.items.last().and_then(|&(k, i)| {
+            let session = chat.sessions.get(k)?;
+            let Item::Text(text) = session.read(cx).items.get(i)? else {
+                return None;
+            };
+            let id = session.entity_id();
+            let len = self
+                .texts
+                .get(&(id, i))
+                .map_or(text.len(), |c| c.source.len());
+            Some((id, (k, i), len))
+        });
+        Some(UnreadAt {
+            items: placed.items.len(),
+            last,
+        })
+    }
+
+    fn text_len(&self, id: EntityId, at: At, cx: &App) -> Option<usize> {
+        let session = self.session.read(cx).sessions.get(at.0)?;
+        if session.entity_id() != id {
+            return None;
+        }
+        match session.read(cx).items.get(at.1) {
+            Some(Item::Text(text)) => Some(text.len()),
+            _ => None,
+        }
+    }
+
+    /// Notes where the list came to stand by itself.
     fn on_screen(&mut self, h: Pixels, cx: &mut Context<Self>) {
-        self.changed = None;
-        self.read = self.transcript.as_ref().map_or(0, |t| t.items.len());
         let stick = self.list.is_following_tail();
         if (self.transcript_height - h).abs() > px(0.5) || self.stick != stick {
             self.transcript_height = h;
@@ -80,13 +119,33 @@ impl ChatView {
 
     /// Back on screen after it was away: at the first line that came meanwhile.
     pub(super) fn open_at_unread(&mut self, cx: &App) {
-        let now = cx.background_executor().now();
-        let away = self.changed.is_some_and(|at| now - at > AWAY);
-        let Some(transcript) = self.transcript.as_ref().filter(|_| away && self.stick) else {
+        if !self.visible {
+            return;
+        }
+        let Some(anchor) = self.unread.take() else {
             return;
         };
-        let first = transcript.items.get(self.read);
-        if let Some(row) = first.and_then(|at| self.row_at(at)) {
+        let Some(transcript) = self.transcript.as_ref().filter(|_| self.stick) else {
+            return;
+        };
+        let grew = anchor
+            .last
+            .filter(|&(id, at, len)| self.text_len(id, at, cx).is_some_and(|now| now > len))
+            .map(|(_, at, _)| at);
+        let row = grew.and_then(|at| self.row_at(&at)).or_else(|| {
+            let prev = anchor
+                .items
+                .checked_sub(1)
+                .and_then(|i| transcript.items.get(i))
+                .and_then(|at| self.row_at(at));
+            transcript
+                .items
+                .get(anchor.items..)?
+                .iter()
+                .filter_map(|at| self.row_at(at))
+                .find(|&row| Some(row) != prev)
+        });
+        if let Some(row) = row {
             self.list.scroll_to(ListOffset {
                 item_ix: row,
                 offset_in_item: Pixels::ZERO,

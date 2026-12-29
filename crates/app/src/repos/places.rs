@@ -4,8 +4,9 @@ mod list;
 mod rows;
 mod sheets;
 
+use detached_core::error::{Error, Result};
 use detached_core::sessions::MAIN;
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{App, Entity, Task, Window};
 use kernel::calls::{Machine, Scope, ScopeId};
 use kernel::own::own;
 use kernel::places as kplaces;
@@ -51,6 +52,48 @@ enum Landing {
 pub(crate) fn open(target: ScopeId, session: Option<String>, window: &mut Window, cx: &mut App) {
     let landing = session.map_or(Landing::Overview, Landing::Session);
     open_target(target, landing, Some(window), cx);
+}
+
+/// Connects to a newly created workspace `id` on `scope`'s machine and returns its live `Scope`.
+pub(crate) fn ready_workspace(scope: &Scope, id: String, cx: &mut App) -> Task<Result<Scope>> {
+    if scope.id().is_local() {
+        return Task::ready(Ok(Scope::local(id)));
+    }
+    let remote = Remote::workspace(scope, id, cx);
+    if remote.read(cx).state() == &LinkState::Online {
+        remote::update_host_remote(remote.clone(), cx);
+        return Task::ready(Ok(remote.read(cx).scope().clone()));
+    }
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let mut tx = Some(tx);
+    let sub = cx.observe(&remote, move |remote, cx| {
+        let state = remote.read(cx).state().clone();
+        let outcome = match state {
+            LinkState::Online => {
+                remote::update_host_remote(remote.clone(), cx);
+                Some(Ok(remote.read(cx).scope().clone()))
+            }
+            LinkState::Refused(access) => Some(Err(access.into())),
+            LinkState::Down | LinkState::Incompatible { .. } => {
+                let name = remote.read(cx).scope().called();
+                Some(Err(Error::Other(format!("{name} cannot be reached now"))))
+            }
+            LinkState::Connecting | LinkState::Reconnecting => None,
+        };
+        if let Some(outcome) = outcome
+            && let Some(tx) = tx.take()
+        {
+            let _ = tx.send(outcome);
+        }
+    });
+    kernel::spawn_or(
+        cx,
+        || Err(kernel::app_closed()),
+        async move |_| {
+            let (_sub, _remote) = (sub, remote);
+            rx.await.unwrap_or_else(|_| Err(kernel::app_closed()))
+        },
+    )
 }
 
 /// Switches to `target` without changing the active shell view (for folder additions).

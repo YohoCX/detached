@@ -47,7 +47,7 @@ impl Render for Sheet {
         let main = match dialog {
             Dialog::Form(form) => Some(self.add_button(form, cx)),
             Dialog::Manage(m) => Some(self.manage_button(m, cx)),
-            Dialog::Result(_, set) => self.archive_button(set, cx),
+            Dialog::Result(scope, set) => self.archive_button(scope, set, cx),
         };
         let error = self.error.clone();
         let error = error.map(|e| banner("sessions.provision.error", e).tone(Tone::Bad));

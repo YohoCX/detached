@@ -365,10 +365,25 @@ pub(super) struct Frame {
     pub(super) ticket: Ticket,
     pub(super) seq: u64,
     pub(super) body: Body,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeSet::is_empty",
+        deserialize_with = "read_invalidations"
+    )]
     pub(super) invalidations: BTreeSet<On>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) device_changes: Vec<devices::Change>,
+}
+
+/// Skips invalidations added by a newer host on the same protocol.
+fn read_invalidations<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeSet<On>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
 }
 
 #[derive(Serialize, Deserialize)]

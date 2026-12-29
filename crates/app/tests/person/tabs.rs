@@ -224,7 +224,7 @@ fn a_repository_tab_strip_keeps_dragged_tabs_and_leaves_other_repositories_alone
     let [from, to] = ["two.txt", "one.txt"].map(|file| tab(me, file));
     me.drags(from, to);
     me.press("README.md");
-    me.finds_written("hello");
+    me.sees("hello");
     stand(me, &["two.txt", "one.txt", "README.md"]);
     me.press("Close README.md");
     stand(me, &["two.txt", "one.txt"]);

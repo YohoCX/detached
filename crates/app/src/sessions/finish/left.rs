@@ -119,7 +119,9 @@ impl Stock {
     pub fn left(&self, scope: &Scope, cx: &App) -> Vec<Left> {
         let mut left = Vec::new();
         for Checkout { member, mr, last } in &self.checkouts {
-            let name = Workspace::get(cx).name_of(&member.repo).to_owned();
+            let name = Workspace::get(cx)
+                .name_of_in(scope.id(), &member.repo)
+                .to_owned();
             let mut add = |icon, what: String, then| {
                 left.push(Left {
                     icon,
@@ -183,7 +185,7 @@ impl Stock {
             let status = status(scope, &row.repo, cx)?.as_ref().ok()?;
             let here = status.branch.as_ref() == Some(target) && status.ahead > 0;
             let commits = count(status.ahead as usize, "commit is", "commits are");
-            let name = Workspace::get(cx).name_of(&row.repo);
+            let name = Workspace::get(cx).name_of_in(scope.id(), &row.repo);
             here.then(|| format!("In {target} of {name}, {commits} not pushed."))
         });
         said.collect::<BTreeSet<_>>().into_iter().collect()
@@ -255,9 +257,11 @@ impl Tree {
     }
 }
 
-pub(super) fn edited(trees: &[Tree], cx: &App) -> Vec<Left> {
+pub(super) fn edited(scope: &Scope, trees: &[Tree], cx: &App) -> Vec<Left> {
     let of = |tree: &Tree| {
-        let repo = Workspace::get(cx).name_of(&tree.repo).to_owned();
+        let repo = Workspace::get(cx)
+            .name_of_in(scope.id(), &tree.repo)
+            .to_owned();
         let left = |file: &String| Left {
             icon: Icon::File,
             repo: Some(repo.clone()),

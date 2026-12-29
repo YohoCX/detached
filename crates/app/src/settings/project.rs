@@ -249,8 +249,11 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let away = super::away(&self.scope);
+        let off = away.is_some();
         let fetch = toggle("repos.default.fetch", "Fetch in the background")
             .on(defaults.fetch)
+            .disabled(off)
             .on_change(cx.processor(|page, on, _, cx| {
                 page.edit_default(DefaultEdit::Fetch(on), cx);
             }));
@@ -260,11 +263,13 @@ impl Page {
             ["Merge request", "main"],
         )
         .picked(usize::from(defaults.work_goes == Goes::Main))
+        .disabled(off)
         .on_pick(cx.processor(|page, n, _, cx| {
             page.edit_default(DefaultEdit::WorkGoes(PLACES[n]), cx);
         }));
         let trust = toggle("repos.default.trust", trust::NAME)
             .on(defaults.trust.trusted)
+            .disabled(off)
             .on_change(cx.processor(|page, on, _, cx| {
                 page.edit_default(DefaultEdit::TrustPart(TrustPart::Trusted(on)), cx);
             }));
@@ -283,7 +288,7 @@ impl Page {
                 remote: "repos.default.remote".into(),
                 remote_save: "repos.default.remote.save".into(),
             },
-            &defaults.trust,
+            (&defaults.trust, away),
             &remote_state,
             |page, on, cx| page.edit_default(DefaultEdit::TrustPart(TrustPart::Forks(on)), cx),
             |page, remote, cx| page.save_default_remote(remote, cx),
@@ -427,7 +432,12 @@ impl Page {
             .pb(space::XS)
             .child(heading("Exceptions"))
             .child(div().flex_1())
-            .child(Self::add_exception_menu(avail_groups, cx));
+            .child(Self::add_exception_menu(
+                avail_groups,
+                !mains.is_empty(),
+                super::away(&self.scope),
+                cx,
+            ));
 
         let empty_note = shown_groups.is_empty().then(|| {
             said(

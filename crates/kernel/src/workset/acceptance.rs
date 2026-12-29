@@ -78,6 +78,9 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Run {
     pub running: bool,
+    /// Checkouts whose repository check is running in this acceptance op.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checking: Vec<String>,
     pub results: Vec<(Selection, Action, Outcome)>,
     #[serde(default)]
     pub drafts: HashMap<String, Draft>,
@@ -111,6 +114,10 @@ fn applies(sel: &Selection, action: &Action, row: &Row) -> bool {
 }
 
 impl Run {
+    pub fn is_checking(&self, checkout: &str) -> bool {
+        self.running && self.checking.iter().any(|c| c == checkout)
+    }
+
     /// Last failed `Action::Check` error for `row`, if it still applies.
     pub fn check_failure(&self, row: &Row) -> Option<&str> {
         self.results.iter().rev().find_map(|(sel, action, out)| {
@@ -366,6 +373,10 @@ pub(crate) fn start(
     }
     run.update(cx, |r, cx| {
         r.running = true;
+        r.checking = match action {
+            Action::Check => rows.iter().map(|row| row.checkout.clone()).collect(),
+            _ => vec![],
+        };
         cx.notify();
     });
     cx.global_mut::<Runs>();
@@ -424,6 +435,7 @@ pub(crate) fn start(
                         }
                     }
                     r.running = false;
+                    r.checking.clear();
                     r.ended += 1;
                     cx.notify();
                 });

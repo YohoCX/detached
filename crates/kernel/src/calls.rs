@@ -79,6 +79,12 @@ pub const OLDER: &str = "Detached on that machine is older and cannot do this. U
 const BATCH_ITEMS: usize = 512;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(12);
+const TRANSFER_RATE: usize = 64 * 1024;
+
+/// Extra time for sending or waiting on `bytes` over a slow link.
+pub(crate) fn transfer_timeout(base: Duration, bytes: usize) -> Duration {
+    base + Duration::from_secs((bytes / TRANSFER_RATE) as u64)
+}
 
 #[derive(Debug)]
 pub enum WriteOutcome<T> {
@@ -386,6 +392,23 @@ impl Scope {
         )
     }
 
+    pub fn gate_log(
+        &self,
+        cx: &App,
+        repo: String,
+        id: String,
+        offset: u64,
+    ) -> Task<Result<detached_core::processes::gate::LogPage>> {
+        self.query(
+            cx,
+            Call::GateLog { repo, id, offset },
+            |reply| match reply {
+                Reply::GateLog(page) => Ok(page),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn edit_process(&self, cx: &App, repo: String, edit: proc::Edit) -> Task<Result<()>> {
         self.edit(cx, Call::EditProcess { repo, edit }, written)
     }
@@ -580,7 +603,12 @@ impl Scope {
                     let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
                     let transcript = matches!(call, Call::ChatQuery(ChatQuery::Transcript { .. }));
                     let request = scope.request(id, call, cancelled, connection.as_ref());
-                    within(cx, OPEN_TIMEOUT, pipe.send(&request)).await?;
+                    let frame = encode(&request)?;
+                    let timeout = transfer_timeout(OPEN_TIMEOUT, frame.len());
+                    within(cx, timeout, async {
+                        pipe.tx.send(frame).await.map_err(|_| closed())
+                    })
+                    .await?;
                     let Pipe { mut tx, rx } = pipe;
                     let control = async move {
                         if !cancelled && cancel.await.is_ok() {
@@ -678,8 +706,9 @@ impl Scope {
                     Ok(frame) => frame,
                     Err(error) => return WriteOutcome::Refused(error),
                 };
+                let timeout = transfer_timeout(ACK_TIMEOUT, frame.len());
                 let run = async {
-                    let first = within(cx, ACK_TIMEOUT, async {
+                    let first = within(cx, timeout, async {
                         pipe.tx.send(frame).await.map_err(|_| closed())?;
                         response(id, pipe.recv().await?)
                     })

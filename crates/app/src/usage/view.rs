@@ -509,10 +509,16 @@ impl UsageView {
                     });
                 })
         });
-        let none = (self.report.as_ref()).is_none_or(|r| r.totals.turns == 0);
+        let no_export = match &self.report {
+            Some(r) if r.totals.turns > 0 => None,
+            Some(_) => Some("Nothing was spent"),
+            None if self.loading => Some("Counting…"),
+            None if self.error.is_some() || self.fault.is_some() => Some("Usage could not be read"),
+            None => Some("Counting…"),
+        };
         let export = button("usage.export", "Save as CSV")
             .quiet()
-            .grey(none.then_some("Nothing was spent"))
+            .grey(no_export)
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
         row()
             .flex_none()

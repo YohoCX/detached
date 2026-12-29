@@ -391,3 +391,78 @@ fn opening_a_past_chat_into_a_blank_view_restores_its_kept_draft_without_overwri
         ""
     );
 }
+
+#[gpui_kit::test]
+fn unread_scroll_restore_tracks_visibility_and_streaming_text(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::texts;
+
+    let (window, view, session) = opened(cx, vec![]);
+    let body = "A line of the answer.\n\n".repeat(80);
+    session.update(cx, |s, cx| {
+        s.record_test_update(Update::User("First".into()), cx);
+        s.record_test_update(Update::Text("Opening token".into()), cx);
+    });
+    render(cx, window);
+    assert!(cx.read(|cx| view.read(cx).stick));
+
+    // Stream into the already-started text item while away and return immediately (< 1 s).
+    view.update(cx, |v, cx| v.set_visible(false, cx));
+    session.update(cx, |s, cx| {
+        s.record_test_update(Update::Text(format!("\n\n{body}Ending token")), cx);
+    });
+    view.update(cx, |v, cx| v.set_visible(true, cx));
+    render(cx, window);
+    cx.update_window(window, |_, w, _| {
+        let shown: Vec<_> = texts(w).into_iter().map(|t| t.text().to_owned()).collect();
+        assert!(
+            shown.iter().any(|t| t.contains("Opening token")),
+            "did not open at the streaming answer: {shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|t| t.contains("Ending token")),
+            "jumped to the bottom past streamed text: {shown:?}"
+        );
+    })
+    .unwrap();
+    assert!(!cx.read(|cx| view.read(cx).stick));
+
+    // Stay visible while another long answer arrives: must keep following the bottom.
+    view.update(cx, |v, cx| {
+        v.follow_end();
+        cx.notify();
+    });
+    render(cx, window);
+    assert!(cx.read(|cx| view.read(cx).stick));
+    session.update(cx, |s, cx| {
+        s.record_test_update(Update::User("Second".into()), cx);
+        s.record_test_update(
+            Update::Text(format!("Visible start\n\n{body}Visible end")),
+            cx,
+        );
+    });
+    render(cx, window);
+    assert!(cx.read(|cx| view.read(cx).stick));
+
+    // Fast return (< 1 s) after a new turn while away opens at the new turn.
+    view.update(cx, |v, cx| v.set_visible(false, cx));
+    session.update(cx, |s, cx| {
+        s.record_test_update(Update::User("Third".into()), cx);
+        s.record_test_update(Update::Text(format!("Fast start\n\n{body}Fast end")), cx);
+    });
+    view.update(cx, |v, cx| v.set_visible(true, cx));
+    render(cx, window);
+    cx.update_window(window, |_, w, _| {
+        let shown: Vec<_> = texts(w).into_iter().map(|t| t.text().to_owned()).collect();
+        assert!(
+            shown
+                .iter()
+                .any(|t| t.contains("Fast start") || t.contains("Third")),
+            "fast return did not open at the unread turn: {shown:?}"
+        );
+        assert!(
+            !shown.iter().any(|t| t.contains("Fast end")),
+            "fast return jumped past unread text: {shown:?}"
+        );
+    })
+    .unwrap();
+}

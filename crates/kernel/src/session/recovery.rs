@@ -7,7 +7,7 @@ use detached_core::error::{Error, Result};
 use detached_core::logger::Level;
 use gpui::{App, Context, Entity, EntityId, Task, WeakEntity};
 
-use super::{Back, CONTINUE, End, Item, RestoreAction, Session, Sessions, State};
+use super::{Back, CONTINUE, End, Item, RestoreAction, Session, Sessions, State, Wake};
 use crate::{blocking, clock};
 
 const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
@@ -136,9 +136,11 @@ impl Session {
 
     fn clear_recovery(&mut self, reason: &str) {
         self.restart_at = None;
+        self.restart_at_ms = None;
         self.assembly_resume = None;
         self.resume = false;
         self.resume_at = None;
+        self.resume_wakes = false;
         self.retry_at = None;
         self.trust_wake = false;
         if let Some(why) = self.wake_due.take() {
@@ -179,11 +181,16 @@ impl Session {
             self.queue.append(&mut s.queue);
             self.editing = s.editing.take();
             if s.restart_at.take().is_some() || self.renewal.replaces || s.is_passive() {
+                s.restart_at_ms = None;
                 self.resume = take(&mut s.resume);
                 self.retries = take(&mut s.retries);
                 self.assembly_resume = s.assembly_resume.take();
                 self.resume_at = s.resume_at.take();
+                self.resume_wakes = take(&mut s.resume_wakes);
                 self.retry_at = s.retry_at.take();
+                if self.wake_due.is_none() {
+                    self.wake_due = s.wake_due.take();
+                }
             }
             cx.notify();
         });
@@ -195,6 +202,7 @@ impl Session {
     /// A turn begins, so nothing before it is waited for.
     pub(super) fn forget_waits(&mut self) {
         (self.resume_at, self.retry_at, self.out_until) = (None, None, None);
+        self.resume_wakes = false;
     }
 
     /// Goes on with the turn once the limit resets at `at`.
@@ -266,13 +274,14 @@ impl Session {
 
     /// After a crash in Auto or Full, a chat or worker gets a new session on its conversation
     /// after a backoff, up to `RESTARTS` times in `RESTART_WINDOW`.
-    pub(super) fn restart_later(&mut self, cut: bool, cx: &mut Context<Self>) {
+    pub(super) fn restart_later(&mut self, cx: &mut Context<Self>) {
         if !self.unattended() || self.id.is_none() || self.cancelled || self.ending.is_some() {
             return;
         }
-        let now = cx.background_executor().now();
+        let now_ms = clock::now(cx);
+        let window_ms = RESTART_WINDOW.as_millis() as u64;
         self.restarts
-            .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
+            .retain(|at| now_ms.saturating_sub(*at) < window_ms);
         if self.restarts.len() >= RESTARTS {
             let said = format!(
                 "The agent exited {RESTARTS} times in {} minutes, so it stays stopped.",
@@ -281,9 +290,18 @@ impl Session {
             self.tell(Level::Warn, &said);
             return self.note(said);
         }
-        self.restarts.push(now);
+        if self.state == State::Running && self.woken {
+            self.refund_wake(cx);
+            self.wake_due = self.wake_due.max(Some(Wake::Message));
+        }
+        let cut = (self.state == State::Running && !self.woken)
+            || (self.retry_at.is_some() && self.wake_due.is_none());
+        self.restarts.push(now_ms);
         let delay = Duration::from_secs(5 << (self.restarts.len() - 1));
-        (self.restart_at, self.resume) = (Some(now + delay), cut);
+        let now = cx.background_executor().now();
+        self.restart_at = Some(now + delay);
+        self.restart_at_ms = Some(now_ms + delay.as_millis() as u64);
+        self.resume = cut;
         self.tell(
             Level::Info,
             &format!("its agent starts again in {} s", delay.as_secs()),
@@ -293,6 +311,64 @@ impl Session {
             cx.background_executor().timer(delay).await;
             this.update(cx, |_, cx| cx.notify()).ok();
         });
+    }
+
+    /// Pending crash restart to keep over an app restart: `(at, resume, restarts, wake)`.
+    pub(crate) fn crash_restart(&self) -> Option<(u64, bool, Vec<u64>, bool)> {
+        let at = self
+            .restart_at_ms
+            .filter(|_| self.assembly_resume.is_none())?;
+        Some((
+            at,
+            self.resume,
+            self.restarts.clone(),
+            self.wake_due.is_some(),
+        ))
+    }
+
+    /// Restores a crash restart kept over an app restart; true when its wait is already over.
+    pub(crate) fn restore_crash_restart(
+        &mut self,
+        at: u64,
+        resume: bool,
+        wake: bool,
+        mut restarts: Vec<u64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now_ms = clock::now(cx);
+        let window_ms = RESTART_WINDOW.as_millis() as u64;
+        restarts.retain(|t| now_ms.saturating_sub(*t) < window_ms);
+        if restarts.is_empty() {
+            restarts.push(now_ms);
+        }
+        if restarts.len() > RESTARTS {
+            return false;
+        }
+        self.restarts = restarts;
+        self.resume = resume && !wake;
+        if wake {
+            self.wake_due.get_or_insert(Wake::Message);
+        }
+        self.restart_at_ms = Some(at);
+        let left = at.saturating_sub(now_ms);
+        let now = cx.background_executor().now();
+        if left == 0 {
+            self.restart_at = Some(now);
+            return true;
+        }
+        self.restart_at = Some(now + Duration::from_millis(left));
+        self.note("The agent exited and starts again by itself.".into());
+        self.task(cx, async move |this, cx| {
+            clock::until(at, cx).await;
+            this.update(cx, |s, cx| {
+                if s.restart_at_ms == Some(at) {
+                    s.restart_at = Some(cx.background_executor().now());
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        false
     }
 
     /// Ends the session and the CLI it ran on.
@@ -381,11 +457,13 @@ impl Session {
             self.retry_at = None;
         }
         if self.restart_at.is_none() {
+            self.restart_at_ms = None;
             self.assembly_resume = None;
             if let Some(why) = self.wake_due.take() {
                 super::wakes::log_wake(self.id.as_deref(), why, "dropped", "session closed");
             }
             self.resume_at = None;
+            self.resume_wakes = false;
             self.resume = false;
         }
         if let Some(o) = self.open.take()

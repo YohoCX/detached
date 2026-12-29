@@ -21,8 +21,8 @@ pub(crate) use chats::{
     focus as focus_chat, has_chat, show_first,
 };
 pub(crate) use closing::{
-    close_chat, close_chat_later, close_chat_there, close_docs_where, close_window, confirm_leave,
-    remove_doc, running,
+    close_chat, close_chat_later, close_chat_there, close_docs_where, close_window,
+    confirm_host_restart, confirm_leave, remove_doc, running,
 };
 pub use closing::{close_doc, close_docs, confirm_restart, confirm_window_close, quit};
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
@@ -32,8 +32,9 @@ use held::Held;
 pub(crate) use hooks::*;
 pub(crate) use panes::open_companion;
 pub(crate) use place::{
-    Fill, bring_panel, chat_in_sight, columns, doc_visible, find_in_chat, focus_seen, hide_panel,
-    panel_alone, place, set_panel_width, set_place, show_panel, to_chat, toggle_fill,
+    Fill, bring_panel, can_hide_panel, chat_in_sight, columns, doc_visible, find_in_chat,
+    focus_seen, hide_panel, panel_alone, place, set_panel_width, set_place, show_panel, to_chat,
+    toggle_fill,
 };
 use place::{Place, widen};
 pub use saved::save_current;

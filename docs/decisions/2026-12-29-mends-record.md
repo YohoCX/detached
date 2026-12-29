@@ -113,10 +113,38 @@ Watched by: `sessions::tasks::tests::a_retried_check_runs_again_and_a_rebase_in_
 To look at: `tree::open` (`crates/core/src/sessions/tasks/tree.rs:50`) still fails into Stuck if a Git operation is
 already active in the mission checkout before a task's worktree is first created.
 
-## Small ones
+## Host chats own cut-off state
+Background cut-off turns lost their warning on restart, and finished hibernated mirrors falsely showed cut-off.
+Decided: store `Cut` (`Closed`/`Stop`) in host `Kept` and `chat::Snapshot`; drop view `cut`/`stop` (rejected: client
+state). Holds: `cut_state` (`chat/kept/state.rs`). Watched: `answers` cut-off/remote tests, `restart::a_cut_off_*`.
+To look at: 0.11.3 hosts omit `cut`, so mirrors stay quiet; shelving drops `Closed` and keeps `Stop`.
 
+## Automatic continuations carry how and wake mode
+Crash timers vanished on restart, and woken limit, retry, or crash turns resumed as normal `Continue` turns.
+Decided: add `How` (`Limit`/`Retry`/`Crash` with timestamps) and `wake` to `GoesOn` (reading legacy `retries`); carry
+`resume_wakes` in `take_over` and `ready` (rejected: in-memory `Instant`, uncapped restarts). Holds: `Chat::bring_back`,
+`Session::restore_crash_restart`, `Session::take_over`. Watched: `restart::a_crashed_auto_*`, `restart::a_woken_turn_*`.
+To look at: a woken turn that crashes after reading its inbox drops the wake rather than escalating to owner mode.
+
+## Council keeps dropped verifier totals and logs notes
+Dropped verifiers erased spent tokens and cost, and cross-model or sandbox-fallback notes vanished on reload.
+Decided: move dropped verifier tokens/cost to `State::dropped_tokens`/`dropped_cost` (added in `tokens()` and `stats`),
+and emit `Event::Note` for both warnings (rejected: keeping dropped rows in `participants`). Holds: `apply_findings`,
+`Council::verify`, `Council::reprobe`. Watched: `record::tests::dropped_verifiers_*`, `council::tests::dropped_*`.
+To look at: `stats` counts `dropped_tokens` under `By::Mode`, not per verifier model.
+
+## Plugin schedules count from their last run
+Daily schedules reset their full wait on each start and could never run when the app closed each evening.
+Decided: save last-run times per `(scope, plugin, schedule)` in `ui_state`; wait `every` less elapsed, at least a
+minute, including first run (rejected: full wait on first run). Holds: `plugins::schedules::first_wait`. Watched:
+`plugins::tests::a_daily_schedule_counts_time_since_its_last_run_across_restarts`.
+To look at: brand-new schedules run after one minute; cancelled runs do not update the saved timestamp.
+
+## Small ones
 - Call `session::plan::look` from `workset::publish` for local unarchived missions so tasks waiting on a worktree or
   archived mission start when ready, with read-only early exits in `tasks::claim` and `tasks::idle_news`
   (`session::plan::tests::a_waiting_task_starts_once_its_worktree_is_ready_or_mission_resumes`).
 - Add `Turn::Gone` in `plan::worker` when a starting task leaves `State::Now` so completing or removing it exits its
   run without pausing the list (`session::plan::tests::closing_a_starting_task_does_not_pause_the_list`).
+- Make `List::idle` in `tasks/claim.rs` require no `Waiting`, `Stuck`, or `Next` tasks so `idle_news` never wakes the
+  lead prematurely (`sessions::tasks::tests::idle_news_waits_while_tasks_are_waiting_stuck_or_blocked_in_next`).

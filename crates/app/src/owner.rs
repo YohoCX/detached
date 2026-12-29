@@ -201,6 +201,7 @@ pub fn attach(
 
 /// The launcher's graphical session, sent with `Ask::Show`.
 pub fn current_display() -> DisplayEnv {
+    let version = Some(env!("CARGO_PKG_VERSION").into());
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         let env = GraphicalEnvironment::detect();
@@ -213,18 +214,23 @@ pub fn current_display() -> DisplayEnv {
                 .ok()
                 .filter(|s| !s.is_empty()),
             session_id: None,
+            version,
         }
     }
     #[cfg(target_os = "windows")]
     {
         DisplayEnv {
             session_id: GraphicalEnvironment::detect().session_id,
+            version,
             ..DisplayEnv::default()
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")))]
     {
-        DisplayEnv::default()
+        DisplayEnv {
+            version,
+            ..DisplayEnv::default()
+        }
     }
 }
 
@@ -267,6 +273,7 @@ pub fn sync_display(cx: &App) {
                 xdg_runtime_dir: text(env.xdg_runtime_dir),
                 activation_token: None,
                 session_id: None,
+                version: None,
             }
         });
         kernel::core(cx).set_display(display);
@@ -332,6 +339,9 @@ fn activate_open(cx: &mut App) -> bool {
 
 /// Activates an open window, or attaches to `display` and opens one.
 pub fn show(display: DisplayEnv, cx: &mut App) -> Task<Result<()>> {
+    if let Some(version) = display.version.as_deref() {
+        kernel::update::Update::global(cx).update(cx, |u, cx| u.note_installed(version, cx));
+    }
     if activate_open(cx) {
         return Task::ready(Ok(()));
     }

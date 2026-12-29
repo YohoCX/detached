@@ -133,6 +133,8 @@ pub(crate) struct Mission {
     message: bool,
     /// Checkouts with a commit-message draft request in flight.
     drafting: HashSet<String>,
+    /// Mission whose "Fix it" log fetch is in flight.
+    fixing: Option<(ScopeId, String)>,
     acceptance: Option<(ScopeId, String, Subscription)>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -155,6 +157,7 @@ impl Mission {
             unfolded_repos: HashSet::new(),
             message: false,
             drafting: HashSet::new(),
+            fixing: None,
             acceptance: None,
             _subscriptions: vec![
                 cx.observe(&facts, |_, _, cx| cx.notify()),
@@ -226,6 +229,18 @@ impl Mission {
         self.tasks.follow(cx);
         self.councils.follow(cx);
         cx.notify();
+    }
+
+    pub(super) fn fixing(&self, cx: &App) -> bool {
+        let w = Workspace::get(cx);
+        self.fixing.as_ref() == Some(&(w.scope().id().clone(), w.session_id().to_owned()))
+    }
+
+    pub(super) fn clear_fixing(&mut self, of: &(ScopeId, String), cx: &mut Context<Self>) {
+        if self.fixing.as_ref() == Some(of) {
+            self.fixing = None;
+            cx.notify();
+        }
     }
 
     /// Whether it has a change, a trouble, a task, an agent, a check or a service.

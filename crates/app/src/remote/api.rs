@@ -394,7 +394,30 @@ pub(crate) fn go_to_machine(
     }
     match host {
         Some(remote) => switch_to_host(remote, cx),
-        None => switch_to_local(cx),
+        None => {
+            switch_to_local(cx);
+            if !Workspace::get(cx).scope().id().is_local() {
+                let ws = Workspace::global(cx);
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let mut tx = Some(tx);
+                let sub = cx.observe(&ws, move |w, cx| {
+                    let w = w.read(cx).view(cx);
+                    if !w.switching()
+                        && let Some(tx) = tx.take()
+                    {
+                        let _ = tx.send(w.scope().id().is_local());
+                    }
+                });
+                crate::spawn_window(window, cx, async move |cx| {
+                    let _sub = sub;
+                    if rx.await == Ok(true) {
+                        _ = cx.update(|window, cx| act(window, cx));
+                    }
+                })
+                .detach();
+                return;
+            }
+        }
     }
     act(window, cx);
 }
