@@ -694,10 +694,10 @@ impl Live {
                 });
             }
             "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
-                let id = text(&p["itemId"]);
-                if let Some(tool) = self.tools.get_mut(id) {
+                if let Some(tool) = self.tools.get_mut(text(&p["itemId"])) {
                     tool.append_output(text(&p["delta"]));
-                    self.update(Update::Tool(Box::new(tool.clone())));
+                    let tool = tool.clone();
+                    self.update(Update::Tool(Box::new(tool)));
                 }
             }
             "thread/tokenUsage/updated" => self.usage(&p["tokenUsage"]),
