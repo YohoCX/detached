@@ -1,14 +1,18 @@
 //! Linear GraphQL `[tracker]` stdio daemon (`detached-linear`).
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use crate::{RpcError, parse_rfc3339, post_json, serve_stdio};
+use crate::{RpcError, format_rfc3339, parse_rfc3339, post_json, serve_stdio};
 
 const DEFAULT_API_URL: &str = "https://api.linear.app/graphql";
 const DEFAULT_QUERY: &str = "assignee:me state:open";
 const TIMEOUT: Duration = Duration::from_secs(25);
+const PAGE_SIZE: u32 = 100;
+const MAX_BOARD_PAGES: usize = 10;
+const MAX_TEAM_PAGES: usize = 10;
+const DONE_DAYS: i64 = 14;
 
 const ISSUE_FIELDS: &str = "
 id identifier title description url updatedAt priorityLabel
@@ -109,9 +113,33 @@ impl Linear {
         Ok(json!({"ok": !user.is_empty(), "user": user}))
     }
 
+    fn teams(&self, fields: &str) -> Result<Vec<Value>, String> {
+        let query = format!(
+            "query($after: String) {{\
+               teams(first: {PAGE_SIZE}, after: $after) {{\
+                 nodes {{ {fields} }}\
+                 pageInfo {{ hasNextPage endCursor }}\
+               }}\
+             }}"
+        );
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_TEAM_PAGES {
+            let data = self.gql(&query, json!({"after": cursor}))?;
+            let conn = &data["teams"];
+            out.extend(nodes(conn).iter().cloned());
+            let next = next_cursor(conn);
+            if next.is_none() || next == cursor {
+                break;
+            }
+            cursor = next;
+        }
+        Ok(out)
+    }
+
     fn projects(&self) -> Result<Value, String> {
-        let data = self.gql("{ teams { nodes { key name } } }", json!({}))?;
-        let projects: Vec<Value> = nodes(&data["teams"])
+        let projects: Vec<Value> = self
+            .teams("key name")?
             .iter()
             .map(|t| {
                 json!({
@@ -209,9 +237,8 @@ impl Linear {
             .as_str()
             .map(str::trim)
             .unwrap_or_default();
-        let data = self.gql("{ teams { nodes { id key name } } }", json!({}))?;
         let mut out = Vec::new();
-        for t in nodes(&data["teams"]) {
+        for t in self.teams("id key name")? {
             let key = t["key"].as_str().unwrap_or_default();
             if !project.is_empty() && !key.eq_ignore_ascii_case(project) {
                 continue;
@@ -231,18 +258,20 @@ impl Linear {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Missing board id".to_owned())?;
+        let filter = board_filter();
         let query = format!(
-            "query($id: String!) {{\
+            "query($id: String!, $filter: IssueFilter) {{\
                team(id: $id) {{\
                  states {{ nodes {{ id name type position }} }}\
                  activeCycle {{ id name startsAt endsAt }}\
-                 issues(first: 100, orderBy: updatedAt) {{\
+                 issues(first: {PAGE_SIZE}, filter: $filter, orderBy: updatedAt) {{\
                    nodes {{ {ISSUE_FIELDS} }}\
+                   pageInfo {{ hasNextPage endCursor }}\
                  }}\
                }}\
              }}"
         );
-        let data = self.gql(&query, json!({"id": team_id}))?;
+        let data = self.gql(&query, json!({"id": team_id, "filter": filter}))?;
         let team = &data["team"];
         if !team.is_object() {
             return Err(format!("Team {team_id} not found"));
@@ -266,11 +295,48 @@ impl Linear {
         } else {
             Value::Null
         };
-        let issues: Vec<Value> = nodes(&team["issues"])
+        let mut issues: Vec<Value> = nodes(&team["issues"])
             .iter()
             .map(|n| format_issue(n, &[]))
             .collect();
-        Ok(json!({"sprint": sprint, "columns": columns, "issues": issues}))
+        let mut cursor = next_cursor(&team["issues"]);
+        let mut more = has_next_page(&team["issues"]) && cursor.is_none();
+        if cursor.is_some() {
+            let next_query = format!(
+                "query($id: String!, $after: String, $filter: IssueFilter) {{\
+                   team(id: $id) {{\
+                     issues(first: {PAGE_SIZE}, after: $after, filter: $filter, orderBy: updatedAt) {{\
+                       nodes {{ {ISSUE_FIELDS} }}\
+                       pageInfo {{ hasNextPage endCursor }}\
+                     }}\
+                   }}\
+                 }}"
+            );
+            for page in 1..MAX_BOARD_PAGES {
+                let Some(after) = cursor.take() else {
+                    break;
+                };
+                let data = self.gql(
+                    &next_query,
+                    json!({"id": team_id, "after": after, "filter": filter}),
+                )?;
+                let conn = &data["team"]["issues"];
+                issues.extend(nodes(conn).iter().map(|n| format_issue(n, &[])));
+                if !has_next_page(conn) {
+                    break;
+                }
+                let next = next_cursor(conn);
+                if page + 1 == MAX_BOARD_PAGES
+                    || next.is_none()
+                    || next.as_deref() == Some(after.as_str())
+                {
+                    more = true;
+                    break;
+                }
+                cursor = next;
+            }
+        }
+        Ok(json!({"sprint": sprint, "columns": columns, "issues": issues, "more": more}))
     }
 
     fn transition(&self, params: &Value) -> Result<Value, String> {
@@ -370,8 +436,8 @@ impl Linear {
         if project.is_empty() || summary.is_empty() {
             return Err("project and summary are required".into());
         }
-        let teams = self.gql("{ teams { nodes { id key } } }", json!({}))?;
-        let team = nodes(&teams["teams"])
+        let teams = self.teams("id key")?;
+        let team = teams
             .iter()
             .find(|t| {
                 t["key"]
@@ -414,6 +480,32 @@ fn nodes(container: &Value) -> &[Value] {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[])
+}
+
+fn has_next_page(container: &Value) -> bool {
+    container["pageInfo"]["hasNextPage"].as_bool() == Some(true)
+}
+
+fn next_cursor(container: &Value) -> Option<String> {
+    has_next_page(container)
+        .then(|| container["pageInfo"]["endCursor"].as_str())
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn board_filter() -> Value {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let since = format_rfc3339(now - DONE_DAYS * 86_400);
+    json!({
+        "or": [
+            {"state": {"type": {"nin": ["completed", "canceled"]}}},
+            {"updatedAt": {"gte": since}},
+        ]
+    })
 }
 
 fn sorted_states(container: &Value) -> Vec<&Value> {
@@ -503,176 +595,4 @@ fn parse_filter(raw: Option<&str>, default_query: &str) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_http::FakeServer;
-
-    fn sample_issue() -> Value {
-        json!({
-            "id": "uuid-1",
-            "identifier": "ENG-42",
-            "title": "Fix login timeout",
-            "description": "Details in **Markdown**",
-            "url": "https://linear.app/acme/issue/ENG-42",
-            "updatedAt": "2024-02-29T12:30:45.000Z",
-            "priorityLabel": "High",
-            "state": {"id": "st-2", "name": "In Progress", "type": "started"},
-            "assignee": {"name": "Ada"},
-            "creator": {"name": "Grace"},
-            "team": {
-                "id": "t-1",
-                "key": "ENG",
-                "states": {
-                    "nodes": [
-                        {"id": "st-3", "name": "Done", "type": "completed", "position": 3},
-                        {"id": "st-1", "name": "Todo", "type": "unstarted", "position": 1},
-                        {"id": "st-2", "name": "In Progress", "type": "started", "position": 2},
-                    ]
-                }
-            },
-            "labels": {"nodes": [{"name": "Bug"}]},
-            "comments": {
-                "nodes": [{
-                    "id": "cm-1",
-                    "body": "Investigating",
-                    "createdAt": "2024-02-29T13:00:00Z",
-                    "user": {"name": "Ada"},
-                }]
-            }
-        })
-    }
-
-    #[test]
-    fn linear_tracker_methods_work_against_loopback_fake() {
-        let issue = sample_issue();
-        let srv = FakeServer::queued(vec![
-            (200, json!({"data": {"viewer": {"name": "Ada", "email": "ada@example"}}}).to_string()),
-            (200, json!({"data": {"teams": {"nodes": [{"key": "ENG", "name": "Engineering"}]}}}).to_string()),
-            (200, json!({"data": {"issues": {"nodes": [issue.clone()], "pageInfo": {"hasNextPage": true, "endCursor": "cur-2"}}}}).to_string()),
-            (200, json!({"data": {"issue": issue.clone()}}).to_string()),
-            (200, json!({"data": {"teams": {"nodes": [{"id": "t-1", "key": "ENG", "name": "Engineering"}, {"id": "t-2", "key": "OPS", "name": "Ops"}]}}}).to_string()),
-            (200, json!({"data": {"team": {"states": issue["team"]["states"], "activeCycle": {"id": "cy-1", "name": "Cycle 7", "startsAt": "2024-02-01", "endsAt": "2024-02-14"}, "issues": {"nodes": [issue.clone()]}}}}).to_string()),
-            // transition: fetch_issue + issueUpdate
-            (200, json!({"data": {"issue": issue.clone()}}).to_string()),
-            (200, json!({"data": {"issueUpdate": {"success": true}}}).to_string()),
-            // comment: fetch_issue + commentCreate
-            (200, json!({"data": {"issue": issue.clone()}}).to_string()),
-            (200, json!({"data": {"commentCreate": {"success": true, "comment": {"id": "cm-2"}}}}).to_string()),
-            // assign: fetch_issue + viewer + issueUpdate
-            (200, json!({"data": {"issue": issue.clone()}}).to_string()),
-            (200, json!({"data": {"viewer": {"id": "u-1", "name": "Ada"}}}).to_string()),
-            (200, json!({"data": {"issueUpdate": {"success": true}}}).to_string()),
-            // create: teams + issueCreate
-            (200, json!({"data": {"teams": {"nodes": [{"id": "t-1", "key": "ENG"}]}}}).to_string()),
-            (200, json!({"data": {"issueCreate": {"success": true, "issue": {"identifier": "ENG-43", "url": "https://linear.app/acme/issue/ENG-43", "state": {"name": "Todo"}}}}}).to_string()),
-        ]);
-
-        let linear = Linear::new(&srv.base_url, "lin_api_key", DEFAULT_QUERY);
-
-        let v = linear.handle("tracker/verify", &json!({})).unwrap();
-        assert_eq!(v, json!({"ok": true, "user": "Ada"}));
-
-        let p = linear.handle("tracker/projects", &json!({})).unwrap();
-        assert_eq!(p["projects"][0]["key"], "ENG");
-        assert_eq!(p["projects"][0]["issueTypes"], json!(["Issue"]));
-
-        let s = linear
-            .handle(
-                "tracker/search",
-                &json!({"query": "team:ENG login", "limit": 10}),
-            )
-            .unwrap();
-        assert_eq!(s["issues"][0]["key"], "ENG-42");
-        assert_eq!(s["issues"][0]["statusCategory"], "inProgress");
-        assert_eq!(s["issues"][0]["issueType"], "Bug");
-        assert_eq!(s["issues"][0]["updated"], 1_709_209_845);
-        assert_eq!(s["nextCursor"], "cur-2");
-
-        let detail = linear
-            .handle("tracker/issue", &json!({"key": "ENG-42"}))
-            .unwrap();
-        assert_eq!(detail["issue"]["comments"][0]["author"], "Ada");
-        let tnames: Vec<&str> = detail["transitions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(tnames, ["Todo", "In Progress", "Done"]);
-
-        let boards = linear
-            .handle("tracker/boards", &json!({"project": "eng"}))
-            .unwrap();
-        assert_eq!(boards["boards"].as_array().unwrap().len(), 1);
-        assert_eq!(boards["boards"][0]["id"], "t-1");
-
-        let board = linear
-            .handle("tracker/board", &json!({"board": "t-1"}))
-            .unwrap();
-        assert_eq!(board["sprint"]["name"], "Cycle 7");
-        assert_eq!(board["columns"].as_array().unwrap().len(), 3);
-        assert_eq!(board["issues"][0]["key"], "ENG-42");
-
-        let tr = linear
-            .handle(
-                "tracker/transition",
-                &json!({"key": "ENG-42", "to": "done"}),
-            )
-            .unwrap();
-        assert_eq!(
-            tr,
-            json!({"key": "ENG-42", "status": "Done", "statusCategory": "done"})
-        );
-
-        let cm = linear
-            .handle(
-                "tracker/comment",
-                &json!({"key": "ENG-42", "body": "Shipped"}),
-            )
-            .unwrap();
-        assert_eq!(cm, json!({"id": "cm-2", "key": "ENG-42"}));
-
-        let asgn = linear
-            .handle("tracker/assign", &json!({"key": "ENG-42", "to": "me"}))
-            .unwrap();
-        assert_eq!(asgn, json!({"key": "ENG-42", "assignee": "Ada"}));
-
-        let created = linear
-            .handle(
-                "tracker/create",
-                &json!({"project": "ENG", "issueType": "Issue", "summary": "New task", "description": "Body"}),
-            )
-            .unwrap();
-        assert_eq!(
-            created,
-            json!({"key": "ENG-43", "status": "Todo", "webUrl": "https://linear.app/acme/issue/ENG-43"})
-        );
-
-        let reqs = srv.taken();
-        assert!(
-            reqs.iter()
-                .all(|r| r.auth.as_deref() == Some("lin_api_key"))
-        );
-        let search_body: Value = serde_json::from_str(&reqs[2].body).unwrap();
-        assert_eq!(
-            search_body["variables"]["filter"],
-            json!({"team": {"key": {"eqIgnoreCase": "ENG"}}, "title": {"containsIgnoreCase": "login"}})
-        );
-    }
-
-    #[test]
-    fn linear_surfaces_http_and_graphql_errors() {
-        let srv = FakeServer::queued(vec![
-            (401, "Invalid token".into()),
-            (
-                200,
-                json!({"errors": [{"message": "Rate limited"}]}).to_string(),
-            ),
-        ]);
-        let linear = Linear::new(&srv.base_url, "bad", DEFAULT_QUERY);
-        let e1 = linear.handle("tracker/verify", &json!({})).unwrap_err();
-        assert!(e1.message.contains("401") && e1.message.contains("Invalid token"));
-        let e2 = linear.handle("tracker/verify", &json!({})).unwrap_err();
-        assert!(e2.message.contains("Rate limited"));
-    }
-}
+mod tests;

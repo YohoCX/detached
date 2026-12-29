@@ -14,6 +14,7 @@ use detached_core::run_record::Store;
 use detached_core::sessions;
 use detached_core::sessions::finish::{Job, Outcome, Record, Summary, Target};
 use detached_core::usage::{BLOCK, ModelPrice, Pricing};
+use gpui_kit::{point, px};
 
 use crate::common::{self, seed_turn};
 use crate::hand::{Person, Place, everywhere};
@@ -496,4 +497,46 @@ fn unrelated_settings_changes_do_not_reload_usage() {
     });
     me.sees("$10.00");
     me.sees("~$22.00");
+}
+
+#[test]
+fn chats_table_says_when_it_cuts_at_100() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let store = Store::open_global(&sb.state).unwrap();
+        let now = now_ms() as i64;
+        for n in 0..100 {
+            let turn = seed_turn(&format!("c{n}"), "claude", now, 1_000 + n, 200, Some(0.01));
+            store.save_turn(&turn).unwrap();
+        }
+        for n in 0..5 {
+            let turn = seed_turn(
+                &format!("old{n}"),
+                "claude",
+                now - 10 * DAY,
+                2_000,
+                200,
+                Some(0.01),
+            );
+            store.save_turn(&turn).unwrap();
+        }
+    });
+    me.goes_to("Usage");
+    me.sees("$1.05");
+    assert_eq!(me.stands_still().times("The first 100 of"), 0);
+
+    me.press_words("Chats");
+    me.sees("sess-");
+    let top = me.place_of("Work done in Detached");
+    me.rolls(top, point(px(0.), px(-8000.)));
+    me.sees("The first 100 of 105");
+
+    let foot = me.place_of("The first 100 of 105");
+    me.rolls(foot, point(px(0.), px(8000.)));
+    me.press("Today");
+    me.sees("$1.00");
+    let top = me.place_of("Work done in Detached");
+    me.rolls(top, point(px(0.), px(-8000.)));
+    me.sees("sess-c0");
+    assert_eq!(me.stands_still().times("The first 100 of"), 0);
 }
