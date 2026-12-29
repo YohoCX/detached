@@ -479,10 +479,11 @@ fn a_steer_and_a_stop_lose_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let key = chat.read_with(cx, |c, _| c.ui_key("chat.queue"));
     let kept = cx.read(|cx| ui_state::value(&key, cx).unwrap().to_string());
-    assert!(
-        kept.contains("say later") && kept.contains("say now"),
-        "{kept}"
-    );
+    // An agent that took it before the stop has it in the chat.
+    let now = |i: &Item| matches!(i, Item::User(text) if text == "say now");
+    let has = run.read_with(cx, |s, _| s.items.iter().any(now));
+    assert!(kept.contains("say later"), "{kept}");
+    assert!(kept.contains("say now") != has, "{kept}");
 }
 
 #[gpui::test]
