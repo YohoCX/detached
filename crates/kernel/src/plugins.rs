@@ -2,6 +2,7 @@ mod arg;
 mod dev;
 pub mod files;
 pub mod output;
+mod schedules;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -918,9 +919,10 @@ fn apply_schedules(generation: u64, desired: HashMap<ScheduleKey, DesiredSchedul
             active.cwd = want.cwd;
             continue;
         }
-        let every = want.every;
-        let tick_key = key.clone();
-        let first = cx.background_executor().timer(every);
+        let (every, tick_key) = (want.every, key.clone());
+        let first = cx
+            .background_executor()
+            .timer(schedules::first_wait(&key, every, cx));
         let timer = crate::spawn(cx, async move |cx| {
             first.await;
             loop {

@@ -138,7 +138,7 @@ impl Workspace {
             if switched || pending {
                 crate::invalidate::relist(cx);
             }
-        } else if self.view(cx).wanted().as_ref() != Some(&id) {
+        } else if !self.shows_local() || self.view(cx).wanted().as_ref() != Some(&id) {
             self.reveal = None;
             crate::autofetch::cancel(&self.local, cx);
             self.to = Some(id);

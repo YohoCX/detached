@@ -1,4 +1,3 @@
-use crate::state::Cancel;
 use std::fs;
 use std::path::PathBuf;
 
@@ -6,6 +5,7 @@ use super::*;
 use crate::git::testutil::Sandbox;
 use crate::processes::{self, Definition};
 use crate::sessions::{self, Job};
+use crate::state::Cancel;
 
 pub(super) fn fixture() -> (Sandbox, String, Workset, PathBuf, PathBuf) {
     let sb = Sandbox::new();
@@ -358,6 +358,7 @@ fn a_changed_head_or_definition_needs_a_new_check() {
     processes::save(&sb.state, &tree, &def).unwrap();
     let preview = rows(&sb, &ws, &set).pop().unwrap();
     assert_eq!(preview.gate, Ok(gate::Status::Needed));
+    assert_eq!(preview.gate_log, None);
     assert!(!preview.can_merge());
     let selected = preview.selection().unwrap();
     assert!(matches!(
@@ -368,7 +369,9 @@ fn a_changed_head_or_definition_needs_a_new_check() {
         perform(&sb, &ws, &set.id, &selected, Action::Check),
         Outcome::Checked { passed: true, .. }
     ));
-    assert!(rows(&sb, &ws, &set)[0].can_merge());
+    let passed = &rows(&sb, &ws, &set)[0];
+    assert!(passed.can_merge());
+    assert!(passed.gate_log.is_some());
 
     def.command = "echo error && exit 1".into();
     processes::save(&sb.state, &tree, &def).unwrap();
@@ -377,9 +380,9 @@ fn a_changed_head_or_definition_needs_a_new_check() {
         perform(&sb, &ws, &set.id, &selected, Action::Check),
         Outcome::Checked { passed: false, .. }
     ));
-    assert!(
-        matches!(&rows(&sb, &ws, &set)[0].gate, Ok(gate::Status::Failed(e)) if e.contains("error"))
-    );
+    let failed = &rows(&sb, &ws, &set)[0];
+    assert!(matches!(&failed.gate, Ok(gate::Status::Failed(e)) if e.contains("error")));
+    assert!(failed.gate_log.is_some());
 
     sb.commit(&tree, "another", "another", "more work");
     assert_eq!(rows(&sb, &ws, &set)[0].gate, Ok(gate::Status::Needed));

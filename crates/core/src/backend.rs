@@ -575,7 +575,7 @@ pub fn output_tail(s: &str) -> &str {
 }
 
 /// Appends `extra` to `buf` in place, keeping only the last `TOOL_OUTPUT` bytes.
-fn push_output_tail(buf: &mut String, extra: &str) {
+pub fn push_output_tail(buf: &mut String, extra: &str) {
     if extra.len() >= TOOL_OUTPUT {
         buf.clear();
         buf.push_str(output_tail(extra));

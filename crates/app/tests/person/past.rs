@@ -7,7 +7,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use detached_core::council::record::{Event, Record};
 use detached_core::git::testutil::Sandbox;
 use detached_core::processes::{self, Definition};
-use detached_core::{chat_index, sessions};
+use detached_core::{api, chat_index, sessions};
+use kernel::workspace::Workspace;
 use serde_json::{Value, json};
 
 use crate::common;
@@ -825,5 +826,97 @@ everywhere!(
         assert!(earlier.contains("Payments wait"), "{earlier}");
         assert!(earlier.contains("Went on with Codex"), "{earlier}");
         assert!(earlier.contains("Refunds wait"), "{earlier}");
+    }
+);
+
+everywhere!(
+    bringing_back_another_workspace_s_mission_tells_and_opens_it,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let ws = workspace(sb);
+            let api_repo = common::pushed(sb, "api");
+            let web_repo = common::pushed(sb, "web");
+
+            let gone_tree = sb.path("trees/gone");
+            let gone_at = gone_tree.display().to_string();
+            sb.git(
+                &api_repo,
+                &["worktree", "add", "-qb", "topic-gone", &gone_at],
+            );
+            let gone = sessions::adopt(&sb.state, &ws, "gone work", &[gone_at]).unwrap();
+            sessions::archive(&sb.state, &ws, &gone.id).unwrap();
+            fs::remove_dir_all(&gone_tree).unwrap();
+
+            let kept_tree = sb.path("trees/kept").display().to_string();
+            sb.git(
+                &web_repo,
+                &["worktree", "add", "-qb", "topic-kept", &kept_tree],
+            );
+            let kept = sessions::adopt(&sb.state, &ws, "kept work", &[kept_tree]).unwrap();
+            sessions::archive(&sb.state, &ws, &kept.id).unwrap();
+
+            if place == Place::Here {
+                let docs = sb.clone_pair("docs");
+                let origin = api::save_workspace(&sb.state, "Origin".into(), None).unwrap();
+                api::add_folder(&sb.state, Some(origin), docs.display().to_string()).unwrap();
+            }
+        });
+        let another_scope = me.cx.read(|cx| Workspace::get(cx).scope().id().clone());
+        let to_origin = |me: &mut Person| {
+            match place {
+                Place::Here => {
+                    me.key("secondary-o");
+                    me.press_line("Origin");
+                }
+                Place::OtherWorkspace => {
+                    me.key("secondary-o");
+                    me.press_line("Default");
+                }
+                Place::OtherMachine => {
+                    me.cx
+                        .update(|_, cx| detached_app::remote::switch_to_local(cx));
+                }
+            }
+            common::wait_until(&mut me.cx, |cx| {
+                let w = Workspace::get(cx);
+                !w.switching() && w.scope().id() != &another_scope
+            });
+        };
+        to_origin(me);
+        let origin_scope = me.cx.read(|cx| Workspace::get(cx).scope().id().clone());
+        assert_ne!(origin_scope, another_scope);
+
+        me.goes_to("History");
+        me.press("gone work");
+        me.press("Bring back");
+        me.sees("api: its worktree is made again from topic-gone.");
+        me.press_by("Cancel", "Bring back");
+        me.sees("gone work is back");
+        assert_eq!(
+            me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+            origin_scope
+        );
+        me.press_by("gone work is back", "Open");
+        me.sees("api · topic-gone");
+        assert_eq!(
+            me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+            another_scope
+        );
+
+        to_origin(me);
+        me.goes_to("History");
+        me.press("kept work");
+        me.press("Bring back");
+        me.sees("kept work is back");
+        assert_eq!(
+            me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+            origin_scope
+        );
+        me.press_by("kept work is back", "Open");
+        me.sees("web · topic-kept");
+        assert_eq!(
+            me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+            another_scope
+        );
     }
 );

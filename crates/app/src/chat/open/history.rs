@@ -137,6 +137,17 @@ impl SessionChat {
         !self.past_only && self.worker.is_none()
     }
 
+    pub fn end_off(&self, cx: &App) -> Option<&'static str> {
+        let scope = Workspace::get(cx).scope();
+        if !scope.is_connected() {
+            Some(AWAY)
+        } else if self.tab.chat.as_ref().is_some_and(|c| c.read(cx).terminal) {
+            Some(IN_TERMINAL)
+        } else {
+            None
+        }
+    }
+
     pub fn rename(&self, window: &mut Window, cx: &mut App) {
         if let Some(h) = self.history(cx).filter(|h| h.renamable) {
             super::rename::ask(h.scope, h.edit.id, &self.title(cx), window, cx);
@@ -154,7 +165,11 @@ impl SessionChat {
         }
         if self.can_end() {
             let chat = self.clone();
-            acts = acts.item(item("chat.end", "End chat").on_click(move |w, cx| chat.end(w, cx)));
+            acts = acts.item(
+                item("chat.end", "End chat")
+                    .off(self.end_off(cx))
+                    .on_click(move |w, cx| chat.end(w, cx)),
+            );
         }
         let chat = self.clone();
         acts.item(

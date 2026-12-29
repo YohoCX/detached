@@ -32,6 +32,10 @@ pub(in crate::sessions) enum At {
         files: usize,
         hosted: bool,
     },
+    /// The repository's own check failed without an open merge request.
+    CheckFailed {
+        hosted: bool,
+    },
     /// Changed, and its server did not say whether it has a merge request.
     Unread,
     /// Nothing tells what it changed.
@@ -97,6 +101,7 @@ fn act(at: &At) -> Option<Act> {
         At::Unchanged => return None,
         At::Changed { hosted: true, .. } => Act::Open,
         At::Changed { .. } => Act::Ready,
+        At::CheckFailed { .. } => Act::Fix,
         At::Unread | At::Uncompared => Act::Blocked,
         At::Open { conflict: true, .. } => Act::Resolve,
         At::Open {
@@ -149,6 +154,7 @@ pub(in crate::sessions) fn next(stands: &[Stand]) -> Option<Next> {
                 ..
             },
         ) => place(format!("{job} failed")),
+        (Act::Fix, At::CheckFailed { .. }) => place("Repository's check failed".into()),
         (Act::Open | Act::Ready, _) if !merged.is_empty() => {
             let wait = if of.len() == 1 { "waits" } else { "wait" };
             format!("Merged in {}, {} {wait}", names(merged), names(on()))
@@ -297,6 +303,10 @@ mod tests {
         assert_eq!(
             one(open(Checks::Failed("lint".into()))),
             is("lint failed", Act::Fix)
+        );
+        assert_eq!(
+            one(At::CheckFailed { hosted: false }),
+            is("Repository's check failed", Act::Fix)
         );
         let waits = At::Open {
             checks: Checks::Passed,

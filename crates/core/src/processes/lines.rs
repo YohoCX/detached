@@ -3,7 +3,7 @@
 use regex::Regex;
 
 use super::{Output, REDACTED, redact_str};
-use crate::ansi::escape_len;
+pub(super) use crate::ansi::strip;
 
 /// A line longer than this keeps its start alone.
 pub(super) const LINE: usize = 16 * 1024;
@@ -112,22 +112,6 @@ impl Lines {
             line.push_str(REDACTED);
         }
     }
-}
-
-/// `line` without terminal escapes and the control characters but tab and carriage return.
-pub(super) fn strip(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(c) = rest.chars().next() {
-        if matches!(c, '\t' | '\r') || !c.is_control() {
-            out.push(c);
-        }
-        rest = match c {
-            '\x1b' => &rest[escape_len(rest)..],
-            c => &rest[c.len_utf8()..],
-        };
-    }
-    out
 }
 
 /// `line` without what a carriage return overwrote and its trailing blanks.

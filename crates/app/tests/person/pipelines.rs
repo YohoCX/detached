@@ -1019,3 +1019,78 @@ everywhere!(
         me.sees("Ready to ship");
     }
 );
+
+#[test]
+fn failed_job_recovers_metadata_after_jobs_failure_and_hides_fold_arrows_in_only_failures() {
+    let section = "\x1b[0Ksection_start:1700000000:build\r\x1b[0Kerror: build step\n\
+                   inside build\n\
+                   \x1b[0Ksection_end:1700000000:build\r\x1b[0K\n";
+    let (mut me, forge, _) = reviews::servers(Place::Here, |seed| {
+        runs(seed);
+        seed.projects[0].pipelines[1].jobs[0].log = section.into();
+    });
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    picks(&mut me, "github", "gitlab");
+    let (repo, project) = me.cx.read(|cx| {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id();
+        let repo = w
+            .repos()
+            .iter()
+            .find(|r| r.path.ends_with("gitlab"))
+            .expect("gitlab repo")
+            .path
+            .clone();
+        let res = kernel::forge::loaded_pipelines_in(cx, scope, &repo, None)
+            .expect("gitlab pipelines loaded");
+        let project = res.read(cx).value.as_ref().unwrap()[0].project.clone();
+        (repo, project)
+    });
+
+    // Opening a failed job while pipeline_jobs fails surfaces an error and recovers on retry.
+    forge.fail("/pipelines/50/jobs");
+    let doc = kernel::doc::Doc::Job {
+        repo,
+        project,
+        pipeline: Some(50),
+        id: 51,
+        name: "lint".into(),
+    };
+    me.cx
+        .update(|_, cx| Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx)));
+    me.sees("error: build step");
+    me.sees("500");
+    me.sees("Try again");
+    me.sees_no("Only failures");
+
+    forge.fail("");
+    me.press("Try again");
+    me.sees_no("500");
+    me.sees("Only failures");
+    me.sees("Open in browser");
+    me.sees("inside build");
+
+    // In Only failures mode, matched section headers have no dead fold button.
+    me.press("Only failures");
+    me.sees("error: build step");
+    me.sees_no("inside build");
+    let look = me.stands_still();
+    let header = look
+        .things
+        .iter()
+        .find(|e| e.label() == Some("error: build step"))
+        .expect("section header line");
+    assert_ne!(
+        header.role(),
+        Some(gpui_kit::Role::Button),
+        "section fold arrow should be hidden in Only failures mode{}",
+        look.describe()
+    );
+
+    me.press("Only failures");
+    me.sees("inside build");
+    me.press("error: build step");
+    me.sees_no("inside build");
+}

@@ -665,3 +665,41 @@ fn hidden_file_tabs_ignore_tab_and_editor_shortcuts() {
     let two_x = look.called("Close two.txt")[0].bounds().left();
     assert!(one_x < two_x, "hidden tabs moved{}", look.describe());
 }
+
+#[test]
+fn navigation_labels_open_from_fields_terminals_and_shortcuts() {
+    let me = &mut with_keys("{}");
+    me.press("New chat");
+    me.press_field("Message");
+    me.key("secondary-shift-space");
+    me.key("f");
+    me.comes_to("labels did not open from text field", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+
+    me.key("secondary-t");
+    me.sees("Split");
+    me.key("secondary-shift-space");
+    me.key("f");
+    me.comes_to("labels did not open from terminal", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+
+    me.press_field("Message");
+    me.key("secondary-/");
+    me.sees("Keyboard shortcuts");
+    me.types("Show navigation labels");
+    me.key("enter");
+    me.comes_to("labels did not open from Keyboard shortcuts", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+
+    me.orders("Show navigation labels");
+    me.comes_to("labels did not open from Find action", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+}

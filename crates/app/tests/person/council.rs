@@ -1106,3 +1106,77 @@ fn a_council_can_be_cancelled_while_preparing() {
     me.sees("Cancelled before it started");
     drop(held);
 }
+
+#[test]
+fn a_paused_council_does_not_hide_a_chats_limit_or_next_agent_banner() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        of = Some(topic(sb, &["api", "web"]));
+        looks(sb);
+        common::codex(sb);
+    });
+    let _topic = of.unwrap();
+    me.press("Retry payments");
+    me.sees("2 repositories, 2 files");
+    me.press("Start a Council");
+    me.goes_into("Budget");
+    me.types("50");
+    me.press("Start");
+    me.sees("Paused until you press Go on");
+    // Hide the round tab so the paused notice on screen belongs to the chat's standing banners.
+    me.press_tab("Mission");
+    me.sees("Paused until you press Go on");
+
+    me.goes_into("Message");
+    me.types("Check\nfake: limited-until 4070908800");
+    me.key("enter");
+    me.sees("Claude's limit is out until ");
+    me.sees("Try now");
+    me.sees("Go on with Codex");
+    me.sees("Paused until you press Go on");
+
+    me.press("Default model");
+    me.press("Agent");
+    me.press("Codex");
+    me.sees("Codex goes on from your next message");
+    me.sees("Keep Claude");
+    me.sees("Paused until you press Go on");
+
+    me.press("Keep Claude");
+    me.sees("Claude's limit is out until ");
+    me.sees("Paused until you press Go on");
+}
+
+everywhere!(
+    a_council_round_shows_its_question_and_document_in_header_and_tab,
+    |place| {
+        let (me, topic) = &mut finds(place);
+        let modes = me.sb.state.config_dir.join("modes");
+        std::fs::copy(modes.join("review.md"), modes.join("plan-review.md")).unwrap();
+        let done =
+            r#"act {"action": "done", "args": {"nothing_found": true, "note": "Six retries."}}"#;
+        role(&me.sb, "facts", done);
+        me.sb
+            .commit(&topic.trees[0], "docs/PLAN.md", "# Plan\n", "Plan it");
+
+        me.press("Start a Council");
+        me.press("What to review");
+        me.press("Question");
+        me.press("Self-check");
+        me.goes_into("Your question");
+        me.types("Why six retries?");
+        me.press("Start");
+        me.sees("1/1 reported");
+        me.sees("Why six retries?");
+        me.press_tab("Self-check · Why six retries?");
+
+        me.press_tab("Files");
+        me.press("docs");
+        me.press("PLAN.md");
+        me.press("Council");
+        me.press("Start");
+        me.sees("2/2 reported");
+        me.sees("docs/PLAN.md");
+        me.press_tab("Plan review · PLAN.md");
+    }
+);

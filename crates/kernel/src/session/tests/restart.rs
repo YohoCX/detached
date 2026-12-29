@@ -795,3 +795,269 @@ fn what_waits_comes_to_the_box_of_a_chat_that_went_on_with_another_conversation(
     });
     assert_eq!(box_gets(&chat, cx).text, "say later");
 }
+
+#[gpui::test]
+fn a_crashed_auto_chat_restarts_after_app_restart_within_its_cap(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "fake: say hi\nfake-resume: say recovered", cx);
+    done(&chat, cx);
+
+    send(&chat, "fake: first c1 die", cx);
+    wait_until(cx, |cx| {
+        current(&chat, cx).read(cx).crash_restart().is_some()
+    });
+    restart_known(&f, &chat, cx);
+    let waiting = |cx: &App| {
+        chat::locals(cx)
+            .next()
+            .filter(|c| {
+                c.read(cx)
+                    .current()
+                    .is_some_and(|s| s.read(cx).crash_restart().is_some())
+            })
+            .cloned()
+    };
+    wait_until(cx, |cx| waiting(cx).is_some());
+    let chat = cx.read(waiting).unwrap();
+    assert!(chat.read_with(cx, |c, cx| c.live(cx).is_none()));
+    crate::clock::pass(cx, Duration::from_secs(6));
+    wait_until(cx, |cx| {
+        chat.read(cx).state(cx) == ChatState::Done && said(&chat, "recovered", cx)
+    });
+    current(&chat, cx).read_with(cx, |s, _| {
+        let count = s
+            .items
+            .iter()
+            .filter(|i| **i == Item::User(CONTINUE.into()))
+            .count();
+        assert_eq!(count, 1, "{:?}", s.items);
+    });
+
+    // Crash cap carries across app restarts so a failing agent stops after three restarts.
+    send(&chat, "fake: first c2 die", cx);
+    wait_until(cx, |cx| {
+        current(&chat, cx).read(cx).crash_restart().is_some()
+    });
+    restart_known(&f, &chat, cx);
+    wait_until(cx, |cx| waiting(cx).is_some());
+    let chat = cx.read(waiting).unwrap();
+    crate::clock::pass(cx, Duration::from_secs(11));
+    wait_until(cx, |cx| {
+        chat.read(cx).state(cx) == ChatState::Done && !chat.read(cx).busy(cx)
+    });
+
+    send(&chat, "fake: first c3 die", cx);
+    wait_until(cx, |cx| {
+        current(&chat, cx).read(cx).crash_restart().is_some()
+    });
+    cx.executor().advance_clock(Duration::from_secs(21));
+    wait_until(cx, |cx| {
+        chat.read(cx).state(cx) == ChatState::Done && !chat.read(cx).busy(cx)
+    });
+
+    send(&chat, "fake: die", cx);
+    wait_until(cx, |cx| {
+        chat.read(cx).state(cx) == ChatState::Failed && !chat.read(cx).busy(cx)
+    });
+    current(&chat, cx).read_with(cx, |s, _| {
+        assert!(s.crash_restart().is_none());
+        let said = lines(&s.items);
+        assert!(
+            said.iter().any(|l| l.contains("3 times in 10 minutes")),
+            "{said:?}"
+        );
+    });
+    let key = chat.read_with(cx, |c, _| c.ui_key("chat.queue"));
+    assert!(cx.read(|cx| ui_state::value(&key, cx).is_none_or(|v| v.get("goes_on").is_none())));
+}
+
+#[gpui::test]
+fn a_woken_turn_keeps_wake_mode_over_limit_retry_crash_and_take_over(cx: &mut TestAppContext) {
+    // 1. Woken turn transient API retry across app restart.
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(
+        &chat,
+        "fake: say init\nfake-wake: first err api-error 529 API Error: Overloaded; \
+         query { inbox { text } }; say woke-retry\nfake-resume: say WRONG-CONTINUE",
+        cx,
+    );
+    done(&chat, cx);
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+    cx.update(|cx| {
+        inbox::set_wake(cx, &id, true);
+        inbox::report_as(cx, inbox::DETACHED, &id, "r1".into(), "report".into()).detach();
+    });
+    wait_until(cx, |cx| current(&chat, cx).read(cx).retry_at.is_some());
+    assert!(current(&chat, cx).read_with(cx, |s, _| s.retry_at.unwrap().wake));
+    restart_known(&f, &chat, cx);
+    let retrying = |cx: &App| {
+        let chat = chat::locals(cx).next()?;
+        let run = chat.read(cx).current()?.read(cx);
+        (run.state == State::Idle && run.retry_at.is_some()).then(|| chat.clone())
+    };
+    wait_until(cx, |cx| retrying(cx).is_some());
+    let chat = cx.read(retrying).unwrap();
+    assert!(current(&chat, cx).read_with(cx, |s, _| s.retry_at.unwrap().wake));
+    crate::clock::pass(cx, Duration::from_secs(31));
+    wait_until(cx, |cx| {
+        !chat.read(cx).busy(cx) && said(&chat, "woke-retry", cx)
+    });
+    current(&chat, cx).read_with(cx, |s, _| {
+        assert!(s.items.contains(&Item::Woken), "{:?}", s.items);
+        assert!(!s.items.contains(&Item::User(CONTINUE.into())));
+    });
+
+    // 2. Woken turn rate-limit wait across session takeover and app restart.
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    let at = cx.read(crate::clock::now) / 1000 + 600;
+    send(
+        &chat,
+        &format!(
+            "fake: say init\nfake-wake: first lim limited-until {at}; \
+             query {{ inbox {{ text }} }}; say woke-limit\nfake-resume: say WRONG-CONTINUE"
+        ),
+        cx,
+    );
+    done(&chat, cx);
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+    cx.update(|cx| {
+        inbox::set_wake(cx, &id, true);
+        inbox::report_as(cx, inbox::DETACHED, &id, "r2".into(), "report".into()).detach();
+    });
+    wait_until(cx, |cx| current(&chat, cx).read(cx).resume_at.is_some());
+    assert!(current(&chat, cx).read_with(cx, |s, _| s.resume_wakes));
+    // Another report upgrades wake_due to Report, so takeover must carry resume_wakes itself.
+    cx.update(|cx| {
+        inbox::report_as(cx, inbox::DETACHED, &id, "r2b".into(), "second".into()).detach();
+    });
+    wait_until(cx, |cx| {
+        current(&chat, cx).read(cx).wake_due == Some(crate::inbox::Wake::Report)
+    });
+    let before = current(&chat, cx);
+    before.update(cx, Session::renew_now);
+    wait_until(cx, |cx| {
+        let cur = current(&chat, cx);
+        cur.entity_id() != before.entity_id()
+            && cur.read(cx).state == State::Idle
+            && cur.read(cx).resume_at.is_some()
+    });
+    assert!(current(&chat, cx).read_with(cx, |s, _| s.resume_wakes));
+    restart_known(&f, &chat, cx);
+    let limited = |cx: &App| {
+        let chat = chat::locals(cx).next()?;
+        let run = chat.read(cx).current()?.read(cx);
+        (run.state == State::Idle && run.resume_at.is_some()).then(|| chat.clone())
+    };
+    wait_until(cx, |cx| limited(cx).is_some());
+    let chat = cx.read(limited).unwrap();
+    assert!(current(&chat, cx).read_with(cx, |s, _| s.resume_wakes));
+    crate::clock::pass(cx, Duration::from_secs(605));
+    wait_until(cx, |cx| {
+        !chat.read(cx).busy(cx) && said(&chat, "woke-limit", cx)
+    });
+    current(&chat, cx).read_with(cx, |s, _| {
+        assert!(s.items.contains(&Item::Woken), "{:?}", s.items);
+        assert!(!s.items.contains(&Item::User(CONTINUE.into())));
+    });
+
+    // 3. Woken turn crash across app restart.
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(
+        &chat,
+        "fake: say init\nfake-wake: first die1 die; query { inbox { text } }; say woke-crash\n\
+         fake-resume: say WRONG-CONTINUE",
+        cx,
+    );
+    done(&chat, cx);
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+    cx.update(|cx| {
+        inbox::set_wake(cx, &id, true);
+        inbox::report_as(cx, inbox::DETACHED, &id, "r3".into(), "report".into()).detach();
+    });
+    wait_until(cx, |cx| {
+        current(&chat, cx).read(cx).crash_restart().is_some()
+    });
+    restart_known(&f, &chat, cx);
+    let crashing = |cx: &App| {
+        chat::locals(cx)
+            .next()
+            .filter(|c| {
+                c.read(cx)
+                    .current()
+                    .is_some_and(|s| s.read(cx).crash_restart().is_some())
+            })
+            .cloned()
+    };
+    wait_until(cx, |cx| crashing(cx).is_some());
+    let chat = cx.read(crashing).unwrap();
+    crate::clock::pass(cx, Duration::from_secs(6));
+    wait_until(cx, |cx| {
+        !chat.read(cx).busy(cx) && said(&chat, "woke-crash", cx)
+    });
+    current(&chat, cx).read_with(cx, |s, _| {
+        assert!(s.items.contains(&Item::Woken), "{:?}", s.items);
+        assert!(!s.items.contains(&Item::User(CONTINUE.into())));
+    });
+}
+
+#[gpui::test]
+fn a_cut_off_reason_survives_restart_and_reaches_mirrors(cx: &mut TestAppContext) {
+    use std::collections::BTreeMap;
+
+    use detached_core::backend::StopReason;
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "fake: say Half; max-tokens", cx);
+    done(&chat, cx);
+    assert_eq!(
+        chat.read_with(cx, |c, _| c.cut()),
+        Some(chat::Cut::Stop(StopReason::MaxTokens))
+    );
+
+    restart_known(&f, &chat, cx);
+    let chat = restored(&f, cx);
+    wait_until(cx, |cx| {
+        chat.read(cx).cut() == Some(chat::Cut::Stop(StopReason::MaxTokens))
+    });
+
+    let there = ScopeId {
+        machine: crate::calls::Machine::Host("host".into()),
+        workspace: cx.read(|cx| Workspace::get(cx).local_id().workspace.clone()),
+    };
+    let captured = cx.read(|cx| {
+        let here = Workspace::get(cx).local_id().clone();
+        chat::capture(&here, &mut Transcripts::default(), cx)
+    });
+    let patch = captured
+        .iter()
+        .map(|(k, v)| (k.clone(), Some(v.clone())))
+        .collect();
+    cx.update(|cx| chat::project(&there, patch, true, cx).unwrap());
+    assert_eq!(
+        cx.read(|cx| chat::all(&there, cx).next().unwrap().read(cx).cut()),
+        Some(chat::Cut::Stop(StopReason::MaxTokens))
+    );
+
+    // A 0.11.3 host sends no `cut` field: mirrors stay None without guessing.
+    let mut legacy = serde_json::to_value(&captured).unwrap();
+    for snap in legacy.as_object_mut().unwrap().values_mut() {
+        snap.as_object_mut().unwrap().remove("cut");
+    }
+    let legacy: BTreeMap<String, chat::Snapshot> = serde_json::from_value(legacy).unwrap();
+    let patch = legacy.into_iter().map(|(k, v)| (k, Some(v))).collect();
+    cx.update(|cx| chat::project(&there, patch, true, cx).unwrap());
+    assert_eq!(
+        cx.read(|cx| chat::all(&there, cx).next().unwrap().read(cx).cut()),
+        None
+    );
+}

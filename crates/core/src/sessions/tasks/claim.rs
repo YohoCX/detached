@@ -189,13 +189,13 @@ fn meets(a: &Task, b: &Task) -> Option<String> {
 }
 
 impl List {
-    /// Whether nothing runs and nothing would start by itself.
+    /// Whether nothing runs, waits, is stuck, or stands in Next.
     pub(super) fn idle(&self) -> bool {
-        let done = |id: &u32| self.task(*id).is_none_or(Task::done);
-        !self.tasks.iter().any(|t| match t.state {
-            State::Now => true,
-            State::Next => t.at_once || t.after.iter().all(done),
-            _ => false,
+        !self.tasks.iter().any(|t| {
+            matches!(
+                t.state,
+                State::Now | State::Next | State::Waiting | State::Stuck
+            )
         })
     }
 

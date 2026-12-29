@@ -198,9 +198,7 @@ impl Session {
                 Activity::global(cx).update(cx, |a, cx| a.record(Level::Warn, log, cx));
                 self.fail(said.clone());
                 if self.assembly.is_none() {
-                    let cut = self.state == State::Running
-                        || (self.retry_at.is_some() && self.wake_due.is_none());
-                    self.restart_later(cut, cx);
+                    self.restart_later(cx);
                 }
                 self.close(End::Crashed(said), cx);
             }

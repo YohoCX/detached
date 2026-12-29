@@ -511,3 +511,37 @@ fn agents_query_returns_readiness_models_and_remaining_limits() {
     assert_eq!(rows[1]["why"], "Not logged in");
     assert_eq!(rows[1]["limits"], json!([]));
 }
+
+#[test]
+fn tracker_fields_wait_for_the_server_lane() {
+    let sb = detached_core::git::testutil::Sandbox::new();
+    let _dir = sb.dir;
+    let core = Arc::new(sb.state);
+    let restricted = Snap {
+        core: Some(core.clone()),
+        plugins_ws: None,
+        asks: false,
+        ..Snap::default()
+    };
+    let (out, needs, _) = run(&restricted, "{ trackerIssue(key: \"DET-1\") { key } }").unwrap();
+    assert!(needs.is_empty());
+    assert_eq!(out["errors"][0]["message"], "Tracker is unavailable");
+
+    let first_pass = Snap {
+        core: Some(core),
+        plugins_ws: Some(None),
+        asks: false,
+        ..Snap::default()
+    };
+    let (out, needs, _) = run(
+        &first_pass,
+        "{ trackerIssue(key: \"DET-1\") { key } \
+           jiraSearch(jql: \"x\") { key } \
+           trackerProjects { key } }",
+    )
+    .unwrap();
+    assert_eq!(needs, [Need::Server, Need::Server, Need::Server]);
+    assert!(out["data"]["trackerIssue"].is_null());
+    assert!(out["data"]["jiraSearch"].is_null());
+    assert!(out["data"]["trackerProjects"].is_null());
+}

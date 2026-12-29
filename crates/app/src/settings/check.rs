@@ -210,6 +210,7 @@ impl Check {
     }
 
     fn form(&self, writing: &Entity<FieldState>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let away = super::away(&self.scope);
         let empty = writing.read(cx).value().trim().is_empty();
         let scripts = self
             .scripts
@@ -227,6 +228,7 @@ impl Check {
                 let script = script.clone();
                 button(self.id(&format!("script.{n}")), place)
                     .quiet()
+                    .grey(away)
                     .on_click(cx.listener(move |check, _, _, cx| {
                         check.set(script.command.clone(), script.folder.clone(), cx);
                     }))
@@ -240,15 +242,16 @@ impl Check {
             };
             button(self.id("remove"), label)
                 .quiet()
+                .grey(away)
                 .on_click(cx.listener(|check, _, _, cx| check.clear(cx)))
         });
         let command = row()
             .gap(space::SM)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(field(self.id("command"), writing, "Command").disabled(self.saving)),
+                div().flex_1().min_w_0().child(
+                    field(self.id("command"), writing, "Command")
+                        .disabled(self.saving || away.is_some()),
+                ),
             )
             .children(clear)
             .child(
@@ -263,7 +266,7 @@ impl Check {
                 button(self.id("save"), "Use it")
                     .main()
                     .busy(self.saving)
-                    .grey(empty.then_some("Write a command first"))
+                    .grey(away.or_else(|| empty.then_some("Write a command first")))
                     .on_click(cx.listener(|check, _, _, cx| check.apply(cx))),
             );
         column()
@@ -302,13 +305,16 @@ impl Render for Check {
             ),
             Some(spec) => (spec.command.clone(), Tone::Dim),
         };
+        let away = super::away(&self.scope);
         let name = if spec.is_some() { "Change" } else { "Set up" };
         let now = spec.map(|s| s.command).unwrap_or_default();
         let change = button(self.id("change"), name)
+            .grey(away)
             .on_click(cx.listener(move |check, _, window, cx| check.write(&now, window, cx)));
         let reset = (origin == Origin::Own).then(|| {
             button(self.id("reset"), "Back to the default")
                 .quiet()
+                .grey(away)
                 .on_click(cx.listener(|check, _, _, cx| check.reset(cx)))
         });
         let row = setting(self.id("row"), "Check")

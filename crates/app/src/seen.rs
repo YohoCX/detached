@@ -25,14 +25,13 @@ pub(crate) fn on<V: 'static>(f: fn(&mut V, bool, &mut Context<V>), cx: &mut App)
         .insert(TypeId::of::<V>(), run);
 }
 
-/// Tells `view` whether it is on screen.
+/// Tells `view` whether it is on screen, once it can be updated: the view itself may be what opens another page.
 pub(crate) fn tell(view: &AnyView, seen: bool, cx: &mut App) {
     let handler = cx
         .try_global::<Handlers>()
         .and_then(|h| h.0.get(&view.entity_type()).cloned());
     if let Some(handler) = handler {
         let view = view.clone();
-        // deferred so telling a view never re-enters one that is mid-update
         cx.defer(move |cx| handler(&view, seen, cx));
     }
 }
