@@ -406,6 +406,7 @@ pub(crate) async fn subscribe(
         within(cx, DIAL, pipe.send(&welcome)).await?;
         within(cx, DIAL, async {
             Settings::when_ready(cx).await;
+            let _ = devices::ready(cx).await;
             while !cx.update(|cx| Workspace::get(cx).loaded_in(&scope)) {
                 dirty.next().await.ok_or_else(closed)?;
             }
