@@ -319,6 +319,18 @@ pub(crate) fn goes_on(sb: &Sandbox, cx: &mut App) {
     detached_app::files::set_reveal_runner(finder, cx);
 }
 
+pub fn no_free_thread(cx: &mut VisualTestContext) -> impl Sized + use<> {
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
+    cx.update(|_, cx| {
+        for _ in 0..kernel::blocking::THREADS {
+            let gate = gate.clone();
+            kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
+        }
+    });
+    go
+}
+
 impl Person {
     /// The app over what `seed` has put on the disk at `place`, where the fake agent is.
     pub fn at(place: Place, seed: impl FnOnce(&Sandbox)) -> Self {
@@ -474,15 +486,7 @@ impl Person {
 
     /// All threads of the app are at work until what it gives is dropped.
     pub fn has_no_free_thread(&mut self) -> impl Sized + use<> {
-        let (go, gate) = std::sync::mpsc::channel::<()>();
-        let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
-        self.cx.update(|_, cx| {
-            for _ in 0..kernel::blocking::THREADS {
-                let gate = gate.clone();
-                kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
-            }
-        });
-        go
+        no_free_thread(&mut self.cx)
     }
 
     /// Nothing is saved until what it gives is dropped.
@@ -571,15 +575,18 @@ impl Person {
         let mut found = None;
         let started = Instant::now();
         while found.is_none() {
+            let began = Instant::now();
             let look = self.look();
             found = find(&look);
+            let looked = began.elapsed();
             if found.is_none() {
                 let late = started.elapsed() > patience();
                 assert!(!late, "{:?}: {what}{}", self.place, look.describe());
-                // The app's clock goes on only while the test waits by it, not while it looks.
+                // The app's clock goes on only while the test waits by it, not while it looks, which
+                // takes long on a loaded computer.
                 let pause = started.elapsed().as_millis() as u64 / 4;
                 let pause = Duration::from_millis(pause.clamp(5, 50));
-                let tick = self.cx.executor().timer(pause);
+                let tick = self.cx.executor().timer(pause.max(looked));
                 self.cx.foreground_executor().block_test(tick);
             }
         }
