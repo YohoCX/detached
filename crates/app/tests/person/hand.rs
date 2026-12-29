@@ -1343,7 +1343,7 @@ impl Person {
                 let named = e.label() == Some(what) || e.role() == Some(Role::Switch);
                 match e.checked() {
                     Some(on) => named && on == (what != "off"),
-                    None => e.label() == Some(what) || e.value() == Some(what),
+                    None => e.label() == Some(what) || (!field(e) && e.value() == Some(what)),
                 }
             })
         });
