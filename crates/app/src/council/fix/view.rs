@@ -125,7 +125,7 @@ impl FixCard {
         let go = |id: &'static str, words: &'static str, step: Step| {
             button(id, words)
                 .main()
-                .on_click(cx.listener(move |v, _, window, cx| v.request(step, window, cx)))
+                .on_click(cx.listener(move |v, _, window, cx| v.request(step, true, window, cx)))
         };
         if let Some((step, error)) = &self.error {
             // The branch may have moved since it was looked at.

@@ -1183,3 +1183,28 @@ everywhere!(
         me.press_tab("Plan review · PLAN.md");
     }
 );
+
+#[test]
+fn accepting_fix_settings_does_not_steal_focus_from_chat() {
+    let (me, topic) = &mut finds(Place::Here);
+    me.sizes(1600., 1000.);
+    me.press("Start a Council");
+    me.press("Let agents work on this branch");
+    me.sees("you allowed this branch");
+    me.press("Start");
+    me.sees("Six is too much");
+    let hook = r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}"#;
+    let tree = &topic.trees[0];
+    std::fs::create_dir_all(tree.join(".claude")).unwrap();
+    me.sb.commit(tree, ".claude/settings.json", hook, "Hook");
+    me.press_by("Defer", "Fix it");
+    me.sees("Accept these settings");
+    let held = me.work_waits();
+    me.press("Accept these settings");
+    me.press_field("Message");
+    me.types("still ");
+    drop(held);
+    me.sees("Change what it is told");
+    me.types("in chat");
+    me.finds_written("still in chat");
+}

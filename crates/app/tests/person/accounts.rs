@@ -256,3 +256,38 @@ fn accounts_are_read_when_a_machine_connects_for_the_first_time() {
     all_signed_in(&mut me, 2);
     me.sees_no("Home cannot be reached now");
 }
+
+#[test]
+fn a_late_account_save_does_not_steal_focus_after_closing_settings() {
+    let mut forge = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        forge = Some(common::forge(
+            sb,
+            Seed {
+                user: "tester".into(),
+                projects: vec![],
+            },
+        ));
+    });
+    let forge = forge.unwrap();
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.press("Settings");
+    me.press("Connections");
+    all_signed_in(me, 2);
+    fills(me, &forge, "gitlab-token");
+    let held = me.work_waits();
+    me.press("Connect");
+    me.cx.update(|_, cx| detached_app::settings::close(cx));
+    me.press_field("Message");
+    me.types("still ");
+    drop(held);
+    let core = me.cx.read(|cx| kernel::core(cx).clone());
+    me.comes_to("account save did not finish", |_| {
+        api::list_accounts(&core).unwrap().len() == 3
+    });
+    me.stands_still();
+    me.types("in chat");
+    me.finds_written("still in chat");
+}

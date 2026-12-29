@@ -539,3 +539,58 @@ everywhere!(
         me.sees("Went on with Codex");
     }
 );
+
+#[test]
+fn closing_settings_stops_agent_login_console_and_late_launch_does_not_steal_focus() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.hears("Payments wait");
+    std::fs::write(me.sb.path("claude/fake-logged-out"), "").unwrap();
+    let host_ptys = |me: &mut Person, count: usize, why: &str| {
+        me.over_there(|host| {
+            let cx = host.cx.clone();
+            host.comes_to(why, |_| {
+                cx.read(|cx| {
+                    let scope = kernel::workspace::Workspace::get(cx).scope().id();
+                    kernel::pty::shells(scope, cx).unwrap_or_default().len() == count
+                })
+            });
+        });
+    };
+
+    me.opens_settings("Agents", "Installed agents");
+    me.sees("Not logged in");
+    me.press("Log in");
+    me.sees("Close");
+    host_ptys(me, 1, "host login console PTY did not open");
+    me.press("Back");
+    host_ptys(
+        me,
+        0,
+        "host login console PTY stayed open after closing Settings",
+    );
+
+    let rings = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let seen = rings.clone();
+    me.over_there(|host| {
+        host.stands_still();
+        host.cx.update(|_, cx| {
+            cx.observe_global::<kernel::pty::Shells>(move |_| seen.set(seen.get() + 1))
+                .detach();
+        });
+    });
+
+    me.opens_settings("Agents", "Installed agents");
+    me.sees("Not logged in");
+    me.stands_still();
+    let held = me.work_waits();
+    me.press("Log in");
+    me.press("Back");
+    me.press_field("Message");
+    me.types("still ");
+    drop(held);
+    me.comes_to("late remote login did not run on host", |_| rings.get() > 0);
+    host_ptys(me, 0, "late remote login PTY leaked after closing Settings");
+    me.stands_still();
+    me.types("in chat");
+    me.finds_written("still in chat");
+}
