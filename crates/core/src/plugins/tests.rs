@@ -2584,7 +2584,7 @@ fn a_broken_catalog_plugin_has_a_reinstall_entry_and_keeps_its_secrets() {
     };
     let cancel = Cancel::default();
     let v1 = entry("0.1.0", None);
-    f.publish(1, &[v1.clone()]);
+    f.publish(1, std::slice::from_ref(&v1));
     catalog::fetch(&f.url(), &f.key, &sb.state.data_dir).unwrap();
     let installed = catalog::install(
         &sb.state,

@@ -53,13 +53,35 @@ pub fn welcome(cx: &mut App) {
 /// built anew.
 struct Adding(#[expect(dead_code)] Subscription);
 
-/// Shows `page` again once there is a repository.
-pub(super) fn come_back(page: &'static str, window: &mut Window, cx: &mut App) {
-    if !Workspace::get(cx).repos().is_empty() {
+fn stop_adding(cx: &mut App) {
+    take_own::<Adding>(cx);
+}
+
+/// Opens Add on Repositories and returns to `page` once a repository is added here.
+fn add_for(page: &'static str, window: &mut Window, cx: &mut App) {
+    let wait = Workspace::get(cx).repos().is_empty();
+    let start = Workspace::get(cx).scope().id().clone();
+    repos::open_add_or(wait.then_some(stop_adding), window, cx);
+    if !wait {
         return;
     }
     let seen = window.observe(&Workspace::global(cx), cx, move |ws, window, cx| {
-        if owned::<Adding>(cx).is_some() && !ws.read(cx).view(cx).repos().is_empty() {
+        if owned::<Adding>(cx).is_none() {
+            return;
+        }
+        let view = ws.read(cx).view(cx);
+        let cur = view.scope().id();
+        let same = match start.workspace.is_empty() {
+            true => cur.machine == start.machine,
+            false => cur == &start,
+        };
+        let stay = same
+            && pages::is_open(pages::REPOSITORIES, window, cx)
+            && !crate::window::covered(window, cx)
+            && crate::window::afloat(window, cx).is_none();
+        if !stay {
+            take_own::<Adding>(cx);
+        } else if !view.repos().is_empty() {
             take_own::<Adding>(cx);
             pages::open(page, window, cx);
         }
@@ -115,10 +137,7 @@ pub(super) fn repo_help(read_only: bool, label: &'static str) -> Vec<AnyElement>
             button("today.addRepo", "Add a repository")
                 .main()
                 .icon(Icon::Plus)
-                .on_click(|_, window, cx| {
-                    come_back(pages::TODAY, window, cx);
-                    repos::open_add(window, cx);
-                })
+                .on_click(|_, window, cx| add_for(pages::TODAY, window, cx))
                 .into_any_element(),
         ]
     }
@@ -250,10 +269,8 @@ impl Render for First {
                 Repos::Found(n) => format!("{} here", count(n, "repository", "repositories")),
             },
             vec![
-                button("first.repositories", "Add").on_click(|_, window, cx| {
-                    come_back(pages::FIRST, window, cx);
-                    repos::open_add(window, cx);
-                }),
+                button("first.repositories", "Add")
+                    .on_click(|_, window, cx| add_for(pages::FIRST, window, cx)),
             ],
         );
         let (on, can) = self.agents(cx);

@@ -801,3 +801,57 @@ everywhere!(
         me.hears("Back");
     }
 );
+
+everywhere!(
+    a_dangerous_always_button_matches_across_chat_home_popup_and_lead,
+    |place| {
+        let has_always = |me: &mut Person, label: &str, tip: &str| {
+            let what = format!("{label:?} with tip {tip:?}");
+            me.comes_to(&what, |l| {
+                l.called(label)
+                    .iter()
+                    .any(|e| e.label() == Some(label) && e.description() == Some(tip))
+            });
+        };
+        let words = "Retry payments\nfake: say Payments wait";
+        let me = &mut begins_over(place, words, "{}", common::mark_trusted);
+        me.hears("Payments wait");
+        common::start_alerts(&mut me.cx, true);
+        let push = "fake: bash git push origin main; say Pushed";
+        me.says(push);
+        let push_label = "Always let it push to main in api";
+        let push_tip = "From now on it may push to main in api, with no question";
+        me.looks_away();
+        me.in_the_small_window(|me| has_always(me, push_label, push_tip));
+        me.cx.update(|w, _| w.activate_window());
+        let windows = me.cx.clone();
+        me.comes_to("the small window stays", |_| windows.windows().len() == 1);
+        has_always(me, push_label, push_tip);
+        me.goes_to("Home");
+        has_always(me, push_label, push_tip);
+        me.press(push_label);
+        me.sees("Nothing needs you");
+        me.goes_to("Retry payments");
+        me.hears("Pushed");
+        let config = me.sb.state.config_dir.clone();
+        me.comes_to("always rule not saved", |_| {
+            !detached_core::asks::Rules::read(&detached_core::settings::Settings::load(&config))
+                .always
+                .is_empty()
+        });
+        me.goes_into("Message");
+        me.says("fake: bash git push origin main; say Pushed again");
+        me.hears("Pushed again");
+
+        let api = me.tree("feature/mission");
+        let brief = "Clean it\nfake: bash docker stop foreign-redis; say Clean done";
+        let act = json!({"action": "work", "args": {"repo": api, "brief": brief}});
+        let act = act.to_string().replace(';', "\\u003b");
+        me.says(&format!("Clean\nfake: act {act}; say Clean given"));
+        me.hears("Clean given");
+        let stop_tip = "From now on it may stop programs it did not start, with no question";
+        has_always(me, "Always let it", stop_tip);
+        me.press("Not now");
+        me.sees_no("Stop the container foreign-redis");
+    }
+);

@@ -5,6 +5,7 @@ use gpui_kit::{
     SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
+use kernel::resource::Known;
 use kit::basis::{Icon, column, divider, row, scroll, tiny};
 use kit::controls::{Button, MenuButton, button, icon_button};
 use kit::patterns::{banner, empty};
@@ -85,11 +86,11 @@ impl View {
             return vec![];
         };
         let picked = self.selected(cx);
-        let rows = self.rows_res.as_ref().map(|r| r.read(cx));
+        let rows = self.rows_res.as_ref().map(|r| r.read(cx).known());
         let no_row = picked.is_none().then(|| match rows {
-            Some(r) if r.loading() => "Refreshing rows…",
-            Some(r) if r.error.is_some() => "Rows could not be read",
-            _ => "Select a row first",
+            Some(Known::Reading) => "Refreshing rows…",
+            Some(Known::Failed(_)) => "Rows could not be read",
+            Some(Known::Is(..)) | None => "Select a row first",
         });
         let refresh = icon_button("plugin.refresh", Icon::Refresh, "Refresh")
             .disabled(self.busy)
@@ -174,9 +175,9 @@ impl View {
             return self.missing(cx);
         }
         let detail = self.detail(cx);
-        let again = button("plugin.again", "Try again").on_click(cx.listener(Self::reload));
-        let failed = |e: &String| {
-            banner("plugin.failed", e.clone())
+        let failed = |e: &str, cx: &Context<Self>| {
+            let again = button("plugin.again", "Try again").on_click(cx.listener(Self::reload));
+            banner("plugin.failed", e.to_owned())
                 .tone(Tone::Bad)
                 .button(again)
                 .into_any_element()
@@ -191,38 +192,50 @@ impl View {
                     .button(again)
                     .into_any_element();
             }
-            let starting = || empty("Starting…").into_any_element();
-            return self.error.as_ref().map_or_else(starting, failed);
+            return match &self.error {
+                Some(error) => failed(error, cx),
+                None => empty("Starting…").into_any_element(),
+            };
         };
-        let rows = rows.read(cx);
-        if let Some(error) = &rows.error {
-            return failed(error);
+        let (count, error) = match rows.read(cx).known() {
+            Known::Reading => return empty("Reading the rows…").into_any_element(),
+            Known::Failed(error) => return failed(error, cx),
+            Known::Is(rows, error) => (rows.len(), error.map(str::to_owned)),
+        };
+        let table = self.table(count, &tab.columns, cx);
+        let content = match detail {
+            None => table.into_any_element(),
+            Some(detail) => {
+                let beside = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .pl(space::MD)
+                    .border_l(HAIR)
+                    .border_color(colors(cx).line)
+                    .child(scroll("plugin.detail", detail));
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(space::MD)
+                    .child(table)
+                    .child(beside)
+                    .into_any_element()
+            }
+        };
+        match error {
+            Some(error) => column()
+                .flex_1()
+                .min_h_0()
+                .gap(space::XS)
+                .child(div().flex_none().w_full().child(failed(&error, cx)))
+                .child(content)
+                .into_any_element(),
+            None => content,
         }
-        let Some(rows) = &rows.value else {
-            return empty("Reading the rows…").into_any_element();
-        };
-        let table = self.table(rows.len(), &tab.columns, cx);
-        let Some(detail) = detail else {
-            return table.into_any_element();
-        };
-        let beside = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .pl(space::MD)
-            .border_l(HAIR)
-            .border_color(colors(cx).line)
-            .child(scroll("plugin.detail", detail));
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .gap(space::MD)
-            .child(table)
-            .child(beside)
-            .into_any_element()
     }
 }
 

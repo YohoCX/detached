@@ -4,6 +4,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Subscription, Window, div,
 };
+use kernel::activity::{Notice, ToastAction};
 use kernel::calls::{Machine, Scope, ScopeId, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -15,6 +16,7 @@ use kit::patterns::sheet;
 use super::super::workspace_then;
 use super::{host_by_id, list, machine_name, open, remote};
 use crate::dock::{confirm_leave, forget_workspace_in, open_terminals};
+use crate::pages;
 use crate::window::{self, confirm};
 
 const NAME: &str = "places.name";
@@ -139,15 +141,40 @@ impl Name {
         let handle = window.window_handle();
         let new = of.is_none();
         let sheet = cx.entity_id();
+        let was = (
+            Workspace::get(cx).scope().id().clone(),
+            pages::current(window, cx),
+            window::covered(window, cx),
+        );
+        let label = name.clone();
         let edit = WorkspaceEdit::Save { name, from: of };
         let saved = workspace_then(&scope, edit, cx, move |id, cx| {
             _ = handle.update(cx, |_, window, cx| {
                 let waits = window::sink_it(sheet, window, cx);
-                if let Some(workspace) = id.filter(|_| new && waits) {
+                let here = waits
+                    && (
+                        Workspace::get(cx).scope().id().clone(),
+                        pages::current(window, cx),
+                        window::covered(window, cx),
+                    ) == was;
+                if let Some(workspace) = id.filter(|_| new) {
                     let target = ScopeId { machine, workspace };
-                    match window::covered(window, cx) {
-                        true => super::switch_only(target, cx),
-                        false => open(target, None, window, cx),
+                    if !here {
+                        let open = ToastAction::Place {
+                            scope: target,
+                            session: None,
+                        };
+                        let notice = Notice {
+                            title: format!("{label} is ready"),
+                            action: Some(("Open".into(), open)),
+                            duration_ms: Some(10_000),
+                            ..Notice::default()
+                        };
+                        kernel::activity::notify(notice, cx);
+                    } else if window::covered(window, cx) {
+                        super::switch_only(target, cx);
+                    } else {
+                        open(target, None, window, cx);
                     }
                 }
             });

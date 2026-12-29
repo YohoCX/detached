@@ -110,12 +110,9 @@ impl Page {
                     .on_click(cx.listener(move |page, _, _, cx| page.test_mcp(p.clone(), cx))),
             );
         }
-        if !broken {
-            let p = p.clone();
-            acts.push(
-                of("logs", "Log").on_click(move |_, w, cx| super::super::open_logs(&p, w, cx)),
-            );
-        }
+        let plugin = p.clone();
+        let logs = of("logs", "Log");
+        acts.push(logs.on_click(move |_, w, cx| super::super::open_logs(&plugin, w, cx)));
         if self.scope.id().is_local() {
             let dir = p.dir.clone();
             acts.push(

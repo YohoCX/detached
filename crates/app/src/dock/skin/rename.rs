@@ -10,7 +10,7 @@ use kit::controls::{FieldEvent, FieldState, field};
 use kit::input::Escape;
 use kit::tokens::width;
 
-use super::super::{DocTab, panes};
+use super::super::DocTab;
 use crate::actions::{self, Registration};
 
 struct RenameState {
@@ -98,6 +98,10 @@ pub(crate) fn start(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
 pub(crate) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>> {
     let state = take_own::<RenameState>(cx)?;
     let raw = state.input.read(cx).value().to_string();
+    let was = match &state.tab.read(cx).doc {
+        Doc::Terminal { title, .. } => title.clone(),
+        _ => None,
+    };
     let changed = raw != state.initial
         && state.tab.update(cx, |t, cx| {
             let changed = t.doc.set_terminal_title(&raw);
@@ -107,12 +111,9 @@ pub(crate) fn commit(window: &mut Window, cx: &mut App) -> Option<Entity<DocTab>
             changed
         });
     if changed {
-        if let Some(area) = super::super::current_area(cx) {
-            panes::changed(&area, cx);
-        }
-        super::super::save_current(cx);
-        let (kind, doc) = (state.tab.read(cx).kind(), state.tab.read(cx).doc.clone());
-        kind.renamed(&doc, cx);
+        super::super::save_tab(&state.tab, cx);
+        let kind = state.tab.read(cx).kind();
+        kind.renamed(&state.tab, was, cx);
     }
     window.refresh();
     Some(state.tab)

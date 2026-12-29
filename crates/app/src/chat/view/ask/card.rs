@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use detached_core::asks::Danger;
 use detached_core::backend::{Question, Tool};
+use detached_core::said::Rule;
 use detached_core::sessions::MAIN;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -326,7 +327,7 @@ pub(crate) fn entry_online(entry: &Entry, cx: &App) -> bool {
 pub(super) fn ask_item<'a>(
     session: &'a Session,
     id: &str,
-) -> Option<(&'a Tool, Option<&'a str>, &'a [Question])> {
+) -> Option<(&'a Tool, Option<&'a Rule>, &'a [Question])> {
     session.items.iter().rev().find_map(|item| match item {
         Item::Ask {
             id: ask_id,
@@ -335,7 +336,7 @@ pub(super) fn ask_item<'a>(
             always,
             questions,
             ..
-        } if id == ask_id => Some((tool, always.as_deref(), questions.as_slice())),
+        } if id == ask_id => Some((tool, always.as_ref(), questions.as_slice())),
         _ => None,
     })
 }
@@ -351,9 +352,10 @@ fn answer_entry(entry: &Entry, answer: Answer, cx: &mut App) {
     let Some((tool, rule, _)) = ask_item(run, id) else {
         return;
     };
-    let allowed = Kind::of(tool, &[]).answers(tool).yes.is_some();
-    if !allowed && answer != Answer::Rejected
-        || answer == Answer::Always && rule.or_else(|| run.ask_rule(id)).is_none()
+    let said = Kind::of(tool, &[]).answers(tool);
+    let has_rule = rule.is_some() || run.ask_rule(id).is_some();
+    if said.yes.is_none() && answer != Answer::Rejected
+        || answer == Answer::Always && (said.always.is_none() || !has_rule)
     {
         return;
     }
@@ -452,7 +454,7 @@ pub(crate) fn ask_card<V: 'static>(
         return Some(question_card(card, slot, asked, online, picks, get, cx));
     }
     let said = Kind::of(tool, questions).answers(tool);
-    let always = rule.or_else(|| run.ask_rule(id)).map(str::to_owned);
+    let always = rule.cloned().or_else(|| run.ask_rule(id).map(Rule::from));
     let listed = danger.map(|d| format!("{}.", d.why));
     let card = match listed.or_else(|| why(tool)) {
         Some(why) => card.why(why),
@@ -467,18 +469,20 @@ pub(crate) fn ask_card<V: 'static>(
     }
     let (prefix, i) = slot;
     let given = crate::chat::is_answered(session.entity_id(), id, cx);
-    let act = |name: &str, label: &'static str, answer| {
+    let act = |name: &str, label: SharedString, answer| {
         let id = SharedString::from(format!("{prefix}.{name}.{i}"));
         answers(button(id, label).busy(given), entry, answer, picks)
     };
     let yes = said
         .yes
-        .map(|(_, yes)| act("allow", yes, Answer::Once).main());
-    let always = always.filter(|_| said.yes.is_some()).map(|rule| {
-        act("always", "Always allow", Answer::Always)
-            .tip(format!("From now on allows {rule}, with no question"))
-    });
-    let no = act("deny", "Not now", Answer::Rejected).quiet();
+        .map(|(_, yes)| act("allow", yes.into(), Answer::Once).main());
+    let always = always
+        .filter(|_| said.yes.is_some() && said.always.is_some())
+        .map(|rule| {
+            let (label, tip) = super::always_words(&rule, danger.is_some());
+            act("always", label.into(), Answer::Always).tip(tip)
+        });
+    let no = act("deny", "Not now".into(), Answer::Rejected).quiet();
     Some(
         yes.into_iter()
             .chain(always)

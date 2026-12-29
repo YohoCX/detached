@@ -24,6 +24,7 @@ pub struct Column {
     share: f32,
     right: bool,
     yields: Option<u8>,
+    sortable: bool,
 }
 
 /// The least room of a column that takes what is left, in letters.
@@ -37,6 +38,7 @@ pub fn col(name: impl Into<SharedString>) -> Column {
         share: 1.,
         right: false,
         yields: None,
+        sortable: true,
     }
 }
 
@@ -62,6 +64,12 @@ impl Column {
     /// Goes when the table is too narrow for all of its columns, the least `rank` first.
     pub fn yields(mut self, rank: u8) -> Self {
         self.yields = Some(rank);
+        self
+    }
+
+    /// Its header stays plain text and does not sort the table.
+    pub fn unsorted(mut self) -> Self {
+        self.sortable = false;
         self
     }
 
@@ -178,7 +186,7 @@ fn head(
     let c = colors(cx);
     let place = column.cell(TableHead::new(("head", ix), ix + 1));
     let name = tiny(column.name.clone()).dim();
-    let Some(sort) = sort else {
+    let Some(sort) = sort.filter(|_| column.sortable) else {
         return place.child(name);
     };
     let (mark, how) = match sorted {
@@ -370,5 +378,21 @@ mod tests {
         assert_eq!(kept(&columns, room(NAME + 39)), [0, 1, 3]);
         assert_eq!(kept(&columns, room(NAME + 10)), [0, 3]);
         assert_eq!(kept(&columns, room(1)), [0, 3]);
+    }
+
+    #[gpui_kit::test]
+    fn unsorted_column_has_no_sort_button(cx: &mut TestAppContext) {
+        let mut cx = stage(cx, |_, _| {
+            let columns = [col("Name"), col("").letters(6).right().unsorted()];
+            table("items", "Items", columns, 1, |_, _, _| {
+                vec![small("a").into_any_element(), small("…").into_any_element()]
+            })
+            .sorted(0, Sort::Up)
+            .on_sort(|_, _, _| {})
+        });
+        cx.update(|w, _| {
+            assert!(w.try_find(("sort", 0_usize)).is_some());
+            assert!(w.try_find(("sort", 1_usize)).is_none());
+        });
     }
 }

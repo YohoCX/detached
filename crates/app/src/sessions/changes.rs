@@ -773,7 +773,11 @@ impl Render for Changes {
                 }))
                 .child(div().flex_none().children(strip))
                 .child(div().flex_1().min_h_0().min_w_0().child(body))
-                .children(notes::foot(cx)),
+                .children(notes::foot(
+                    cx.entity(),
+                    self.only.as_deref().filter(|_| self.fixed),
+                    cx,
+                )),
             &self.find,
             &self.list,
         )

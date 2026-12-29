@@ -86,7 +86,7 @@ pub trait DocKind {
     /// As `closing`, for a tab that has no view: it was not looked at since the start.
     fn closing_unseen(&self, _: &Doc, _: &ScopeId, _: &mut App) {}
     /// A person gave the tab another name.
-    fn renamed(&self, _: &Doc, _: &mut App) {}
+    fn renamed(&self, _: &Entity<DocTab>, _: Option<String>, _: &mut App) {}
     fn position(&self, _: &AnyView, _: &App) -> Option<ViewPosition> {
         None
     }
@@ -186,15 +186,27 @@ pub(super) struct Saved {
 }
 
 impl DocTab {
+    pub(crate) fn scope(&self) -> ScopeId {
+        ScopeId {
+            machine: self.machine.clone(),
+            workspace: self.workspace.clone().unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn layout_key(&self) -> String {
+        let session = self
+            .session
+            .as_deref()
+            .unwrap_or(detached_core::sessions::MAIN);
+        self.scope().ui_key("session", &[session, "layout"])
+    }
+
     pub(super) fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
         if let Some(view) = &self.view {
             return view.clone();
         }
         let kind = self.kind.clone();
-        let scope = ScopeId {
-            machine: self.machine.clone(),
-            workspace: self.workspace.clone().unwrap_or_default(),
-        };
+        let scope = self.scope();
         let view = kind.view_in(&scope, &mut self.doc, self.archived, window, cx);
         if let Ok(stub) = view.clone().downcast::<super::ToolStub>() {
             let owner = cx.weak_entity();
@@ -324,11 +336,7 @@ impl DocTab {
             return None;
         }
         let (path, draft) = self.kind.draft(self.view.as_ref()?, cx)?;
-        let scope = ScopeId {
-            machine: self.machine.clone(),
-            workspace: self.workspace.clone().unwrap_or_default(),
-        };
-        Some((scope.draft_key(path), draft))
+        Some((self.scope().draft_key(path), draft))
     }
 
     pub fn discard(&self, cx: &mut App) -> Task<()> {
@@ -369,11 +377,7 @@ impl DocTab {
         if self.archived {
             return None;
         }
-        let scope = ScopeId {
-            machine: self.machine.clone(),
-            workspace: self.workspace.clone().unwrap_or_default(),
-        };
-        self.kind.close_blocked(&self.doc, &scope, cx)
+        self.kind.close_blocked(&self.doc, &self.scope(), cx)
     }
 }
 
@@ -448,12 +452,8 @@ impl Panel for DocTab {
         if self.archived {
             return true;
         }
-        let scope = ScopeId {
-            machine: self.machine.clone(),
-            workspace: self.workspace.clone().unwrap_or_default(),
-        };
         !super::pinned(cx).contains(&self.doc)
-            && !super::chats::only_chat(&self.doc, &scope, self.session.as_deref(), cx)
+            && !super::chats::only_chat(&self.doc, &self.scope(), self.session.as_deref(), cx)
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -468,10 +468,7 @@ impl Panel for DocTab {
 
     fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.archived {
-            let scope = ScopeId {
-                machine: self.machine.clone(),
-                workspace: self.workspace.clone().unwrap_or_default(),
-            };
+            let scope = self.scope();
             let workset = self
                 .session
                 .as_deref()

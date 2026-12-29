@@ -1171,6 +1171,78 @@ everywhere!(a_failed_external_doc_loads_when_tried_again, |place| {
     me.sees_no("Try again");
 });
 
+#[test]
+fn a_slow_plugin_action_preview_does_not_confirm_after_leaving() {
+    const GUARDED: &str = r#"detached = 2
+id = "guarded"
+name = "Guarded"
+
+[[tabs]]
+id = "databases"
+title = "Databases"
+source = ["pg-dev", "list", "--json"]
+columns = [["name", "Database"], ["owner", "Owner"]]
+
+[[tabs.actions]]
+id = "drop"
+title = "Drop"
+confirm = "Drop {name}?"
+run = ["pg-dev", "drop", "--", "{name}"]
+
+[[actions]]
+id = "restart"
+title = "Restart the job"
+confirm = "Restart on {branch}?"
+run = ["pg-dev", "args", "{branch}", "restarted"]
+output = "clipboard"
+"#;
+    let me = &mut Person::at(Place::Here, |sb| {
+        _ = topic(sb, &["api", "web"]);
+        has(sb, "guarded", GUARDED);
+        rows(
+            sb,
+            json!([{"name": "first", "owner": "ann"}, {"name": "second", "owner": "bob"}]),
+        );
+    });
+    me.press("Retry payments");
+    me.orders("Guarded · Databases");
+    me.sees("Database second · Owner bob");
+
+    // Leaving the page while a tab action preview loads cancels instead of confirming there.
+    me.press("Database second · Owner bob");
+    let held = me.work_waits();
+    me.press("Drop");
+    me.goes_to("Repositories");
+    drop(held);
+    me.sees("Drop was not run");
+    assert_eq!(me.stands_still().times("Drop second?"), 0);
+    me.waits(11);
+    me.sees_no("Drop was not run");
+
+    // Changing the tab's repository while its preview loads also cancels.
+    me.goes_to("Retry payments");
+    me.sees("Database second · Owner bob");
+    me.press("Database second · Owner bob");
+    let held = me.work_waits();
+    me.press("Drop");
+    me.press_by("Refresh", "api");
+    me.press("web");
+    drop(held);
+    me.sees("Drop was not run");
+    assert_eq!(me.stands_still().times("Drop second?"), 0);
+
+    // Leaving while a global action preview loads cancels instead of popping over the new page.
+    me.key("secondary-shift-p");
+    me.types("Restart the job");
+    me.sees("Restart the job");
+    let held = me.work_waits();
+    me.key("enter");
+    me.goes_to("History");
+    drop(held);
+    me.sees("Restart the job was not run");
+    assert_eq!(me.stands_still().times("Restart on retry?"), 0);
+}
+
 everywhere!(
     a_broken_catalog_plugin_can_be_installed_again_and_keeps_its_secrets,
     |place| {
@@ -1233,3 +1305,85 @@ everywhere!(
         me.sees("Forget it");
     }
 );
+
+#[test]
+fn a_broken_plugin_still_opens_its_log() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        let dir = sb.path("config/plugins/broken-installed");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            "detached = 99\nid = \"broken-installed\"\nname = \"Broken\"\n",
+        )
+        .unwrap();
+        plugins::append_log(
+            &sb.state,
+            &Scope::Global,
+            "broken-installed",
+            "last run failed",
+        )
+        .unwrap();
+        plugin(sb, "notes", PREPARES);
+    });
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.sees("broken-installed");
+    me.press_by("broken-installed", "Details");
+    me.press("Log");
+    me.sees("last run failed");
+
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Catalog");
+    me.press("Choose its folder");
+    me.picks_file(me.sb.path("notes"));
+    me.sees("On, works from its folder");
+    common::wait_until(&mut me.cx, |cx| cx.read(kernel::invalidate::watching));
+    fs::write(me.sb.path("notes/plugin.toml"), "not toml =").unwrap();
+    me.sees("prepares");
+    me.sees_no("On, works from its folder");
+    me.press_by("prepares", "Details");
+    me.press("Log");
+    me.sees("dev reload error:");
+    me.sees("In development");
+}
+
+everywhere!(a_failed_poll_keeps_a_plugin_table_visible, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "ops", OPS);
+        rows(sb, json!("broken"));
+    });
+    me.press("More");
+    me.press("Alerts");
+    me.sees("JSON array of objects");
+    me.sees("Try again");
+    let look = me.stands_still();
+    assert_eq!(look.times("Nothing here now."), 0, "{}", look.describe());
+
+    rows(&me.sb, alert("alpha"));
+    me.press("Try again");
+    me.sees("Alert alpha · Owner ann");
+    me.sees_no("Try again");
+    me.press("Alert alpha · Owner ann");
+    me.sees("About alpha");
+
+    rows(&me.sb, json!("broken"));
+    me.waits(10);
+    me.sees("JSON array of objects");
+    me.sees_over("Try again", "Alert alpha · Owner ann");
+    let look = me.stands_still();
+    assert!(look.says("About alpha"), "{}", look.describe());
+    let open = look.called("Open in browser");
+    assert!(
+        !open.is_empty() && open.iter().all(|e| e.disabled() != Some(true)),
+        "Open in browser disabled after failed poll{}",
+        look.describe()
+    );
+
+    rows(&me.sb, alert("beta"));
+    me.press("Try again");
+    me.sees("Alert beta · Owner ann");
+    me.sees_no("Try again");
+});

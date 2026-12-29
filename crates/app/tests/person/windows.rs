@@ -1042,3 +1042,77 @@ fn switching_between_two_windows_does_not_fire_app_activation() {
         "returning from another app did not trigger app activation"
     );
 }
+
+#[test]
+fn a_machine_connecting_late_leaves_the_first_window_alone() {
+    let me = &mut Person::at(Place::Here, three);
+    let home = Sandbox::new();
+    let folder = home.clone_pair("office").display().to_string();
+    let office = home.state.save_workspace("Office".into(), None).unwrap();
+    home.state.add_folder(Some(office.clone()), folder).unwrap();
+    let mut host = common::boot_app(&mut me.cx.new_app(), &home);
+    host.update(|_, cx| goes_on(&home, cx));
+    let line = common::Line::to(&mut host);
+    let addr = EndpointAddr::from(SecretKey::generate().public());
+    let dial = line.dial();
+    let office_scope = me.cx.update(|_, cx| {
+        let open = move || std::future::ready(dial());
+        let remote = Remote::connect(addr.id.to_string(), office.clone(), open, cx);
+        let scope = remote.read(cx).scope().id().clone();
+        remote::remember_host("Home".into(), addr, remote, cx);
+        scope
+    });
+    common::wait_until(&mut me.cx, |cx| common::linked(cx, &office_scope));
+    me.key("secondary-o");
+    me.sees("Office");
+    me.key("escape");
+
+    // Window A asks for Office while Home is away; Window B takes Office before Home answers.
+    line.cut();
+    me.waits(60);
+    me.goes_to("History");
+    me.sees("Missions show up here");
+    me.key("secondary-o");
+    me.press_line("Home");
+    me.press_line("Office");
+    me.sees("Connecting to Home…");
+
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    let target = office_scope.clone();
+    me.cx.update(|_, cx| {
+        let remote = Remote::get(&target, cx).unwrap();
+        remote::switch_to_host(remote, cx);
+    });
+    line.mend(&mut me.cx);
+    common::wait_until(&mut me.cx, |cx| common::linked(cx, &office_scope));
+    me.is_taken_to("Office");
+    me.goes_to_the_window_of("Default");
+    let look = me.stands_still();
+    assert!(look.says("Missions show up here"), "{}", look.describe());
+    assert_eq!(look.times("Nothing needs you"), 0, "{}", look.describe());
+
+    // Moving on in the first window while Home connects notifies instead of turning its page.
+    me.goes_to_the_window_of("Office");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Default");
+    line.cut();
+    me.waits(60);
+    me.goes_to("History");
+    me.sees("Missions show up here");
+    me.key("secondary-o");
+    me.press_line("Home");
+    me.press_line("Office");
+    me.sees("Connecting to Home…");
+    me.goes_to("Repositories");
+    me.sees("api");
+
+    line.mend(&mut me.cx);
+    me.sees("Office on Home is ready");
+    let look = me.stands_still();
+    assert!(look.says("api"), "{}", look.describe());
+    assert_eq!(look.times("Nothing needs you"), 0, "{}", look.describe());
+    me.press_by("Office on Home is ready", "Open");
+    me.sees("Nothing needs you");
+    host.quit();
+}

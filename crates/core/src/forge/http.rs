@@ -550,11 +550,11 @@ pub(super) fn optional<T>(r: Result<T>) -> Result<Option<T>> {
 }
 
 fn same_base(url: &str, base: &str) -> bool {
-    let split = |s: &str| {
+    fn split(s: &str) -> Option<(&str, &str)> {
         let rest = s.find("://")? + 3;
         let slash = s[rest..].find('/').map_or(s.len(), |i| rest + i);
         Some((&s[..slash], &s[slash..]))
-    };
+    }
     let (Some((u_origin, u_path)), Some((b_origin, b_path))) = (split(url), split(base)) else {
         return false;
     };
