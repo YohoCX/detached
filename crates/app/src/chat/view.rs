@@ -80,6 +80,7 @@ pub struct ChatView {
     kept: kept::Kept,
     /// The item that was found, marked.
     found: Option<At>,
+    finding: bool,
     suggest: Option<Suggest>,
     /// Lines of work that show their steps, by the first of them.
     open_work: HashSet<(EntityId, usize)>,
@@ -186,6 +187,7 @@ impl ChatView {
             changed: None,
             kept,
             found: None,
+            finding: false,
             suggest: None,
             open_work: HashSet::new(),
             open_said: HashSet::new(),
@@ -283,6 +285,7 @@ impl ChatView {
                 }
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
+                this.take_kept_draft(window, cx);
                 this.follow_edited(window, cx);
                 this.keep_telling(window, cx);
                 this.keep(cx);
@@ -584,6 +587,7 @@ impl Render for ChatView {
         let preparing = self.session.read(cx).preparing().cloned();
         // The terminal has the room of the talk.
         let only_foot = crate::terminal::is_expanded(cx);
+        self.finding = find_open && !only_foot;
         let body = match (preparing, fresh) {
             _ if only_foot => div().child(composer),
             (Some(preparing), _) => column()

@@ -215,8 +215,8 @@ fn incompatible(host: &HostView, client: &Version, its: &Version) -> AnyElement 
 }
 
 fn retry(id: &'static str, host: &HostView) -> Button {
-    let remote = host.remote.clone();
-    button(id, "Retry now").on_click(move |_, _, cx| remote.read(cx).retry())
+    let host_id = host.id.clone();
+    button(id, "Retry now").on_click(move |_, _, cx| remote::retry_host(&host_id, cx))
 }
 
 fn switch(id: &'static str) -> Button {

@@ -171,7 +171,7 @@ pub(crate) fn confirm_stop(
         .collect();
     let answer = crate::window::confirm(
         "chat.stopGroup",
-        "Stop it with the agents under it?",
+        "Stop it and these agents?",
         names.join("\n"),
         ("Stop all", |_, _| ()),
     )

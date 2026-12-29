@@ -1,10 +1,10 @@
-use std::net::{Ipv4Addr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use detached_server::{
     ADMISSION_DOMAIN, ADMISSION_PATH, ALLOWLIST_DOMAIN, ALLOWLIST_PATH, AllowlistRequest,
-    ENROLL_DOMAIN, ENROLL_PATH, Enroll, GRANT_DOMAIN, Grant, IDENTITY_PATH, Identity, Signed,
-    enrollment_code,
+    ENROLL_DOMAIN, ENROLL_PATH, Enroll, GRANT_DOMAIN, Grant, IDENTITY_PATH, INVITE_SECONDS,
+    Identity, Signed, enrollment_code,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -245,6 +245,8 @@ async fn own_relay_enrollment_admission_and_roster_sync_recover_a_lost_reply() {
         guest: guest.id(),
         code: [17; 32],
         lost: AtomicBool::new(false),
+        synced: AtomicU64::new(0),
+        gate: Mutex::new(None),
         observe,
     });
     let enroll_code = enrollment_code("127.0.0.1", &control.code);
@@ -375,12 +377,78 @@ async fn own_relay_records_403_and_409_and_clears_once_accepted() {
     host.close().await;
 }
 
+#[tokio::test]
+async fn own_relay_grant_tolerates_clock_skew_and_sync_now_waits_for_relay() {
+    let (certs, tls) = self_signed_tls_certs_and_config();
+    let builder = || builder().ca_tls_config(CaTlsConfig::custom_roots(certs.clone()));
+    let (host, _) = loopback(builder(), relays(vec![])).await;
+    let (guest, _) = loopback(builder(), relays(vec![])).await;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let relay = own(format!("https://{}", listener.local_addr().unwrap())
+        .parse()
+        .unwrap());
+    let (observe, mut observed) = queue::unbounded_channel();
+    let (release, wait_gate) = oneshot::channel();
+    let control = Arc::new(Control {
+        relay: relay.id,
+        host: host.id(),
+        guest: guest.id(),
+        code: [0; 32],
+        lost: AtomicBool::new(true),
+        synced: AtomicU64::new(0),
+        gate: Mutex::new(Some(wait_gate)),
+        observe,
+    });
+    let _fixture = AbortOnDropHandle::new(tokio::spawn(serve_control(listener, tls, control)));
+
+    let now = std::time::SystemTime::now();
+    let too_far = now + Duration::from_secs(INVITE_SECONDS + 65);
+    assert!(host.grant(&relay, 1, too_far).is_err());
+    let skewed = now + Duration::from_secs(INVITE_SECONDS + 30);
+    let grant = host.grant(&relay, 1, skewed).unwrap();
+    let verified = grant.verify::<Grant>(relay.id, GRANT_DOMAIN).unwrap();
+    let unix_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(verified.body.expires_at <= unix_now + INVITE_SECONDS);
+
+    let roster = Roster {
+        revision: 1,
+        enabled: true,
+        devices: Default::default(),
+    };
+    let mut synced = tokio::spawn({
+        let (host, relay, roster) = (host.clone(), relay.clone(), roster.clone());
+        async move { host.sync_roster_now(vec![relay], roster).await }
+    });
+    assert!(timeout(WAIT, observed.recv()).await.unwrap().unwrap() == roster);
+    let early = host.grant(&relay, 1, skewed).unwrap();
+    // before revision 1 is confirmed, a grant at revision 1 hits 409 conflict
+    assert!(guest.admit(relay.clone(), host.id(), early).await.is_err());
+    assert!(!synced.is_finished());
+
+    let _ = release.send(());
+    timeout(WAIT, &mut synced).await.unwrap().unwrap().unwrap();
+    guest.admit(relay.clone(), host.id(), grant).await.unwrap();
+    // already confirmed at revision 1, so no second request is sent
+    host.sync_roster_now(vec![relay], roster).await.unwrap();
+    assert!(observed.try_recv().is_err());
+
+    host.close().await;
+    guest.close().await;
+}
+
 struct Control {
     relay: EndpointId,
     host: EndpointId,
     guest: EndpointId,
     code: [u8; 32],
     lost: AtomicBool,
+    synced: AtomicU64,
+    gate: Mutex<Option<oneshot::Receiver<()>>>,
     observe: queue::UnboundedSender<Roster>,
 }
 
@@ -417,6 +485,12 @@ impl Control {
                     .unwrap();
                 assert_eq!(grant.endpoint, self.host);
                 assert_eq!(grant.body.revision, 1);
+                if grant.body.revision > self.synced.load(Ordering::Relaxed) {
+                    return Ok(Response::builder()
+                        .status(StatusCode::CONFLICT)
+                        .body(Full::default())
+                        .unwrap());
+                }
             }
             ALLOWLIST_PATH => {
                 let update = signed
@@ -426,10 +500,16 @@ impl Control {
                 let AllowlistRequest::Sync(roster) = update.body else {
                     panic!("Expected a roster snapshot");
                 };
+                let rev = roster.revision;
                 self.observe.send(roster).unwrap();
+                let gate = self.gate.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
                 if !self.lost.swap(true, Ordering::Relaxed) {
                     return Err(std::io::Error::other("lost roster acknowledgement"));
                 }
+                self.synced.fetch_max(rev, Ordering::Relaxed);
             }
             _ => panic!("Unexpected route"),
         }
@@ -582,6 +662,58 @@ async fn tcp_forward_echo_round_trip_fallback_and_active_count() {
         .await
         .unwrap()
         .unwrap();
+    host.close().await;
+}
+
+#[tokio::test]
+async fn tcp_forward_falls_back_when_ipv6_loopback_port_is_in_use() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let Some(taken) = (0..16).find_map(|_| {
+        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).ok()?;
+        let port = v6.local_addr().ok()?.port();
+        // ipv4 must be free on that port so only ::1 collides
+        drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?);
+        Some(v6)
+    }) else {
+        return;
+    };
+    let taken_port = taken.local_addr().unwrap().port();
+    let (echo_port, _echo) = start_echo_server().await;
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&host);
+    let _accept = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut handles = Vec::new();
+        while let Some(item) = incoming.recv().await {
+            if let Incoming::Tcp(req) = item {
+                handles.push(req.accept());
+            }
+        }
+    }));
+
+    let forward = client
+        .forward(Arc::new(Mutex::new(addr)), echo_port, taken_port)
+        .await
+        .unwrap();
+    assert_ne!(forward.local, taken_port);
+    assert_ne!(forward.local, 0);
+
+    for ip in [
+        std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+        std::net::IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ] {
+        let mut tcp = TcpStream::connect((ip, forward.local)).await.unwrap();
+        tcp.write_all(b"hello").await.unwrap();
+        let mut buf = [0u8; 5];
+        timeout(WAIT, tcp.read_exact(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf, b"hello");
+    }
+    drop(taken);
     host.close().await;
 }
 

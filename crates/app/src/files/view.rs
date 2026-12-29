@@ -151,15 +151,11 @@ impl Files {
 
     /// The open files that are shown here, and the one in sight.
     fn open(&self, cx: &App) -> (Vec<Entity<DocTab>>, Option<usize>) {
-        let (tabs, at) = dock::files(cx);
-        let shown = tabs.get(at).cloned();
-        let mine = |tab: &Entity<DocTab>| match &self.of {
-            Of::Repo(repo) => tab.read(cx).doc.repo() == Some(repo),
-            _ => true,
+        let repo = match &self.of {
+            Of::Repo(repo) => Some(repo.as_str()),
+            _ => None,
         };
-        let tabs: Vec<_> = tabs.into_iter().filter(mine).collect();
-        let at = shown.and_then(|shown| tabs.iter().position(|t| *t == shown));
-        (tabs, at)
+        dock::files_of(repo, cx)
     }
 
     /// The file the agent can be asked about: its repository and its path in it.

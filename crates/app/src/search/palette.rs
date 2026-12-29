@@ -2,6 +2,7 @@
 
 mod docs;
 mod items;
+mod live;
 mod render;
 mod row;
 
@@ -34,12 +35,13 @@ use crate::dock::RecentTab;
 use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
 use crate::util::{Chosen, fuzzy};
-use items::mr_number;
 pub(super) use items::{GROUPS, action_group, action_icon};
+use items::{file_query, mr_number};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
 use kernel::own::{Own, owned};
+use kernel::resource::Interest;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
@@ -93,12 +95,15 @@ enum Item {
     /// The name over the rows after it.
     Group(String),
     ExternalDoc(detached_core::ext_docs::DocHit),
-    ExternalDocError(String),
+    Notice {
+        text: String,
+        error: bool,
+    },
 }
 
 impl Item {
     fn selectable(&self) -> bool {
-        !matches!(self, Item::Group(_) | Item::ExternalDocError(_))
+        !matches!(self, Item::Group(_) | Item::Notice { .. })
     }
 
     /// Tells it from the others, as the rows are made anew at each draw.
@@ -120,7 +125,7 @@ impl Item {
             | Item::NewSession { name: id, .. }
             | Item::Checkout { path: id, .. }
             | Item::Group(id)
-            | Item::ExternalDocError(id) => id.clone(),
+            | Item::Notice { text: id, .. } => id.clone(),
         };
         format!("{:?}\0{id}", std::mem::discriminant(self))
     }
@@ -143,7 +148,7 @@ impl Item {
             | Item::Chat(title, ..)
             | Item::Waiting(title, _)
             | Item::Group(title)
-            | Item::ExternalDocError(title) => title,
+            | Item::Notice { text: title, .. } => title,
             Item::ExternalDoc(hit) => &hit.title,
         }
     }
@@ -190,6 +195,12 @@ struct MrSearch {
     _load: Task<()>,
 }
 
+struct ChatSearch {
+    query: String,
+    matches: Option<HashSet<String>>,
+    _load: Task<()>,
+}
+
 pub struct Palette {
     scope: ScopeId,
     /// The mode this view last saw open.
@@ -204,6 +215,7 @@ pub struct Palette {
     return_focus: Option<FocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
+    file_line: Option<u32>,
     asked: Ask,
     seq: u64,
     file_load: Option<Task<()>>,
@@ -214,12 +226,14 @@ pub struct Palette {
     branches: Vec<Item>,
     branch_repos: Vec<String>,
     load: Option<Task<()>>,
+    mrs: HashMap<String, Interest<kernel::forge::Listed>>,
     ext_docs: Vec<detached_core::ext_docs::ProviderHits>,
     ext_docs_asked: Option<String>,
     ext_docs_seq: u64,
     ext_docs_load: Option<Task<()>>,
     ext_docs_notified: HashSet<String>,
     mr: Option<MrSearch>,
+    chats: Option<ChatSearch>,
     said: RefCell<Said>,
     scroll: UniformListScrollHandle,
     /// Where the lit row stands.
@@ -253,6 +267,7 @@ impl Palette {
                     this.search(cx);
                     this.search_ext_docs(cx);
                     this.search_mr(cx);
+                    this.search_chats(cx);
                     cx.notify();
                 }
             }),
@@ -296,6 +311,7 @@ impl Palette {
             return_focus: None,
             from_terminal: false,
             files: vec![],
+            file_line: None,
             asked: None,
             seq: 0,
             file_load: None,
@@ -304,12 +320,14 @@ impl Palette {
             branches: vec![],
             branch_repos: vec![],
             load: None,
+            mrs: HashMap::new(),
             ext_docs: vec![],
             ext_docs_asked: None,
             ext_docs_seq: 0,
             ext_docs_load: None,
             ext_docs_notified: HashSet::new(),
             mr: None,
+            chats: None,
             said: RefCell::default(),
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
@@ -380,13 +398,16 @@ impl Palette {
             self.seq += 1;
             self.recent.clear();
             self.files.clear();
+            self.file_line = None;
             self.file_load = None;
             self.branch_repos.clear();
             self.branches.clear();
             self.load = None;
+            self.mrs.clear();
             self.clear_ext_docs();
             self.ext_docs_notified.clear();
             self.mr = None;
+            self.chats = None;
             self.picked = None;
         }
         let (repos, rev) = super::source(&repo_scope, cx);
@@ -432,31 +453,42 @@ impl Palette {
         self.search(cx);
         self.search_ext_docs(cx);
         self.search_mr(cx);
+        self.search_chats(cx);
         self.load_branches(cx);
+        self.watch_mrs(cx);
         cx.notify();
     }
 
-    fn ask(&self, cx: &App) -> Ask {
+    fn ask(&self, cx: &App) -> (Ask, Option<u32>) {
         let scope = if self.mode == Some(Mode::Everywhere) {
             RepoScope::All
         } else {
             scope(cx)
         };
-        let query = self.input.read(cx).value().to_string();
         let (repos, rev) = super::source(&scope, cx);
         let limit = match self.mode {
             Some(Mode::File) => 50,
             Some(Mode::Everywhere) => 10,
-            _ => return None,
+            _ => return (None, None),
         };
-        if query.is_empty() || repos.is_empty() {
-            return None;
+        if repos.is_empty() {
+            return (None, None);
         }
-        Some((query, repos, rev, limit))
+        let raw = self.input.read(cx).value();
+        let Some((query, line, repos)) = file_query(&raw, repos) else {
+            return (None, None);
+        };
+        (Some((query, repos, rev, limit)), line)
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        let ask = self.ask(cx);
+        let (ask, line) = self.ask(cx);
+        self.file_line = line;
+        for row in &mut self.files {
+            if let Item::File(loc) = &mut row.item {
+                loc.line = line;
+            }
+        }
         if ask == self.asked {
             return;
         }
@@ -487,6 +519,7 @@ impl Palette {
                     kernel::activity::say(error.to_string(), true, cx);
                     vec![]
                 });
+                let line = this.file_line;
                 this.files = found
                     .into_iter()
                     .map(|m| Row {
@@ -494,7 +527,7 @@ impl Palette {
                             repo: m.repo,
                             rev: rev.clone(),
                             path: m.path,
-                            line: None,
+                            line,
                             doc: None,
                         }),
                         indices: m.indices.into_iter().map(|i| i as usize).collect(),

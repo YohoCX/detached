@@ -622,6 +622,38 @@ fn a_plugin_in_work_says_what_it_does() {
     me.sees("fake_mcp ready");
 }
 
+const RUNNER: &str = r#"detached = 2
+id = "runner"
+name = "Runner"
+
+[[tabs]]
+id = "console"
+title = "Console"
+tui = ["pg-dev", "create-checkout"]
+"#;
+
+everywhere!(a_plugin_terminal_that_ended_can_be_started_again, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "runner", RUNNER);
+        rows(sb, json!([]));
+    });
+    let db = me.sb.path("bin/dbs.json");
+    let ran = || fs::read_to_string(&db).is_ok_and(|s| s.contains("\"name\""));
+    me.press("More");
+    me.press("Console");
+    me.sees("Console has ended");
+    assert!(ran());
+    rows(&me.sb, json!([]));
+    me.press("Start again");
+    me.comes_to("Start again did not run the program", |_| ran());
+    me.sees("Console has ended");
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Use Runner");
+    me.sees("Off");
+});
+
 #[test]
 fn the_keys_walk_past_rows_that_are_alike() {
     let row = |name: &str| {

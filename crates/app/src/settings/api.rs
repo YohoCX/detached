@@ -156,9 +156,7 @@ pub(crate) fn shows_settings<P: Render>(page: fn(Scope) -> P, cx: &mut App) -> A
     cx.new(|cx| {
         cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify())
             .detach();
-        if let Some(settings) = Settings::entity_in(cx, scope.id()) {
-            cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        }
+        Settings::observe_shown(cx, |_, cx| cx.notify()).detach();
         page(scope)
     })
     .into()

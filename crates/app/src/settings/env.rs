@@ -1,11 +1,12 @@
 //! Environments: the variable names of each, and a form that sets their values. Values go
 //! to the env store and never come back to the page.
 
+use detached_core::plugins::host::SecretHost;
 use detached_core::secrets::{self, Level, Place, Profiles};
 use detached_core::settings::repo_defaults::ExceptionEdit;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, ElementId, Entity, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, AnyView, App, AppContext, Context, ElementId, Entity, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::{Scope as Route, ScopeId, SettingsEdit};
 use kernel::secrets::EnvEdit;
@@ -94,12 +95,20 @@ fn page_in(
             pending: None,
             level,
             form: None,
+            hosts: vec![],
+            _hosts: None,
             busy: false,
             error: None,
             _workspace: super::observe_repo(cx, |this: &mut Page, cx| this.follow(cx)),
-            _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+            _settings: cx.observe(&Settings::global(cx), |this: &mut Page, _, cx| {
+                this.load_hosts(cx);
+                cx.notify();
+            }),
         };
         page.follow(cx);
+        if page._hosts.is_none() {
+            page.load_hosts(cx);
+        }
         page
     })
     .into()
@@ -129,6 +138,8 @@ struct Page {
     target: (ScopeId, Option<String>),
     level: Level,
     form: Option<Form>,
+    hosts: Vec<SecretHost>,
+    _hosts: Option<Task<()>>,
     busy: bool,
     error: Option<String>,
     _workspace: Subscription,
@@ -146,6 +157,7 @@ impl Page {
             if route.id() != &self.target.0 {
                 self.target.0 = route.id().clone();
                 self.route = route;
+                self.load_hosts(cx);
             }
             cx.notify();
             return;
@@ -161,6 +173,24 @@ impl Page {
             }
         }
         cx.notify();
+    }
+
+    fn load_hosts(&mut self, cx: &mut Context<Self>) {
+        let target = (self.target.clone(), self.level);
+        let repo = (self.level == Level::Repository)
+            .then(|| self.target.1.clone())
+            .flatten();
+        let done = self.route.secret_hosts(cx, repo);
+        self._hosts = Some(kernel::spawn_entity(cx, async move |this, cx| {
+            if let Ok(hosts) = done.await {
+                _ = this.update(cx, |this, cx| {
+                    if (this.target.clone(), this.level) == target {
+                        this.hosts = hosts;
+                        cx.notify();
+                    }
+                });
+            }
+        }));
     }
 
     fn place(&self) -> Place {
@@ -209,6 +239,8 @@ impl Page {
         self.target = (to.route.id().clone(), to.repo);
         (self.route, self.level) = (to.route, to.level);
         (self.form, self.error, self.pending) = (None, None, None);
+        self.hosts.clear();
+        self.load_hosts(cx);
         cx.notify();
     }
 
@@ -298,6 +330,8 @@ impl Page {
                     (this.form, this.error) = (None, None);
                     if let Some(destination) = this.pending.take() {
                         this.apply_destination(destination, cx);
+                    } else {
+                        this.load_hosts(cx);
                     }
                 }
                 cx.notify();
@@ -440,6 +474,45 @@ impl Page {
             Some((from, _)) => format!("Its values go for good. {name} of {from} is used then."),
             None => format!("Its values go for good. Nothing will be named {name} here."),
         }
+    }
+
+    fn secret_hosts(&self, name: &str, vars: &[String], cx: &Context<Self>) -> Vec<AnyElement> {
+        let editing = self.busy || self.form.is_some();
+        self.hosts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, host)| {
+                let (env, var) = host.split_secret();
+                if env != name || !vars.iter().any(|v| v == var) {
+                    return None;
+                }
+                let title = format!("{var} · {}", host.display_origin());
+                let about = match self.level {
+                    Level::Repository => "Agents may send it here".into(),
+                    _ => format!("Agents may send it here in {}", host.repo_name()),
+                };
+                let remove = host.clone();
+                let row = setting(self.id(&format!("env.host.{name}.{i}")), title)
+                    .about(about)
+                    .control(
+                        self.button(
+                            self.id(&format!("env.host.remove.{name}.{i}")),
+                            "Remove",
+                            move |p, _, cx| {
+                                p.run(
+                                    p.route.clone(),
+                                    EnvEdit::RemoveSecretHost(remove.clone()),
+                                    cx,
+                                );
+                            },
+                            cx,
+                        )
+                        .quiet()
+                        .grey(editing.then_some("Close the form first")),
+                    );
+                Some(row.into_any_element())
+            })
+            .collect()
     }
 
     fn profile(&self, name: &str, vars: &[String], cx: &Context<Self>) -> Setting {
@@ -607,9 +680,11 @@ impl Render for Page {
         let editing =
             |name: &str| (self.form.as_ref()).filter(|f| f.profile.as_deref() == Some(name));
         let rows: Vec<_> = (profiles.iter())
-            .map(|(name, vars)| match editing(name) {
-                Some(form) => self.editor(form, cx).into_any_element(),
-                None => self.profile(name, vars, cx).into_any_element(),
+            .flat_map(|(name, vars)| match editing(name) {
+                Some(form) => vec![self.editor(form, cx).into_any_element()],
+                None => std::iter::once(self.profile(name, vars, cx).into_any_element())
+                    .chain(self.secret_hosts(name, vars, cx))
+                    .collect(),
             })
             .collect();
         let created = (self.form.as_ref())

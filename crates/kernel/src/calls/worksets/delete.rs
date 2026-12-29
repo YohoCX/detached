@@ -125,6 +125,9 @@ pub(super) fn delete_sessions(
                     if left.keeps_record() {
                         return Ok(());
                     }
+                    let (ready, indexed) = futures::channel::oneshot::channel();
+                    cx.update(|cx| chat::when_indexed(cx, move |_| _ = ready.send(())));
+                    _ = indexed.await;
                     let chats = cx.update(|cx| chat::owned_by(&ws, &id, cx));
                     for (chat_id, provider, cwd) in chats {
                         let spec = Spec::new(provider, &cwd, Kind::Chat);

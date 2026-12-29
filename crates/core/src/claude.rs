@@ -1567,7 +1567,7 @@ fn question(q: &Value) -> Question {
 }
 
 /// What the account draws from: a cloud, a plan or the API.
-fn account(a: &Value) -> Account {
+pub(crate) fn account(a: &Value) -> Account {
     let cloud = match a["apiProvider"].as_str().unwrap_or("firstParty") {
         "firstParty" => None,
         "bedrock" => Some("Amazon Bedrock".into()),

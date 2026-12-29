@@ -375,6 +375,9 @@ fn enter(task: &mut Task, state: State) {
         (task.report, task.by) = (None, None);
     }
     if let Some(run) = &mut task.run {
+        if run.attempts > 0 || run.reported.is_some() {
+            run.tries += 1;
+        }
         (run.attempts, run.question) = (0, None);
     }
 }

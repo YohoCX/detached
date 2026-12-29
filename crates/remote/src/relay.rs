@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, ensure};
 use detached_server::{
     ADMISSION_DOMAIN, ADMISSION_PATH, ALLOWLIST_DOMAIN, ALLOWLIST_PATH, AllowlistRequest,
-    ENROLL_DOMAIN, ENROLL_PATH, Enroll, GRANT_DOMAIN, Grant, IDENTITY_PATH, INVITE_SECONDS,
-    Identity, Signed, parse_enrollment_code,
+    CLOCK_SKEW_SECONDS, ENROLL_DOMAIN, ENROLL_PATH, Enroll, GRANT_DOMAIN, Grant, IDENTITY_PATH,
+    INVITE_SECONDS, Identity, Signed, parse_enrollment_code,
 };
 use futures::future::join_all;
 use iroh::{Endpoint, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
@@ -125,7 +125,7 @@ impl Link {
         let expires_at = expires_at.duration_since(UNIX_EPOCH)?.as_secs();
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         ensure!(
-            expires_at > now && expires_at <= now + INVITE_SECONDS,
+            expires_at > now && expires_at <= now + INVITE_SECONDS + CLOCK_SKEW_SECONDS,
             "Relay admission must expire within five minutes"
         );
         Ok(Signed::sign(
@@ -135,7 +135,7 @@ impl Link {
             Grant {
                 nonce: SecretKey::generate().to_bytes(),
                 revision,
-                expires_at,
+                expires_at: expires_at.min(now + INVITE_SECONDS),
             },
         )?)
     }
@@ -154,14 +154,38 @@ impl Link {
     }
 
     pub fn sync_roster(&self, relays: Vec<OwnedRelay>, roster: Roster) {
-        self.watch_roster(Sync { relays, roster });
+        self.watch_roster(Sync { relays, roster }, false);
+    }
+
+    pub async fn sync_roster_now(&self, relays: Vec<OwnedRelay>, roster: Roster) -> Result<()> {
+        if relays.is_empty() {
+            return Ok(());
+        }
+        let need: Vec<EndpointId> = relays.iter().map(|relay| relay.id).collect();
+        let target = roster.revision;
+        let done = move |synced: &BTreeMap<EndpointId, u64>| {
+            need.iter()
+                .all(|id| synced.get(id).is_some_and(|&rev| rev >= target))
+        };
+        if done(&self.synced_revisions().borrow()) {
+            return Ok(());
+        }
+        let mut rx = self.synced_revisions().subscribe();
+        self.watch_roster(Sync { relays, roster }, true);
+        self.spawn(async move {
+            tokio::time::timeout(crate::link::DIAL, rx.wait_for(done))
+                .await
+                .context("Own relay did not confirm the device list in time")??;
+            Ok(())
+        })
+        .await
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Sync {
     relays: Vec<OwnedRelay>,
-    roster: Roster,
+    pub(crate) roster: Roster,
 }
 
 const SYNC_OK: Duration = Duration::from_secs(30);
@@ -198,6 +222,7 @@ pub(crate) async fn sync(
     http: reqwest::Client,
     mut updates: watch::Receiver<Option<Sync>>,
     status: watch::Sender<BTreeMap<RelayUrl, RelaySync>>,
+    synced: watch::Sender<BTreeMap<EndpointId, u64>>,
 ) {
     let mut home = endpoint.home_relay_status();
     let mut backoff = SYNC_RETRY;
@@ -206,9 +231,16 @@ pub(crate) async fn sync(
         let mut wait = SyncWait::Ok;
         let mut results = BTreeMap::new();
         if let Some(current) = current.filter(|current| !current.relays.is_empty()) {
-            let pushes = current.relays.iter().map(|relay| async {
-                let outcome =
-                    push_allowlist(&http, endpoint.secret_key(), relay, &current.roster).await;
+            let (endpoint, http, roster, synced) = (&endpoint, &http, &current.roster, &synced);
+            let pushes = current.relays.iter().map(|relay| async move {
+                let outcome = push_allowlist(http, endpoint.secret_key(), relay, roster).await;
+                if outcome == RelaySync::Ok {
+                    synced.send_modify(|map| {
+                        map.entry(relay.id)
+                            .and_modify(|rev| *rev = (*rev).max(roster.revision))
+                            .or_insert(roster.revision);
+                    });
+                }
                 (relay.url.clone(), outcome)
             });
             for (url, outcome) in join_all(pushes).await {

@@ -422,7 +422,7 @@ pub(super) fn create(
                 if let Ok(mr) = &result {
                     crate::hooks::mr_opened(&scope.workspace, &repo, mr, cx);
                 }
-                invalidate::publish(cx, &scope, [On::Mrs(repo)].into());
+                invalidate::forge(cx, &scope, &repo, On::Mrs);
             });
             result.map(|mr| Reply::MrCreated(Box::new(mr)))
         },
@@ -447,9 +447,9 @@ pub(super) fn edit(
         } => Some((project.clone(), *number)),
         _ => None,
     };
-    let on = match &edit {
-        ForgeEdit::Review { .. } => On::Mrs(repo.clone()),
-        _ => On::Pipelines(repo.clone()),
+    let on: fn(String) -> On = match &edit {
+        ForgeEdit::Review { .. } => On::Mrs,
+        _ => On::Pipelines,
     };
     let done = blocking::run(cx, move || match edit {
         ForgeEdit::Review {
@@ -480,7 +480,7 @@ pub(super) fn edit(
                 {
                     crate::hooks::mr_merged(&scope.workspace, &repo, &project, number, cx);
                 }
-                invalidate::publish(cx, &scope, [on].into());
+                invalidate::forge(cx, &scope, &repo, on);
             });
             result.map(|()| Reply::Written)
         },
@@ -495,11 +495,18 @@ pub(super) fn fetch(
     cx: &mut App,
 ) -> Task<Result<Reply>> {
     let path = repo.clone();
+    let mr_num = crate::forge::number_in(
+        cx,
+        scope,
+        &repo,
+        number,
+        !project.host.eq_ignore_ascii_case("github.com"),
+    );
     Activity::global(cx).update(cx, |activity, cx| {
         activity.run_op_in(
             scope.clone(),
             &repo,
-            &format!("Fetch !{number}"),
+            &format!("Fetch {mr_num}"),
             move |core, id, progress| {
                 let remote = api::forge_hosts(core, &path)?
                     .mr_remote

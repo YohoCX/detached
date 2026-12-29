@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::tree::{Check, Joined, Landed};
+use super::tree::{Check, Delivery, Joined, Landed};
 use super::*;
 use crate::backend::Limit;
 use crate::council::marks;
@@ -720,6 +720,74 @@ fn a_plan_the_list_never_had_is_written_into_it() {
     assert_eq!(rows, want);
 }
 
+#[cfg(unix)]
+#[test]
+fn landing_into_main_holds_the_main_checkout_lock() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    Goes::Main
+        .set(&sb.state, repo.display().to_string())
+        .unwrap();
+    let (a, a_done) = worked(&sb, &ws, &set, "a.txt", "a");
+    let Joined::At(sha) = tree::join(&sb.state, &a, "A", &a_done).unwrap() else {
+        panic!("nothing clashes");
+    };
+
+    let enter = sb.path("enter.fifo");
+    let go = sb.path("go.fifo");
+    let status = Command::new("mkfifo").args([&enter, &go]).status().unwrap();
+    assert!(status.success());
+
+    let probe = sb.path("git-probe");
+    let script = "#!/bin/sh\n\
+if [ \"$1\" = \"-C\" ] && [ \"$(cd \"$2\" && pwd -P)\" = \"$PROBE_REPO\" ]; then\n\
+  case \"$*\" in\n\
+    *\"merge --ff-only\"*)\n\
+      printf x > \"$PROBE_ENTER\"\n\
+      read _ < \"$PROBE_GO\"\n\
+      ;;\n\
+  esac\n\
+fi\n\
+exec \"$PROBE_GIT\" \"$@\"\n";
+    fs::write(&probe, script).unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let real_git = sb.state.env().git.clone();
+    {
+        let mut env = sb.state.env.write().unwrap();
+        env.git = probe;
+        env.vars.extend([
+            ("PROBE_GIT".into(), real_git.display().to_string()),
+            ("PROBE_REPO".into(), repo.display().to_string()),
+            ("PROBE_ENTER".into(), enter.display().to_string()),
+            ("PROBE_GO".into(), go.display().to_string()),
+        ]);
+    }
+
+    let Sandbox { dir: _dir, state } = sb;
+    let core = Arc::new(state);
+    let worker = {
+        let (core, run, sha) = (core.clone(), a, sha);
+        std::thread::spawn(move || tree::land(&core, &run, &sha))
+    };
+
+    let mut byte = [0u8; 1];
+    fs::File::open(&enter)
+        .unwrap()
+        .read_exact(&mut byte)
+        .unwrap();
+    let held = core.locks.get(&repo).try_lock().is_err();
+    fs::write(&go, "\n").unwrap();
+
+    assert_eq!(worker.join().unwrap().unwrap(), Landed::Yes);
+    assert!(held, "landing into main must hold the main checkout lock");
+}
+
 #[test]
 fn an_owner_task_longer_than_80_characters_goes_into_brief() {
     let sb = Sandbox::new();
@@ -772,4 +840,157 @@ fn a_call_made_again_links_to_the_task_it_made_before() {
     assert_eq!(ids(&list.tasks), [1, 2]);
     assert_eq!(list.task(2).unwrap().after, [1]);
     assert!(list.for_lead().tasks.iter().all(|t| t.receipt.is_none()));
+}
+
+#[test]
+fn a_started_task_does_not_restart_past_a_pause() {
+    let sb = Sandbox::new();
+    let (_, ws, set) = mission(&sb);
+    let core = &sb.state;
+    edit(core, &ws, &set.id, &Edit::pause(true)).unwrap();
+    edit(core, &ws, &set.id, &Edit::add("One".into(), State::Later)).unwrap();
+    edit(core, &ws, &set.id, &Edit::start_now(1)).unwrap();
+    let (list, started) = claim(core, &ws, &set.id, free).unwrap();
+    assert_eq!(ids(&started), [1]);
+    assert!(!list.task(1).unwrap().at_once);
+    change_task(core, (&ws, &set.id), 1, |t| {
+        (t.state, t.why) = (State::Next, None);
+    })
+    .unwrap();
+    assert!(claim(core, &ws, &set.id, free).unwrap().1.is_empty());
+}
+
+#[test]
+fn a_task_moved_to_another_repository_opens_a_fresh_worktree() {
+    let sb = Sandbox::new();
+    let core = &sb.state;
+    let ws = core.save_workspace("Work".into(), None).unwrap();
+    let repos = ["api", "web"].map(|name| {
+        let repo = crate::os::canonical(&sb.clone_pair(name)).unwrap();
+        let path = repo.display().to_string();
+        core.add_folder(Some(ws.clone()), path.clone()).unwrap();
+        marks::mark_repo(core, &path).unwrap();
+        let tree = sb.path(&format!("{name}-tree")).display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "topic", &tree]);
+        (repo, tree)
+    });
+    let trees: Vec<String> = repos.iter().map(|(_, tree)| tree.clone()).collect();
+    let set = adopt(core, &ws, "Topic", &trees).unwrap();
+    let first = Item {
+        repo: Some("api".into()),
+        state: Some(State::Now),
+        ..add("Move me")
+    };
+    edit(core, &ws, &set.id, &items(vec![first])).unwrap();
+    let (_, started) = claim(core, &ws, &set.id, free).unwrap();
+    let old = tree::open(core, (&ws, &set.id), &started[0], &Cancel::default()).unwrap();
+    change_task(core, (&ws, &set.id), 1, |t| t.run = Some(old.clone())).unwrap();
+    sb.commit(Path::new(&old.tree), "draft.txt", "draft", "Draft");
+
+    edit(core, &ws, &set.id, &Edit::set_state(1, State::Later)).unwrap();
+    edit(core, &ws, &set.id, &Edit::set_state(1, State::Next)).unwrap();
+    let (same, started) = claim(core, &ws, &set.id, free).unwrap();
+    assert_eq!(started[0].run.as_ref().unwrap().tree, old.tree);
+    assert!(same.over.is_empty());
+
+    edit(core, &ws, &set.id, &Edit::set_state(1, State::Later)).unwrap();
+    let moved = Item {
+        id: Some(1),
+        repo: Some("web".into()),
+        state: Some(State::Next),
+        ..Item::default()
+    };
+    edit(core, &ws, &set.id, &items(vec![moved])).unwrap();
+    let (list, started) = claim(core, &ws, &set.id, free).unwrap();
+    let next = started[0].run.as_ref().unwrap();
+    assert_eq!(next.home, set.members[1].path);
+    assert!(next.tree.is_empty(), "old worktree stayed: {}", next.tree);
+    assert_eq!(list.over, std::slice::from_ref(&old));
+
+    let kept = tree::remove(core, &list.over[0]).unwrap();
+    assert_eq!(kept, [old.branch.as_str()]);
+    let file = format!("{}:draft.txt", old.branch);
+    assert_eq!(sb.git(&repos[0].0, &["show", &file]).trim(), "draft");
+
+    let fresh = tree::open(core, (&ws, &set.id), &started[0], &Cancel::default()).unwrap();
+    let common = crate::git::git_common_dir(&core.env(), Path::new(&fresh.tree)).unwrap();
+    let web_common = crate::git::git_common_dir(&core.env(), &repos[1].0).unwrap();
+    assert_eq!(crate::os::real(&common), crate::os::real(&web_common));
+}
+
+#[test]
+fn a_retried_check_runs_again_and_a_rebase_in_the_mission_waits() {
+    let sb = Sandbox::new();
+    let (repo, ws, set) = mission(&sb);
+    let core = &sb.state;
+    let home = Path::new(&set.members[0].path);
+    let marker = sb.path("db-ok");
+    let command = if cfg!(windows) {
+        format!("if not exist \"{}\" exit /b 1", marker.display())
+    } else {
+        format!("test -f '{}'", marker.display())
+    };
+    let check = Definition {
+        name: gate::NAME.into(),
+        command,
+        agents: Agents::Start,
+        ..Definition::default()
+    };
+    processes::save(core, &repo, &check).unwrap();
+    let (run, report) = worked(&sb, &ws, &set, "a.txt", "a");
+    let cancel = Cancel::default();
+    let task = list(core, &ws, &set.id).unwrap().task(1).unwrap().clone();
+    assert!(matches!(
+        tree::deliver(core, &task, &run, &report, &cancel).unwrap(),
+        Delivery::Again(Stuck::Check { .. })
+    ));
+
+    fs::write(&marker, "ok").unwrap();
+    change_task(core, (&ws, &set.id), 1, |t| {
+        t.state = State::Stuck;
+        t.run.as_mut().unwrap().attempts = 1;
+    })
+    .unwrap();
+    edit(core, &ws, &set.id, &Edit::start_now(1)).unwrap();
+    let (_, started) = claim(core, &ws, &set.id, free).unwrap();
+    let retried = &started[0];
+    let retried_run = retried.run.as_ref().unwrap();
+    match tree::deliver(core, retried, retried_run, &report, &cancel).unwrap() {
+        Delivery::Done(_) => {}
+        Delivery::Again(why) => panic!("check did not run again: {why:?}"),
+        Delivery::Blocked(why) => panic!("unexpectedly blocked: {why}"),
+    }
+    assert!(home.join("a.txt").exists());
+
+    let (run2, report2) = worked(&sb, &ws, &set, "b.txt", "b");
+    let task2 = list(core, &ws, &set.id).unwrap().task(2).unwrap().clone();
+    sb.commit(&repo, "clash.txt", "main", "Main change");
+    sb.commit(home, "clash.txt", "topic", "Topic change");
+    let out = crate::git::runner::run(
+        &core.env(),
+        home,
+        &["rebase", "main"],
+        crate::git::runner::Kind::Write,
+        crate::git::runner::Opts::default(),
+    )
+    .unwrap();
+    assert_ne!(out.code, 0, "expected rebase conflict");
+    assert!(
+        crate::git::status::status(&core.env(), home)
+            .unwrap()
+            .in_progress
+            .is_some()
+    );
+    match tree::deliver(core, &task2, &run2, &report2, &cancel).unwrap() {
+        Delivery::Blocked(why) => assert!(why.contains("Git operation"), "{why}"),
+        Delivery::Again(why) => panic!("sent back to worker during rebase: {why:?}"),
+        Delivery::Done(_) => panic!("landed during rebase"),
+    }
+    sb.git(home, &["rebase", "--abort"]);
+    match tree::deliver(core, &task2, &run2, &report2, &cancel).unwrap() {
+        Delivery::Done(_) => {}
+        Delivery::Again(why) => panic!("failed after rebase abort: {why:?}"),
+        Delivery::Blocked(why) => panic!("still blocked after rebase abort: {why}"),
+    }
+    assert!(home.join("b.txt").exists());
 }

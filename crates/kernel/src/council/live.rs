@@ -273,8 +273,8 @@ pub struct Live {
     pub(super) prompted: bool,
     /// The resume failed: the next attempt starts over with its brief.
     restart: bool,
-    /// This attempt's session resumed an earlier one and already has the brief.
-    resumed: bool,
+    /// Its current session has already received its brief.
+    briefed: bool,
     /// Why the previous attempt failed, sent on the resumed retry prompt.
     retry_cause: Option<String>,
     reported: bool,
@@ -337,6 +337,7 @@ pub struct Council {
     pub live: Vec<Live>,
     /// Since when the network is unreachable, in ms.
     pub offline: Option<i64>,
+    offline_paused: bool,
     offline_providers: Vec<&'static Provider>,
     prepared: Option<Arc<Prepared>>,
     /// Trusted verifiers run in the sandbox.
@@ -392,6 +393,7 @@ impl Council {
             views: 0,
             _observe: None,
             offline: None,
+            offline_paused: false,
             offline_providers: vec![],
             prepared: None,
             sandboxed: false,
@@ -702,7 +704,7 @@ fn live(
         read: 0,
         prompted: false,
         restart: false,
-        resumed: false,
+        briefed: false,
         retry_cause: None,
         reported: false,
         ran: None,

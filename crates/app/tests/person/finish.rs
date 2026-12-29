@@ -353,6 +353,33 @@ everywhere!(a_mission_whose_worktree_is_gone_is_finished, |place| {
     me.sees_no("Retry payments");
 });
 
+everywhere!(
+    finish_every_mission_names_which_mission_each_running_agent_belongs_to,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            for name in ["api", "web"] {
+                mission(sb, name);
+            }
+        });
+        for (name, reply) in [
+            ("api work", "Working on api"),
+            ("web work", "Working on web"),
+        ] {
+            me.goes_to(name);
+            me.sees("What should we work on");
+            me.press_field("Message");
+            me.says(&format!("Go\nfake: say {reply}; wait never"));
+            me.sees(reply);
+        }
+        me.goes_to("History");
+        me.press_by("Repository", "More");
+        me.press("Finish every mission…");
+        me.sees("Finish every mission of");
+        me.sees("api work Claude Agent works");
+        me.sees("web work Claude Agent works");
+    }
+);
+
 everywhere!(two_missions_finished_at_once_are_both_finished, |place| {
     let me = &mut Person::at(place, |sb| {
         mission(sb, "api");

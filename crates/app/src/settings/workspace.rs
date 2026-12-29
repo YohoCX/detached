@@ -1,7 +1,5 @@
 //! Workspaces: each with its repositories and those that are only read.
 
-use std::path::Path;
-
 use detached_core::settings::Workspace as Saved;
 use detached_core::types::RepoInfo;
 use gpui_kit::{
@@ -19,7 +17,7 @@ use kit::patterns::{said, setting, settings, settings_page};
 use super::on_host;
 use crate::actions;
 use crate::repos::{self, workspace_then};
-use crate::util::shorten_home;
+use crate::util::shown_path;
 
 struct Page {
     _windows: Subscription,
@@ -106,7 +104,7 @@ fn bases(mains: &[&RepoInfo], scope: &Scope) -> impl IntoElement + use<> {
         let (scope, path) = (scope.clone(), r.path.clone());
         let remove = button("remove", "Remove").quiet();
         setting(("settings.workspace.base", n), r.name.clone())
-            .about(shorten_home(&r.path))
+            .about(shown_path(&r.path, scope.id().is_local()))
             .control(remove.on_click(move |_, _, cx| set(&scope, &path, false, cx)))
     });
     let others: Vec<_> = others.into_iter().cloned().collect();
@@ -137,6 +135,7 @@ impl Render for Page {
         let all = saved.map_or_else(Vec::new, |s| s.workspaces.clone());
         let host = on_host("settings.workspace.host", scope.id(), cx);
 
+        let local = scope.id().is_local();
         let mains: Vec<_> = (w.repos().iter())
             .filter(|r| r.worktree_of.is_none())
             .collect();
@@ -147,7 +146,7 @@ impl Render for Page {
                     .quiet()
                     .on_click(move |_, _, cx| super::open_project(cx, path.clone()));
                 setting(("settings.workspace.repo", n), r.name.clone())
-                    .about(shorten_home(&r.path))
+                    .about(shown_path(&r.path, local))
                     .control(open)
             })
             .collect();
@@ -174,7 +173,11 @@ impl Render for Page {
 
         let removed: Vec<_> = (all.iter())
             .flat_map(|ws| ws.excluded_repos.iter().map(move |path| (ws, path)))
-            .filter(|(ws, path)| ws.folders.iter().any(|f| Path::new(path).starts_with(f)))
+            .filter(|(ws, path)| {
+                ws.folders
+                    .iter()
+                    .any(|f| detached_core::any_path::inside(path, f).is_some())
+            })
             .enumerate()
             .map(|(n, (ws, path))| {
                 let (of, scope) = (ws.id.clone(), scope.clone());
@@ -183,7 +186,7 @@ impl Render for Page {
                     let (workspace, path) = (of.clone(), to.clone());
                     edit(&scope, WorkspaceEdit::IncludeRepo { workspace, path }, cx);
                 });
-                setting(("settings.excluded", n), shorten_home(path))
+                setting(("settings.excluded", n), shown_path(path, local))
                     .when(all.len() > 1, |row| row.about(ws.name.clone()))
                     .control(back)
             })

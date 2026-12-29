@@ -50,8 +50,8 @@ pub(super) struct HostRecord {
     /// Of the workspace opened last; it speaks for the machine.
     pub(super) remote: Entity<Remote>,
     pub(super) last_state: LinkState,
-    /// One to each workspace of the machine, `remote` among them.
-    pub(super) links: Vec<(Entity<Remote>, Subscription)>,
+    /// One to each workspace of the machine, `remote` among them, with its last seen state.
+    pub(super) links: Vec<(Entity<Remote>, LinkState, Subscription)>,
     pub(super) path_override: Option<PathInfo>,
     pub(super) route_override: Option<String>,
     pub(super) last_seen_at: Option<i64>,
@@ -87,19 +87,24 @@ impl HostRecord {
     }
 
     fn refresh_contact(&mut self, cx: &App) {
-        let remote = self.remote.read(cx);
-        if let Some(seen) = remote.last_seen() {
-            let age = cx
-                .background_executor()
-                .now()
-                .saturating_duration_since(seen);
-            let seen = crate::util::now().saturating_sub(age.as_secs() as i64);
-            self.last_seen_at = self.last_seen_at.max(Some(seen));
+        let now = cx.background_executor().now();
+        let clock = crate::util::now();
+        let mut online = None;
+        for (link, _, _) in &self.links {
+            let remote = link.read(cx);
+            if let Some(seen) = remote.last_seen() {
+                let age = now.saturating_duration_since(seen);
+                let seen = clock.saturating_sub(age.as_secs() as i64);
+                self.last_seen_at = self.last_seen_at.max(Some(seen));
+            }
+            if online.is_none() && remote.state() == &LinkState::Online {
+                online = Some(remote.scope().id().clone());
+            }
         }
-        if remote.state() == &LinkState::Online
+        if let Some(scope) = online
             && let Some(addr) = &mut self.addr
         {
-            update_relays(addr, remote.scope().id(), cx);
+            update_relays(addr, &scope, cx);
             if let Some(path) = transport_path(addr.id, cx)
                 && path.kind == PathKind::Direct
                 && path.route.is_ip()
@@ -112,11 +117,11 @@ impl HostRecord {
     }
 
     /// Reads its missions every ten minutes, so that History has them while the machine is off.
-    fn record(&mut self, cx: &App) {
+    fn record(&mut self, remote: &Entity<Remote>, cx: &App) {
         let now = crate::util::now();
         if now - self.recorded_at >= 600 {
             self.recorded_at = now;
-            kernel::session::missions_of(self.remote.read(cx).scope(), cx).detach();
+            kernel::session::missions_of(remote.read(cx).scope(), cx).detach();
         }
     }
 
@@ -124,23 +129,24 @@ impl HostRecord {
     fn work(&self, cx: &App) -> Vec<LastWork> {
         let links = self.links.iter();
         links
-            .flat_map(|(link, _)| collect_work(link.read(cx).scope().id(), cx))
+            .flat_map(|(link, _, _)| collect_work(link.read(cx).scope().id(), cx))
             .collect()
     }
 
     pub(super) fn tell_name(&self, cx: &App) {
-        for (link, _) in &self.links {
+        for (link, _, _) in &self.links {
             link.read(cx).scope().call_machine(&self.name);
         }
     }
 
     fn hold(&mut self, id: &str, remote: Entity<Remote>, cx: &mut Context<Hosts>) {
-        if self.links.iter().all(|(link, _)| link != &remote) {
+        if self.links.iter().all(|(link, _, _)| link != &remote) {
+            let state = remote.read(cx).state().clone();
             let id = id.to_owned();
             let sub = cx.observe(&remote, move |hosts, remote, cx| {
                 hosts.on_remote(&id, remote, cx);
             });
-            self.links.push((remote, sub));
+            self.links.push((remote, state, sub));
         }
     }
 
@@ -168,7 +174,7 @@ impl HostRecord {
         let gone: Vec<_> = self
             .links
             .iter()
-            .filter_map(|(link, _)| {
+            .filter_map(|(link, _, _)| {
                 let scope = link.read(cx).scope().id();
                 let stays =
                     has(&self.workspaces, scope) || open.contains(scope) && !has(&before, scope);
@@ -198,10 +204,11 @@ impl HostRecord {
         let fallback_scope = self
             .links
             .iter()
-            .find(|(l, _)| l.read(cx).scope().id() == gone)
-            .map(|(l, _)| l.read(cx).scope().clone())
+            .find(|(l, _, _)| l.read(cx).scope().id() == gone)
+            .map(|(l, _, _)| l.read(cx).scope().clone())
             .unwrap_or_else(|| self.remote.read(cx).scope().clone());
-        self.links.retain(|(l, _)| l.read(cx).scope().id() != gone);
+        self.links
+            .retain(|(l, _, _)| l.read(cx).scope().id() != gone);
         if self.links.is_empty()
             && let Some((ws_id, _)) = self.workspaces.first().cloned()
         {
@@ -211,10 +218,10 @@ impl HostRecord {
         let next = self
             .links
             .iter()
-            .map(|(l, _)| l)
+            .map(|(l, _, _)| l)
             .filter(|l| Workspace::window_of(l.read(cx).scope().id(), cx).is_none())
             .max_by_key(|l| l.read(cx).state() == &LinkState::Online)
-            .or_else(|| self.links.first().map(|(l, _)| l))
+            .or_else(|| self.links.first().map(|(l, _, _)| l))
             .cloned();
         if self.remote.read(cx).scope().id() == gone {
             self.settings_sub = None;
@@ -318,11 +325,9 @@ impl Hosts {
     }
 
     fn on_settings(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(rec) = self
-            .entries
-            .get_mut(id)
-            .filter(|rec| !matches!(rec.last_state, LinkState::Refused(_)))
-        else {
+        let Some(rec) = self.entries.get_mut(id).filter(|rec| {
+            rec.revoked_at.is_none() && !matches!(rec.last_state, LinkState::Refused(_))
+        }) else {
             return;
         };
         let previous = rec.saved(cx);
@@ -340,10 +345,14 @@ impl Hosts {
     }
 
     fn checkpoint(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(rec) = self
-            .entries
-            .get_mut(id)
-            .filter(|rec| rec.last_state == LinkState::Online)
+        let Some(rec) = self.entries.get_mut(id) else {
+            return;
+        };
+        let Some(online) = rec
+            .links
+            .iter()
+            .find(|(link, _, _)| link.read(cx).state() == &LinkState::Online)
+            .map(|(link, _, _)| link.clone())
         else {
             return;
         };
@@ -352,7 +361,7 @@ impl Hosts {
             return;
         }
         rec.refresh_contact(cx);
-        rec.record(cx);
+        rec.record(&online, cx);
         let next = rec.saved(cx);
         if next != previous {
             self.save(id.to_owned(), next, cx);
@@ -389,14 +398,15 @@ impl Hosts {
             rec.observe_settings(host_id, &scope, cx);
             rec.link_workspaces(host_id, cx);
         }
-        if rec.remote != remote {
-            let next = rec.saved(cx);
-            if next != saved {
-                self.save(host_id.to_owned(), next, cx);
-            }
-            return cx.notify();
+        let prev = rec
+            .links
+            .iter_mut()
+            .find(|(link, _, _)| link == &remote)
+            .map(|(_, prev, _)| std::mem::replace(prev, state.clone()))
+            .unwrap_or_else(|| rec.last_state.clone());
+        if rec.remote == remote {
+            rec.last_state = state.clone();
         }
-        let prev = rec.last_state.clone();
         if state == LinkState::Online || prev == LinkState::Online {
             rec.refresh_contact(cx);
         }
@@ -404,23 +414,18 @@ impl Hosts {
             LinkState::Online => {
                 rec.revoked_at = None;
                 rec.last_work = rec.work(cx);
-                rec.record(cx);
+                rec.record(&remote, cx);
                 self.browse_cached.remove(host_id);
             }
             LinkState::Reconnecting | LinkState::Down => {
-                if prev == LinkState::Online {
-                    let work = rec.work(cx);
-                    if !work.is_empty() {
-                        rec.last_work = work;
-                    }
-                } else if rec.last_work.is_empty() {
+                if prev == LinkState::Online || rec.last_work.is_empty() {
                     rec.last_work = rec.work(cx);
                 }
             }
             LinkState::Refused(Access::Revoked) => {
                 rec.addr = None;
                 rec.settings_sub = None;
-                if prev != state {
+                if prev != state && rec.revoked_at.is_none() {
                     rec.revoked_at = Some(crate::util::now());
                 }
                 rec.last_work.clear();
@@ -431,7 +436,6 @@ impl Hosts {
             }
             _ => {}
         }
-        rec.last_state = state;
         let next = rec.saved(cx);
         if next != saved {
             self.save(host_id.to_owned(), next, cx);
@@ -644,118 +648,4 @@ fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
 }
 
 #[cfg(test)]
-mod tests {
-    use detached_remote::SecretKey;
-
-    use super::*;
-
-    #[test]
-    fn paired_hosts_round_trip_in_settings() {
-        use detached_core::git::testutil::Sandbox;
-        use detached_core::settings::Settings;
-
-        let sb = Sandbox::new();
-        let addr = EndpointAddr::new(SecretKey::generate().public())
-            .with_relay_url("https://relay.example.dev".parse().unwrap())
-            .with_ip_addr("192.0.2.1:4571".parse().unwrap())
-            .with_ip_addr("[2001:db8::1]:4571".parse().unwrap());
-        let id = addr.id.to_string();
-        let host = SavedHost {
-            name: "Home".into(),
-            workspace: "dev".into(),
-            addr: addr.clone(),
-            last_seen_at: Some(1_800_000_000),
-            workspaces: vec![("dev".into(), "Dev".into()), ("ops".into(), "Ops".into())],
-            forwards: vec![(5432, 5433), (5173, 5173)],
-        };
-        sb.state.set_block("future_settings", "retained").unwrap();
-        sb.state
-            .change_block::<SavedHosts>(HOSTS_BLOCK, |hosts| {
-                hosts.insert(id.clone(), host.clone());
-            })
-            .unwrap();
-        let reloaded = Settings::load(&sb.state.config_dir);
-        assert_eq!(
-            reloaded.block::<SavedHosts>(HOSTS_BLOCK).unwrap(),
-            BTreeMap::from([(id, host)])
-        );
-        // Old saves without `workspaces` or `forwards` still load with empty defaults.
-        let legacy: SavedHost = serde_json::from_value(serde_json::json!({
-            "name": "Legacy",
-            "addr": addr,
-            "workspace": "dev",
-            "last_seen_at": null
-        }))
-        .unwrap();
-        assert!(legacy.workspaces.is_empty());
-        assert!(legacy.forwards.is_empty());
-        assert_eq!(
-            reloaded.block::<String>("future_settings").as_deref(),
-            Some("retained")
-        );
-    }
-
-    #[gpui_kit::test]
-    fn malformed_remote_blocks_warn_and_keep_saved_hosts(cx: &mut gpui_kit::TestAppContext) {
-        use detached_core::git::testutil::Sandbox;
-        use detached_core::settings::Settings as CoreSettings;
-        use kernel::activity::Activity;
-
-        let Sandbox { dir: _dir, state } = Sandbox::new();
-        let file = state.config_dir.join("settings.json");
-        let broken = serde_json::json!({
-            HOSTS_BLOCK: "broken",
-            crate::remote::RELAY_BLOCK: "broken",
-        });
-        std::fs::create_dir_all(&state.config_dir).unwrap();
-        std::fs::write(&file, broken.to_string()).unwrap();
-        let state = detached_core::state::AppState::new(
-            state.config_dir.clone(),
-            CoreSettings::load(&state.config_dir),
-            state.env(),
-            state.tokens.clone(),
-        );
-        cx.update(|cx| {
-            kernel::init(Arc::new(state), cx);
-            crate::remote::install(false, cx);
-        });
-        kernel::wait_until(cx, Settings::ready);
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let titles: Vec<_> = Activity::global(cx)
-                .read(cx)
-                .notices
-                .iter()
-                .map(|n| n.title.as_str())
-                .collect();
-            for name in [HOSTS_BLOCK, crate::remote::RELAY_BLOCK] {
-                let want = format!("Could not read \"{name}\" in settings.json");
-                assert_eq!(
-                    titles.iter().filter(|t| **t == want).count(),
-                    1,
-                    "{titles:?}"
-                );
-            }
-        });
-
-        let addr = EndpointAddr::new(SecretKey::generate().public());
-        let id = addr.id.to_string();
-        let done = cx.update(|cx| {
-            let remote = Remote::connect(
-                id,
-                "ws".into(),
-                || std::future::ready(Err(detached_core::error::Error::Other("off".into()))),
-                cx,
-            );
-            crate::remote::remember_host("Home".into(), addr, remote, cx);
-            Hosts::global(cx).update(cx, |hosts, _| hosts.saves.done.take())
-        });
-        if let Some(done) = done {
-            cx.foreground_executor().block_test(done).ok();
-        }
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!(saved[HOSTS_BLOCK], "broken");
-        cx.update(kernel::end);
-    }
-}
+mod tests;

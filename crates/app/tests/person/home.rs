@@ -550,6 +550,47 @@ everywhere!(a_mission_begun_offline_says_what_it_started_from, |place| {
     me.sees("api: could not fetch, started from main as of ");
 });
 
+everywhere!(
+    base_picker_lists_local_branches_beside_remote_and_keeps_manual_pick,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            sb.git(&api, &["tag", "v1"]);
+            sb.git(&api, &["switch", "-qc", "develop"]);
+            sb.git(&api, &["push", "-q", "origin", "develop"]);
+            sb.commit(&api, "local.txt", "unpushed\n", "Local only");
+            sb.git(&api, &["switch", "-q", "main"]);
+        });
+        me.key("secondary-n");
+        me.types("Use local base\nfake: say Started");
+        me.press("New branch from main");
+        me.types("fix/local");
+        me.press_by("api", "main");
+        me.types("v1");
+        me.press("Use “v1”");
+        me.press("v1");
+        me.comes_to(
+            "manual base and both local and remote branches are listed",
+            |look| {
+                let has = |name: &str| {
+                    look.things.iter().any(|e| {
+                        e.visible()
+                            && e.role() == Some(gpui_kit::Role::ListBoxOption)
+                            && (e.label() == Some(name) || look.words(e) == name)
+                    })
+                };
+                has("v1") && has("develop") && has("origin/develop")
+            },
+        );
+        me.press_line("develop");
+        me.press("Done");
+        me.sees("fix/local from develop");
+        me.press("Start");
+        me.hears("Started");
+        assert!(me.tree("fix/local").join("local.txt").exists());
+    }
+);
+
 everywhere!(half_a_task_waits_with_its_repositories, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");
@@ -699,6 +740,43 @@ everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
         })
     });
 });
+
+everywhere!(
+    a_branch_without_a_repository_says_when_it_is_used,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::pushed(sb, "web");
+        });
+        me.sees("Choose a repository first");
+        assert_eq!(
+            me.stands_still()
+                .times("The branch is used when a repository is picked"),
+            0
+        );
+        me.press("api");
+        me.press("New branch from main");
+        me.types("fix/search");
+        me.press("Done");
+        me.sees("fix/search from main");
+        me.press("api");
+        me.sees("Choose a repository first");
+        let look = me.stands_still();
+        assert!(look.times("fix/search") > 0, "{}", look.describe());
+        assert!(
+            look.times("The branch is used when a repository is picked") > 0,
+            "{}",
+            look.describe()
+        );
+        me.press("web");
+        me.sees("fix/search from main");
+        assert_eq!(
+            me.stands_still()
+                .times("The branch is used when a repository is picked"),
+            0
+        );
+    }
+);
 
 everywhere!(work_does_not_begin_on_a_branch_git_refuses, |place| {
     let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));

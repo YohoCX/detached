@@ -13,7 +13,7 @@ use detached_core::said::{NO_REMOTE, Setup};
 use detached_core::state::AppState;
 use detached_core::types::{
     CreateMr, ForgeHosts, JobAction, MergeRequest, MrAction, NewMr, PipelineAction, Project,
-    RunPipeline,
+    Provider, RunPipeline,
 };
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
@@ -28,6 +28,41 @@ use crate::session::Session;
 pub use resources::*;
 
 pub const ACT_KIND: &str = "forge";
+
+pub fn is_gitlab(provider: &Provider) -> bool {
+    matches!(provider, Provider::Gitlab | Provider::GitlabSelfHosted)
+}
+
+/// `!N` on GitLab, `#N` on GitHub.
+pub fn format_number(gitlab: bool, number: u64) -> String {
+    let sign = if gitlab { '!' } else { '#' };
+    format!("{sign}{number}")
+}
+
+/// `!N` or `#N` for a repository whose MR may not be loaded yet.
+pub fn number_in(
+    cx: &App,
+    scope: &crate::calls::ScopeId,
+    repo: &str,
+    number: u64,
+    fallback_gitlab: bool,
+) -> String {
+    let detail = format!("mr-detail\0{repo}\0{number}");
+    let gitlab = crate::resource::find_named::<crate::calls::MrDetail>(cx, scope, &detail)
+        .and_then(|res| {
+            res.read(cx)
+                .value
+                .as_ref()
+                .map(|d| is_gitlab(&d.mr.provider))
+        })
+        .or_else(|| {
+            loaded_mrs(cx, scope, repo)
+                .first()
+                .map(|m| is_gitlab(&m.provider))
+        })
+        .unwrap_or(fallback_gitlab);
+    format_number(gitlab, number)
+}
 
 /// Why MRs cannot load for a repo; None when they can.
 pub fn setup_problem(h: &ForgeHosts) -> Option<Setup> {
@@ -114,12 +149,12 @@ impl Prepared {
         }
     }
 
-    fn invalidation(&self, repo: String) -> Option<On> {
+    fn invalidation(&self) -> Option<fn(String) -> On> {
         match self {
-            Prepared::OpenMr { .. } | Prepared::Mr { .. } => Some(On::Mrs(repo)),
+            Prepared::OpenMr { .. } | Prepared::Mr { .. } => Some(On::Mrs),
             Prepared::RetryJob { .. }
             | Prepared::CancelPipeline { .. }
-            | Prepared::RunPipeline { .. } => Some(On::Pipelines(repo)),
+            | Prepared::RunPipeline { .. } => Some(On::Pipelines),
             Prepared::CommentIssue { .. } => None,
         }
     }
@@ -265,7 +300,7 @@ pub(crate) fn act(
                     ..
                 }
             );
-            let on = prep.invalidation(repo_path.clone());
+            let on = prep.invalidation();
             let merges = match &prep {
                 Prepared::Mr {
                     project,
@@ -314,7 +349,7 @@ pub(crate) fn act(
                         crate::hooks::mr_merged(ws, &repo_path, &project, mr, cx);
                     }
                     if let Some(on) = on {
-                        invalidate::publish(cx, &scope, [on].into());
+                        invalidate::forge(cx, &scope, &repo_path, on);
                     }
                     if told {
                         me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));

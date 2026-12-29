@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use detached_core::any_path;
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::files::{revision_file, slashed, working_file};
 use detached_core::links::{self, is_network_path as network_path};
@@ -101,7 +102,10 @@ fn load_inline(
         }
         Links::Loose { path } => {
             let relative = loose_image_path(&from, path)?;
-            let root = path.parent().and_then(Path::to_str)?;
+            let root = any_path::dir_name(path.to_str()?);
+            if root.is_empty() {
+                return None;
+            }
             let on = vec![file_input(root, &relative)];
             (root.into(), None, relative, on)
         }
@@ -166,47 +170,63 @@ fn open_link(
     if let Links::Agent { folder, rev } = links {
         if scope.id().is_local() {
             open_agent_link(url, folder, rev.clone(), cx).detach();
-        } else if let Some((path, line)) = agent_path(url) {
-            if chat && rev.is_none() && detached_core::report::is_html(&path) {
-                super::report::open(scope.clone(), folder.join(path), window, cx);
-            } else if let Some((rev, path)) = rev.as_ref().zip(review_path(&path)) {
+        } else if let Some((path, line)) = remote_agent_path(url) {
+            let folder = folder.to_string_lossy();
+            if chat
+                && rev.is_none()
+                && detached_core::report::is_html(Path::new(any_path::base_name(&path)))
+            {
+                let target = if any_path::home_tail(&path).is_some() {
+                    path
+                } else {
+                    any_path::join(&folder, &path)
+                };
+                super::report::open(scope.clone(), PathBuf::from(target), window, cx);
+            } else if let Some((rev, path)) = rev.as_ref().zip(remote_review_path(&folder, &path)) {
                 open(
                     cx,
                     Location {
-                        repo: folder.to_string_lossy().into_owned(),
+                        repo: folder.into_owned(),
                         rev: Some(rev.clone()),
-                        path: path.to_string_lossy().into_owned(),
+                        path,
                         line,
                         doc: None,
                     },
                 );
             } else {
-                let repos = Workspace::get(cx).session_repos().iter();
-                let near = repos.flat_map(|r| Path::new(&r.path).ancestors().take(2));
-                let paths = std::iter::once(&**folder).chain(near);
-                let paths = paths.map(|from| from.join(&path)).collect();
+                let paths = remote_agent_candidates(&folder, &path, cx);
                 open_in(cx, paths, OpenFrom::Link(scope.clone(), line));
             }
         }
-    } else if let Links::Loose { path } = links {
-        if let Some(file) = loose_path(url, path) {
-            open_in(cx, vec![file], OpenFrom::Link(scope.clone(), None));
-        }
+    } else if let Links::Loose { path } = links
+        && let Some(file) = loose_path(url, path)
+    {
+        let line = policy::anchor_line(url);
+        open_in(cx, vec![file], OpenFrom::Link(scope.clone(), line));
     } else if let Links::Repo { repo, rev, path } = links
         && Workspace::get(cx).scope().id() == scope.id()
         && !url.is_empty()
         && let Some(path) = repo_path(url, path)
     {
-        open(
-            cx,
-            Location {
-                repo: repo.clone(),
-                rev: rev.clone(),
-                path,
-                line: None,
-                doc: None,
-            },
-        );
+        let loc = Location {
+            repo: repo.clone(),
+            rev: rev.clone(),
+            path,
+            line: policy::anchor_line(url),
+            doc: None,
+        };
+        open(cx, loc);
+    }
+}
+
+fn is_agent_file_link(url: &str, local: bool) -> bool {
+    if policy::agent_uses_policy_on(url, cfg!(windows) || !local) {
+        return false;
+    }
+    if local {
+        agent_path(url).is_some()
+    } else {
+        remote_agent_path(url).is_some()
     }
 }
 
@@ -218,13 +238,11 @@ pub(crate) fn agent_link_menu(
     url: String,
     cx: &App,
 ) -> Option<Menu> {
-    if Workspace::get(cx).scope().id() != scope.id()
-        || policy::agent_uses_policy(&url)
-        || agent_path(&url).is_none()
-    {
+    let local = scope.id().is_local();
+    if Workspace::get(cx).scope().id() != scope.id() || !is_agent_file_link(&url, local) {
         return None;
     }
-    let reveal = scope.id().is_local() && rev.is_none();
+    let reveal = local && rev.is_none();
     let links = Links::Agent {
         folder: folder.clone(),
         rev,
@@ -294,11 +312,11 @@ fn link_menu(
 }
 
 /// First non-web, non-anchor file link URL in `links`, in document order.
-pub(crate) fn first_agent_file_link(links: &[String]) -> Option<&str> {
+pub(crate) fn first_agent_file_link(links: &[String], local: bool) -> Option<&str> {
     links
         .iter()
         .map(String::as_str)
-        .find(|url| policy::is_agent_file_candidate(url) && agent_path(url).is_some())
+        .find(|url| is_agent_file_link(url, local))
 }
 
 /// Where an image loads from: a data or https URL, or a path in the repo; None when it does not.
@@ -402,6 +420,102 @@ fn review_path(path: &Path) -> Option<OsString> {
     Some(parts.join(OsStr::new("/")))
 }
 
+fn remote_agent_path(url: &str) -> Option<(String, Option<u32>)> {
+    let (url, line) = policy::split_agent_line(url);
+    if url.is_empty() {
+        return None;
+    }
+    let path = if url
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    {
+        let links::LinkTarget::File(path) = links::policy_on(url, None, true).ok()? else {
+            return None;
+        };
+        path.into_os_string().into_string().ok()?
+    } else {
+        let bytes = percent_decode(url);
+        if bytes.is_empty() || bytes.contains(&0) {
+            return None;
+        }
+        let path = String::from_utf8(bytes).ok()?;
+        if network_path(path.as_bytes()) || (has_scheme(url) && !any_path::is_drive(&path)) {
+            return None;
+        }
+        path
+    };
+    Some((path, line))
+}
+
+fn remote_review_path(folder: &str, path: &str) -> Option<String> {
+    if any_path::is_absolute(path) || any_path::home_tail(path).is_some() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let split: Vec<_> = if any_path::is_windows(folder) {
+        path.split(['/', '\\']).collect()
+    } else {
+        path.split('/').collect()
+    };
+    for part in split {
+        match part {
+            "" | "." => {}
+            ".." if parts.pop().is_some() => {}
+            ".." => return None,
+            name => parts.push(name),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn remote_agent_candidates(folder: &str, path: &str, cx: &App) -> Vec<PathBuf> {
+    if any_path::is_absolute(path) || any_path::home_tail(path).is_some() {
+        return vec![PathBuf::from(path)];
+    }
+    let mut clean = path;
+    while let Some(rest) = clean
+        .strip_prefix("./")
+        .or_else(|| clean.strip_prefix(r".\"))
+    {
+        clean = rest;
+    }
+    let mut out = Vec::new();
+    let mut push = |p: String| {
+        let p = PathBuf::from(p);
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    push(any_path::join(folder, clean));
+    let w = Workspace::get(cx);
+    let clean_slash = clean.replace('\\', "/");
+    for r in w.session_repos().iter().chain(w.repos()) {
+        let check = if any_path::is_windows(&r.path) {
+            clean_slash.as_str()
+        } else {
+            clean
+        };
+        if let Some(rest) = any_path::inside(check, &r.name).filter(|s| !s.is_empty()) {
+            push(any_path::join(&r.path, rest));
+        }
+        let base = any_path::base_name(&r.path);
+        if let Some(rest) = any_path::inside(check, base).filter(|s| !s.is_empty()) {
+            push(any_path::join(&r.path, rest));
+        }
+    }
+    for r in w.session_repos() {
+        push(any_path::join(&r.path, clean));
+        let parent = any_path::dir_name(&r.path);
+        if !parent.is_empty() {
+            push(any_path::join(parent, clean));
+        }
+    }
+    for r in w.repos() {
+        push(any_path::join(&r.path, clean));
+    }
+    out
+}
+
 fn agent_path(url: &str) -> Option<(PathBuf, Option<u32>)> {
     let (url, line) = policy::split_agent_line(url);
     Some((local_path(url)?, line))
@@ -479,7 +593,7 @@ fn agent_file(
     review: Option<(&AppState, &str)>,
 ) -> CoreResult<Option<AgentFile>> {
     let named: Vec<_> = repos.iter().map(|r| (None, r.clone())).collect();
-    agent_file_in(url, folder, &named, review)
+    agent_file_in(url, folder, &named, review, os::home_dir().as_deref())
 }
 
 fn agent_file_in(
@@ -487,6 +601,7 @@ fn agent_file_in(
     folder: &Path,
     repos: &[(Option<String>, String)],
     review: Option<(&AppState, &str)>,
+    home: Option<&Path>,
 ) -> CoreResult<Option<AgentFile>> {
     let Some((path, line)) = agent_path(url) else {
         return Ok(None);
@@ -500,7 +615,9 @@ fn agent_file_in(
             doc: None,
         })
     };
-    if let Some((core, rev)) = review
+    let in_home = path.to_str().and_then(any_path::home_tail);
+    if in_home.is_none()
+        && let Some((core, rev)) = review
         && let Some(relative) = review_path(&path)
     {
         if network_path(folder.as_os_str().as_encoded_bytes()) {
@@ -525,7 +642,19 @@ fn agent_file_in(
         )));
     }
 
-    let direct = folder.join(&path);
+    let direct = match in_home {
+        Some(Some(rest)) => {
+            let Some(home) = home else {
+                return Err(Error::Other(format!(
+                    "{}: home folder not found",
+                    path.display()
+                )));
+            };
+            home.join(rest)
+        }
+        Some(None) => return Ok(None),
+        None => folder.join(&path),
+    };
     if network_path(direct.as_os_str().as_encoded_bytes()) {
         return Ok(None);
     }
@@ -535,10 +664,11 @@ fn agent_file_in(
     }
     let real = match os::canonical(&direct) {
         Ok(real) => real,
-        Err(e) => match resolve_in_repos(&path, repos) {
+        Err(e) if in_home.is_none() => match resolve_in_repos(&path, repos) {
             Some(real) => real,
             None => return Err(Error::Other(format!("{}: {e}", direct.display()))),
         },
+        Err(e) => return Err(Error::Other(format!("{}: {e}", direct.display()))),
     };
     if network_path(real.as_os_str().as_encoded_bytes()) {
         return Ok(None);
@@ -598,11 +728,13 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
     let (url, folder) = (url.to_owned(), folder.to_owned());
     let core = kernel::core(cx).clone();
     let job = blocking::run(cx, move || {
+        let home = core.home_dir();
         agent_file_in(
             &url,
             &folder,
             &repos,
             rev.as_deref().map(|rev| (&*core, rev)),
+            home.as_deref(),
         )
     });
     kernel::spawn(cx, async move |cx| {
@@ -647,7 +779,11 @@ pub(crate) fn reveal_agent_link(url: &str, folder: &Path, cx: &mut App) -> Task<
         .map(|r| (Some(r.name.clone()), r.path.clone()))
         .collect();
     let (url, folder) = (url.to_owned(), folder.to_owned());
-    let job = blocking::run(cx, move || agent_file_in(&url, &folder, &repos, None));
+    let core = kernel::core(cx).clone();
+    let job = blocking::run(cx, move || {
+        let home = core.home_dir();
+        agent_file_in(&url, &folder, &repos, None, home.as_deref())
+    });
     kernel::spawn(cx, async move |cx| {
         let result = job.await;
         let reveal = cx.update(|cx| {
@@ -710,14 +846,45 @@ fn loose_path(url: &str, from: &Path) -> Option<PathBuf> {
     if url.is_empty() || has_scheme(url) || network_path(url.as_bytes()) {
         return None;
     }
-    let joined = Url::from_file_path(from).ok()?.join(url).ok()?;
-    let path = joined.to_file_path().ok()?;
-    (!joined.has_host() && !network_path(path.as_os_str().as_encoded_bytes())).then_some(path)
+    let from = from.to_str()?;
+    if network_path(from.as_bytes()) {
+        return None;
+    }
+    let (root, tail, win) = if any_path::is_drive(from) {
+        (&from[..3], &from[3..], true)
+    } else {
+        ("/", from.strip_prefix('/')?, false)
+    };
+    let mut base = Url::parse("file:///").ok()?;
+    let mut segs = base.path_segments_mut().ok()?;
+    segs.pop_if_empty();
+    if win {
+        segs.extend(tail.split(['/', '\\']));
+    } else {
+        segs.extend(tail.split('/'));
+    }
+    drop(segs);
+    let joined = base.join(url).ok()?;
+    if joined.has_host() {
+        return None;
+    }
+    let rel = joined.path().strip_prefix('/')?;
+    let bytes = percent_decode(rel);
+    if bytes.contains(&0) {
+        return None;
+    }
+    let rel = String::from_utf8(bytes).ok()?;
+    if any_path::is_absolute(&rel) || rel.starts_with('\\') || network_path(rel.as_bytes()) {
+        return None;
+    }
+    let path = any_path::join(root, &rel);
+    (!network_path(path.as_bytes())).then(|| PathBuf::from(path))
 }
 
 fn loose_image_path(url: &str, from: &Path) -> Option<String> {
-    let path = loose_path(url, from)?;
-    Some(slashed(path.strip_prefix(from.parent()?).ok()?.to_str()?))
+    let target = loose_path(url, from)?;
+    let root = any_path::dir_name(from.to_str()?);
+    any_path::inside_slashed(target.to_str()?, root).filter(|s| !s.is_empty())
 }
 
 /// GitLab uploads under the project, other root-relative URLs under the base URL, relative ones
@@ -744,452 +911,4 @@ fn resolve_url(url: &str, links: &Links) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use detached_core::api;
-    use futures::channel::oneshot;
-    use gpui_kit::TestAppContext;
-
-    fn prepare(text: &str, links: &Links, breaks: bool) -> String {
-        let options = markdown_options_in(Scope::local(String::new()), links.clone(), false);
-        Options { breaks, ..options }.prepare(text)
-    }
-
-    fn repo(path: &str) -> Links {
-        Links::Repo {
-            repo: "/r".into(),
-            rev: None,
-            path: path.into(),
-        }
-    }
-
-    fn agent() -> Links {
-        Links::Agent {
-            folder: "/r".into(),
-            rev: None,
-        }
-    }
-
-    fn gitlab() -> Links {
-        Links::Forge {
-            project_url: "https://git.example.com/gitlab/group/app".into(),
-            base_url: "https://git.example.com/gitlab".into(),
-            gitlab: true,
-        }
-    }
-
-    fn github() -> Links {
-        Links::Forge {
-            project_url: "https://github.com/owner/app".into(),
-            base_url: "https://github.com".into(),
-            gitlab: false,
-        }
-    }
-
-    #[test]
-    fn agent_image_policy_blocks_every_url() {
-        let links = agent();
-        for url in [
-            "https://example.invalid/a.png",
-            "http://example.invalid/a.png",
-            "data:image/png;base64,abc",
-            "a.png",
-        ] {
-            assert_eq!(image_url(&links, url), None);
-        }
-    }
-
-    #[test]
-    fn agent_file_links_resolve_in_the_deepest_repo_and_keep_the_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let folder = repo.join("docs");
-        std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("a b.txt");
-        std::fs::write(&file, "text").unwrap();
-        std::fs::write(folder.join("Dockerfile"), "text").unwrap();
-        let repos = [dir.path(), &repo].map(|p| p.to_str().unwrap().to_owned());
-        let uri = Url::from_file_path(&file).unwrap();
-        let localhost = uri.as_str().replacen("file://", "file://localhost", 1);
-        let urls = [
-            ("a%20b.txt:2".into(), "a b.txt", 2),
-            (format!("{}#L3", file.display()), "a b.txt", 3),
-            (format!("{uri}#L4"), "a b.txt", 4),
-            (format!("{uri}:5"), "a b.txt", 5),
-            ("Dockerfile:6".into(), "Dockerfile", 6),
-            (format!("{localhost}#L7"), "a b.txt", 7),
-        ];
-        for (url, path, line) in urls {
-            let Some(AgentFile::Repo(loc)) = agent_file(&url, &folder, &repos, None).unwrap()
-            else {
-                panic!("{url} should open in the repo");
-            };
-            assert_eq!(loc.repo, repos[1]);
-            assert_eq!(loc.path, format!("docs/{path}"));
-            assert_eq!(loc.line, Some(line));
-        }
-    }
-
-    #[test]
-    fn agent_file_links_match_multi_segment_repo_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let api = dir.path().join("group/api");
-        let web = dir.path().join("group/web");
-        std::fs::create_dir_all(&api).unwrap();
-        std::fs::create_dir_all(&web).unwrap();
-        std::fs::write(api.join("shared.txt"), "api").unwrap();
-        std::fs::write(web.join("shared.txt"), "web").unwrap();
-        let api_str = os::canonical(&api).unwrap().to_str().unwrap().to_owned();
-        let web_str = os::canonical(&web).unwrap().to_str().unwrap().to_owned();
-        let repos = vec![
-            (Some("group/api".into()), api_str.clone()),
-            (Some("group/web".into()), web_str.clone()),
-        ];
-        let Some(AgentFile::Repo(loc)) =
-            agent_file_in("group/web/shared.txt#L2", dir.path(), &repos, None).unwrap()
-        else {
-            panic!("multi-segment prefixed link should resolve to group/web");
-        };
-        assert_eq!(loc.repo, web_str);
-        assert_eq!(loc.path, "shared.txt");
-        assert_eq!(loc.line, Some(2));
-    }
-
-    #[test]
-    fn agent_file_links_distinguish_external_missing_and_unsupported_targets() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-        let file = dir.path().join("repo-outside.json");
-        std::fs::write(&file, "{}").unwrap();
-        let repos = [repo.to_str().unwrap().to_owned()];
-        let Some(AgentFile::External(path)) =
-            agent_file("../repo-outside.json", &repo, &repos, None).unwrap()
-        else {
-            panic!("the file should open externally");
-        };
-        assert_eq!(path, os::canonical(&file).unwrap());
-        assert!(agent_file("missing.json", &repo, &repos, None).is_err());
-        for url in [
-            "",
-            "#heading",
-            "javascript:alert(1)",
-            "//host/file",
-            "file://host/file",
-        ] {
-            assert!(
-                agent_file(url, &repo, &repos, None).unwrap().is_none(),
-                "{url}"
-            );
-        }
-    }
-
-    #[test]
-    fn agent_file_links_open_external_documents_as_data() {
-        for ext in [
-            "json", "XLSX", "xls", "docx", "doc", "pptx", "odt", "ods", "rtf", "numbers", "pages",
-            "key",
-        ] {
-            assert!(is_data(&Path::new("report").with_extension(ext)), "{ext}");
-        }
-        for ext in ["exe", "bat", "cmd", "ps1", "sh", "app"] {
-            assert!(!is_data(&Path::new("report").with_extension(ext)), "{ext}");
-        }
-    }
-
-    #[test]
-    fn agent_file_links_reject_network_paths_during_parsing() {
-        for url in [
-            r"\\host.invalid\share\file.txt",
-            r"/\host.invalid/share/file.txt",
-            "//host.invalid/share/file.txt",
-            "%5c%5Chost.invalid%5cshare%5cfile.txt",
-            "%2F%2fhost.invalid/share/file.txt",
-            "file://host.invalid/share/file.txt",
-            "file://localhost//host.invalid/share/file.txt",
-            "file://localhost/%5chost.invalid/share/file.txt",
-            "FILE:////host.invalid/share/file.txt",
-            "file:///%5chost.invalid/share/file.txt",
-            "file:///%2Fhost.invalid/share/file.txt",
-            r"\\?\C:\file.txt",
-            r"\\.\C:\file.txt",
-        ] {
-            assert!(local_path(url).is_none(), "{url}");
-        }
-    }
-
-    #[test]
-    fn agent_file_links_refuse_directory_links_on_windows() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target");
-        std::fs::create_dir(&target).unwrap();
-        std::fs::write(target.join("report.json"), "{}").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, dir.path().join("alias")).unwrap();
-        #[cfg(windows)]
-        assert!(
-            std::process::Command::new("cmd")
-                .args(["/D", "/C", "mklink", "/J", "alias", "target"])
-                .current_dir(dir.path())
-                .status()
-                .unwrap()
-                .success()
-        );
-        let file = agent_file("alias/report.json", dir.path(), &[], None).unwrap();
-        assert_eq!(file.is_none(), cfg!(windows));
-        let repos = [dir.path().join("alias").to_str().unwrap().to_owned()];
-        let file = agent_file("target/report.json", dir.path(), &repos, None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(matches!(file, AgentFile::Repo(_)), cfg!(unix));
-    }
-
-    #[test]
-    fn agent_file_links_treat_nested_checkouts_and_git_metadata_as_external() {
-        let sb = detached_core::git::testutil::Sandbox::new();
-        let repo = sb.dir.path();
-        sb.git(repo, &["init", "-q"]);
-        let nested = repo.join("nested");
-        std::fs::create_dir(&nested).unwrap();
-        sb.git(&nested, &["init", "-q"]);
-        std::fs::write(nested.join("README.md"), "nested").unwrap();
-        let repos = [repo.to_str().unwrap().to_owned()];
-        for url in ["nested/README.md", ".git/config"] {
-            let Some(AgentFile::External(path)) = agent_file(url, repo, &repos, None).unwrap()
-            else {
-                panic!("{url} should use external handling");
-            };
-            assert_eq!(path, os::canonical(&repo.join(url)).unwrap());
-        }
-    }
-
-    #[test]
-    fn agent_file_links_never_substitute_non_utf8_filename_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path();
-        let uri = Url::from_directory_path(repo).unwrap();
-        let encoded_uri = format!("{uri}a%FF.txt");
-        let urls = ["a%FF.txt", &encoded_uri];
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let name = OsStr::from_bytes(b"a\xff.txt");
-            std::fs::write(repo.join("a\u{fffd}.txt"), "different").unwrap();
-            let repos = [repo.to_str().unwrap().to_owned()];
-            for url in urls {
-                assert_eq!(local_path(url).unwrap().file_name(), Some(name));
-                assert!(agent_file(url, repo, &repos, None).is_err());
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let original = repo.join(name);
-                std::fs::write(&original, "original").unwrap();
-                for url in urls {
-                    let Some(AgentFile::External(path)) =
-                        agent_file(url, repo, &repos, None).unwrap()
-                    else {
-                        panic!("{url} must preserve the original native filename");
-                    };
-                    assert_eq!(path, os::canonical(&original).unwrap());
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        for url in urls {
-            assert!(local_path(url).is_none(), "{url}");
-        }
-    }
-
-    #[test]
-    fn agent_file_links_use_the_review_tree_for_relative_paths() {
-        let sb = detached_core::git::testutil::Sandbox::new();
-        let repo = sb.dir.path();
-        sb.git(repo, &["init", "-q"]);
-        let rev = sb.commit(repo, "reviewed.txt", "reviewed", "review");
-        std::fs::rename(repo.join("reviewed.txt"), repo.join("local.txt")).unwrap();
-        let review = Some((&sb.state, rev.as_str()));
-        let Some(AgentFile::Repo(loc)) =
-            agent_file("./docs/../reviewed.txt:7", repo, &[], review).unwrap()
-        else {
-            panic!("the file should open from the review tree");
-        };
-        assert_eq!(loc.rev, Some(rev.clone()));
-        assert_eq!(loc.path, "reviewed.txt");
-        assert_eq!(loc.line, Some(7));
-        let error = agent_file("local.txt", repo, &[], review).err().unwrap();
-        assert!(error.to_string().contains("local.txt"));
-    }
-
-    #[gpui_kit::test]
-    fn agent_file_links_leave_the_new_session_preview_alone(cx: &mut TestAppContext) {
-        use detached_core::git::testutil::Sandbox;
-        use kernel::doc::Doc;
-        use kernel::workspace::Event;
-
-        let sb = Sandbox::new();
-        let repo = sb.path("repo");
-        std::fs::create_dir(&repo).unwrap();
-        sb.git(&repo, &["init", "-q"]);
-        sb.commit(&repo, "README.md", "readme", "initial");
-        api::add_folder(&sb.state, None, repo.to_str().unwrap().into()).unwrap();
-        api::assign_ids(&sb.state).unwrap();
-        let ready = cx.update(|cx| {
-            kernel::init(Arc::new(sb.state), cx);
-            let (tx, rx) = oneshot::channel();
-            let mut tx = Some(tx);
-            cx.subscribe(&Workspace::global(cx), move |_, event, _| {
-                if matches!(event, Event::Switched)
-                    && let Some(tx) = tx.take()
-                {
-                    tx.send(()).unwrap();
-                }
-            })
-            .detach();
-            rx
-        });
-        cx.executor().allow_parking();
-        cx.foreground_executor().block_test(ready).unwrap();
-        let preview = Doc::from(Location {
-            repo: repo.display().to_string(),
-            path: "preview.txt".into(),
-            rev: None,
-            line: None,
-            doc: None,
-        });
-        let job = cx.update(|cx| {
-            let w = Workspace::get(cx);
-            assert_eq!(w.repos().len(), 1);
-            let ws = w.id().unwrap().to_owned();
-            let other = serde_json::from_value(serde_json::json!({
-                "id": "other", "name": "Other", "members": [], "created": 0
-            }))
-            .unwrap();
-            let job = open_agent_link("README.md", &repo, None, cx);
-            Workspace::global(cx).update(cx, |w, cx| {
-                w.session_saved(&ws, other, true, cx);
-                assert_eq!(w.view(cx).session_id(), "other");
-                w.set_shown(Some(preview.clone()), cx);
-            });
-            job
-        });
-        cx.foreground_executor().block_test(job);
-        cx.read(|cx| assert_eq!(Workspace::get(cx).shown(), Some(&preview)));
-    }
-
-    #[test]
-    fn loose_markdown_resolves_links_and_keeps_inline_images_in_its_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("docs");
-        let path = folder.join("guide.md");
-        assert_eq!(
-            loose_path("img/a%20b.svg", &path),
-            Some(folder.join("img/a b.svg"))
-        );
-        assert_eq!(
-            loose_path("../other.md", &path),
-            Some(dir.path().join("other.md"))
-        );
-        let links = Links::Loose { path };
-        assert_eq!(
-            image_url(&links, "img/a%20b.svg").as_deref(),
-            Some("img/a%20b.svg")
-        );
-        assert_eq!(image_url(&links, "../a.svg"), None);
-        assert_eq!(image_url(&links, "//example.com/a.svg"), None);
-        assert_eq!(image_url(&links, "file:///a.svg"), None);
-    }
-
-    #[test]
-    fn loads_relative_images_from_the_repo_and_links_insecure_ones() {
-        let md = "![a](img/a.png) ![b](/b.svg) ![c](https://x/c.png) ![d](http://x/d.png) ![e](../e.gif)";
-        let links = repo("docs/README.md");
-        let want = md.replace("![d](http://x/d.png)", "[d](<http://x/d.png>)");
-        assert_eq!(prepare(md, &links, false), want);
-        let urls = [
-            "img/a.png",
-            "/b.svg",
-            "https://x/c.png",
-            "http://x/d.png",
-            "../e.gif",
-        ];
-        let urls = urls.map(|u| image_url(&links, u));
-        let want = ["docs/img/a.png", "b.svg", "https://x/c.png", "", "e.gif"];
-        assert_eq!(urls, want.map(|u| (!u.is_empty()).then(|| u.to_string())));
-        assert_eq!(
-            prepare("![](http://x/a_b.png) ![]()", &links, false),
-            r"[http\:\/\/x\/a\_b\.png](<http://x/a_b.png>) "
-        );
-    }
-
-    #[test]
-    fn resolves_repo_links() {
-        assert_eq!(
-            repo_path("b.md#part", "docs/a.md").as_deref(),
-            Some("docs/b.md")
-        );
-        assert_eq!(
-            repo_path("b.md", "docs/a#b%2Fc/guide.md").as_deref(),
-            Some("docs/a#b%2Fc/b.md")
-        );
-        assert_eq!(
-            repo_path("../src/x%20y.ts?plain=1", "docs/a.md").as_deref(),
-            Some("src/x y.ts")
-        );
-        assert_eq!(
-            repo_path("/LICENSE", "docs/deep/a.md").as_deref(),
-            Some("LICENSE")
-        );
-    }
-
-    #[test]
-    fn repo_markdown_paths_reject_decoded_network_prefixes_and_invalid_utf8() {
-        for url in [
-            r"\\localhost\share\file.txt",
-            "/%2f%2fhost/share/file.txt",
-            "a%ff.txt",
-        ] {
-            assert!(repo_path(url, "docs/a.md").is_none(), "{url}");
-        }
-    }
-
-    #[test]
-    fn resolves_links_against_the_project_and_the_base_url() {
-        let cases = [
-            (
-                "/uploads/abc/x.png",
-                gitlab(),
-                "https://git.example.com/gitlab/group/app/uploads/abc/x.png",
-            ),
-            (
-                "/group/other",
-                gitlab(),
-                "https://git.example.com/gitlab/group/other",
-            ),
-            (
-                "docs/a.md",
-                gitlab(),
-                "https://git.example.com/gitlab/group/app/docs/a.md",
-            ),
-            ("../b", github(), "https://github.com/owner/b"),
-            ("/uploads/x", github(), "https://github.com/uploads/x"),
-            ("https://a.b/c", gitlab(), "https://a.b/c"),
-            ("#top", gitlab(), "#top"),
-        ];
-        for (url, links, want) in cases {
-            assert_eq!(resolve_url(url, &links), want, "{url}");
-        }
-    }
-
-    #[test]
-    fn shows_gitlab_uploads_and_non_https_images_as_links() {
-        let md = "![shot](/uploads/abc/x.png) ![plain](http://x/y.png) ![ok](https://x/z.png)";
-        assert_eq!(
-            prepare(md, &gitlab(), true),
-            "[shot](<https://git.example.com/gitlab/group/app/uploads/abc/x.png>) [plain](<http://x/y.png>) ![ok](https://x/z.png)"
-        );
-        assert_eq!(
-            resolve_url("src/a.ts", &gitlab()),
-            "https://git.example.com/gitlab/group/app/src/a.ts"
-        );
-    }
-}
+mod tests;

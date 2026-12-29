@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -105,6 +106,7 @@ struct Inner {
     header_timeout: Duration,
     roster: watch::Sender<Option<Sync>>,
     relay_sync: watch::Receiver<BTreeMap<RelayUrl, RelaySync>>,
+    synced: watch::Sender<BTreeMap<EndpointId, u64>>,
     http: reqwest::Client,
     reactor: Reactor,
 }
@@ -112,15 +114,47 @@ struct Inner {
 #[derive(Clone)]
 pub struct Link(Arc<Inner>);
 
+fn preferred_builders(port: Option<u16>) -> Vec<Builder> {
+    let mut builders = Vec::new();
+    if let Some(port) = port.filter(|&p| p != 0)
+        && let Ok(v4) = Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+    {
+        if let Ok(dual) = Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+            .and_then(|b| b.bind_addr((Ipv6Addr::UNSPECIFIED, port)))
+        {
+            builders.push(dual);
+        }
+        builders.push(v4);
+    }
+    builders.push(Endpoint::builder(presets::Minimal));
+    builders
+}
+
 impl Link {
     pub async fn bind(
         key: SecretKey,
         relays: Relays,
         max_frame: usize,
     ) -> Result<(Self, queue::Receiver<Incoming>)> {
-        Self::start(Endpoint::builder(presets::Minimal), key, relays, max_frame).await
+        Self::bind_port(key, relays, max_frame, None).await
     }
 
+    pub async fn bind_port(
+        key: SecretKey,
+        relays: Relays,
+        max_frame: usize,
+        port: Option<u16>,
+    ) -> Result<(Self, queue::Receiver<Incoming>)> {
+        let alpns = vec![ALPN.to_vec(), TCP_ALPN.to_vec()];
+        let builders = preferred_builders(port);
+        Self::start_from(builders, key, relays, max_frame, alpns, DIAL).await
+    }
+
+    #[cfg(test)]
     async fn start(
         builder: Builder,
         key: SecretKey,
@@ -138,8 +172,21 @@ impl Link {
         .await
     }
 
+    #[cfg(test)]
     async fn start_with(
         builder: Builder,
+        key: SecretKey,
+        relays: Relays,
+        max_frame: usize,
+        alpns: Vec<Vec<u8>>,
+        header_timeout: Duration,
+    ) -> Result<(Self, queue::Receiver<Incoming>)> {
+        let builders = vec![builder];
+        Self::start_from(builders, key, relays, max_frame, alpns, header_timeout).await
+    }
+
+    async fn start_from(
+        builders: Vec<Builder>,
         key: SecretKey,
         relays: Relays,
         max_frame: usize,
@@ -153,25 +200,41 @@ impl Link {
             .build()?;
         let reactor = Reactor(Some(runtime));
         let relays_map = relays.map()?;
-        let mut net_report = NetReportConfig::default();
-        net_report.captive_portal_check = false;
-        let builder = builder
-            .secret_key(key)
-            .alpns(alpns)
-            .transport_config(
-                QuicTransportConfig::builder()
-                    .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
-                    .keep_alive_interval(Duration::from_secs(3))
-                    .max_remote_nat_traversal_addresses(MAX_CANDIDATES)
-                    .max_concurrent_bidi_streams(512u32.into())
-                    .build(),
-            )
-            .net_report_config(net_report)
-            .relay_mode(RelayMode::Custom(relays_map.clone()));
-        let endpoint =
-            AbortOnDropHandle::new(reactor.0.as_ref().unwrap().spawn(builder.bind())).await??;
+        let endpoint = AbortOnDropHandle::new(reactor.0.as_ref().unwrap().spawn({
+            let relays_map = relays_map.clone();
+            async move {
+                let mut last = None;
+                for builder in builders {
+                    let mut net_report = NetReportConfig::default();
+                    net_report.captive_portal_check = false;
+                    let builder = builder
+                        .secret_key(key.clone())
+                        .alpns(alpns.clone())
+                        .transport_config(
+                            QuicTransportConfig::builder()
+                                .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
+                                .keep_alive_interval(Duration::from_secs(3))
+                                .max_remote_nat_traversal_addresses(MAX_CANDIDATES)
+                                .max_concurrent_bidi_streams(512u32.into())
+                                .build(),
+                        )
+                        .net_report_config(net_report)
+                        .relay_mode(RelayMode::Custom(relays_map.clone()));
+                    match builder.bind().await {
+                        Ok(endpoint) => return Ok(endpoint),
+                        Err(err) => last = Some(err),
+                    }
+                }
+                match last {
+                    Some(err) => Err(err.into()),
+                    None => anyhow::bail!("No endpoint builder configured"),
+                }
+            }
+        }))
+        .await??;
         let (roster, updates) = watch::channel(None);
         let (relay_status, relay_sync) = watch::channel(BTreeMap::new());
+        let (synced, _) = watch::channel(BTreeMap::new());
         let http = crate::relay::http(endpoint.tls_config().clone())?;
         let (push, incoming) = queue::channel(16);
         let link = Self(Arc::new(Inner {
@@ -185,12 +248,14 @@ impl Link {
             header_timeout,
             roster,
             relay_sync,
+            synced,
             http,
             reactor,
         }));
         let link_task = link.clone();
         let endpoint = link.0.endpoint.clone();
         let http = link.0.http.clone();
+        let synced = link.0.synced.clone();
         link.spawn(async move {
             link_task.lookup(relays.public)?;
             Ok(())
@@ -199,7 +264,7 @@ impl Link {
         link.runtime()
             .spawn(accept(endpoint.clone(), push, max_frame, header_timeout));
         link.runtime()
-            .spawn(sync(endpoint, http, updates, relay_status));
+            .spawn(sync(endpoint, http, updates, relay_status, synced));
         if link.stun() {
             link.runtime().spawn(link.0.prediction.stun.clone().warm());
         }
@@ -208,6 +273,15 @@ impl Link {
 
     pub fn id(&self) -> EndpointId {
         self.0.endpoint.id()
+    }
+
+    pub fn bound_port(&self) -> Option<u16> {
+        let sockets = self.0.endpoint.bound_sockets();
+        sockets
+            .iter()
+            .find(|addr| addr.is_ipv4())
+            .or_else(|| sockets.first())
+            .map(SocketAddr::port)
     }
 
     pub fn seed_nat_mappings(&self, saved: BTreeMap<EndpointId, SavedMapping>) {
@@ -492,14 +566,23 @@ impl Link {
             .await;
     }
 
-    pub(crate) fn watch_roster(&self, next: Sync) {
+    pub(crate) fn watch_roster(&self, next: Sync, force: bool) {
         self.0.roster.send_if_modified(|current| {
-            if current.as_ref() == Some(&next) {
+            if let Some(prev) = current
+                && prev.roster.revision > next.roster.revision
+            {
+                return false;
+            }
+            if !force && current.as_ref() == Some(&next) {
                 return false;
             }
             *current = Some(next);
             true
         });
+    }
+
+    pub(crate) fn synced_revisions(&self) -> &watch::Sender<BTreeMap<EndpointId, u64>> {
+        &self.0.synced
     }
 
     pub(crate) fn key(&self) -> &SecretKey {

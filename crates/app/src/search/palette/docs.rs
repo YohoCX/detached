@@ -105,7 +105,10 @@ impl Palette {
                     line.as_str()
                 };
                 rows.push(Row {
-                    item: Item::ExternalDocError(format!("{}: {detail}", group.provider_name)),
+                    item: Item::Notice {
+                        text: format!("{}: {detail}", group.provider_name),
+                        error: true,
+                    },
                     indices: vec![],
                 });
                 continue;

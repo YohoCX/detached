@@ -26,7 +26,19 @@ use crate::{blocking, inbox};
 pub const KIND: &str = "work";
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
 
+pub(super) fn settings_broken(cx: &App) -> bool {
+    let s = Settings::get(cx);
+    s.file_problem().is_some()
+        || s.invalid::<adapters::Config>(adapters::BLOCK)
+        || s.invalid::<detached_core::council::marks::Council>(detached_core::council::marks::BLOCK)
+}
+
 pub(super) fn policy(cx: &App) -> Result<CouncilStart, Stuck> {
+    if settings_broken(cx) {
+        return Err(Stuck::Error(Error::Other(
+            "Could not read settings.json.".into(),
+        )));
+    }
     let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
     match config.council {
         CouncilStart::Never => Err(Stuck::Forbidden),

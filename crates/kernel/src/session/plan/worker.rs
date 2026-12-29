@@ -33,6 +33,8 @@ pub(super) enum Turn {
     Hopeless(Stuck),
     /// The owner stopped it.
     Halted,
+    /// The task left `Now` (completed, moved, or removed).
+    Gone,
 }
 
 /// The agent a task runs on: its own, the lead's, or the one new chats start with.
@@ -87,7 +89,11 @@ fn spec(list: &List, task: &Entry, tree: &str, cx: &App) -> Result<Spec, String>
 
 impl Run {
     pub(super) async fn work(&self, cx: &mut AsyncApp, open: &Open) -> Turn {
-        self.worked(cx, open).await.unwrap_or_else(Turn::Failed)
+        match self.worked(cx, open).await {
+            Ok(turn) => turn,
+            Err(_) if cx.update(|cx| self.control(cx).halted) => Turn::Halted,
+            Err(why) => Turn::Failed(why),
+        }
     }
 
     async fn worked(&self, cx: &mut AsyncApp, open: &Open) -> Result<Turn, Stuck> {
@@ -165,6 +171,7 @@ impl Run {
         let past = (open.run.worker.as_ref()).filter(|_| open.run.worker_is_of(provider));
         let id = match worker.ready(cx).await {
             Ok(id) => id,
+            Err(_) if cx.update(|cx| self.control(cx).halted) => return Ok(Turn::Halted),
             Err(why) if past.is_some() => {
                 let saved = self.save(cx, |_, run| run.worker = None);
                 saved.await?;
@@ -173,11 +180,11 @@ impl Run {
             Err(why) => return Err(Stuck::Failed(why)),
         };
         if past.is_none()
-            && let Some(lead) = &open.list.lead
+            && let Some(lead) = cx.update(|cx| self.lead(cx, &open.list))
         {
             // Only the list's first worker turns wake on, so the owner's off sticks.
             let first = open.list.tasks.iter().all(|t| t.by.is_none());
-            let joined = cx.update(|cx| inbox::join_worker(cx, lead.id.clone(), id.clone(), first));
+            let joined = cx.update(|cx| inbox::join_worker(cx, lead, id.clone(), first));
             joined.await?;
         }
         let by = id.clone();
@@ -185,7 +192,7 @@ impl Run {
             (task.by, task.why, run.reported) = (Some(by), None, None);
         });
         if !saved.await? {
-            return Ok(Turn::Halted);
+            return Ok(Turn::Gone);
         }
         cx.update(|cx| {
             let s = worker.session.read(cx);

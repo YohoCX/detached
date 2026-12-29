@@ -28,6 +28,7 @@ pub(crate) fn choose_checkout(
     let w = Workspace::get(cx);
     let owner = (w.id().map(str::to_owned), w.session_id().to_owned());
     let s = own::<Search>(cx);
+    s.find = false;
     s.mode = Some(Mode::Checkout(title, writes));
     s.checkout = Some(Box::new(move |repo, window, cx| {
         let w = Workspace::get(cx);

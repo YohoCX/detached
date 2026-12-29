@@ -1559,6 +1559,7 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
     let jira_act = Act::Jira(detached_core::host::JiraAct::Transition {
         key: "DET-101".into(),
         to: "In Review".into(),
+        tracker: None,
     });
     assert_eq!(Identity::of(Kind::Chat, &a).may(&jira_act), Ok(()));
     let scope = Scope {
@@ -1580,6 +1581,7 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
     let tracker_act = Act::Tracker(detached_core::host::TrackerAct::Transition {
         key: "ENG-1".into(),
         to: "In Review".into(),
+        tracker: None,
     });
     assert_eq!(Identity::of(Kind::Chat, &a).may(&tracker_act), Ok(()));
     assert!(
@@ -1587,6 +1589,161 @@ fn jira_issue_and_search_resolve_through_detached_read(cx: &mut TestAppContext) 
             .may(&tracker_act)
             .is_err()
     );
+}
+
+#[gpui::test]
+fn jira_search_targets_a_chosen_jira_account(cx: &mut TestAppContext) {
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+
+    let (_dir, forge, a, _) = boot(cx);
+    let forge_dc = detached_forge_fake::Forge::start().unwrap();
+    let mut cloud_seed = detached_forge_fake::JiraSeed::sample();
+    cloud_seed.projects.retain(|p| p.key == "DET");
+    cloud_seed.issues.retain(|i| i.project == "DET");
+    forge.seed_jira(cloud_seed);
+    let mut dc_seed = detached_forge_fake::JiraSeed::sample();
+    dc_seed.projects.retain(|p| p.key == "OPS");
+    dc_seed.issues.retain(|i| i.project == "OPS");
+    forge_dc.seed_jira(dc_seed);
+    cx.read(|cx| {
+        jira::save_account(
+            crate::core(cx),
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: forge.jira_cloud(),
+                email: "dev@example.com".into(),
+                label: "Work".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+        .unwrap();
+        jira::save_account(
+            crate::core(cx),
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::DataCenter,
+                base_url: forge_dc.jira_dc(),
+                email: String::new(),
+                label: "Ops DC".into(),
+                token: Some("jira-dc-token".into()),
+            },
+        )
+        .unwrap();
+    });
+    let who = Identity::of(Kind::Chat, &a);
+    let second = ask(
+        cx,
+        &who,
+        r#"{ jiraSearch(jql: "project = OPS", tracker: "Ops DC") { key summary } }"#,
+    );
+    assert!(second.get("errors").is_none(), "{second}");
+    let keys: Vec<&str> = second["data"]["jiraSearch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["OPS-7"]);
+
+    let default = ask(cx, &who, r#"{ jiraSearch(jql: "project = DET") { key } }"#);
+    assert!(default.get("errors").is_none(), "{default}");
+    let keys: Vec<&str> = default["data"]["jiraSearch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["DET-101", "DET-102"]);
+}
+
+#[test]
+fn tracker_acts_target_the_chosen_tracker_when_projects_collide() {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::host::TrackerAct;
+    use detached_core::jira::{self, JiraAccountInput, JiraFlavor};
+    use detached_core::tracker::TrackerSource;
+    use detached_forge_fake::{Forge, JiraSeed};
+
+    use crate::jira::{PreparedOp, prepare_act};
+
+    let sb = Sandbox::new();
+    let first_forge = Forge::start().unwrap();
+    let second_forge = Forge::start().unwrap();
+    for (forge, summary) in [
+        (&first_forge, "First DET-101"),
+        (&second_forge, "Second DET-101"),
+    ] {
+        let mut seed = JiraSeed::sample();
+        seed.projects.retain(|p| p.key == "DET");
+        seed.issues.retain(|i| i.key == "DET-101");
+        seed.issues[0].summary = summary.into();
+        forge.seed_jira(seed);
+    }
+    let first = jira::save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::Cloud,
+            base_url: first_forge.jira_cloud(),
+            email: "dev@example.com".into(),
+            label: "First".into(),
+            token: Some("jira-cloud-token".into()),
+        },
+    )
+    .unwrap();
+    let second = jira::save_account(
+        &sb.state,
+        JiraAccountInput {
+            id: None,
+            flavor: JiraFlavor::Cloud,
+            base_url: second_forge.jira_cloud(),
+            email: "dev@example.com".into(),
+            label: "Second".into(),
+            token: Some("jira-cloud-token".into()),
+        },
+    )
+    .unwrap();
+
+    let default_act: TrackerAct = serde_json::from_value(json!({
+        "op": "comment",
+        "key": "DET-101",
+        "body": "default",
+    }))
+    .unwrap();
+    let default_prepared = prepare_act(&sb.state, None, &default_act).unwrap();
+    assert_eq!(
+        default_prepared.info.source,
+        TrackerSource::Jira {
+            account_id: first.id,
+        }
+    );
+
+    let want = TrackerSource::Jira {
+        account_id: second.id,
+    };
+    for raw in [
+        json!({"op": "transition", "key": "DET-101", "to": "In Review", "tracker": "Second"}),
+        json!({"op": "comment", "key": "DET-101", "body": "Hi", "tracker": "Second"}),
+        json!({"op": "assign", "key": "DET-101", "assignee": "me", "tracker": "Second"}),
+        json!({"op": "create", "project": "DET", "type": "Bug", "summary": "New", "tracker": "Second"}),
+    ] {
+        let act: TrackerAct = serde_json::from_value(raw.clone())
+            .unwrap_or_else(|e| panic!("failed to parse {raw}: {e}"));
+        let prepared = prepare_act(&sb.state, None, &act)
+            .unwrap_or_else(|e| panic!("prepare_act failed for {raw}: {e}"));
+        assert_eq!(prepared.info.source, want, "{raw}");
+        match &prepared.op {
+            PreparedOp::Transition { summary, .. }
+            | PreparedOp::Comment { summary, .. }
+            | PreparedOp::Assign { summary, .. } => {
+                assert_eq!(summary, "Second DET-101", "{raw}");
+            }
+            PreparedOp::Create { summary, .. } => {
+                assert_eq!(summary, "New", "{raw}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

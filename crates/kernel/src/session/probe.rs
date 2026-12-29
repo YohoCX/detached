@@ -2,9 +2,10 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::{self, Config, PROVIDERS, Provider};
-use detached_core::backend::{Event, Kind, Name, Spec, Update, probe_dir};
+use detached_core::backend::{Event, Kind, Limit, Name, Opened, Spec, Update, probe_dir};
 use detached_core::chat_settings::Preset;
 use detached_core::error::{Error, Result};
+use detached_core::limits;
 use detached_core::state::AppState;
 use gpui::{App, Task};
 
@@ -16,23 +17,30 @@ pub fn start(cx: &App) -> Task<()> {
 }
 
 pub(crate) fn start_provider(cx: &App, provider: &'static Provider) -> Task<()> {
+    start_provider_with(cx, provider, false)
+}
+
+pub(crate) fn start_provider_with(cx: &App, provider: &'static Provider, force: bool) -> Task<()> {
     let core = crate::core(cx).clone();
-    crate::blocking::run(cx, move || {
-        let _ = refresh(&core, provider);
+    let done = crate::blocking::run(cx, move || refresh(&core, provider, force));
+    crate::spawn(cx, async move |cx| {
+        if matches!(done.await, Ok(true)) {
+            cx.update(crate::invalidate::limits_changed);
+        }
     })
 }
 
-fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
+fn refresh(core: &AppState, provider: &'static Provider, force: bool) -> Result<bool> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let settings = core.get_settings();
     let config: Config = settings.block(adapters::BLOCK).unwrap_or_default();
     if !config.shows(provider) {
-        return Ok(());
+        return Ok(false);
     }
     let env = core.env();
     let path = config.cli.get(provider.id).map(String::as_str);
     let Some(cli) = adapters::find_cli(provider, path, &env) else {
-        return Ok(());
+        return Ok(false);
     };
     let name = config.backend(provider);
     let adapter = || {
@@ -44,7 +52,7 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
         None => None,
         Some(_) => match adapter() {
             Some(version) => Some(version),
-            None => return Ok(()),
+            None => return Ok(false),
         },
     };
     let version = core.cli_version(provider, &cli, &env, Some(deadline), true)?;
@@ -53,12 +61,12 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
         |adapter| format!("{version}:{adapter}"),
     );
     let preset = Preset::read(&core.get_settings());
-    if preset
-        .providers
-        .get(provider.id)
-        .is_some_and(|choices| choices.cli.as_ref() == Some(&stamp) && !choices.models.is_empty())
+    if !force
+        && preset.providers.get(provider.id).is_some_and(|choices| {
+            choices.cli.as_ref() == Some(&stamp) && !choices.models.is_empty()
+        })
     {
-        return Ok(());
+        return Ok(false);
     }
 
     let dir = probe_dir()?;
@@ -78,7 +86,7 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
             if matches!(
                 e,
                 Event::Opened(_)
-                    | Event::Update(Update::Commands(_))
+                    | Event::Update(Update::Commands(_) | Update::Limits { .. })
                     | Event::Closed
                     | Event::Exited(_)
             ) {
@@ -89,28 +97,53 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
     let Ok(Event::Opened(mut opened)) =
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     else {
-        return Ok(());
+        return Ok(false);
     };
+    let mut windows = Vec::new();
     if name == Name::Acp && opened.commands.is_none() {
         let until = deadline.min(Instant::now() + Duration::from_secs(3));
-        if let Ok(Event::Update(Update::Commands(commands))) =
-            rx.recv_timeout(until.saturating_duration_since(Instant::now()))
-        {
-            opened.commands = Some(commands);
+        while let Ok(e) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            match e {
+                Event::Update(Update::Commands(commands)) => {
+                    opened.commands = Some(commands);
+                    break;
+                }
+                Event::Update(Update::Limits { windows: w, .. }) => windows = w,
+                Event::Closed | Event::Exited(_) => break,
+                _ => {}
+            }
         }
     }
     drop(session);
+    while let Ok(e) = rx.try_recv() {
+        if let Event::Update(Update::Limits { windows: w, .. }) = e {
+            windows = w;
+        }
+    }
     if Instant::now() >= deadline {
-        return Ok(());
+        return Ok(false);
     }
     let now: Config = core
         .get_settings()
         .block(adapters::BLOCK)
         .unwrap_or_default();
+    if now.backend(provider) != name || (installed.is_some() && adapter() != installed) {
+        return Ok(false);
+    }
+    save_probe(core, provider, opened, windows, stamp, force)
+}
+
+fn save_probe(
+    core: &AppState,
+    provider: &'static Provider,
+    opened: Opened,
+    windows: Vec<Limit>,
+    stamp: String,
+    force: bool,
+) -> Result<bool> {
+    let account = opened.account.clone();
+    let mut account_changed = false;
     Preset::save_cache(core, |preset| {
-        if now.backend(provider) != name || (installed.is_some() && adapter() != installed) {
-            return;
-        }
         let choices = preset.choices(provider.id);
         let complete = !opened.models.is_empty() && opened.commands.is_some();
         if !opened.models.is_empty() {
@@ -122,6 +155,7 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
             choices.efforts = effort.values;
         }
         if let Some(account) = opened.account {
+            account_changed = choices.account.as_ref() != Some(&account);
             choices.account = Some(account);
         }
         if let Some(commands) = opened.commands {
@@ -132,7 +166,15 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
         }
         choices.cli = complete.then_some(stamp);
     })?;
-    Ok(())
+    let mut limits_changed = false;
+    if let Some(account) = account.as_ref() {
+        limits_changed |=
+            limits::select(core, provider.id, Some(account)).is_ok() && (account_changed || force);
+    }
+    if !windows.is_empty() {
+        limits_changed |= limits::record(core, provider.id, account.as_ref(), &windows).is_ok();
+    }
+    Ok(limits_changed)
 }
 
 #[cfg(test)]

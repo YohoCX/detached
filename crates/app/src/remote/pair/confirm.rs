@@ -43,7 +43,7 @@ impl ConfirmSheet {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let deadline = deadline_from(knock.expires_at, cx);
+        let deadline = deadline_from(knock.ttl, knock.expires_at, cx);
         let handle = window.window_handle();
         let watch = match &target {
             InviteTarget::Local { .. } => {

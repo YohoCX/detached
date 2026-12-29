@@ -1,7 +1,37 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+
 use gpui_kit::{
     App, AppContext, BorrowAppContext, Context, ElementId, Entity, FocusHandle, Global,
-    Subscription, WeakFocusHandle, Window,
+    Subscription, WeakFocusHandle, Window, WindowId,
 };
+
+#[derive(Default)]
+struct Active {
+    last: u64,
+    windows: HashMap<WindowId, Vec<u64>>,
+}
+
+#[derive(Default)]
+struct Held(Rc<RefCell<Active>>);
+
+impl Global for Held {}
+
+/// The number of the hold last opened.
+pub fn last_hold(cx: &App) -> u64 {
+    cx.try_global::<Held>().map_or(0, |h| h.0.borrow().last)
+}
+
+/// Whether `window` holds something over the page opened after `after` (0 for anything).
+pub fn held(window: WindowId, after: u64, cx: &App) -> bool {
+    cx.try_global::<Held>().is_some_and(|h| {
+        h.0.borrow()
+            .windows
+            .get(&window)
+            .is_some_and(|ids| ids.iter().any(|&id| id > after))
+    })
+}
 
 struct Hold {
     own: FocusHandle,
@@ -9,8 +39,26 @@ struct Hold {
     /// Whether the keyboard was in it when it was last drawn.
     has: bool,
     lost: Entity<Lost>,
+    window: WindowId,
+    number: u64,
+    active: Weak<RefCell<Active>>,
     _back: Subscription,
     _kept: Subscription,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(active) = self.active.upgrade() {
+            let mut active = active.borrow_mut();
+            let empty = active.windows.get_mut(&self.window).is_some_and(|ids| {
+                ids.retain(|&id| id != self.number);
+                ids.is_empty()
+            });
+            if empty {
+                active.windows.remove(&self.window);
+            }
+        }
+    }
 }
 
 /// What the window focused instead, when what had the keyboard was no longer drawn. It hears of that
@@ -67,7 +115,16 @@ pub fn hold(
     window: &mut Window,
     cx: &mut App,
 ) -> FocusHandle {
+    let active = cx.default_global::<Held>().0.clone();
     let hold = window.use_keyed_state(id, cx, |window, cx: &mut Context<Hold>| {
+        let win = window.window_handle().window_id();
+        let number = {
+            let mut active = active.borrow_mut();
+            active.last += 1;
+            let number = active.last;
+            active.windows.entry(win).or_default().push(number);
+            number
+        };
         let own = cx.focus_handle();
         let before = window.focused(cx);
         let inside = first.unwrap_or_else(|| own.clone());
@@ -102,6 +159,9 @@ pub fn hold(
             inside: Some(inside),
             has: true,
             lost,
+            window: win,
+            number,
+            active: Rc::downgrade(&active),
             _back: back,
             _kept: kept,
         }

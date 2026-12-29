@@ -147,6 +147,7 @@ fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppCo
         snapshot_version: None,
         controls: false,
         size: None,
+        from_kept: false,
     };
     foreground.block_test(legacy.send(&request)).unwrap();
     foreground

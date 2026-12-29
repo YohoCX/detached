@@ -151,6 +151,7 @@ pub(crate) fn project(
             chat
         });
         chat.update(cx, |chat, cx| {
+            let had = chat.conversation(cx).is_some();
             let previous: HashMap<_, _> = chat
                 .sessions
                 .iter()
@@ -184,6 +185,9 @@ pub(crate) fn project(
             chat.resumed = snapshot.resumed;
             chat.terminal = snapshot.terminal;
             chat.preparing = snapshot.preparing;
+            if !had {
+                chat.take_draft(cx);
+            }
             cx.notify();
             Ok::<_, Error>(())
         })?;

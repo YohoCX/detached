@@ -36,7 +36,11 @@ pub(super) struct Entries {
 
 impl Entry {
     fn page(page: PageSpec, open: &pages::Page, cx: &App) -> Self {
-        let inside = open.id == pages::REPOSITORY && page.id == pages::REPOSITORIES;
+        let inside = matches!(
+            (open.id.as_ref(), page.id.as_ref()),
+            (pages::REPOSITORY, pages::REPOSITORIES)
+                | (pages::MERGE_REQUEST, pages::MERGE_REQUESTS)
+        );
         let picked = page.id == open.id || inside;
         // From a mission that is read there, back to the list.
         let list = picked && page.id == pages::HISTORY;
