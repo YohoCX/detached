@@ -733,3 +733,72 @@ fn mission_git_menu_gives_honest_disabled_reasons() {
     me.cannot_as("Run the repository's check", "check not accepted yet");
     me.key("escape");
 }
+
+#[test]
+fn switching_mission_or_workspace_while_a_local_mission_starts_stays_there() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        crate::past::mission(sb, "api");
+        let other = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let web = sb.clone_pair("web");
+        api::add_folder(&sb.state, Some(other), web.display().to_string()).unwrap();
+    });
+    let default = me.cx.read(|cx| Workspace::get(cx).scope().id().clone());
+    // Cache Other and api work so switching while blocking threads are held does not wait on disk.
+    me.goes_to("api work");
+    me.sees("What should we work on in api work?");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.sees("web");
+    me.key("secondary-o");
+    me.press_line("Default");
+    me.sees("api work");
+
+    let start_late = |me: &mut Person, name: &str, answer: &str| {
+        me.key("secondary-n");
+        me.press("api");
+        me.key("secondary-n");
+        me.types(&format!("{name}\nfake: say {answer}"));
+        let held = me.work_waits();
+        me.key("enter");
+        held
+    };
+    let created = |me: &mut Person, extra: usize| {
+        let cx = me.cx.clone();
+        let scope = default.clone();
+        me.comes_to("late local mission did not finish starting", |_| {
+            cx.read(|cx| {
+                let list: Vec<_> = Workspace::get(cx)
+                    .sessions_in(&scope)
+                    .iter()
+                    .filter(|s| s.name != "api work")
+                    .collect();
+                list.len() >= extra
+                    && list.iter().all(|set| {
+                        kernel::chat::all(&scope, cx)
+                            .any(|c| c.read(cx).owner().is_some_and(|(_, id)| id == set.id))
+                    })
+            })
+        });
+        me.stands_still();
+    };
+
+    let held = start_late(me, "First late", "First answer");
+    me.goes_to("api work");
+    me.sees("What should we work on in api work?");
+    drop(held);
+    created(me, 1);
+    me.sees("What should we work on in api work?");
+    assert_eq!(me.stands_still().times("First answer"), 0);
+
+    let held = start_late(me, "Second late", "Second answer");
+    me.key("secondary-o");
+    me.press_line("Other");
+    me.sees("web");
+    drop(held);
+    created(me, 2);
+    assert_ne!(
+        me.cx.read(|cx| Workspace::get(cx).scope().id().clone()),
+        default
+    );
+    assert_eq!(me.stands_still().times("Second answer"), 0);
+}

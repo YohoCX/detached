@@ -62,6 +62,7 @@ pub(super) fn fixable(
 pub(super) struct FixCard {
     scope: Scope,
     _fixes: Subscription,
+    _councils: Subscription,
     repo: String,
     task: String,
     round: String,
@@ -93,6 +94,7 @@ impl FixCard {
             rounds: Interest::view(rounds, cx),
             scope,
             _fixes: fixes::observe_runs(cx),
+            _councils: live::observe_runs(cx),
             repo: repo.into(),
             task: task.into(),
             round: round.into(),
@@ -129,10 +131,10 @@ impl FixCard {
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request(Step::Preview, window, cx);
+        self.request(Step::Preview, true, window, cx);
     }
 
-    fn request(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+    fn request(&mut self, step: Step, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -171,7 +173,9 @@ impl FixCard {
         };
         self.error = None;
         self.pending = Some(step);
-        window.focus(&self.focus, cx);
+        if focus {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -192,7 +196,7 @@ impl FixCard {
                         v.preview = Some(pv);
                     }
                     Ok(None) => match step {
-                        Step::Accept => v.request(Step::Preview, window, cx),
+                        Step::Accept => v.request(Step::Preview, false, window, cx),
                         Step::Start => {
                             (v.text, v.edits) = (None, false);
                             v.preview = None;

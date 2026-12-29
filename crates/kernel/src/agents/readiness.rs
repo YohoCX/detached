@@ -12,7 +12,6 @@ use super::{Agents, Row, State};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hindrance {
     Off,
-    Failed(String),
     Downloading { received: u64, total: Option<u64> },
     Verifying,
     Checking,
@@ -33,7 +32,6 @@ impl Hindrance {
     pub fn short(&self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Failed(_) => "install failed",
             Self::Downloading { .. } | Self::Verifying => "installing",
             Self::Checking => "checking",
             Self::NoCli(_) => "not installed",
@@ -50,7 +48,6 @@ impl Hindrance {
         let part = provider.adapter().unwrap_or_default();
         match self {
             Self::Off => "Off in Settings".into(),
-            Self::Failed(e) => e.clone(),
             Self::Downloading { .. } => format!("Downloading {part}"),
             Self::Verifying => format!("Verifying {part}"),
             Self::Checking => "Looking for it…".into(),
@@ -126,7 +123,6 @@ impl Agents {
         }
         let row = self.row(provider.id)?;
         match &row.state {
-            State::Failed(e) => return Some(Hindrance::Failed(e.clone())),
             State::Downloading { received, total } => {
                 return Some(Hindrance::Downloading {
                     received: *received,
@@ -134,7 +130,7 @@ impl Agents {
                 });
             }
             State::Verifying => return Some(Hindrance::Verifying),
-            State::Idle => {}
+            State::Idle | State::Failed(_) => {}
         }
         if !self.loaded {
             return Some(Hindrance::Checking);

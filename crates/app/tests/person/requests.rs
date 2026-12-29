@@ -660,3 +660,55 @@ fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() 
     asks(me);
     me.finds_written("Keep these words");
 }
+
+#[test]
+fn non_current_repo_opens_existing_mr_and_closing_window_still_finishes_creation() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = topic(sb, &["api", "web"]);
+        topic.open_mr(sb, 1, 88, &[]);
+        let other = detached_core::api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let docs = sb.clone_pair("docs");
+        detached_core::api::add_folder(&sb.state, Some(other), docs.display().to_string()).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.sees("!88");
+    me.goes_to("Retry payments");
+    me.sees("2 repositories, 2 files");
+    me.orders("Create merge request…");
+    me.press_line("web");
+    me.sees("Approve");
+
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    me.goes_to_the_window_of("Default");
+    me.press_tab("Mission");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    me.types("Ship after close");
+    let draft_key = me.cx.read(|cx| {
+        kernel::workspace::Workspace::get(cx)
+            .scope()
+            .id()
+            .ui_key("mission.request", &[&topic.set.id])
+    });
+    assert!(
+        me.cx
+            .read(|cx| kernel::ui_state::value(&draft_key, cx).is_some())
+    );
+    topic.forge.holds(Some("/merge_requests"));
+    me.press("Create");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Other");
+    topic.forge.holds(None);
+    me.sees("Merge request !1 created");
+    assert!(
+        me.cx
+            .read(|cx| kernel::ui_state::value(&draft_key, cx).is_none()),
+        "draft stayed after closed-window MR creation"
+    );
+}
