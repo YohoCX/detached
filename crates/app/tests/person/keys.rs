@@ -244,9 +244,9 @@ fn the_sheet_of_keys_finds_them_by_their_names() {
         me.types(words);
     };
     let cmd = if cfg!(target_os = "macos") {
-        "cmd+p"
+        "cmd p"
     } else {
-        "ctrl+p"
+        "ctrl p"
     };
     for (keys, action) in [(cmd, "Go to file"), ("double shift", "Search everywhere")] {
         looks_for(me, keys);
