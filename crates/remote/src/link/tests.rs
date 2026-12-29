@@ -1018,3 +1018,78 @@ async fn missing_alpn_gives_clear_error() {
     .unwrap();
     old_host.close().await;
 }
+
+#[tokio::test]
+async fn open_redials_once_when_cached_connection_fails_open_bi() {
+    let raw_host = builder()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .alpns(vec![ALPN.to_vec()])
+        .transport_config(
+            QuicTransportConfig::builder()
+                .max_concurrent_bidi_streams(1u32.into())
+                .build(),
+        )
+        .bind()
+        .await
+        .unwrap();
+    let raw_addr = EndpointAddr::new(raw_host.id()).with_ip_addr(raw_host.bound_sockets()[0]);
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (close_tx, close_rx) = oneshot::channel();
+    let server = AbortOnDropHandle::new(tokio::spawn({
+        let raw_host = raw_host.clone();
+        async move {
+            let conn1 = raw_host.accept().await.unwrap().await.unwrap();
+            let (_send1, mut recv1) = conn1.accept_bi().await.unwrap();
+            let mut first = [0u8; 7];
+            recv1.read_exact(&mut first).await.unwrap();
+            _ = ready_tx.send(());
+            _ = close_rx.await;
+            conn1.close(0u32.into(), b"stale");
+
+            let conn2 = raw_host.accept().await.unwrap().await.unwrap();
+            let (mut send2, mut recv2) = conn2.accept_bi().await.unwrap();
+            let mut frame = [0u8; 7];
+            recv2.read_exact(&mut frame).await.unwrap();
+            send2.write_all(&frame).await.unwrap();
+            _ = send2.finish();
+            _ = conn2.closed().await;
+        }
+    }));
+
+    let mut pipe1 = client.open(raw_addr.clone()).await.unwrap();
+    let frame = vec![0, 0, 0, 3, 1, 2, 3];
+    pipe1.tx.send(frame.clone()).await.unwrap();
+    timeout(WAIT, ready_rx).await.unwrap().unwrap();
+    let first_id = connection(&client, raw_host.id()).await.stable_id();
+
+    // `conn1` allows only one bidirectional stream, so the second `open` parks in `open_bi`.
+    let peer = client.0.peers.lock().unwrap()[&raw_host.id()].clone();
+    let redial = tokio::spawn({
+        let client = client.clone();
+        let addr = raw_addr.clone();
+        async move { client.open(addr).await }
+    });
+    timeout(WAIT, async {
+        while peer.try_lock().is_ok() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!redial.is_finished());
+
+    _ = close_tx.send(());
+    let mut pipe2 = timeout(WAIT, redial).await.unwrap().unwrap().unwrap();
+    pipe2.tx.send(frame.clone()).await.unwrap();
+    assert_eq!(timeout(WAIT, pipe2.rx.next()).await.unwrap(), Some(frame));
+    assert_ne!(
+        connection(&client, raw_host.id()).await.stable_id(),
+        first_id
+    );
+    drop((pipe1, pipe2, server));
+    raw_host.close().await;
+}

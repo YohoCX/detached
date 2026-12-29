@@ -58,6 +58,15 @@ pub fn connect(path: &Path) -> io::Result<Conn> {
     UnixStream::connect(path)
 }
 
+pub fn set_timeouts(
+    conn: &Conn,
+    read: Option<std::time::Duration>,
+    write: Option<std::time::Duration>,
+) -> io::Result<()> {
+    conn.set_read_timeout(read)?;
+    conn.set_write_timeout(write)
+}
+
 // The socket may sit in a shared /tmp, where another user could have made the directory first.
 fn owned(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;

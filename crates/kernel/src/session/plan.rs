@@ -49,6 +49,8 @@ pub(super) struct Plans {
     lands: HashMap<String, Arc<Mutex<()>>>,
     /// One mission at a time takes places under the owner's limit.
     claims: Arc<Mutex<()>>,
+    /// Places held for an in-flight `tasks::claim` until `pass` starts its runs.
+    reserved: usize,
 }
 
 struct Control {
@@ -77,11 +79,6 @@ fn plans(cx: &App) -> &Plans {
 
 fn plans_mut(cx: &mut App) -> &mut Plans {
     &mut cx.global_mut::<Sessions>().plans
-}
-
-/// Whether a mission takes places under the owner's limit at the moment; councils are poked after it.
-pub(crate) fn claiming(cx: &App) -> bool {
-    plans(cx).claims.try_lock().is_none()
 }
 
 /// The lead's `track`: changes the list, or only reads it.
@@ -281,7 +278,9 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
     let seen = cx.update(|cx| {
         let core = crate::core(cx).clone();
         let policy = work::policy(cx).err().map(|why| why.to_person());
-        let (free, full) = (Cell::new(work::room(cx)), work::waits(cx));
+        let room = work::room(cx);
+        plans_mut(cx).reserved = if room == usize::MAX { 0 } else { room };
+        let (free, full) = (Cell::new(room), work::waits(cx));
         // The machine a test runs on may be short of memory.
         let machine = !cx.is_test();
         let led = super::all(cx).find_map(|s| {
@@ -348,52 +347,57 @@ async fn pass(cx: &mut AsyncApp, owner: &Owner) -> Result<()> {
             })
         })
     });
-    let seen: Seen = Result::from(seen.await)?;
-    cx.update(|cx| {
-        if seen.changed {
-            changed(cx, owner);
-        }
-        let now: HashMap<u32, &Entry> = seen.list.running().map(|t| (t.id, t)).collect();
-        let gone: Vec<Key> = (plans(cx).runs.iter())
-            .filter(|((_, id), c)| c.owner == *owner && !now.contains_key(id))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in gone {
-            stop(cx, &key);
-        }
-        for task in now.values() {
-            let key = (owner.1.clone(), task.id);
-            if let Some(c) = plans_mut(cx).runs.get_mut(&key) {
-                if let Some(lead) = &seen.list.lead {
-                    c.lead = Some(lead.id.clone());
-                }
-                _ = c.poke.unbounded_send(());
-                continue;
-            }
-            let placed = seen.started.contains(&task.id);
-            run::start(cx, owner.clone(), task, seen.list.lead.as_ref(), placed);
-        }
-        for text in &seen.stays {
-            crate::activity::say(text.clone(), false, cx);
-        }
-        if let Some(lead) = &seen.list.lead {
-            let stays = (!seen.stays.is_empty()).then(|| seen.stays.join("\n"));
-            for text in seen.limited.into_iter().chain(seen.idle).chain(stays) {
-                wake(cx, owner, &lead.id, text);
-            }
-        }
-        if seen.held {
-            look_later(cx, owner.clone());
-        }
+    let seen: Result<Seen> = seen.await;
+    let list = cx.update(|cx| {
+        let list = seen.map(|seen| apply_seen(cx, owner, seen));
+        plans_mut(cx).reserved = 0;
+        list
     });
     drop(claiming);
     cx.update(|cx| {
         live::poke(cx, None);
-        for task in seen.list.running() {
-            tell(cx, owner, task);
+        if let Ok(list) = &list {
+            list.running().for_each(|task| tell(cx, owner, task));
         }
     });
-    Ok(())
+    list.map(|_| ())
+}
+
+fn apply_seen(cx: &mut App, owner: &Owner, seen: Seen) -> List {
+    if seen.changed {
+        changed(cx, owner);
+    }
+    let now: HashMap<u32, &Entry> = seen.list.running().map(|t| (t.id, t)).collect();
+    let gone: Vec<Key> = (plans(cx).runs.iter())
+        .filter(|((_, id), c)| c.owner == *owner && !now.contains_key(id))
+        .map(|(key, _)| key.clone())
+        .collect();
+    gone.iter().for_each(|key| stop(cx, key));
+    for task in now.values() {
+        let key = (owner.1.clone(), task.id);
+        if let Some(c) = plans_mut(cx).runs.get_mut(&key) {
+            if let Some(lead) = &seen.list.lead {
+                c.lead = Some(lead.id.clone());
+            }
+            _ = c.poke.unbounded_send(());
+            continue;
+        }
+        let placed = seen.started.contains(&task.id);
+        run::start(cx, owner.clone(), task, seen.list.lead.as_ref(), placed);
+    }
+    seen.stays
+        .iter()
+        .for_each(|t| crate::activity::say(t.clone(), false, cx));
+    if let Some(lead) = &seen.list.lead {
+        let stays = (!seen.stays.is_empty()).then(|| seen.stays.join("\n"));
+        for text in seen.limited.into_iter().chain(seen.idle).chain(stays) {
+            wake(cx, owner, &lead.id, text);
+        }
+    }
+    if seen.held {
+        look_later(cx, owner.clone());
+    }
+    seen.list
 }
 
 /// What to tell the lead of the tasks that began to wait for a usage limit.
@@ -669,7 +673,9 @@ pub(crate) fn stop_mission(cx: &mut App, session: &str) {
 
 /// How many tasks hold a place under the owner's limit.
 pub(super) fn places(cx: &App) -> usize {
-    plans(cx).runs.values().filter(|c| !c.rests).count()
+    let plans = plans(cx);
+    let active = plans.runs.values().filter(|c| !c.rests).count();
+    active.saturating_add(plans.reserved)
 }
 
 /// The chat that leads the task `worker` does.

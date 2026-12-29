@@ -125,8 +125,13 @@ impl HostView {
             }
             LinkState::Refused(Access::Unknown) => "It does not know this computer".into(),
             LinkState::Refused(Access::Gone) => "This workspace was deleted there".into(),
-            LinkState::Incompatible { .. } => {
-                "It has another version of Detached. Update both".into()
+            LinkState::Incompatible { client, host } => {
+                let older = match host.protocol.cmp(&client.protocol) {
+                    std::cmp::Ordering::Less => format!(" ({} is older)", self.name),
+                    std::cmp::Ordering::Greater => " (this computer is older)".into(),
+                    std::cmp::Ordering::Equal => String::new(),
+                };
+                format!("It has another version of Detached. Update both{older}")
             }
         }
     }

@@ -174,9 +174,9 @@ pub(crate) fn end(chat: &Entity<Chat>, cx: &mut App) -> Task<Result<()>> {
             "The conversation is in a terminal now".into(),
         )));
     }
+    let had = data.conversation(cx).map(str::to_owned);
     if !data.busy(cx) {
-        let said = data.conversation(cx).map(str::to_owned);
-        return finish_end(chat.clone(), said, cx);
+        return finish_end(chat.clone(), had, cx);
     }
     let chat = chat.clone();
     crate::spawn_or(
@@ -192,7 +192,7 @@ pub(crate) fn end(chat: &Entity<Chat>, cx: &mut App) -> Task<Result<()>> {
                         "Stop the chat before changing its history".into(),
                     )));
                 }
-                let said = data.conversation(cx).map(str::to_owned);
+                let said = data.conversation(cx).map(str::to_owned).or(had);
                 finish_end(chat.clone(), said, cx)
             });
             done.await

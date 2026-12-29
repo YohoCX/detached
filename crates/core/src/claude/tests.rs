@@ -1755,3 +1755,69 @@ fn a_steer_carried_past_a_result_adds_to_the_turns_usage() {
     let (_, events) = turn(&s, "say again");
     assert_eq!(tokens(&events), Some((100, 10)));
 }
+
+#[test]
+fn cancel_releases_a_held_steer_result_and_errors_do_not_hold() {
+    use crate::backend::Session as _;
+
+    let run = boot();
+    let (tx, rx) = mpsc::channel();
+    let live = start(
+        &run.sb.state,
+        &chat(&run),
+        None,
+        Box::new(move |e| _ = tx.send(e)),
+    )
+    .unwrap();
+    live.prompt(&"fake: queued\nfake-own: say own".into())
+        .unwrap();
+    let (ack_tx, outcome) = mpsc::channel();
+    assert!(
+        live.steer(&"say steered".into(), Box::new(move |o| _ = ack_tx.send(o)))
+            .unwrap()
+    );
+    crate::testutil::eventually("result held for unreplayed steer", || {
+        live.0.state.lock().unwrap().held.is_some()
+    });
+    let limit = crate::testutil::scaled(Duration::from_secs(5));
+    let before = std::time::Instant::now();
+    live.cancel();
+    let ended = loop {
+        if let Event::Ended(r, _) = rx.recv_timeout(limit).expect("cancel released held result") {
+            break r;
+        }
+    };
+    assert!(
+        before.elapsed() < limit,
+        "cancel waited {:?}",
+        before.elapsed()
+    );
+    assert!(matches!(ended, Ok(t) if t.stop == StopReason::Cancelled));
+    assert_eq!(outcome.recv_timeout(limit), Ok(b::SteerOutcome::Unknown));
+    assert!(live.0.proc.running());
+    live.kill();
+
+    let (tx, rx) = mpsc::channel();
+    let live = start(
+        &run.sb.state,
+        &chat(&run),
+        None,
+        Box::new(move |e| _ = tx.send(e)),
+    )
+    .unwrap();
+    live.prompt(&"fake: queued fail boom\nfake-own: say own".into())
+        .unwrap();
+    let (ack_tx, outcome) = mpsc::channel();
+    assert!(
+        live.steer(&"say never".into(), Box::new(move |o| _ = ack_tx.send(o)))
+            .unwrap()
+    );
+    let ended = loop {
+        if let Event::Ended(r, _) = rx.recv_timeout(limit).expect("errored result did not hold") {
+            break r;
+        }
+    };
+    assert!(matches!(ended, Err(f) if f.text == "boom"));
+    assert_eq!(outcome.recv_timeout(limit), Ok(b::SteerOutcome::Unknown));
+    live.kill();
+}

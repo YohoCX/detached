@@ -22,7 +22,6 @@ use crate::ui_state;
 use crate::workspace::Workspace;
 
 const SEEN_COUNCILS: &str = "council.seen";
-const SEEN_COUNCILS_MAX: usize = 200;
 
 fn council_seen_key(repo: &str, task: &str, round: &str) -> String {
     format!("{repo}\0{task}\0{round}")
@@ -355,11 +354,7 @@ pub(crate) fn fix_changed(cx: &mut App, repo: &str) {
 pub(crate) fn mark_council_seen(repo: &str, task: &str, round: &str, cx: &mut App) {
     let key = council_seen_key(repo, task, round);
     if !ui_state::has(SEEN_COUNCILS, &key, cx) {
-        let mut seen: Vec<String> = ui_state::get(SEEN_COUNCILS, cx).unwrap_or_default();
-        seen.push(key);
-        let extra = seen.len().saturating_sub(SEEN_COUNCILS_MAX);
-        seen.drain(..extra);
-        ui_state::set(SEEN_COUNCILS, seen, cx);
+        ui_state::keep(SEEN_COUNCILS, &key, true, cx);
     }
     Waiting::global(cx).update(cx, |index, cx| index.rebuild(repo, cx));
 }

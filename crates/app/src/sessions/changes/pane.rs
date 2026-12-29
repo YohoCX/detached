@@ -37,6 +37,7 @@ struct Draft {
 pub(super) struct Pane {
     patch: Entity<Patch>,
     pictures: Option<Pictures>,
+    deleted: bool,
     /// The change one walked to.
     at: Option<Line>,
     hovered: Option<Line>,
@@ -57,6 +58,7 @@ impl Pane {
             ],
             patch,
             pictures: None,
+            deleted: false,
             at: None,
             hovered: None,
             draft: None,
@@ -80,7 +82,8 @@ impl Pane {
         ]
     }
 
-    pub fn show(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
+    pub fn show(&mut self, doc: Option<DiffDoc>, deleted: bool, cx: &mut Context<Self>) {
+        self.deleted = deleted;
         if self.patch.read(cx).doc != doc {
             (self.draft, self.pictures, self.at) = (None, None, None);
             (self.patch).update(cx, |patch, cx| patch.show(doc, None, cx));
@@ -240,10 +243,12 @@ impl Pane {
             line: self.at(cx).filter(|_| next.is_none()),
             doc: None,
         };
+        let deleted = self.deleted || (next.is_none() && patch.is_deleted());
         let edit = self.pictures.is_none().then(|| {
             button("changes.edit", "Edit")
                 .quiet()
                 .icon(Icon::Edit)
+                .grey(deleted.then_some("The file is deleted"))
                 .on_click(move |_, window, cx| {
                     panel::open_doc(Doc::File(at.clone()), window, cx);
                 })

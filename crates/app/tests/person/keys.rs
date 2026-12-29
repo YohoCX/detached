@@ -110,6 +110,49 @@ fn a_key_is_taken_from_another_command_and_given_back() {
 }
 
 #[test]
+fn a_reset_clash_shows_inline_and_reclaims_the_default() {
+    let me = &mut with_keys("{}");
+    me.opens_settings("General", "Keys");
+    me.press("Go to file");
+    me.key("secondary-shift-p");
+    me.press("Save");
+    me.press("Use them here");
+    me.sees_no("Find action has");
+
+    me.press_by("Find action", "Reset");
+    me.sees("Go to file has");
+    let look = me.stands_still();
+    let in_row =
+        |path: &[gpui_kit::ElementId]| path.iter().any(|id| id.to_string() == "keymap.action.find");
+    let has_alert = look
+        .things
+        .iter()
+        .any(|e| e.role() == Some(Role::Alert) && e.visible() && in_row(e.path()));
+    assert!(
+        has_alert,
+        "reset error did not appear inline{}",
+        look.describe()
+    );
+    assert!(
+        look.called("Use them here")
+            .iter()
+            .any(|e| in_row(e.path())),
+        "Use them here did not appear inline{}",
+        look.describe()
+    );
+
+    me.press("Use them here");
+    me.sees_no("Go to file has");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Reset"), 1, "{}", look.describe());
+    me.key("escape");
+    me.key("secondary-shift-p");
+    me.comes_to("Find action did not reclaim its default", |l| {
+        l.buttons("Go to file") > 0
+    });
+}
+
+#[test]
 fn reserved_leader_and_multi_command_clashes_are_told_whole() {
     let me = &mut with_keys(r#"{"session.archive": "Ctrl+G A", "panel.docs": "Ctrl+G B"}"#);
     me.opens_settings("General", "Keys");

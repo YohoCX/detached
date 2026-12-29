@@ -1023,3 +1023,49 @@ fn first_repositories_on_a_fresh_machine_keep_their_workspace() {
     host_b.quit();
     host_c.quit();
 }
+
+everywhere!(
+    removed_repository_prunes_with_folder_and_says_when_off_disk,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            common::pushed(sb, "web");
+            for name in ["docs", "notes"] {
+                let at = sb.path("more").join(name);
+                std::fs::create_dir_all(&at).unwrap();
+                sb.git(&at, &["init", "-q"]);
+            }
+            let ws = common::mission::workspace(sb);
+            api::add_folder(
+                &sb.state,
+                Some(ws.clone()),
+                sb.path("more").display().to_string(),
+            )
+            .unwrap();
+            api::exclude_repo(&sb.state, ws, sb.path("more/notes").display().to_string()).unwrap();
+        });
+        me.goes_to("Repositories");
+        me.sees("Removed");
+        me.press_by("more", "More");
+        me.press("Remove the folder from the list");
+        me.sees_no("Removed");
+
+        me.menu_of("web");
+        me.press("Remove from the list");
+        me.press("Removed");
+        me.sees("Put back");
+        std::fs::remove_dir_all(me.sb.path("repos/web")).unwrap();
+        me.press_by("Add", "More");
+        me.press("Look for repositories again");
+        me.sees("Not on disk");
+        me.sees("Forget");
+        me.sees_no("Put back");
+
+        me.opens_settings("Repositories", "Workspaces");
+        me.sees("Not on disk");
+        me.sees("Forget");
+        me.sees_no("Put back");
+        me.press("Forget");
+        me.sees_no("Taken off the list");
+    }
+);

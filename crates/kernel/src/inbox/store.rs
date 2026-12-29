@@ -259,10 +259,15 @@ async fn commit(
                 .is_none_or(|expected| expected.matches(cx))
         {
             if why == Wake::Report {
-                let title = match id.starts_with("council:") {
-                    true if id.contains(":paused") => "Council paused",
-                    true => "Council result received",
-                    false => "Worker report received",
+                let title = if id.starts_with("council:") {
+                    match id.contains(":paused") {
+                        true => "Council paused",
+                        false => "Council result received",
+                    }
+                } else if id.starts_with("ask:") {
+                    "Worker asked the lead"
+                } else {
+                    "Worker report received"
                 };
                 crate::activity::notify(
                     Notice {

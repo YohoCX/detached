@@ -177,6 +177,12 @@ fn extra_groups(
     let removed: Vec<Row> = workspace
         .excluded_repos
         .iter()
+        .filter(|path| {
+            workspace
+                .folders
+                .iter()
+                .any(|f| detached_core::any_path::inside(path, f).is_some())
+        })
         .map(|path| Row {
             path: path.clone(),
             parent: String::new(),

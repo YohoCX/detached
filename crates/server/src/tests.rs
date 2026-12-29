@@ -383,3 +383,17 @@ async fn ping(client: &mut Client) {
     .await
     .unwrap();
 }
+
+#[test]
+fn enrollment_code_and_parse_args_lowercase_domain() {
+    let code = [7; 32];
+    let encoded = enrollment_code("Relay.Example.TEST", &code);
+    assert_eq!(
+        parse_enrollment_code(&encoded),
+        Some(("relay.example.test", code))
+    );
+    let (domain, _) = parse_args(["--domain".into(), "Relay.Example.TEST".into()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(domain, "relay.example.test");
+}

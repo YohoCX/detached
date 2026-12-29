@@ -4,10 +4,13 @@ use detached_core::error::Result;
 use gpui::{App, Task};
 
 use super::{Messages, leave, write};
+use crate::calls::ScopeId;
 
 /// Whether a worker, a Council or a watch still reports to `id`.
-pub(crate) fn awaited(cx: &App, id: &str) -> bool {
-    let view = Messages::get(cx);
+pub(crate) fn awaited(cx: &App, scope: &ScopeId, id: &str) -> bool {
+    let Some(view) = Messages::in_scope(scope, cx) else {
+        return false;
+    };
     let saved = &view.saved;
     saved.dispatches.values().any(|d| d.conductor == id)
         || (saved.councils.values()).any(|c| c.askers.iter().any(|a| a == id))

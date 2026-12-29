@@ -217,7 +217,7 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
         plans: [],
         saved: Saved {
             dispatches: mirror::dispatches(&local.saved, |id| ids.contains(id)),
-            councils: HashMap::new(),
+            councils: mirror::councils(&local.saved, |id| ids.contains(id)),
             watches: HashMap::new(),
             groups: local.saved.groups.clone(),
             inboxes: local
