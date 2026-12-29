@@ -165,6 +165,7 @@ everywhere!(
         me.goes_to("History");
         me.press("Retry payments");
         me.press("Bring back");
+        me.sees("gitlab: its worktree is made again from topic.");
         me.press_by("Cancel", "Bring back");
         me.finds_written("Half a task. ");
         me.restarts();
