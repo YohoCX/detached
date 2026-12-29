@@ -23,7 +23,7 @@ pub(crate) use focus::{focus_of, ring, unfocused};
 pub use focus::{ring_inside, unselecting};
 pub(crate) use ground::still;
 pub use ground::{Backdrop, Ground, Mist, Over, Zones, ground, mist};
-pub use hold::{give_back, hold};
+pub use hold::{give_back, held, hold, last_hold};
 pub use icon::{Icon, Spinner, spinner, spinner_in};
 pub(crate) use keyboard::{KEYS, init};
 pub use keyboard::{ListKeys, filter_keys, list_keys, on_escape, section_keys, walks};

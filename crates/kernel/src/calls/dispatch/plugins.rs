@@ -85,11 +85,11 @@ pub(super) fn read(
     ctx: &ReadCtx,
     catalog_source: Option<crate::plugins::CatalogSource>,
     call: Call,
-) -> Result<Reply> {
+) -> std::result::Result<Result<Reply>, Box<Call>> {
     let core = &ctx.core;
     let workspace = &ctx.workspace;
     let cancel = &ctx.cancel;
-    match call {
+    Ok(match call {
         Call::Plugins => crate::plugins::read(core, workspace),
         Call::PluginCatalog { fetch } => {
             crate::plugins::read_catalog(core, &catalog_source.unwrap_or_default(), fetch)
@@ -184,6 +184,6 @@ pub(super) fn read(
         Call::PluginPrivateFiles { repo } => {
             crate::plugins::files::private_files(core, workspace, Path::new(&repo))
         }
-        _ => unreachable!("plugin read call was matched before dispatch"),
-    }
+        call => return Err(Box::new(call)),
+    })
 }

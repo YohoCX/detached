@@ -723,7 +723,18 @@ impl Render for Field {
                 )
                 .children(trust)
         });
-        let place = column().gap(space::XS).child(place).children(notice);
+        let unused = (!none && wrong.is_none() && self.branch_unused()).then(|| {
+            said(
+                "today.branch.unused",
+                "The branch is used when a repository is picked",
+                Tone::Dim,
+            )
+        });
+        let place = column()
+            .gap(space::XS)
+            .child(place)
+            .children(notice)
+            .children(unused);
         let why = match bare {
             true => Some("It starts once an agent is set up".into()),
             false => wrong.map(|(why, _)| why),

@@ -246,6 +246,7 @@ pub(super) fn env() -> Value {
 pub(super) fn tracker() -> Value {
     object(
         json!({"op": one_of(&["transition", "comment", "assign", "create"]),
+            "tracker": text("Tracker label, account id, or plugin id (optional)"),
             "key": text("Issue key, e.g. PROJ-123 (for transition, comment, assign)"),
             "to": text("Transition id, transition name or target status name, case-insensitive (for transition)"),
             "body": text("Comment body in Markdown (for comment)"),

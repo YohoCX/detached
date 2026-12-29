@@ -110,7 +110,12 @@ impl Run {
                 Err(e) => return self.stuck(cx, e.into()).await,
             };
             let told = !open.run.notes.is_empty();
-            if open.run.question.is_some() && !told {
+            if let Some(question) = open.run.question.clone().filter(|_| !told) {
+                if (open.list.lead.is_none() || open.task.why.is_none())
+                    && self.ask(cx, &open, question).await?
+                {
+                    return Ok(());
+                }
                 self.rest(cx);
                 self.wait(cx, None).await;
             } else if let Some(report) = open.run.reported.clone().filter(|_| !told) {
@@ -317,24 +322,13 @@ impl Run {
                 self.save(cx, |_, run| run.reported = Some(report)).await?;
             }
             Turn::Asked(question) => {
-                self.rest(cx);
-                let why = format!("Asked the lead: {question}");
-                let asked = question.clone();
-                let saved = self.save(cx, |task, run| {
-                    task.why = Some(why.into());
-                    run.question = Some(asked);
-                });
-                if saved.await? {
-                    let text = format!(
-                        "The worker of task {}, {}, asks:\n{question}\n\nAnswer with `track`: the \
-                         task's id and a `note`. When only the owner can decide, set its state to \
-                         `waiting` and say what in `why`.",
-                        self.id, open.task.title,
-                    );
-                    self.wake(cx, &open.list, text);
+                if self.ask(cx, &open, question).await? {
+                    return Ok(true);
                 }
+                self.rest(cx);
             }
             Turn::Limited(resets) => self.limited(cx, &open, resets).await?,
+            Turn::Gone => return Ok(true),
             Turn::Halted => {
                 self.pause(cx).await?;
                 return Ok(true);
@@ -443,13 +437,42 @@ impl Run {
         }
     }
 
+    /// Records `question` and wakes the lead, or leaves the task waiting for the owner when none leads.
+    async fn ask(&self, cx: &mut AsyncApp, open: &Open, question: String) -> Result<bool> {
+        if open.list.lead.is_none() {
+            self.save(cx, move |task, run| {
+                (task.state, task.why, task.at_once) =
+                    (State::Waiting, Some(question.into()), false);
+                run.question = None;
+            })
+            .await?;
+            return Ok(true);
+        }
+        let why = format!("Asked the lead: {question}");
+        let asked = question.clone();
+        let saved = self.save(cx, |task, run| {
+            task.why = Some(why.into());
+            run.question = Some(asked);
+        });
+        if saved.await? {
+            let text = format!(
+                "The worker of task {}, {}, asks:\n{question}\n\nAnswer with `track`: the \
+                 task's id and a `note`. When only the owner can decide, set its state to \
+                 `waiting` and say what in `why`.",
+                self.id, open.task.title,
+            );
+            self.wake(cx, &open.list, text);
+        }
+        Ok(false)
+    }
+
     async fn stuck(&self, cx: &mut AsyncApp, why: Stuck) -> Result<()> {
         let (id, words) = (self.id, why.to_person());
         let done = cx.update(|cx| {
             change(cx, &self.owner, move |list| {
                 let task = list.tasks.iter_mut().find(|t| t.id == id);
                 let task = task.filter(|t| t.state == State::Now)?;
-                (task.state, task.why) = (State::Stuck, Some(words.into()));
+                (task.state, task.why, task.at_once) = (State::Stuck, Some(words.into()), false);
                 let task = task.clone();
                 list.told();
                 Some((task, list.clone()))
@@ -480,16 +503,25 @@ impl Run {
                 list.paused = true;
                 let task = list.tasks.iter_mut().find(|t| t.id == id);
                 if let Some(task) = task.filter(|t| t.state == State::Now) {
-                    (task.state, task.why) = (State::Next, None);
+                    (task.state, task.why, task.at_once) = (State::Next, None, false);
                 }
             })
         });
         done.await
     }
 
+    pub(super) fn lead(&self, cx: &mut App, list: &List) -> Option<String> {
+        self.control(cx)
+            .lead
+            .clone()
+            .or_else(|| list.lead.as_ref().map(|lead| lead.id.clone()))
+    }
+
     fn wake(&self, cx: &mut AsyncApp, list: &List, text: String) {
-        if let Some(lead) = &list.lead {
-            cx.update(|cx| wake(cx, &self.owner, &lead.id, text));
-        }
+        cx.update(|cx| {
+            if let Some(lead) = self.lead(cx, list) {
+                wake(cx, &self.owner, &lead, text);
+            }
+        });
     }
 }

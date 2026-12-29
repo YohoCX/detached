@@ -277,6 +277,9 @@ impl Council {
                 let before = before.await;
                 this.update(cx, |p, cx| {
                     p.checking -= 1;
+                    if p.phase != Phase::Running {
+                        return;
+                    }
                     match before {
                         Ok(b) => {
                             p.before = Some(b);

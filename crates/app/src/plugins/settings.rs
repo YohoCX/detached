@@ -21,8 +21,8 @@ use kernel::plugins::Edit;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 use kit::Tone;
-use kit::controls::FieldState;
-use kit::patterns::{said, settings_page};
+use kit::controls::{FieldState, button};
+use kit::patterns::{banner, said, settings_page};
 
 use crate::window::{confirm, in_sight};
 use following::page;
@@ -752,8 +752,20 @@ fn review(
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_texts(window, cx);
-        let fault = self.error.as_ref().or(self.list.read(cx).error.as_ref());
-        let fault = fault.map(|e| said("plugins.error", e.clone(), Tone::Bad).into_any_element());
+        let fault = match (&self.error, self.list.read(cx).error.as_ref()) {
+            (Some(e), _) => Some(said("plugins.error", e.clone(), Tone::Bad).into_any_element()),
+            (None, Some(e)) => Some(
+                banner("plugins.error", e.clone())
+                    .tone(Tone::Bad)
+                    .button(
+                        button("plugins.error.retry", "Try again")
+                            .quiet()
+                            .on_click(cx.listener(|p, _, _, cx| p.list.refresh(cx))),
+                    )
+                    .into_any_element(),
+            ),
+            (None, None) => None,
+        };
         let on = crate::settings::on_host("settings.plugins.host", self.scope.id(), cx);
         let page = match self.shows {
             Shows::Installed => settings_page("settings.plugins", "Installed", []),

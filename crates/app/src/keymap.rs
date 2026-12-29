@@ -595,7 +595,7 @@ pub fn bind_config(config: &Keymap, cx: &mut App) {
                     ok.then_some(id)
                 })
             {
-                actions::dispatch(window, cx, id);
+                actions::press(window, cx, id);
             }
         })
         .detach();

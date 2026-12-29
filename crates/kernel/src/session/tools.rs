@@ -267,7 +267,7 @@ impl SessionPlugins {
                 if s.cancelled || matches!(s.state, State::Ended(_)) {
                     return;
                 }
-                let why = "A secret has not been sent to this address before";
+                let why = "Any agent in this repository may do so from now on";
                 let danger = Danger::new(Row::Access, &what, why).what(&what);
                 s.ask_owner(card, danger, reply, cx);
             });

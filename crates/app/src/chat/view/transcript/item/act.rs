@@ -30,13 +30,13 @@ pub(super) fn act_text(act: &Act, cx: &App) -> String {
         Act::Name(n) => format!("Named the mission {}", n.name),
         Act::Title(t) => format!("Titled the chat {}", t.title),
         Act::Jira(j) | Act::Tracker(j) => match j {
-            detached_core::host::JiraAct::Transition { key, to } => {
+            detached_core::host::JiraAct::Transition { key, to, .. } => {
                 format!("Moved {key} to {to}")
             }
             detached_core::host::JiraAct::Comment { key, .. } => {
                 format!("Commented on {key}")
             }
-            detached_core::host::JiraAct::Assign { key, assignee } => match assignee {
+            detached_core::host::JiraAct::Assign { key, assignee, .. } => match assignee {
                 detached_core::jira::Assignee::Me => format!("Assigned {key} to me"),
                 detached_core::jira::Assignee::None => format!("Unassigned {key}"),
             },

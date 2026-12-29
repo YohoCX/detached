@@ -437,6 +437,12 @@ pub(super) fn focused_tabs(a: &DockArea, cx: &App) -> (Vec<(PanelId, String)>, u
 
 /// Moves the tab in front one place along its strip.
 fn shift_tab(by: isize, w: &mut Window, cx: &mut App) {
+    if !crate::pages::is_open(crate::pages::MISSION, w, cx) {
+        if crate::actions::on_file_tabs(w, cx) {
+            super::file_tabs::shift(by, w, cx);
+        }
+        return;
+    }
     if super::terminals::shift(by, w, cx) || super::file_tabs::shift(by, w, cx) {
         return;
     }

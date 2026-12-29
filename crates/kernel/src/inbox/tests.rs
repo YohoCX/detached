@@ -852,6 +852,7 @@ fn an_agent_hears_after_a_restart_that_its_process_is_no_longer_watched(cx: &mut
             pipeline: None,
             since: 1,
             from: None,
+            active: vec![],
         };
         let saved = Saved {
             watches: [(5, watched)].into(),
@@ -1017,14 +1018,22 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     wait_until(cx, |_| store.load().unwrap().watches.is_empty());
 
     outage();
+    let exact_res = cx.update(|cx| {
+        let scope = crate::workspace::Workspace::get(cx).scope().clone();
+        forge::pipelines(cx, scope, &a, None, true)
+    });
     cx.update(|cx| watch(cx, "failed", &Identity::owner(), &exact))
         .unwrap();
     wait_until(cx, |cx| {
-        held.read(cx).error.is_some() && !held.read(cx).loading()
+        exact_res.read(cx).error.is_some() && !exact_res.read(cx).loading()
     });
-    tick(cx);
+    let loads = cx.read(|cx| exact_res.read(cx).loads());
+    cx.executor().advance_clock(Duration::from_secs(10));
+    wait_until(cx, |cx| {
+        exact_res.read(cx).loads() > loads && !exact_res.read(cx).loading()
+    });
     assert!(inbox_of("failed", cx).is_empty());
-    tick(cx);
+    cx.executor().advance_clock(Duration::from_secs(10));
     wait_until(cx, |cx| !Messages::get(cx).inbox("failed").is_empty());
     assert!(
         inbox_of("failed", cx)[0]
@@ -1997,4 +2006,298 @@ fn watch_refuses_both_process_and_pipeline(cx: &mut TestAppContext) {
         .to_string();
     assert!(err.contains("process") && err.contains("pipeline"), "{err}");
     assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
+}
+
+#[gpui::test]
+fn pipeline_watch_covers_mr_other_branch_concurrent_runs_and_quiet_backoff(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::git::runner::{Kind as Git, out};
+    use detached_forge_fake::{Mr, MrState};
+
+    let (_dir, forge, a, _) = crate::host::tests::boot(cx);
+    let env = cx.read(|cx| crate::core(cx).env());
+    for args in [
+        &["checkout", "-q", "-b", "feature-1"][..],
+        &["update-ref", "refs/remotes/origin/feature-1", "HEAD"][..],
+        &["branch", "--set-upstream-to=origin/feature-1"][..],
+    ] {
+        out(&env, Path::new(&a), args, Git::Write).unwrap();
+    }
+    cx.update(crate::invalidate::rescan);
+    let status = |cx: &App| {
+        crate::repo::Repo::get(cx, &a)
+            .and_then(crate::repo::Repo::status)
+            .cloned()
+    };
+    wait_until(cx, |cx| {
+        status(cx).is_some_and(|s| {
+            s.branch.as_deref() == Some("feature-1")
+                && s.upstream.as_deref() == Some("origin/feature-1")
+        })
+    });
+    let sha = cx.read(|cx| status(cx).and_then(|s| s.head.clone()).unwrap());
+    let mr = Mr {
+        number: 1,
+        title: "One".into(),
+        description: String::new(),
+        author: "tester".into(),
+        state: MrState::Open,
+        draft: false,
+        source_branch: "feature-1".into(),
+        target_branch: "main".into(),
+        base_sha: sha.clone(),
+        head_sha: sha.clone(),
+        source: None,
+    };
+    let seed = |pipelines| Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Forge::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![mr.clone()],
+            pipelines,
+            issues: vec![],
+            git: None,
+        }],
+    };
+    let settle = |cx: &mut TestAppContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            wait_until(cx, crate::blocking::idle);
+        }
+        cx.run_until_parked();
+    };
+    let tick = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(10));
+        settle(cx);
+    };
+    let run = |id, r#ref: &str, sha: &str, status, source: Option<&str>| Seeded {
+        id,
+        r#ref: r#ref.into(),
+        sha: sha.into(),
+        status,
+        jobs: vec![],
+        source: source.map(Into::into),
+    };
+    let start = |who: &str, pipeline: Option<&str>, cx: &mut TestAppContext| {
+        let act = WatchAct {
+            repo: Some(a.clone()),
+            pipeline: pipeline.map(Into::into),
+            ..WatchAct::default()
+        };
+        cx.update(|cx| watch(cx, who, &Identity::owner(), &act))
+            .unwrap();
+    };
+    let first =
+        |who: &str, cx: &TestAppContext| inbox_of(who, cx).into_iter().next().map(|m| m.text);
+
+    forge.reset(seed(vec![run(
+        20,
+        "main",
+        "other-sha",
+        Status::Running,
+        None,
+    )]));
+    start("other", Some("20"), cx);
+    settle(cx);
+    assert!(inbox_of("other", cx).is_empty());
+    forge.reset(seed(vec![run(
+        20,
+        "main",
+        "other-sha",
+        Status::Success,
+        None,
+    )]));
+    tick(cx);
+    assert_eq!(
+        first("other", cx).as_deref(),
+        Some("Pipeline 20 on main in a: success.")
+    );
+
+    let mr_run = |id, status| {
+        run(
+            id,
+            "refs/merge-requests/1/head",
+            &sha,
+            status,
+            Some("merge_request_event"),
+        )
+    };
+    forge.reset(seed(vec![
+        mr_run(100, Status::Success),
+        mr_run(99, Status::Running),
+    ]));
+    start("mr", None, cx);
+    settle(cx);
+    assert!(inbox_of("mr", cx).is_empty());
+    forge.reset(seed(vec![
+        mr_run(100, Status::Success),
+        mr_run(99, Status::Success),
+    ]));
+    tick(cx);
+    assert_eq!(
+        first("mr", cx).as_deref(),
+        Some("Pipeline 99 on refs/merge-requests/1/head in a: success.")
+    );
+
+    forge.rate_limit(120);
+    start("quiet", Some("200"), cx);
+    settle(cx);
+    forge.rate_limit(0);
+    (0..7).for_each(|_| tick(cx));
+    assert!(
+        inbox_of("quiet", cx).is_empty(),
+        "{:?}",
+        inbox_of("quiet", cx)
+    );
+    assert!(cx.read(|cx| Messages::get(cx).watches().any(|w| w.watcher == "quiet")));
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(3601)));
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("quiet").is_empty());
+    let msg = first("quiet", cx).unwrap();
+    assert!(
+        msg.contains("pipelines did not load") && detached_core::forge::is_backoff(&msg),
+        "{msg}"
+    );
+}
+
+#[gpui::test]
+fn stops_with_names_other_agents_stopped_with_a_session(cx: &mut TestAppContext) {
+    use detached_core::adapters::{BLOCK, Config, CouncilStart};
+
+    let f = boot(cx);
+    detached_core::council::marks::mark_repo(&f.core, &f.repo).unwrap();
+    f.core
+        .change_block(BLOCK, |c: &mut Config| c.council = CouncilStart::Free)
+        .unwrap();
+    f.list(cx);
+    wait_until(cx, |cx| {
+        crate::settings::Settings::get(cx)
+            .block::<Config>(BLOCK)
+            .is_some_and(|c| c.council == CouncilStart::Free)
+    });
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    let checkout = f.dir.path().join("topic");
+    detached_core::git::runner::out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &["worktree", "add", "-b", "topic", checkout.to_str().unwrap()],
+        detached_core::git::runner::Kind::Write,
+    )
+    .unwrap();
+    let set =
+        detached_core::sessions::adopt(&f.core, &ws, "Stop", &[checkout.to_str().unwrap().into()])
+            .unwrap();
+    let member = set.members[0].path.clone();
+    let cwd = detached_core::sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
+    let mut spec = Spec::new(&CLAUDE, cwd.to_str().unwrap(), Kind::Chat);
+    spec.mode = "auto".into();
+    let lead = cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.session_saved(&ws, set.clone(), false, cx));
+        Session::open_in_workset(spec, None, vec![], (ws.clone(), set.id.clone()), cx)
+    });
+    wait_for(cx, Duration::from_secs(60), |cx| {
+        lead.read(cx).state == State::Idle
+    });
+    turn(&lead, "fake: say ready", cx);
+    let lead_id = lead.read_with(cx, |s, _| s.id.clone().unwrap());
+    let scope = lead.read_with(cx, |s, _| s.workspace().clone());
+    let start_worker = |gate: &str, cx: &mut TestAppContext| {
+        let act = json!({
+            "action": "work",
+            "args": {"repo": member, "brief": format!("fake: say working;wait {gate}")}
+        })
+        .to_string()
+        .replace(';', "\\u003b");
+        let reply = turn(&lead, &format!("fake: act {act}"), cx);
+        assert!(!reply.contains("error:"), "{reply}");
+    };
+
+    start_worker("w1-gate", cx);
+    wait_until(cx, |cx| {
+        workers(&scope, cx).any(|w| {
+            let w = w.read(cx);
+            w.id.is_some() && w.state == State::Running
+        }) && Messages::get(cx)
+            .group(&lead_id)
+            .is_some_and(|g| g.members.len() >= 2)
+    });
+    let w1 = cx.read(|cx| workers(&scope, cx).next().unwrap());
+    let w1_id = w1.read_with(cx, |s, _| s.id.clone().unwrap());
+
+    // Stopping a sole worker while the lead is idle stops no other agent.
+    assert_eq!(
+        cx.read(|cx| stops_with(cx, w1.read(cx))),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        cx.read(|cx| stops_with(cx, lead.read(cx))),
+        vec![w1_id.clone()]
+    );
+
+    // While the lead's turn runs, stopping the worker also stops the lead (and not itself).
+    lead.update(cx, |s, cx| {
+        s.prompt("fake: say busy;wait lead-gate".into(), cx)
+    });
+    wait_until(cx, |cx| {
+        lead.read(cx).state == State::Running
+            && crate::session::tests::said_from(&lead, 0, cx).contains("busy")
+    });
+    assert_eq!(
+        cx.read(|cx| stops_with(cx, w1.read(cx))),
+        vec![lead_id.clone()]
+    );
+    assert_eq!(
+        cx.read(|cx| stops_with(cx, lead.read(cx))),
+        vec![w1_id.clone()]
+    );
+
+    // Release the lead and start a second worker: stopping w1 lists only w2 (not w1 or idle lead).
+    std::fs::write(f.dir.path().join("claude-config/lead-gate"), "").unwrap();
+    wait_until(cx, |cx| lead.read(cx).state == State::Idle);
+    start_worker("w2-gate", cx);
+    wait_until(cx, |cx| {
+        workers(&scope, cx)
+            .filter(|w| {
+                let w = w.read(cx);
+                w.id.is_some() && w.state == State::Running
+            })
+            .count()
+            == 2
+            && Messages::get(cx)
+                .group(&lead_id)
+                .is_some_and(|g| g.members.len() >= 3)
+    });
+    let w2 = cx.read(|cx| workers(&scope, cx).find(|w| w != &w1).unwrap());
+    let w2_id = w2.read_with(cx, |s, _| s.id.clone().unwrap());
+    let mut both_workers = vec![w1_id.clone(), w2_id.clone()];
+    both_workers.sort();
+    assert_eq!(
+        cx.read(|cx| stops_with(cx, w1.read(cx))),
+        vec![w2_id.clone()]
+    );
+    assert_eq!(cx.read(|cx| stops_with(cx, lead.read(cx))), both_workers);
+
+    // With both workers and a running lead, stopping w1 lists both the lead and w2.
+    lead.update(cx, |s, cx| {
+        s.prompt("fake: say busy2;wait lead-gate2".into(), cx)
+    });
+    wait_until(cx, |cx| {
+        lead.read(cx).state == State::Running
+            && crate::session::tests::said_from(&lead, 0, cx).contains("busy2")
+    });
+    let mut lead_and_w2 = vec![lead_id.clone(), w2_id.clone()];
+    lead_and_w2.sort();
+    assert_eq!(cx.read(|cx| stops_with(cx, w1.read(cx))), lead_and_w2);
+
+    cx.update(|cx| stop(cx, &w1));
+    wait_until(cx, |cx| {
+        matches!(w1.read(cx).state, State::Ended(_))
+            && matches!(w2.read(cx).state, State::Ended(_))
+            && lead.read(cx).state == State::Idle
+    });
 }

@@ -208,6 +208,9 @@ pub(crate) fn publish(scope: &ScopeId, set: Option<&Workset>, cx: &mut App) {
         Workspace::global(cx).update(cx, |w, cx| {
             w.session_saved(&scope.workspace, set.clone(), false, cx)
         });
+        if scope.is_local() && set.archived.is_none() {
+            session::plan::look(cx, (scope.workspace.clone(), set.id.clone()));
+        }
     }
     crate::invalidate::rescan(cx);
 }
