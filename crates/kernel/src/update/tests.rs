@@ -284,7 +284,9 @@ fn checks_go_on_daily_after_an_offer_and_find_a_newer_release(cx: &mut TestAppCo
     wait_for(cx, |s| *s == State::Offered);
     assert_eq!(version(cx).as_deref(), Some("9.9.9"));
     server.offer(&sign, "10.0.0", b"p", &sign(b"p"));
-    cx.executor().advance_clock(DAY);
+    cx.run_until_parked();
+    cx.update(|cx| clock::sleep(cx, clock::DAY));
+    cx.executor().advance_clock(Duration::from_secs(60));
     wait_until(cx, |cx| {
         let r = Update::global(cx).read(cx).release.clone();
         r.is_some_and(|r| r.version.major == 10)
@@ -376,4 +378,54 @@ fn a_build_that_is_not_an_install_never_checks(cx: &mut TestAppContext) {
         u.check(cx);
     });
     assert_eq!(state(cx), State::Idle);
+}
+
+#[gpui::test]
+fn a_failed_check_retries_in_ten_minutes_then_hourly_across_sleep(cx: &mut TestAppContext) {
+    let (key, sign) = keys();
+    let server = Server::start(keys().1, "9.9.9", b"p", "");
+    let _dirs = boot(cx, &server, &key, Install::Windows);
+    update(cx, |u, _| u.feed.base = "://bad".into());
+    cx.update(start);
+    wait_for(
+        cx,
+        |s| matches!(s, State::Failed(t) if !t.starts_with("signature: ")),
+    );
+    cx.run_until_parked();
+
+    update(cx, |u, _| u.feed.base = server.base.clone());
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(8 * 60)));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(matches!(state(cx), State::Failed(t) if !t.starts_with("signature: ")));
+
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(2 * 60)));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    wait_for(
+        cx,
+        |s| matches!(s, State::Failed(t) if t.starts_with("signature: ")),
+    );
+    cx.run_until_parked();
+
+    server.offer(&sign, "9.9.9", b"p", &sign(b"p"));
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(55 * 60)));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(matches!(state(cx), State::Failed(_)));
+
+    cx.update(|cx| clock::sleep(cx, Duration::from_secs(5 * 60)));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    wait_for(cx, |s| *s == State::Offered);
+    assert_eq!(version(cx).as_deref(), Some("9.9.9"));
+    cx.run_until_parked();
+
+    server.offer(&sign, "10.0.0", b"p", &sign(b"p"));
+    cx.update(|cx| clock::sleep(cx, clock::RETRY_LATER));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(version(cx).as_deref(), Some("9.9.9"));
+
+    cx.update(|cx| clock::sleep(cx, clock::DAY - clock::RETRY_LATER));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    wait_until(cx, |cx| version(cx).as_deref() == Some("10.0.0"));
 }

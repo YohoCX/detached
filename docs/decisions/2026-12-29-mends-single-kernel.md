@@ -116,6 +116,52 @@ unauthenticated `/v1/admissions` traffic exhaust its 256/min global quota.
 To look at: `EAFNOSUPPORT` is hardcoded as 97 on Linux and 47 elsewhere to avoid a `libc` dependency; check if non-x86
 or non-ARM Linux targets with other errno numbers are ever built.
 
+## Wall-clock daily checks retry after a failure
+
+A release or adapter catalog check that failed while the machine was offline waited a full 24 hours awake on GPUI's
+timer, delaying updates for days on a laptop that sleeps.
+
+- `clock::daily` in `crates/kernel/src/clock.rs` drives both `update::start` (`crates/kernel/src/update.rs`) and
+  `agents::start` (`crates/kernel/src/agents.rs`) via `clock::until`, waiting a day after success and 10 minutes then
+  1 hour after failures.
+- Rejected: separate retry loops per module, or keeping GPUI's awake-only timer.
+- Watched by `a_failed_check_retries_in_ten_minutes_then_hourly_across_sleep` in `crates/kernel/src/update/tests.rs`
+  and `a_failed_catalog_check_retries_in_ten_minutes_across_sleep` in `crates/kernel/src/agents/tests.rs`.
+
+To look at: a manual Check now that succeeds does not cancel an already-sleeping retry timer; it simply checks again
+when the backoff expires.
+
+## Seen Council marks prune by round state, not a fixed cap
+
+Home kept at most 200 seen Council marks across all workspaces, so opening 200 later Councils evicted older marks and
+resurfaced long-reviewed findings as new.
+
+- `mark_council_seen` (`crates/kernel/src/waiting.rs`) keeps marks without a fixed cap, and `pruned_seen`
+  (`crates/kernel/src/waiting/checkouts.rs`) drops marks for a repository only when `rounds.errors` is empty and the
+  round is neither open in `owner_findings` nor its task's latest round.
+- Rejected: raising the fixed cap (still resurfaces old findings eventually).
+- Watched by `seen_council_marks_survive_past_200_and_prune_only_when_gone_or_superseded` in
+  `crates/kernel/src/waiting/tests.rs`.
+
+To look at: marks for repositories that are no longer in any workspace stay in `ui.json` until those repositories are
+loaded again.
+
+## Relay allowlist offloads blocking admission and keeps disk sync off the state lock
+
+`AccessControl::on_connect` ran `admit()` with synchronous file and directory `fsync` under `std::sync::Mutex` directly
+on Tokio worker threads, stalling relayed traffic and the reap loop during slow storage flushes.
+
+- `Allowlist` (`crates/server/src/allowlist.rs`) wraps shared state in `Arc<Inner>`, separates `io: Mutex<()>` (always
+  locked before `state`) from `state: Mutex<State>` so disk writes never hold `state`, fast-paths paired endpoints
+  without touching `io`, and runs `on_connect` through `tokio::task::spawn_blocking`.
+- Rejected: making `state` an async Tokio mutex (sync control handlers and `on_disconnect` stay simpler with `io`
+  serializing commits off `state`).
+- Watched by `on_connect_offloads_blocking_admission_and_does_not_stall_async_hooks` in
+  `crates/server/src/allowlist.rs`.
+
+To look at: temporary admissions still serialize on `io` across `fsync`; paired reconnects and disconnects never wait
+on `io`.
+
 ## Small ones
 
 - Optional `tracker` selector on `jiraSearch`, `jiraIssue` and `JiraAct`/`TrackerAct`
@@ -137,3 +183,20 @@ or non-ARM Linux targets with other errno numbers are ever built.
   `e.pressed_button == Some(MouseButton::Left)`. Watched by `releasing_outside_the_bar_does_not_drag_on_later_hover`.
 - `hidden` (`crates/kit/src/markdown/prepare.rs`) skips tags whose close tag lies in code, spans a blank line, or
   overlaps a code block. Watched by `a_hidden_tag_in_prose_does_not_cut_into_code_or_across_paragraphs`.
+- `outdated` and `renewing` (`crates/kernel/src/chat/renew.rs`), `Summary` (`crates/kernel/src/chat/feed.rs`), and
+  `Settings › Agents` (`crates/app/src/settings/agents.rs`) exclude chats waiting to restart from `Restart all` and
+  tell how many missions restart after their turn. Watched by
+  `restart_all_hides_while_a_turn_finishes_and_tells_the_count`.
+- Worker permission asks (`ask:` ids) in `crates/kernel/src/inbox/store.rs` show `Worker asked the lead` instead of
+  `Worker report received`. Watched by `report_notices_match_the_message_kind`.
+- `pass` and `places` (`crates/kernel/src/session/plan.rs`) reserve in-flight claim room in `work::room`
+  (`crates/kernel/src/session/work.rs`), replacing `plan::claiming` in `crates/kernel/src/council/live/stages.rs`.
+  Watched by `in_flight_plan_claims_reserve_room_against_concurrent_workers`.
+- `Link::open` (`crates/remote/src/link.rs`) drops the cached connection and redials once when `open_bi` fails on a
+  stale connection, matching `open_tcp_bi`. Watched by `open_redials_once_when_cached_connection_fails_open_bi`.
+- `same_domain` (`crates/remote/src/relay.rs`) compares enrollment domains with `eq_ignore_ascii_case`, and
+  `enrollment_code` / `parse_args` (`crates/server/src/lib.rs`, `main.rs`) lowercase `--domain`. Watched by
+  `enroll_domain_check_ignores_ascii_case` and `enrollment_code_and_parse_args_lowercase_domain`.
+- To look at: `FileData::Image` (`crates/kernel/src/calls/files.rs`) and `Reply::ReportChunk`
+  (`crates/kernel/src/calls/wire.rs`) still serialize bytes as JSON number arrays; left untouched until the wire
+  protocol version is raised for another change so older peers keep reading them.

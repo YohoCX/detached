@@ -2478,3 +2478,26 @@ fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut 
     ptys.close(&ws, tab).unwrap();
     ptys.close(&ws, main_tab).unwrap();
 }
+
+#[gpui::test]
+fn report_notices_match_the_message_kind(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let cases = [
+        ("ask:tool-1", "Worker asked the lead"),
+        ("report:worker-1", "Worker report received"),
+        ("council:run-1", "Council result received"),
+        ("council:run-1:paused:1", "Council paused"),
+    ];
+    for (id, want) in cases {
+        let sent = cx.read(|cx| report_as(cx, "worker-1", "lead-1", id.into(), "body".into()));
+        finish(cx, sent).unwrap();
+        let last = cx.read(|cx| {
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .last()
+                .map(|n| n.title.clone())
+        });
+        assert_eq!(last.as_deref(), Some(want), "for {id}");
+    }
+}

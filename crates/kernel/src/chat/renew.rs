@@ -45,21 +45,38 @@ fn came(id: &str, cx: &mut App) {
     }
 }
 
-/// The chats of `machine` that a restart moves to a newer `provider`.
-pub fn outdated(machine: &Machine, provider: &Provider, cx: &App) -> Vec<Entity<Chat>> {
+fn live_of<'a>(
+    machine: &'a Machine,
+    provider: &'a Provider,
+    cx: &'a App,
+) -> impl Iterator<Item = (&'a Entity<Chat>, Entity<Session>)> + 'a {
     cx.try_global::<Chats>()
         .into_iter()
         .flat_map(|all| &all.chats)
-        .filter(|(scope, _)| scope.machine == *machine)
+        .filter(move |(scope, _)| scope.machine == *machine)
         .flat_map(|(_, chats)| chats.values())
-        .filter(|chat| {
-            chat.read(cx).live(cx).is_some_and(|s| {
-                let s = s.read(cx);
-                s.spec.provider.id == provider.id && s.newer().is_some()
-            })
+        .filter_map(move |chat| {
+            let session = chat.read(cx).live(cx)?;
+            (session.read(cx).spec.provider.id == provider.id).then_some((chat, session))
         })
-        .cloned()
+}
+
+/// The chats of `machine` that a restart moves to a newer `provider`.
+pub fn outdated(machine: &Machine, provider: &Provider, cx: &App) -> Vec<Entity<Chat>> {
+    live_of(machine, provider, cx)
+        .filter(|(_, s)| {
+            let s = s.read(cx);
+            s.newer().is_some() && !s.renewing()
+        })
+        .map(|(chat, _)| chat.clone())
         .collect()
+}
+
+/// How many chats of `machine` wait for their turn to end before restarting on `provider`.
+pub fn renewing(machine: &Machine, provider: &Provider, cx: &App) -> usize {
+    live_of(machine, provider, cx)
+        .filter(|(_, s)| s.read(cx).renewing())
+        .count()
 }
 
 /// The agent that takes a chat over, and what is chosen for it.

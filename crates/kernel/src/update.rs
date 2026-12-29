@@ -16,10 +16,10 @@ use tempfile::TempPath;
 use crate::activity::Activity;
 use crate::blocking;
 use crate::calls::ScopeId;
+use crate::clock;
 
 /// How long an accepted restart may take before another is let through.
 const RESTART_WAIT: Duration = Duration::from_secs(30);
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where releases come from and where a package downloads to.
 #[derive(Clone)]
@@ -201,16 +201,10 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// Checks now and then daily, an offer or not.
+/// Checks now and then daily, retrying sooner after a failure; waits by the wall clock.
 pub fn start(cx: &mut App) {
     let update = Update::global(cx);
-    crate::spawn(cx, async move |cx| {
-        loop {
-            update.update(cx, |u, cx| u.check(cx));
-            cx.background_executor().timer(DAY).await;
-        }
-    })
-    .detach();
+    clock::daily(cx, move |cx| update.update(cx, Update::check_task));
 }
 
 impl Update {
@@ -255,8 +249,12 @@ impl Update {
     }
 
     pub fn check(&mut self, cx: &mut Context<Self>) {
+        self.check_task(cx).detach();
+    }
+
+    fn check_task(&mut self, cx: &mut Context<Self>) -> Task<bool> {
         if !self.can_check() {
-            return;
+            return Task::ready(true);
         }
         self.state = State::Checking;
         cx.notify();
@@ -266,23 +264,28 @@ impl Update {
             let ok = install.as_ref().is_none_or(Install::writable);
             (feed.check(install == Some(Install::Deb)), ok)
         });
-        crate::spawn_entity(cx, async move |this, cx| {
-            let (found, writable) = found.await;
-            this.update(cx, |u, cx| {
-                u.writable = writable;
-                match found {
-                    Ok(Some(r)) => {
-                        logger::info("update", format!("{} is offered", r.version));
-                        (u.state, u.release) = (State::Offered, Some(r));
+        crate::spawn_entity_or(
+            cx,
+            || true,
+            async move |this, cx| {
+                let (found, writable) = found.await;
+                let ok = found.is_ok();
+                this.update(cx, |u, cx| {
+                    u.writable = writable;
+                    match found {
+                        Ok(Some(r)) => {
+                            logger::info("update", format!("{} is offered", r.version));
+                            (u.state, u.release) = (State::Offered, Some(r));
+                        }
+                        Ok(None) => (u.state, u.release) = (State::UpToDate, None),
+                        Err(e) => u.state = failed("The check", &e),
                     }
-                    Ok(None) => (u.state, u.release) = (State::UpToDate, None),
-                    Err(e) => u.state = failed("The check", &e),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                    cx.notify();
+                })
+                .ok();
+                ok
+            },
+        )
     }
 
     fn host_action(
