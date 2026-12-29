@@ -1,8 +1,9 @@
 //! How the chat and the panel of a mission share the page.
 
-use gpui_kit::{App, Focusable, Pixels, Window};
+use gpui_kit::{App, Entity, EntityId, Focusable, Pixels, Window};
 use kernel::doc::Doc;
 use kernel::own::{own, owned};
+use kernel::workspace::Workspace;
 use kit::tokens::{files as file_size, part, space, width, window as size};
 use serde::{Deserialize, Serialize};
 
@@ -191,6 +192,41 @@ pub(crate) fn doc_visible(doc: &Doc, cx: &App) -> bool {
                 tab.doc == *doc
             }
         })
+}
+
+/// Whether `view` is the shown tab on a page in front and nothing blocks keyboard focus.
+pub(crate) fn can_focus_doc_view(view: EntityId, window: &Window, cx: &App) -> bool {
+    if hooks::focus_blocked(cx) {
+        return false;
+    }
+    let Some(doc) = Workspace::get(cx).shown() else {
+        return false;
+    };
+    let matches = |tab: &Entity<DocTab>| {
+        let tab = tab.read(cx);
+        tab.view.as_ref().is_some_and(|v| v.entity_id() == view) && &tab.doc == doc
+    };
+    if crate::actions::on_file_tabs(window, cx) {
+        return file_tabs::shown_in(window, cx).is_some_and(|tab| matches(&tab));
+    }
+    if !crate::pages::is_open(crate::pages::MISSION, window, cx) {
+        return false;
+    }
+    let Some(area) = current_area(cx) else {
+        return false;
+    };
+    if !matches!(doc, Doc::Chat { .. } | Doc::Terminal { .. }) && !doc_visible(doc, cx) {
+        return false;
+    }
+    let held = [super::chat(cx), super::file(cx)]
+        .into_iter()
+        .flatten()
+        .chain(super::terminals::visible_tabs(cx))
+        .any(|tab| matches(&tab));
+    let area = area.read(cx);
+    held || docs(area)
+        .into_iter()
+        .any(|(id, tab)| matches(&tab) && super::active(area).contains(&id))
 }
 
 /// The mission's chat, unless the panel stands over it.

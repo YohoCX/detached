@@ -43,7 +43,7 @@ use pane::Pane;
 
 pub(super) const NAME: &str = "changes";
 
-const LIST_HIDDEN: &str = "changes.list.hidden";
+pub(super) const LIST_HIDDEN: &str = "changes.list.hidden";
 const LIST_WIDTH: &str = "size.changes.tree";
 /// Letters of the first choice, with a branch in it, that three words side by side have room for.
 const SEGMENT_MOST: usize = 22;
@@ -380,7 +380,7 @@ impl Changes {
         cx.notify();
     }
 
-    fn narrow(&self) -> bool {
+    pub(super) fn narrow(&self) -> bool {
         self.width > px(0.) && self.width < file_size::tree() + file_size::code_least()
     }
 
@@ -495,7 +495,10 @@ impl Changes {
             .picked(picked)
             .action(mark)
             .menu(move |cx| files::changed_menu(&of, &change, text.clone(), cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(doc.clone()), true, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick(Some(doc.clone()), true, cx);
+                this.focus_list(window, cx);
+            }))
     }
 
     fn repo(
@@ -659,8 +662,7 @@ impl Render for Changes {
         }
         let has_diff = self.picked.is_some();
         let narrow = self.narrow();
-        let hidden = workspace::kept(LIST_HIDDEN, cx).unwrap_or(false);
-        let list_shown = if narrow { self.over } else { !hidden };
+        let list_shown = self.list_shown(cx);
         let beside = has_diff && !narrow && list_shown;
         let seen = self.seen(cx);
         let repos: Vec<_> = (0..self.repos.len())
@@ -759,7 +761,7 @@ impl Render for Changes {
                         "up" if listed => this.step(-1, cx),
                         "j" => this.step(1, cx),
                         "k" => this.step(-1, cx),
-                        "escape" => this.pick(None, false, cx),
+                        "escape" if this.close_picked(cx) => this.focus_list(window, cx),
                         _ => return,
                     }
                     cx.stop_propagation();

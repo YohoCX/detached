@@ -95,7 +95,7 @@ impl IssueView {
             scope,
             source,
             key,
-            detail: Interest::view(res, cx),
+            detail: Interest::shared_view(res, cx),
             description_md: None,
             comment_mds: Vec::new(),
             avatars: CapMap::default(),

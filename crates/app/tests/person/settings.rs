@@ -1038,3 +1038,35 @@ fn environments_page_waits_for_settings_and_blocks_new_on_invalid_block() {
     me.sees("prod");
     me.sees("TOKEN");
 }
+
+#[test]
+fn escape_in_settings_sheets_leaves_settings_open() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+
+    me.opens_settings("Connections", "Accounts");
+    me.press("Add account");
+    me.sees("New account");
+    me.walks_to("tab", "Cancel");
+    me.key("escape");
+    me.sees_no("New account");
+    me.sees("Add account");
+
+    me.press_tab("Plugins");
+    me.goes_to("Catalog");
+    me.press("From Git");
+    me.sees("Plugin from Git");
+    me.key("escape");
+    me.sees_no("Plugin from Git");
+    me.sees("Not in the catalog");
+
+    me.press_tab("General");
+    me.goes_to("Updates");
+    me.press("Open the log");
+    me.sees("Nothing has gone wrong.");
+    me.key("escape");
+    me.sees_no("Nothing has gone wrong.");
+    me.sees("Open the log");
+
+    me.key("escape");
+    me.sees_no("Open the log");
+}

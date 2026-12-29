@@ -26,11 +26,14 @@ use crate::{blocking, inbox};
 pub const KIND: &str = "work";
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
 
-pub(super) fn settings_broken(cx: &App) -> bool {
-    let s = Settings::get(cx);
+pub(crate) fn settings_broken_in(s: &detached_core::settings::Settings) -> bool {
     s.file_problem().is_some()
         || s.invalid::<adapters::Config>(adapters::BLOCK)
         || s.invalid::<detached_core::council::marks::Council>(detached_core::council::marks::BLOCK)
+}
+
+pub(super) fn settings_broken(cx: &App) -> bool {
+    settings_broken_in(Settings::get(cx))
 }
 
 pub(super) fn policy(cx: &App) -> Result<CouncilStart, Stuck> {

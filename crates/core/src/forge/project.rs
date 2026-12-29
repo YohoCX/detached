@@ -1,14 +1,49 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::accounts::{self, RemoteUrl};
+use crate::capped::CapMap;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::settings::{Settings, kept};
 use crate::state::AppState;
 use crate::types::{Account, ForgeHosts, HostAccount, Project};
+
+const SSH_CAP: usize = 256;
+
+#[derive(Clone, PartialEq, Eq)]
+struct SshStamp {
+    ssh: PathBuf,
+    config: PathBuf,
+    meta: Option<(Option<SystemTime>, u64)>,
+}
+
+impl SshStamp {
+    fn read(ssh: PathBuf, env: &Env) -> Self {
+        let home = env
+            .vars
+            .iter()
+            .rev()
+            .find_map(|(k, v)| (k == "HOME").then(|| PathBuf::from(v)))
+            .or_else(crate::os::home_dir);
+        let config = home
+            .map(|h| h.join(".ssh").join("config"))
+            .unwrap_or_default();
+        let meta = (!config.as_os_str().is_empty())
+            .then(|| std::fs::metadata(&config).ok())
+            .flatten()
+            .map(|m| (m.modified().ok(), m.len()));
+        Self { ssh, config, meta }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SshCache {
+    stamp: Option<SshStamp>,
+    hosts: CapMap<String, String, SSH_CAP>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Remote {
@@ -51,8 +86,20 @@ impl Remote {
     }
 }
 
-fn ssh_host(env: &Env, host: &str) -> Option<String> {
+fn ssh_host(cache: Option<&super::Cache>, env: &Env, host: &str) -> Option<String> {
     let ssh = crate::env::which("ssh", &env.path)?;
+    let stamp = cache.map(|cache| {
+        let stamp = SshStamp::read(ssh.clone(), env);
+        let mut guard = cache.ssh.lock().unwrap();
+        if guard.stamp.as_ref() != Some(&stamp) {
+            guard.hosts.clear();
+            guard.stamp = Some(stamp.clone());
+        }
+        (stamp, guard.hosts.get(host).cloned())
+    });
+    if let Some((_, Some(found))) = &stamp {
+        return Some(found.clone());
+    }
     let mut cmd = Command::new(ssh);
     crate::os::group(&mut cmd)
         .args(["-G", "--", host])
@@ -64,14 +111,20 @@ fn ssh_host(env: &Env, host: &str) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&o.stdout);
     let h = text.lines().find_map(|l| l.strip_prefix("hostname "))?;
-    Some(h.trim().to_ascii_lowercase())
+    let resolved = h.trim().to_ascii_lowercase();
+    if let (Some(cache), Some((stamp, _))) = (cache, stamp) {
+        let mut guard = cache.ssh.lock().unwrap();
+        if guard.stamp.as_ref() == Some(&stamp) {
+            guard.hosts.insert(host.to_owned(), resolved.clone());
+        }
+    }
+    Some(resolved)
 }
 
-/// A remote URL as the forge sees it: ssh aliases resolved, `ssh.github.com` as `github.com`.
-pub fn resolve_url(env: &Env, url: &str) -> Option<RemoteUrl> {
+fn resolve_url_cached(cache: Option<&super::Cache>, env: &Env, url: &str) -> Option<RemoteUrl> {
     let mut u = accounts::parse_remote(url)?;
     if u.ssh
-        && let Some(h) = ssh_host(env, &u.host)
+        && let Some(h) = ssh_host(cache, env, &u.host)
     {
         u.host = h;
     }
@@ -79,6 +132,11 @@ pub fn resolve_url(env: &Env, url: &str) -> Option<RemoteUrl> {
         u.host = "github.com".into();
     }
     Some(u)
+}
+
+/// A remote URL as the forge sees it: ssh aliases resolved, `ssh.github.com` as `github.com`.
+pub fn resolve_url(env: &Env, url: &str) -> Option<RemoteUrl> {
+    resolve_url_cached(None, env, url)
 }
 
 /// The repo's forge account for the host, else the only fitting one, else the repo's git
@@ -120,7 +178,7 @@ fn with_accounts(state: &AppState, repo: &Path, all: Vec<(String, String)>) -> R
             continue;
         }
         seen.push(name.clone());
-        if let Some(url) = resolve_url(&env, &url) {
+        if let Some(url) = resolve_url_cached(Some(&state.forge), &env, &url) {
             let (account, ambiguous) = account(&settings, &accounts, key, &url);
             v.push(Remote {
                 name,
@@ -256,5 +314,74 @@ pub(super) fn source_ref(env: &Env, repo: &Path, reference: &str) -> Result<Opti
     match follows {
         Some(at) if push.sha.is_none() => known(env, repo, at).map(Some),
         _ => Ok(Some(push)),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn ssh_host_is_cached_until_ssh_config_changes() {
+        let sb = Sandbox::new();
+        let bin = sb.path("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let count_file = sb.path("ssh.count");
+        let ssh = bin.join("ssh");
+        let script = format!(
+            "#!/bin/sh\nprintf 'x\\n' >> '{}'\nprintf 'hostname forge.example.com\\n'\n",
+            count_file.display()
+        );
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        {
+            let mut env = sb.state.env.write().unwrap();
+            env.path = format!("{}:{}", bin.display(), env.path);
+        }
+
+        let repo = sb.path("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        sb.git(&repo, &["init", "-q"]);
+        sb.git(
+            &repo,
+            &["remote", "add", "origin", "git@alias:group/app.git"],
+        );
+
+        let runs = || {
+            std::fs::read_to_string(&count_file)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+
+        let first = hosts(&sb.state, &repo).unwrap();
+        assert_eq!(first.hosts[0].host, "forge.example.com");
+        assert_eq!(runs(), 1);
+        let second = hosts(&sb.state, &repo).unwrap();
+        assert_eq!(second.hosts[0].host, "forge.example.com");
+        assert_eq!(runs(), 1);
+
+        let config = sb.path("home/.ssh/config");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "Host alias\n  HostName forge.example.com\n").unwrap();
+        hosts(&sb.state, &repo).unwrap();
+        assert_eq!(runs(), 2);
+        hosts(&sb.state, &repo).unwrap();
+        assert_eq!(runs(), 2);
+
+        std::fs::write(
+            &config,
+            "Host alias\n  HostName forge.example.com\n  User git\n",
+        )
+        .unwrap();
+        hosts(&sb.state, &repo).unwrap();
+        assert_eq!(runs(), 3);
+
+        std::fs::remove_file(&config).unwrap();
+        hosts(&sb.state, &repo).unwrap();
+        assert_eq!(runs(), 4);
     }
 }

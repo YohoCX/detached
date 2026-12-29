@@ -636,3 +636,68 @@ fn gone_folder_chat_does_not_open_in_another_mission_switched_to_meanwhile() {
         web_id
     );
 }
+
+#[test]
+fn a_late_new_chat_leaves_what_one_types_and_settings_alone() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let wait_host = |me: &mut Person, want: usize| {
+        me.over_there(|host| {
+            let cx = host.cx.clone();
+            host.comes_to("the host did not open the chat", |_| {
+                cx.read(|cx| {
+                    let scope = kernel::workspace::Workspace::get(cx).scope().id();
+                    kernel::chat::all(scope, cx).count() >= want
+                })
+            });
+        });
+        common::settle(&me.cx);
+    };
+    chats(me, "First\nfake: say First answer");
+    me.hears("First answer");
+
+    me.news_is_late();
+    me.press_by("/", "More");
+    me.press("New chat");
+    me.press_field("Message");
+    me.types("hello");
+    wait_host(me, 2);
+    me.news_comes();
+    me.sees("New chat");
+    me.sees("First answer");
+    me.types(" world");
+    me.finds_written("hello world");
+
+    me.goes_to("New chat");
+    me.sees("What should we work on");
+    me.says("Second\nfake: say Second answer");
+    me.hears("Second answer");
+
+    me.news_is_late();
+    me.press_by("/", "More");
+    me.press("New chat");
+    me.key("secondary-,");
+    me.sees("Appearance");
+    me.key("/");
+    wait_host(me, 3);
+    me.news_comes();
+    me.stands_still();
+    me.types("keys");
+    me.finds_written("keys");
+    me.key("escape");
+    me.key("escape");
+    me.sees("New chat");
+
+    me.goes_to("New chat");
+    me.sees("What should we work on");
+    me.says("Third\nfake: say Third answer");
+    me.hears("Third answer");
+
+    me.news_is_late();
+    me.press_by("/", "More");
+    me.press("New chat");
+    wait_host(me, 4);
+    me.news_comes();
+    me.sees("What should we work on");
+    me.types("fresh");
+    me.finds_written("fresh");
+}

@@ -52,6 +52,15 @@ impl Plan {
             ..Self::default()
         }
     }
+
+    pub(super) fn set_seen(&mut self, seen: bool, cx: &mut App) {
+        if !seen {
+            self.waits = None;
+        }
+        if let Some((_, plan)) = &mut self.asked {
+            plan.hold(seen, cx);
+        }
+    }
 }
 
 impl Field {
@@ -95,6 +104,10 @@ impl Field {
     /// Asks what a start would make now, once the typing rests.
     pub(super) fn replan(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        if !self.seen {
+            self.plan.waits = None;
+            return;
+        }
         let start = self.beginning(String::new(), cx);
         if start.repos.is_empty() || self.older(cx) {
             (self.plan.asked, self.plan.waits) = (None, None);

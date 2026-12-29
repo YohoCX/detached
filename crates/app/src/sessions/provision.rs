@@ -294,22 +294,25 @@ pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window,
     let scope = Workspace::get(cx).scope().clone();
     let run = RunWorkset::Change {
         id: set.id.clone(),
-        repos,
+        repos: repos.clone(),
         action: Change::Provision(None),
     };
     let task = scope.run_workset(cx, again(&set.id), run);
     crate::spawn_window(window, cx, async move |cx| {
         let ran = task.await;
         _ = cx.update(|window, cx| match ran {
-            Ok(WorksetRun {
-                set,
-                error: Some(e),
-                ..
-            }) => match Workspace::get(cx).scope().id() == scope.id() {
-                true => recover(scope, set, window, cx),
-                false => tell_trees(&set.name, Some(e), cx),
-            },
-            Ok(_) => {}
+            Ok(run) => {
+                let left = |m: &Member| repos.contains(&m.repo) && m.stage != Stage::Ready;
+                if run.error.is_none() && (run.stopped || !run.set.members.iter().any(left)) {
+                    return;
+                }
+                match run.error {
+                    Some(e) if Workspace::get(cx).scope().id() != scope.id() => {
+                        tell_trees(&run.set.name, Some(e), cx);
+                    }
+                    _ => recover(scope, run.set, window, cx),
+                }
+            }
             Err(e) => kernel::activity::say(e.to_string(), true, cx),
         });
     })
