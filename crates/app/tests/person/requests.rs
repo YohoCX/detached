@@ -660,3 +660,110 @@ fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() 
     asks(me);
     me.finds_written("Keep these words");
 }
+
+everywhere!(
+    all_repos_scope_in_a_single_repo_mission_shows_its_repository,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            topic.open_mr(sb, 0, 7, &[("lint", Status::Success)]);
+            crate::common::pushed(sb, "web");
+            of = Some(topic);
+        });
+        let _server = of;
+        let pick_all = |me: &mut Person| {
+            let current = me.until("no repository picker", |look| {
+                ["api", "web"].into_iter().find(|r| look.buttons(r) > 0)
+            });
+            me.press(current);
+            me.press_item("All repos");
+            me.sees("All repos");
+        };
+        me.goes_to("More");
+        for page in ["Merge requests", "Pipelines"] {
+            me.goes_to(page);
+            pick_all(me);
+        }
+
+        me.goes_to("Retry payments");
+        me.sees("1 file");
+
+        for page in ["Pipelines", "Merge requests"] {
+            me.goes_to(page);
+            me.sees("Refresh");
+            me.sees_no("All repos");
+            me.press_by("Refresh", "api");
+            let look = me.stands_still();
+            let checked: Vec<_> = look
+                .things
+                .iter()
+                .filter(|e| {
+                    e.role() == Some(gpui_kit::Role::MenuItemCheckBox) && e.checked() == Some(true)
+                })
+                .filter_map(|e| e.label())
+                .collect();
+            assert_eq!(checked, ["api"], "on {page}{}", look.describe());
+            let mission = look.times("Mission repos");
+            assert_eq!(mission, 0, "on {page}{}", look.describe());
+            me.key("escape");
+        }
+
+        me.press_by("Refresh", "All");
+        me.sees("All repos");
+        me.press_by("Refresh", "All");
+        me.sees_no("All repos");
+    }
+);
+
+#[test]
+fn non_current_repo_opens_existing_mr_and_closing_window_still_finishes_creation() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let mut topic = topic(sb, &["api", "web"]);
+        topic.open_mr(sb, 1, 88, &[]);
+        let other = detached_core::api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        let docs = sb.clone_pair("docs");
+        detached_core::api::add_folder(&sb.state, Some(other), docs.display().to_string()).unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.sees("!88");
+    me.goes_to("Retry payments");
+    me.sees("2 repositories, 2 files");
+    me.orders("Create merge request…");
+    me.press_line("web");
+    me.sees("Approve");
+
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    me.goes_to_the_window_of("Default");
+    me.press_tab("Mission");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    me.types("Ship after close");
+    let draft_key = me.cx.read(|cx| {
+        kernel::workspace::Workspace::get(cx)
+            .scope()
+            .id()
+            .ui_key("mission.request", &[&topic.set.id])
+    });
+    assert!(
+        me.cx
+            .read(|cx| kernel::ui_state::value(&draft_key, cx).is_some())
+    );
+    topic.forge.holds(Some("/merge_requests"));
+    me.press("Create");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Other");
+    topic.forge.holds(None);
+    me.sees("Merge request !1 created");
+    assert!(
+        me.cx
+            .read(|cx| kernel::ui_state::value(&draft_key, cx).is_none()),
+        "draft stayed after closed-window MR creation"
+    );
+}

@@ -117,23 +117,17 @@ pub fn download(
     // Up to 0.11.3 it lay there; one of today may belong to a Detached that runs.
     let _ = clear(&env::temp_dir(), Duration::from_secs(24 * 60 * 60));
     let mut file = tempfile::Builder::new().prefix(PACKAGE).tempfile_in(dir)?;
-    let mut response = call(&release.url)?;
-    let total = response.body().content_length();
-    let mut body = response.body_mut().as_reader();
-    let (mut received, mut chunk) = (0, vec![0; 1 << 16]);
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        match body.read(&mut chunk).map_err(|e| fail(&release.url, &e))? {
-            0 => break,
-            n => {
-                file.write_all(&chunk[..n])?;
-                received += n as u64;
-                progress(Progress::Received(received, total));
-            }
-        }
-    }
+    let mut received = 0u64;
+    stream_sized(
+        &release.url,
+        || cancel.load(Ordering::Relaxed),
+        |chunk, total| {
+            file.write_all(chunk)?;
+            received += chunk.len() as u64;
+            progress(Progress::Received(received, total));
+            Ok(())
+        },
+    )?;
     progress(Progress::Verifying);
     file.rewind()?;
     verify_file(file.as_file_mut(), &release.signature, key)?;
@@ -187,11 +181,18 @@ pub(crate) fn fail(url: &str, e: &dyn std::fmt::Display) -> Error {
 }
 
 const MAX_MANIFEST: usize = 4 * 1024 * 1024;
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn call_with(url: &str, global: Duration) -> Result<ureq::http::Response<ureq::Body>> {
+fn call_with(
+    url: &str,
+    global: Option<Duration>,
+    io: Duration,
+) -> Result<ureq::http::Response<ureq::Body>> {
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(global))
-        .timeout_per_read(Some(Duration::from_secs(30)));
+        .timeout_global(global)
+        .timeout_connect(Some(io))
+        .timeout_recv_response(Some(io))
+        .timeout_per_read(Some(io));
     ureq::Agent::new_with_config(config.build())
         .get(url)
         .call()
@@ -199,12 +200,12 @@ fn call_with(url: &str, global: Duration) -> Result<ureq::http::Response<ureq::B
 }
 
 pub(crate) fn call(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
-    call_with(url, Duration::from_secs(600))
+    call_with(url, None, HTTP_TIMEOUT)
 }
 
 pub(crate) fn get(url: &str) -> Result<Vec<u8>> {
     let mut data = vec![];
-    call_with(url, Duration::from_secs(30))?
+    call_with(url, Some(HTTP_TIMEOUT), HTTP_TIMEOUT)?
         .body_mut()
         .as_reader()
         .take(MAX_MANIFEST as u64 + 1)
@@ -223,10 +224,18 @@ pub(crate) fn stream(
     cancelled: impl Fn() -> bool,
     mut on_chunk: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
+    stream_sized(url, cancelled, |chunk, _| on_chunk(chunk))
+}
+
+fn stream_sized(
+    url: &str,
+    cancelled: impl Fn() -> bool,
+    mut on_chunk: impl FnMut(&[u8], Option<u64>) -> Result<()>,
+) -> Result<()> {
     if cancelled() {
         return Err(Error::Cancelled);
     }
-    let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>>>(4);
+    let (tx, rx) = mpsc::sync_channel::<Result<(Option<u64>, Vec<u8>)>>(4);
     let target = url.to_owned();
     thread::Builder::new()
         .name("http-download".into())
@@ -238,13 +247,14 @@ pub(crate) fn stream(
                     return;
                 }
             };
+            let total = response.body().content_length();
             let mut body = response.body_mut().as_reader();
             let mut buf = vec![0u8; 1 << 16];
             loop {
                 match body.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                        if tx.send(Ok((total, buf[..n].to_vec()))).is_err() {
                             break;
                         }
                     }
@@ -260,7 +270,7 @@ pub(crate) fn stream(
             return Err(Error::Cancelled);
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Ok(chunk)) => on_chunk(&chunk)?,
+            Ok(Ok((total, chunk))) => on_chunk(&chunk, total)?,
             Ok(Err(e)) => return Err(e),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),

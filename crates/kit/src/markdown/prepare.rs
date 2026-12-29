@@ -23,6 +23,8 @@ pub(super) struct Prepared {
     pub(super) codes: HashSet<String>,
     /// Diagrams written to their end.
     pub(super) diagrams: HashSet<String>,
+    /// Allowed image addresses referenced by the text.
+    pub(super) images: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -74,28 +76,10 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
             defs: vec![],
             codes: HashSet::new(),
             diagrams: HashSet::new(),
+            images: HashSet::new(),
         };
     };
-    let (mut code, mut blocks) = (vec![], vec![]);
-    visit(&root, &mut |n| {
-        if let Node::Code(_) | Node::InlineCode(_) = n
-            && let Some(p) = n.position()
-        {
-            let range = p.start.offset..p.end.offset;
-            if matches!(n, Node::Code(_)) {
-                blocks.push(range.clone());
-            }
-            code.push(range);
-        }
-    });
-    let dropped: Vec<_> = hidden(text, &code, &blocks).collect();
-    if !dropped.is_empty() {
-        let (mut visible, mut at) = (String::new(), 0);
-        for range in dropped {
-            visible.push_str(&text[at..range.start]);
-            at = range.end;
-        }
-        visible.push_str(&text[at..]);
+    if let Some(visible) = strip_hidden(&root, text) {
         return prepare(&visible, prep, split);
     }
     let mut defs_map = HashMap::new();
@@ -116,7 +100,7 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
     });
     let mut edits = vec![];
     let mut links = vec![];
-    let (mut codes, mut diagrams) = (HashSet::new(), HashSet::new());
+    let (mut codes, mut diagrams, mut images) = (HashSet::new(), HashSet::new(), HashSet::new());
     visit(&root, &mut |n| {
         match n {
             Node::Link(l) => links.push(l.url.clone()),
@@ -140,16 +124,20 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
             Node::Html(h) if prep.escape_html => {
                 edits.push((span, escape_html(&h.value)));
             }
+            Node::Html(h) => collect_html_images(&h.value, prep, &mut images),
             Node::Code(c) => {
                 if c.lang.as_deref() == Some("mermaid") && is_closed_fence(text, span) {
                     diagrams.insert(c.value.clone());
                 }
                 codes.insert(c.value.clone());
             }
-            Node::Image(i) => edits.extend(image_link(prep, &i.url, &i.alt, span)),
+            Node::Image(i) => {
+                edits.extend(image_link(prep, &i.url, &i.alt, span, &mut images));
+            }
             Node::ImageReference(r) => {
-                let url = defs_map.get(&r.identifier);
-                edits.extend(url.and_then(|url| image_link(prep, url, &r.alt, span)));
+                if let Some(url) = defs_map.get(&r.identifier) {
+                    edits.extend(image_link(prep, url, &r.alt, span, &mut images));
+                }
             }
             _ => {}
         }
@@ -184,7 +172,34 @@ pub(super) fn prepare(text: &str, prep: &Prep, split: bool) -> Prepared {
         defs,
         codes,
         diagrams,
+        images,
     }
+}
+
+fn strip_hidden(root: &Node, text: &str) -> Option<String> {
+    let (mut code, mut blocks) = (vec![], vec![]);
+    visit(root, &mut |n| {
+        if let Node::Code(_) | Node::InlineCode(_) = n
+            && let Some(p) = n.position()
+        {
+            let range = p.start.offset..p.end.offset;
+            if matches!(n, Node::Code(_)) {
+                blocks.push(range.clone());
+            }
+            code.push(range);
+        }
+    });
+    let dropped: Vec<_> = hidden(text, &code, &blocks).collect();
+    if dropped.is_empty() {
+        return None;
+    }
+    let (mut visible, mut at) = (String::new(), 0);
+    for range in dropped {
+        visible.push_str(&text[at..range.start]);
+        at = range.end;
+    }
+    visible.push_str(&text[at..]);
+    Some(visible)
 }
 
 pub(super) fn is_closed_fence(text: &str, span: Range<usize>) -> bool {
@@ -327,11 +342,13 @@ fn image_link(
     url: &str,
     alt: &str,
     span: Range<usize>,
+    images: &mut HashSet<String>,
 ) -> Option<(Range<usize>, String)> {
     if url.is_empty() {
         return Some((span, String::new()));
     }
     if prep.image(url).is_some() {
+        images.insert(url.to_owned());
         return None;
     }
     Some((span, link(alt, &prep.resolve(url))))
@@ -350,6 +367,26 @@ fn link(label: &str, href: &str) -> String {
         .collect();
     let href = href.replace('<', "%3C").replace('>', "%3E");
     format!("[{label}](<{href}>)")
+}
+
+fn collect_html_images(html: &str, prep: &Prep, out: &mut HashSet<String>) {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(start) = lower[from..].find("<img").map(|i| from + i) {
+        from = start + 4;
+        if !lower[from..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
+            continue;
+        }
+        let Some(end) = lower[start..].find('>').map(|i| start + i + 1) else {
+            break;
+        };
+        if let Some(src) = attr(&html[start..end], "src").filter(|s| !s.is_empty())
+            && prep.image(src).is_some()
+        {
+            out.insert(src.to_owned());
+        }
+        from = end;
+    }
 }
 
 /// Raw HTML as text, each `<img>` a link to its source.

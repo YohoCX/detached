@@ -301,7 +301,7 @@ fn forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr(cx: &mut Test
                 Interest::new(super::mrs(cx, scope.clone(), path, MrFilter::Open), cx),
                 Interest::new(super::mr(cx, scope.clone(), path, 1), cx),
                 Interest::new(
-                    super::pipelines(cx, scope.clone(), path, Some(1), false),
+                    super::pipelines(cx, scope.clone(), path, Some(1), false, None),
                     cx,
                 ),
             )
@@ -320,7 +320,14 @@ fn forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr(cx: &mut Test
         });
         let jobs = cx.update(|cx| {
             Interest::new(
-                super::jobs(cx, scope.clone(), path, &pipeline.project, pipeline.id),
+                super::jobs(
+                    cx,
+                    scope.clone(),
+                    path,
+                    &pipeline.project,
+                    pipeline.id,
+                    active(&pipeline.status),
+                ),
                 cx,
             )
         });
@@ -876,4 +883,139 @@ fn mr_detail_polls_every_5_s_while_running_and_every_minute_when_idle(cx: &mut T
         tick(cx, &held, &n, 10) > 0,
         "idle MR still polls every minute"
     );
+}
+
+#[gpui::test]
+fn pipeline_jobs_poll_only_while_active_and_held(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let repo = sb.path("repos/app");
+    std::fs::create_dir_all(&repo).unwrap();
+    sb.git(&repo, &["init", "-q"]);
+    sb.commit(&repo, "f", "x\n", "initial");
+    let origin = format!("{}/group/app.git", forge.gitlab());
+    sb.git(&repo, &["remote", "add", "origin", &origin]);
+    let sha = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let mut seed = Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Kind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![],
+            pipelines: vec![FakePipeline {
+                id: 20,
+                r#ref: "main".into(),
+                sha,
+                status: Status::Running,
+                jobs: vec![Job {
+                    id: 21,
+                    name: "build".into(),
+                    stage: "test".into(),
+                    status: Status::Running,
+                    log: String::new(),
+                    downstream: false,
+                }],
+                source: None,
+            }],
+            issues: vec![],
+            git: None,
+        }],
+    };
+    forge.reset(seed.clone());
+    api::save_account(
+        &sb.state,
+        AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: "GitLab".into(),
+            token: Some("gitlab-token".into()),
+        },
+    )
+    .unwrap();
+    let path = repo.to_str().unwrap().to_owned();
+    let folder = repo.parent().unwrap().display().to_string();
+    let Sandbox { dir: _dir, state } = sb;
+    state.add_folder(None, folder).unwrap();
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| Workspace::get(cx).current().is_some());
+    let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+    let project = types::Project {
+        host: forge
+            .gitlab()
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap()
+            .into(),
+        path: "group/app".into(),
+    };
+    let asks = || {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with("/pipelines/20/jobs"))
+            .count()
+    };
+
+    let res = cx.update(|cx| super::jobs(cx, scope.clone(), &path, &project, 20, true));
+    let mut held = cx.update(|cx| Interest::new(res.clone(), cx));
+    settle(cx, &held);
+    cx.run_until_parked();
+    assert_eq!(asks(), 1);
+    assert_eq!(
+        cx.read(|cx| held.read(cx).value.as_ref().unwrap()[0].jobs[0]
+            .status
+            .clone()),
+        PipelineStatus::Running
+    );
+
+    seed.projects[0].pipelines[0].jobs[0].status = Status::Success;
+    forge.reset(seed.clone());
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    settle(cx, &held);
+    assert_eq!(asks(), 0);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    settle(cx, &held);
+    assert_eq!(asks(), 1);
+    assert_eq!(
+        cx.read(|cx| held.read(cx).value.as_ref().unwrap()[0].jobs[0]
+            .status
+            .clone()),
+        PipelineStatus::Success
+    );
+
+    // Stopping the run cancels polling even past the 60 s idle interval.
+    cx.update(|cx| {
+        super::jobs(cx, scope.clone(), &path, &project, 20, false);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(65));
+    cx.run_until_parked();
+    settle(cx, &held);
+    assert_eq!(asks(), 1);
+
+    // Re-activating resumes polling; pausing the interest stops it.
+    cx.update(|cx| {
+        super::jobs(cx, scope.clone(), &path, &project, 20, true);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    settle(cx, &held);
+    assert_eq!(asks(), 2);
+    cx.update(|cx| held.hold(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(15));
+    cx.run_until_parked();
+    settle(cx, &held);
+    assert_eq!(asks(), 2);
+
+    drop((held, res));
+    cx.update(|_| {});
+    assert!(cx.read(|cx| super::loaded_jobs(cx, scope.id(), &path, &project, 20).is_none()));
 }

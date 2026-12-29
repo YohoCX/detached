@@ -89,17 +89,21 @@ fn ready<T: 'static + Send>(interest: &Interest<T>, cx: &App) -> Option<bool> {
 
 fn checks_of(runs: &[&Pipeline], jobs: &[Check]) -> Checks {
     let ended = |s: &PipelineStatus| !kforge::active(s);
+    let failed = || {
+        jobs.iter()
+            .find(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure)
+    };
     match kforge::worst(runs).map(|r| &r.status) {
         None | Some(PipelineStatus::Skipped) => Checks::None,
         Some(PipelineStatus::Failed) => {
-            let job = jobs
-                .iter()
-                .find(|c| c.job.status == PipelineStatus::Failed && !c.job.allow_failure);
-            Checks::Failed(job.map_or_else(|| "A check".into(), |c| c.job.name.clone()))
+            Checks::Failed(failed().map_or_else(|| "A check".into(), |c| c.job.name.clone()))
         }
-        Some(PipelineStatus::Running | PipelineStatus::Pending) => Checks::Running {
-            done: jobs.iter().filter(|c| ended(&c.job.status)).count(),
-            total: jobs.len(),
+        Some(PipelineStatus::Running | PipelineStatus::Pending) => match failed() {
+            Some(job) => Checks::Failed(job.job.name.clone()),
+            None => Checks::Running {
+                done: jobs.iter().filter(|c| ended(&c.job.status)).count(),
+                total: jobs.len(),
+            },
         },
         Some(status @ (PipelineStatus::Cancelled | PipelineStatus::Manual)) => {
             Checks::Stopped(status.clone())
@@ -389,27 +393,25 @@ impl RepoFacts {
                 mr: watch(kforge::current_mr(cx, scope.clone(), &self.path, &key), cx),
                 key,
             });
-            self.runs = None;
-            self.jobs.clear();
+            (self.runs, self.jobs) = (None, Vec::new());
         }
         self.remember(mission, cx);
         match &self.branch {
-            None => {
-                self.runs = None;
-                self.jobs.clear();
-            }
+            None => (self.runs, self.jobs) = (None, Vec::new()),
             Some(branch) => {
                 if let Some(mr) = branch.mr.loaded(cx) {
                     if mr.error.is_some() {
                         if mr.value.is_none() {
-                            self.runs = None;
-                            self.jobs.clear();
+                            (self.runs, self.jobs) = (None, Vec::new());
                         }
                     } else if let Some(mr) = mr.value.as_ref() {
-                        let open = mr.as_ref().filter(|mr| mr.state == MrState::Open);
-                        let of = open.map(|mr| mr.number);
+                        let of = mr
+                            .as_ref()
+                            .filter(|mr| mr.state == MrState::Open)
+                            .map(|mr| mr.number);
                         if self.runs.as_ref().is_none_or(|runs| runs.mr != of) {
-                            let list = kforge::pipelines(cx, scope.clone(), &self.path, of, false);
+                            let list =
+                                kforge::pipelines(cx, scope.clone(), &self.path, of, false, None);
                             self.runs = Some(Runs {
                                 mr: of,
                                 list: watch(list, cx),
@@ -426,7 +428,7 @@ impl RepoFacts {
         if self
             .runs
             .as_ref()
-            .is_some_and(|runs| ready(&runs.list, cx) != Some(true))
+            .is_some_and(|r| ready(&r.list, cx) != Some(true))
         {
             return;
         }
@@ -443,16 +445,20 @@ impl RepoFacts {
         let scope = Workspace::get(cx).scope().clone();
         let mut old = std::mem::take(&mut self.jobs);
         for run in runs {
+            let active = kforge::active(&run.status);
             let jobs = match old.iter().position(|(o, _)| o.id == run.id) {
                 Some(at) => {
-                    let (_, jobs) = old.swap_remove(at);
-                    jobs.refresh(cx);
+                    let (was, jobs) = old.swap_remove(at);
+                    if was.status != run.status {
+                        kforge::jobs(cx, scope.clone(), &self.path, &run.project, run.id, active);
+                        jobs.refresh(cx);
+                    }
                     jobs
                 }
-                None => {
-                    let jobs = kforge::jobs(cx, scope.clone(), &self.path, &run.project, run.id);
-                    watch(jobs, cx)
-                }
+                None => watch(
+                    kforge::jobs(cx, scope.clone(), &self.path, &run.project, run.id, active),
+                    cx,
+                ),
             };
             self.jobs.push((run, jobs));
         }
@@ -514,6 +520,20 @@ impl RepoFacts {
         kforge::last_runs(runs.and_then(|r| r.value.as_deref()).unwrap_or_default())
     }
 
+    fn jobs_known<'a>(&self, cx: &'a App) -> Known<'a, ()> {
+        self.jobs.iter().fold(Known::Is(&(), None), |acc, (_, j)| {
+            match (acc, j.known(cx)) {
+                (Known::Reading, _) | (_, Known::Reading) => Known::Reading,
+                (Known::Failed(why), _) | (_, Known::Failed(why)) => Known::Failed(why),
+                (Known::Is(_, a), Known::Is(_, b)) => Known::Is(&(), a.or(b)),
+            }
+        })
+    }
+
+    pub fn jobs_loaded(&self, cx: &App) -> bool {
+        !self.jobs.is_empty() && matches!(self.jobs_known(cx), Known::Is(..))
+    }
+
     /// What is known of the runs of its branch, or what keeps them from being read.
     pub fn runs_known<'a>(&self, cx: &'a App) -> Result<Known<'a, ()>, Setup> {
         let hosts = self.hosts.known(cx);
@@ -537,11 +557,21 @@ impl RepoFacts {
                 _ => Known::Reading,
             });
         };
-        Ok(match (branch.mr.known(cx), runs.list.known(cx)) {
-            (Known::Reading, _) | (_, Known::Reading) => Known::Reading,
-            (_, Known::Failed(why)) => Known::Failed(why),
-            (mr, Known::Is(_, why)) => Known::Is(&(), why.or(mr.error())),
-        })
+        Ok(
+            match (
+                branch.mr.known(cx),
+                runs.list.known(cx),
+                self.jobs_known(cx),
+            ) {
+                (Known::Reading, ..) | (_, Known::Reading, _) | (.., Known::Reading) => {
+                    Known::Reading
+                }
+                (_, Known::Failed(why), _) | (.., Known::Failed(why)) => Known::Failed(why),
+                (mr, Known::Is(_, why), Known::Is(_, jobs_why)) => {
+                    Known::Is(&(), why.or(jobs_why).or(mr.error()))
+                }
+            },
+        )
     }
 
     fn ahead(&self, cx: &App) -> u32 {
@@ -576,7 +606,7 @@ impl RepoFacts {
             return None;
         }
         let runs = self.runs.as_ref().filter(|r| r.mr == Some(mr.number))?;
-        if !ready(&runs.list, cx)? {
+        if !ready(&runs.list, cx)? || matches!(self.jobs_known(cx), Known::Failed(_)) {
             return Some(Pipe::Unknown);
         }
         Some(
@@ -613,11 +643,19 @@ impl RepoFacts {
             let approved = mr.approved_by.len() as u32;
             let held = mr.blocking.as_ref();
             let current = self.head_matches(mr, cx);
-            let mut checks = match self.runs.as_ref().map(|runs| runs.list.known(cx)) {
+            let mut checks = match (
+                self.runs.as_ref().map(|runs| runs.list.known(cx)),
+                self.jobs_known(cx),
+            ) {
                 _ if !current => Checks::Unread,
-                Some(Known::Reading) => Checks::Unread,
-                Some(Known::Failed(_)) => Checks::Unknown,
-                _ => checks_of(&self.last_runs(cx), &self.checks(cx)),
+                (Some(Known::Reading), _) => Checks::Unread,
+                (Some(Known::Failed(_)), _) | (_, Known::Failed(_)) => Checks::Unknown,
+                (_, jobs) => match checks_of(&self.last_runs(cx), &self.checks(cx)) {
+                    Checks::Failed(ref name) if name == "A check" && jobs.error().is_some() => {
+                        Checks::Unknown
+                    }
+                    other => other,
+                },
             };
             if gate_failed && !matches!(checks, Checks::Failed(_)) {
                 checks = Checks::Failed("Repository's check".into());
@@ -677,6 +715,9 @@ impl RepoFacts {
         if let Some(runs) = &self.runs {
             runs.list.refresh(cx);
         }
+        for (_, jobs) in &self.jobs {
+            jobs.refresh(cx);
+        }
     }
 
     fn hold(&mut self, seen: bool, all: bool, cx: &mut App) {
@@ -705,10 +746,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn checks_are_told_by_the_worst_of_the_last_runs() {
-        use PipelineStatus::*;
-        let run = |status| Pipeline {
+    fn run(status: PipelineStatus) -> Pipeline {
+        Pipeline {
             id: 1,
             workflow_id: None,
             project: Project {
@@ -725,7 +764,12 @@ mod tests {
             web_url: String::new(),
             cancellable: false,
             retryable: false,
-        };
+        }
+    }
+
+    #[test]
+    fn checks_are_told_by_the_worst_of_the_last_runs() {
+        use PipelineStatus::*;
         let (passed, runs, failed) = (run(Success), run(Running), run(Failed));
         assert_eq!(
             checks_of(&[&passed, &runs], &[]),
@@ -743,24 +787,6 @@ mod tests {
     #[test]
     fn cancelled_manual_and_skipped_checks_are_not_passed() {
         use PipelineStatus::*;
-        let run = |status| Pipeline {
-            id: 1,
-            workflow_id: None,
-            project: Project {
-                host: "forge.test".into(),
-                path: "team/api".into(),
-            },
-            status,
-            ref_: "topic".into(),
-            sha: "new".into(),
-            source: "push".into(),
-            created: 1,
-            started: None,
-            finished: None,
-            web_url: String::new(),
-            cancellable: false,
-            retryable: false,
-        };
         let (passed, cancelled, manual, skipped) =
             (run(Success), run(Cancelled), run(Manual), run(Skipped));
         assert_eq!(checks_of(&[&cancelled], &[]), Checks::Stopped(Cancelled));

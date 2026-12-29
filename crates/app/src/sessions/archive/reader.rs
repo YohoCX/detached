@@ -73,6 +73,7 @@ impl Archive {
 
     pub(super) fn read(&mut self, entry: Entry, cx: &mut Context<Self>) {
         self.wanted = None;
+        self.nav += 1;
         match reach(&entry.scope, cx) {
             Some(scope) if entry.state() != State::Deleted => {
                 self.read_mission(scope, &entry.line.id, cx);
@@ -105,6 +106,7 @@ impl Archive {
     pub(super) fn read_loose(&mut self, cx: &mut Context<Self>) {
         self.wanted = None;
         self.from_usage = false;
+        self.nav += 1;
         let scope = Workspace::get(cx).scope().clone();
         self.open = Some(Open {
             chats: Some(Chats::of_none(&scope, |_, _| {}, cx)),
@@ -179,6 +181,7 @@ impl Archive {
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wanted = None;
+        self.nav += 1;
         match &mut self.open {
             Some(open) if open.mission.is_none() && open.chats.is_some() && open.past.is_some() => {
                 open.past = None;

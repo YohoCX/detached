@@ -10,27 +10,25 @@ use crate::git::runner::{Kind, Opts, out, run};
 use crate::said::Refusal;
 use crate::types::CompareBase;
 
+pub const DEFAULT_BRANCHES: [&str; 3] = ["dev", "main", "master"];
+
 pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
     const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
-    const CANDIDATES: [&str; 6] = [
-        "refs/remotes/origin/dev",
-        "refs/remotes/origin/main",
-        "refs/remotes/origin/master",
-        "refs/heads/dev",
-        "refs/heads/main",
-        "refs/heads/master",
-    ];
-    let args = [
+    let candidates: Vec<String> = DEFAULT_BRANCHES
+        .into_iter()
+        .map(|b| format!("refs/remotes/origin/{b}"))
+        .chain(
+            DEFAULT_BRANCHES
+                .into_iter()
+                .map(|b| format!("refs/heads/{b}")),
+        )
+        .collect();
+    let mut args = vec![
         "for-each-ref",
         "--format=%(refname) %(objectname) %(symref)",
         ORIGIN_HEAD,
-        CANDIDATES[0],
-        CANDIDATES[1],
-        CANDIDATES[2],
-        CANDIDATES[3],
-        CANDIDATES[4],
-        CANDIDATES[5],
     ];
+    args.extend(candidates.iter().map(String::as_str));
     let text = out(env, repo, &args, Kind::Read)?;
     let mut found = Vec::new();
     for line in text.lines() {
@@ -47,10 +45,9 @@ pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
         }
         found.push(name);
     }
-    CANDIDATES
+    candidates
         .into_iter()
-        .find(|c| found.contains(c))
-        .map(String::from)
+        .find(|c| found.contains(&c.as_str()))
         .ok_or_else(|| Error::Other("no default branch found; type one to compare with".into()))
 }
 
@@ -122,8 +119,7 @@ pub fn with_target(env: &Env, repo: &Path, target: &str, began: &str) -> Result<
     with(env, repo, target, &bases)
 }
 
-/// HEAD against the nearest commit it shares with any of `bases`; the counts are by the first.
-fn with(env: &Env, repo: &Path, name: &str, bases: &[&str]) -> Result<CompareBase> {
+fn merge_base(env: &Env, repo: &Path, name: &str, bases: &[&str]) -> Result<String> {
     let args = [&["merge-base", "HEAD"], bases].concat();
     let found = run(env, repo, &args, Kind::Read, Opts::default())?;
     if found.code == 1 {
@@ -133,7 +129,18 @@ fn with(env: &Env, repo: &Path, name: &str, bases: &[&str]) -> Result<CompareBas
     if found.stderr.contains("Not a valid") {
         return Err(Error::Refused(Refusal::BadName(found.stderr)));
     }
-    let merge_base = found.ok()?.text().trim().to_string();
+    Ok(found.ok()?.text().trim().to_string())
+}
+
+/// Checks whether `base` resolves and shares a commit with HEAD.
+pub fn check_base(env: &Env, repo: &Path, base: &str) -> Result<()> {
+    let reference = arg(base)?;
+    merge_base(env, repo, base, &[reference]).map(drop)
+}
+
+/// HEAD against the nearest commit it shares with any of `bases`; the counts are by the first.
+fn with(env: &Env, repo: &Path, name: &str, bases: &[&str]) -> Result<CompareBase> {
+    let merge_base = merge_base(env, repo, name, bases)?;
     let range = format!("{}...HEAD", bases[0]);
     let counts = out(
         env,
@@ -369,5 +376,48 @@ mod tests {
         assert_eq!((c.base.as_str(), c.ahead, c.behind), ("origin/main", 2, 1));
         assert!(with_base(&env, &work, Some("-x")).is_err());
         assert!(with_base(&env, &work, Some("nope")).is_err());
+    }
+
+    #[test]
+    fn check_base_runs_only_merge_base_and_reports_invalid_or_unrelated_refs() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        sb.git(&work, &["tag", "v1"]);
+        sb.git(&work, &["switch", "-qc", "feature"]);
+        sb.commit(&work, "a", "1\n", "a");
+        let tree = sb.git(&work, &["rev-parse", "HEAD^{tree}"]);
+        let alone = sb.git(&work, &["commit-tree", &tree, "-m", "Alone"]);
+        sb.git(&work, &["tag", "alone", &alone]);
+
+        let trace = sb.path("git.trace");
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("GIT_TRACE".into(), trace.display().to_string()));
+        let env = sb.state.env();
+
+        check_base(&env, &work, "v1").unwrap();
+        let ran: Vec<String> = std::fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+            .collect();
+        assert_eq!(ran, ["git merge-base HEAD v1"]);
+
+        assert!(matches!(
+            check_base(&env, &work, "-x"),
+            Err(Error::Refused(Refusal::BadName(_)))
+        ));
+        assert!(matches!(
+            check_base(&env, &work, "nowhere"),
+            Err(Error::Refused(Refusal::BadName(_)))
+        ));
+        let err = check_base(&env, &work, "alone").unwrap_err().to_string();
+        assert!(
+            err.contains("alone has no commit in common with the work"),
+            "{err}"
+        );
     }
 }

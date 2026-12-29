@@ -7,6 +7,7 @@ mod sheets;
 use detached_core::error::{Error, Result};
 use detached_core::sessions::MAIN;
 use gpui_kit::{App, Entity, Task, Window};
+use kernel::activity::{Notice, ToastAction};
 use kernel::calls::{Machine, Scope, ScopeId};
 use kernel::own::own;
 use kernel::places as kplaces;
@@ -184,7 +185,7 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
         remote::retry_host(&host.id, cx);
     }
     kernel::activity::say(format!("Connecting to {}…", host.name), false, cx);
-    let handle = window.map(|w| w.window_handle());
+    let wait = window.map(|w| (w.window_handle(), window::Since::now(w, cx)));
     let host_name = host.name;
     let start_scope = Workspace::get(cx).scope().id().clone();
     let target_obs = target.clone();
@@ -194,9 +195,22 @@ fn open_target(target: ScopeId, landing: Landing, window: Option<&mut Window>, c
     let selection = cx.observe(&next, move |_, cx| match held.read(cx).state() {
         LinkState::Online => {
             own::<Selection>(cx).0.clear();
-            finish_remote(held.clone(), &target_obs, &landing, cx);
-            if let Some(win) = handle {
-                let _ = win.update(cx, |_, window, cx| apply_landing(&landing, window, cx));
+            remote::update_host_remote(held.clone(), cx);
+            if window::elsewhere(&target_obs, cx).is_some() {
+                open_target(target_obs.clone(), landing.clone(), None, cx);
+                return;
+            }
+            match wait.as_ref() {
+                Some((win, since)) => {
+                    _ = win.update(cx, |_, window, cx| {
+                        if since.here(window, cx) {
+                            open_target(target_obs.clone(), landing.clone(), Some(window), cx);
+                        } else {
+                            ready_notice(&target_obs, &host_name, &landing, cx);
+                        }
+                    });
+                }
+                None => open_target(target_obs.clone(), landing.clone(), None, cx),
             }
         }
         LinkState::Connecting | LinkState::Reconnecting => {
@@ -263,6 +277,29 @@ fn finish_remote(remote: Entity<Remote>, target: &ScopeId, landing: &Landing, cx
         }
         _ => {}
     }
+}
+
+fn ready_notice(target: &ScopeId, host: &str, landing: &Landing, cx: &mut App) {
+    let session = match landing {
+        Landing::Session(sid) => Some(sid.clone()),
+        _ => None,
+    };
+    let open = ToastAction::Place {
+        scope: target.clone(),
+        session,
+    };
+    let ws = workspace_name(&target.machine, &target.workspace, cx);
+    let title = match ws.is_empty() {
+        true => format!("{host} is ready"),
+        false => format!("{ws} on {host} is ready"),
+    };
+    let notice = Notice {
+        title,
+        action: Some(("Open".into(), open)),
+        duration_ms: Some(10_000),
+        ..Notice::default()
+    };
+    kernel::activity::notify(notice, cx);
 }
 
 fn apply_landing(landing: &Landing, window: &mut Window, cx: &mut App) {

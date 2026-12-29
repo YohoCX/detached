@@ -189,6 +189,10 @@ impl Agents {
         if seen.1 != self.saves {
             return self.load_with(true, cx);
         }
+        let config: Config = crate::core(cx)
+            .get_settings()
+            .block(BLOCK)
+            .unwrap_or_default();
         let was_loaded = std::mem::replace(&mut self.loaded, true);
         fn ready(c: Option<&CliInfo>) -> Option<&CliInfo> {
             c.filter(|c| c.version.is_some() && c.login != LoginStatus::LoggedOut)
@@ -196,6 +200,11 @@ impl Agents {
         for (row, (installed, cli, switched)) in self.rows.iter_mut().zip(rows) {
             if seen.0 == self.puts {
                 row.installed = installed;
+                if matches!(row.state, State::Failed(_))
+                    && (config.adapter(row.provider).is_none() || row.installed.current.is_some())
+                {
+                    row.state = State::Idle;
+                }
             }
             let was = std::mem::replace(&mut row.cli, cli);
             let now = ready(row.cli.as_ref());
@@ -297,6 +306,13 @@ impl Agents {
                     a.checking = false;
                     a.error = error.map(|e| e.to_string());
                     a.catalog = catalog.or(a.catalog.take());
+                    if ok && seen.0 == a.puts {
+                        for row in &mut a.rows {
+                            if matches!(row.state, State::Failed(_)) {
+                                row.state = State::Idle;
+                            }
+                        }
+                    }
                     if seen.1 != a.saves {
                         // An agent may be off since, and is not to be updated.
                         return a.load_with(true, cx);
@@ -375,7 +391,7 @@ impl Agents {
         crate::spawn_entity(cx, async move |this, cx| {
             let done = done.await;
             this.update(cx, |a, cx| {
-                a.puts += usize::from(done.is_ok());
+                a.puts += usize::from(!matches!(done, Err(Error::Cancelled)));
                 if let Some(row) = a.row_mut(id) {
                     row.install_op = None;
                     row.state = match done {

@@ -114,8 +114,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `default_base` tries `origin/HEAD`, then `dev`, `main`, `master` on origin, then local.
 - `save_text` serializes saves process-wide; a checked save compares the disk text's SHA-256 with
   the base and keeps CRLF and the final newline; mixed endings and an emptied text stay as given.
-- `log`: 7 to 40 hex characters filter by hash prefix before the 100 000-row cap; text or author
-  filters drop the graph.
+- `log`: 7 to 40 hex characters filter by hash prefix before the 100 000-row cap; text, author or
+  single-file (`--follow`) filters drop the graph.
 - Discovery stops at a `.git`, skips dot folders and `node_modules`; the first folder wins a repo.
 - `branches::delete_remote` is `git push <remote> --delete <name>` with a lease on what the last fetch saw;
   without `force` it names the commits that only that branch holds.

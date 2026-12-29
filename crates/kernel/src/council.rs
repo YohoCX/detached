@@ -761,10 +761,12 @@ mod scoping_tests {
             let list1 = crate::invalidate::RepoList {
                 repos: vec![detached_core::types::RepoInfo::at(real)],
                 aliases: HashMap::new(),
+                missing_excluded: HashSet::new(),
             };
             let list2 = crate::invalidate::RepoList {
                 repos: vec![detached_core::types::RepoInfo::at(link)],
                 aliases: HashMap::from([(link.to_owned(), real.to_owned())]),
+                missing_excluded: HashSet::new(),
             };
             crate::workspace::list(&ws1, list1, None, cx);
             crate::workspace::list(&ws2, list2, None, cx);

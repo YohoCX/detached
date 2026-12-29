@@ -104,7 +104,7 @@ impl Runs {
             let open = mr.as_ref().filter(|mr| mr.state == MrState::Open);
             let of = open.map(|mr| mr.number);
             if branch.runs.as_ref().is_none_or(|(n, _)| *n != of) {
-                let list = forge::pipelines(cx, scope.clone(), repo, of, false);
+                let list = forge::pipelines(cx, scope.clone(), repo, of, false, None);
                 branch.runs = Some((of, Interest::observe_view(list, false, Self::look, cx)));
             }
         }

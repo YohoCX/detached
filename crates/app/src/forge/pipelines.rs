@@ -83,7 +83,7 @@ pub struct Pipelines {
     branch_filter: BranchFilter,
     status_filter: StatusFilter,
     active_repos: Vec<String>,
-    feed_all: bool,
+    feed: BranchFilter,
     lists: HashMap<String, (Interest<Vec<Pipeline>>, Subscription)>,
     hosts: HashMap<String, Interest<PipelineHosts>>,
     subjects: HashMap<(String, String), Option<String>>,
@@ -128,6 +128,9 @@ impl Pipelines {
             cx.subscribe(&workspace, |this, _, e: &Event, cx| {
                 if let Event::Status(repo) = e {
                     this.retry_subjects(Some(repo), true, cx);
+                    if this.active_repos.contains(repo) {
+                        cx.notify();
+                    }
                 }
             }),
             cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
@@ -142,7 +145,7 @@ impl Pipelines {
             branch_filter: BranchFilter::Current,
             status_filter: StatusFilter::All,
             active_repos: vec![],
-            feed_all: false,
+            feed: BranchFilter::Current,
             lists: HashMap::new(),
             hosts: HashMap::new(),
             subjects: HashMap::new(),
@@ -259,15 +262,19 @@ impl Pipelines {
         };
         let scope_changed = scope.id() != self.scope.id();
         let repos_changed = active_repos != self.active_repos;
-        if (scope_changed || repos_changed || self.is_all())
+        if (scope_changed || repos_changed || active_repos.len() != 1)
             && matches!(self.branch_filter, BranchFilter::Branch(_))
         {
             self.branch_filter = BranchFilter::Current;
         }
-        let want_all = self.mr.is_none() && !matches!(self.branch_filter, BranchFilter::Current);
-        let all_changed = want_all != self.feed_all;
+        let want_feed = if self.mr.is_some() {
+            BranchFilter::Current
+        } else {
+            self.branch_filter.clone()
+        };
+        let feed_changed = want_feed != self.feed;
 
-        if !scope_changed && !repos_changed && !all_changed {
+        if !scope_changed && !repos_changed && !feed_changed {
             cx.notify();
             return;
         }
@@ -283,14 +290,14 @@ impl Pipelines {
             self.note = None;
             self.busy = false;
             self.act_seq += 1;
-        } else if all_changed {
+        } else if feed_changed {
             self.expanded.clear();
             self.jobs.clear();
         }
 
         self.scope = scope;
         self.active_repos = active_repos;
-        self.feed_all = want_all;
+        self.feed = want_feed;
 
         let active_set: HashSet<&str> = self.active_repos.iter().map(String::as_str).collect();
         if scope_changed {
@@ -306,9 +313,14 @@ impl Pipelines {
 
         self.reset_list();
         self.lists.clear();
+        let (all, branch) = match &self.feed {
+            BranchFilter::Current => (false, None),
+            BranchFilter::All => (true, None),
+            BranchFilter::Branch(branch) => (false, Some(branch.clone())),
+        };
         let repos = self.active_repos.clone();
         for repo in &repos {
-            let list = forge::pipelines(cx, self.scope.clone(), repo, self.mr, self.feed_all);
+            let list = forge::pipelines(cx, self.scope.clone(), repo, self.mr, all, branch.clone());
             let r = repo.clone();
             let sub = cx.observe(&list, move |this, list, cx| {
                 this.landed(&r, list, cx);
@@ -365,7 +377,11 @@ impl Pipelines {
                 let changed = *prev_status != p.status;
                 *prev_status = p.status.clone();
                 let retry = self.expanded.contains(&key) && jobs.read(cx).error.is_some();
-                if forge::active(&p.status) || changed || retry {
+                if changed {
+                    let active = forge::active(&p.status);
+                    forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id, active);
+                }
+                if changed || retry {
                     jobs.refresh(cx);
                 }
             }
@@ -396,7 +412,8 @@ impl Pipelines {
         for p in visible {
             let key = (repo.clone(), p.id);
             self.jobs.entry(key).or_insert_with(|| {
-                let jobs = forge::jobs(cx, self.scope.clone(), &repo, &p.project, p.id);
+                let active = forge::active(&p.status);
+                let jobs = forge::jobs(cx, self.scope.clone(), &repo, &p.project, p.id, active);
                 (
                     p.project.clone(),
                     p.status.clone(),
@@ -508,7 +525,8 @@ impl Pipelines {
         if !self.expanded.remove(&key) {
             self.expanded.insert(key.clone());
             self.jobs.entry(key).or_insert_with(|| {
-                let jobs = forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id);
+                let active = forge::active(&p.status);
+                let jobs = forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id, active);
                 (
                     p.project.clone(),
                     p.status.clone(),

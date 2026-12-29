@@ -1,16 +1,84 @@
 //! Where plugins come from: the signed catalog, Git, a folder.
 
-use detached_core::plugins::Scope;
-use detached_core::plugins::catalog::Entry;
+use std::path::Path;
+
+use detached_core::plugins::catalog::{Catalog, Entry};
+use detached_core::plugins::{Scope, State};
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, div, prelude::FluentBuilder,
+    AnyElement, AsyncApp, AsyncWindowContext, Context, IntoElement, ParentElement, SharedString,
+    div, prelude::FluentBuilder,
 };
+use kernel::activity::{Notice, ToastAction};
 use kernel::settings::Settings;
 use kit::Tone;
 use kit::controls::{button, segmented};
 use kit::patterns::{said, setting, settings};
 
 use super::{Change, Page};
+
+pub(super) fn git_name(url: &str, subdir: Option<&str>) -> String {
+    fn last(s: &str) -> Option<&str> {
+        s.trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+    }
+    subdir
+        .and_then(last)
+        .or_else(|| {
+            last(url)
+                .map(|s| s.strip_suffix(".git").unwrap_or(s))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Plugin")
+        .to_owned()
+}
+
+pub(super) fn catalog_name(catalog: Option<&Catalog>, id: &str) -> String {
+    catalog
+        .and_then(|c| c.plugins.iter().find(|e| e.id == id))
+        .map(|e| e.name.as_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(id)
+        .to_owned()
+}
+
+pub(super) fn folder_name(folder: Option<&Path>) -> String {
+    folder
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("Plugin")
+        .to_owned()
+}
+
+pub(super) fn installed(
+    name: Option<String>,
+    seen: bool,
+    waits: bool,
+    cx: &mut AsyncWindowContext,
+) {
+    let Some(name) = name else { return };
+    let cx: &mut AsyncApp = cx;
+    cx.update(|cx| {
+        if seen {
+            crate::settings::open(cx, "plugins");
+        } else if !waits {
+            let open = ToastAction::Open {
+                what: "plugins",
+                of: String::new(),
+            };
+            kernel::activity::notify(
+                Notice {
+                    title: format!("{name} is installed"),
+                    action: Some(("Open".into(), open)),
+                    ..Notice::default()
+                },
+                cx,
+            );
+        }
+    });
+}
 
 impl Page {
     pub(super) fn chosen_scope(&self) -> Scope {
@@ -125,8 +193,15 @@ impl Page {
             .about(line.join(". "))
             .map(|r| match (have, next) {
                 (Some(p), Some(next)) => {
+                    let (what, label) = match matches!(p.state, State::Broken(_)) {
+                        true => ("reinstall", "Install again"),
+                        false => ("update", "Update"),
+                    };
                     let change = Change::UpdateCatalog(p.clone(), next.version.clone());
-                    r.control(act("update", "Update", change).main())
+                    r.control(act(what, label, change).main())
+                }
+                (Some(p), None) if matches!(p.state, State::Broken(_)) => {
+                    r.control(said(id("status"), "Broken", Tone::Bad))
                 }
                 (Some(_), None) => r.control(said(id("status"), "Installed", Tone::Dim)),
                 (None, _) if entry.themes_only && into != Scope::Global => {

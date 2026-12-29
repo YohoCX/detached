@@ -512,7 +512,8 @@ impl PluginFile {
         self.running = true;
         self.asked = mark.clone();
         self.side.shows_result = true;
-        self.pane.update(cx, |p, cx| p.start(mark.clone(), cx));
+        let env = self.wants_env.then(|| self.selected_env.clone()).flatten();
+        self.pane.update(cx, |p, cx| p.start(mark.clone(), env, cx));
         self.poll_waiting(file.scope.clone(), plugin.id.clone(), cx);
         let editor = self.editor.read(cx);
         let run = Run {

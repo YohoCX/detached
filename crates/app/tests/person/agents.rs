@@ -539,3 +539,94 @@ everywhere!(
         me.sees("Went on with Codex");
     }
 );
+
+#[test]
+fn a_failed_adapter_download_keeps_version_and_login_and_clears_on_check_again() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        common::codex(sb);
+        let codex_cli = detached_core::testutil::codex::fake().display().to_string();
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| {
+                c.cli.insert(CODEX.id.into(), codex_cli);
+            })
+            .unwrap();
+    });
+    let shop = Fixture::new();
+    let (url, key) = (shop.url(), shop.key.clone());
+    me.cx
+        .update(|_, cx| Agents::global(cx).update(cx, |a, _| (a.url, a.key) = (url, key)));
+    let codex = CODEX.adapter().unwrap();
+    let mut fresh = shop.entry(codex, "2.7.0");
+    fresh.published = adapters::today();
+    shop.publish(1, &[fresh]);
+    shop.server
+        .put(&format!("/{codex}-2.7.0.tar.gz"), b"bad".to_vec());
+
+    me.opens_settings("Agents", "Installed agents");
+    me.sees("0.166.0 · Logged in");
+    me.press("Check for updates");
+    me.press("Update");
+    me.sees("wrong size");
+    me.sees("0.166.0 · Logged in");
+
+    me.press_by("Use Codex", "Details");
+    me.press("Check again");
+    me.sees_no("wrong size");
+    me.sees("0.166.0 · Logged in");
+}
+
+#[test]
+fn closing_settings_stops_agent_login_console_and_late_launch_does_not_steal_focus() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.hears("Payments wait");
+    std::fs::write(me.sb.path("claude/fake-logged-out"), "").unwrap();
+    let host_ptys = |me: &mut Person, count: usize, why: &str| {
+        me.over_there(|host| {
+            let cx = host.cx.clone();
+            host.comes_to(why, |_| {
+                cx.read(|cx| {
+                    let scope = kernel::workspace::Workspace::get(cx).scope().id();
+                    kernel::pty::shells(scope, cx).unwrap_or_default().len() == count
+                })
+            });
+        });
+    };
+
+    me.opens_settings("Agents", "Installed agents");
+    me.sees("Not logged in");
+    me.press("Log in");
+    me.sees("Close");
+    host_ptys(me, 1, "host login console PTY did not open");
+    me.press("Back");
+    host_ptys(
+        me,
+        0,
+        "host login console PTY stayed open after closing Settings",
+    );
+
+    let rings = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let seen = rings.clone();
+    me.over_there(|host| {
+        host.stands_still();
+        host.cx.update(|_, cx| {
+            cx.observe_global::<kernel::pty::Shells>(move |_| seen.set(seen.get() + 1))
+                .detach();
+        });
+    });
+
+    me.opens_settings("Agents", "Installed agents");
+    me.sees("Not logged in");
+    me.stands_still();
+    let held = me.work_waits();
+    me.press("Log in");
+    me.press("Back");
+    me.press_field("Message");
+    me.types("still ");
+    drop(held);
+    me.comes_to("late remote login did not run on host", |_| rings.get() > 0);
+    host_ptys(me, 0, "late remote login PTY leaked after closing Settings");
+    me.stands_still();
+    me.types("in chat");
+    me.finds_written("still in chat");
+}

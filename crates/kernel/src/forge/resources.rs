@@ -7,7 +7,7 @@ use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
 use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope, ScopeId};
-use crate::resource::{self, On, Policy, Resource};
+use crate::resource::{self, On, Policy, Resource, When};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Listed {
@@ -53,24 +53,7 @@ pub fn active(s: &PipelineStatus) -> bool {
     matches!(s, PipelineStatus::Pending | PipelineStatus::Running)
 }
 
-/// The runs a branch stands by: the newest of each workflow at the newest commit.
-pub fn last_runs(runs: &[Pipeline]) -> Vec<&Pipeline> {
-    let newest = runs.iter().max_by_key(|p| (p.created, p.id));
-    let mut last: Vec<&Pipeline> = Vec::new();
-    for run in runs
-        .iter()
-        .filter(|p| Some(&p.sha) == newest.map(|n| &n.sha))
-    {
-        let same =
-            |p: &&mut &Pipeline| p.workflow_id == run.workflow_id && p.project == run.project;
-        match last.iter_mut().find(same) {
-            Some(old) if (run.created, run.id) > (old.created, old.id) => *old = run,
-            Some(_) => {}
-            None => last.push(run),
-        }
-    }
-    last
-}
+pub use detached_core::forge::last_runs;
 
 /// Orders runs by what a person has to know first: one that failed, then one that still runs.
 pub fn urgency(run: &Pipeline) -> impl Ord + use<> {
@@ -197,9 +180,14 @@ pub fn pipelines(
     repo: &str,
     mr: Option<u64>,
     all: bool,
+    branch: Option<String>,
 ) -> Entity<Resource<Vec<Pipeline>>> {
-    let all = mr.is_none() && all;
-    let key = format!("pipelines\0{repo}\0{mr:?}\0{all}");
+    let branch = mr.is_none().then_some(branch).flatten();
+    let all = mr.is_none() && (all || branch.is_some());
+    let key = match &branch {
+        Some(branch) => format!("pipelines\0{repo}\0branch\0{branch}"),
+        None => format!("pipelines\0{repo}\0{mr:?}\0{all}"),
+    };
     let mut on = vec![On::MrRemote(repo.into()), On::Pipelines(repo.into())];
     if mr.is_none() && !all {
         on.push(On::Head(repo.into()));
@@ -209,7 +197,11 @@ pub fn pipelines(
         scope.forge_read(
             cx,
             repo.clone(),
-            ForgeRead::Pipelines { mr, all },
+            ForgeRead::Pipelines {
+                mr,
+                all,
+                branch: branch.clone(),
+            },
             |view| match view {
                 ForgeView::Pipelines(list) => Some(list),
                 _ => None,
@@ -265,25 +257,43 @@ pub fn default_branch(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource
     })
 }
 
+fn jobs_key(repo: &str, project: &Project, pipeline: u64) -> String {
+    format!(
+        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
+        project.host, project.path
+    )
+}
+
+pub fn loaded_jobs(
+    cx: &App,
+    scope: &ScopeId,
+    repo: &str,
+    project: &Project,
+    pipeline: u64,
+) -> Option<Entity<Resource<Vec<Stage>>>> {
+    resource::find_named(cx, scope, &jobs_key(repo, project, pipeline))
+}
+
 pub fn jobs(
     cx: &mut App,
     scope: Scope,
     repo: &str,
     project: &Project,
     pipeline: u64,
+    active: bool,
 ) -> Entity<Resource<Vec<Stage>>> {
-    let key = format!(
-        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
-        project.host, project.path
-    );
+    let key = jobs_key(repo, project, pipeline);
     let (repo, project) = (repo.to_string(), project.clone());
+    let poll = active.then_some((Duration::from_secs(5), (|_| true) as When<Vec<Stage>>));
     let policy = Policy {
         fresh_for: None,
-        poll: None,
+        poll,
     };
-    resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
+    let res = resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
         scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
-    })
+    });
+    res.update(cx, |r, cx| r.set_poll(poll, cx));
+    res
 }
 
 #[cfg(test)]
@@ -306,22 +316,30 @@ mod tests {
         cx.update(|_| {});
         assert!(mr_weak.upgrade().is_none());
 
-        let mr_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, Some(7), false));
+        let mr_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, Some(7), false, None));
         let mr_pipe_weak = mr_pipe.downgrade();
         let mr_pipe_held = cx.update(|cx| Interest::new(mr_pipe, cx));
         drop(mr_pipe_held);
         cx.update(|_| {});
         assert!(mr_pipe_weak.upgrade().is_none());
 
-        let all_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, true));
+        let all_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, true, None));
         let all_pipe_weak = all_pipe.downgrade();
         let all_pipe_held = cx.update(|cx| Interest::new(all_pipe, cx));
         drop(all_pipe_held);
         cx.update(|_| {});
         assert!(all_pipe_weak.upgrade().is_none());
 
+        let named_pipe =
+            cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false, Some("main".into())));
+        let named_pipe_weak = named_pipe.downgrade();
+        let named_pipe_held = cx.update(|cx| Interest::new(named_pipe, cx));
+        drop(named_pipe_held);
+        cx.update(|_| {});
+        assert!(named_pipe_weak.upgrade().is_none());
+
         // Active-branch pipelines stay retained so `loaded_pipelines_in` can read them without an active view.
-        let branch_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false));
+        let branch_pipe = cx.update(|cx| pipelines(cx, scope.clone(), repo, None, false, None));
         let branch_held = cx.update(|cx| Interest::new(branch_pipe, cx));
         drop(branch_held);
         cx.update(|_| {});

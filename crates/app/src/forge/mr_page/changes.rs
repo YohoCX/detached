@@ -446,6 +446,7 @@ mod tests {
                 outdated,
             }),
             notes: vec![],
+            more: false,
         };
         let renamed = change("src/new.ts", Some("src/old.ts"));
         let on = [

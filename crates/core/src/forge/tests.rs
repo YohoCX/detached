@@ -813,17 +813,19 @@ fn merged_and_closed_mrs_are_fetched_once_open_ones_every_time() {
 #[test]
 fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_project() {
     let fork = "/gitlab/api/v4/projects/me%2Fapp";
-    let routes = vec![get(
-        &format!("{fork}/pipelines"),
-        json!([{"id": 5, "iid": 1, "project_id": 8, "sha": "bbb", "ref": "feature", "status": "failed",
-                "source": "push", "created_at": T0, "updated_at": "2026-10-01T10:02:00Z", "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
-    )];
+    let routes = vec![
+        get(
+            &format!("{fork}/pipelines"),
+            json!([{"id": 5, "iid": 1, "project_id": 8, "sha": "bbb", "ref": "feature", "status": "failed",
+                    "source": "push", "created_at": T0, "updated_at": "2026-10-01T10:02:00Z", "web_url": "{base}/gitlab/me/app/-/pipelines/5"}]),
+        ),
+        get(&format!("{GL}/pipelines"), json!([])),
+    ];
     let t = forked(false, routes);
-    let sha = t.sb.git(&t.repo, &["rev-parse", "HEAD"]);
-    let ps = list_pipelines(&t.sb.state, &t.repo, false).unwrap();
+    let ps = list_pipelines(&t.sb.state, &t.repo, false, None).unwrap();
     assert_eq!(
         t.fake.reqs()[0].path,
-        format!("{fork}/pipelines?per_page=20&ref=feature&sha={sha}")
+        format!("{fork}/pipelines?per_page=20&ref=feature")
     );
     let p = &ps[0];
     assert_eq!(p.project, t.project("me/app"));
@@ -835,10 +837,28 @@ fn branch_pipelines_come_from_the_source_project_and_actions_use_the_pipelines_p
         p.finished.zip(p.started).map(|(end, from)| end - from),
         Some(120)
     );
-    list_pipelines(&t.sb.state, &t.repo, true).unwrap();
+    list_pipelines(&t.sb.state, &t.repo, true, None).unwrap();
     assert_eq!(
         t.fake.reqs()[1].path,
         format!("{fork}/pipelines?per_page=20")
+    );
+    list_pipelines(&t.sb.state, &t.repo, false, Some("main")).unwrap();
+    assert_eq!(
+        t.fake.reqs()[2].path,
+        format!("{GL}/pipelines?per_page=20&ref=main")
+    );
+    t.sb.git(&t.repo, &["switch", "-qc", "local-only"]);
+    let before = t.fake.reqs().len();
+    assert!(
+        list_pipelines(&t.sb.state, &t.repo, false, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(t.fake.reqs().len(), before);
+    list_pipelines(&t.sb.state, &t.repo, true, None).unwrap();
+    assert_eq!(
+        t.fake.reqs()[before].path,
+        format!("{GL}/pipelines?per_page=20")
     );
     let (s, r) = (&t.sb.state, &t.repo);
     pipeline_action(s, r, &p.project, p.id, PipelineAction::Retry).unwrap();
@@ -1486,7 +1506,8 @@ fn github_threads_from_graphql_comments_and_reviews() {
     let comment = |id: u64, at: &str| json!([{"id": id, "node_id": format!("IC_{id}"), "body": "Nice", "user": {"login": "carol"}, "created_at": at}]);
     let comments = format!("GET {GH}/issues/1/comments?per_page=100");
     let next = format!("<{{base}}{}&page=2>; rel=\"next\"", &comments[4..]);
-    let t1 = thread("PRRT_1", json!(3), "RIGHT", false, 101, 2);
+    let mut t1 = thread("PRRT_1", json!(3), "RIGHT", false, 101, 2);
+    t1["comments"]["pageInfo"] = json!({"hasNextPage": true});
     let t2 = thread("PRRT_2", Value::Null, "LEFT", true, 201, 4);
     let mut whole = thread("PRRT_3", Value::Null, "RIGHT", false, 301, 5);
     whole["originalLine"] = Value::Null;
@@ -1546,6 +1567,8 @@ fn github_threads_from_graphql_comments_and_reviews() {
     assert_eq!(a.position, Some(at(DiffSide::New, 3, false)));
     assert_eq!(b.position, Some(at(DiffSide::Old, 5, true)));
     assert!(b.resolved);
+    assert!(a.more && !b.more && !c.more && !r.more);
+    assert!(to_value(b).unwrap().get("more").is_none());
 }
 
 #[test]
@@ -2216,7 +2239,7 @@ fn remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path() {
         ..acc("h", "https://github.com")
     };
     let project = |url: &str, a: &Account| {
-        let url = resolve_url(&env, url).unwrap();
+        let url = resolve_url(None, &env, url).unwrap();
         let r = project::Remote {
             name: "origin".into(),
             url,
@@ -2252,10 +2275,10 @@ fn remote_urls_resolve_ssh_aliases_and_strip_the_base_sub_path() {
         at("github.com", "owner/app")
     );
     assert_eq!(
-        resolve_url(&env, "work:group/app.git").unwrap().host,
+        resolve_url(None, &env, "work:group/app.git").unwrap().host,
         "git.example.com"
     );
-    assert!(resolve_url(&env, "/local/path").is_none());
+    assert!(resolve_url(None, &env, "/local/path").is_none());
     let none = project::Remote {
         name: "o".into(),
         url: parse_remote("https://x.example/a/b").unwrap(),
@@ -2280,7 +2303,7 @@ fn a_stalled_ssh_config_lookup_falls_back_to_the_remote_host() {
         ..Default::default()
     };
     let started = Instant::now();
-    let resolved = super::project::resolve_url(&env, "git@alias:org/repo.git").unwrap();
+    let resolved = super::project::resolve_url(None, &env, "git@alias:org/repo.git").unwrap();
     assert_eq!(resolved.host, "alias");
     assert!(started.elapsed() < crate::testutil::scaled(Duration::from_secs(10)));
 }
@@ -2843,4 +2866,72 @@ fn github_filtered_lists_use_search_and_match_logins_without_case() {
             .to_owned();
         assert!(q.contains("pullRequests("), "{q}");
     }
+}
+
+#[test]
+fn github_pr_rolls_up_only_the_newest_run_of_each_workflow() {
+    let wf_run = |id: u64, wf: u64, conclusion: &str, created: &str| {
+        json!({"id": id, "workflow_id": wf, "name": format!("W{wf}"), "head_branch": "feature",
+            "head_sha": "bbb", "event": "pull_request", "status": "completed",
+            "conclusion": conclusion, "created_at": created, "run_started_at": created,
+            "updated_at": created, "html_url": format!("{{base}}/ghe/owner/app/actions/runs/{id}")})
+    };
+    let pr = |runs: Value| {
+        let t = github(vec![
+            get(&format!("{GH}/pulls/1"), gh_pr(1, "owner/app")),
+            get(&format!("{GH}/pulls/1/reviews"), json!([])),
+            get(
+                &format!("{GH}/actions/runs"),
+                json!({"workflow_runs": runs}),
+            ),
+            get(GH, gh_repo("owner/app", true)),
+        ]);
+        get_mr(&t.sb.state, &t.repo, 1).unwrap().pipeline
+    };
+    let t1 = "2026-10-01T10:05:00.000Z";
+    assert_eq!(
+        pr(json!([
+            wf_run(10, 1, "failure", T0),
+            wf_run(11, 1, "success", t1),
+            wf_run(20, 2, "cancelled", T0),
+            wf_run(21, 2, "success", t1),
+        ])),
+        Some(PipelineStatus::Success)
+    );
+    assert_eq!(
+        pr(json!([
+            wf_run(10, 1, "failure", T0),
+            wf_run(11, 1, "success", t1),
+            wf_run(20, 2, "failure", T0),
+        ])),
+        Some(PipelineStatus::Failed)
+    );
+
+    let p = Project {
+        host: "github.example".into(),
+        path: "owner/app".into(),
+    };
+    let run = |id, wf, sha: &str, created, status| Pipeline {
+        id,
+        workflow_id: Some(wf),
+        project: p.clone(),
+        status,
+        ref_: "feature".into(),
+        sha: sha.into(),
+        source: "pull_request".into(),
+        created,
+        started: None,
+        finished: None,
+        web_url: String::new(),
+        cancellable: false,
+        retryable: true,
+    };
+    let all = vec![
+        run(1, 1, "old", 10, PipelineStatus::Failed),
+        run(2, 1, "new", 20, PipelineStatus::Failed),
+        run(3, 1, "new", 30, PipelineStatus::Success),
+        run(4, 2, "new", 25, PipelineStatus::Success),
+    ];
+    let kept: Vec<u64> = last_runs(&all).into_iter().map(|r| r.id).collect();
+    assert_eq!(kept, [3, 4]);
 }

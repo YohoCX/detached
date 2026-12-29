@@ -1,8 +1,6 @@
 //! What cannot be undone in History: each says first what goes and what stays.
 
 use detached_core::backend::{Kind, Past, Spec};
-use detached_core::error::Error;
-use detached_core::said::Refusal;
 use detached_core::sessions::{self, Stage, Workset};
 use gpui_kit::{App, Context, Window};
 use kernel::calls::{EditSession, HistoryEdit, Scope};
@@ -12,10 +10,10 @@ use kernel::workspace::Workspace;
 
 use super::missions::Entry;
 use super::{Archive, reach};
+use crate::sessions::away;
 use crate::sessions::delete::{self, Mission};
-use crate::sessions::provision;
 use crate::settings;
-use crate::window::confirm;
+use crate::window::{Since, confirm};
 
 impl Archive {
     pub(super) fn ask_delete(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
@@ -97,8 +95,12 @@ impl Archive {
         let Some(scope) = at_hand(entry, cx) else {
             return;
         };
+        let since = Since::now(window, cx);
+        let this = cx.weak_entity();
+        let was = self.nav;
+        let stay = move |cx: &App| this.upgrade().is_some_and(|a| a.read(cx).nav == was);
         if let Some(set) = workset(entry, cx) {
-            return provision::resume(scope, set, window, cx);
+            return away::resume_with(scope, set, since, stay, window, cx);
         }
         let handle = window.window_handle();
         if scope.id().is_local() {
@@ -114,7 +116,7 @@ impl Archive {
                     Ok(listing) => match listing.sets.into_iter().find(|s| s.id == id) {
                         Some(set) => {
                             _ = handle.update(cx, |_, window, cx| {
-                                provision::resume(scope, set, window, cx)
+                                away::resume_with(scope, set, since, stay, window, cx);
                             });
                         }
                         None => kernel::activity::say("This mission no longer exists.", true, cx),
@@ -125,29 +127,8 @@ impl Archive {
             .detach();
             return;
         }
-        let done = scope.edit_session(cx, EditSession::Resume(entry.line.id.clone()));
-        let entry = entry.clone();
-        kernel::spawn(cx, async move |cx| {
-            let done = done.await;
-            cx.update(|cx| match done {
-                Ok(Some(set)) => provision::finish_resume(&scope, &set, cx),
-                Ok(None) => {}
-                Err(Error::Refused(Refusal::Recreate(_))) => {
-                    _ = handle.update(cx, |_, window, cx| match workset(&entry, cx) {
-                        Some(set) => provision::resume(scope, set, window, cx),
-                        None => provision::resume_recreate(
-                            scope,
-                            entry.line.id.clone(),
-                            entry.line.name.clone(),
-                            window,
-                            cx,
-                        ),
-                    });
-                }
-                Err(e) => kernel::activity::say(e.to_string(), true, cx),
-            });
-        })
-        .detach();
+        let mission = (entry.line.id.clone(), entry.line.name.clone());
+        away::resume_live(scope, mission, since, stay, window, cx);
     }
 }
 

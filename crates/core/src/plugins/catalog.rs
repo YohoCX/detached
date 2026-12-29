@@ -73,17 +73,21 @@ impl Catalog {
             .find(|e| e.id == id && e.version == *version)
     }
 
-    /// Newer compatible catalog entry for an installed catalog plugin, if any.
+    /// Newer compatible catalog entry for an installed catalog plugin, or the newest compatible
+    /// entry to reinstall when the plugin is broken.
     pub fn update_for(&self, plugin: &Plugin, app: &Version) -> Option<&Entry> {
         if !plugin.from_catalog {
             return None;
         }
-        let current = Version::parse(&plugin.manifest.version).ok()?;
         let newest = self
             .plugins
             .iter()
             .filter(|e| e.id == plugin.manifest.id && e.min_app <= *app)
             .max_by(|a, b| a.version.cmp(&b.version))?;
+        if matches!(plugin.state, super::State::Broken(_)) {
+            return Some(newest);
+        }
+        let current = Version::parse(&plugin.manifest.version).ok()?;
         (newest.version > current).then_some(newest)
     }
 }
@@ -670,10 +674,17 @@ mod tests {
             path
         );
 
-        // Tampering with the cached file on disk is caught before spawn.
+        // A damaged cached file is removed and re-downloaded; a bad server leaves nothing.
         fs::write(&path, b"#!/bin/sh\necho NO\n").unwrap();
         let err = ensure_binary(&sb.state, &good, &Cancel::default(), None).unwrap_err();
-        assert!(err.to_string().contains("verification"), "{err}");
+        assert!(err.to_string().contains("wrong size"), "{err}");
+        assert!(!path.exists());
+        f.server.put("/bin/server", payload.to_vec());
+        let got = ensure_binary(&sb.state, &good, &Cancel::default(), None).unwrap();
+        assert_eq!(got, path);
+        fs::write(&path, b"#!/bin/sh\necho NO\n").unwrap();
+        let got = ensure_binary(&sb.state, &good, &Cancel::default(), None).unwrap();
+        assert_eq!((got, fs::read(&path).unwrap()), (path, payload.to_vec()));
     }
 
     #[test]

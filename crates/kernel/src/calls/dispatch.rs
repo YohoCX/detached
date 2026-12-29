@@ -417,6 +417,7 @@ fn dispatch_repo_read(
         }
         Call::FilePatch(doc) => files::patch(core, doc),
         Call::FileStamps { repo, paths } => files::stamps(&repo, &paths),
+        Call::CheckCompareBase { repo, base } => files::check_compare_base(core, &repo, &base),
         Call::ResolveFiles { paths, places } => {
             let home = core.home_dir();
             Ok(Reply::OpenedFiles(

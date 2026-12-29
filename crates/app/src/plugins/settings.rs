@@ -206,13 +206,14 @@ impl Page {
             cx.notify();
             return;
         }
+        let name = catalog::git_name(&url, subdir.as_deref());
         let edit = Edit::AddGit {
             scope: install_scope,
             url,
             rev,
             subdir,
         };
-        self.run_edit(edit, true, None, window, cx);
+        self.run_edit(edit, Some(name), None, window, cx);
     }
 
     /// Shows why an act failed; whether somebody sees it.
@@ -225,13 +226,14 @@ impl Page {
     fn run_edit(
         &mut self,
         edit: Edit,
-        clear_git: bool,
+        install_name: Option<String>,
         clear_tested: Option<(Scope, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
         self.error = None;
+        let clear_git = install_name.is_some();
         let scope = self.scope.clone();
         let done = scope.edit_plugin(cx, edit);
         crate::spawn_entity_in(window, cx, async move |page, cx| {
@@ -242,7 +244,6 @@ impl Page {
                 if error.is_none() {
                     if clear_git {
                         (p.git, p.git_open) = (None, false);
-                        crate::settings::open(cx, "plugins");
                     }
                     p.update = None;
                     if let Some((plugin_scope, id)) = clear_tested
@@ -256,6 +257,9 @@ impl Page {
                 p.list.refresh(cx);
                 cx.notify();
             });
+            if error.is_none() {
+                catalog::installed(install_name, seen, waits.is_some(), cx);
+            }
             told(&page, error, cx);
             review(scope, waits, seen, &page, cx);
         })
@@ -323,7 +327,7 @@ impl Page {
             rev,
             commit,
         };
-        self.run_edit(edit, false, clear_tested, window, cx);
+        self.run_edit(edit, None, clear_tested, window, cx);
     }
 
     /// Asks first when `change` deletes files or ends what runs.
@@ -391,10 +395,12 @@ impl Page {
         self.busy = true;
         self.error = None;
         let scope = self.scope.clone();
-        let adds = matches!(
-            change,
-            Change::Add(_) | Change::AddDev(_) | Change::InstallCatalog(..)
-        );
+        let catalog_name = match &change {
+            Change::InstallCatalog(_, id, _) => {
+                Some(catalog::catalog_name(self.catalog.as_ref(), id))
+            }
+            _ => None,
+        };
         let clear_for = match &change {
             Change::Remove(p) => Some((p.scope.clone(), p.manifest.id.clone(), true)),
             Change::Disable(p) | Change::Update(p) | Change::UpdateCatalog(p, _) => {
@@ -403,6 +409,7 @@ impl Page {
             _ => None,
         };
         crate::spawn_entity_in(window, cx, async move |page, cx| {
+            let mut install_name = None;
             let result: Result<Option<Option<Plugin>>> = async {
                 let pick = folder.is_none()
                     && matches!(
@@ -425,6 +432,13 @@ impl Page {
                     }
                 } else {
                     folder
+                };
+                install_name = match &change {
+                    Change::Add(_) | Change::AddDev(_) => {
+                        Some(catalog::folder_name(folder.as_deref()))
+                    }
+                    Change::InstallCatalog(..) => catalog_name,
+                    _ => None,
                 };
                 let edit = match change {
                     Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
@@ -454,9 +468,6 @@ impl Page {
                     p.source = None;
                     if applied {
                         p.update = None;
-                        if adds {
-                            crate::settings::open(cx, "plugins");
-                        }
                         if let Some((plugin_scope, id, removed)) = clear_for {
                             if removed
                                 && p.secrets.as_ref().is_some_and(|s| {
@@ -476,6 +487,9 @@ impl Page {
                 p.list.refresh(cx);
                 cx.notify();
             });
+            if error.is_none() && applied {
+                catalog::installed(install_name, seen, waits.is_some(), cx);
+            }
             told(&page, error, cx);
             review(scope, waits, seen, &page, cx);
         })
@@ -702,9 +716,11 @@ fn told(page: &WeakEntity<Page>, error: Option<Error>, cx: &mut AsyncApp) {
     }
 }
 
-fn is_seen(page: &WeakEntity<Page>, cx: &mut AsyncApp) -> bool {
-    let seen = page.update(cx, |_, cx| in_sight(cx.entity_id(), cx));
-    seen.unwrap_or(false)
+fn is_seen(page: &WeakEntity<Page>, cx: &mut AsyncWindowContext) -> bool {
+    page.update_in(cx, |_, window, cx| {
+        crate::settings::shows_page(cx.entity_id(), window, cx)
+    })
+    .unwrap_or(false)
 }
 
 /// Shows what `plugin` would run, once the page it was added on has given way; a notice tells of

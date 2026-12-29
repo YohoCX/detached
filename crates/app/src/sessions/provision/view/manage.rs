@@ -17,9 +17,7 @@ impl Sheet {
             Manage::Archive(_) => d.child(quiet(
                 "What works in it has to stop first. Nothing of it is lost.",
             )),
-            Manage::Resume {
-                members, recreate, ..
-            } => {
+            Manage::Resume { members, .. } => {
                 let gone = |m: &&Member| !m.state.usable() && m.stage != Stage::Pending;
                 let lines: Vec<_> = members
                     .iter()
@@ -30,7 +28,7 @@ impl Sheet {
                         quiet(format!("{name}: its worktree is made again from {branch}."))
                     })
                     .collect();
-                if lines.is_empty() && *recreate {
+                if lines.is_empty() {
                     d.child(quiet("Its worktrees are made again."))
                 } else {
                     d.children(lines)

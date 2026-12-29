@@ -1142,3 +1142,88 @@ fn history_focuses_search_keeps_more_unsortable_and_returns_to_usage_on_back() {
     me.sees("Work done in Detached");
     me.sees("Ship payments");
 }
+
+everywhere!(
+    history_shows_new_words_in_the_last_message_of_a_live_chat,
+    |place| {
+        let words = "Watch it\nfake: show first; wait more";
+        let me = &mut begins_over(place, words, "{}", |sb, _| {
+            fs::write(sb.path("claude/first"), "First part").unwrap();
+        });
+        let find_log = |projects: &Path| {
+            fs::read_dir(projects)
+                .ok()?
+                .flatten()
+                .flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten())
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        };
+        let projects = me.sb.path("claude/projects");
+        me.comes_to("first part is saved", |_| {
+            find_log(&projects)
+                .and_then(|p| fs::read_to_string(p).ok())
+                .is_some_and(|s| s.contains("First part"))
+        });
+        me.goes_to("History");
+        me.press_by("Live", "More");
+        me.press("Read its chats");
+        me.comes_to("first part is rendered", |look| {
+            look.texts
+                .iter()
+                .any(|t| t.visible() && t.text().contains("First part"))
+        });
+        let file = find_log(&projects).unwrap();
+        let kept = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            kept.replace("First part", "First part and second part"),
+        )
+        .unwrap();
+        fs::write(me.sb.path("claude/more"), "").unwrap();
+        me.comes_to("grown last message is rendered", |look| {
+            look.texts
+                .iter()
+                .any(|t| t.visible() && t.text().contains("second part"))
+        });
+    }
+);
+
+#[test]
+fn a_late_mission_resume_leaves_current_work_alone_and_notifies() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        for name in ["api", "web", "docs"] {
+            past(sb, name);
+        }
+    });
+
+    // Leaving History while Bring back runs notifies instead of yanking back to the mission.
+    me.goes_to("History");
+    me.press("api work");
+    let held = me.work_waits();
+    me.press("Bring back");
+    me.goes_to("Repositories");
+    drop(held);
+    me.sees("api work is back");
+    let look = me.stands_still();
+    assert!(look.says("Repositories"), "{}", look.describe());
+    assert_eq!(look.times("api · topic-api"), 0, "{}", look.describe());
+    me.press_by("api work is back", "Open");
+    me.sees("api · topic-api");
+
+    // Opening another archived mission in History keeps it open instead of closing or yanking.
+    me.goes_to("History");
+    me.press("web work");
+    let held = me.work_waits();
+    me.press("Bring back");
+    me.press("Back");
+    me.press("docs work");
+    drop(held);
+    me.sees("web work is back");
+    let look = me.stands_still();
+    assert!(
+        look.says("docs work") && look.buttons("Bring back") > 0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.times("web · topic-web"), 0, "{}", look.describe());
+}

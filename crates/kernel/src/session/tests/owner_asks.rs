@@ -546,12 +546,16 @@ fn codex_server_request_resolved_clears_waiting_ask_before_turn_ends(cx: &mut Te
     let mut spec = f.spec(Kind::Chat);
     spec.mode = Mode::Ask.as_str().into();
     let s = open_spec(spec, None, cx);
+    let home = f.core.data_dir.join("codex-home");
+    let resolve = std::fs::File::create(home.join("resolve")).unwrap();
+    resolve.lock().unwrap();
+    let done = std::fs::File::create(home.join("done")).unwrap();
+    done.lock().unwrap();
     s.update(cx, |s, cx| s.prompt("resolve-ask".into(), cx));
     wait_until(cx, |cx| !s.read(cx).replies.is_empty());
     assert!(cx.read(|cx| Waiting::get(cx).has_ask(s.entity_id())));
 
-    let home = f.core.data_dir.join("codex-home");
-    std::fs::write(home.join("resolve"), "").unwrap();
+    drop(resolve);
     wait_until(cx, |cx| s.read(cx).replies.is_empty());
     assert_eq!(state(&s, cx), State::Running);
     assert!(!cx.read(|cx| Waiting::get(cx).has_ask(s.entity_id())));
@@ -567,7 +571,7 @@ fn codex_server_request_resolved_clears_waiting_ask_before_turn_ends(cx: &mut Te
         })
     }));
 
-    std::fs::write(home.join("done"), "").unwrap();
+    drop(done);
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     assert_eq!(said(&s, 0, cx), "resolved");
 }

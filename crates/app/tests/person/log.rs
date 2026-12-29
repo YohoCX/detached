@@ -203,6 +203,39 @@ everywhere!(the_history_of_a_file_and_of_its_lines_is_read, |place| {
     me.press("Mend the second line");
     me.press("old.rs");
     me.sees("1 of 1");
+
+    me.press_tab("Files");
+    me.menu_of("new.rs");
+    me.press("File history");
+    me.sees("Add retries");
+    me.sees("Mend the second line");
+    me.sees("Tidy up");
+    me.sees("Mend the third line");
+    me.press_field("Path");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.sees("Cap the delay");
+
+    let api = me.sb.path("repos/api");
+    me.sb.git(&api, &["mv", "src/new.rs", "src/newer.rs"]);
+    me.press_tab("Files");
+    me.sees("newer.rs");
+    common::wait_until(&mut me.cx, |cx| {
+        let w = kernel::workspace::Workspace::get(cx);
+        w.repos().iter().any(|r| {
+            kernel::repo::Repo::get(cx, &r.path)
+                .and_then(|r| r.status())
+                .is_some_and(|s| {
+                    s.changes
+                        .iter()
+                        .any(|c| c.path == "src/newer.rs" && c.orig_path.is_some())
+                })
+        })
+    });
+    me.menu_of("newer.rs");
+    me.press("File history");
+    me.sees("Add retries");
+    me.sees_no("Cap the delay");
 });
 
 /// A lost line leaves nothing on the screen that says so once it is back.
@@ -587,4 +620,38 @@ fn commit_details_branches_and_load_errors_can_be_retried() {
     me.sees("Try again");
     me.has_the_line_again();
     me.sees("src/old.rs");
+}
+
+#[test]
+fn modified_navigation_keys_pass_through_log_and_commit_details() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        _ = seed(sb);
+        crate::past::mission(sb, "web");
+    });
+    opens(me);
+    me.press("Tidy up");
+    me.sees("Why it was untidy.");
+
+    // Modified Space and Alt+Down in the commit list pass through instead of acting on commits.
+    me.key("shift-space");
+    assert_eq!(me.stands_still().times("Open in a tab"), 0);
+    me.key("alt-down");
+    me.sees("web · topic-web");
+
+    // Modified Space, Cmd/Ctrl+Down, and Alt+Down in commit details pass through too.
+    opens(me);
+    me.press("notes.txt");
+    me.key("shift-space");
+    assert_eq!(me.stands_still().times("Open in a tab"), 0);
+    me.key("secondary-down");
+    let look = me.stands_still();
+    assert!(
+        look.things
+            .iter()
+            .any(|e| e.label() == Some("notes.txt") && e.selected() == Some(true)),
+        "{}",
+        look.describe()
+    );
+    me.key("alt-down");
+    me.sees("web · topic-web");
 }

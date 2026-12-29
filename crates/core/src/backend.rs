@@ -406,7 +406,13 @@ thread_local!(static END: std::cell::RefCell<Option<Arc<std::sync::atomic::Atomi
 
 /// Runs a tool call that a backend ends by setting `end`; the call sees it through `call_ended`.
 pub fn with_end<R>(end: &Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> R) -> R {
-    END.with(|e| *e.borrow_mut() = Some(end.clone()));
+    struct Reset(Option<Arc<std::sync::atomic::AtomicBool>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            END.with(|e| *e.borrow_mut() = self.0.take());
+        }
+    }
+    let _reset = Reset(END.with(|e| e.borrow_mut().replace(end.clone())));
     f()
 }
 
