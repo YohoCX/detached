@@ -7,7 +7,7 @@ use detached_core::sessions::acceptance::{Action, Outcome, Row, Selection};
 use detached_core::types::{DeleteResult, RemoteBranch};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui_kit::{App, AsyncApp, Entity, Window};
+use gpui_kit::{App, AsyncApp, Entity, EntityId, Window};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
@@ -168,6 +168,29 @@ pub(super) fn run_edit(
     .detach();
 }
 
+/// Where the person is: the sheet and the page.
+type At = (Option<EntityId>, pages::Page);
+
+fn at(window: &Window, cx: &App) -> At {
+    (window::sheet_in(window, cx), pages::current(window, cx))
+}
+
+/// Asks whether to delete `name` all the same; somewhere else than `from` only says that it stays.
+fn stays(
+    name: &str,
+    from: &At,
+    ask: impl FnOnce(&mut Window, &mut App),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (sheet, page) = at(window, cx);
+    if (sheet.is_none() || sheet == from.0) && page == from.1 {
+        return ask(window, cx);
+    }
+    let why = format!("{name} was not deleted: it is not fully merged");
+    kernel::activity::say(why, true, cx);
+}
+
 pub(super) fn delete_local(
     state: Entity<BranchState>,
     name: String,
@@ -176,7 +199,7 @@ pub(super) fn delete_local(
     cx: &mut App,
 ) {
     let st = state.clone();
-    let from = (window::sheet_in(window, cx), pages::current(window, cx));
+    let from = at(window, cx);
     run_edit(
         &state,
         BranchEdit::Delete {
@@ -185,12 +208,11 @@ pub(super) fn delete_local(
         },
         move |r, window, cx| match r {
             Ok(BranchResult::Deleted(DeleteResult::NotMerged { commits })) => {
-                let now = window::sheet_in(window, cx);
-                if (now.is_none() || now == from.0) && pages::current(window, cx) == from.1 {
-                    return sheets::not_merged(st, name, commits, window, cx);
-                }
-                let why = format!("{name} was not deleted: it is not fully merged");
-                kernel::activity::say(why, true, cx);
+                let on = name.clone();
+                let ask = |window: &mut Window, cx: &mut App| {
+                    sheets::not_merged(st, name, commits, window, cx);
+                };
+                stays(&on, &from, ask, window, cx);
             }
             Ok(BranchResult::Deleted(DeleteResult::Deleted)) => {
                 kernel::activity::say(format!("Deleted branch {name}"), false, cx);
@@ -251,7 +273,7 @@ pub(super) fn delete_remote(
     let full = format!("{remote}/{name}");
     let activity = Activity::global(cx);
     let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name, asks });
-    let state = state.downgrade();
+    let (state, from) = (state.downgrade(), at(window, cx));
     crate::spawn_window(window, cx, async move |cx| {
         let done = done.await;
         state.update(cx, |s, cx| s.refresh(cx)).ok();
@@ -261,7 +283,7 @@ pub(super) fn delete_remote(
                     sheets::remote_not_merged(state, b, commits, window, cx);
                 }
             };
-            _ = cx.update(ask);
+            _ = cx.update(|window, cx| stays(&full, &from, ask, window, cx));
             return;
         }
         activity.update(cx, |a, cx| match done {
