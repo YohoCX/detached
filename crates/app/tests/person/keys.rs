@@ -203,7 +203,7 @@ fn another_key_finds_in_a_chat_a_file_and_quick_look() {
     let me = &mut Person::at(Place::Here, |sb| {
         let api = common::pushed(sb, "api");
         sb.commit(&api, "notes.txt", "hello\n", "Add notes");
-        let keys = r#"{"find.here": "Ctrl+F12", "file.goto": "Mod+F"}"#;
+        let keys = r#"{"find.here": "Ctrl+F12", "file.goto": "Cmd+F"}"#;
         std::fs::write(sb.state.config_dir.join("keymap.json"), keys).unwrap();
     });
     let finds = |me: &mut Person| {
