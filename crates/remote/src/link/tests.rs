@@ -1142,3 +1142,69 @@ async fn bridge_times_out_stalled_write_after_peer_closes_send_side() {
     client.close().await;
     host.close().await;
 }
+
+#[tokio::test]
+async fn tcp_forward_close_releases_the_local_port_before_returning() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let (echo_port, _echo) = start_echo_server().await;
+    let (host, mut incoming) = loopback(builder(), relays(vec![])).await;
+    let (client, _) = loopback(builder(), relays(vec![])).await;
+    let addr = loopback_addr(&host);
+    let _accept = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut handles = Vec::new();
+        while let Some(item) = incoming.recv().await {
+            if let Incoming::Tcp(req) = item {
+                handles.push(req.accept());
+            }
+        }
+    }));
+
+    let mut forward = client
+        .forward(Arc::new(Mutex::new(addr.clone())), echo_port, 0)
+        .await
+        .unwrap();
+    let port = forward.local;
+
+    for i in 0..20 {
+        let live = if i % 2 == 0 {
+            let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            tcp.write_all(b"ping").await.unwrap();
+            let mut buf = [0u8; 4];
+            timeout(WAIT, tcp.read_exact(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf, b"ping");
+            Some(tcp)
+        } else {
+            None
+        };
+        forward.close().await;
+        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .expect("local port still bound after Forward::close()");
+        drop(probe);
+        drop(live);
+        forward = client
+            .forward(Arc::new(Mutex::new(addr.clone())), echo_port, port)
+            .await
+            .unwrap();
+        assert_eq!(forward.local, port);
+    }
+
+    let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    tcp.write_all(b"done").await.unwrap();
+    let mut buf = [0u8; 4];
+    timeout(WAIT, tcp.read_exact(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf, b"done");
+    forward.close().await;
+    host.close().await;
+}

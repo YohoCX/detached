@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 use detached_core::drafts::Draft;
 use gpui_kit::{
-    AnyView, App, AppContext, AsyncApp, Context, Entity, IntoElement, Render, SharedString, Task,
-    Window, div,
+    AnyView, App, AppContext, Context, Entity, IntoElement, Render, SharedString, Task, Window, div,
 };
 
 use super::api::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
@@ -162,17 +161,30 @@ pub(super) fn diff_shown(window: &mut Window, cx: &mut App) {
     if loc.rev.is_some() || !unread {
         return diff_of(&loc, cx);
     }
-    let scope = Workspace::get(cx).scope().id().clone();
+    let (scope, session) = {
+        let w = Workspace::get(cx);
+        (w.scope().id().clone(), w.session_id().to_owned())
+    };
     let read = invalidate::status_in(cx, &scope, &loc.repo);
-    let show = async move |cx: &mut AsyncApp| {
+    crate::spawn_window(window, cx, async move |cx| {
         read.await;
-        cx.update(|cx| {
-            if matches!(Workspace::get(cx).shown(), Some(Doc::File(now)) if *now == loc) {
+        _ = cx.update(|window, cx| {
+            let same = {
+                let w = Workspace::get(cx);
+                w.scope().id() == &scope
+                    && w.session_id() == session
+                    && matches!(
+                        w.shown(),
+                        Some(doc @ Doc::File(now))
+                            if *now == loc && super::shown_on_screen(doc, Some(window), cx)
+                    )
+            };
+            if same {
                 diff_of(&loc, cx);
             }
         });
-    };
-    kernel::spawn(cx, show).detach();
+    })
+    .detach();
 }
 
 fn diff_of(loc: &Location, cx: &mut App) {

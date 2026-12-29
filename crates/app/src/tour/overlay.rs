@@ -83,7 +83,7 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
             move |_: &mut TourOverlay, _, e: &Start, window, cx| {
                 if e.window == id {
                     let (guide, steps) = (e.guide, e.steps.clone());
-                    settings::close(cx);
+                    settings::close_in(window, cx);
                     // Settings give the keyboard back first.
                     cx.defer_in(window, move |host, window, cx| {
                         host.begin(guide, steps, window, cx)
@@ -128,7 +128,7 @@ struct TourOverlay {
     running: Weak<RefCell<HashSet<WindowId>>>,
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
-    /// The page the tour began on, and whether the menu was shown.
+    /// The page the tour began on, and whether the narrow menu was shown.
     began: Option<(Page, bool)>,
     active: Option<Active>,
     _start: Subscription,
@@ -157,7 +157,8 @@ impl TourOverlay {
         if self.active.is_none() {
             self.return_focus = window.focused(cx);
             let page = pages::current(window, cx);
-            self.began = Some((page, shell::menu_shown(window, cx)));
+            let narrow_menu = kit::frame::narrow(window) && shell::menu_shown(window, cx);
+            self.began = Some((page, narrow_menu));
         }
         self.active = Some(Active {
             guide,
@@ -247,13 +248,13 @@ impl TourOverlay {
             running.borrow_mut().remove(&self.window);
         }
         record_finished(active.guide, cx);
-        settings::close(cx);
+        settings::close_in(window, cx);
         crate::window::sink(window, cx);
         if let Some((page, menu)) = self.began.take() {
             if page != pages::current(window, cx) {
                 pages::open_page(page, window, cx);
             }
-            shell::set_menu(menu, window, cx);
+            shell::set_menu_temporary(menu, window, cx);
         }
         if let Some(focus) = self.return_focus.take() {
             give_back(focus, window, cx);

@@ -310,7 +310,7 @@ fn ready_notice(target: &ScopeId, host: &str, landing: &Landing, cx: &mut App) {
 
 fn apply_landing(landing: &Landing, window: &mut Window, cx: &mut App) {
     if !matches!(landing, Landing::Stay) {
-        crate::settings::close(cx);
+        crate::settings::close_in(window, cx);
     }
     match landing {
         Landing::Stay => {}

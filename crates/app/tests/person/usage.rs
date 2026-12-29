@@ -105,6 +105,7 @@ everywhere!(usage_is_counted_by_the_prices_one_sets, |place| {
     me.goes_to("Usage");
     me.sees("~$7.00");
     me.press("Prices");
+    me.sees("Used only where the agent does not tell its cost.");
     me.sees("gpt-6.2-sol");
     me.comes_back();
     me.press("$2.00");

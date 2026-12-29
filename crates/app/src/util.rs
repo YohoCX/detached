@@ -18,7 +18,7 @@ pub use links::{
 pub(crate) use links::{notice_failure, open_folder, outside, reveal};
 pub(crate) use paths::ask_paths;
 pub use paths::{base_name, checkout_path, copy_path, dir_name};
-pub(crate) use repos::{GroupedRepo, group_repos, names_in, repo_folders};
+pub(crate) use repos::{GroupedRepo, group_repos, names_in, names_of, repo_folders};
 pub use status::{Status, letter, status_of, tone, word};
 
 /// This computer among the machines.

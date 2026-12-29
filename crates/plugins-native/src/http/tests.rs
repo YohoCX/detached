@@ -1247,3 +1247,78 @@ fn request_variables_stay_scoped_to_their_own_request() {
     let got = read_in(&State::default(), own, json!("dev"));
     assert_eq!(state_of(&got, "local"), "made");
 }
+
+#[test]
+fn tools_pass_path_to_private_host_calls() {
+    struct Recording {
+        fake: Fake,
+        calls: Vec<(String, Value)>,
+    }
+    impl Host for Recording {
+        fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+            if method.starts_with("host/private/") {
+                self.calls.push((method.to_owned(), params.clone()));
+            }
+            self.fake.call(method, params)
+        }
+    }
+
+    let list = tools::list();
+    let save_schema = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "save")
+        .unwrap();
+    assert!(save_schema["inputSchema"]["properties"]["path"].is_object());
+    assert_eq!(
+        save_schema["inputSchema"]["required"],
+        json!(["name", "text"])
+    );
+
+    let dir = Dir::new();
+    let file = dir.write("a.http", "GET http://{{host}}/users\n");
+    let mut host = Recording {
+        fake: Fake::new([answer(200, "ok"), answer(200, "ok")]),
+        calls: Vec::new(),
+    };
+    host.fake.private = vec![("login.http".into(), file.clone())];
+
+    let run = |host: &mut Recording, name: &str, arguments: Value| {
+        let params = json!({"name": name, "arguments": arguments});
+        let got = tools::call(&mut State::default(), host, &params);
+        assert_ne!(got["isError"], true, "{got}");
+    };
+    run(&mut host, "requests", json!({"path": &file}));
+    run(&mut host, "requests", json!({}));
+    run(&mut host, "send", json!({"file": "login", "path": &dir.0}));
+    run(&mut host, "send", json!({"file": "login"}));
+    run(
+        &mut host,
+        "save",
+        json!({"name": "login", "text": "GET a.test", "path": &dir.0}),
+    );
+    run(
+        &mut host,
+        "save",
+        json!({"name": "login", "text": "GET a.test"}),
+    );
+
+    assert_eq!(
+        host.calls,
+        [
+            ("host/private/list".into(), json!({"path": &file})),
+            ("host/private/list".into(), json!({})),
+            ("host/private/list".into(), json!({"path": &dir.0})),
+            ("host/private/list".into(), json!({})),
+            (
+                "host/private/write".into(),
+                json!({"name": "login.http", "text": "GET a.test", "path": &dir.0}),
+            ),
+            (
+                "host/private/write".into(),
+                json!({"name": "login.http", "text": "GET a.test"}),
+            ),
+        ]
+    );
+}

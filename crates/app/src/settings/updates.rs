@@ -294,7 +294,7 @@ fn machines() -> Setting {
         .about("Its version, update and restart are on Machines")
         .control(
             button("settings.update.machines", "Machines").on_click(|_, window, cx| {
-                super::close(cx);
+                super::close_in(window, cx);
                 pages::open(pages::MACHINES, window, cx);
             }),
         )
@@ -337,7 +337,7 @@ impl Render for Updates {
             .about("Repositories, agents, machines and accounts on one page")
             .control(
                 button("settings.first.open", "Open").on_click(|_, window, cx| {
-                    super::close(cx);
+                    super::close_in(window, cx);
                     pages::open(pages::FIRST, window, cx);
                 }),
             );

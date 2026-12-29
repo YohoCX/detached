@@ -33,7 +33,7 @@ pub(in crate::shell) fn bind_keys(cx: &mut App) {
 }
 
 pub(in crate::shell) fn start(window: &mut Window, cx: &mut App) {
-    settings::close(cx);
+    settings::close_in(window, cx);
     set_menu(true, window, cx);
     if let Some(shell) = shell(window, cx) {
         shell.update(cx, |shell, cx| {

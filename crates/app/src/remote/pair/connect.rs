@@ -22,8 +22,8 @@ use super::{
 enum ConnectStep {
     /// What is to be connected.
     Choose,
-    /// Where the code of `Way` is pasted.
-    Paste(Way),
+    /// Where the code of `self.way` is pasted.
+    Paste,
     Waiting {
         invitation: Box<Invitation>,
         device_name: String,
@@ -118,6 +118,7 @@ pub(super) struct ConnectSheet {
     code_input: Entity<InputState>,
     name_input: Entity<InputState>,
     step: ConnectStep,
+    way: Way,
     /// Under the code, and under the name.
     faults: [Option<String>; 2],
     _knock_task: Option<Task<()>>,
@@ -129,9 +130,9 @@ pub(super) struct ConnectSheet {
 impl ConnectSheet {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let typed = cx.default_global::<PairConfig>().typed.clone();
-        let (step, code) = match typed {
-            Some((way, code)) => (ConnectStep::Paste(way), code),
-            None => (ConnectStep::Choose, String::new()),
+        let (step, way, code) = match typed {
+            Some((way, code)) => (ConnectStep::Paste, way, code),
+            None => (ConnectStep::Choose, Way::Computer, String::new()),
         };
         let code_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -147,8 +148,8 @@ impl ConnectSheet {
             InputEvent::PressEnter { .. } => this.decode_and_continue(cx),
             InputEvent::Change => {
                 let code = this.code_input.read(cx).value().to_string();
-                if let ConnectStep::Paste(way) = this.step {
-                    let typed = (!code.is_empty()).then_some((way, code));
+                if matches!(this.step, ConnectStep::Paste) {
+                    let typed = (!code.is_empty()).then_some((this.way, code));
                     cx.global_mut::<PairConfig>().typed = typed;
                 }
                 this.faults[0] = None;
@@ -167,6 +168,7 @@ impl ConnectSheet {
             code_input,
             name_input,
             step,
+            way,
             faults: [None, None],
             _knock_task: None,
             _tick_task: None,
@@ -176,7 +178,8 @@ impl ConnectSheet {
     }
 
     fn choose(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
-        self.step = ConnectStep::Paste(way);
+        self.way = way;
+        self.step = ConnectStep::Paste;
         let input = self.code_input.clone();
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx))
@@ -201,7 +204,7 @@ impl ConnectSheet {
     /// Asks for a code again, with the last one kept when `same`.
     fn retry(&mut self, same: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.stop();
-        self.choose(Way::Computer, window, cx);
+        self.choose(self.way, window, cx);
         if same {
             return self.decode_and_continue(cx);
         }
@@ -224,7 +227,7 @@ impl ConnectSheet {
     }
 
     fn decode_and_continue(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.step, ConnectStep::Paste(_)) {
+        if !matches!(self.step, ConnectStep::Paste) {
             return;
         }
         let raw = self.code_input.read(cx).value().to_string();
@@ -472,14 +475,16 @@ impl ConnectSheet {
     fn head(&self) -> (&'static str, String) {
         match &self.step {
             ConnectStep::Choose => ("Connect a machine", "What do you want to connect?".into()),
-            ConnectStep::Paste(Way::Computer) => (
-                "A computer with Detached",
-                "There: Machines, Connect a machine, Let one connect to this computer. Paste the code it shows.".into(),
-            ),
-            ConnectStep::Paste(Way::Server) => (
-                "A server without a screen",
-                "Run this in its terminal and paste the code it shows".into(),
-            ),
+            ConnectStep::Paste => match self.way {
+                Way::Computer => (
+                    "A computer with Detached",
+                    "There: Machines, Connect a machine, Let one connect to this computer. Paste the code it shows.".into(),
+                ),
+                Way::Server => (
+                    "A server without a screen",
+                    "Run this in its terminal and paste the code it shows".into(),
+                ),
+            },
             ConnectStep::Waiting {
                 invitation, status, ..
             } => {

@@ -2,7 +2,7 @@
 
 use detached_core::adapters::{BLOCK, CLAUDE, Config, PROVIDERS};
 use detached_core::api;
-use gpui_kit::Bounds;
+use gpui_kit::{Bounds, px, size};
 
 use crate::common::{self, Drive as _};
 use crate::hand::{Person, Place};
@@ -159,6 +159,47 @@ fn global_shortcuts_do_not_open_overlays_behind_the_tour() {
         );
     }
     assert_eq!(look.buttons("Hide the menu"), 1, "{}", look.describe());
+}
+
+#[test]
+fn narrowing_during_a_tour_keeps_the_saved_menu_state_and_background_tour_keeps_settings() {
+    let me = &mut Person::at(Place::Here, crate::windows::three);
+    me.press("Hide the menu");
+    me.sees("Show the menu");
+    me.cx.update(detached_app::tour::start_welcome);
+    me.sees("1 of 5");
+    me.sizes(800., 600.);
+    me.press("Skip tour");
+    me.sees_no("1 of 5");
+    me.sizes(1280., 800.);
+    me.sees("Show the menu");
+
+    me.press("Show the menu");
+    me.sees("Hide the menu");
+    me.sizes(800., 600.);
+    me.cx.update(detached_app::tour::start_welcome);
+    me.sees("1 of 5");
+    me.sizes(1280., 800.);
+    me.press("Skip tour");
+    me.sees_no("1 of 5");
+    me.sees("Hide the menu");
+
+    me.key("secondary-shift-n");
+    me.is_taken_to("Other");
+    me.cx.update(detached_app::tour::start_welcome);
+    me.sees("1 of 5");
+    let mut other = me.cx.clone();
+
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-,");
+    me.sees("Appearance");
+
+    other.simulate_resize(size(px(800.), px(600.)));
+    other.update(|window, cx| {
+        cx.at_window(None, |cx| detached_app::tour::over_the_page(window, cx));
+    });
+    common::settle(&me.cx);
+    me.sees("Appearance");
 }
 
 #[test]

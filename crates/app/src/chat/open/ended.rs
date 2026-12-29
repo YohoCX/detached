@@ -99,7 +99,7 @@ pub(in crate::chat) fn bring_back(
     let Some(scope) = super::route(id, cx).filter(|scope| scope.is_connected()) else {
         return activity::say("The mission's machine cannot be reached", true, cx);
     };
-    crate::settings::close(cx);
+    crate::settings::close_in(window, cx);
     edit.archived = Some(false);
     let done = scope.edit_chat_history(cx, edit.clone());
     crate::spawn_window(window, cx, async move |cx| {

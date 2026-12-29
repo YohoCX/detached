@@ -678,3 +678,115 @@ fn offline_host_does_not_say_connected_now_on_its_devices() {
     assert_eq!(me.stands_still().times("Connected now"), 0);
     drop(held);
 }
+
+#[test]
+fn revoking_a_remote_device_from_its_notice_tells_of_it_once() {
+    let me = &mut beside();
+    let first = code(me);
+    gives(me, &first);
+    agree(me);
+
+    let invite = match over_there(me, Command::Invite) {
+        Reply::Invite(invite) => invite.code,
+        _ => panic!("expected invite"),
+    };
+    let desk = knocks(me, "desk", &invite, "Desk");
+    over_there(
+        me,
+        Command::Approve {
+            knock: desk.knock.id.clone(),
+        },
+    );
+    me.over_there(|host| {
+        host.cx
+            .foreground_executor()
+            .block_test(desk.wait(std::future::ready(true)))
+            .unwrap();
+    });
+
+    let revoked = "Device revoked: Desk";
+    me.sees("New device paired: Desk");
+    me.press("Revoke");
+    common::wait_until(&mut me.cx, |cx| {
+        cx.read(|cx| {
+            let remotes = kernel::remote::Remote::all(cx);
+            let gone = !remotes.is_empty()
+                && remotes.iter().all(|r| {
+                    let devices = r.read(cx).devices();
+                    devices.is_some_and(|d| !d.paired.contains_key("desk"))
+                });
+            let told = kernel::activity::Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| n.title == revoked);
+            gone && told
+        })
+    });
+    let look = me.stands_still();
+    let count = me.cx.read(|cx| {
+        kernel::activity::Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .filter(|n| n.title == revoked)
+            .count()
+    });
+    assert_eq!(count, 1);
+    assert_eq!(look.times(revoked), 1, "{}", look.describe());
+}
+
+#[test]
+fn another_code_keeps_whether_one_connects_a_computer_or_a_server() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use detached_core::error::Error;
+
+    let me = &mut Person::at(Place::Here, |_| ());
+    let queue = Arc::new(Mutex::new(VecDeque::from([
+        "The other machine did not answer in time",
+        "Invitation expired",
+        "The other machine did not answer in time",
+        "Invitation expired",
+    ])));
+    me.cx.update(|_, cx| {
+        detached_app::remote::pair::set_pipe_opener(
+            move |_| {
+                let msg = queue.lock().unwrap().pop_front().unwrap();
+                Err(Error::Other(msg.into()))
+            },
+            cx,
+        );
+    });
+    let raw = invite();
+    me.goes_to("Machines");
+    me.press("Connect a machine");
+    for (choice, title, shown, absent) in [
+        (
+            "A server without a screen",
+            "A server without a screen",
+            "detached-cli pair",
+            "There: Machines",
+        ),
+        (
+            "A computer with Detached open",
+            "A computer with Detached",
+            "There: Machines",
+            "detached-cli pair",
+        ),
+    ] {
+        me.press(choice);
+        me.goes_into("Code");
+        me.types(&raw);
+        me.press("Continue");
+        me.sees("It did not answer");
+        me.press("Try again");
+        me.sees("The code is over");
+        me.press("Another code");
+        me.sees(title);
+        me.sees(shown);
+        me.sees_no(absent);
+        me.press("Back");
+    }
+}

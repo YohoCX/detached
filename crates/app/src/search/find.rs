@@ -294,7 +294,7 @@ impl Find {
         }
     }
 
-    fn choose(&mut self, (f, h): (usize, usize), cx: &mut Context<Self>) {
+    fn choose(&mut self, (f, h): (usize, usize), window: &Window, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().id();
         if !self
             .asked
@@ -315,7 +315,7 @@ impl Find {
             doc: None,
         };
         show(false, cx);
-        crate::settings::close(cx);
+        crate::settings::close_in(window, cx);
         files::open(cx, loc);
     }
 
@@ -354,7 +354,7 @@ impl Find {
                 cx.notify();
             }
         }))
-        .on_click(cx.listener(move |this, _, _, cx| this.choose((f, h), cx)))
+        .on_click(cx.listener(move |this, _, window, cx| this.choose((f, h), window, cx)))
         .into_any_element()
     }
 
@@ -496,7 +496,7 @@ impl Render for Find {
                     if this.wait.is_some() {
                         this.start(cx);
                     } else if let Some(sel) = this.sel {
-                        this.choose(sel, cx);
+                        this.choose(sel, window, cx);
                     }
                     cx.stop_propagation();
                 }

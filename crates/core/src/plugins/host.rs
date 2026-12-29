@@ -147,7 +147,7 @@ impl<'a> Host<'a> {
                 let _busy = self.state.plugin_files.enter(self.plugin, None);
                 self.send(params)
             }
-            "host/private/list" => self.private_list(),
+            "host/private/list" => self.private_list(&params),
             "host/private/write" if reading => Err(Error::Other("Only a run writes files".into())),
             "host/private/write" => self.private_write(&params),
             _ => Err(Error::Other("method not found".into())),
@@ -204,14 +204,18 @@ impl<'a> Host<'a> {
             .ok_or_else(|| Error::Other("The plugin has no private files".into()))
     }
 
-    fn store(&self) -> Result<RepoStore> {
-        let root = env::repo_root(&self.place)
+    fn store(&self, params: &Value) -> Result<RepoStore> {
+        let place = match params["path"].as_str().filter(|p| !p.is_empty()) {
+            Some(_) => self.place_of(params)?,
+            None => self.place.clone(),
+        };
+        let root = env::repo_root(&place)
             .ok_or_else(|| Error::Other("Private files need a git repository".into()))?;
         RepoStore::open(self.state, &root)
     }
 
-    fn private_list(&self) -> Result<Value> {
-        let files = self.store()?.list_private(self.private_kind()?)?;
+    fn private_list(&self, params: &Value) -> Result<Value> {
+        let files = self.store(params)?.list_private(self.private_kind()?)?;
         let files = files.into_iter().filter(|file| !file.overridden);
         let files: Vec<_> = files
             .map(|file| json!({"name": file.name, "path": file.path}))
@@ -226,7 +230,9 @@ impl<'a> Host<'a> {
             ));
         };
         let kind = self.private_kind()?;
-        let path = self.store()?.write_private(self.state, kind, name, text)?;
+        let path = self
+            .store(params)?
+            .write_private(self.state, kind, name, text)?;
         Ok(json!({ "path": path }))
     }
 }

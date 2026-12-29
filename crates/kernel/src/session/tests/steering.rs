@@ -340,7 +340,10 @@ fn a_past_codex_session_takes_the_configured_backend(cx: &mut TestAppContext) {
                 .block::<Config>(BLOCK)
                 .is_some_and(|c| c.codex_acp == acp)
         });
-        let s = cx.update(|cx| Session::past(f.spec(Kind::Chat), "missing".into(), cx));
+        let s = cx.update(|cx| {
+            let scope = Workspace::get(cx).local_id().clone();
+            Session::past(scope, f.spec(Kind::Chat), "missing".into(), cx)
+        });
         s.read_with(cx, |s, _| s.supports_limits())
     };
     assert!(past(false, cx));

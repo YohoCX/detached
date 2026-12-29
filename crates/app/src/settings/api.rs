@@ -7,7 +7,7 @@ use detached_core::adapters::Provider;
 use detached_core::store::Scope as StoreScope;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, Global, IntoElement, Render,
-    SharedString, Subscription, Window,
+    SharedString, Subscription, Window, WindowId,
 };
 use kernel::agents::Edit;
 use kernel::calls::{Machine, Scope, ScopeId, SettingsEdit, SettingsPage};
@@ -211,8 +211,8 @@ pub(crate) fn shows_page(page: EntityId, window: &Window, cx: &App) -> bool {
         && crate::window::in_sight_in(page, id, cx)
 }
 
-fn ask(cx: &mut App, id: &'static str, target: Option<OpenTarget>) {
-    let window = crate::window::main_window(cx).map(|w| w.window_id());
+fn ask(cx: &mut App, id: &'static str, window: Option<WindowId>, target: Option<OpenTarget>) {
+    let window = window.or_else(|| crate::window::main_window(cx).map(|w| w.window_id()));
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         (o.0.clone()).update(cx, |_, cx| cx.emit(Open(id, window, target)));
     }
@@ -220,12 +220,22 @@ fn ask(cx: &mut App, id: &'static str, target: Option<OpenTarget>) {
 
 /// Opens Settings at page `id`, or shows that page when it is open.
 pub fn open(cx: &mut App, id: &'static str) {
-    ask(cx, moved(id), None);
+    ask(cx, moved(id), None, None);
+}
+
+/// Opens Settings at page `id` in `window`, or shows that page when it is open.
+pub fn open_in(window: &Window, cx: &mut App, id: &'static str) {
+    ask(
+        cx,
+        moved(id),
+        Some(window.window_handle().window_id()),
+        None,
+    );
 }
 
 /// Opens Settings at page `id` targeting `repo` without changing `Workspace::current()`.
 pub fn open_repo(cx: &mut App, id: &'static str, repo: String) {
-    ask(cx, id, Some(OpenTarget::Repo(repo)));
+    ask(cx, id, None, Some(OpenTarget::Repo(repo)));
 }
 
 /// Maps a worktree checkout path to its main repository; passes other paths through.
@@ -272,7 +282,7 @@ pub(super) fn open_repository_tab(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyView> {
-    close(cx);
+    close_in(window, cx);
     let open = cx.try_global::<GlobalOpenRepository>()?.0;
     open(repo, tab, window, cx)
 }
@@ -292,7 +302,12 @@ pub fn open_repositories(cx: &mut App, repo: Option<String>) {
 
 /// The same with the skills of `repo` unfolded.
 pub(super) fn open_skills(cx: &mut App, repo: String) {
-    ask(cx, super::REPOSITORIES_PAGE, Some(OpenTarget::Skills(repo)));
+    ask(
+        cx,
+        super::REPOSITORIES_PAGE,
+        None,
+        Some(OpenTarget::Skills(repo)),
+    );
 }
 
 /// The explicit repo target when opened via `open_repo`.
@@ -381,12 +396,20 @@ pub(super) fn open_shared_skill(
     }
 }
 
-/// Closes Settings, as for a page that hands over to a terminal.
-pub fn close(cx: &mut App) {
-    let window = crate::window::main_window(cx).map(|w| w.window_id());
+fn close_window(window: Option<WindowId>, cx: &mut App) {
     if let Some(o) = cx.try_global::<GlobalOpener>() {
         o.0.clone().update(cx, |_, cx| cx.emit(Close(window)));
     }
+}
+
+/// Closes Settings, as for a page that hands over to a terminal.
+pub fn close(cx: &mut App) {
+    close_window(crate::window::main_window(cx).map(|w| w.window_id()), cx);
+}
+
+/// Closes Settings in `window`.
+pub fn close_in(window: &Window, cx: &mut App) {
+    close_window(Some(window.window_handle().window_id()), cx);
 }
 
 /// Shows what `repo` shares over what is in sight.
