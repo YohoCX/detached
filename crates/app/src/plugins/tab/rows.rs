@@ -18,17 +18,29 @@ use super::View;
 const LONG: usize = 24;
 
 impl View {
+    /// Its place while the row there is still equal, else the first equal row.
+    fn selected_in(&self, rows: &[Row]) -> Option<usize> {
+        let (ix, row) = self.selected.as_ref()?;
+        (rows.get(*ix) == Some(row))
+            .then_some(*ix)
+            .or_else(|| rows.iter().position(|r| r == row))
+    }
+
     pub(super) fn selected(&self, cx: &App) -> Option<&Row> {
-        let row = self.selected.as_ref()?;
         let rows = self.rows_res.as_ref()?.read(cx);
-        (rows.error.is_none() && !rows.loading() && rows.value.as_ref()?.contains(row))
-            .then_some(row)
+        let list = rows
+            .value
+            .as_ref()
+            .filter(|_| rows.error.is_none() && !rows.loading())?;
+        self.selected_in(list)?;
+        self.selected.as_ref().map(|(_, row)| row)
     }
 
     pub(super) fn selected_for_display(&self, cx: &App) -> Option<&Row> {
-        let row = self.selected.as_ref()?;
         let rows = self.rows_res.as_ref()?.read(cx);
-        (rows.error.is_none() && rows.value.as_ref()?.contains(row)).then_some(row)
+        let list = rows.value.as_ref().filter(|_| rows.error.is_none())?;
+        self.selected_in(list)?;
+        self.selected.as_ref().map(|(_, row)| row)
     }
 
     pub(super) fn sync_detail(&mut self, body: &str, cx: &mut Context<Self>) {
@@ -87,14 +99,11 @@ impl View {
                 if rows.is_empty() {
                     return;
                 }
-                let at = self
-                    .selected
-                    .as_ref()
-                    .and_then(|sel| rows.iter().position(|r| r == sel));
+                let at = self.selected_in(rows);
                 let step = if e.keystroke.key == "down" { 1 } else { -1 };
                 let last = rows.len() as isize - 1;
                 let next = at.map_or(0, |i| (i as isize + step).clamp(0, last)) as usize;
-                self.selected = Some(rows[next].clone());
+                self.selected = Some((next, rows[next].clone()));
                 self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                 if !self.focus.is_focused(window) {
                     window.focus(&self.focus, cx);
@@ -132,9 +141,10 @@ impl View {
 
     fn row(&self, ix: usize, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let (_, tab) = self.current.as_ref()?;
-        let row = self.rows_res.as_ref()?.read(cx).value.as_ref()?.get(ix)?;
+        let rows = self.rows_res.as_ref()?.read(cx).value.as_ref()?;
+        let row = rows.get(ix)?;
         let label = row_label(row, &tab.columns);
-        let picked = self.selected.as_ref() == Some(row);
+        let picked = self.selected_in(rows) == Some(ix);
         let c = colors(cx);
         let over = if picked { c.sel } else { c.hov };
         let (pressed, entered) = (row.clone(), row.clone());
@@ -164,13 +174,13 @@ impl View {
             .hover(|d| d.bg(over))
             .child(target(None, Some(label.into())))
             .on_click(cx.listener(move |v, _, window, cx| {
-                v.selected = Some(pressed.clone());
+                v.selected = Some((ix, pressed.clone()));
                 window.focus(&v.focus, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
                 if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" {
-                    v.selected = Some(entered.clone());
+                    v.selected = Some((ix, entered.clone()));
                     if v.open_row_url(&entered, false, cx) {
                         cx.stop_propagation();
                     }

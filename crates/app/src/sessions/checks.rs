@@ -378,10 +378,18 @@ impl ChecksTool {
         let all = icon_button(("checks.all", at), Icon::History, all)
             .on_click(move |_, w, cx| forge::show_runs(path.clone(), w, cx));
         let again = runs.iter().any(|run| run.retryable).then(|| {
+            let path = repo.path.clone();
             let again = button(("checks.again", at), "Run again").quiet();
-            again.on_click(cx.listener(move |this, _, _, cx| {
-                run_again(&this.facts.read(cx).repos[at], cx);
-            }))
+            again.on_click(
+                cx.listener(move |this, click: &gpui_kit::ClickEvent, _, cx| {
+                    if click.click_count() < 2
+                        && let Some(repo) =
+                            this.facts.read(cx).repos.iter().find(|r| r.path == path)
+                    {
+                        run_again(repo, cx);
+                    }
+                }),
+            )
         });
         Some(head.action(row().gap(space::XS).children(again).child(all)))
     }

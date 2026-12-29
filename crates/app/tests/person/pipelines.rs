@@ -2,6 +2,7 @@
 
 use detached_forge_fake::{Forge, Job, Kind, Pipeline, Seed, Status};
 use gpui_kit::{point, px};
+use kernel::workspace::Workspace;
 use serde_json::json;
 
 use crate::hand::{Person, Place, everywhere};
@@ -300,4 +301,82 @@ fn a_log_one_reads_stays_where_it_is() {
     me.sees("line 190");
     me.rolls(at, point(px(0.), px(-900.)));
     me.sees("line 201");
+}
+
+#[test]
+fn run_again_retries_only_failed_workflows_and_all_when_all_passed() {
+    let (mut me, forge, mut seed) = reviews::servers(Place::Here, |seed| {
+        let github = &mut seed.projects[1].pipelines;
+        let sha = github[0].sha.clone();
+        let lint = Job {
+            id: 203,
+            name: "lint".into(),
+            stage: "lint".into(),
+            status: Status::Failed,
+            log: "lint failed\n".into(),
+        };
+        github.push(Pipeline {
+            id: 202,
+            r#ref: "feature".into(),
+            sha,
+            status: Status::Failed,
+            jobs: vec![lint],
+            source: None,
+        });
+    });
+    me.press("New chat");
+    me.key("secondary-i");
+    me.sees("lint");
+    let github = me.cx.update(|_, cx| {
+        let w = Workspace::get(cx);
+        let scope = w.scope().id().clone();
+        let github = w
+            .session_repos()
+            .iter()
+            .find(|r| r.path.ends_with("github"))
+            .expect("github repo")
+            .path
+            .clone();
+        let res = kernel::forge::loaded_pipelines_in(cx, &scope, &github, Some(1))
+            .expect("github pipelines loaded");
+        res.update(cx, |r, cx| {
+            for run in r.value.as_mut().expect("pipelines value") {
+                run.workflow_id = Some(run.id);
+            }
+            cx.notify();
+        });
+        github
+    });
+    me.sees("build");
+    me.sees("lint");
+    me.press("Run again");
+    me.comes_to("failed workflow was not retried", |_| {
+        forge
+            .writes()
+            .iter()
+            .any(|w| w.path.ends_with("/runs/202/rerun-failed-jobs"))
+    });
+    me.stands_still();
+    let paths: Vec<_> = forge.writes().into_iter().map(|w| w.path).collect();
+    assert!(
+        !paths.iter().any(|p| p.ends_with("/runs/200/rerun")),
+        "passing workflow was re-run: {paths:?}"
+    );
+    seed.projects[1].pipelines.truncate(1);
+    forge.reset(seed);
+    me.cx.update(|_, cx| {
+        let scope = Workspace::get(cx).scope().id().clone();
+        if let Some(res) = kernel::forge::loaded_pipelines_in(cx, &scope, &github, Some(1)) {
+            res.update(cx, |r, cx| r.refresh(cx));
+        }
+    });
+    me.sees_no("lint");
+    me.sees("build");
+    me.press("Run again");
+    me.comes_to("wholly green workflow was not re-run", |_| {
+        forge
+            .writes()
+            .iter()
+            .any(|w| w.path.ends_with("/runs/200/rerun"))
+    });
 }

@@ -205,7 +205,7 @@ struct View {
     current: Option<(Plugin, Tab)>,
     rows_res: Option<Entity<Resource<Vec<Row>>>>,
     rows: Option<Interest<Vec<Row>>>,
-    selected: Option<Row>,
+    selected: Option<(usize, Row)>,
     detail_md: Option<(String, Entity<Markdown>)>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,

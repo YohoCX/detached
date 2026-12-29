@@ -14,7 +14,7 @@ use kit::basis::Icon;
 use kit::fuzzy;
 use kit::patterns::walk;
 
-use super::{Item, Mode, Palette, Row, Search, close, hits, mode};
+use super::{Item, Mode, Palette, Row, Search, TabId, close, hits, mode};
 use crate::actions::{self, Action};
 use crate::dock::RecentTab;
 use crate::{dock, files, repos, settings};
@@ -284,26 +284,35 @@ impl Palette {
         }
     }
 
+    pub(super) fn resolved(&self, rows: &[Row], cx: &App) -> usize {
+        let found = self.picked.as_ref().and_then(|key| {
+            rows.iter()
+                .position(|r| r.item.key(cx).as_ref() == Some(key))
+        });
+        found.unwrap_or_else(|| resolve_sel(rows, 0))
+    }
+
     pub(super) fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let mut sel = resolve_sel(&rows, self.sel);
+        let mut sel = self.resolved(&rows, cx);
         for _ in 0..by.unsigned_abs() {
             sel = walk(rows.len(), sel, by < 0, |n| rows[n].item.selectable());
         }
-        self.light(sel, cx);
+        self.light(sel, &rows, cx);
     }
 
     /// To the first row under the next name, or under the one before.
     pub(super) fn step_group(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let sel = resolve_sel(&rows, self.sel);
+        let sel = self.resolved(&rows, cx);
         let starts =
             |n: usize| rows[n].item.selectable() && (n == 0 || !rows[n - 1].item.selectable());
-        self.light(walk(rows.len(), sel, back, starts), cx);
+        self.light(walk(rows.len(), sel, back, starts), &rows, cx);
     }
 
-    fn light(&mut self, sel: usize, cx: &mut Context<Self>) {
+    fn light(&mut self, sel: usize, rows: &[Row], cx: &mut Context<Self>) {
         self.sel = sel;
+        self.picked = rows.get(sel).and_then(|r| r.item.key(cx));
         self.scroll.scroll_to_item(sel, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -316,9 +325,10 @@ impl Palette {
         }
     }
 
-    pub(super) fn choose(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let Some(row) = rows.into_iter().nth(i).filter(|r| r.item.selectable()) else {
+        let sel = self.resolved(&rows, cx);
+        let Some(row) = rows.into_iter().nth(sel).filter(|r| r.item.selectable()) else {
             return;
         };
         self.choose_item(row.item, window, cx);
@@ -594,7 +604,7 @@ fn other_chats(query: &str, recent: &[RecentTab], cx: &App) -> Vec<Item> {
         .collect()
 }
 
-pub(super) fn resolve_sel(rows: &[Row], sel: usize) -> usize {
+fn resolve_sel(rows: &[Row], sel: usize) -> usize {
     if rows.get(sel).is_some_and(|r| r.item.selectable()) {
         return sel;
     }
@@ -710,5 +720,64 @@ fn session_item(set: &detached_core::sessions::Workset) -> Item {
         Item::Archived(set.id.clone(), set.name.clone())
     } else {
         Item::Session(set.id.clone(), set.name.clone())
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum ItemKey {
+    File(String, Option<String>, String),
+    Branch(String, String),
+    Mr(String, u64),
+    Action(&'static str),
+    DockApp(&'static str),
+    Page(gpui_kit::SharedString),
+    Settings(&'static str),
+    Session(String),
+    Archived(String),
+    Tab(TabId),
+    Recent(String, TabId),
+    Chat(String),
+    Waiting(String),
+    NewSession(String),
+    Checkout(String),
+    ExternalDoc(String, String),
+}
+
+impl Item {
+    pub(super) fn key(&self, cx: &App) -> Option<ItemKey> {
+        use kernel::waiting::Kind as W;
+        Some(match self {
+            Item::File(l) => ItemKey::File(l.repo.clone(), l.rev.clone(), l.path.clone()),
+            Item::Branch { repo, label, .. } => ItemKey::Branch(repo.clone(), label.clone()),
+            Item::Mr { repo, number, .. } => ItemKey::Mr(repo.clone(), *number),
+            Item::Action(a, _) => ItemKey::Action(a.id),
+            Item::DockApp { name, .. } => ItemKey::DockApp(name),
+            Item::Page { id, .. } => ItemKey::Page(id.clone()),
+            Item::Settings { id, .. } => ItemKey::Settings(id),
+            Item::Session(id, _) => ItemKey::Session(id.clone()),
+            Item::Archived(id, _) => ItemKey::Archived(id.clone()),
+            Item::Tab(_, id) => ItemKey::Tab(*id),
+            Item::Recent(tab) => ItemKey::Recent(tab.session.clone(), tab.panel),
+            Item::Chat(_, _, chat) => ItemKey::Chat(chat.key(cx)),
+            Item::Waiting(_, e) => ItemKey::Waiting(match &e.kind {
+                W::Ask { id, .. } => format!("a\0{id}"),
+                W::Fix {
+                    task,
+                    round,
+                    finding,
+                    ..
+                } => format!("f\0{}\0{task}\0{round}\0{finding}", e.repo),
+                W::Council {
+                    task,
+                    round,
+                    finding,
+                    ..
+                } => format!("c\0{}\0{task}\0{round}\0{finding}", e.repo),
+            }),
+            Item::NewSession { name, .. } => ItemKey::NewSession(name.clone()),
+            Item::Checkout { path, .. } => ItemKey::Checkout(path.clone()),
+            Item::ExternalDoc(hit) => ItemKey::ExternalDoc(hit.provider.clone(), hit.id.clone()),
+            Item::Group(_) | Item::ExternalDocError(_) => return None,
+        })
     }
 }

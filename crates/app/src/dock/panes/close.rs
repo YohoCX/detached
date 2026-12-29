@@ -246,11 +246,27 @@ pub(super) fn close(w: &mut Window, cx: &mut App) {
 
 /// Closes the panel's lower half; the panel itself when it has one.
 pub(super) fn close_half(w: &mut Window, cx: &mut App) {
+    close_pane(None, w, cx);
+}
+
+/// Closes `node`; the panel itself when it is the only half.
+pub(super) fn close_node(node: NodeId, w: &mut Window, cx: &mut App) {
+    close_pane(Some(node), w, cx);
+}
+
+fn close_pane(target: Option<NodeId>, w: &mut Window, cx: &mut App) {
     let Some(area) = dock::current_area(cx) else {
         return;
     };
-    match groups(area.read(cx)).as_slice() {
-        [_, (node, tabs, _)] => confirm_close(area, tabs.clone(), Some(*node), w, cx),
-        _ => dock::hide_panel(w, cx),
+    let all = groups(area.read(cx));
+    if all.len() <= 1 {
+        return dock::hide_panel(w, cx);
+    }
+    let chosen = match target {
+        Some(node) => all.into_iter().find(|g| g.0 == node),
+        None => all.into_iter().nth(1),
+    };
+    if let Some((node, tabs, _)) = chosen {
+        confirm_close(area, tabs, Some(node), w, cx);
     }
 }

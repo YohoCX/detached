@@ -371,3 +371,47 @@ fn a_board_rolls_one_way_at_a_time() {
     me.press("More columns");
     me.sees("Extra 4");
 }
+
+#[test]
+fn hidden_selection_is_not_moved_or_opened_on_the_board() {
+    let (me, tracker) = &mut issues(Place::Here, |_| ());
+    me.press("Board");
+    me.sees("DET-101");
+    me.sees("DET-102");
+    me.key("right");
+    me.comes_to("DET-101 is not marked", |look| {
+        look.called("DET-101")
+            .first()
+            .is_some_and(|e| e.selected() == Some(true))
+    });
+    me.press("Type");
+    me.press("Story");
+    me.sees_no("DET-101");
+    me.sees("DET-102");
+    me.key("shift-right");
+    let look = me.stands_still();
+    assert!(
+        sent(tracker, "/transitions").is_empty(),
+        "Shift+Right moved an unmarked card"
+    );
+    let card = look.called("DET-102").into_iter().next().expect("DET-102");
+    assert_eq!(card.selected(), Some(true));
+    assert!(card.label().is_some_and(|l| l.ends_with("(To Do)")));
+    me.press("Story");
+    me.press("Bug");
+    me.sees_no("DET-102");
+    me.sees("DET-101");
+    me.key("enter");
+    let look = me.stands_still();
+    assert_eq!(
+        look.times("Raise timeout"),
+        0,
+        "Enter opened an unmarked card"
+    );
+    assert_eq!(
+        look.called("DET-101").first().and_then(|e| e.selected()),
+        Some(true)
+    );
+    me.key("enter");
+    me.sees("Raise timeout");
+}

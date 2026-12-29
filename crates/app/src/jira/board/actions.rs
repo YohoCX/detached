@@ -1,6 +1,6 @@
 //! Board keyboard navigation and optimistic status transitions.
 
-use detached_core::tracker::Transition;
+use detached_core::tracker::{BoardData, Transition};
 use gpui_kit::{Context, Window, point};
 use kernel::activity::{Level, Notice};
 use kernel::calls::{JiraEdit, JiraRead, JiraView as KernelJiraView};
@@ -80,6 +80,25 @@ impl JiraView {
         }
     }
 
+    /// Returns the marked card if it is visible; otherwise marks the first visible card and stops.
+    fn visible_selected(&mut self, data: &BoardData, cx: &mut Context<Self>) -> Option<String> {
+        let cols = self.visible_columns(data, cx);
+        if let Some(key) = self.selected_key.as_deref()
+            && cols.iter().any(|c| c.issues.iter().any(|i| i.key == key))
+        {
+            return Some(key.to_string());
+        }
+        let first = cols
+            .iter()
+            .flat_map(|c| c.issues.iter())
+            .next()
+            .map(|i| i.key.clone());
+        if let Some(key) = first {
+            self.select_board_card(key, cx);
+        }
+        None
+    }
+
     pub(in super::super) fn board_open_selected(
         &mut self,
         window: &mut Window,
@@ -88,7 +107,7 @@ impl JiraView {
         let Some(data) = self.board_data(cx) else {
             return;
         };
-        if let Some(key) = self.sync_board_selection(&data, cx) {
+        if let Some(key) = self.visible_selected(&data, cx) {
             crate::jira::open_issue(key, self.source.clone(), window, cx);
         }
     }
@@ -102,7 +121,7 @@ impl JiraView {
         let Some(data) = self.board_data(cx) else {
             return;
         };
-        let Some(key) = self.sync_board_selection(&data, cx) else {
+        let Some(key) = self.visible_selected(&data, cx) else {
             return;
         };
         let Some(raw) = data.issues.iter().find(|i| i.key == key) else {

@@ -15,7 +15,7 @@ use kernel::session::{Answer, Item, Session};
 use kernel::waiting::{Entry, Kind as Waits, Waiting};
 use kernel::workset::tasks;
 use kit::basis::small;
-use kit::controls::{Button, FieldEvent, FieldState, button, field, tip};
+use kit::controls::{FieldEvent, FieldState, button, field, tip};
 use kit::patterns::{Ask, ask, choice};
 use kit::tokens::{height, space};
 
@@ -241,16 +241,6 @@ fn report(result: detached_core::error::Result<()>, cx: &mut App) {
     }
 }
 
-/// The second click of a double one would fall on the ask that comes next: it does nothing.
-fn answers(button: Button, entry: &Entry, answer: Answer) -> Button {
-    let entry = entry.clone();
-    button.on_click(move |click, _, cx| {
-        if click.click_count() < 2 {
-            answer_entry(&entry, answer, cx);
-        }
-    })
-}
-
 /// What is asked, in the words of its card.
 pub(super) fn heading(tool: &Tool, danger: Option<&Danger>, questions: &[Question]) -> String {
     match danger.map(|d| &d.title).filter(|t| !t.is_empty()) {
@@ -340,7 +330,8 @@ pub(crate) fn ask_card<V: 'static>(
     let (prefix, i) = slot;
     let act = |name: &str, label: &'static str, answer| {
         let id = SharedString::from(format!("{prefix}.{name}.{i}"));
-        answers(button(id, label), entry, answer)
+        let entry = entry.clone();
+        button(id, label).on_click(move |_, _, cx| answer_entry(&entry, answer, cx))
     };
     let yes = said
         .yes
@@ -390,9 +381,11 @@ fn question_card<V: 'static>(
     .main()
     .grey((!ready).then_some("Answer every question first"))
     .on_click(cx.listener(move |this, _, _, cx| get(this).send(&answered, cx)));
-    let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip").quiet();
-    card.answer(send)
-        .answer(answers(skip, entry, Answer::Rejected))
+    let skipped = entry.clone();
+    let skip = button(SharedString::from(format!("{prefix}.deny.{i}")), "Skip")
+        .quiet()
+        .on_click(move |_, _, cx| answer_entry(&skipped, Answer::Rejected, cx));
+    card.answer(send).answer(skip)
 }
 
 fn choices<V: 'static>(

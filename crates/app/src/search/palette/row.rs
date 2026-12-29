@@ -196,12 +196,14 @@ impl Palette {
         if !item.selectable() {
             return line.into_any_element();
         }
+        let key = item.key(cx);
         let picked = item.clone();
         line.lit(i == self.sel)
             .on_point(cx.listener(move |this, at: &Point<Pixels>, _, cx| {
                 // Rows that scroll under a resting pointer are not chosen.
-                if this.mouse.replace(*at) != Some(*at) && this.sel != i {
+                if this.mouse.replace(*at) != Some(*at) && (this.sel != i || this.picked != key) {
                     this.sel = i;
+                    this.picked = key.clone();
                     cx.notify();
                 }
             }))

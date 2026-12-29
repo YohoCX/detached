@@ -151,10 +151,13 @@ impl ChatView {
         .detach();
     }
 
-    fn unattach(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.attached.remove(i);
-        self.focus(window, cx);
-        self.composer_changed(cx);
+    fn unattach(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.attached.len();
+        self.attached.retain(|a| a.id != id);
+        if self.attached.len() != before {
+            self.focus(window, cx);
+            self.composer_changed(cx);
+        }
     }
 
     pub(crate) fn attach_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,6 +170,9 @@ impl ChatView {
 
     /// Puts pasted text `i` back into the input at the cursor.
     fn expand(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i >= self.pasted.len() {
+            return;
+        }
         let text = self.pasted.remove(i);
         self.input.update(cx, |s, cx| s.replace(text, window, cx));
         self.focus(window, cx);

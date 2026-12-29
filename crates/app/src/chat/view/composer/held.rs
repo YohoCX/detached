@@ -71,9 +71,11 @@ impl ChatView {
             .on_remove(
                 SharedString::from(format!("chat.paste.{i}.remove")),
                 cx.listener(move |this, _, window, cx| {
-                    this.pasted.remove(i);
-                    this.focus(window, cx);
-                    this.composer_changed(cx);
+                    if i < this.pasted.len() {
+                        this.pasted.remove(i);
+                        this.focus(window, cx);
+                        this.composer_changed(cx);
+                    }
                 }),
             )
             .into_any_element()
@@ -125,11 +127,12 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let a = &self.attached[i];
+        let id = a.id;
         let source = a.source.clone();
         let reveal = source
             .clone()
             .filter(|_| self.session.read(cx).scope().is_local());
-        let focus = keyed_focus(format!("chat.attached.focus.{}", a.id), false, window, cx);
+        let focus = keyed_focus(format!("chat.attached.focus.{id}"), false, window, cx);
         match &reveal {
             Some(path) => files::bind_reveal(&focus, RevealTarget::Path(path.clone()), cx),
             None => files::unbind_reveal(&focus, cx),
@@ -146,10 +149,10 @@ impl ChatView {
         .tip(tip)
         .on_remove(
             SharedString::from(format!("chat.attached.{i}.remove")),
-            cx.listener(move |this, _, window, cx| this.unattach(i, window, cx)),
+            cx.listener(move |this, _, window, cx| this.unattach(id, window, cx)),
         );
         let me = self.me.clone();
-        let menu = move |_: &mut gpui_kit::App| file_menu(i, &reveal, &source, me.clone());
+        let menu = move |_: &mut gpui_kit::App| file_menu(id, &reveal, &source, me.clone());
         context_menu(
             ("chat.attached.wrap", i),
             div().track_focus(&focus).child(file),
@@ -160,7 +163,7 @@ impl ChatView {
 }
 
 fn file_menu(
-    i: usize,
+    id: usize,
     reveal: &Option<PathBuf>,
     source: &Option<PathBuf>,
     me: gpui_kit::WeakEntity<ChatView>,
@@ -175,6 +178,6 @@ fn file_menu(
         rows = rows.item(item("copy", "Copy path").on_click(copy)).line();
     }
     rows.item(item("remove", "Remove").on_click(move |window, cx| {
-        me.update(cx, |this, cx| this.unattach(i, window, cx)).ok();
+        me.update(cx, |this, cx| this.unattach(id, window, cx)).ok();
     }))
 }

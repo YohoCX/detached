@@ -246,9 +246,11 @@ fn more(view: &Entity<Mission>, next: &Next, cx: &App) -> Menu {
     });
     let menu = match next.act {
         Act::Fix => of[0].last_runs(cx).iter().any(|r| r.retryable).then(|| {
-            let at = next.of[0];
+            let path = of[0].path.clone();
             act("again", "Run the checks again", view, move |this, _, cx| {
-                run_again(&this.facts.read(cx).repos[at], cx);
+                if let Some(repo) = this.facts.read(cx).repos.iter().find(|r| r.path == path) {
+                    run_again(repo, cx);
+                }
             })
         }),
         _ => None,

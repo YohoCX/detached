@@ -125,6 +125,42 @@ everywhere!(a_tool_stands_where_one_puts_it, |place| {
     me.sees("Show the panel");
 });
 
+#[test]
+fn closing_the_upper_half_keeps_the_lower_one() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    let adds = |me: &mut Person, tool: &str| {
+        me.press("Add a tool");
+        me.press(tool);
+    };
+    adds(me, "Docs");
+    adds(me, "Log");
+    let at = tab(me, "Log");
+    me.drags(at, point(at.x, px(900.)));
+    me.line("dock");
+    me.sees_over("Close Docs", "Close Log");
+    me.press_by("Close Docs", "This half");
+    me.press_item("Close");
+    me.comes_to("still two halves", |l| l.buttons("Add a tool") == 1);
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Close Log"), 1, "the lower half was closed");
+    assert_eq!(look.buttons("Close Docs"), 0, "the upper half stayed open");
+    adds(me, "Docs");
+    let at = tab(me, "Docs");
+    me.drags(at, point(at.x, px(900.)));
+    me.line("dock");
+    me.sees_over("Close Log", "Close Docs");
+    me.key("secondary-shift-w");
+    me.comes_to("still two halves", |l| l.buttons("Add a tool") == 1);
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Log"), 1, "the upper half was closed");
+    assert_eq!(look.buttons("Docs"), 0, "the lower half stayed open");
+    me.key("secondary-shift-w");
+    me.sees("Show the panel");
+}
+
 everywhere!(the_page_of_a_repository_shows_its_own_files, |place| {
     let me = &mut Person::at(place, |sb| {
         for (repo, files) in [

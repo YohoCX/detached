@@ -3,7 +3,7 @@
 use detached_core::adapters::{BLOCK, Config, CouncilStart};
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
-use gpui_kit::SystemNotificationResponse;
+use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, SystemNotificationResponse};
 use serde_json::json;
 
 use crate::common;
@@ -312,4 +312,66 @@ fn trusted_anew(place: Place) {
     me.sees("Hook Stop: echo bye");
     me.press("Not now");
     me.sees_no("Hook Stop");
+}
+
+#[test]
+fn a_double_click_answers_only_one_ask_and_an_ended_ask_keeps_what_was_typed() {
+    let words = concat!(
+        "Retry payments\nfake: ",
+        r#"ask Bash {"command":"echo first"}; ask Bash {"command":"echo second"}; say Both done"#,
+    );
+    let me = &mut begins(Place::Here, words);
+    me.sees("echo first");
+    me.press_twice("Allow once");
+    me.sees("echo second");
+    let look = me.stands_still();
+    assert_eq!(
+        look.buttons("Allow once"),
+        1,
+        "the second ask was allowed unseen"
+    );
+    assert!(!look.answers("Both done"));
+    me.press("Tell it what to do");
+    me.types("use the cache instead");
+    me.press("Stop");
+    me.sees("Not answered");
+    me.finds_written("use the cache instead");
+    me.press_field("Message");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.says("Again\nfake: question two");
+    me.sees("Which one?");
+    me.press("Left");
+    me.sees("And then?");
+    let position = me.place_of("Up");
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    me.cx.simulate_event(MouseDownEvent {
+        position,
+        button,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    me.cx.simulate_event(MouseUpEvent {
+        position,
+        button,
+        modifiers,
+        click_count: 2,
+    });
+    common::settle(&me.cx);
+    assert_eq!(
+        me.stands_still().called("Send answer")[0].disabled(),
+        Some(true),
+        "a double click picked in the next question"
+    );
+    me.press("Skip all");
+    me.sees("answered null");
+    me.says("Again\nfake: question multi");
+    me.sees("Which one?");
+    me.press_twice("Left");
+    assert_eq!(
+        me.stands_still().called("Send answer")[0].disabled(),
+        Some(true),
+        "a multi-select question must take quick clicks"
+    );
 }

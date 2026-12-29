@@ -12,7 +12,6 @@ use kit::controls::field;
 use kit::input::{Enter, Escape, MoveDown, MoveUp};
 use kit::patterns::palette;
 
-use super::items::resolve_sel;
 use super::{
     AttachExternalDoc, HandoverPlaces, Item, Mode, NextGroup, Palette, PaletteMoveDown,
     PaletteMoveUp, PrevGroup, Row, RowMenu, Search, close, scope,
@@ -65,7 +64,7 @@ impl Palette {
     /// The menu of the lit chat.
     fn row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let lit = rows.get(resolve_sel(&rows, self.sel));
+        let lit = rows.get(self.resolved(&rows, cx));
         if let Some(Item::Chat(_, _, chat)) = lit.map(|r| &r.item) {
             let at = self.spot.get().bottom_left();
             self.chat_menu(chat, at, window, cx);
@@ -90,7 +89,7 @@ impl Render for Palette {
             return div();
         };
         let rows = Rc::new(self.rows(window, cx));
-        self.sel = resolve_sel(&rows, self.sel);
+        self.sel = self.resolved(&rows, cx);
         let title = mode.title();
         let typed = !self.input.read(cx).value().trim().is_empty();
         let repos = (mode == Mode::File).then(|| self.repo_menu(cx)).flatten();
@@ -159,7 +158,7 @@ impl Palette {
                 d.on_modifiers_changed(cx.listener(
                     |this, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
                         if !e.modifiers.control {
-                            this.choose(this.sel, w, cx);
+                            this.choose_selected(w, cx);
                         }
                     },
                 ))
@@ -169,8 +168,7 @@ impl Palette {
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                let sel = resolve_sel(&this.rows(window, cx), this.sel);
-                this.choose(sel, window, cx);
+                this.choose_selected(window, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, w, cx| {

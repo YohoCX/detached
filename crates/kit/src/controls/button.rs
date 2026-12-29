@@ -258,6 +258,18 @@ impl Button {
         self
     }
 
+    /// Ignores the second click of a double one, which can fall on what comes next in its place.
+    pub(crate) fn once(mut self) -> Self {
+        if let Some(f) = self.on_click.take() {
+            self.on_click = Some(Box::new(move |click, window, cx| {
+                if click.click_count() < 2 {
+                    f(click, window, cx);
+                }
+            }));
+        }
+        self
+    }
+
     /// The icon, or the ring of a running act in its place.
     fn lead(&self, ink: Hsla) -> Option<AnyElement> {
         let size = if self.bare { ICON } else { ICON_SMALL };

@@ -33,7 +33,7 @@ use crate::keymap;
 use crate::repos::{CheckoutTarget, RepoScope};
 use crate::util::fuzzy;
 pub(super) use items::{GROUPS, action_group, action_icon};
-use items::{mr_number, resolve_sel};
+use items::{ItemKey, mr_number};
 use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
@@ -41,6 +41,8 @@ use kernel::own::{Own, owned};
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
+
+pub(super) type TabId = gpui_kit::base::dock::PanelId;
 
 #[derive(Clone)]
 enum Item {
@@ -75,7 +77,7 @@ enum Item {
     },
     Session(String, String),
     Archived(String, String),
-    Tab(String, gpui_kit::base::dock::PanelId),
+    Tab(String, TabId),
     Recent(RecentTab),
     Chat(String, String, std::rc::Rc<crate::chat::SessionChat>),
     Waiting(String, Entry),
@@ -165,6 +167,7 @@ pub struct Palette {
     mode: Option<Mode>,
     input: Entity<InputState>,
     sel: usize,
+    picked: Option<ItemKey>,
     return_focus: Option<WeakFocusHandle>,
     from_terminal: bool,
     files: Vec<Row>,
@@ -211,7 +214,7 @@ impl Palette {
             ),
             cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
-                    this.sel = 0;
+                    this.reset_sel();
                     this.scroll = UniformListScrollHandle::new();
                     this.search(cx);
                     this.search_ext_docs(cx);
@@ -254,6 +257,7 @@ impl Palette {
             mode: None,
             input,
             sel: 0,
+            picked: None,
             return_focus: None,
             from_terminal: false,
             files: vec![],
@@ -311,14 +315,16 @@ impl Palette {
                 self.scroll = UniformListScrollHandle::new();
             }
             self.mode = mode;
-            self.sel = 0;
+            self.reset_sel();
         }
         if mode.is_some() {
             self.input.update(cx, |s, cx| s.focus(window, cx));
         }
         if mode == Some(Mode::Tabs) {
             if previous != mode {
-                self.sel = crate::dock::focused_tabs(cx).1;
+                let rows = self.rows(window, cx);
+                let active = crate::dock::focused_tabs(cx).1;
+                self.picked = rows.get(active).and_then(|r| r.item.key(cx));
             }
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
@@ -346,7 +352,7 @@ impl Palette {
             self.clear_ext_docs();
             self.ext_docs_notified.clear();
             self.mr = None;
-            self.sel = 0;
+            self.reset_sel();
         }
         if matches!(
             self.mode,
@@ -422,7 +428,7 @@ impl Palette {
         }
         if self.asked.as_ref().map(|a| (&a.1, &a.2)) != ask.as_ref().map(|a| (&a.1, &a.2)) {
             self.files.clear();
-            self.sel = 0;
+            self.reset_sel();
         }
         self.asked = ask.clone();
         self.seq += 1;
@@ -642,9 +648,14 @@ impl Palette {
         crate::plugins::attach_ext_doc_hit(scope, hit, window, cx);
     }
 
+    fn reset_sel(&mut self) {
+        self.sel = 0;
+        self.picked = None;
+    }
+
     fn attach_selected_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(window, cx);
-        let sel = resolve_sel(&rows, self.sel);
+        let sel = self.resolved(&rows, cx);
         if let Some(Row {
             item: Item::ExternalDoc(hit),
             ..

@@ -5,9 +5,9 @@ use gpui_kit::Role;
 use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::past;
-use crate::work::begins_to;
+use crate::work::{begins_over, begins_to};
 
 /// Two repositories with files alike, each with a branch of its own.
 fn two(sb: &Sandbox) {
@@ -212,3 +212,66 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
     me.types("nd");
     me.finds_written("mend");
 });
+
+#[test]
+fn late_rows_keep_the_picked_item_under_enter() {
+    let first = "First\nfake: say First ready; wait gate1; ask; wait gate2; ask";
+    let me = &mut begins_over(Place::Here, first, "{}", |sb, _| common::step_by_step(sb));
+    me.hears("First ready");
+    me.key("secondary-n");
+    me.types("Second\nfake: say Second ready");
+    me.key("enter");
+    me.hears("Second ready");
+    me.goes_to("Home");
+    let lit = |look: &Look, name: &str| {
+        look.things.iter().any(|e| {
+            e.role() == Some(Role::ListBoxOption)
+                && e.label() == Some(name)
+                && e.selected() == Some(true)
+        })
+    };
+    let top_lit = |look: &Look| {
+        look.things
+            .iter()
+            .filter(|e| e.role() == Some(Role::ListBoxOption) && e.visible())
+            .min_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap())
+            .and_then(|e| e.selected())
+            == Some(true)
+    };
+    let ask_in_palette = |me: &mut Person| {
+        me.comes_to("the ask did not enter the palette", |look| {
+            look.things.iter().any(|e| {
+                e.role() == Some(Role::ListBoxOption)
+                    && e.label()
+                        .is_some_and(|l| l.contains("Permission requested"))
+            })
+        });
+    };
+    me.key("secondary-k");
+    me.sees("Missions");
+    std::fs::write(me.sb.path("claude/gate1"), "").unwrap();
+    ask_in_palette(me);
+    assert!(top_lit(&me.stands_still()));
+    me.key("escape");
+    me.press("Allow once");
+    me.sees("Nothing needs you");
+    me.key("secondary-k");
+    me.sees("Second");
+    let mut moved = false;
+    for _ in 0..20 {
+        me.key("down");
+        if lit(&me.stands_still_for(50), "Second") {
+            moved = true;
+            break;
+        }
+    }
+    assert!(moved, "arrows never reached Second");
+    std::fs::write(me.sb.path("claude/gate2"), "").unwrap();
+    ask_in_palette(me);
+    assert!(
+        lit(&me.stands_still(), "Second"),
+        "late rows shifted selection off Second"
+    );
+    me.key("enter");
+    me.sees("Second ready");
+}

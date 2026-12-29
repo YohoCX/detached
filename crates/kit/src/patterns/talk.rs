@@ -103,7 +103,7 @@ impl Held {
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         let name = format!("Remove {}", self.name);
-        self.remove = Some(icon_button(id, Icon::Close, name).on_click(f));
+        self.remove = Some(icon_button(id, Icon::Close, name).on_click(f).once());
         self
     }
 

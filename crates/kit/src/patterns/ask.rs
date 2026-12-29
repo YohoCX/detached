@@ -73,7 +73,7 @@ impl Ask {
 
     /// The main answer comes first.
     pub fn answer(mut self, answer: Button) -> Self {
-        self.answers.push(answer);
+        self.answers.push(answer.once());
         self
     }
 }
@@ -237,6 +237,13 @@ impl RenderOnce for Choice {
                 self.digit
                     .map(|n| div().flex_none().child(tiny(n.to_string()).faint())),
             )
-            .when_some(self.on_click, |b, f| b.on_click(f))
+            .when_some(self.on_click, |b, f| {
+                let many = self.many;
+                b.on_click(move |click, window, cx| {
+                    if many || click.click_count() < 2 {
+                        f(click, window, cx);
+                    }
+                })
+            })
     }
 }

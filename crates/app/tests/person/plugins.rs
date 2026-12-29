@@ -12,7 +12,7 @@ use kernel::plugins::CatalogSource;
 use serde_json::json;
 
 use crate::common;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::begins_over;
 
 /// `text` as the plugin of the folder `id`, whose programs `pg-dev` and `fake-mcp` are there.
@@ -538,4 +538,60 @@ fn a_plugin_in_work_says_what_it_does() {
     me.press("Log");
     me.sees("In development");
     me.sees("fake_mcp ready");
+}
+
+#[test]
+fn keyboard_walking_does_not_loop_on_identical_rows() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        has(sb, "ops", OPS);
+        rows(
+            sb,
+            json!([
+                {"name": "same", "owner": "ann", "notes": "# About same", "link": "https://example.com/same"},
+                {"name": "same", "owner": "ann", "notes": "# About same", "link": "https://example.com/same"},
+                {"name": "last", "owner": "bob", "notes": "# About last", "link": "https://example.com/last"},
+            ]),
+        );
+    });
+    me.press("More");
+    me.press("Alerts");
+    me.sees("Alert last · Owner bob");
+    let same_picked = |look: &Look| {
+        look.things
+            .iter()
+            .filter(|e| e.label() == Some("Alert same · Owner ann") && e.selected() == Some(true))
+            .count()
+    };
+    me.key("down");
+    me.sees("About same");
+    assert_eq!(same_picked(&me.stands_still()), 1);
+    me.key("down");
+    assert_eq!(same_picked(&me.stands_still()), 1);
+    me.key("down");
+    assert!(
+        me.stands_still().times("About last") > 0,
+        "Down looped on identical rows"
+    );
+    me.key("up");
+    me.sees("About same");
+    assert_eq!(same_picked(&me.stands_still()), 1);
+    me.key("down");
+    me.sees("About last");
+    rows(
+        &me.sb,
+        json!([
+            {"name": "last", "owner": "bob", "notes": "# About last", "link": "https://example.com/last"},
+            {"name": "same", "owner": "ann", "notes": "# About same", "link": "https://example.com/same"},
+        ]),
+    );
+    me.press("Refresh");
+    me.comes_to("table did not refresh", |look| {
+        look.things
+            .iter()
+            .filter(|e| e.label() == Some("Alert same · Owner ann"))
+            .count()
+            == 1
+    });
+    me.sees("About last");
 }

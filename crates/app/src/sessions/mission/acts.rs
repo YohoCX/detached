@@ -116,7 +116,12 @@ pub(super) fn resolve_prompt(repos: &[&RepoFacts], cx: &App) -> String {
 /// Runs the failed checks of `repo` again, or its whole last run.
 pub(in crate::sessions) fn run_again(repo: &RepoFacts, cx: &App) {
     let scope = Workspace::get(cx).scope().clone();
-    for run in repo.last_runs(cx).into_iter().filter(|run| run.retryable) {
+    let last = repo.last_runs(cx);
+    let failed = last.iter().any(|run| run.status == PipelineStatus::Failed);
+    for run in last
+        .into_iter()
+        .filter(|run| run.retryable && (!failed || run.status == PipelineStatus::Failed))
+    {
         let action = match run.status {
             PipelineStatus::Failed => PipelineAction::RetryFailed,
             _ => PipelineAction::Retry,
