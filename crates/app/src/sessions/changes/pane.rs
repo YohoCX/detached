@@ -18,8 +18,9 @@ use kit::patterns::empty;
 use kit::tokens::{height, space};
 
 use super::notes::{self, Anchor, Note};
-use crate::actions::Run;
+use crate::actions::{self, Registration};
 use crate::files::{Landed, Patch, Pictures, Shown};
+use crate::keymap;
 use crate::panel;
 
 /// The note being written; the mission has it as it stands in the field.
@@ -40,6 +41,7 @@ pub(super) struct Pane {
     at: Option<Line>,
     hovered: Option<Line>,
     draft: Option<Draft>,
+    _actions: Vec<Registration>,
     _patch: [Subscription; 2],
 }
 
@@ -58,7 +60,24 @@ impl Pane {
             at: None,
             hovered: None,
             draft: None,
+            _actions: Vec::new(),
         }
+    }
+
+    fn register(cx: &mut Context<Self>) -> Vec<Registration> {
+        let this = cx.weak_entity();
+        let step = move |forward| {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                this.update(cx, |pane, cx| pane.step(forward, cx)).ok();
+            }
+        };
+        let ok = cx.weak_entity();
+        let can_step = move |cx: &App| ok.upgrade().is_some_and(|p| p.read(cx).can_step(cx));
+        vec![
+            actions::register_when(cx, "diff.next", can_step.clone(), step(true)),
+            actions::register_when(cx, "diff.prev", can_step, step(false)),
+        ]
     }
 
     pub fn show(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
@@ -83,13 +102,20 @@ impl Pane {
         patch.shown_of.as_ref()
     }
 
+    pub fn has_diff(&self, cx: &App) -> bool {
+        matches!(self.patch.read(cx).shown, Shown::Diff)
+    }
+
+    fn can_step(&self, cx: &App) -> bool {
+        let patch = self.patch.read(cx);
+        matches!(patch.shown, Shown::Diff) && !patch.changes.is_empty()
+    }
+
     /// Goes to the next change of the file or to the one before.
-    pub fn walk(&mut self, run: &Run, cx: &mut Context<Self>) {
-        let forward = match run.0 {
-            "diff.next" => true,
-            "diff.prev" => false,
-            _ => return cx.propagate(),
-        };
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.has_diff(cx) {
+            return;
+        }
         let patch = self.patch.read(cx);
         let picked = patch.state.read(cx).selected_lines().map(|(from, _)| from);
         let at = picked.or(self.at).or_else(|| patch.first_change());
@@ -356,19 +382,28 @@ fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement +
 }
 
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = column().id("changes.diff").size_full().gap_0();
-        let patch = self.patch.read(cx);
-        let Some(next) = &patch.doc else {
+        let Some(next) = self.patch.read(cx).doc.clone() else {
             return pane.test_support();
         };
-        let doc = patch.shown_of.as_ref().unwrap_or(next).clone();
+        if self._actions.is_empty() {
+            self._actions = Self::register(cx);
+        }
+        actions::while_drawn(&self._actions, cx.entity_id(), window, cx);
+        let patch = self.patch.read(cx);
+        let doc = patch.shown_of.clone().unwrap_or(next);
         let lines = match &patch.of {
             Some(FilePatch::Patch(_)) => {
                 let (added, removed) = patch.counts();
                 format!(", {added} added, {removed} removed")
             }
             _ => String::new(),
+        };
+        let pane = if self.has_diff(cx) {
+            pane.key_context(keymap::DIFF)
+        } else {
+            pane
         };
         pane.role(Role::Group)
             .aria_label(SharedString::from(format!("{}{lines}", doc.path)))

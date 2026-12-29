@@ -1507,6 +1507,7 @@ fn an_interrupted_agent_council_closes_and_notifies_on_startup(cx: &mut TestAppC
                     read_bytes: 0,
                     report: true,
                     worker: None,
+                    at: None,
                 }],
             }),
         );
@@ -2881,4 +2882,42 @@ fn a_resumed_participant_gets_its_brief_once_and_records_its_lenses(cx: &mut Tes
         let key = (detached_core::council::stats::By::Lens, name.into());
         assert!(stats.get(&key).is_some_and(|r| r.tokens > 0), "{stats:?}");
     }
+}
+
+#[gpui::test]
+fn dropped_verifiers_keep_tokens_and_runtime_notes_persist_on_replay(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    let dir = f.core.config_dir.join("modes");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "+++\ngraph = [\"find\", \"verify\"]\nverifiers = [\"opus\"]\n\
+        [[seat]]\nrole = \"f1\"\nmodel = \"opus\"\n+++\nReview it.\n";
+    std::fs::write(dir.join("review.md"), text).unwrap();
+    role(&f, "f1", &format!("fake: {};{}", finding(1, LINE), done()));
+    role(
+        &f,
+        "verifier",
+        &format!(
+            "fake: first dirty write dirty.txt x;{};{}",
+            verdict("f1-1", "confirmed"),
+            done()
+        ),
+    );
+    let p = start(&f, "review", cx);
+    let s = ended(&p, cx);
+    let (task, run) = p.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
+    let replay = State::replay(&record::read(&record_dir(&f, &task, &run)).unwrap());
+    let active: u64 = replay.participants.iter().map(|p| p.tokens).sum();
+    assert!(replay.dropped_tokens > 0, "{replay:?}");
+    assert_eq!(replay.tokens(), active + replay.dropped_tokens);
+    assert_eq!(replay.tokens(), s.tokens());
+    assert_eq!(replay.run(&task, &run).tokens, replay.tokens());
+    assert!(
+        replay
+            .notes
+            .iter()
+            .any(|n| n == "cross-model verification unavailable"),
+        "{:?}",
+        replay.notes
+    );
 }

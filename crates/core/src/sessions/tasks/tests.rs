@@ -994,3 +994,38 @@ fn a_retried_check_runs_again_and_a_rebase_in_the_mission_waits() {
     }
     assert!(home.join("b.txt").exists());
 }
+
+#[test]
+fn idle_news_waits_while_tasks_are_waiting_stuck_or_blocked_in_next() {
+    let sb = Sandbox::new();
+    let (_, ws, set) = mission(&sb);
+    let core = &sb.state;
+    let plan = items(vec![
+        add("Ask owner"),
+        Item {
+            after: Some(vec![-1]),
+            ..add("Follow up")
+        },
+        add("Independent"),
+        Item {
+            state: Some(State::Later),
+            ..add("Maybe later")
+        },
+    ]);
+    edit_as_lead(core, &ws, &set.id, &plan, lead()).unwrap();
+    edit(core, &ws, &set.id, &Edit::set_state(1, State::Waiting)).unwrap();
+    edit(core, &ws, &set.id, &Edit::set_state(3, State::Now)).unwrap();
+    edit(core, &ws, &set.id, &Edit::set_state(3, State::Done)).unwrap();
+    assert!(idle_news(core, &ws, &set.id).unwrap().is_none());
+
+    edit(core, &ws, &set.id, &Edit::set_state(1, State::Stuck)).unwrap();
+    assert!(idle_news(core, &ws, &set.id).unwrap().is_none());
+
+    // Task 2 stays blocked in Next while its prerequisite is in Later.
+    edit(core, &ws, &set.id, &Edit::set_state(1, State::Later)).unwrap();
+    assert!(idle_news(core, &ws, &set.id).unwrap().is_none());
+
+    edit(core, &ws, &set.id, &Edit::set_state(2, State::Done)).unwrap();
+    assert!(idle_news(core, &ws, &set.id).unwrap().is_some());
+    assert!(idle_news(core, &ws, &set.id).unwrap().is_none());
+}

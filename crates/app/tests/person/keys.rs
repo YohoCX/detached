@@ -665,3 +665,92 @@ fn hidden_file_tabs_ignore_tab_and_editor_shortcuts() {
     let two_x = look.called("Close two.txt")[0].bounds().left();
     assert!(one_x < two_x, "hidden tabs moved{}", look.describe());
 }
+
+#[test]
+fn pane_focus_shortcuts_never_land_in_a_hidden_panel_or_chat() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    let press_action = |me: &mut Person, id: &str| {
+        let key = me
+            .cx
+            .read(|cx| detached_app::keymap::keystroke_for(id, cx))
+            .unwrap_or_else(|| panic!("no binding for {id}"));
+        me.key(&key);
+    };
+
+    me.shows_the_panel();
+    me.press("Hide the panel");
+    me.sees("Show the panel");
+    for (id, ch) in [
+        ("pane.next", "a"),
+        ("pane.prev", "b"),
+        ("pane.focusRight", "c"),
+        ("pane.focusUp", "d"),
+        ("pane.focusDown", "e"),
+    ] {
+        press_action(me, id);
+        me.types(ch);
+    }
+    me.finds_written("abcde");
+
+    me.press("Show the panel");
+    me.press_tab("Files");
+    me.press("notes.txt");
+    me.finds_written("As it was");
+    me.press("Wide");
+    me.sees("Back to the chat");
+    for id in ["pane.next", "pane.prev"] {
+        press_action(me, id);
+        me.types("ghost");
+    }
+    let look = me.stands_still();
+    assert!(
+        look.says("Back to the chat"),
+        "pane.next/prev unhid the chat{}",
+        look.describe()
+    );
+    press_action(me, "pane.focusLeft");
+    me.sees_no("Back to the chat");
+    me.types("f");
+    me.finds_written("abcdef");
+    assert!(!me.stands_still().holds("ghost"));
+}
+
+#[test]
+fn navigation_labels_open_from_fields_terminals_and_shortcuts() {
+    let me = &mut with_keys("{}");
+    me.press("New chat");
+    me.press_field("Message");
+    me.key("secondary-shift-space");
+    me.key("f");
+    me.comes_to("labels did not open from text field", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+
+    me.key("secondary-t");
+    me.sees("Split");
+    me.key("secondary-shift-space");
+    me.key("f");
+    me.comes_to("labels did not open from terminal", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+
+    me.press_field("Message");
+    me.key("secondary-/");
+    me.sees("Keyboard shortcuts");
+    me.types("Show navigation labels");
+    me.key("enter");
+    me.comes_to("labels did not open from Keyboard shortcuts", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+
+    me.orders("Show navigation labels");
+    me.comes_to("labels did not open from Find action", |l| {
+        letters(l, "History").is_some()
+    });
+    me.key("escape");
+}

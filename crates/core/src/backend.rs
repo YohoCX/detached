@@ -575,7 +575,7 @@ pub fn output_tail(s: &str) -> &str {
 }
 
 /// Appends `extra` to `buf` in place, keeping only the last `TOOL_OUTPUT` bytes.
-fn push_output_tail(buf: &mut String, extra: &str) {
+pub fn push_output_tail(buf: &mut String, extra: &str) {
     if extra.len() >= TOOL_OUTPUT {
         buf.clear();
         buf.push_str(output_tail(extra));
@@ -688,7 +688,7 @@ impl Past {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
     EndTurn,

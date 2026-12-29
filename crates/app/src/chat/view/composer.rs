@@ -65,7 +65,7 @@ impl ChatView {
         self.pasted.clear();
         self.attached.clear();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.composer_changed(cx);
+        self.composer_changed(window, cx);
         self.follow_end();
     }
 
@@ -205,9 +205,8 @@ impl ChatView {
                         });
                     }
                 }
-                let unsent = this.unsent;
-                this.composer_changed(cx);
-                this.unsent = unsent;
+                this.draft_changed(cx);
+                cx.notify();
             })
             .ok();
         })
@@ -217,7 +216,7 @@ impl ChatView {
     fn unattach(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.attached.retain(|a| a.id != id);
         self.focus(window, cx);
-        self.composer_changed(cx);
+        self.composer_changed(window, cx);
     }
 
     pub(crate) fn attach_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,7 +224,7 @@ impl ChatView {
         chip.source = None;
         self.attached.push(chip);
         self.focus(window, cx);
-        self.composer_changed(cx);
+        self.composer_changed(window, cx);
     }
 
     /// Puts pasted text `i` back into the input at the cursor.
@@ -233,7 +232,7 @@ impl ChatView {
         let text = self.pasted.remove(i);
         self.input.update(cx, |s, cx| s.replace(text, window, cx));
         self.focus(window, cx);
-        self.composer_changed(cx);
+        self.composer_changed(window, cx);
     }
 
     /// Takes files, images and long texts; the rest is pasted as usual.
@@ -271,12 +270,20 @@ impl ChatView {
         } else {
             return false;
         }
-        self.composer_changed(cx);
+        self.composer_changed(window, cx);
         true
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.suggest.take().is_some() {
+        self.drop_stale_suggest(cx);
+        if let Some(s) = self.suggest.take() {
+            self.dismissed_suggest = Some(s.word);
+            self._files = None;
+            cx.stop_propagation();
+            cx.notify();
+        } else if self.unlisted {
+            self.unlisted = false;
+            self.dismissed_suggest = self.slash_word(cx);
             cx.stop_propagation();
             cx.notify();
         } else if !self.finding
@@ -292,9 +299,12 @@ impl ChatView {
 
     /// The box with its keys, what is dropped on it and what stands over it.
     pub(super) fn message_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.drop_stale_suggest(cx);
         let field = self.field(window, cx);
         let c = kit::colors(cx);
         let taken = move |d: gpui_kit::StyleRefinement| d.bg(c.run.opacity(0.16));
+        // The field of a queued message stands in the box too.
+        let own = |this: &Self, window: &Window, cx: &App| this.input_focus(cx).is_focused(window);
         let keys = div()
             .id("chat.input")
             .test_support()
@@ -302,30 +312,41 @@ impl ChatView {
             .rounded(radius::INPUT)
             .drag_over::<ExternalPaths>(move |d, _, _, _| taken(d))
             .drag_over::<DragFile>(move |d, _, _, _| taken(d))
-            .capture_action(cx.listener(|this, e: &Enter, window, cx| {
-                // The field of a queued message stands in the box too.
-                if !this.input_focus(cx).is_focused(window) {
+            .capture_action(cx.listener(move |this, e: &Enter, window, cx| {
+                if !own(this, window, cx) || e.shift || window.modifiers().shift {
                     return;
                 }
-                if let Some(hi) = this.suggest.as_ref().map(|s| s.hi) {
-                    cx.stop_propagation();
-                    this.accept(hi, window, cx);
-                } else if !(e.shift || window.modifiers().shift) {
-                    cx.stop_propagation();
-                    this.send(e.secondary, window, cx);
+                cx.stop_propagation();
+                match this.active_suggest(cx) {
+                    Some(hi) => this.accept(hi, window, cx),
+                    None => this.send(e.secondary, window, cx),
                 }
             }))
-            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if let Some(hi) = this.suggest.as_ref().map(|s| s.hi) {
+            .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                if own(this, window, cx)
+                    && let Some(hi) = this.active_suggest(cx)
+                {
                     cx.stop_propagation();
                     this.accept(hi, window, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
-            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
-                if this.input_focus(cx).is_focused(window)
+            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                if own(this, window, cx) {
+                    this.escape(window, cx);
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
+                if own(this, window, cx) {
+                    this.step(false, cx);
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
+                if own(this, window, cx) {
+                    this.step(true, cx);
+                }
+            }))
+            .capture_action(cx.listener(move |this, _: &Paste, window, cx| {
+                if own(this, window, cx)
                     && let Some(item) = cx.read_from_clipboard()
                     && this.paste(&item, window, cx)
                 {

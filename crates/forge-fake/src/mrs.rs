@@ -123,7 +123,12 @@ pub(crate) fn control(s: &mut State, req: &Req) -> Option<Reply> {
             }
             let p = p.parse::<usize>().ok()?.checked_sub(1)?;
             let (k, i) = job(s, p, id)?;
-            Some(text(s.projects[p].pipelines[k].jobs[i].log.clone()))
+            let log = s.projects[p].pipelines[k].jobs[i].log.as_bytes().to_vec();
+            Some(if s.ignore_range {
+                text(log)
+            } else {
+                range_reply(log, req)
+            })
         }
         _ => None,
     }

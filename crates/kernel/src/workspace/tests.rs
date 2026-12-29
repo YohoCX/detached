@@ -1238,3 +1238,42 @@ fn a_window_opening_on_another_machine_keeps_its_own_local_workspace(cx: &mut Te
         assert!(picked == two || picked == three);
     });
 }
+
+#[gpui::test]
+fn switching_to_an_unloaded_local_workspace_from_a_remote_scope_activates_it(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let [_one, two] = ["One", "Two"].map(|name| {
+        let id = sb.state.save_workspace(name.into(), None).unwrap();
+        let folder = sb.clone_pair(&name.to_lowercase()).display().to_string();
+        sb.state.add_folder(Some(id.clone()), folder).unwrap();
+        ScopeId::local(id)
+    });
+    let Sandbox { dir: _dir, state } = sb;
+    let remote = Scope::remote("home".into(), "office".into(), || async {
+        Err(detached_core::error::Error::Other("offline".into()))
+    });
+    let remote_id = remote.id().clone();
+    cx.update(|cx| {
+        ui_state::set("workspace.current@2", &two.workspace, cx);
+        crate::init(Arc::new(state), cx);
+        attach(WindowId::from(1), cx);
+        prepare(1, Some(remote), cx);
+        attach(WindowId::from(2), cx);
+        cx.at_window(Some(WindowId::from(2)), |cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.scope_id(), &remote_id);
+            assert_eq!(w.local_id(), &two);
+            assert!(!w.loaded_in(&two));
+            Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&two, cx));
+        });
+    });
+    wait_until(cx, |cx| !crate::invalidate::rescanning(cx));
+    cx.update(|cx| {
+        let active = cx.at_window(Some(WindowId::from(2)), |cx| {
+            Workspace::get(cx).scope_id().clone()
+        });
+        assert_eq!(active, two);
+    });
+}

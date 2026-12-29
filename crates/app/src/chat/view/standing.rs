@@ -20,7 +20,14 @@ use super::ChatView;
 use crate::council::council_paused;
 
 impl ChatView {
-    pub(super) fn standing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn standing(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        [self.paused_council(cx), self.chat_standing(cx)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn chat_standing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat = self.session.read(cx);
         let provider = chat.agent();
         if let Some(why) = chat.agent_hindrance(cx) {
@@ -55,30 +62,14 @@ impl ChatView {
             );
         }
         let provider = chat.provider;
-        if chat.can_restart(cx) && !chat.busy(cx) {
-            return Some(line(
-                happened("chat.stopped", "The agent stopped")
-                    .tone(Tone::Bad)
-                    .action(self.restart("chat.restart", cx)),
-            ));
-        }
-        if self.was_cut(cx) {
-            return Some(line(
-                happened("chat.cut", "The app closed before the agent was done")
-                    .action(self.go_on("chat.goOn", cx)),
-            ));
-        }
-        if let Some(el) = self.paused_council(cx) {
-            return Some(el);
-        }
-        let s = chat.current()?.read(cx);
+        let current = chat.current().map(|s| s.read(cx));
         if let Some(next) = chat.next() {
             let mut words = format!(
                 "{} goes on from your next message. It reads what the mission remembers and the \
                  last messages.",
                 next.provider.short_name
             );
-            if !s.tasks.is_empty() {
+            if current.is_some_and(|s| !s.tasks.is_empty()) {
                 words += " What runs in the background ends then.";
             }
             let keep = format!("Keep {}", provider.short_name);
@@ -88,7 +79,9 @@ impl ChatView {
                     .into_any_element(),
             );
         }
-        if let Some(until) = s.limited_until() {
+        if let Some(s) = current
+            && let Some(until) = s.limited_until()
+        {
             let until = crate::util::at(until as i64 / 1000, crate::util::now());
             let mut words = format!("{}'s limit is out until {until}.", provider.short_name);
             if s.waits_for_reset() {
@@ -104,6 +97,20 @@ impl ChatView {
                     .into_any_element(),
             );
         }
+        if chat.can_restart(cx) && !chat.busy(cx) {
+            return Some(line(
+                happened("chat.stopped", "The agent stopped")
+                    .tone(Tone::Bad)
+                    .action(self.restart("chat.restart", cx)),
+            ));
+        }
+        if self.was_cut(cx) {
+            return Some(line(
+                happened("chat.cut", "The app closed before the agent was done")
+                    .action(self.go_on("chat.goOn", cx)),
+            ));
+        }
+        let s = current?;
         let name = provider.short_name;
         let words = match (s.renewing(), s.newer()) {
             (true, Some(newer)) => format!("{name} {newer} starts when this turn ends"),

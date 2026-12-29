@@ -29,6 +29,11 @@ pub enum DocRef {
         id: u64,
         name: String,
     },
+    CheckLog {
+        repo: String,
+        id: String,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +93,11 @@ pub enum Doc {
         id: u64,
         name: String,
     },
+    CheckLog {
+        repo: String,
+        id: String,
+        name: String,
+    },
     /// The `n`th chat open on `repo`.
     Chat {
         repo: String,
@@ -143,12 +153,13 @@ pub enum Doc {
 
 impl Doc {
     /// Every `kind`.
-    pub const KINDS: [&str; 18] = [
+    pub const KINDS: [&str; 19] = [
         "file",
         "loose",
         "diff",
         "mr",
         "job",
+        "check-log",
         "chat",
         "log",
         "process",
@@ -178,6 +189,7 @@ impl Doc {
             | Self::CouncilStats { repo }
             | Self::Mr { repo, .. }
             | Self::Job { repo, .. }
+            | Self::CheckLog { repo, .. }
             | Self::PastChat { repo, .. } => Some(repo),
             _ => None,
         }
@@ -194,6 +206,7 @@ impl Doc {
             Doc::Diff(_) => "diff",
             Doc::Mr { .. } => "mr",
             Doc::Job { .. } => "job",
+            Doc::CheckLog { .. } => "check-log",
             Doc::Chat { .. } => "chat",
             Doc::Log { .. } => "log",
             Doc::Process { .. } => "process",
@@ -256,6 +269,7 @@ impl From<Location> for Doc {
                 id,
                 name,
             },
+            Some(DocRef::CheckLog { repo, id, name }) => Doc::CheckLog { repo, id, name },
             None => Doc::File(loc),
         }
     }

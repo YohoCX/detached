@@ -25,6 +25,7 @@ pub(super) struct LogReply {
     pub partial: bool,
     pub truncated: bool,
     pub read: u64,
+    pub more: bool,
 }
 
 #[derive(Clone)]
@@ -142,7 +143,7 @@ impl Api {
         url: &str,
         body: Option<&Value>,
         log: bool,
-        range: Option<u64>,
+        range: Option<(u64, Option<u64>)>,
     ) -> Result<(Arc<Reply>, bool, u64)> {
         let (now, cache) = (now(), &self.cache);
         let who = (self.base.clone(), self.account.id.clone());
@@ -175,8 +176,8 @@ impl Api {
         if let Some(etag) = cached.as_ref().and_then(|reply| reply.header("etag")) {
             req = req.header("If-None-Match", etag);
         }
-        if let Some(offset) = range {
-            req = req.header("Range", format!("bytes={offset}-"));
+        if let Some(hdr) = range_header(range) {
+            req = req.header("Range", &hdr);
         }
         let data = match body {
             Some(b) => {
@@ -324,30 +325,36 @@ impl Api {
         Ok(v["data"].clone())
     }
 
-    /// A job log. GitHub redirects to a signed URL, which is fetched once, without the token.
-    pub(super) fn log(&self, path: &str) -> Result<LogReply> {
-        self.log_range(path, None)
-    }
-
-    /// A job log, sending `Range: bytes=<offset>-` when `offset > 0`.
-    pub(super) fn log_range(&self, path: &str, offset: Option<u64>) -> Result<LogReply> {
-        let range = offset.filter(|&o| o > 0);
-        let (r, truncated, read) = self.call_raw("GET", &self.url(path), None, true, range)?;
-        if r.status == 416 && range.is_some() {
+    /// A job log, sending a bounded `Range` when `limit < usize::MAX`, or `bytes=<offset>-` when `offset > 0`.
+    pub(super) fn log_range(&self, path: &str, offset: u64, limit: usize) -> Result<LogReply> {
+        let range = if limit < usize::MAX {
+            let end = offset.saturating_add(limit.saturating_sub(1) as u64);
+            Some((offset, Some(end)))
+        } else if offset > 0 {
+            Some((offset, None))
+        } else {
+            None
+        };
+        let api_range = (!self.github).then_some(range).flatten();
+        let (r, truncated, read) = self.call_raw("GET", &self.url(path), None, true, api_range)?;
+        if r.status == 416 && api_range.is_some() {
             return Ok(LogReply {
                 bytes: Vec::new(),
                 partial: true,
                 truncated: false,
                 read: 0,
+                more: false,
             });
         }
         if r.status < 300 {
-            let partial = r.status == 206 && range.is_some();
+            let partial = r.status == 206 && api_range.is_some();
+            let more = partial && partial_more(r.header("content-range"), offset, read, limit);
             return Ok(LogReply {
                 bytes: Arc::unwrap_or_clone(r).body,
                 partial,
                 truncated,
                 read,
+                more,
             });
         }
         let to = r.header("location").unwrap_or_default();
@@ -358,19 +365,59 @@ impl Api {
             )));
         }
         let fail = |e: ureq::Error| unread(to, &e);
-        let mut resp = agent(true).get(to).call().map_err(fail)?;
+        let mut req = agent(true).get(to);
+        if let Some(hdr) = range_header(range) {
+            req = req.header("Range", &hdr);
+        }
+        let mut resp = req.call().map_err(fail)?;
+        let status = resp.status().as_u16();
+        if status == 416 && range.is_some() {
+            return Ok(LogReply {
+                bytes: Vec::new(),
+                partial: true,
+                truncated: false,
+                read: 0,
+                more: false,
+            });
+        }
         if !resp.status().is_success() {
             return Err(Error::Other(format!("job log: {}", resp.status())));
         }
+        let partial = status == 206 && range.is_some();
+        let content_range = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let (bytes, read, truncated) = read_tail(resp.body_mut().as_reader(), LOG_CAP)
             .map_err(|e| Error::Other(format!("job log: {e}")))?;
+        let more = partial && partial_more(content_range.as_deref(), offset, read, limit);
         Ok(LogReply {
             bytes,
-            partial: false,
+            partial,
             truncated,
             read,
+            more,
         })
     }
+}
+
+fn range_header(range: Option<(u64, Option<u64>)>) -> Option<String> {
+    let (offset, end) = range?;
+    Some(match end {
+        Some(end) => format!("bytes={offset}-{end}"),
+        None => format!("bytes={offset}-"),
+    })
+}
+
+fn partial_more(content_range: Option<&str>, offset: u64, read: u64, limit: usize) -> bool {
+    if let Some(total) = content_range
+        .and_then(|v| v.rsplit_once('/'))
+        .and_then(|(_, total)| total.trim().parse::<u64>().ok())
+    {
+        return offset.saturating_add(read) < total;
+    }
+    limit < usize::MAX && read >= limit as u64
 }
 
 /// Reads `r` to EOF while keeping at most the last `cap` bytes in memory.

@@ -107,7 +107,7 @@ pub(super) fn jobs(scope: &ScopeId, target: &Target, unseen: &[Unseen], cx: &App
         session: set.id.clone(),
         name: set.name.clone(),
     });
-    let tabs: BTreeSet<_> = sessions(scope, target, cx).into_iter().collect();
+    let tabs: BTreeSet<_> = sets.iter().map(|set| set.id.clone()).collect();
     drafts(scope, target, unseen, cx)
         .into_iter()
         .chain(busy(scope, target, cx))

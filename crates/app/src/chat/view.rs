@@ -18,7 +18,7 @@ mod transcript;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use detached_core::backend::Past;
 use detached_core::limits::Snapshot;
@@ -59,6 +59,12 @@ use transcript::{CachedText, Lru, TEXT_CACHE_CAP, Transcript};
 /// An item by its session's place in the chat and its own in the session.
 type At = (usize, usize);
 
+/// Where reading stopped when the chat left sight: item count and any trailing text's length.
+struct UnreadAt {
+    items: usize,
+    last: Option<(EntityId, At, usize)>,
+}
+
 pub struct ChatView {
     session: Entity<Chat>,
     input: Entity<TextareaState>,
@@ -74,14 +80,15 @@ pub struct ChatView {
     placed: Option<Rc<Transcript>>,
     /// Whether the transcript follows the bottom.
     stick: bool,
-    /// How many items there were when it was last on screen, and when it changed after that.
-    read: usize,
-    changed: Option<Instant>,
+    /// Whether this view is currently on screen, and where reading stopped when it left.
+    visible: bool,
+    unread: Option<UnreadAt>,
     kept: kept::Kept,
     /// The item that was found, marked.
     found: Option<At>,
     finding: bool,
     suggest: Option<Suggest>,
+    dismissed_suggest: Option<String>,
     /// Lines of work that show their steps, by the first of them.
     open_work: HashSet<(EntityId, usize)>,
     /// Long messages of mine that show whole.
@@ -183,12 +190,13 @@ impl ChatView {
             list: Self::list(cx),
             placed: None,
             stick: true,
-            read: 0,
-            changed: None,
+            visible: true,
+            unread: None,
             kept,
             found: None,
             finding: false,
             suggest: None,
+            dismissed_suggest: None,
             open_work: HashSet::new(),
             open_said: HashSet::new(),
             act: None,
@@ -238,7 +246,6 @@ impl ChatView {
             Self::observe_outgoing(entry, cx);
         }
         view.seen = view.transcript(cx).items.len();
-        view.read = view.seen;
         view.read_on(cx);
         view.hold_again(files, cx);
         if view.unsent.is_some() {
@@ -283,8 +290,6 @@ impl ChatView {
                 if !this.outgoing.is_empty() {
                     this.transcript = None;
                 }
-                let now = cx.background_executor().now();
-                this.changed.get_or_insert(now);
                 this.take_kept_draft(window, cx);
                 this.follow_edited(window, cx);
                 this.keep_telling(window, cx);
@@ -293,7 +298,7 @@ impl ChatView {
                 if let Some(prompt) = session.update(cx, |chat, cx| chat.take_returned(cx)) {
                     this.put_back(prompt, window, cx);
                 } else {
-                    this.refresh_slash(cx);
+                    this.refresh_slash(window, cx);
                 }
                 this.send_unsent(window, cx);
                 cx.notify();
@@ -323,21 +328,42 @@ impl ChatView {
                     );
                 }
             }),
-            cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
-                this.refresh_slash(cx);
-                cx.notify();
+            cx.observe_in(
+                &Settings::global(cx),
+                window,
+                |this: &mut ChatView, _, window, cx| {
+                    this.refresh_slash(window, cx);
+                    cx.notify();
+                },
+            ),
+            cx.observe(input, |this, _, cx| {
+                if this.drop_stale_suggest(cx) {
+                    cx.notify();
+                }
             }),
-            cx.subscribe(input, |this, _, e: &InputEvent, cx| match e {
-                InputEvent::Change => this.composer_changed(cx),
-                InputEvent::Focus | InputEvent::Blur => cx.notify(),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                input,
+                window,
+                |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => this.composer_changed(window, cx),
+                    InputEvent::Blur => {
+                        this.drop_suggest();
+                        cx.notify();
+                    }
+                    InputEvent::Focus => cx.notify(),
+                    _ => {}
+                },
+            ),
         ];
         if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
-            subscriptions.push(cx.observe(&settings, |this: &mut ChatView, _, cx| {
-                this.refresh_slash(cx);
-                cx.notify();
-            }));
+            subscriptions.push(cx.observe_in(
+                &settings,
+                window,
+                |this: &mut ChatView, _, window, cx| {
+                    this.refresh_slash(window, cx);
+                    cx.notify();
+                },
+            ));
         }
         subscriptions
     }
@@ -569,7 +595,6 @@ impl Render for ChatView {
         let transcript = self.transcript(cx);
         let row_count = transcript.rows.len();
         self.place_rows(&transcript);
-        self.open_at_unread(cx);
         let me = cx.entity();
         let find = window.use_keyed_state("chat.find", cx, |window, cx| Find::new(&me, window, cx));
         let find_open = find.read(cx).is_open();
@@ -601,6 +626,9 @@ impl Render for ChatView {
         let preparing = self.session.read(cx).preparing().cloned();
         // The terminal has the room of the talk.
         let only_foot = crate::terminal::is_expanded(cx);
+        if !only_foot && preparing.is_none() {
+            self.open_at_unread(cx);
+        }
         self.finding = find_open && !only_foot;
         let body = match (preparing, fresh) {
             _ if only_foot => div().child(composer),

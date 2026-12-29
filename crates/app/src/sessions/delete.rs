@@ -326,18 +326,21 @@ impl Delete {
         let after = ask.after.clone();
         ask._task = crate::spawn_entity_in(window, cx, async move |this, cx| {
             let mut failed = vec![];
-            for (scope, id, name) in &missions {
+            for (i, (scope, id, name)) in missions.iter().enumerate() {
                 let done = cx.update(|window, cx| delete(scope.clone(), id.clone(), window, cx));
-                match done {
-                    Ok(task) => {
-                        if let Err(e) = task.await {
-                            failed.push((name.clone(), e.to_string()));
+                let result = match done {
+                    Ok(task) => task.await,
+                    Err(_) => Err(Error::Cancelled),
+                };
+                match result {
+                    Ok(()) => {}
+                    Err(Error::Cancelled) => {
+                        for (_, _, left) in &missions[i..] {
+                            failed.push((left.clone(), "Stopped before it was deleted.".into()));
                         }
-                    }
-                    Err(_) => {
-                        failed.push((name.clone(), "Stopped before it was deleted.".into()));
                         break;
                     }
+                    Err(e) => failed.push((name.clone(), e.to_string())),
                 }
             }
             _ = this.update(cx, |this, cx| {

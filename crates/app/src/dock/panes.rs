@@ -382,17 +382,27 @@ fn next(by: isize, w: &mut Window, cx: &mut App) {
         return;
     };
     let a = area.read(cx);
-    let halves = groups(a);
-    let chat = usize::from(super::chat(cx).is_some());
+    let cols = super::place::shown(cx);
+    let chat = usize::from(cols.chat && super::chat(cx).is_some());
     let term = usize::from(super::terminal_open(cx));
-    let at = if super::terminals::focused(cx) {
-        chat
-    } else if super::chat_focused(cx) {
-        0
+    let halves = if cols.panel.is_some() {
+        groups(a).len()
     } else {
-        chat + term + focus_index(a, cx)
+        0
     };
-    let total = (chat + term + halves.len()).max(1);
+    let total = chat + term + halves;
+    if total == 0 {
+        return;
+    }
+    let at = if term > 0 && super::terminals::focused(cx) {
+        chat
+    } else if chat > 0 && super::chat_focused(cx) {
+        0
+    } else if halves > 0 {
+        chat + term + focus_index(a, cx)
+    } else {
+        0
+    };
     let to = (at as isize + by).rem_euclid(total as isize) as usize;
     if to < chat {
         super::focus_chat(w, cx);
@@ -404,6 +414,9 @@ fn next(by: isize, w: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn focus_half(at: usize, w: &mut Window, cx: &mut App) {
+    if super::place(cx).hidden && super::place::shown(cx).panel.is_none() {
+        return;
+    }
     super::with(cx, |a, cx| {
         if let Some((node, tabs, ix)) = groups(a).get(at)
             && let Some(id) = tabs.get(*ix)
@@ -544,9 +557,15 @@ fn keep(a: &DockArea, id: PanelId, cx: &mut App) {
     }
 }
 
+fn can_close_half(cx: &App) -> bool {
+    super::can_hide_panel(cx)
+        || super::current_area(cx).is_some_and(|a| groups(a.read(cx)).len() > 1)
+}
+
 fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
     let close = item("pane.close", "Close")
         .keys(crate::keymap::keys_for("pane.close", cx))
+        .grey((!can_close_half(cx)).then_some("no chat to show instead"))
         .on_click(move |w, cx| close_half(Some(node), w, cx));
     [
         ("Second tool under this one", "pane.splitDown"),
@@ -615,12 +634,14 @@ pub(super) fn new_menu(node: NodeId) -> impl IntoElement {
 
 type Run = fn(&mut Window, &mut App);
 
-const ACTIONS: [(&str, Run); 16] = [
+const ACTIONS: [(&str, Run); 15] = [
     ("pane.splitDown", |w, cx| split(w, cx)),
     ("pane.next", |w, cx| next(1, w, cx)),
     ("pane.prev", |w, cx| next(-1, w, cx)),
     ("pane.focusLeft", |w, cx| {
-        super::focus_chat(w, cx);
+        if super::chat(cx).is_some() {
+            super::to_chat(w, cx);
+        }
     }),
     ("pane.focusRight", |w, cx| focus_half(0, w, cx)),
     ("pane.focusUp", |w, cx| focus_half(0, w, cx)),
@@ -630,7 +651,6 @@ const ACTIONS: [(&str, Run); 16] = [
     ("pane.maximize", |w, cx| {
         super::toggle_fill(super::Fill::Window, w, cx)
     }),
-    ("pane.close", |w, cx| close_half(None, w, cx)),
     ("tab.close", close),
     ("pane.resizeLeft", |w, cx| super::widen(1., w, cx)),
     ("pane.resizeRight", |w, cx| super::widen(-1., w, cx)),
@@ -645,8 +665,17 @@ const ACTIONS: [(&str, Run); 16] = [
 pub(super) fn register(cx: &mut App) -> Vec<Registration> {
     super::register_doc(cx, "new-tab", EmptyDoc);
     hooks::register_new_tab(cx, "dock.tools", 20, tool_items);
-    let register = |(id, run)| actions::register(cx, id, run);
-    ACTIONS.into_iter().map(register).collect()
+    let mut all: Vec<_> = ACTIONS
+        .into_iter()
+        .map(|(id, run)| actions::register(cx, id, run))
+        .collect();
+    all.push(actions::register_when(
+        cx,
+        "pane.close",
+        can_close_half,
+        |w, cx| close_half(None, w, cx),
+    ));
+    all
 }
 
 struct EmptyDoc;

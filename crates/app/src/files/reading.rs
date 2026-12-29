@@ -47,6 +47,18 @@ pub(super) fn shown<V: 'static>(
     preview.clone().into_any_element()
 }
 
+/// Leaves markdown preview for source; editable files enter Edit without changing the saved preference.
+pub(super) fn leave_preview(
+    code: &Entity<Code>,
+    editable: bool,
+    preview: &mut Option<Entity<Markdown>>,
+    cx: &mut App,
+) {
+    if preview.take().is_some() && editable {
+        code.update(cx, |c, cx| c.set_edit(true, cx));
+    }
+}
+
 /// Goes to Edit or to Read, at the line in sight. `markdown` is its place when the file is one, and
 /// `preview` what shows it.
 pub(super) fn switch(

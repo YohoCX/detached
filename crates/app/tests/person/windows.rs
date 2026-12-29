@@ -161,24 +161,26 @@ fn a_window_leaves_a_workspace_that_its_machine_no_longer_has() {
         let remote = Remote::connect(addr.id.to_string(), office, open, cx);
         remote::remember_host("Home".into(), addr, remote, cx);
     });
-    for name in ["Office", "Lab"] {
-        me.goes_to_the_window_of("Default");
-        me.key("secondary-o");
-        me.types(name);
-        me.menu_of(name);
-        me.tries("Open in a new window");
-        me.is_taken_to(name);
+    let delete = |me: &mut Person, name: &str| {
         me.goes_to_the_window_of("Default");
         me.key("secondary-o");
         me.types(name);
         me.menu_of(name);
         me.tries("Delete…");
         me.press("Delete");
-        let windows = me.cx.clone();
-        me.comes_to(&format!("a window stays over {name}"), |_| {
-            windows.windows().len() == 1
-        });
-    }
+    };
+    me.goes_to_the_window_of("Default");
+    me.key("secondary-o");
+    me.types("Office");
+    me.menu_of("Office");
+    me.tries("Open in a new window");
+    me.is_taken_to("Office");
+    delete(me, "Office");
+    me.goes_to_the_window_of("Lab");
+    me.sees("Lab");
+    delete(me, "Lab");
+    let windows = me.cx.clone();
+    me.comes_to("a window stays over Lab", |_| windows.windows().len() == 1);
     me.sees("Nothing needs you");
     host.quit();
 }
@@ -842,4 +844,56 @@ fn deleting_a_workspace_or_machine_asks_about_unsaved_files_and_live_work() {
         std::fs::read_to_string(&remote_plan).unwrap(),
         "MINE Remote plan\n"
     );
+}
+
+#[test]
+fn machines_actions_for_this_computer_act_locally_from_a_remote_window() {
+    let me = &mut Person::at(Place::Here, three);
+    let home = Sandbox::new();
+    let folder = home.clone_pair("api").display().to_string();
+    let office = home.state.save_workspace("Office".into(), None).unwrap();
+    home.state.add_folder(Some(office.clone()), folder).unwrap();
+    let mut host = common::boot_app(&mut me.cx.new_app(), &home);
+    host.update(|_, cx| goes_on(&home, cx));
+    let line = common::Line::to(&mut host);
+    let addr = EndpointAddr::from(SecretKey::generate().public());
+    me.cx.update(|_, cx| {
+        let dial = line.dial();
+        let open = move || std::future::ready(dial());
+        let remote = Remote::connect(addr.id.to_string(), office.clone(), open, cx);
+        remote::remember_host("Home".into(), addr.clone(), remote, cx);
+    });
+    me.key("secondary-o");
+    me.types("Office");
+    me.menu_of("Office");
+    me.tries("Open in a new window");
+    me.is_taken_to("Office");
+    me.goes_to_the_window_of("Default");
+    me.closes_the_window();
+    me.goes_to_the_window_of("Office");
+
+    let list = me
+        .cx
+        .update(|_, cx| kernel::remote::devices::local(cx, kernel::remote::devices::Command::List));
+    me.cx.foreground_executor().block_test(list).unwrap();
+
+    me.goes_to("Machines");
+    me.sees("Other devices cannot connect to it");
+    me.press("Turn on…");
+    me.sees("Let other computers in");
+    me.sees_no("Network of Home");
+    assert!(me.cx.read(|cx| Workspace::get(cx).scope().id().is_local()));
+
+    me.key("escape");
+    me.key("secondary-o");
+    me.types("Office");
+    me.press_line("Office");
+    me.is_taken_to("Office");
+    me.goes_to("Machines");
+    me.press_by(detached_app::util::LOCAL_NAME, "Terminal");
+    me.types(&says_42("here"));
+    me.key("enter");
+    me.sees("here-42");
+    assert!(me.cx.read(|cx| Workspace::get(cx).scope().id().is_local()));
+    host.quit();
 }

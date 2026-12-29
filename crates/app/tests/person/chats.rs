@@ -544,3 +544,56 @@ everywhere!(
         assert!(!look.says("Opening the chat…"), "{}", look.describe());
     }
 );
+
+#[test]
+fn end_chat_is_disabled_while_offline() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    chats(me, "Zebra question\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    me.loses_the_line();
+    me.menu_of("Zebra question");
+    me.cannot("End chat");
+    me.sees("Its machine is not connected");
+    me.key("escape");
+    me.has_the_line_again();
+    me.menu_of("Zebra question");
+    me.press("End chat");
+    me.sees("Zebra question is in History");
+}
+
+#[cfg(unix)]
+#[test]
+fn end_chat_is_disabled_while_in_a_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let me = &mut begins_to(Place::Here, "Mend it\nfake: say Done", "{}");
+    me.hears("Done");
+    let hold = me.sb.path("hold-cli");
+    std::fs::write(&hold, "#!/bin/sh\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&hold, std::fs::Permissions::from_mode(0o755)).unwrap();
+    me.sb
+        .state
+        .set_block(
+            detached_core::adapters::BLOCK,
+            detached_core::adapters::Config {
+                cli: [(
+                    detached_core::adapters::CLAUDE.id.into(),
+                    hold.display().to_string(),
+                )]
+                .into(),
+                codex: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    me.press_by("/", "More");
+    me.press("Continue in a terminal");
+    me.sees("Opened in a terminal");
+    me.menu_of("Mend it");
+    me.cannot("End chat");
+    me.sees("The conversation is in a terminal now");
+    me.key("escape");
+    me.press("Close hold-cli");
+    me.press_by("Cancel", "Close");
+    me.sees_no("Opened in a terminal");
+}
