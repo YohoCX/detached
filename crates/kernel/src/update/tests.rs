@@ -427,7 +427,10 @@ fn a_failed_check_retries_in_ten_minutes_then_hourly_across_sleep(cx: &mut TestA
 
     cx.update(|cx| clock::sleep(cx, clock::DAY - clock::RETRY_LATER));
     cx.executor().advance_clock(Duration::from_secs(60));
-    wait_until(cx, |cx| version(cx).as_deref() == Some("10.0.0"));
+    wait_until(cx, |cx| {
+        let r = Update::global(cx).read(cx).release.clone();
+        r.is_some_and(|r| r.version.to_string() == "10.0.0")
+    });
 }
 
 #[gpui::test]

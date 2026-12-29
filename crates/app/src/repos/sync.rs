@@ -1,8 +1,10 @@
 //! Fetch, pull and prune, with per-repository outcomes.
 
+use std::collections::BTreeSet;
+
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::error_summary;
-use detached_core::types::PullResult;
+use detached_core::types::{PullResult, RepoInfo};
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
@@ -21,6 +23,23 @@ use kit::tokens::space;
 pub enum Kind {
     Fetch,
     Pull,
+    Prune,
+}
+
+/// One checkout per repository family, preferring main repositories over linked worktrees.
+pub(super) fn families<'a>(
+    w: kernel::workspace::View<'a>,
+    repos: impl IntoIterator<Item = &'a RepoInfo>,
+) -> Vec<String> {
+    let (mains, linked): (Vec<_>, Vec<_>) =
+        repos.into_iter().partition(|r| r.worktree_of.is_none());
+    let mut seen = BTreeSet::new();
+    mains
+        .into_iter()
+        .chain(linked)
+        .filter(|r| seen.insert(w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path))))
+        .map(|r| r.path.clone())
+        .collect()
 }
 
 /// Runs `f` over `items`, at most `limit` at once; the results come in input order.
@@ -104,6 +123,7 @@ fn run(
     let op = match kind {
         Kind::Fetch => SyncOp::Fetch,
         Kind::Pull => SyncOp::Pull,
+        Kind::Prune => SyncOp::Prune,
     };
     scope.sync(cx, repo, op)
 }
@@ -190,6 +210,7 @@ fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
                 let operation = match kind {
                     Kind::Fetch => "Fetch",
                     Kind::Pull => "Pull",
+                    Kind::Prune => "Prune",
                 };
                 failure(operation, &name, o.text, cx);
             }
@@ -200,7 +221,10 @@ fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
 
 pub fn sync_repos(kind: Kind, cx: &mut App) {
     let w = Workspace::get(cx);
-    let repos = w.session_repos().iter().map(|r| r.path.clone()).collect();
+    let repos = match kind {
+        Kind::Pull => w.session_repos().iter().map(|r| r.path.clone()).collect(),
+        Kind::Fetch | Kind::Prune => families(w, w.session_repos()),
+    };
     sync_repos_in(w.scope().clone(), kind, repos, cx);
 }
 
@@ -213,6 +237,7 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
         let what = match runs.kind {
             Kind::Fetch => "Fetch all is still running",
             Kind::Pull => "Pull all is still running",
+            Kind::Prune => "Prune all is still running",
         };
         return kernel::activity::say(what, false, cx);
     }
@@ -264,6 +289,7 @@ pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &m
             let verb = match kind {
                 Kind::Fetch => "Fetched",
                 Kind::Pull => "Pulled",
+                Kind::Prune => "Pruned",
             };
             report_batch(verb, &results, scope.id(), cx);
         });
@@ -297,22 +323,12 @@ pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
 pub fn prune_repos(cx: &mut App) {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
-    let repos = w.session_repos().iter().filter(|r| !r.read_only);
-    let repos = repos.map(|r| r.path.clone()).collect();
+    let repos = families(w, w.session_repos().iter().filter(|r| !r.read_only));
     prune_repos_in(scope, repos, cx);
 }
 
 pub(super) fn prune_repos_in(scope: Scope, repos: Vec<String>, cx: &mut App) {
-    if repos.is_empty() {
-        return;
-    }
-    kernel::spawn(cx, async move |cx| {
-        let cx = &*cx;
-        let run_repo = |repo: String| cx.update(|cx| scope.sync(cx, repo, SyncOp::Prune));
-        let results = sync_all(repos, run_repo, |_, _| {}).await;
-        cx.update(|cx| report_batch("Pruned", &results, scope.id(), cx));
-    })
-    .detach();
+    sync_repos_in(scope, Kind::Prune, repos, cx);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

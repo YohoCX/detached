@@ -200,6 +200,9 @@ impl JiraView {
     }
 
     pub(super) fn pick_and_watch_board(&mut self, cx: &mut Context<Self>) {
+        if !self.seen {
+            return;
+        }
         let Some((boards_res, _)) = &self.board.boards else {
             return;
         };
@@ -469,6 +472,9 @@ impl JiraView {
         match mode {
             ViewMode::Board => {
                 self.detail_wait = None;
+                if let Some(detail) = &self.detail {
+                    detail.update(cx, |d, cx| d.set_seen(false, cx));
+                }
                 self.ensure_board_loaded(cx);
                 if let Some(key) = self.selected_key.clone() {
                     self.reveal_board_card(&key, cx);

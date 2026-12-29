@@ -405,3 +405,131 @@ fn compare_and_tree_reuse_cached_repo_status_without_git_status(cx: &mut TestApp
     let statuses = ran.iter().filter(|c| c.starts_with("git status")).count();
     assert_eq!(statuses, 0, "ran git status:\n{}", ran.join("\n"));
 }
+
+#[gpui::test]
+fn check_compare_base_skips_status_and_falls_back_on_older_hosts(cx: &mut TestAppContext) {
+    use detached_core::said::Refusal;
+    use futures::{SinkExt, StreamExt, channel::mpsc};
+
+    use crate::calls::{Pipe, Request, Response, serve_local};
+    use crate::remote::{LinkState, Remote, Version};
+    use crate::workspace::Workspace;
+
+    let mut host = cx.new_app();
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("repo");
+    sb.commit(&work, "a.txt", "base\n", "base");
+    sb.git(&work, &["checkout", "-qb", "topic"]);
+    sb.commit(&work, "committed.txt", "c\n", "topic");
+    fs::write(work.join("a.txt"), "edited\n").unwrap();
+    fs::write(work.join("new.txt"), "new\n").unwrap();
+    let repo = work.display().to_string();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(&mut host, |cx| {
+        Workspace::get(cx).id() == Some(workspace.as_str())
+            && !invalidate::rescanning(cx)
+            && crate::blocking::idle(cx)
+    });
+
+    let read_gits = || -> Vec<String> {
+        fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+            .collect()
+    };
+    let before = read_gits().len();
+    let local_scope = host.read(|cx| Workspace::get(cx).scope().clone());
+    let ok = host.read(|cx| local_scope.check_compare_base(cx, repo.clone(), "main".into()));
+    host.executor().allow_parking();
+    host.foreground_executor().block_test(ok).unwrap();
+    let ran = read_gits().split_off(before);
+    assert_eq!(ran, ["git merge-base HEAD main"]);
+
+    let bad = host.read(|cx| local_scope.check_compare_base(cx, repo.clone(), "missing".into()));
+    assert!(matches!(
+        host.foreground_executor().block_test(bad),
+        Err(Error::Refused(Refusal::BadName(_)))
+    ));
+
+    let _client = crate::boot(cx);
+    let (tx, mut incoming) = mpsc::unbounded();
+    let remote = cx.update(|cx| {
+        Remote::connect(
+            "home".into(),
+            workspace,
+            move || {
+                let (client, host) = Pipe::pair();
+                tx.unbounded_send(host).unwrap();
+                std::future::ready(Ok(client))
+            },
+            cx,
+        )
+    });
+    let executor = cx.foreground_executor().clone();
+    let client_feed = executor.block_test(incoming.next()).unwrap();
+    let (to_host, host_feed) = Pipe::pair();
+    let (mut client_tx, mut client_rx) = (client_feed.tx, client_feed.rx);
+    let (mut host_tx, mut host_rx) = (to_host.tx, to_host.rx);
+    let _served = host.update(|cx| serve_local(cx, host_feed));
+    cx.update(|cx| {
+        crate::spawn(cx, async move |_| {
+            while let Some(frame) = client_rx.next().await {
+                if host_tx.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        crate::spawn(cx, async move |_| {
+            let Some(first) = host_rx.next().await else {
+                return;
+            };
+            let text = std::str::from_utf8(&first[4..]).unwrap();
+            let from = format!(r#""level":{}"#, Version::current().level);
+            let body = text.replace(&from, r#""level":1"#);
+            let mut framed = (body.len() as u32).to_be_bytes().to_vec();
+            framed.extend_from_slice(body.as_bytes());
+            if client_tx.send(framed).await.is_err() {
+                return;
+            }
+            while let Some(frame) = host_rx.next().await {
+                if client_tx.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    });
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    assert_eq!(scope.host_level(), 1);
+
+    let checked = cx.read(|cx| scope.check_compare_base(cx, repo, "main".into()));
+    let mut caller = executor.block_test(incoming.next()).unwrap();
+    let (mut proxy, server) = Pipe::pair();
+    let _call = host.update(|cx| serve_local(cx, server));
+    executor.block_test(async {
+        let request: Request = caller.recv().await.unwrap();
+        let Request::Start { call, .. } = &request else {
+            panic!("expected a call");
+        };
+        assert!(matches!(
+            call.as_ref(),
+            Call::CompareFiles { base, target: None, .. } if base == "main"
+        ));
+        proxy.send(&request).await.unwrap();
+        let reply: Response = proxy.recv().await.unwrap();
+        caller.send(&reply).await.unwrap();
+    });
+    executor.block_test(checked).unwrap();
+}
