@@ -259,13 +259,8 @@ impl Scope {
         })
     }
 
-    pub fn usage(&self, cx: &App, mut period: Period) -> Task<Result<Report>> {
-        // "Today" is that of the one who asks, wherever the machine stands.
-        if !self.id.is_local()
-            && let Some((start_ms, end_ms)) = period.bounds(detached_core::os::now_ms() as i64)
-        {
-            period = Period::Custom { start_ms, end_ms };
-        }
+    pub fn usage(&self, cx: &App, period: Period) -> Task<Result<Report>> {
+        let period = period.of_here();
         self.workset_query(cx, WorksetQuery::Usage(period), |reply| match reply {
             WorksetReply::Usage(report) => Some(*report),
             _ => None,

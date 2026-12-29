@@ -55,6 +55,14 @@ impl Period {
         }
     }
 
+    /// The same days for a machine of any time zone.
+    pub fn of_here(self) -> Self {
+        match self.bounds(crate::os::now_ms() as i64) {
+            Some((start_ms, end_ms)) => Self::Custom { start_ms, end_ms },
+            None => self,
+        }
+    }
+
     pub fn from_dates(start: &str, end: &str) -> Result<Self> {
         let parse = |s: &str| {
             crate::utc::parse_date(s.trim())
