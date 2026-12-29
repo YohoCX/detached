@@ -511,6 +511,7 @@ fn offline_and_paused_send_controls_explain_why() {
         },
     );
     prep.sees("Could not prepare api: ");
+    prep.comes_to("no way to try again", |l| l.buttons("Try again") > 0);
     prep.loses_the_line();
     all_grey(prep, "Try again");
 }
