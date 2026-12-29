@@ -33,7 +33,7 @@ mod snapshot;
 
 use feed::has_messages;
 
-pub(crate) use kept::forget_mission;
+pub use kept::forget_mission;
 pub use kept::{
     DRAFT, KeptPart, delete_copies, draft_file, forget as forget_kept, forget_conversation,
     keep_said, said, save_part,

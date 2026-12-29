@@ -139,6 +139,12 @@ impl ScopeId {
             }
         }
     }
+
+    /// What the keys of `ui_key` for all that lies under `head` begin with.
+    pub(crate) fn ui_prefix(&self, prefix: &str, head: &str) -> String {
+        let key = self.ui_key(prefix, &[head, ""]);
+        key.strip_suffix(r#"""]]"#).unwrap_or(&key).to_owned()
+    }
 }
 
 #[derive(Clone)]

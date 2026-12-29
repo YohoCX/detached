@@ -59,6 +59,9 @@ fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> 
             close_shells(&scope, &trees, window, cx);
             for id in gone {
                 drafts::close_tabs(scope.id(), id, window, cx);
+                if !scope.id().is_local() {
+                    kernel::chat::forget_mission(scope.id(), id, cx);
+                }
             }
             files
                 .into_iter()
