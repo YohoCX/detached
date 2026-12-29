@@ -141,6 +141,15 @@ impl Patch {
         matches!(self.of, Some(FilePatch::Unchanged(_))) && !self.doc.as_ref().is_some_and(named)
     }
 
+    /// Whether the right side of the loaded patch is deleted.
+    pub(crate) fn is_deleted(&self) -> bool {
+        match &self.of {
+            Some(FilePatch::Patch(text)) => gone(text),
+            Some(FilePatch::Sides(sides)) => matches!(sides.right, Content::Missing),
+            _ => false,
+        }
+    }
+
     pub(crate) fn split(&self, split: bool, cx: &mut App) {
         let mode = if split && !self.whole {
             Mode::Split

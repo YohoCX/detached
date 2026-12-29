@@ -14,8 +14,8 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::branches::unheld;
 use crate::git::runner::{Kind, out};
-use crate::git::worktree::{self, Steps, all_linked, hookless, hookless_checkout};
-use crate::git::{arg, compare, locked, locked_pair, status};
+use crate::git::worktree::{self, Steps, all_linked, hookless, hookless_cancel, hookless_checkout};
+use crate::git::{arg, compare, locked_common, locked_pair, status};
 use crate::processes::{self, Agents, gate};
 use crate::sessions::worker_checkout;
 use crate::state::{AppState, Cancel};
@@ -48,20 +48,26 @@ pub fn open(
     let recipe = worktree::checked_recipe(core, &home)?;
     let tree = trees(core, session).join(task.id.to_string());
     let branch = format!("{PREFIX}/{session}/{}", task.id);
-    let base = locked(core, &home, || {
+    let base = locked_common(core, &home, || {
+        worktree::cancelled(cancel)?;
         let (_, head) = on_branch(&status::status(&env, &home)?, &run.home)?;
         let path = tree.to_string_lossy();
         if tree.exists() {
-            hookless(&env, &home, &["worktree", "remove", "--force", &path])?;
+            hookless_cancel(
+                &env,
+                &home,
+                &["worktree", "remove", "--force", &path],
+                cancel,
+            )?;
         }
-        hookless(&env, &home, &["worktree", "prune"])?;
+        hookless_cancel(&env, &home, &["worktree", "prune"], cancel)?;
         let mut args = vec!["worktree", "add", "-q"];
         let kept = worktree::sha(&env, &home, &format!("refs/heads/{branch}")).ok();
         match &kept {
             Some(_) => args.extend([&*path, &branch]),
             None => args.extend(["--no-track", "-b", &branch, &*path, &head]),
         }
-        hookless_checkout(core, &home, &args, kept.as_ref().unwrap_or(&head))?;
+        hookless_checkout(core, &home, &args, kept.as_ref().unwrap_or(&head), cancel)?;
         match kept {
             Some(kept) => out(&env, &home, &["merge-base", &kept, &head], Kind::Read),
             None => Ok(head),
@@ -448,7 +454,7 @@ pub fn remove(core: &AppState, run: &Run) -> Result<Vec<String>> {
         (false, true) => crate::git::git_common_dir(&env, tree)?,
         _ => return Ok(vec![]),
     };
-    locked(core, &repo, || {
+    locked_common(core, &repo, || {
         let mut branches = vec![run.branch.clone()];
         if tree.exists() {
             if !status::status(&env, tree)?.changes.is_empty() {

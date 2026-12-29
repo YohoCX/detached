@@ -16,7 +16,7 @@ use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, small};
 use kit::controls::{dot, icon_button, segmented, tip};
-use kit::diff::{Line, Pressed, Side as Half, State, diff};
+use kit::diff::{Line, Pressed, State, diff};
 use kit::patterns::empty;
 use kit::tokens::{space, width};
 
@@ -357,7 +357,20 @@ impl DiffView {
                     code.update(cx, |c, cx| c.reveal(line, col, true, window, cx));
                 }
                 (Goto::To(line, _), None) => {
-                    this.move_to(Line::new(Half::New, line as usize), cx);
+                    let (target, found) = {
+                        let state = this.lines(cx).read(cx);
+                        let target = Line::new(state.default_side(), line as usize);
+                        (target, state.has_line(target))
+                    };
+                    if found {
+                        this.move_to(target, cx);
+                    } else {
+                        kernel::activity::say(
+                            format!("Line {line} is not in this diff"),
+                            false,
+                            cx,
+                        );
+                    }
                     this.focus_body(window, cx);
                 }
                 (Goto::Back, _) => this.focus_body(window, cx),

@@ -10,6 +10,7 @@ struct State {
     project_name: String,
     board_name: String,
     omit_to_status: bool,
+    no_web_url: bool,
     issues: Vec<Value>,
     next_num: u32,
 }
@@ -22,6 +23,7 @@ impl State {
         let mut project_name = "Engineering".to_string();
         let mut board_name = None;
         let mut omit_to_status = false;
+        let mut no_web_url = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -51,6 +53,7 @@ impl State {
                     }
                 }
                 "--omit-to-status" => omit_to_status = true,
+                "--no-web-url" => no_web_url = true,
                 _ => {}
             }
         }
@@ -78,7 +81,7 @@ impl State {
                     "body": "Seen on Linux.",
                     "created": 1700000000
                 }],
-                "webUrl": format!("https://tracker.example/issue/{prefix}-1"),
+                "webUrl": if no_web_url { String::new() } else { format!("https://tracker.example/issue/{prefix}-1") },
                 "updated": 1700000100
             }),
             json!({
@@ -93,7 +96,7 @@ impl State {
                 "project": prefix,
                 "description": "Filter cards by text.",
                 "comments": [],
-                "webUrl": format!("https://tracker.example/issue/{prefix}-2"),
+                "webUrl": if no_web_url { String::new() } else { format!("https://tracker.example/issue/{prefix}-2") },
                 "updated": 1700000050
             }),
         ];
@@ -103,6 +106,7 @@ impl State {
             project_name,
             board_name,
             omit_to_status,
+            no_web_url,
             issues,
             next_num: 3,
         }
@@ -282,7 +286,11 @@ impl State {
                 }
                 let key = format!("{project}-{}", self.next_num);
                 self.next_num += 1;
-                let web_url = format!("https://tracker.example/issue/{key}");
+                let web_url = if self.no_web_url {
+                    String::new()
+                } else {
+                    format!("https://tracker.example/issue/{key}")
+                };
                 self.issues.push(json!({
                     "key": key,
                     "summary": summary,

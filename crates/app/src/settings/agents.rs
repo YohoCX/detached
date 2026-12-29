@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use kernel::agents::{Agents, Edit, Hindrance, Row};
 use kernel::calls::Scope;
+use kernel::chat::Chats;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -72,6 +73,7 @@ pub(super) fn agent_page(
             .each_ref()
             .map(|path| path.read(cx).value().to_string());
         cx.observe(&agents, Page::follow).detach();
+        cx.observe_global::<Chats>(|_, cx| cx.notify()).detach();
         if let Some(settings) = Settings::entity_in(cx, scope.id()) {
             cx.observe_in(&settings, window, |page: &mut Page, _, window, cx| {
                 page.fill_paths(window, cx);
@@ -421,11 +423,25 @@ impl Page {
     ) -> Setting {
         let (p, id) = (r.provider, r.provider.id);
         let on = config.shows(p);
-        let (line, tone) = match on {
+        let (mut line, tone) = match on {
             true => state(r, a, config),
             false if r.cli.is_some() => ("Installed, turned off".into(), Tone::Dim),
             false => ("Off".into(), Tone::Dim),
         };
+        if on {
+            let waiting = kernel::chat::renewing(&self.scope.id().machine, p, cx);
+            if waiting > 0 {
+                let note = count(
+                    waiting,
+                    "mission restarts after its turn",
+                    "missions restart after their turn",
+                );
+                line = match line.is_empty() {
+                    true => note,
+                    false => format!("{line} · {note}"),
+                };
+            }
+        }
         let switch = toggle(at(id, "enabled"), format!("Use {}", p.name))
             .on(on)
             .on_change(cx.processor(move |page, on: bool, _, cx| {

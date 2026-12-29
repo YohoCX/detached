@@ -1,5 +1,5 @@
 use std::collections::btree_map::Entry as BTreeEntry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use detached_core::sessions::{MAIN, Workset};
 use detached_core::types::RepoInfo;
@@ -62,6 +62,35 @@ fn build_entries(scope: &ScopeId, repo: &str, rounds: &Rounds, cx: &App) -> Vec<
     entries
 }
 
+/// Drops marks for `repo` whose round is gone or no longer open or latest for its task.
+fn pruned_seen(scope: &ScopeId, repo: &str, rounds: &Rounds, cx: &App) -> Option<Vec<String>> {
+    if !rounds.errors.is_empty() {
+        return None;
+    }
+    let mut seen: Vec<String> = ui_state::get(SEEN_COUNCILS, cx)?;
+    let open: HashSet<(&str, &str)> = rounds
+        .owner_findings(scope, repo, cx)
+        .map(|(task, round, _, _)| (task, round))
+        .collect();
+    let prefix = format!("{repo}\0");
+    let before = seen.len();
+    seen.retain(|key| {
+        let Some(rest) = key.strip_prefix(&prefix) else {
+            return true;
+        };
+        let Some((task, round)) = rest.split_once('\0') else {
+            return false;
+        };
+        open.contains(&(task, round))
+            || rounds
+                .tasks
+                .get(task)
+                .and_then(|t| t.rounds.last())
+                .is_some_and(|last| last == round)
+    });
+    (seen.len() != before).then_some(seen)
+}
+
 impl Waiting {
     pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
         let owner = &self.checkout(repo)?.owner;
@@ -104,17 +133,28 @@ impl Waiting {
         }
     }
 
-    fn rebuild_checkout(&mut self, repo: &str, owner: &str, cx: &App) -> bool {
+    fn rebuild_checkout(&mut self, repo: &str, owner: &str, cx: &mut Context<Self>) -> bool {
         let Some(scope) = self.repos.get(repo).map(|c| c.scope.clone()) else {
             return false;
         };
-        let entries = self
+        let (entries, pruned) = self
             .histories
             .get(owner)
             .and_then(|h| h.rounds.loaded(cx))
             .filter(|r| r.error.is_none())
             .and_then(|r| r.value.as_ref())
-            .map_or_else(Vec::new, |r| build_entries(&scope, repo, r, cx));
+            .map_or_else(
+                || (Vec::new(), None),
+                |r| {
+                    (
+                        build_entries(&scope, repo, r, cx),
+                        pruned_seen(&scope, repo, r, cx),
+                    )
+                },
+            );
+        if let Some(seen) = pruned {
+            ui_state::set(SEEN_COUNCILS, seen, cx);
+        }
         let Some(checkout) = self.repos.get_mut(repo) else {
             return false;
         };

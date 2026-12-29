@@ -1146,3 +1146,83 @@ fn a_commit_issue_chip_recovers_after_a_lost_line_without_spinning() {
     me.has_the_line_again();
     me.sees("DET-101 In Progress");
 }
+
+#[test]
+fn plugin_issues_without_web_url_hide_browser_actions_and_board_clear_and_scroll_work() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        on_branch(sb, "api", "ENG-1-pty");
+        let p = plugin_with(sb, "linear", "Linear", &Scope::Global, "--no-web-url");
+        plugins::set_on(&sb.state, &p, true).unwrap();
+    });
+    me.press("New chat");
+    me.press("ENG-1 In Progress");
+    me.sees("Open");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    me.goes_to("More");
+    me.goes_to("Issues");
+    me.sees("Fix PTY leak");
+    me.sees("Steps to reproduce:");
+    me.menu_of("Fix PTY leak");
+    me.sees("Copy key");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+
+    me.press("Board");
+    me.sees("ENG-1");
+    me.menu_of("ENG-1");
+    me.sees("Copy key");
+    me.sees_no("Open in browser");
+    me.key("escape");
+
+    // Clicking Clear restores focus to the board for keyboard navigation.
+    me.press("Only mine");
+    me.sees_no("ENG-2");
+    me.press("Clear");
+    me.sees("ENG-2");
+    me.key("left");
+    me.comes_to("board did not regain focus after Clear", |look| {
+        look.called("ENG-2")
+            .into_iter()
+            .next()
+            .is_some_and(|e| e.selected() == Some(true))
+    });
+
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+
+    // Opening detail view and pressing `o` also stays silent without web_url.
+    me.key("enter");
+    me.sees("Filter cards by text.");
+    me.sees_no("Open in browser");
+    me.key("o");
+    me.stands_still();
+    me.sees_no("Link not opened");
+}
+
+#[test]
+fn a_wide_board_can_scroll_back_to_earlier_columns() {
+    let (me, _tracker) = &mut issues(Place::Here, |seed| {
+        for n in 1..=5 {
+            let mut more = seed.boards[0].columns[0].clone();
+            (more.name, more.status_ids) = (format!("Extra {n}"), vec![format!("9{n}")]);
+            seed.boards[0].columns.push(more);
+        }
+    });
+    me.press("Board");
+    me.sees_no("Earlier columns");
+    me.press("More columns");
+    me.sees("Earlier columns");
+    while me.stands_still().buttons("Earlier columns") > 0 {
+        me.press("Earlier columns");
+    }
+    me.sees_no("Earlier columns");
+    me.sees("DET-102");
+}

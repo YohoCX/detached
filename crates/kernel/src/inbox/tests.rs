@@ -2478,3 +2478,97 @@ fn shell_peers_and_send_find_a_mission_conductor_from_its_terminal_tab(cx: &mut 
     ptys.close(&ws, tab).unwrap();
     ptys.close(&ws, main_tab).unwrap();
 }
+
+#[gpui::test]
+fn report_notices_match_the_message_kind(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let cases = [
+        ("ask:tool-1", "Worker asked the lead"),
+        ("report:worker-1", "Worker report received"),
+        ("council:run-1", "Council result received"),
+        ("council:run-1:paused:1", "Council paused"),
+    ];
+    for (id, want) in cases {
+        let sent = cx.read(|cx| report_as(cx, "worker-1", "lead-1", id.into(), "body".into()));
+        finish(cx, sent).unwrap();
+        let last = cx.read(|cx| {
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .last()
+                .map(|n| n.title.clone())
+        });
+        assert_eq!(last.as_deref(), Some(want), "for {id}");
+    }
+}
+
+#[gpui::test]
+fn awaited_and_mirror_councils_follow_the_sessions_scope(cx: &mut TestAppContext) {
+    use detached_core::inbox::ActiveCouncil;
+
+    let f = boot(cx);
+    let (local, id) = open(&f, "default", "fake: say ready", cx);
+    let far = ScopeId {
+        machine: crate::calls::Machine::Host("far".into()),
+        workspace: "ws".into(),
+    };
+    let mirror = cx.update(|cx| {
+        let mut transcripts = session::Transcripts::default();
+        let snap = transcripts.capture("lead", local.read(cx), cx);
+        snap.project(&far, None, cx).unwrap()
+    });
+    cx.read(|cx| assert!(mirror.read(cx).can_hand_over(cx)));
+
+    // A dispatch on the remote machine blocks handover on the mirror, not on the local session.
+    let mut dispatched = View::default();
+    dispatched.saved.dispatches.insert(
+        "worker-1".into(),
+        Dispatch {
+            conductor: id.clone(),
+            ..Dispatch::default()
+        },
+    );
+    cx.update(|cx| project(&far, dispatched.clone(), cx).unwrap());
+    cx.read(|cx| {
+        assert!(!mirror.read(cx).can_hand_over(cx));
+        assert!(local.read(cx).can_hand_over(cx));
+    });
+
+    // An active council awaiting the remote chat also mirrors only the asker ids and blocks handover.
+    let mut host_saved = Saved::default();
+    host_saved.councils.insert(
+        "run-1".into(),
+        ActiveCouncil {
+            workspace: "secret-ws".into(),
+            repo: "/secret/repo".into(),
+            task: "secret-task".into(),
+            title: "Secret".into(),
+            askers: vec![id.clone(), "other-chat".into()],
+        },
+    );
+    let mirrored_councils = mirror::councils(&host_saved, |chat| *chat == id);
+    assert_eq!(mirrored_councils["run-1"].askers, [id.as_str()]);
+    assert!(mirrored_councils["run-1"].repo.is_empty());
+    let mut with_council = View::default();
+    with_council.saved.councils = mirrored_councils;
+    let patch = with_council.patch(&dispatched);
+    cx.update(|cx| apply(&far, patch, cx).unwrap());
+    cx.read(|cx| assert!(!mirror.read(cx).can_hand_over(cx)));
+
+    // A remote watch blocks handover until cleared.
+    let mut with_watch = View::default();
+    with_watch.watches.push(Watch {
+        id: 1,
+        watcher: id.clone(),
+        repo: "/host/repo".into(),
+        target: "dev".into(),
+    });
+    let patch = with_watch.patch(&with_council);
+    cx.update(|cx| apply(&far, patch, cx).unwrap());
+    cx.read(|cx| assert!(!mirror.read(cx).can_hand_over(cx)));
+
+    let empty = View::default();
+    let patch = empty.patch(&with_watch);
+    cx.update(|cx| apply(&far, patch, cx).unwrap());
+    cx.read(|cx| assert!(mirror.read(cx).can_hand_over(cx)));
+}
