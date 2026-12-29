@@ -490,7 +490,11 @@ fn opening_in_a_hidden_panel_brings_it_into_sight() {
     me.sees("Show the panel");
 
     // The split chord uncovers the hidden panel and opens the lower half.
-    me.key("secondary-\\");
+    let split = match cfg!(target_os = "macos") {
+        true => "secondary-\\",
+        false => "ctrl-shift-space down",
+    };
+    split.split(' ').for_each(|key| me.key(key));
     me.sees("Hide the panel");
     me.line("dock");
 

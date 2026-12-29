@@ -431,7 +431,11 @@ fn back_and_a_closed_tab_leave_the_keyboard_in_what_one_sees() {
     });
     me.press("Wide");
     me.key("secondary-t");
-    me.key("secondary-t");
+    // Away from the Mac a terminal keeps Ctrl+T for its shell.
+    match cfg!(target_os = "macos") {
+        true => me.key("secondary-t"),
+        false => me.press("Hide terminal"),
+    }
     me.key("secondary-w");
     me.sees("Pick a file in the tree.");
     me.press("Back to the chat");

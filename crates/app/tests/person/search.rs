@@ -628,7 +628,11 @@ fn search_find_and_places_close_settings_when_navigating() {
 
     me.opens_settings("General", "Appearance");
     me.sees("Change the text size");
-    me.key("secondary-p");
+    // Away from the Mac the list of settings goes up by Ctrl+P.
+    match cfg!(target_os = "macos") {
+        true => me.key("secondary-p"),
+        false => me.taps_shift_twice(),
+    }
     me.types("Retry.rs");
     me.press_line("Retry.rs");
     me.finds_written("fn retry()");
