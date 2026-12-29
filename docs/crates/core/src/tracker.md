@@ -15,8 +15,9 @@ branch/commit/MR chips, MR-open transition offer, and `detached_read`/`detached_
 (`JiraTracker`) and `[tracker]` plugins (`PluginTracker`) implement the same trait.
 
 ## Public API
-- `TrackerProvider` — `verify`, `projects`, `issue_types`, `search`, `issue`, `boards`, `board`,
-  `transition`, `comment`, `assign`, `create`. Descriptions and comments cross the wire as Markdown.
+- `TrackerProvider` — `verify`, `projects`, `issue_types`, `search`, `issue`, `transitions`,
+  `boards`, `board`, `transition`, `comment`, `assign`, `create`. Descriptions and comments cross
+  the wire as Markdown.
 - `TrackerSource` (`Jira { account_id }` | `Plugin { scope, id }`), `TrackerInfo`,
   `TrackerProject`, `IssueDetail`, `SearchPage`, `Board`, `BoardKind`, `BoardColumn`, `Sprint`,
   `BoardData`, `TransitionResult`, `CommentResult`, `AssignResult`, `CreateIssue`, `CreatedIssue`.
@@ -37,7 +38,7 @@ branch/commit/MR chips, MR-open transition offer, and `detached_read`/`detached_
    frames to `state.plugin_rpc`, which re-verifies enabled/consented state before spawning or reusing
    the daemon.
 4. `detached_read` exposes `trackerProjects`, `trackerIssue`, `trackerSearch` (with `jira*` aliases);
-   `detached_act` accepts `tracker` (alias `jira`) and invalidates `On::Jira` / `On::JiraIssue(key)`.
+   `detached_act` accepts `tracker` (alias `jira`) and invalidates `On::JiraIssue(key)`.
 
 ## Gotchas
 - `[tracker]` currently requires its own `run` argv and uses `plugins::rpc::Pool` rather than

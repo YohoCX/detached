@@ -241,6 +241,8 @@ pub enum Call {
     ProcessLog {
         repo: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<u64>,
     },
     Ports,
     Sessions {
@@ -437,6 +439,7 @@ impl Call {
         match self {
             Self::Docs { .. }
             | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
+            | Self::WorksetQuery(WorksetQuery::RepoCandidates(_))
             | Self::SecretHosts { .. }
             | Self::EditEnv(crate::secrets::EnvEdit::RemoveSecretHost(_)) => 2,
             Self::CouncilAction {
@@ -675,7 +678,7 @@ pub(crate) enum Reply {
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
     CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
-    ProcessLog(Vec<String>),
+    ProcessLog(proc::LogReply),
     Ports(Vec<crate::ports::Port>),
     Sessions(Vec<crate::places::SessionPlace>),
     Sharing(Sharing),

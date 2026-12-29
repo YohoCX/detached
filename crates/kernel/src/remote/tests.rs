@@ -16,23 +16,19 @@ use futures::{FutureExt, StreamExt};
 use gpui::{Entity, Task, TestAppContext};
 
 use crate::activity::Activity;
-use crate::agents;
 use crate::calls::{Pipe, Request, ScopeId, WriteOutcome, closed, serve_local};
 use crate::chat;
-use crate::council::fixes;
 use crate::council::live as council;
 use crate::inbox;
 use crate::resource::{self, Interest, On, Policy};
 use crate::settings::Settings;
 use crate::usage::Recorded;
-use crate::waiting;
-use crate::workset::acceptance;
 use crate::workspace::Workspace;
 
 use super::client::{DOWN_AFTER, RETRY};
 use super::devices::{self, Access, Command};
 use super::host::{MAX_TCP_TUNNELS_PER_PEER, Subscription};
-use super::projection::{Body, Frame, Patch, Snapshot};
+use super::projection::{Body, Frame, Patch, Rest, Snapshot};
 use super::{
     LinkState, Listing, Pairing, Remote, SILENCE, Ticket, Version, Welcome, admit_tcp,
     host_connection, knock, wait_for_settings,
@@ -98,20 +94,9 @@ fn snapshot(status: &str, revision: u64, repo: &str) -> Snapshot {
             }
             .into(),
         ),
-        agents: agents::Projection::default(),
-        ops: Vec::new(),
-        processes: Vec::new(),
-        devices: None,
         chats: BTreeMap::new(),
         transcripts: BTreeMap::new(),
-        councils: council::Projection::default(),
-        waiting: waiting::Snapshot::default(),
-        acceptance: acceptance::Snapshot::default(),
-        fixes: fixes::Snapshot::default(),
-        messages: inbox::View::default(),
-        history: 0,
-        recorded: 0,
-        shells: None,
+        rest: Arc::new(Rest::default()),
     }
 }
 
@@ -1423,4 +1408,166 @@ fn older_host_answers_that_it_does_not_know_plugins_for_files(cx: &mut TestAppCo
     for msg in [takers, read, run, complete] {
         assert!(msg.contains("does not know plugins for files"), "{msg}");
     }
+}
+
+fn seed_quiet_council(sb: &Sandbox) -> String {
+    use detached_core::adapters::{BLOCK, CLAUDE, Config};
+    use detached_core::council::marks::{self, Mark};
+
+    let repo = sb.clone_pair("repo");
+    sb.commit(&repo, "README.md", "hi\n", "init");
+    sb.git(&repo, &["switch", "-qc", "feat"]);
+    sb.commit(&repo, "a.txt", "let x = 1\n", "feat");
+    sb.git(&repo, &["switch", "-q", "main"]);
+    let repo_str = repo.display().to_string();
+    sb.state.add_folder(None, repo_str.clone()).unwrap();
+    let fake = detached_core::testutil::claude::fake();
+    sb.state
+        .set_block(
+            BLOCK,
+            Config {
+                cli: [(CLAUDE.id.into(), fake.display().to_string())].into(),
+                codex: false,
+                ..Config::default()
+            },
+        )
+        .unwrap();
+    sb.state
+        .set_block(
+            marks::BLOCK,
+            marks::Council {
+                repos: vec![Mark {
+                    name: repo_str.clone(),
+                    ..Mark::default()
+                }],
+                ..marks::Council::default()
+            },
+        )
+        .unwrap();
+    let (modes, roles) = (
+        sb.state.config_dir.join("modes"),
+        sb.state.config_dir.join("roles"),
+    );
+    std::fs::create_dir_all(&modes).unwrap();
+    std::fs::create_dir_all(&roles).unwrap();
+    std::fs::write(
+        modes.join("quiet.md"),
+        "+++\ngraph = [\"find\", \"verify\"]\nmerge = \"sonnet\"\nverifiers = [\"sonnet\"]\n\
+         block = [\"major\"]\n[[seat]]\nrole = \"waiter\"\nmodel = \"opus\"\n+++\nReview.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        roles.join("waiter.md"),
+        "+++\nlenses = [\"bugs\"]\n+++\nfake: wait never\n",
+    )
+    .unwrap();
+    repo_str
+}
+
+#[gpui::test]
+fn streaming_chat_chunks_do_not_recapture_unchanged_subsystems(cx: &mut TestAppContext) {
+    use detached_core::council::run::Start;
+    use detached_core::sessions::MAIN;
+
+    let mut host = cx.new_app();
+    let sb = Sandbox::new();
+    let repo_str = seed_quiet_council(&sb);
+    let Sandbox { dir: _dir, state } = sb;
+    host.update(|cx| {
+        crate::init(Arc::new(state), cx);
+        council::set_reach(cx, || true);
+    });
+    crate::wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let local = host.read(|cx| Workspace::get(cx).local_id().clone());
+    let run = host.update(|cx| {
+        let start = Start {
+            repo: repo_str.clone(),
+            branch: "feat".into(),
+            base: "main".into(),
+            mode: "quiet".into(),
+            ..Default::default()
+        };
+        council::start_in(local.clone(), start, cx)
+    });
+    crate::wait_until(&mut host, |cx| {
+        let c = run.read(cx);
+        c.phase == council::Phase::Running
+            && c.live.iter().any(|l| l.status == council::Status::Running)
+    });
+    let chat = host.update(|cx| {
+        let c = chat::local(
+            local.workspace.clone(),
+            MAIN.into(),
+            repo_str,
+            0,
+            vec![],
+            cx,
+        );
+        assert!(c.update(cx, |c, cx| c.send("fake: say hi; wait never", cx)));
+        c
+    });
+    crate::wait_until(&mut host, |cx| {
+        chat.read(cx).current().is_some_and(|s| {
+            s.read(cx)
+                .items
+                .iter()
+                .any(|i| matches!(i, crate::session::Item::Text(_)))
+        })
+    });
+    let session = host.read(|cx| chat.read(cx).current().unwrap().clone());
+    cx.run_until_parked();
+
+    let (mut reader, writer) = Pipe::pair();
+    let _server = host.update(|cx| serve_local(cx, writer));
+    let foreground = cx.foreground_executor();
+    foreground.block_test(async {
+        let sub = Request::Subscribe {
+            workspace: local.workspace.clone(),
+            version: Version::current(),
+        };
+        reader.send(&sub).await.unwrap();
+        assert_eq!(
+            reader.recv::<Welcome>().await.unwrap(),
+            Welcome::Version(Version::current())
+        );
+        let first: Frame = reader.recv().await.unwrap();
+        assert!(matches!(first.body, Body::Snapshot(_)));
+        reader.send(&first.seq).await.unwrap();
+    });
+
+    for chunk in [" one", " two", " three"] {
+        host.update(|cx| {
+            session.update(cx, |s, cx| {
+                match s.items.last_mut() {
+                    Some(crate::session::Item::Text(text)) => text.push_str(chunk),
+                    _ => s.items.push(crate::session::Item::Text(chunk.into())),
+                }
+                cx.notify();
+            });
+        });
+        tick(cx, crate::blocking::FRAME);
+        let frame: Frame = foreground.block_test(reader.recv()).unwrap();
+        foreground.block_test(reader.send(&frame.seq)).unwrap();
+        let Body::Update(patch) = frame.body else {
+            panic!("expected an update");
+        };
+        assert!(!patch.transcripts.is_empty(), "chat delta must stream");
+        assert!(
+            patch.councils.is_empty(),
+            "streaming chat chunk re-captured unchanged councils"
+        );
+    }
+
+    host.update(|cx| {
+        run.update(cx, |c, cx| c.cancel(cx));
+        chat.update(cx, |c, cx| c.end(cx));
+    });
+    crate::wait_until(&mut host, |cx| {
+        matches!(
+            run.read(cx).phase,
+            council::Phase::Ended | council::Phase::Failed(_)
+        )
+    });
 }

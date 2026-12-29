@@ -9,7 +9,11 @@ use crate::state::AppState;
 use crate::types::RepoInfo;
 
 pub fn candidates(core: &AppState, workspace: &str) -> Result<Vec<Candidate>> {
-    candidates_for(core, workspace, None)
+    candidates_in(core, workspace, None, None, true)
+}
+
+pub fn repo_candidates(core: &AppState, workspace: &str, repo: &Path) -> Result<Vec<Candidate>> {
+    candidates_in(core, workspace, Some(repo), None, false)
 }
 
 pub(super) fn candidates_for(
@@ -17,10 +21,21 @@ pub(super) fn candidates_for(
     workspace: &str,
     selected: Option<&HashSet<PathBuf>>,
 ) -> Result<Vec<Candidate>> {
+    candidates_in(core, workspace, None, selected, false)
+}
+
+fn candidates_in(
+    core: &AppState,
+    workspace: &str,
+    only_repo: Option<&Path>,
+    selected: Option<&HashSet<PathBuf>>,
+    counts: bool,
+) -> Result<Vec<Candidate>> {
     let env = core.env();
     let owned = owned(core, None)?;
     let council_trees = real(&core.data_dir.join("trees"));
-    let repos = core.repos_of(&require_workspace(core, workspace)?);
+    let target = only_repo.map(real);
+    let repos = core.main_repos_of(&require_workspace(core, workspace)?);
     let mut rows = vec![];
     let mut seen = HashSet::new();
     for RepoInfo {
@@ -32,7 +47,8 @@ pub(super) fn candidates_for(
     } in repos.iter().filter(|r| r.worktree_of.is_none())
     {
         let repo = Path::new(path);
-        if !seen.insert(real(repo)) {
+        let key = real(repo);
+        if target.as_ref().is_some_and(|t| *t != key) || !seen.insert(key) {
             continue;
         }
         let Ok(trees) = worktree::linked(&env, repo) else {
@@ -86,7 +102,7 @@ pub(super) fn candidates_for(
             } else {
                 None
             };
-            let changes = if selected.is_none() && valid {
+            let changes = if counts && refusal.is_none() {
                 crate::git::status::status(&env, &tree.path)
                     .ok()
                     .map(|s| s.changes.len())

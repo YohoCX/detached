@@ -74,7 +74,7 @@ impl Sheet {
         }
         self.name
             .update(cx, |input, cx| input.set_value("", window, cx));
-        let candidates = scope.worktree_candidates(cx);
+        let candidates = scope.worktree_candidates(cx, None);
         let load = cx.spawn(async move |this, cx| {
             let result = candidates.await;
             _ = this.update(cx, |s, cx| {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::discovery;
+use crate::git::{discovery, worktree};
 use crate::knowledge::norm;
 use crate::sessions::finish::HISTORY;
 use crate::state::AppState;
@@ -410,11 +410,19 @@ impl AppState {
 
     /// The repos of workspace `id`; none when there is no such workspace.
     pub fn list_repos(&self, id: &str) -> Vec<RepoInfo> {
+        self.list_repos_with_linked(id).0
+    }
+
+    /// The repos of workspace `id` together with the linked worktrees discovered per main repo.
+    pub fn list_repos_with_linked(
+        &self,
+        id: &str,
+    ) -> (Vec<RepoInfo>, HashMap<PathBuf, Vec<worktree::Linked>>) {
         let s = self.get_settings();
         s.workspaces
             .iter()
             .find(|w| w.id == id)
-            .map_or(vec![], |w| self.repos_of(w))
+            .map_or_else(|| (vec![], HashMap::new()), |w| self.repos_with_linked(w))
     }
 
     /// Every workspace's repos; one in several of them is listed once.
@@ -428,11 +436,13 @@ impl AppState {
     }
 
     pub(crate) fn repos_of(&self, w: &Workspace) -> Vec<RepoInfo> {
-        let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
-        discovery::add_linked(self, &mut repos, &w.excluded_repos);
-        discovery::tell_apart(&mut repos);
+        self.repos_with_linked(w).0
+    }
+
+    fn finalize_repos(&self, w: &Workspace, repos: &mut [RepoInfo]) {
+        discovery::tell_apart(repos);
         let settings = self.get_settings();
-        for repo in &mut repos {
+        for repo in repos {
             repo.read_only = crate::knowledge::is_read_only_in(
                 &settings,
                 &w.id,
@@ -440,7 +450,22 @@ impl AppState {
                 repo.worktree_of.as_deref(),
             );
         }
+    }
+
+    pub(crate) fn main_repos_of(&self, w: &Workspace) -> Vec<RepoInfo> {
+        let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
+        self.finalize_repos(w, &mut repos);
         repos
+    }
+
+    pub(crate) fn repos_with_linked(
+        &self,
+        w: &Workspace,
+    ) -> (Vec<RepoInfo>, HashMap<PathBuf, Vec<worktree::Linked>>) {
+        let mut repos = discovery::discover(&w.folders, &w.excluded_repos);
+        let linked = discovery::add_linked_trees(self, &mut repos, &w.excluded_repos);
+        self.finalize_repos(w, &mut repos);
+        (repos, linked)
     }
 
     /// Gives every workspace without an id one, in one save; none when all have one.

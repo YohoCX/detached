@@ -65,16 +65,31 @@ fn last_commit(env: &Env, repo: &Path, head: &str) -> Result<Option<CommitSummar
 }
 
 pub fn status(env: &Env, repo: &Path) -> Result<RepoStatus> {
+    read_status(env, repo, true)
+}
+
+/// Status without the HEAD commit summary or upstream counts, for callers that only inspect
+/// branch, head and changes.
+pub(crate) fn summary(env: &Env, repo: &Path) -> Result<RepoStatus> {
+    read_status(env, repo, false)
+}
+
+fn read_status(env: &Env, repo: &Path, with_commit: bool) -> Result<RepoStatus> {
+    let ab = if with_commit {
+        "--ahead-behind"
+    } else {
+        "--no-ahead-behind"
+    };
     let args = [
         "status",
         "--porcelain=v2",
         "--branch",
-        "--ahead-behind",
+        ab,
         "-z",
         "--untracked-files=all",
     ];
     let mut st = parse_status(&out(env, repo, &args, Kind::Read)?);
-    if let Some(head) = &st.head {
+    if with_commit && let Some(head) = &st.head {
         st.last_commit = last_commit(env, repo, head)?;
     }
     let dir = git_dir(env, repo)?;
