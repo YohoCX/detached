@@ -87,7 +87,7 @@ impl View {
         };
         let picked = self.selected(cx);
         let rows = self.rows_res.as_ref().map(|r| r.read(cx).known());
-        let no_row = picked.is_none().then(|| match rows {
+        let no_row = picked.is_none().then_some(match rows {
             Some(Known::Reading) => "Refreshing rows…",
             Some(Known::Failed(_)) => "Rows could not be read",
             Some(Known::Is(..)) | None => "Select a row first",
