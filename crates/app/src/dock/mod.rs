@@ -103,6 +103,22 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     all
 }
 
+#[derive(Default)]
+struct Forget(Vec<fn(&ScopeId, &mut App)>);
+
+impl Global for Forget {}
+
+/// `f` lets go of what a view keeps of a workspace that goes away.
+pub(crate) fn on_forget(f: fn(&ScopeId, &mut App), cx: &mut App) {
+    cx.default_global::<Forget>().0.push(f);
+}
+
+fn forgotten(id: &ScopeId, cx: &mut App) {
+    for f in cx.default_global::<Forget>().0.clone() {
+        f(id, cx);
+    }
+}
+
 /// Closes workspace `id`'s tabs.
 pub fn forget_workspace(id: &str, window: &mut Window, cx: &mut App) {
     tabs::forget(id, window, cx);
@@ -115,7 +131,7 @@ pub(crate) fn forget_workspace_in(id: &ScopeId, window: &mut Window, cx: &mut Ap
         for tab in tabs_in(id, cx) {
             remove_doc(tab, window, cx);
         }
-        crate::files::forget_results(id, cx);
+        forgotten(id, cx);
     }
 }
 

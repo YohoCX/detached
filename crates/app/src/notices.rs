@@ -214,7 +214,7 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             session,
             doc,
         } => {
-            if crate::chat::route(&scope, cx).is_none() {
+            if !scope.is_local() && Workspace::get(cx).scope_in(&scope).is_none() {
                 return kernel::activity::say("Host workspace is unavailable", true, cx);
             }
             Workspace::global(cx).update(cx, |w, cx| {

@@ -146,6 +146,8 @@ pub(crate) struct OverHost {
     pub up: fn(WindowId, &App) -> bool,
     /// The page that was put there first.
     pub shown: fn(WindowId, &App) -> Option<Page>,
+    /// Whether any window shows the view now.
+    pub in_sight: fn(EntityId, &App) -> bool,
 }
 
 #[derive(Default)]
@@ -539,14 +541,16 @@ pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {
 
 /// Tells every cached page view whether any window currently shows it.
 pub(crate) fn sync_seen(cx: &mut App) {
-    let all: Vec<AnyView> = cx
-        .try_global::<Pages>()
-        .into_iter()
-        .flat_map(|p| p.windows.values())
-        .flat_map(|open| open.views.values().cloned())
-        .collect();
+    let Some(pages) = cx.try_global::<Pages>() else {
+        return;
+    };
+    let Some(OverHost { in_sight, .. }) = pages.over else {
+        return;
+    };
+    let open = pages.windows.values();
+    let all: Vec<AnyView> = open.flat_map(|open| open.views.values().cloned()).collect();
     for view in all {
-        let seen = crate::window::in_sight(view.entity_id(), cx);
+        let seen = in_sight(view.entity_id(), cx);
         crate::seen::tell(&view, seen, cx);
     }
 }
@@ -689,6 +693,7 @@ mod tests {
                     close: |_, cx| cx.set_global(Slot(None)),
                     up: |_, cx| cx.try_global::<Slot>().is_some_and(|s| s.0.is_some()),
                     shown: |_, cx| cx.try_global::<Slot>()?.0.as_ref().map(|(p, _)| p.clone()),
+                    in_sight: |_, _| true,
                 },
             );
         });

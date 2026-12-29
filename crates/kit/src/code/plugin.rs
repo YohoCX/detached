@@ -1,7 +1,7 @@
 //! Plugin marks in the gutter, plugin syntax colors, and line problems for `Code`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -19,7 +19,7 @@ use gpui_kit::{
 use crate::basis::Icon;
 use crate::controls::{icon_button, tip};
 use crate::highlight::{self, Styles};
-use crate::theme::colors;
+use crate::theme::{Tone, colors};
 use crate::tokens::{self, HAIR, height, space};
 
 const LANG_A: &str = "__plugin_a";
@@ -358,29 +358,41 @@ pub(super) fn gutter(
         let place = place.top(top + line_h * row.start as f32).h(line_h);
         Some(place.flex().items_center().justify_center())
     };
+    let mut by_line: BTreeMap<u32, (bool, Vec<&str>)> = BTreeMap::new();
+    for p in &notes.problems {
+        let entry = by_line.entry(p.line).or_default();
+        entry.0 |= p.error;
+        entry.1.push(p.message.as_ref());
+    }
     let marks = notes.marks.iter().filter_map(|m| {
         let (line, run) = (m.line, on_run.cloned());
         let id = SharedString::from(format!("code.mark.{line}"));
-        let button = icon_button(id, Icon::Play, m.title.clone()).on_click(move |_, w, cx| {
+        let mut button = icon_button(id, Icon::Play, m.title.clone()).on_click(move |_, w, cx| {
             if let Some(run) = &run {
                 run(line, w, cx);
             }
         });
+        if let Some((error, msgs)) = by_line.get(&line) {
+            let text = format!("{}\n{}", m.title, msgs.join("\n"));
+            let tone = if *error { Tone::Bad } else { Tone::Waits };
+            button = button.tip(text).tone(tone);
+        }
         Some(place(line)?.child(button).into_any_element())
     });
-    let problems = notes.problems.iter().filter_map(|p| {
-        if notes.marks.iter().any(|m| m.line == p.line) {
+    let problems = by_line.iter().filter_map(|(&line, (error, msgs))| {
+        if notes.marks.iter().any(|m| m.line == line) {
             return None;
         }
-        let (icon, color) = match p.error {
+        let (icon, color) = match *error {
             true => (Icon::Error, c.bad),
             false => (Icon::Warning, c.wait),
         };
-        let place = place(p.line)?
-            .id(SharedString::from(format!("code.problem.{}", p.line)))
+        let message: SharedString = msgs.join("\n").into();
+        let place = place(line)?
+            .id(SharedString::from(format!("code.problem.{line}")))
             .test_support()
-            .aria_label(p.message.clone())
-            .tooltip(tip(p.message.clone()))
+            .aria_label(message.clone())
+            .tooltip(tip(message))
             .text_color(color)
             .child(icon.size(tokens::ICON_SMALL));
         Some(place.into_any_element())

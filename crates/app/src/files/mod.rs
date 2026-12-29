@@ -35,7 +35,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, doc_visible, register_doc, tabs_in};
+use crate::dock::{self, doc_visible, on_forget, register_doc, tabs_in};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::repos::{self, RepoTab};
@@ -198,6 +198,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         },
     );
     dock::register_file_page(cx, view::on_page);
+    on_forget(result::forget_workspace, cx);
     register_doc(cx, "file", ViewerDocs);
     register_doc(cx, "diff", ViewerDocs);
     register_doc(cx, "loose", LooseDocs);

@@ -73,6 +73,49 @@ fn input_budget_keeps_replies_and_resizes_available() {
     assert!(input.send(payload()).is_err());
 }
 
+#[gpui::test]
+fn input_wait_room_wakes_on_drain_and_close(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let input = Io::new().input();
+    input.send(Control::Input(vec![b'a'; INPUT_BYTES])).unwrap();
+    let done = Rc::new(Cell::new(false));
+    let flag = done.clone();
+    let waiter = input.clone();
+    let wait = cx.read(|cx| {
+        cx.spawn(async move |_| {
+            waiter.wait_room(64 * 1024).await;
+            flag.set(true);
+        })
+    });
+    cx.run_until_parked();
+    assert!(!done.get());
+
+    let (_bytes, charge) = input.next_write().unwrap();
+    cx.run_until_parked();
+    assert!(!done.get());
+    drop(charge);
+    cx.foreground_executor().block_test(wait);
+    assert!(done.get());
+
+    input.send(Control::Input(vec![b'b'; INPUT_BYTES])).unwrap();
+    done.set(false);
+    let flag = done.clone();
+    let waiter = input.clone();
+    let wait = cx.read(|cx| {
+        cx.spawn(async move |_| {
+            waiter.wait_room(64 * 1024).await;
+            flag.set(true);
+        })
+    });
+    cx.run_until_parked();
+    assert!(!done.get());
+    input.close();
+    cx.foreground_executor().block_test(wait);
+    assert!(done.get());
+}
+
 #[test]
 fn history_keeps_only_offsets_inside_both_retention_limits() {
     let mut log = Journal::default();

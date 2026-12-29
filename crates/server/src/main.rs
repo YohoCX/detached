@@ -2,7 +2,7 @@ mod allowlist;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +14,7 @@ use detached_server::{
 };
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{CACHE_CONTROL, CONNECTION, CONTENT_TYPE, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::{Service, service_fn};
@@ -38,6 +38,10 @@ use tokio_rustls_acme::{AcmeConfig, caches::DirCache};
 use allowlist::{Allowlist, now, private_dir};
 
 const HANDSHAKE: Duration = Duration::from_secs(15);
+#[cfg(target_os = "linux")]
+const EAFNOSUPPORT: i32 = 97;
+#[cfg(not(target_os = "linux"))]
+const EAFNOSUPPORT: i32 = 47;
 
 const USAGE: &str = "Usage: detached-server --domain <DOMAIN> [--state-directory <PATH>]";
 
@@ -88,7 +92,7 @@ async fn main() -> Result<()> {
         "Expected a DNS domain"
     );
 
-    let listener = listen().context("Bind TCP 443")?;
+    let (listener, bind_ip) = listen_on(443).context("Bind TCP 443")?;
     let (allowlist, code) = Allowlist::open(&state_directory)?;
     let app = Arc::new(Relay::new(allowlist));
     println!("Relay: https://{domain}");
@@ -114,11 +118,7 @@ async fn main() -> Result<()> {
             .with_cert_resolver(acme.resolver()),
     );
     // QUIC address discovery tells clients their public UDP mapping for port prediction.
-    let mut quic = QuicConfig::new((Ipv6Addr::UNSPECIFIED, DEFAULT_RELAY_QUIC_PORT));
-    quic.server_config = Some((*tls).clone());
-    let mut config = ServerConfig::default();
-    config.quic = Some(quic);
-    let discovery = Server::spawn(config)
+    let discovery = spawn_discovery(bind_ip, DEFAULT_RELAY_QUIC_PORT, &tls)
         .await
         .context(format!("Bind UDP {DEFAULT_RELAY_QUIC_PORT}"))?;
     let mut reap = interval(Duration::from_millis(100));
@@ -163,14 +163,69 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn listen() -> std::io::Result<TcpListener> {
-    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
-    socket.set_only_v6(false)?;
+fn no_ipv6(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(EAFNOSUPPORT)
+}
+
+fn is_no_ipv6_cause(cause: &(dyn std::error::Error + 'static)) -> bool {
+    cause.downcast_ref::<std::io::Error>().is_some_and(no_ipv6)
+}
+
+fn bind_tcp(port: u16, v6: bool) -> std::io::Result<TcpListener> {
+    let (domain, ip) = match v6 {
+        true => (Domain::IPV6, IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        false => (Domain::IPV4, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+    };
+    let addr = SocketAddr::new(ip, port);
+    let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+    if v6 {
+        socket.set_only_v6(false)?;
+    }
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, 443)).into())?;
+    socket.bind(&addr.into())?;
     socket.listen(1024)?;
     TcpListener::from_std(socket.into())
+}
+
+fn listen_on(port: u16) -> std::io::Result<(TcpListener, IpAddr)> {
+    listen_with(port, |port| bind_tcp(port, true))
+}
+
+fn listen_with(
+    port: u16,
+    try_v6: impl FnOnce(u16) -> std::io::Result<TcpListener>,
+) -> std::io::Result<(TcpListener, IpAddr)> {
+    match try_v6(port) {
+        Ok(listener) => Ok((listener, IpAddr::V6(Ipv6Addr::UNSPECIFIED))),
+        Err(error) if no_ipv6(&error) => {
+            Ok((bind_tcp(port, false)?, IpAddr::V4(Ipv4Addr::UNSPECIFIED)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn spawn_discovery(ip: IpAddr, port: u16, tls: &rustls::ServerConfig) -> Result<Server> {
+    let quic_config = |addr: IpAddr| {
+        let mut quic = QuicConfig::new(SocketAddr::new(addr, port));
+        quic.server_config = Some(tls.clone());
+        let mut config = ServerConfig::default();
+        config.quic = Some(quic);
+        config
+    };
+    match Server::spawn(quic_config(ip)).await {
+        Ok(server) => Ok(server),
+        Err(error) => {
+            let error = anyhow::Error::from(error);
+            if ip.is_ipv6() && error.chain().any(is_no_ipv6_cause) {
+                Server::spawn(quic_config(IpAddr::V4(Ipv4Addr::UNSPECIFIED)))
+                    .await
+                    .map_err(anyhow::Error::from)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 struct Relay {
@@ -229,11 +284,12 @@ impl Relay {
             .await;
     }
 
-    async fn handle(
-        self: Arc<Self>,
-        request: Request<Incoming>,
-        peer: IpAddr,
-    ) -> Response<BytesBody> {
+    async fn handle<B>(self: Arc<Self>, request: Request<B>, peer: IpAddr) -> Response<BytesBody>
+    where
+        B: Body + Send + 'static,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>> + Send,
+    {
         let path = request.uri().path();
         if request.method() == Method::GET {
             return match path.strip_prefix('/') {
@@ -251,7 +307,7 @@ impl Relay {
             ADMISSION_PATH => ADMISSION_PATH,
             _ => return empty(StatusCode::NOT_FOUND),
         };
-        if path == ADMISSION_PATH && !self.admissions.lock().unwrap().accept(peer) {
+        if path == ADMISSION_PATH && !self.admissions.lock().unwrap().accept_peer(peer) {
             return empty(StatusCode::TOO_MANY_REQUESTS);
         }
         let limit = if path == ALLOWLIST_PATH {
@@ -298,12 +354,17 @@ impl Relay {
                     return Ok(json(&snapshot));
                 }
             }
-            ADMISSION_PATH => self.allowlist.reserve(
-                signed
-                    .verify(relay, ADMISSION_DOMAIN)
-                    .ok_or(StatusCode::FORBIDDEN)?,
-                now(),
-            )?,
+            ADMISSION_PATH => {
+                let message = signed
+                    .verify::<Signed>(relay, ADMISSION_DOMAIN)
+                    .ok_or(StatusCode::FORBIDDEN)?;
+                let ts = now();
+                let grant = self.allowlist.verify_grant(&message.body, ts)?;
+                if !self.admissions.lock().unwrap().accept_total() {
+                    return Err(StatusCode::TOO_MANY_REQUESTS);
+                }
+                self.allowlist.reserve_grant(message.endpoint, grant, ts)?;
+            }
             _ => return Err(StatusCode::NOT_FOUND),
         }
         Ok(empty(StatusCode::NO_CONTENT))
@@ -315,6 +376,19 @@ impl Relay {
     }
 }
 
+fn rate_key(peer: IpAddr) -> IpAddr {
+    match peer {
+        IpAddr::V4(ip) => IpAddr::V4(ip),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let [a, b, c, d, ..] = ip.segments();
+                IpAddr::V6(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+            }
+        },
+    }
+}
+
 struct Rate {
     start: Instant,
     total: usize,
@@ -322,24 +396,29 @@ struct Rate {
 }
 
 impl Rate {
-    fn accept(&mut self, peer: IpAddr) -> bool {
+    fn reset(&mut self) {
         if self.start.elapsed() >= Duration::from_secs(60) {
             self.start = Instant::now();
             self.total = 0;
             self.per_ip.clear();
         }
-        if self.total >= 256 {
-            return false;
-        }
-        let peer = match peer {
-            IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(peer, IpAddr::V4),
-            _ => peer,
-        };
-        let count = self.per_ip.entry(peer).or_default();
+    }
+
+    fn accept_peer(&mut self, peer: IpAddr) -> bool {
+        self.reset();
+        let count = self.per_ip.entry(rate_key(peer)).or_default();
         if *count >= 16 {
             return false;
         }
         *count += 1;
+        true
+    }
+
+    fn accept_total(&mut self) -> bool {
+        self.reset();
+        if self.total >= 256 {
+            return false;
+        }
         self.total += 1;
         true
     }
@@ -375,279 +454,4 @@ fn response(status: StatusCode, body: Bytes) -> Response<BytesBody> {
 }
 
 #[cfg(test)]
-mod tests {
-    use detached_server::{
-        Enroll, GRANT_DOMAIN, Grant, INVITE_SECONDS, SecretKey, Snapshot, parse_enrollment_code,
-    };
-    use futures_util::SinkExt;
-    use iroh_base::RelayUrl;
-    use iroh_dns::dns::DnsResolver;
-    use iroh_relay::client::{Client, ClientBuilder};
-    use iroh_relay::protos::relay::{ClientToRelayMsg, RelayToClientMsg};
-    use iroh_relay::server::testing::self_signed_tls_certs_and_config;
-    use tokio_rustls::TlsAcceptor;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn https_enrollment_and_admission_keep_the_relay_closed_and_revoke_a_live_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let (allowlist, code) = Allowlist::open(&dir.path().join("relay")).unwrap();
-        let app = Arc::new(Relay::new(allowlist));
-        let relay_id = app.identity.relay;
-        let (certs, tls) = self_signed_tls_certs_and_config();
-        let acceptor = TlsAcceptor::from(Arc::new(tls));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("https://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let mut reap = interval(Duration::from_millis(100));
-            loop {
-                tokio::select! {
-                    connection = listener.accept() => {
-                        let (stream, peer) = connection.unwrap();
-                        let (app, acceptor) = (app.clone(), acceptor.clone());
-                        tokio::spawn(async move {
-                            let stream = acceptor.accept(stream).await.unwrap();
-                            app.serve(MaybeTlsStream::Tls(stream), peer.ip()).await;
-                        });
-                    }
-                    _ = reap.tick() => app.disconnect_revoked(),
-                }
-            }
-        });
-
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(certs[0].clone()).unwrap();
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls.clone())
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap();
-        let post = |path: &str, signed: &Signed| http.post(format!("{url}{path}")).json(signed);
-        let connect = |key: &SecretKey| {
-            let builder = ClientBuilder::new(
-                url.parse::<RelayUrl>().unwrap(),
-                key.clone(),
-                DnsResolver::new(),
-            )
-            .tls_client_config(tls.clone());
-            async move {
-                timeout(Duration::from_secs(5), builder.connect())
-                    .await
-                    .unwrap()
-            }
-        };
-
-        let identity: Identity = http
-            .get(format!("{url}{IDENTITY_PATH}"))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(identity.relay, relay_id);
-        assert_eq!(identity.fingerprint, Identity::new(relay_id).fingerprint);
-
-        let host = SecretKey::generate();
-        let guest = SecretKey::generate();
-        let stranger = SecretKey::generate();
-        assert!(connect(&host).await.is_err());
-        let enroll = |host: &SecretKey, code, proof_for| {
-            Signed::sign(
-                host,
-                relay_id,
-                ENROLL_DOMAIN,
-                Enroll::new(&code, relay_id, proof_for),
-            )
-            .unwrap()
-        };
-        let code = code.unwrap();
-        let encoded = enrollment_code("relay.example.test", &code);
-        assert_eq!(
-            parse_enrollment_code(&encoded),
-            Some(("relay.example.test", code))
-        );
-        let wrong = enroll(&stranger, code, host.public());
-        assert_eq!(
-            status(post(ENROLL_PATH, &wrong)).await,
-            StatusCode::FORBIDDEN
-        );
-        let enrollment = enroll(&host, code, host.public());
-        for _ in 0..2 {
-            assert_eq!(
-                status(post(ENROLL_PATH, &enrollment)).await,
-                StatusCode::NO_CONTENT
-            );
-        }
-        let other = enroll(&stranger, code, stranger.public());
-        assert_eq!(
-            status(post(ENROLL_PATH, &other)).await,
-            StatusCode::CONFLICT
-        );
-        assert!(connect(&host).await.is_err());
-
-        let snapshot = |revision, devices: &[detached_server::EndpointId]| {
-            AllowlistRequest::Sync(Snapshot {
-                revision,
-                enabled: true,
-                devices: devices.iter().copied().collect(),
-            })
-        };
-        let update = |key: &SecretKey, body| {
-            post(
-                ALLOWLIST_PATH,
-                &Signed::sign(key, relay_id, ALLOWLIST_DOMAIN, body).unwrap(),
-            )
-        };
-        assert_eq!(
-            status(update(&stranger, snapshot(1, &[stranger.public()]))).await,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            status(update(&host, snapshot(1, &[]))).await,
-            StatusCode::NO_CONTENT
-        );
-        let mut host_connection = connect(&host).await.unwrap();
-        assert!(connect(&guest).await.is_err());
-
-        let grant = Signed::sign(
-            &host,
-            relay_id,
-            GRANT_DOMAIN,
-            Grant {
-                nonce: [42; 32],
-                revision: 1,
-                expires_at: now() + INVITE_SECONDS,
-            },
-        )
-        .unwrap();
-        let reserve = |key: &SecretKey| {
-            post(
-                ADMISSION_PATH,
-                &Signed::sign(key, relay_id, ADMISSION_DOMAIN, &grant).unwrap(),
-            )
-        };
-        for _ in 0..2 {
-            assert_eq!(status(reserve(&guest)).await, StatusCode::NO_CONTENT);
-        }
-        assert_eq!(status(reserve(&stranger)).await, StatusCode::CONFLICT);
-        assert!(connect(&stranger).await.is_err());
-        let mut guest_connection = connect(&guest).await.unwrap();
-        ping(&mut guest_connection).await;
-        assert!(connect(&guest).await.is_err());
-        assert_eq!(status(reserve(&guest)).await, StatusCode::CONFLICT);
-
-        let roster: Snapshot = update(&host, AllowlistRequest::Status)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert!(roster.devices.is_empty());
-        assert_eq!(
-            status(update(&host, snapshot(2, &[guest.public()]))).await,
-            StatusCode::NO_CONTENT
-        );
-        ping(&mut guest_connection).await;
-        assert_eq!(
-            status(update(&host, snapshot(3, &[]))).await,
-            StatusCode::NO_CONTENT
-        );
-        timeout(Duration::from_secs(5), async {
-            while guest_connection
-                .next()
-                .await
-                .is_some_and(|message| message.is_ok())
-            {}
-        })
-        .await
-        .unwrap();
-        assert!(connect(&guest).await.is_err());
-        ping(&mut host_connection).await;
-
-        for _ in 0..12 {
-            assert_eq!(status(reserve(&guest)).await, StatusCode::CONFLICT);
-        }
-        assert_eq!(status(reserve(&guest)).await, StatusCode::TOO_MANY_REQUESTS);
-        server.abort();
-    }
-
-    #[test]
-    fn cli_args() {
-        let parse = |items: &[&str]| parse_args(items.iter().map(|s| (*s).to_string()));
-        assert!(parse(&["--version"]).unwrap().is_none());
-        assert!(parse(&["-V"]).unwrap().is_none());
-        assert!(parse(&["--help"]).unwrap().is_none());
-        assert!(parse(&["-h"]).unwrap().is_none());
-        assert_eq!(
-            parse(&["--domain", "relay.test"]).unwrap(),
-            Some((
-                String::from("relay.test"),
-                PathBuf::from("/var/lib/detached-server")
-            ))
-        );
-        assert_eq!(
-            parse(&["--domain=relay.test", "--state-directory=/tmp/r"]).unwrap(),
-            Some((String::from("relay.test"), PathBuf::from("/tmp/r")))
-        );
-        assert_eq!(
-            parse(&["--domain", "relay.test", "--state-directory", "/tmp/r"]).unwrap(),
-            Some((String::from("relay.test"), PathBuf::from("/tmp/r")))
-        );
-        assert!(parse(&[]).is_err());
-        assert!(parse(&["--domain"]).is_err());
-        assert!(parse(&["--domain", "a", "--state-directory"]).is_err());
-        assert!(parse(&["--unknown"]).is_err());
-    }
-
-    #[test]
-    fn enrollment_code_hex() {
-        let code: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(17));
-        let encoded = enrollment_code("relay.test", &code);
-        assert_eq!(parse_enrollment_code(&encoded), Some(("relay.test", code)));
-        let (prefix, hex) = encoded.rsplit_once(':').unwrap();
-        assert_eq!(
-            parse_enrollment_code(&format!("{prefix}:{}", hex.to_uppercase())),
-            Some(("relay.test", code))
-        );
-        assert_eq!(parse_enrollment_code(&encoded[..encoded.len() - 1]), None);
-        assert_eq!(parse_enrollment_code(&format!("{encoded}00")), None);
-        assert_eq!(
-            parse_enrollment_code(&format!("dtch-srv-1:relay.test:{}", "z".repeat(64))),
-            None
-        );
-        assert_eq!(
-            parse_enrollment_code(&format!("dtch-srv-1::{}", "00".repeat(32))),
-            None
-        );
-    }
-
-    async fn status(request: reqwest::RequestBuilder) -> StatusCode {
-        request.send().await.unwrap().status()
-    }
-
-    async fn ping(client: &mut Client) {
-        let nonce = [8; 8];
-        timeout(Duration::from_secs(5), async {
-            client.send(ClientToRelayMsg::Ping(nonce)).await.unwrap();
-            while let Some(message) = client.next().await {
-                if matches!(message.unwrap(), RelayToClientMsg::Pong(bytes) if bytes == nonce) {
-                    return;
-                }
-            }
-            panic!("Relay closed before replying");
-        })
-        .await
-        .unwrap();
-    }
-}
+mod tests;

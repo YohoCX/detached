@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::tip;
 use crate::basis::{Icon, edged, focus_of, long, ring, small, spinner_in, target, tiny, unfocused};
-use crate::theme::{Colors, colors};
+use crate::theme::{Colors, Tone, colors};
 use crate::tokens::{
     CHEVRON, HAIR, ICON, ICON_SMALL, height, radius, space, text, window as window_width,
 };
@@ -69,6 +69,7 @@ pub struct Button {
     most: Option<Pixels>,
     toggled: Option<Toggled>,
     look: Look,
+    tone: Option<Tone>,
     joint: Option<Joint>,
     tip: Option<SharedString>,
     picked: bool,
@@ -92,6 +93,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         most: None,
         toggled: None,
         look: Look::Plain,
+        tone: None,
         joint: None,
         tip: None,
         picked: false,
@@ -152,6 +154,11 @@ impl Button {
     /// It takes something away.
     pub fn bad(mut self) -> Self {
         self.look = Look::Bad;
+        self
+    }
+
+    pub(crate) fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
         self
     }
 
@@ -298,6 +305,7 @@ impl RenderOnce for Button {
             true => (c.sel, c.sel, c.t1),
             false => (rest, over, ink),
         };
+        let ink = self.tone.map_or(ink, |tone| tone.color(cx));
         let edge = matches!(self.look, Look::Plain | Look::Bad | Look::Search) && !self.picked;
         let pressed = if self.look == Look::Main {
             c.pri
@@ -345,8 +353,13 @@ impl RenderOnce for Button {
             .when(edge, |b| edged(b, c.ring))
             .when(self.disabled, |b| b.opacity(0.45))
             .when(!off, |b| {
+                let over_ink = if quiet && self.tone.is_none() {
+                    c.t1
+                } else {
+                    ink
+                };
                 b.cursor_pointer()
-                    .hover(|s| s.bg(over).text_color(if quiet { c.t1 } else { ink }))
+                    .hover(move |s| s.bg(over).text_color(over_ink))
                     .active(|s| s.bg(pressed))
             })
             .map(|b| match self.bare {
