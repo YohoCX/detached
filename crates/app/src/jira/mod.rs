@@ -8,10 +8,10 @@ mod view;
 pub use api::*;
 
 use detached_core::sessions::MAIN;
-use detached_core::tracker::{Issue, branch_name, issue_brief};
+use detached_core::tracker::{Issue, TrackerSource, branch_name, issue_brief};
 use gpui_kit::{App, AppContext, ClipboardItem, Window};
 use kernel::activity::{Level, Notice};
-use kernel::calls::{BranchEdit, BranchResult};
+use kernel::calls::{BranchEdit, BranchResult, JiraRead, JiraView as KernelJiraView, Scope};
 use kernel::invalidate;
 use kernel::workspace::Workspace;
 
@@ -144,4 +144,39 @@ fn ask_agent_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
 fn start_mission_for_issue(issue: Issue, window: &mut Window, cx: &mut App) {
     window::sink(window, cx);
     pages::new_work(new_work(&issue), window, cx);
+}
+
+fn with_full_issue(
+    scope: Scope,
+    source: Option<TrackerSource>,
+    issue: Issue,
+    window: &mut Window,
+    cx: &mut App,
+    run: fn(Issue, &mut Window, &mut App),
+) {
+    if !issue.description.is_empty() || !issue.comments.is_empty() {
+        run(issue, window, cx);
+        return;
+    }
+    let fetch = scope.jira_read(
+        cx,
+        JiraRead::IssueDetail {
+            source,
+            key: issue.key.clone(),
+        },
+        |view| match view {
+            KernelJiraView::IssueDetail(detail) => Some(detail.issue),
+            _ => None,
+        },
+    );
+    let since = window::Since::now(window, cx);
+    crate::spawn_window(window, cx, async move |cx| {
+        let full = fetch.await.unwrap_or(issue);
+        _ = cx.update(|window, cx| {
+            if since.here(window, cx) {
+                run(full, window, cx);
+            }
+        });
+    })
+    .detach();
 }

@@ -1347,3 +1347,61 @@ everywhere!(
         me.sees_no("Transitions could not be read");
     }
 );
+
+everywhere!(
+    a_board_stays_quiet_when_hidden_and_loads_full_issue_on_work_start,
+    |place| {
+        let (me, tracker) = &mut issues(place, |seed| {
+            seed.issues[1].comments = seed.issues[0].comments.clone();
+        });
+        me.press("Board");
+        me.sees("DET-102");
+        me.stands_still();
+        let reqs = tracker.requests();
+        assert!(
+            !reqs.iter().any(|r| r.path.ends_with("/issue/DET-102")),
+            "board fetched full DET-102 before work started"
+        );
+
+        if place != Place::OtherMachine {
+            let jira_hits = |tracker: &Forge| {
+                tracker
+                    .requests()
+                    .into_iter()
+                    .filter(|r| r.path.starts_with("/jira-cloud/"))
+                    .count()
+            };
+            me.goes_to("History");
+            me.stands_still();
+            let before = jira_hits(tracker);
+            me.waits(65);
+            me.comes_back();
+            me.stands_still();
+            assert_eq!(
+                jira_hits(tracker),
+                before,
+                "hidden Issues board reloaded Jira on window activation"
+            );
+            me.goes_to("Issues");
+            me.sees("DET-102");
+            me.comes_to("Issues did not refresh on return", |_| {
+                jira_hits(tracker) > before
+            });
+        }
+
+        me.menu_of("DET-102");
+        me.press_item("Ask agent");
+        me.press_line("github");
+        me.sees("What should we work on in github?");
+        me.finds_written("Allow jumping straight");
+        me.finds_written("staging");
+
+        me.goes_to("Issues");
+        me.sees("DET-102");
+        me.menu_of("DET-102");
+        me.press_item("Start a mission");
+        me.sees("From an issue");
+        me.finds_written("Allow jumping straight");
+        me.finds_written("staging");
+    }
+);

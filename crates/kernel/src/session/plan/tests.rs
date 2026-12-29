@@ -833,11 +833,11 @@ fn the_lead_hears_of_a_limit_once_whatever_its_time_reads() {
         list
     };
     let limited = next("Waits for the usage limit, until 3:05 PM");
-    let said = limit_waits(&next("After 2"), &limited).unwrap();
+    let said = run::limit_waits(&next("After 2"), &limited).unwrap();
     assert!(said.starts_with("Task 1, Work: Waits for the usage limit, until 3:05 PM.\n"));
     let later = next("Waits for the usage limit, until 3:06 PM");
-    assert_eq!(limit_waits(&limited, &later), None);
-    assert_eq!(limit_waits(&limited, &next("After 2")), None);
+    assert_eq!(run::limit_waits(&limited, &later), None);
+    assert_eq!(run::limit_waits(&limited, &next("After 2")), None);
 }
 
 #[test]

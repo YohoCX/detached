@@ -438,8 +438,33 @@ fn status_badge(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Merged {
+    Yes,
+    No,
+    NoCommits,
+    Unknown,
+}
+
+impl Merged {
+    pub(super) fn from_branches(
+        containing: &[String],
+        wt_branch: &str,
+        main_branch: Option<&str>,
+        main_upstream: Option<&str>,
+    ) -> Self {
+        if containing.is_empty() {
+            Self::NoCommits
+        } else if is_merged_into(containing, wt_branch, main_branch, main_upstream) {
+            Self::Yes
+        } else {
+            Self::No
+        }
+    }
+}
+
 /// Whether `containing` (branches containing a worktree's HEAD) shows the branch is merged.
-pub(super) fn is_merged_into(
+fn is_merged_into(
     containing: &[String],
     wt_branch: &str,
     main_branch: Option<&str>,
