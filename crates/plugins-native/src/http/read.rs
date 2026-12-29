@@ -240,6 +240,9 @@ struct Painter<'a> {
 
 impl Painter<'_> {
     fn to(&mut self, end: usize, kind: Option<&str>) {
+        if end <= self.at || !self.text.is_char_boundary(end) {
+            return;
+        }
         let start = self.column;
         self.column += self.text[self.at..end].chars().count();
         self.at = end;
@@ -253,7 +256,7 @@ impl Painter<'_> {
     fn filled(&mut self, end: usize, kind: Option<&str>) {
         let from = self.at;
         let text = self.text;
-        for (span, _) in placeholders(&text[from..end]) {
+        for (span, _) in placeholders(text.get(from..end).unwrap_or_default()) {
             self.to(from + span.start, kind);
             self.to(from + span.end, Some("variable"));
         }
@@ -310,10 +313,15 @@ fn code_spans(doc: &HttpFile, lines: &[&str]) -> Spans {
             }
         }
         if let Body::Text(body) = &request.body
-            && let Some((line, _)) = body.first().filter(|(_, line)| is_json(line))
+            && body.first().is_some_and(|(_, line)| is_json(line))
         {
-            let body: Vec<_> = body.iter().map(|(_, line)| line.as_str()).collect();
-            code_colors(&body.join("\n"), (*line, 0), &mut spans);
+            let text: Vec<_> = body.iter().map(|(_, line)| line.as_str()).collect();
+            // Lines of handlers may stand between those of the body.
+            let mut own = Spans::new();
+            code_colors(&text.join("\n"), (0, 0), &mut own);
+            for (at, colors) in own {
+                spans.entry(body[at].0).or_default().extend(colors);
+            }
         }
     }
     spans

@@ -564,6 +564,34 @@ fn reads_marks_colors_and_problems() {
 }
 
 #[test]
+fn reads_json_body_with_after_response_lines_without_panicking() {
+    let text = "POST https://a.test\n\n{\n  \"a\": 1,\n>> ./out.json\n  \"longer_key_name\": \"longer_value\",\n> {% client.global.set('tok', response.status) %}\n  \"after_script_key\": 42\n}";
+    let got = read_in(&State::default(), text, Value::Null);
+    let colors = got["colors"].as_array().unwrap();
+    let on = |line: u64| -> Vec<_> {
+        colors
+            .iter()
+            .filter(|c| c["line"] == line)
+            .map(|c| {
+                (
+                    c["start"].as_u64().unwrap(),
+                    c["end"].as_u64().unwrap(),
+                    c["kind"].as_str().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(on(4), [(2, 5, "string"), (7, 8, "number")]);
+    assert_eq!(on(5), [(0, 13, "comment")]);
+    assert_eq!(on(6), [(2, 19, "string"), (21, 35, "string")]);
+    assert_eq!(
+        on(7),
+        [(0, 4, "comment"), (23, 28, "string"), (47, 49, "comment")]
+    );
+    assert_eq!(on(8), [(2, 20, "string"), (22, 24, "number")]);
+}
+
+#[test]
 fn completes_names_headers_and_methods() {
     let text = "@local = 1\n\nPO\n###\nGET https://a.test\nauth\n\nbo\n###\nGET https://{{h\n###\nGET {{}}\n\n> {% client.global.set('later', response.status) %}\n";
     let mut host = Fake::new([]);

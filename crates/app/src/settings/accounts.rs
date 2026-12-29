@@ -97,7 +97,7 @@ impl Service {
             GitLab | GitLabOwn => format!(
                 "{base}/-/user_settings/personal_access_tokens?name=Detached&scopes=api,write_repository"
             ),
-            Jira if base.ends_with(".atlassian.net") => {
+            Jira if jira::flavor_of(base, "") == JiraFlavor::Cloud => {
                 "https://id.atlassian.com/manage-profile/security/api-tokens".into()
             }
             Jira => format!("{base}/secure/ViewProfile.jspa"),

@@ -172,11 +172,13 @@ pub(super) fn verify_rollback(
     record: &InstalledRecord,
     version: &Version,
 ) -> Result<()> {
-    let Some(recorded) = record.hashes.get(&version.to_string()) else {
-        return Ok(());
-    };
     let folder = dir.join(version.to_string());
-    if !tree_hash(&folder).is_ok_and(|h| h == recorded.tree_sha256) {
+    let whole = match record.hashes.get(&version.to_string()) {
+        Some(recorded) => tree_hash(&folder).is_ok_and(|h| h == recorded.tree_sha256),
+        // Installed before hashes were kept.
+        None => folder.is_dir(),
+    };
+    if !whole {
         return Err(Error::Other(format!(
             "{name} {version} failed integrity verification; reinstall it"
         )));
@@ -374,5 +376,19 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("symlinks"), "{err}");
+    }
+
+    #[test]
+    fn a_version_without_a_hash_and_folder_is_not_rolled_back_to() {
+        let d = tempfile::tempdir().unwrap();
+        let name = CODEX.adapter().unwrap();
+        let dir = d.path().join("adapters").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let record = r#"{"current":"0.2.0","previous":"0.1.0"}"#;
+        fs::write(dir.join("installed.json"), record).unwrap();
+        let err = rollback(d.path(), name).unwrap_err().to_string();
+        assert!(err.contains("reinstall it"), "{err}");
+        fs::create_dir(dir.join("0.1.0")).unwrap();
+        assert_eq!(rollback(d.path(), name).unwrap().current, Some(v("0.1.0")));
     }
 }

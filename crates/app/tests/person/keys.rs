@@ -110,7 +110,7 @@ fn keys_that_could_not_be_saved_are_told_of_with_the_page_closed() {
     me.opens_settings("General", "Keys");
     me.press("Go to file");
     me.key("ctrl-f12");
-    let busy = me.has_no_free_thread();
+    let busy = me.saves_nothing();
     let file = me.sb.state.config_dir.join("keymap.json");
     std::fs::write(file, r#"{"file.recent": "F9"}"#).unwrap();
     me.press("Save");
