@@ -183,6 +183,14 @@ impl Scope {
         })
     }
 
+    pub fn check_compare_base(&self, cx: &App, repo: String, base: String) -> Task<Result<()>> {
+        if self.host_level() < 4 {
+            let fallback = self.compare_files(cx, repo, base, None);
+            return cx.spawn(async move |_| fallback.await.map(|_| ()));
+        }
+        self.query(cx, Call::CheckCompareBase { repo, base }, super::written)
+    }
+
     pub fn resolve_files(
         &self,
         cx: &App,
@@ -403,6 +411,11 @@ pub(super) fn stamps(repo: &str, paths: &[String]) -> Result<Reply> {
         out.insert(path.clone(), stamp);
     }
     Ok(Reply::FileStamps(out))
+}
+
+pub(super) fn check_compare_base(core: &AppState, repo: &str, base: &str) -> Result<Reply> {
+    let repo = absolute(Path::new(repo))?;
+    git::compare::check_base(&core.env(), repo, base).map(|()| Reply::Written)
 }
 
 pub(super) fn compare(

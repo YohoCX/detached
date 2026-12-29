@@ -19,8 +19,8 @@ use kit::{Tone, colors};
 use super::format::format_column_count;
 use super::state::{LinkedInfo, VisibleColumn};
 use crate::jira::chip::{branch_link_chip, mr_link_chip};
-use crate::jira::start_mission_for_issue;
 use crate::jira::view::{JiraView, assignee_initials, issue_menu, tagged};
+use crate::jira::{start_mission_for_issue, with_full_issue};
 
 /// The columns' widths by their names.
 const SIZES: &str = "size.jira.columns";
@@ -316,6 +316,7 @@ impl JiraView {
             .map(|(i, n)| (i, n.clone()))
             .collect();
         let (issue_menu_data, issue_mission) = (issue.clone(), issue.clone());
+        let (scope, source) = (self.scope.clone(), self.source.clone());
         let view_for_menu = cx.entity();
 
         let hover_mission = div()
@@ -331,7 +332,16 @@ impl JiraView {
                     "Start a mission",
                 )
                 .main()
-                .on_click(move |_, w, cx| start_mission_for_issue(issue_mission.clone(), w, cx)),
+                .on_click(move |_, w, cx| {
+                    with_full_issue(
+                        scope.clone(),
+                        source.clone(),
+                        issue_mission.clone(),
+                        w,
+                        cx,
+                        start_mission_for_issue,
+                    );
+                }),
             );
 
         let meta = row()

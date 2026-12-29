@@ -67,11 +67,8 @@ fn compare_with(view: &Entity<Changes>, path: &str, window: &mut Window, cx: &mu
     };
     let (scope, of) = (w.scope().clone(), path.to_owned());
     let check = move |typed: String, cx: &mut App| {
-        let compared = scope.compare_files(cx, of.clone(), typed.clone(), None);
-        cx.spawn(async move |_| {
-            let found = compared.await.map(|_| ());
-            found.map_err(|e| why(&typed, &e))
-        })
+        let checked = scope.check_compare_base(cx, of.clone(), typed.clone());
+        cx.spawn(async move |_| checked.await.map_err(|e| why(&typed, &e)))
     };
     branch_pick(title, w.scope(), Some(path), all_names)
         .own(["Where the work began"])

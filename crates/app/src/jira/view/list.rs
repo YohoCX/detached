@@ -16,7 +16,7 @@ use super::{JiraView, stale_error, tagged};
 use crate::jira::board::initials;
 use crate::jira::{
     ask_agent_for_issue, copy_issue_key, create_branch_for_issue, open_in_browser,
-    start_mission_for_issue,
+    start_mission_for_issue, with_full_issue,
 };
 
 pub(in super::super) fn status_tone(cat: StatusCategory) -> Tone {
@@ -39,18 +39,42 @@ pub(in super::super) fn issue_menu(
         id
     };
     let (i_mission, i_chat, i_branch) = (issue.clone(), issue.clone(), issue.clone());
+    let (start_view, chat_view) = (view.clone(), view.clone());
     let (url, key) = (issue.web_url.clone(), issue.key.clone());
     let mut m = menu()
         .item(
             item(next_id(), "Start a mission")
                 .icon(Icon::Conductor)
-                .on_click(move |w, cx| start_mission_for_issue(i_mission.clone(), w, cx)),
+                .on_click(move |w, cx| match &start_view {
+                    Some(v) => {
+                        let (scope, source) = {
+                            let j = v.read(cx);
+                            (j.scope.clone(), j.source.clone())
+                        };
+                        with_full_issue(
+                            scope,
+                            source,
+                            i_mission.clone(),
+                            w,
+                            cx,
+                            start_mission_for_issue,
+                        );
+                    }
+                    None => start_mission_for_issue(i_mission.clone(), w, cx),
+                }),
         )
-        .item(
-            item(next_id(), "Ask agent")
-                .icon(Icon::Chat)
-                .on_click(move |w, cx| ask_agent_for_issue(i_chat.clone(), w, cx)),
-        )
+        .item(item(next_id(), "Ask agent").icon(Icon::Chat).on_click(
+            move |w, cx| match &chat_view {
+                Some(v) => {
+                    let (scope, source) = {
+                        let j = v.read(cx);
+                        (j.scope.clone(), j.source.clone())
+                    };
+                    with_full_issue(scope, source, i_chat.clone(), w, cx, ask_agent_for_issue);
+                }
+                None => ask_agent_for_issue(i_chat.clone(), w, cx),
+            },
+        ))
         .item(
             item(next_id(), "Create branch")
                 .icon(Icon::Branch)
