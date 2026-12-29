@@ -305,11 +305,13 @@ fn holding_false_pauses_polling_while_keeping_the_value(cx: &mut TestAppContext)
     assert_eq!(n.load(SeqCst), 1);
     assert_eq!(value(cx, &r), Some(1));
     cx.update(|cx| held.hold(true, cx));
-    assert_eq!(
-        cx.read(|cx| held.known(cx)),
-        Known::Is(&1, None),
-        "returning view keeps its last value immediately"
-    );
+    cx.read(|cx| {
+        assert_eq!(
+            held.known(cx),
+            Known::Is(&1, None),
+            "returning view keeps its last value immediately"
+        )
+    });
     settle(cx, &r);
     assert_eq!(n.load(SeqCst), 2);
     assert_eq!(value(cx, &r), Some(2));

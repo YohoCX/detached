@@ -318,7 +318,7 @@ fn watch_holds_a_lease_until_its_stream_closes(cx: &mut gpui::TestAppContext) {
     ]);
     cmd.env_clear();
     let place = Place::new("ws".into(), dir.clone());
-    let (id, exited) = ptys.spawn_shell(place, cmd, None, None).unwrap();
+    let (id, exited) = ptys.spawn_shell(place, Some(cmd), None, None).unwrap();
     let leases = Arc::new(AtomicUsize::new(0));
     let closed = Arc::new(AtomicBool::new(false));
     let (mut tx, rx) = mpsc::channel(8);
