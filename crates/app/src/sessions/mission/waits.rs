@@ -102,8 +102,8 @@ fn entry_row(at: usize, entry: &Entry, cx: &App) -> ListRow {
     };
     let tip = tip_with(&title, under.as_deref());
     let entry = entry.clone();
-    wait_row(at, title, under, tip, Act::Open(action), move |_, cx| {
-        waiting::open(&entry, cx)
+    wait_row(at, title, under, tip, Act::Open(action), move |w, cx| {
+        waiting::open(&entry, Some(w), cx)
     })
 }
 
