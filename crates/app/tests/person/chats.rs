@@ -357,6 +357,7 @@ fn what_is_written_to_a_chat_whose_folder_is_gone_waits_for_the_folder() {
     me.stands_still();
     me.menu_of_words("Zebra question");
     me.press("Unarchive conversation");
+    me.stands_still();
     me.key("secondary-k");
     me.types("zebra");
     me.key("enter");

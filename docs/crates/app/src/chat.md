@@ -76,7 +76,9 @@ hands a local Claude or Codex conversation to a terminal tab.
   and a mirror reuses its entities when ids recur.
 - Remote drafts are kept per machine, workspace, mission, folder and tab number, and go with the
   conversation when it ends. An offline composer pauses sending
-  and clears once the mirror reports the prompt sent; reconnect never resends a draft. The host keeps the
+  and clears once the mirror reports the prompt sent; reconnect never resends a draft. When the host began
+  anew, the view stays with its box until its chat is there again; Enter meanwhile, or while a file is
+  read, waits and goes then. The host keeps the
   receipts of the last 32 messages that the agent has, so Try again after its restart sends none twice.
   See the [outgoing row and receipt](../../../decisions/2026-12-07-remote-reconnect.md#remote-send-in-the-desktop-090-candidate).
 - While the CLI is open Detached holds the conversation; the CLI uses its own permissions. If it

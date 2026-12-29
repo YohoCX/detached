@@ -205,7 +205,9 @@ impl ChatView {
                         });
                     }
                 }
+                let unsent = this.unsent;
                 this.composer_changed(cx);
+                this.unsent = unsent;
             })
             .ok();
         })

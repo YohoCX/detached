@@ -18,7 +18,7 @@ use kernel::workspace::Workspace;
 use super::state::CreatingMission;
 use super::tabs::{find, next_owned_number, open, owned_here, registered, session_tabs, tabs};
 use super::view;
-use crate::dock::{self, add_chat, panel_alone};
+use crate::dock::{self, add_chat, has_chat, panel_alone};
 use crate::pages;
 pub(super) use control::active_stoppable;
 pub(crate) use control::{
@@ -444,17 +444,24 @@ fn written(session: &str, fits: impl Fn(&str) -> bool, cx: &App) -> Option<(Stri
     })
 }
 
-/// The chat with nothing in it that the machine of the mission has on `repo`, or on all.
+/// The chat not begun yet that the machine of the mission has on `repo`, or on all: one whose tab
+/// was closed with something in its box, else one with nothing in it.
 fn empty_there(repo: Option<&str>, cx: &App) -> Option<Entity<Chat>> {
-    let mut all = registered(cx).map(|(.., chat)| chat);
-    let found = all.find(|chat| {
+    let all = || {
+        registered(cx).map(|(.., chat)| chat).filter(|chat| {
+            let c = chat.read(cx);
+            let fits = repo.map_or(c.all_repos, |repo| c.repo == repo);
+            owned_here(c, cx) && fits && c.untouched(cx)
+        })
+    };
+    let closed = all().find(|chat| {
         let c = chat.read(cx);
-        owned_here(c, cx)
-            && repo.map_or(c.all_repos, |repo| c.repo == repo)
-            && c.untouched(cx)
-            && !super::session::has_draft(chat, cx)
+        view::is_written(c, cx) && !has_chat(&c.repo, c.number, cx)
     });
-    found.cloned()
+    let empty = |chat: &&Entity<Chat>| {
+        !view::is_written(chat.read(cx), cx) && !super::session::has_draft(chat, cx)
+    };
+    closed.or_else(|| all().find(empty)).cloned()
 }
 
 pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {

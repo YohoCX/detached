@@ -544,16 +544,16 @@ impl Person {
     pub fn falls_over(&mut self) {
         let written = (self.cx).update(|_, cx| kernel::blocking::save(cx, || ()));
         self.cx.foreground_executor().block_test(written);
-        let next = self.ends(false);
+        let next = self.stops(false);
         self.opens(next);
     }
 
     /// Closes the app; gives where the next one opens.
     pub fn closes(&mut self) -> TestAppContext {
-        self.ends(true)
+        self.stops(true)
     }
 
-    fn ends(&mut self, quits: bool) -> TestAppContext {
+    fn stops(&mut self, quits: bool) -> TestAppContext {
         let next = self.cx.new_app();
         let (window, core) =
             (self.cx).update(|window, cx| (window.window_handle(), kernel::core(cx).clone()));
@@ -1349,15 +1349,20 @@ impl Person {
 
     /// The app of the other machine quits and starts again.
     pub fn starts_anew_there(&mut self) {
-        self.begins_again_there(|_| true);
+        self.begins_again_there(false, |_| true);
+    }
+
+    /// It does, and tells nothing of the chats it opens until `news_comes`.
+    pub fn starts_anew_there_silently(&mut self) {
+        self.begins_again_there(true, |_| true);
     }
 
     /// The app of the other machine crashes before it has written `key` on the disk.
     pub fn crashes_there_without(&mut self, key: &str) {
-        self.begins_again_there(|kept| !kept.starts_with(key));
+        self.begins_again_there(false, |kept| !kept.starts_with(key));
     }
 
-    fn begins_again_there(&mut self, keeps: impl Fn(&str) -> bool) {
+    fn begins_again_there(&mut self, late: bool, keeps: impl Fn(&str) -> bool) {
         self.loses_the_line();
         self.over_there(|me| {
             let next = me.closes();
@@ -1369,7 +1374,7 @@ impl Person {
             me.opens(next);
         });
         let host = self.host.as_mut().unwrap();
-        host.line.late.set(false);
+        host.line.late.set(late);
         host.line.leads_to(&mut host.app);
         self.has_the_line_again();
     }

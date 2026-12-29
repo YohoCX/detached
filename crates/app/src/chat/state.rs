@@ -143,6 +143,8 @@ impl Default for Draft {
 pub(super) struct Composer {
     pub(super) draft: Draft,
     pub(super) outgoing: Vec<Entity<Outgoing>>,
+    /// The draft goes as soon as it can, and whether past the running turn.
+    pub(super) unsent: Option<bool>,
 }
 
 /// What was typed for a chat of another machine, by its mission, folder and tab: they stay when

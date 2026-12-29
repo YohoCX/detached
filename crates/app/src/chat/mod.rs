@@ -18,7 +18,9 @@ use kernel::chat::{self as model, Chats};
 use kernel::workspace::Workspace;
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, close_docs_where, focus_blocked, register_chat_visibility, unmount_where};
+use crate::dock::{
+    self, close_docs_where, focus_blocked, open_views, register_chat_visibility, unmount_where,
+};
 
 fn register_dock(cx: &mut App) {
     dock::register_doc(cx, "chat", tabs::ChatDocs);
@@ -30,6 +32,12 @@ fn register_dock(cx: &mut App) {
 /// Closes the places of chats that ended on their machine, or stand in another tab.
 fn close_late(cx: &mut App) {
     close_docs_where(view::is_settled, cx);
+}
+
+/// Makes room for chats of other machines that have come, or come again.
+fn unmount_outdated(cx: &mut App) {
+    view::hand_on_outdated(cx);
+    unmount_where(view::outdated, cx);
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -73,7 +81,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     .detach();
     // A mission of another machine tells its end too; what it is when it first comes is no news.
     cx.observe_global::<Chats>(|cx| {
-        unmount_where(view::outdated, cx);
+        unmount_outdated(cx);
         for chat in model::mirrors(cx).cloned().collect::<Vec<_>>() {
             session::track(&chat, cx);
         }

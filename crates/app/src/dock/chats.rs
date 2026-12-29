@@ -45,6 +45,12 @@ pub(crate) fn beside_first(cx: &App) -> bool {
     current(cx).is_some_and(|c| c.shown > 0 && c.shown < c.tabs.len())
 }
 
+/// Whether the current session has the chat `n` of `repo` in a tab.
+pub(crate) fn has_chat(repo: &str, n: u32, cx: &App) -> bool {
+    let is_it = |doc: &Doc| matches!(doc, Doc::Chat { repo: at, n: m } if at == repo && *m == n);
+    current(cx).is_some_and(|c| c.tabs.iter().any(|t| is_it(&t.read(cx).doc)))
+}
+
 pub(crate) fn chat_focused(cx: &App) -> bool {
     current(cx).is_some_and(|c| c.focused && !c.tabs.is_empty())
 }

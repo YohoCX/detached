@@ -560,7 +560,11 @@ impl DocKind for ChatDocs {
         let Ok(view) = view.clone().downcast::<view::ChatView>() else {
             return false;
         };
-        view.read(cx).shows(&chat)
+        let stays = view.read(cx).shows(&chat);
+        if !stays && view.read(cx).is_gone(cx) {
+            view.update(cx, |view, cx| view.hand_on(cx));
+        }
+        stays
     }
 }
 

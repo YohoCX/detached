@@ -145,8 +145,50 @@ fn a_file_goes_though_its_machine_began_anew_as_it_was_read() {
     me.starts_anew_there();
     drop(busy);
     me.sees("Payments wait");
+    me.sees_no("Waits for its machine");
     me.says("Look\nfake: parts");
     me.hears("text,text,text");
+}
+
+#[test]
+fn one_writes_on_and_sends_while_the_machine_of_a_chat_begins_anew() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    let notes = me.sb.path("notes.txt");
+    std::fs::write(&notes, "one two").unwrap();
+    let busy = me.has_no_free_thread();
+    me.pastes_files(&[notes]);
+    me.sees("notes.txt");
+    me.types("Look");
+    me.starts_anew_there_silently();
+    me.sees_no("Waits for its machine");
+    me.types("\nfake: parts");
+    me.finds_written("Look\nfake: parts");
+    me.key("enter");
+    me.finds_written("Look\nfake: parts");
+    me.news_comes();
+    me.sees("File 1 · notes.txt");
+    me.finds_written("Look\nfake: parts");
+    drop(busy);
+    me.hears("text,text,text");
+    me.comes_to("the words are still there", |look| {
+        !look.holds("fake: parts")
+    });
+}
+
+#[test]
+fn a_message_that_cannot_go_now_stays_in_the_box_and_one_is_told() {
+    let me = &mut begins_to(Place::OtherMachine, WORDS, "{}");
+    me.sees("Payments wait");
+    me.loses_the_line();
+    me.sees("Waits for its machine");
+    me.says("fake: say Refunds go");
+    me.sees("Home cannot be reached now: the message stays in the box");
+    me.has_the_line_again();
+    me.sees_no("Waits for its machine");
+    me.finds_written("fake: say Refunds go");
+    me.key("enter");
+    me.hears("Refunds go");
 }
 
 #[test]

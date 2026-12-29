@@ -9,11 +9,12 @@ use kernel::chat::{Chat, DRAFT, KeptPart, by_id, delete_copies, draft_file, save
 use kernel::session::{End, Item, State};
 use kernel::{blocking, ui_state};
 use kit::controls::fill;
+use kit::input::InputContent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{ChatView, Outgoing};
-use crate::chat::state::Attached;
+use crate::chat::state::{Attached, Draft};
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,23 +55,71 @@ pub(in crate::chat) fn written(scope: &ScopeId, mission: &str, cx: &App) -> Vec<
     let place = |(key, value): (&String, &Value)| {
         let (repo, n) = key.strip_prefix(&under)?.rsplit_once('.')?;
         let kept = Kept::deserialize(value).ok()?;
-        let empty = kept.text.is_empty() && kept.pasted.is_empty() && kept.files.is_empty();
-        Some((repo.to_owned(), n.parse().ok()?)).filter(|_| !empty)
+        let n = n.parse().ok()?;
+        kept.has_words().then(|| (repo.to_owned(), n))
     };
     ui_state::values(cx).filter_map(place).collect()
+}
+
+/// Whether the box of `chat` has something in it, or had when its tab was closed.
+pub(in crate::chat) fn is_written(chat: &Chat, cx: &App) -> bool {
+    ui_state::get(&chat.ui_key(DRAFT), cx).is_some_and(|kept: Kept| kept.has_words())
+}
+
+/// What the box of `chat` begins with, and the files to read for it; `draft` is what the view before
+/// left in memory.
+pub(super) fn written_before(
+    mut draft: Draft,
+    chat: &Entity<Chat>,
+    cx: &mut App,
+) -> (Draft, Kept, Vec<KeptFile>) {
+    let kept = Kept::of(chat, cx);
+    let mut files = vec![];
+    if draft.is_empty() {
+        draft.pasted = kept.pasted.clone();
+        files = kept.files.clone();
+    }
+    // The disk has each change, the memory only what it was left with.
+    if draft.text.text().as_ref() != kept.text {
+        draft.text = InputContent::from(kept.text.clone());
+    }
+    let has_draft = !draft.is_empty() || !files.is_empty();
+    crate::chat::session::set_has_draft(chat, has_draft, cx);
+    (draft, kept, files)
 }
 
 impl Kept {
     /// What `chat` was left with, by the last run or when it went to History.
     pub(super) fn of(chat: &Entity<Chat>, cx: &mut App) -> Self {
-        let ended = chat.update(cx, |chat, cx| chat.take_down(DRAFT, cx));
+        let own = |cx: &App| ui_state::get(&chat.read(cx).ui_key(DRAFT), cx);
+        Self::put_by(chat, cx)
+            .or_else(|| own(cx))
+            .unwrap_or_default()
+    }
+
+    /// Takes what went to History with the conversation of `chat`, unless words are here already.
+    fn put_by(chat: &Entity<Chat>, cx: &mut App) -> Option<Self> {
         let key = chat.read(cx).ui_key(DRAFT);
-        let mut kept: Self = ui_state::get(&key, cx).unwrap_or_default();
-        if ended {
-            kept.cut = false;
-            ui_state::set(&key, &kept, cx);
+        let own = ui_state::get::<Self>(&key, cx).filter(|own| !own.has_words());
+        if own.is_some() {
+            // How a turn ended does not stand in its way.
+            ui_state::remove(&key, cx);
         }
-        kept
+        if !chat.update(cx, |chat, cx| chat.take_down(DRAFT, cx)) {
+            if let Some(own) = own {
+                ui_state::set(&key, &own, cx);
+            }
+            return None;
+        }
+        let mut kept: Self = ui_state::get(&key, cx)?;
+        kept.cut = false;
+        ui_state::set(&key, &kept, cx);
+        Some(kept)
+    }
+
+    fn has_words(&self) -> bool {
+        let empty = self.text.is_empty() && self.pasted.is_empty() && self.files.is_empty();
+        !empty || !self.sent.is_empty()
     }
 
     fn copies(&self) -> impl Iterator<Item = &PathBuf> {
@@ -122,6 +171,9 @@ pub(super) fn keep_copy(a: &mut Attached, cx: &mut App) -> Option<KeptPart> {
 
 impl ChatView {
     pub(super) fn keep(&mut self, cx: &mut Context<Self>) {
+        if self.handed_on {
+            return;
+        }
         let local = !self.session.read(cx).is_mirror();
         let files = self.attached.iter_mut();
         let files = files.filter_map(|a| keep_file(a, local, cx)).collect();
@@ -183,11 +235,8 @@ impl ChatView {
         if !chat.is_mirror() || said.is_none() || self.left.is_some() || written {
             return;
         }
-        if self
-            .session
-            .update(cx, |chat, cx| chat.take_down(DRAFT, cx))
-        {
-            let kept = Kept::of(&self.session, cx);
+        self.left = said.map(str::to_owned);
+        if let Some(kept) = Kept::put_by(&self.session, cx) {
             self.pasted = kept.pasted.clone();
             (self.input).update(cx, |s, cx| fill(s, &kept.text, window, cx));
             self.hold_again(kept.files.clone(), cx);
