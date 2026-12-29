@@ -381,6 +381,7 @@ mod tests {
 
     #[gpui::test]
     async fn one_who_types_without_a_rest_is_written_too(cx: &mut TestAppContext) {
+        cx.update(blocking::init);
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| init(dir.path(), cx));
         cx.executor().allow_parking();
