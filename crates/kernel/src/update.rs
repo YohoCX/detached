@@ -147,6 +147,8 @@ impl State {
 pub struct Update {
     /// None when this build is not an install, and updates are off.
     pub install: Option<Install>,
+    /// Whether this copy's folder can be written to; updated on each check.
+    pub writable: bool,
     pub feed: Feed,
     pub state: State,
     /// The newest release a check found; a failed check keeps it.
@@ -169,6 +171,7 @@ pub(crate) fn init(cx: &mut App) {
     let dir = crate::core(cx).data_dir.join("updates");
     let update = cx.new(|_| Update {
         install: Install::current(),
+        writable: true,
         feed: Feed::new(dir),
         state: State::Idle,
         release: None,
@@ -197,6 +200,11 @@ pub fn start(cx: &mut App) {
 impl Update {
     pub fn global(cx: &App) -> Entity<Update> {
         cx.global::<GlobalUpdate>().0.clone()
+    }
+
+    /// Whether this install can download and replace itself in place.
+    pub fn can_update_in_place(&self) -> bool {
+        self.writable && self.install.as_ref().is_some_and(|i| !i.packaged())
     }
 
     /// Whether a check may start: not while one runs, nor from downloading to the restart.
@@ -232,11 +240,15 @@ impl Update {
         self.state = State::Checking;
         cx.notify();
         let feed = self.feed.clone();
-        let deb = self.install == Some(Install::Deb);
-        let found = blocking::run(cx, move || feed.check(deb));
+        let install = self.install.clone();
+        let found = blocking::run(cx, move || {
+            let ok = install.as_ref().is_none_or(Install::writable);
+            (feed.check(install == Some(Install::Deb)), ok)
+        });
         crate::spawn_entity(cx, async move |this, cx| {
-            let found = found.await;
+            let (found, writable) = found.await;
             this.update(cx, |u, cx| {
+                u.writable = writable;
                 match found {
                     Ok(Some(r)) => {
                         logger::info("update", format!("{} is offered", r.version));
@@ -343,7 +355,7 @@ impl Update {
         let Some(release) = self.release.clone().filter(|_| offered) else {
             return;
         };
-        if self.install.as_ref().is_none_or(Install::packaged) {
+        if !self.can_update_in_place() {
             return;
         }
         let cancel = Cancel::default();

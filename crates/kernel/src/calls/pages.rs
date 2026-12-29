@@ -30,7 +30,7 @@ pub(crate) async fn send(
     pipe: &mut futures::channel::mpsc::Sender<Vec<u8>>,
     value: impl Serialize + Send + 'static,
     cx: &AsyncApp,
-) -> Result<()> {
+) -> Result<usize> {
     let encode = cx.background_executor().spawn(async move {
         let mut bytes = vec![0; 4];
         serde_json::to_writer(MessageWriter(&mut bytes), &value)?;
@@ -40,10 +40,11 @@ pub(crate) async fn send(
     let len = bytes.len() - 4;
     if len <= PAGE {
         bytes[..4].copy_from_slice(&(len as u32).to_be_bytes());
-        return within(cx, IDLE, async {
+        within(cx, IDLE, async {
             pipe.send(bytes).await.map_err(|_| closed())
         })
-        .await;
+        .await?;
+        return Ok(len);
     }
     for (i, part) in bytes[4..].chunks(PAGE).enumerate() {
         let mut frame = Vec::with_capacity(13 + part.len());
@@ -56,7 +57,7 @@ pub(crate) async fn send(
         })
         .await?;
     }
-    Ok(())
+    Ok(len)
 }
 
 pub(crate) async fn read<T: DeserializeOwned + Send + 'static>(

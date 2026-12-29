@@ -76,7 +76,7 @@ pub(super) fn head(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement +
 
 fn name_of(name: String, id: &str, cx: &mut Context<Shell>) -> AnyElement {
     let rename = id.to_string();
-    let named = id != MAIN;
+    let named = id != MAIN && Workspace::get(cx).scope().is_connected();
     let name = SharedString::from(name);
     div()
         .id("title.session")
@@ -138,23 +138,40 @@ fn mission_menu(shell: gpui_kit::WeakEntity<Shell>, cx: &mut App) -> Menu {
     menu = chat::chat_items(&chat, cx)
         .into_iter()
         .fold(menu.line().item(find), Menu::item);
+    let off =
+        (!Workspace::get(cx).scope().is_connected()).then_some("Its machine is not connected");
     let agent = chat::agent_items(&chat, cx);
     let menu = agent.into_iter().fold(menu.line(), Menu::item);
     menu.item(
         item("save", "Use these settings for new missions")
+            .grey(off)
             .on_click(move |_, cx| chat::command(&chat, ChatAction::SaveDefaults, cx)),
     )
 }
 
 /// What is done with all repositories.
 fn main_acts(cx: &App) -> Menu {
+    let off =
+        (!Workspace::get(cx).scope().is_connected()).then_some("Its machine is not connected");
     menu()
-        .item(item("chat", "New chat").on_click(|_, cx| chat::new_session_chat(cx)))
-        .item(item("repo", "New mission here").on_click(chat::new_mission_here))
+        .item(
+            item("chat", "New chat")
+                .grey(off)
+                .on_click(|_, cx| chat::new_session_chat(cx)),
+        )
+        .item(
+            item("repo", "New mission here")
+                .grey(off)
+                .on_click(chat::new_mission_here),
+        )
         .line()
         .item(item("room", "Repositories").on_click(sessions::open_mission))
-        .item(item("add-repositories", "Add repositories…").on_click(repos::open_add))
-        .item(act_item("session.adopt", "Adopt worktrees…", cx))
+        .item(
+            item("add-repositories", "Add repositories…")
+                .grey(off)
+                .on_click(repos::open_add),
+        )
+        .item(act_item("session.adopt", "Adopt worktrees…", cx).grey(off))
 }
 
 /// The first of the panel's strip while the chat has no place beside it.

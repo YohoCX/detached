@@ -372,3 +372,47 @@ fn showing_and_hiding_earlier_messages_keeps_the_divider_in_place() {
         assert!(now.is_some_and(|y| (y - before).abs() < px(40.)), "{now:?}");
     }
 }
+
+#[test]
+fn a_chat_opens_at_unread_on_fast_return_and_stays_put_behind_an_expanded_terminal() {
+    let lines = "A line of it.\n\n".repeat(80);
+    let me = &mut begins_over(Place::Here, WORDS, "{}", |sb, _| {
+        std::fs::write(
+            sb.path("claude/long.md"),
+            format!("The first line\n\n{lines}The last line"),
+        )
+        .unwrap();
+        std::fs::write(
+            sb.path("claude/second.md"),
+            format!("Second first line\n\n{lines}Second last line"),
+        )
+        .unwrap();
+    });
+    me.sees("Payments wait");
+    me.says("Tell\nfake: wait gate; show long.md");
+    me.goes_to("Home");
+    me.sees("1 agent");
+    std::fs::write(me.sb.path("claude/gate"), "").unwrap();
+    me.sees_no("1 agent");
+    // Return at once without waiting a second.
+    me.goes_to("Retry payments");
+    me.comes_to("the first new line is out of sight", |look| {
+        look.answers("The first line") && !look.answers("The last line")
+    });
+    me.press("Latest");
+    me.hears("The last line");
+    me.sees_no("Latest");
+
+    // Staying in the chat with the terminal expanded > 1 s must not trigger an unread jump.
+    me.press("Terminal");
+    me.press("Expand terminal");
+    me.press_field("Message");
+    me.says("Again\nfake: wait gate2; show second.md");
+    me.sees("Working 1");
+    std::fs::write(me.sb.path("claude/gate2"), "").unwrap();
+    me.sees_no("Working 1");
+    me.waits(2);
+    me.press("Restore terminal size");
+    me.hears("Second last line");
+    me.sees_no("Latest");
+}

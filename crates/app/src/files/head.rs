@@ -2,15 +2,19 @@
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
+use kernel::resource::Resource;
 use kit::Tone;
 use kit::basis::{row, small};
-use kit::controls::{Segmented, segmented, tag, tip};
+use kit::controls::{Segmented, button, segmented, tag, tip};
+use kit::markdown::Markdown;
 use kit::patterns::{Banner, banner, empty};
 use kit::tokens::{height, space};
 
+use super::content::TabContent;
+use super::goto::GotoLine;
 use crate::util::{base_name, dir_name};
 
 /// Where the file is, dim, and optionally its name; what is put in after them stands at the right.
@@ -74,14 +78,22 @@ pub(super) fn head(path: &str, place: Option<&str>, read_only: bool, show_name: 
         .child(words)
 }
 
-/// Between reading a file and editing it.
+/// Between reading a file and its source or editing it.
 pub(super) fn reading(
-    edits: bool,
+    source: bool,
+    editable: bool,
     edit: impl Fn(bool, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> Segmented {
-    segmented("viewer.md", "How the file is shown", ["Read", "Edit"])
-        .picked(usize::from(edits))
+    let second = if editable { "Edit" } else { "Source" };
+    segmented("viewer.md", "How the file is shown", ["Read", second])
+        .picked(usize::from(source))
         .on_pick(move |n, window, cx| edit(n == 1, window, cx))
+}
+
+pub(super) fn failed(error: String, resource: Entity<Resource<TabContent>>) -> Banner {
+    let again = button("file.retry", "Read it again")
+        .on_click(move |_, _, cx| resource.update(cx, |r, cx| r.refresh(cx)));
+    banner("file.failed", error).tone(Tone::Bad).button(again)
 }
 
 pub(super) fn conflicts(deleted: bool) -> Banner {
@@ -109,4 +121,18 @@ pub(super) fn loading() -> AnyElement {
         .test_support()
         .child(empty("Reading the file…"))
         .into_any_element()
+}
+
+/// Replaces a file's body with non-text content, dropping text overlays.
+pub(super) fn show_body<B, V: 'static>(
+    slot: &mut B,
+    body: B,
+    goto: &mut Option<(Entity<GotoLine>, Subscription)>,
+    preview: &mut Option<Entity<Markdown>>,
+    cx: &mut Context<V>,
+) {
+    *slot = body;
+    *goto = None;
+    *preview = None;
+    cx.notify();
 }

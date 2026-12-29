@@ -112,6 +112,15 @@ impl PtyInput {
             .unbounded_send((frame, charge))
             .map_err(|_| closed())
     }
+
+    pub async fn wait_room(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let need = bytes.max(64);
+        let closed = || self.tx.is_closed();
+        self.budget.wait_room(need, pty::INPUT_BYTES, closed).await;
+    }
 }
 
 impl PtyLink {
@@ -135,6 +144,8 @@ impl PtyLink {
             .map_err(AttachError::Unavailable)?
             .unwrap_or(false);
         let (tx, mut queued) = mpsc::unbounded();
+        let budget = pty::Budget::default();
+        let send_budget = budget.clone();
         let mut outgoing = pipe.tx.clone();
         let connected = connection.clone();
         let send = cx.spawn(async move |_| {
@@ -146,12 +157,13 @@ impl PtyLink {
                 }
             })
             .await;
+            send_budget.wake();
         });
         Ok(Self {
             pipe,
             input: PtyInput {
                 tx,
-                budget: pty::Budget::default(),
+                budget,
                 connection: connection.clone(),
             },
             connection,

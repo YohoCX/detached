@@ -15,6 +15,9 @@ use crate::dock::{close_chat, close_chat_there};
 
 impl SessionChat {
     pub fn end(&self, window: &mut Window, cx: &mut App) {
+        if self.end_off(cx).is_some() {
+            return;
+        }
         let scope = Workspace::get(cx).scope().clone();
         let said = self.history(cx).map(|h| h.edit);
         let title = self.title(cx);

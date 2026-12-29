@@ -1,9 +1,13 @@
 //! What the list of tasks tells a person.
 
-use detached_core::sessions::tasks::State;
+use detached_core::sessions;
+use detached_core::sessions::tasks::{Edit, State};
 
-use crate::common::{self, mission::topic};
-use crate::hand::{Person, everywhere};
+use crate::common::{
+    self,
+    mission::{topic, workspace},
+};
+use crate::hand::{Person, Place, everywhere};
 use crate::work::begins_over;
 
 /// The lead gives a task to a worker, which ends each turn without a report.
@@ -155,3 +159,54 @@ everywhere!(words_for_a_task_stay_until_it_has_them, |place| {
     let look = me.stands_still();
     assert!(!look.holds("Euro"), "{}", look.describe());
 });
+
+everywhere!(
+    allowing_agents_from_a_stuck_task_starts_only_that_mission_s_task,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            common::mark_trusted(sb, &web);
+            let beta_tree = sb.path("trees/beta").display().to_string();
+            sb.git(&web, &["worktree", "add", "-qb", "beta", &beta_tree]);
+            let ws = workspace(sb);
+            let beta = sessions::adopt(&sb.state, &ws, "Beta", &[beta_tree]).unwrap();
+            sessions::tasks::edit(
+                &sb.state,
+                &ws,
+                &beta.id,
+                &Edit::add("Hold beta".into(), State::Later),
+            )
+            .unwrap();
+        });
+        let _topic = of;
+        me.press("Retry payments");
+        me.press("Add a task");
+        me.types("Parse alpha");
+        me.key("enter");
+        me.sees("Agents may not work here");
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let hold = move |me: &mut Person| {
+            me.cx.update(|_, cx| {
+                kernel::blocking::save(cx, move || _ = gate.recv()).detach();
+            });
+        };
+        match place {
+            Place::OtherMachine => me.over_there(hold),
+            _ => hold(me),
+        }
+        me.press("Let agents work here");
+        me.goes_to("Beta");
+        me.sees("Hold beta");
+        drop(go);
+        me.goes_to("Retry payments");
+        me.sees("Its agent stopped without saying whether it is done");
+        me.sees_no("Let agents work here");
+        me.goes_to("Beta");
+        me.sees("Hold beta");
+        let look = me.stands_still();
+        assert!(look.times("later") > 0, "{}", look.describe());
+        assert_eq!(look.times("Its agent stopped"), 0, "{}", look.describe());
+    }
+);

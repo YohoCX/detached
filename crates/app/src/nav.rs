@@ -30,9 +30,8 @@ fn travel(forward: bool, w: &mut Window, cx: &mut App) {
         }
         return;
     }
-    let repo = (pages::is_open(pages::REPOSITORY, w, cx))
-        .then(|| crate::repos::shown(w, cx).map(|(repo, _)| repo))
-        .flatten();
+    let at = pages::current(w, cx);
+    let repo = at.of.filter(|_| at.id == pages::REPOSITORY);
     if pages::is_open(pages::MISSION, w, cx) || repo.is_some() {
         while let Some(loc) = nav::step(cx, forward) {
             if visible(&loc, repo.as_deref(), cx) {

@@ -59,6 +59,31 @@ impl Nav {
         self.index += 1;
         Some(loc)
     }
+
+    /// Fills the line on the nearest matching entry around the current place, without overwriting one.
+    pub fn remember_line(&mut self, loc: &Location, line: u32) {
+        if loc.doc.is_some() {
+            return;
+        }
+        let same = |entry: &Location| {
+            entry.doc.is_none()
+                && entry.repo == loc.repo
+                && entry.rev == loc.rev
+                && entry.path == loc.path
+        };
+        let around = [Some(self.index), self.index.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .chain((0..self.index).rev());
+        for i in around {
+            if let Some(entry) = self.history.get_mut(i)
+                && same(entry)
+            {
+                entry.line.get_or_insert(line);
+                return;
+            }
+        }
+    }
 }
 
 pub(crate) fn migrate(scope: &ScopeId, cx: &mut App) {
@@ -137,6 +162,11 @@ pub fn visit_in(cx: &mut App, scope: &ScopeId, loc: &Location) {
 pub fn open(cx: &mut App, loc: Location) {
     visit(cx, &loc);
     show(loc, cx);
+}
+
+/// Records where one read `loc` on the nearest matching history entry.
+pub fn remember_line(cx: &mut App, scope: &ScopeId, loc: &Location, line: u32) {
+    nav(cx, scope).remember_line(loc, line);
 }
 
 pub fn back(cx: &mut App) {
@@ -245,6 +275,24 @@ mod tests {
         let mut n = Nav::default();
         assert!(n.back().is_none());
         assert!(n.forward().is_none());
+    }
+
+    #[test]
+    fn remember_line_fills_nearest_entry_without_overwriting_an_explicit_line() {
+        let mut n = Nav::default();
+        n.remember_line(&loc("a", None), 10);
+
+        n.visit(&loc("a", None));
+        n.visit(&loc("b", None));
+        n.remember_line(&loc("a", None), 40);
+        assert_eq!(n.back(), Some(loc("a", Some(40))));
+        n.remember_line(&loc("b", None), 15);
+        assert_eq!(n.forward(), Some(loc("b", Some(15))));
+
+        n.visit(&loc("a", Some(40)));
+        n.visit(&loc("b", None));
+        n.remember_line(&loc("a", None), 7);
+        assert_eq!(n.back(), Some(loc("a", Some(40))));
     }
 
     #[gpui::test]

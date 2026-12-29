@@ -26,6 +26,7 @@ pub(super) fn banners(facts: &Facts, cx: &App) -> Vec<AnyElement> {
 /// Worktrees that are being made, are gone, or could not be made, with what can be done about them.
 fn trees(set: &Workset, cx: &App) -> Vec<AnyElement> {
     let w = Workspace::get(cx);
+    let scope = w.scope().clone();
     let tag = provision::again(&set.id);
     let mut runs = Activity::global(cx).read(cx).ops_in(w.scope().id());
     let again = runs.any(|op| op.tag.as_ref() == Some(&tag));
@@ -53,20 +54,20 @@ fn trees(set: &Workset, cx: &App) -> Vec<AnyElement> {
         let states = states.iter();
         let words = states.map(|(state, of)| format!("{}: {}", names(of), state.to_lowercase()));
         let words = words.collect::<Vec<_>>().join("; ");
-        let archived = set.clone();
+        let (scope, archived) = (scope.clone(), set.clone());
         let out = button("mission.archive", "Archive")
             .quiet()
-            .on_click(move |_, w, cx| archive_now(archived.clone(), w, cx));
+            .on_click(move |_, w, cx| archive_now(scope.clone(), archived.clone(), w, cx));
         let banner = banner(id, words).tone(Tone::Waits);
         (!of.is_empty()).then(|| if first { banner.button(out) } else { banner })
     };
     let gone = trouble("mission.gone", &gone, true).map(|banner| {
         let repos: Vec<_> = gone.iter().map(|m| m.repo.clone()).collect();
-        let (id, less, whole) = (set.id.clone(), repos.clone(), set.clone());
+        let (scope, id, less, whole) = (scope.clone(), set.id.clone(), repos.clone(), set.clone());
         let less = button("mission.drop", "Go on without it")
             .quiet()
             .on_click(move |_, _, cx| {
-                provision::drop_members_now(id.clone(), less.clone(), cx);
+                provision::drop_members_now(scope.clone(), id.clone(), less.clone(), cx);
             });
         let again = button("mission.again", "Make it again").on_click(move |_, w, cx| {
             provision::make_again(&whole, repos.clone(), w, cx);
@@ -74,10 +75,11 @@ fn trees(set: &Workset, cx: &App) -> Vec<AnyElement> {
         banner.button(less).button(again)
     });
     let rest = trouble("mission.trees", &rest, gone.is_none()).map(|banner| {
-        let whole = set.clone();
+        let (scope, whole) = (scope.clone(), set.clone());
         banner.button(
-            button("mission.recover", "Repair…")
-                .on_click(move |_, w, cx| provision::recover(whole.clone(), w, cx)),
+            button("mission.recover", "Repair…").on_click(move |_, w, cx| {
+                provision::recover(scope.clone(), whole.clone(), w, cx);
+            }),
         )
     });
     let all = [making, gone, rest].into_iter().flatten();

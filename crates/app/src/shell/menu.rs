@@ -93,8 +93,9 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
         Some(version) if packaged => (format!("Version {version} is installed"), true),
         _ => {
             let version = update.release.as_ref()?.version.to_string();
-            let ready = !packaged && update.state == UpdateState::Ready;
-            (update_label(packaged, &update.state, &version), ready)
+            let manual = !update.can_update_in_place();
+            let ready = !manual && update.state == UpdateState::Ready;
+            (update_label(manual, &update.state, &version), ready)
         }
     };
     let line = action_row("update", label, Icon::Refresh, |_, cx| {

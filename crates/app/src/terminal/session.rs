@@ -2,6 +2,7 @@
 
 mod host;
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,7 @@ use kernel::pty::{self, Control, Input, Io, Local, Ptys, Work};
 
 pub(super) const SCROLLBACK: usize = 1000;
 const MEMORY_EVERY: Duration = Duration::from_secs(2);
+const PASTE_CHUNK: usize = 64 * 1024;
 
 pub enum Event {
     /// None resets it to the shell's name.
@@ -48,7 +50,9 @@ pub struct Grid {
 }
 
 /// The shell has exited.
-pub struct Exited;
+pub struct Exited {
+    pub ok: bool,
+}
 
 /// Its machine has opened the shell.
 pub(super) struct Opened;
@@ -107,12 +111,14 @@ pub struct Session {
     _events: Task<()>,
     _lifecycle: Task<()>,
     _memory: Option<Task<()>>,
+    pub(super) pending_input: VecDeque<Vec<u8>>,
+    pub(super) _drain_input: Option<Task<()>>,
 }
 
 impl EventEmitter<Exited> for Session {}
 impl EventEmitter<Opened> for Session {}
 
-type Exit = Shared<oneshot::Receiver<()>>;
+type Exit = Shared<oneshot::Receiver<bool>>;
 
 pub struct Started {
     screen: Screen,
@@ -158,7 +164,7 @@ impl Screen {
 fn started(
     screen: Screen,
     run: Local,
-    exited: oneshot::Receiver<()>,
+    exited: oneshot::Receiver<bool>,
     program: String,
     cwd: PathBuf,
 ) -> Started {
@@ -268,6 +274,8 @@ impl Session {
             _events: events(s.rx, cx),
             _lifecycle: lifecycle,
             _memory: memory,
+            pending_input: VecDeque::new(),
+            _drain_input: None,
         }
     }
 
@@ -303,6 +311,7 @@ impl Session {
     pub(crate) fn close(&mut self, cx: &mut App) {
         let opening = self.opening();
         self.ended = true;
+        self.clear_pending();
         self._memory = None;
         self.memory = None;
         // Stop the follower so the attach lease drops before the broker exits.
@@ -344,13 +353,18 @@ impl Session {
 
     pub fn running(&self) -> bool {
         if self.command {
-            return true;
+            return !self.ended;
         }
         match (self.shell_running, &self.processes) {
             (Some(running), _) => running,
             (None, Some(here)) => here.busy(),
             (None, None) => matches!(self.work, Some(Work::Front(_))),
         }
+    }
+
+    /// Commands that fail stay open so their error can be read.
+    pub(super) fn keep_after_exit(&self, ok: bool) -> bool {
+        self.command && !ok
     }
 
     pub fn work(&self) -> Work {
@@ -418,24 +432,19 @@ impl Session {
             }
             return fits;
         }
-        let control = Control::Input(bytes);
-        let result = if let Some(input) = &self.input {
-            input.send(control)
-        } else if let Some(input) = self
-            .hosted
-            .as_mut()
-            .filter(|hosted| hosted.leader)
-            .and_then(|hosted| hosted.input.as_mut())
-        {
-            input.try_send(control)
-        } else {
-            return false;
-        };
-        if let Err(error) = result {
-            kernel::activity::say(error.to_string(), true, cx);
+        if !self.has_writer() {
             return false;
         }
-        true
+        if bytes.len() <= PASTE_CHUNK {
+            self.pending_input.push_back(bytes);
+        } else {
+            self.pending_input
+                .extend(bytes.chunks(PASTE_CHUNK).map(ToOwned::to_owned));
+        }
+        if self._drain_input.is_some() {
+            return true;
+        }
+        self.flush_or_drain(cx)
     }
 
     pub fn input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
@@ -634,6 +643,7 @@ impl Session {
 
     fn fail_hosted(&mut self, error: String, cx: &mut Context<Self>) {
         self.ended = true;
+        self.clear_pending();
         self._memory = None;
         self.memory = None;
         if let Some(hosted) = &mut self.hosted {
@@ -644,16 +654,19 @@ impl Session {
         cx.notify();
     }
 
-    fn exited(&mut self, cx: &mut Context<Self>) {
+    fn exited(&mut self, ok: bool, cx: &mut Context<Self>) {
         self.fail_hosted(super::ENDED.into(), cx);
-        cx.emit(Exited);
+        if self.keep_after_exit(ok) {
+            cx.refresh_windows();
+        }
+        cx.emit(Exited { ok });
     }
 }
 
 fn exit_task(exited: Exit, cx: &mut Context<Session>) -> Task<()> {
     kernel::spawn_entity(cx, async move |this, cx| {
-        let _ = exited.await;
-        let _ = this.update(cx, Session::exited);
+        let ok = exited.await.unwrap_or(false);
+        let _ = this.update(cx, |s, cx| s.exited(ok, cx));
     })
 }
 

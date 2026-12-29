@@ -18,7 +18,6 @@ pub(crate) use super::open::{open_file_in, open_link_in};
 pub(crate) use super::patch::{Landed, Patch, Shown};
 pub(crate) use super::pictures::Pictures;
 pub use super::report::open as open_report;
-pub(crate) use super::result::forget_workspace as forget_results;
 pub(crate) use super::settings::restore_hidden;
 pub(crate) use super::tree::DragFile;
 pub(crate) use super::view::{register_tell, tell};

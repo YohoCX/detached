@@ -247,7 +247,7 @@ impl Sheet {
         let mut left = self.stock.left(&self.scope, cx);
         left.extend(left::running(&self.scope, &self.target, &self.unseen, cx));
         if self.remove {
-            left.extend(left::edited(&self.trees, cx));
+            left.extend(left::edited(&self.scope, &self.trees, cx));
         }
         left
     }
@@ -258,7 +258,7 @@ impl Sheet {
         let of = |tree: &Tree| {
             Some(format!(
                 "{}: {}",
-                w.name_of(&tree.repo),
+                w.name_of_in(self.scope.id(), &tree.repo),
                 tree.goes.as_ref()?
             ))
         };

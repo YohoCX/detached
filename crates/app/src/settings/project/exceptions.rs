@@ -43,7 +43,9 @@ impl Page {
                 cx.notify();
             });
         };
-        let reset = button(id, "Back to the default").quiet();
+        let reset = button(id, "Back to the default")
+            .quiet()
+            .grey(super::super::away(&self.scope));
         row()
             .flex_none()
             .child(env::asks_first(reset, of, edit, with))
@@ -116,9 +118,11 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Setting, [Setting; 2]) {
+        let away = super::super::away(&self.scope);
         let r_trust = repo.to_owned();
         let trust = toggle(("repos.exception.trust", index), trust::NAME)
             .on(eff.trust.value.trusted)
+            .disabled(away.is_some())
             .on_change(cx.processor(move |page, on, _, cx| {
                 page.edit_exception(
                     r_trust.clone(),
@@ -159,7 +163,7 @@ impl Page {
                 remote: ("repos.exception.remote", index).into(),
                 remote_save: ("repos.exception.remote.save", index).into(),
             },
-            &eff.trust.value,
+            (&eff.trust.value, away),
             &remote_state,
             move |page, on, cx| {
                 page.edit_exception(
@@ -261,9 +265,11 @@ impl Page {
         let (check_view, skills_open, skills_view, env_open, env_view) =
             self.ensure_exception_views(index, repo, cx);
 
+        let off = super::super::away(&self.scope).is_some();
         let r_fetch = repo.to_owned();
         let fetch = toggle(("repos.exception.fetch", index), "Fetch in the background")
             .on(eff.fetch.value)
+            .disabled(off)
             .on_change(cx.processor(move |page, on, _, cx| {
                 page.edit_exception(r_fetch.clone(), ExceptionEdit::Fetch(Some(on)), cx);
             }));
@@ -283,6 +289,7 @@ impl Page {
             ["Merge request", "main"],
         )
         .picked(usize::from(eff.work_goes.value == Goes::Main))
+        .disabled(off)
         .on_pick(cx.processor(move |page, n, _, cx| {
             page.edit_exception(r_goes.clone(), ExceptionEdit::WorkGoes(Some(PLACES[n])), cx);
         }));
@@ -309,15 +316,23 @@ impl Page {
 
     pub(super) fn add_exception_menu(
         avail_groups: Vec<Bucket<GroupedRepo>>,
+        has_repos: bool,
+        away: Option<&'static str>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
-        let empty = avail_groups.is_empty();
+        let why = away
+            .or_else(|| (!has_repos).then_some("No repositories in this workspace"))
+            .or_else(|| {
+                avail_groups
+                    .is_empty()
+                    .then_some("Every repository is one already")
+            });
         let show_headers = avail_groups.len() > 1 || avail_groups.iter().any(|g| g.has_folder);
         menu_button(
             button("repos.exceptions.add", "Add an exception…")
                 .opens()
-                .grey(empty.then_some("Every repository is one already")),
+                .grey(why),
             move |_| {
                 let mut m = menu().search_over(8);
                 let mut i = 0usize;

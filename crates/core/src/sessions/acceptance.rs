@@ -18,6 +18,8 @@ mod merge;
 mod publish;
 mod rebase;
 pub mod stray;
+#[cfg(test)]
+mod tests;
 
 pub use merge::Merge;
 use merge::{PlanInput, plan_merge, require_clean_target};
@@ -480,6 +482,3 @@ fn accept(
         _ => apply(),
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -330,6 +330,22 @@ fn a_deb_or_rpm_never_downloads(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_unwritable_install_never_downloads(cx: &mut TestAppContext) {
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"p", &sign(b"p"));
+    let dir = tempfile::tempdir().unwrap();
+    let app = Install::Mac(dir.path().join("missing/Detached.app"));
+    let [_dir, packages] = boot(cx, &server, &key, app);
+    update(cx, |u, cx| u.check(cx));
+    wait_for(cx, |s| *s == State::Offered);
+    assert!(cx.read(|cx| !Update::global(cx).read(cx).writable));
+    update(cx, |u, cx| u.download(cx));
+    cx.run_until_parked();
+    assert_eq!(state(cx), State::Offered);
+    assert_eq!(files(&packages), 0);
+}
+
+#[gpui::test]
 fn packaged_handoff_marks_newer_version_installed_and_ready_to_restart(cx: &mut TestAppContext) {
     let (key, sign) = keys();
     let server = Server::start(&sign, "9.9.9", b"p", &sign(b"p"));
