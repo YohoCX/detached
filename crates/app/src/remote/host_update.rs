@@ -182,7 +182,10 @@ impl HostUpdates {
                 }
                 _ => "This closes the window.".into(),
             },
-            false => "Running turns and terminals on it end, and this window waits for it.".into(),
+            false => {
+                "Running turns and processes on it end; terminals stay, and this window waits for it."
+                    .into()
+            }
         };
         let (text, yes) = match self.asks.as_ref()? {
             HostAction::Install { version } => {
