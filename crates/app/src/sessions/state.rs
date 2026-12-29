@@ -560,8 +560,9 @@ mod tests {
     #[test]
     fn verdict_of_distinguishes_ready_from_failed_and_already_landed() {
         use detached_core::processes::Unusable;
+        use detached_core::processes::gate::Status;
         use detached_core::sessions::ComparisonBase;
-        use detached_core::sessions::acceptance::Commit;
+        use detached_core::sessions::acceptance::{Commit, Merge};
 
         let row = |merge: Merge, gate: Result<Status, Unusable>| super::Row {
             repo: "/r/api".into(),

@@ -139,7 +139,6 @@ impl AskPicks {
                     }
                     FieldEvent::Change => cx.notify(),
                     FieldEvent::PressEnter { .. } => get(this).enter(&id, q, get, window, cx),
-                    _ => {}
                 },
             );
             (text, typed)

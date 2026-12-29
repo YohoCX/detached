@@ -1,5 +1,5 @@
 use detached_core::adapters::testutil::{Fixture, Member};
-use detached_core::adapters::{CLAUDE, CODEX, Config};
+use detached_core::adapters::{CLAUDE, CODEX, Config, Provider};
 use detached_core::chat_settings::Preset;
 use gpui::TestAppContext;
 
@@ -585,7 +585,7 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
         let a = agents.read(cx);
         assert_eq!(a.hindrance(&CLAUDE, &config), Some(Hindrance::NoCli(None)));
         assert!(a.missing(&CLAUDE, &config));
-        assert_eq!(a.available(&config), Some(vec![]));
+        assert!(a.available(&config).unwrap().is_empty());
     });
 
     // Custom missing path shows its path in why().
@@ -614,7 +614,7 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
         ));
         assert!(!a.missing(&CLAUDE, &config));
         assert!(a.usable(&CLAUDE, &config).is_none());
-        assert_eq!(a.available(&config), Some(vec![]));
+        assert!(a.available(&config).unwrap().is_empty());
     });
 
     // Direct Codex checks the signed catalog in Row::verdict, usable() and hindrance().
@@ -648,7 +648,7 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
             a.hindrance(&CODEX, &config),
             Some(Hindrance::BlockedCli(ver("0.170.0")))
         );
-        assert_eq!(a.available(&config), Some(vec![]));
+        assert!(a.available(&config).unwrap().is_empty());
     });
 
     // Logged-out agent is used only when no logged-in ready agent exists.
@@ -668,11 +668,13 @@ fn hindrance_and_verdict_cover_every_readiness_state_including_catalog_blocked_c
         let a = agents.read(cx);
         assert_eq!(a.hindrance(&CLAUDE, &config), Some(Hindrance::LoggedOut));
         assert_eq!(a.hindrance(&CODEX, &config), None);
-        assert_eq!(a.available(&config), Some(vec![&CODEX]));
+        let ids =
+            |all: Option<Vec<&Provider>>| all.unwrap().iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(a.available(&config)), [CODEX.id]);
         let only_claude = Config {
             codex: false,
             ..config.clone()
         };
-        assert_eq!(a.available(&only_claude), Some(vec![&CLAUDE]));
+        assert_eq!(ids(a.available(&only_claude)), [CLAUDE.id]);
     });
 }

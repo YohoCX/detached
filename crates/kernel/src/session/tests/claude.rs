@@ -136,7 +136,7 @@ fn skills_the_cli_does_not_read_itself_reach_it_as_a_plugin_and_an_untrusted_sha
     assert_eq!(skills(Kind::Chat, cx), ["mine", plugin[0]]);
     let store = RepoStore::open(&f.core, f.repo.as_ref()).unwrap();
     for item in store.list(&f.core, StoreKind::Skills).unwrap() {
-        store.accept(&f.core, &item).unwrap();
+        store.accept(&f.core, &item.unwrap()).unwrap();
     }
     assert_eq!(skills(Kind::Chat, cx), ["mine", "detached:team", plugin[0]]);
     let plugins = f.core.cache_dir.join("plugins");

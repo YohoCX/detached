@@ -595,7 +595,10 @@ fn mission(
     .leading(mark(at_state))
     .picked(picked == Some(id.as_str()))
     .unread(matches!(at_state, State::Waiting | State::Ready));
-    let row = aside.map_or(row, |aside| row.aside(aside));
+    let row = match aside {
+        Some(aside) => row.aside(aside),
+        None => row,
+    };
     let (under, about) = meta.lines(kernel::workset::tasks::progress(cx, &id));
     let row = row.under(under);
     let of = Rc::new(of);
