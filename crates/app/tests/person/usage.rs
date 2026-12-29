@@ -66,6 +66,25 @@ fn what_agents_used_is_counted_for_a_time_and_saved() {
     me.sees("$0.52");
 }
 
+#[test]
+fn a_table_saved_again_leaves_the_earlier_one() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        worked(sb, "one", "claude", 0, Some(0.12));
+    });
+    let to = me.sb.path("exports");
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("detached-usage-all-provider.csv"), "kept").unwrap();
+    me.goes_to("Usage");
+    me.press("All");
+    me.press("Save as CSV");
+    me.picks_file(to.clone());
+    me.sees("Saved ");
+    let read = |name: &str| fs::read_to_string(to.join(name)).unwrap();
+    assert_eq!(read("detached-usage-all-provider.csv"), "kept");
+    assert!(read("detached-usage-all-provider 2.csv").contains("claude"));
+}
+
 everywhere!(usage_is_counted_by_the_prices_one_sets, |place| {
     let me = &mut Person::at(place, |sb| {
         common::pushed(sb, "api");

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use detached_core::store;
 use detached_core::usage::{
     BLOCK, Period, Pricing, Report, SessionRow, load_remote_report, merge_reports,
     save_remote_report, today_iso,
@@ -385,11 +386,7 @@ impl UsageView {
         let Some(report) = &self.report else { return };
         let group = self.group.of();
         let csv = report.csv(group);
-        let name = format!(
-            "detached-usage-{}-{}.csv",
-            self.period.slug(),
-            group.as_str()
-        );
+        let stem = format!("detached-usage-{}-{}", self.period.slug(), group.as_str());
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -401,16 +398,14 @@ impl UsageView {
             let Some(folder) = folder.into_iter().flatten().next() else {
                 return;
             };
-            let path = folder.join(name);
             let saved = cx.update(|cx| {
-                let path = path.clone();
                 blocking::run(cx, move || {
-                    detached_core::store::atomic(&path, csv.as_bytes())
+                    store::fresh(&folder, &stem, "csv", csv.as_bytes())
                 })
             });
             let saved = saved.await;
             cx.update(|cx| match saved {
-                Ok(()) => kernel::activity::say(format!("Saved {}", path.display()), false, cx),
+                Ok(path) => kernel::activity::say(format!("Saved {}", path.display()), false, cx),
                 Err(e) => {
                     kernel::activity::say(format!("Could not save the CSV: {e}"), true, cx);
                 }

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io, thread};
 
@@ -26,6 +26,25 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(parent_dir(path))?;
     io::Write::write_all(&mut tmp, bytes)?;
     persist_atomic(tmp, path)
+}
+
+/// Writes a file `stem.ext` that was not in `folder`, numbered when the name is taken.
+pub fn fresh(folder: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf> {
+    for n in 1.. {
+        let path = folder.join(match n {
+            1 => format!("{stem}.{ext}"),
+            n => format!("{stem} {n}.{ext}"),
+        });
+        match fs::File::create_new(&path) {
+            Ok(mut file) => {
+                io::Write::write_all(&mut file, bytes)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    unreachable!("the numbers do not end")
 }
 
 pub(crate) fn persist_atomic(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
