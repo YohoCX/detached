@@ -668,6 +668,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_menu_shows_only_the_work_of_its_own_workspace(cx: &mut TestAppContext) {
+        let (_dir, w) = open_shell(cx);
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let task = activity(cx, |s, cx| {
+            s.run_op("/r", "Fetch", move |_, _, _| _ = held.recv(), cx)
+        });
+        let id = activity(cx, |s, _| s.ops[0].id) as usize;
+        let shown = |cx: &mut TestAppContext| {
+            act(cx, w, |window, cx| {
+                window.render_frame(cx);
+                window.try_find(("op", id)).is_some_and(|op| op.visible())
+            })
+        };
+        assert!(shown(cx));
+        let ws = cx.update(|cx| kernel::core(cx).save_workspace("Other".into(), None));
+        let ws = ws.unwrap();
+        cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(ws.clone(), cx)));
+        kernel::wait_until(cx, |cx| Workspace::get(cx).scope().id().workspace == ws);
+        assert!(!shown(cx));
+        drop(hold);
+        cx.foreground_executor().block_test(task);
+    }
+
+    #[gpui_kit::test]
     fn traffic_light_position_follows_saved_and_changed_text_size(cx: &mut TestAppContext) {
         let Sandbox { dir, state } = Sandbox::new();
         state.change_text_size(|_| 130).unwrap();
