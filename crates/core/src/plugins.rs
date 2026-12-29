@@ -32,7 +32,7 @@ use crate::state::AppState;
 use crate::store::{self, Files, Links};
 
 pub(crate) use dev::DevRegistry;
-pub use dev::{add_dev, dev_dirs, has_dev_tracker, reload_dev};
+pub use dev::{add_dev, dev_dirs, reload_dev};
 use dev::{dev_plugin, load_dev};
 pub use git::{
     GitCheckout, GitSource, GitUpdate, ManifestDiff, SectionDiff, check_git_update, fetch_git,

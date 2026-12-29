@@ -24,7 +24,7 @@ pub struct Card {
     pub code: Vec<Code>,
     /// Lines of the marks that run before it, since they make what it uses.
     pub first: Vec<u32>,
-    /// Variable names this card lacks; None from an older plugin or host.
+    /// The variables without a value that nothing before it makes; `None` from an older host or another plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lacks: Option<Vec<String>>,
 }

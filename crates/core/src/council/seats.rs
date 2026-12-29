@@ -247,6 +247,12 @@ pub fn seated(core: &AppState, s: &Start) -> Result<Mode> {
 }
 
 impl Preview {
+    /// The names of its finders.
+    pub fn finders(&self) -> Vec<String> {
+        let all = self.seats.iter().map(|s| s.role.clone());
+        all.filter(|role| !mode::is_stage(role)).collect()
+    }
+
     /// Itself, unless nothing starts with who was chosen.
     pub fn sound(self) -> std::result::Result<Self, String> {
         match self.fault {
@@ -270,15 +276,6 @@ pub fn preview(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
     pv.seats = mode.people().into_iter().map(seat).collect();
     pv.limits = limits;
     Ok(pv)
-}
-
-/// Configured finder roles in `pv`, excluding later-stage seats.
-pub fn finder_roles(pv: &Preview) -> Vec<String> {
-    pv.seats
-        .iter()
-        .map(|s| s.role.clone())
-        .filter(|r| !mode::is_stage(r))
-        .collect()
 }
 
 #[cfg(test)]

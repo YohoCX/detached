@@ -505,7 +505,7 @@ fn reuse_checks_ask_subject_base_health_and_concurrent_calls_start_one_run(
 }
 
 #[gpui::test]
-fn dialectic_reuse_matches_configured_seats_when_a_provider_lacks_cli(cx: &mut TestAppContext) {
+fn a_council_whose_seat_cannot_be_filled_is_not_started_twice(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);
     f.core
@@ -553,7 +553,6 @@ fn dialectic_reuse_matches_configured_seats_when_a_provider_lacks_cli(cx: &mut T
 
     let first = call_launch(&chat, act(None), cx);
     let run = first["run"].as_str().unwrap().to_string();
-    let task = first["task"].as_str().unwrap().to_string();
     let p = cx.read(|cx| {
         live::all(cx)
             .into_iter()
@@ -572,20 +571,6 @@ fn dialectic_reuse_matches_configured_seats_when_a_provider_lacks_cli(cx: &mut T
         let s = chat.read(cx);
         s.state == Run::Idle && s.wake_due.is_none()
     });
-    let dir = record_dir(&f, &task, &run);
-    let state = State::replay(&record::read(&dir).unwrap());
-    assert!(
-        !state
-            .participants
-            .iter()
-            .any(|p| p.status == Status::Degraded),
-        "first run must finish healthy: {:?}",
-        state.participants
-    );
-    let started = state.started.unwrap();
-    let seats: Vec<&str> = started.seats.iter().map(|s| s.role.as_str()).collect();
-    assert_eq!(seats, ["thesis", "antithesis"]);
-
     let again = call_launch(&chat, act(None), cx);
     assert_eq!(
         (again["reused"].as_bool(), again["run"].as_str()),

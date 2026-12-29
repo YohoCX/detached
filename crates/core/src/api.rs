@@ -630,10 +630,6 @@ pub fn job_log_page(
     forge::job_log_page(s, Path::new(repo), project, id, offset, 4 << 20)
 }
 
-pub fn pipeline_project(s: &AppState, repo: &str) -> Result<Project> {
-    forge::pipeline_project(s, Path::new(repo))
-}
-
 pub fn workflows(s: &AppState, repo: &str, project: &Project) -> Result<Vec<Workflow>> {
     forge::workflows(s, Path::new(repo), project)
 }

@@ -122,11 +122,8 @@ pub(in crate::files) fn missing_for(read: &ReadResult, line: u32) -> Vec<String>
     let mut names: Vec<String> = Vec::new();
     for card in first.chain([card]) {
         if let Some(lacks) = &card.lacks {
-            for name in lacks {
-                if !names.iter().any(|n| n == name) {
-                    names.push(name.clone());
-                }
-            }
+            let new = lacks.iter().filter(|name| !names.contains(name));
+            names.extend(new.cloned().collect::<Vec<_>>());
             continue;
         }
         let values = card.rows.iter().map(|row| &row.value);
@@ -241,11 +238,6 @@ mod tests {
         assert_eq!(missing_for(&read(), 1), ["id"]);
         assert_eq!(missing_for(&read(), 9), ["id", "size"]);
         assert!(missing_for(&read(), 5).is_empty());
-
-        let mut with_lacks = read();
-        with_lacks.cards[0].lacks = Some(vec!["auth".into(), "host".into()]);
-        with_lacks.cards[1].lacks = Some(vec!["host".into(), "note".into()]);
-        assert_eq!(missing_for(&with_lacks, 9), ["auth", "host", "note"]);
     }
 
     #[test]

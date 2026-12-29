@@ -148,31 +148,18 @@ pub fn repo_accounts(state: &AppState, repo: &Path) -> Result<Vec<HostAccount>> 
     let over = repo_override(state, repo);
     let mut hosts: Vec<HostAccount> = vec![];
     for (name, url) in &remotes {
-        let Some((host, account, ambiguous, fits)) = resolve(&accounts, over.as_deref(), url)
-        else {
+        let Some((host, account, fits)) = resolve(&accounts, over.as_deref(), url) else {
             continue;
         };
         match hosts.iter_mut().find(|h| h.host == host) {
-            Some(h) => {
-                if !h.remotes.contains(name) {
-                    h.remotes.push(name.clone());
-                }
-                if h.account_id.is_none() {
-                    h.account_id = account.map(|a| a.id.clone());
-                }
-                h.ambiguous = h.account_id.is_none() && (h.ambiguous || ambiguous);
-                for id in fits {
-                    if !h.fits.contains(&id) {
-                        h.fits.push(id);
-                    }
-                }
-            }
+            Some(h) if h.remotes.contains(name) => {}
+            Some(h) => h.remotes.push(name.clone()),
             None => hosts.push(HostAccount {
                 host,
                 remotes: vec![name.clone()],
                 account_id: account.map(|a| a.id.clone()),
-                ambiguous,
-                fits,
+                ambiguous: account.is_none() && fits.len() > 1,
+                fits: Some(fits.iter().map(|a| a.id.clone()).collect()),
             }),
         }
     }
@@ -185,7 +172,7 @@ pub fn credentials(state: &AppState, repo: &Path, remote_urls: &[String]) -> Res
     let over = repo_override(state, repo);
     let mut seen = vec![];
     let mut cred = Cred::default();
-    for (host, account, _, _) in remote_urls
+    for (host, account, _) in remote_urls
         .iter()
         .filter_map(|u| resolve(&accounts, over.as_deref(), u))
     {
@@ -290,12 +277,12 @@ fn https(url: &str) -> Option<(String, String)> {
 }
 
 /// The https host of `url`, its account (override first, else the only fitting one) and
-/// whether several accounts fit with no override.
+/// every account that fits.
 fn resolve<'a>(
     accounts: &'a [Account],
     over: Option<&str>,
     url: &str,
-) -> Option<(String, Option<&'a Account>, bool, Vec<String>)> {
+) -> Option<(String, Option<&'a Account>, Vec<&'a Account>)> {
     let remote = parse_remote(url).filter(|r| !r.ssh)?;
     let fits: Vec<&Account> = accounts.iter().filter(|a| fits(a, &remote)).collect();
     let account = match fits.iter().find(|a| Some(a.id.as_str()) == over) {
@@ -303,11 +290,5 @@ fn resolve<'a>(
         None if fits.len() == 1 => Some(fits[0]),
         None => None,
     };
-    let ids = fits.iter().map(|a| a.id.clone()).collect();
-    Some((
-        remote.host,
-        account,
-        account.is_none() && fits.len() > 1,
-        ids,
-    ))
+    Some((remote.host, account, fits))
 }

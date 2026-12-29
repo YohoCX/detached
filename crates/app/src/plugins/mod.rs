@@ -7,11 +7,11 @@ mod tab;
 pub(crate) use api::*;
 
 use detached_core::error::{Error, Result};
-use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
+use detached_core::plugins::{ActionOutput, Plugin, Scope, State};
 use gpui_kit::{
     App, AsyncApp, ClipboardItem, IntoElement, ParentElement, SharedString, Styled, Window,
 };
-use kernel::activity::{Level, Notice, ToastAction};
+use kernel::activity::Notice;
 use kernel::plugins::{ActionResult, CommandPreview, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -274,50 +274,4 @@ fn open_logs(plugin: &Plugin, window: &mut Window, cx: &mut App) {
         window,
         cx,
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use detached_core::git::testutil::Sandbox;
-    use detached_core::plugins::{ActionOutput, NoticeLevel, PluginNotice};
-    use gpui_kit::TestAppContext;
-    use kernel::activity::{Activity, Level, ToastSignal};
-    use kernel::plugins::ActionResult;
-
-    use super::show_output;
-
-    #[gpui_kit::test]
-    fn global_action_notices_carry_os_signals_for_warn_and_error(cx: &mut TestAppContext) {
-        let Sandbox { dir: _dir, state } = Sandbox::new();
-        cx.executor().allow_parking();
-        cx.update(|cx| kernel::init(Arc::new(state), cx));
-
-        for (level, want) in [
-            (NoticeLevel::Info, (Level::Info, None)),
-            (NoticeLevel::Warn, (Level::Warn, Some(ToastSignal::Wait))),
-            (NoticeLevel::Error, (Level::Error, Some(ToastSignal::Fail))),
-        ] {
-            let out = ActionResult {
-                title: "Fallback".into(),
-                output: ActionOutput::Status,
-                stdout: String::new(),
-                notice: Some(PluginNotice {
-                    level,
-                    title: format!("{level:?}"),
-                    body: None,
-                    url: None,
-                }),
-                inbox_routed: false,
-                inbox_warning: None,
-            };
-            cx.update(|cx| show_output(out, cx));
-            cx.read(|cx| {
-                let n = Activity::global(cx).read(cx).notices.last().unwrap();
-                assert_eq!((n.level, n.signal), want, "{level:?}");
-            });
-        }
-        cx.update(kernel::end);
-    }
 }

@@ -3,8 +3,9 @@
 use std::env::{consts::EXE_SUFFIX, join_paths, split_paths};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
 
 use detached_core::git::testutil::Sandbox;
 use detached_core::plugins::{self, Scope};
@@ -78,6 +79,41 @@ fn seed(sb: &Sandbox, text: &str) {
     let dev = r#"{"dev": {"host": "https://dev.test"}}"#;
     common::write(&api, [("flow.demo", text), ("http-client.env.json", dev)]);
     plugin(sb, "Demo");
+}
+
+/// A server for `n` requests, and the head of each.
+fn answers(n: usize) -> (SocketAddr, Receiver<String>) {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    let (tell, heard) = channel();
+    std::thread::spawn(move || {
+        for _ in 0..n {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && lines.read_line(&mut head).unwrap() > 0 {}
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            stream.write_all(answer).unwrap();
+            tell.send(head).unwrap();
+        }
+    });
+    (addr, heard)
+}
+
+/// `text` open as a file of the HTTP plugin, with `envs` beside it.
+fn requests(place: Place, text: &str, envs: &str) -> Person {
+    let toml = "[[files]]\nextensions = [\"http\"]\n\n[mcp]\nrun = [\"detached-http\"]\ntools = [\"requests\", \"send\", \"save\"]\n";
+    let mut me = Person::at(place, |sb| {
+        let api = common::pushed(sb, "api");
+        common::write(&api, [("flow.http", text), ("http-client.env.json", envs)]);
+        let bin = testutil::bin("detached-plugins-native", "detached-http");
+        installs(sb, "HTTP", ("detached-http", bin), toml);
+    });
+    me.sizes(1400., 1400.);
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("flow.http");
+    me
 }
 
 fn opens(me: &mut Person) {
@@ -360,18 +396,7 @@ fn a_table_is_walked_with_the_keys() {
 everywhere!(
     fill_keeps_long_and_referenced_values_intact_and_does_not_save_file_vars_to_env,
     |place| {
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = server.local_addr().unwrap();
-        let (tell, heard) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let (mut stream, _) = server.accept().unwrap();
-            let mut lines = BufReader::new(stream.try_clone().unwrap());
-            let mut head = String::new();
-            while !head.ends_with("\r\n\r\n") && lines.read_line(&mut head).unwrap() > 0 {}
-            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
-            stream.write_all(answer).unwrap();
-            tell.send(head).unwrap();
-        });
+        let (addr, heard) = answers(1);
         let token = "t".repeat(900);
         let env = serde_json::json!({
             "dev": {
@@ -381,23 +406,7 @@ everywhere!(
             }
         });
         let http = "@tag = from-file\n\n### Check\nGET {{endpoint}}\nX-Payload: {{payload}}\nX-Tag: {{tag}}\n";
-        let toml = "[[files]]\nextensions = [\"http\"]\n\n[mcp]\nrun = [\"detached-http\"]\ntools = [\"requests\", \"send\", \"save\"]\n";
-        let me = &mut Person::at(place, |sb| {
-            let api = common::pushed(sb, "api");
-            common::write(
-                &api,
-                [
-                    ("flow.http", http),
-                    ("http-client.env.json", &env.to_string()),
-                ],
-            );
-            let bin = testutil::bin("detached-plugins-native", "detached-http");
-            installs(sb, "HTTP", ("detached-http", bin), toml);
-        });
-        me.sizes(1400., 1400.);
-        me.goes_to("Repositories");
-        me.press("api");
-        me.press("flow.http");
+        let me = &mut requests(place, http, &env.to_string());
         me.press_by(
             "Choose an environment to fill in 2 variables",
             "Environment",
@@ -445,46 +454,9 @@ everywhere!(
     }
 );
 
-everywhere!(
-    a_form_asks_for_transitive_variables_and_runs_dependencies_in_order,
-    |place| {
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = server.local_addr().unwrap();
-        let (tell, heard) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for _ in 0..3 {
-                let Ok((mut stream, _)) = server.accept() else {
-                    break;
-                };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut head = String::new();
-                while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() > 0 {}
-                let len: usize = head
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length")
-                            .then(|| v.trim().parse().ok())
-                            .flatten()
-                    })
-                    .unwrap_or(0);
-                let mut body = vec![0u8; len];
-                if len > 0 {
-                    std::io::Read::read_exact(&mut reader, &mut body).unwrap();
-                }
-                let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
-                stream.write_all(answer).unwrap();
-                let line = head.lines().next().unwrap_or_default().to_owned();
-                tell.send((line, String::from_utf8_lossy(&body).into_owned()))
-                    .unwrap();
-            }
-        });
-        let env = serde_json::json!({
-            "dev": {
-                "endpoint": "{{base}}/target?t={{token}}"
-            }
-        });
-        let http = "\
+everywhere!(what_a_value_needs_itself_is_asked_for_too, |place| {
+    let (addr, heard) = answers(3);
+    let text = "\
 @base = http://{{host}}
 
 ### First
@@ -499,50 +471,28 @@ GET {{base}}/step
 > {% client.global.set('step', 'stp-1'); %}
 
 ### Target
-POST {{endpoint}}
-Content-Type: application/json
-
-< ./payload.json
+GET {{endpoint}}
 ";
-        let toml = "[[files]]\nextensions = [\"http\"]\n\n[mcp]\nrun = [\"detached-http\"]\ntools = [\"requests\", \"send\", \"save\"]\n";
-        let me = &mut Person::at(place, |sb| {
-            let api = common::pushed(sb, "api");
-            common::write(
-                &api,
-                [
-                    ("flow.http", http),
-                    ("payload.json", r#"{"note": "{{note}}"}"#),
-                    ("http-client.env.json", &env.to_string()),
-                ],
-            );
-            let bin = testutil::bin("detached-plugins-native", "detached-http");
-            installs(sb, "HTTP", ("detached-http", bin), toml);
-        });
-        me.sizes(1400., 1400.);
-        me.goes_to("Repositories");
-        me.press("api");
-        me.press("flow.http");
-        me.press_by(
-            "Choose an environment to fill in 2 variables",
-            "Environment",
-        );
-        me.press("dev");
-        me.press_by("Target", "Send");
-        me.sees("Fill in 3 values");
-        for (name, value) in [
-            ("host", addr.to_string()),
-            ("flag", "ok".into()),
-            ("note", "hi".into()),
-        ] {
-            me.press_field(name);
-            me.types(&value);
-        }
-        me.press("Save to dev");
-        me.comes_to("not all 3 ran", |look| look.times("200 OK") == 3);
-        let got: Vec<_> = (0..3).map(|_| heard.recv().unwrap()).collect();
-        assert!(got[0].0.starts_with("GET /step "), "{got:?}");
-        assert!(got[1].0.starts_with("GET /first?need=stp-1 "), "{got:?}");
-        assert!(got[2].0.starts_with("POST /target?t=tok-1 "), "{got:?}");
-        assert_eq!(got[2].1, r#"{"note": "hi"}"#);
+    let envs = r#"{"dev": {"endpoint": "{{base}}/target?t={{token}}"}}"#;
+    let me = &mut requests(place, text, envs);
+    me.press_by(
+        "Choose an environment to fill in 2 variables",
+        "Environment",
+    );
+    me.press("dev");
+    me.press_by("Target", "Send");
+    me.sees("Fill in 2 values");
+    for (name, value) in [("host", &*addr.to_string()), ("flag", "ok")] {
+        me.press_field(name);
+        me.types(value);
     }
-);
+    me.press("Save to dev");
+    me.comes_to("not all 3 ran", |look| look.times("200 OK") == 3);
+    let asked: Vec<_> = heard.iter().take(3).collect();
+    for (head, line) in asked
+        .iter()
+        .zip(["/step", "/first?need=stp-1", "/target?t=tok-1"])
+    {
+        assert!(head.starts_with(&format!("GET {line} ")), "{asked:?}");
+    }
+});

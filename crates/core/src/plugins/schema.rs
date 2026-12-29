@@ -433,8 +433,8 @@ pub struct ActionContext {
     pub head: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", from = "String")]
 pub enum NoticeLevel {
     #[default]
     Info,
@@ -442,14 +442,13 @@ pub enum NoticeLevel {
     Error,
 }
 
-impl<'de> Deserialize<'de> for NoticeLevel {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        Ok(match s.to_ascii_lowercase().as_str() {
+impl From<String> for NoticeLevel {
+    fn from(word: String) -> Self {
+        match word.to_ascii_lowercase().as_str() {
             "warn" | "warning" => Self::Warn,
             "error" => Self::Error,
             _ => Self::Info,
-        })
+        }
     }
 }
 
@@ -466,6 +465,7 @@ pub struct PluginNotice {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PluginInbox {
     pub session: String,
     pub text: String,

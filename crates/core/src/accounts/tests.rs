@@ -45,7 +45,8 @@ fn matched(
     over: Option<&str>,
     url: &str,
 ) -> Option<(String, Option<String>, bool)> {
-    resolve(accounts, over, url).map(|(h, a, amb, _)| (h, a.map(|a| a.id.clone()), amb))
+    resolve(accounts, over, url)
+        .map(|(h, a, fits)| (h, a.map(|a| a.id.clone()), a.is_none() && fits.len() > 1))
 }
 
 #[test]
@@ -357,33 +358,23 @@ fn repo_accounts_groups_remotes_by_host() {
         git(&["remote", "add", name, url]);
     }
     git(&["config", "url.https://github.com/.insteadOf", "gh:"]);
-    let host =
-        |host: &str, remotes: &[&str], account_id: Option<&str>, ambiguous, fits: &[&str]| {
-            HostAccount {
-                host: host.into(),
-                remotes: remotes.iter().map(|r| r.to_string()).collect(),
-                account_id: account_id.map(String::from),
-                ambiguous,
-                fits: fits.iter().map(|id| id.to_string()).collect(),
-            }
-        };
+    let host = |host: &str, remotes: &[&str], account_id: Option<&str>, ambiguous| HostAccount {
+        host: host.into(),
+        remotes: remotes.iter().map(|r| r.to_string()).collect(),
+        account_id: account_id.map(String::from),
+        ambiguous,
+    };
     assert_eq!(
         repo_accounts(&state, repo.path()).unwrap(),
         [
-            host(
-                "github.com",
-                &["fork", "origin", "short"],
-                Some("a"),
-                false,
-                &["a"]
-            ),
-            host("gitlab.com", &["lab"], None, true, &["b", "c"])
+            host("github.com", &["fork", "origin", "short"], Some("a"), false),
+            host("gitlab.com", &["lab"], None, true)
         ]
     );
     set_override(&state, repo.path().to_str().unwrap(), "c");
     assert_eq!(
         repo_accounts(&state, repo.path()).unwrap()[1],
-        host("gitlab.com", &["lab"], Some("c"), false, &["b", "c"])
+        host("gitlab.com", &["lab"], Some("c"), false)
     );
 }
 

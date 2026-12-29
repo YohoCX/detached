@@ -216,7 +216,7 @@ pub fn body_path(file: &Path, body: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(super) fn read_body(file: &Path, body: &str) -> Result<String, String> {
+fn read_body(file: &Path, body: &str) -> Result<String, String> {
     let path = body_path(file, body)?;
     let size = fs::metadata(&path).map_or(0, |m| m.len());
     if size > MAX_BODY_FILE {

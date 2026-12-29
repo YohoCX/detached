@@ -15,8 +15,8 @@ pub(super) fn finish_schedule(
 ) -> bool {
     match result {
         Ok(parsed) => {
-            if let Some(n) = parsed.notice {
-                crate::activity::notify(notice(n, label), cx);
+            if let Some(told) = parsed.notice {
+                crate::activity::notify(notice(told, label), cx);
             }
             if let Some(item) = parsed.inbox
                 && let Some(warn) =
@@ -82,7 +82,6 @@ pub fn notice(n: plugins::PluginNotice, fallback_title: &str) -> Notice {
     } else {
         n.title
     };
-    let body = n.body.filter(|b| !b.trim().is_empty());
     let action = n
         .url
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
@@ -91,7 +90,7 @@ pub fn notice(n: plugins::PluginNotice, fallback_title: &str) -> Notice {
         level,
         signal,
         title,
-        body,
+        body: n.body.filter(|b| !b.trim().is_empty()),
         action,
         ..Notice::default()
     }

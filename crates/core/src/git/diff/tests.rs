@@ -608,14 +608,14 @@ fn a_rev_against_the_worktree_includes_untracked_and_conflicted_files() {
     .unwrap();
     fs::write(work.join("untracked.txt"), "new\n").unwrap();
 
-    let mut changes = list_changes(&env, &work, &side(&base), &Side::Worktree).unwrap();
-    changes.sort_by(|a, b| a.path.cmp(&b.path));
-    let paths: Vec<_> = changes.iter().map(|c| c.path.as_str()).collect();
-    assert_eq!(paths, ["committed.txt", "f", "untracked.txt"]);
-    assert!(!changes[0].conflicted);
-    assert!(changes[1].conflicted, "{:?}", changes[1]);
-    assert_eq!(
-        (changes[2].index, changes[2].worktree, changes[2].conflicted),
-        ('?', '?', false)
-    );
+    let changes = list_changes(&env, &work, &side(&base), &Side::Worktree).unwrap();
+    let all = changes.iter().map(|c| (&*c.path, c.index, c.conflicted));
+    let mut all: Vec<_> = all.collect();
+    all.sort();
+    let want = [
+        ("committed.txt", 'A', false),
+        ("f", 'U', true),
+        ("untracked.txt", '?', false),
+    ];
+    assert_eq!(all, want);
 }

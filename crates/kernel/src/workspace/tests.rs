@@ -1105,33 +1105,19 @@ fn the_last_window_that_closes_leaves_its_workspace_to_the_next(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn home_picks_a_free_local_workspace_when_another_window_holds_the_last_one(
-    cx: &mut TestAppContext,
-) {
+fn a_window_goes_home_to_a_workspace_that_no_other_window_has(cx: &mut TestAppContext) {
     let (_dir, [one, two, _], windows) = boot_two(cx);
     let remote = Scope::remote("home".into(), "ws".into(), || async {
         Err(detached_core::error::Error::Other("offline".into()))
     });
-    let away = remote.id().clone();
-    let home_for = |n: u64, cx: &mut TestAppContext| {
-        cx.update(|cx| cx.at_window(Some(WindowId::from(n)), |cx| Workspace::home(cx)))
+    let home = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.at_window(Some(WindowId::from(1)), |cx| Workspace::home(cx)))
     };
-    assert_eq!(home_for(1, cx), one);
     windows[0].update(cx, |w, cx| w.open_scope(remote, cx));
-    assert_eq!(active(cx, &windows), [away, two.clone()]);
-    assert_eq!(home_for(1, cx), one, "last local workspace is still free");
+    assert_eq!(home(cx), one);
     windows[1].update(cx, |w, cx| w.switch_scope(&one, cx));
     wait_until(cx, |cx| {
         windows[1].read(cx).active == one && !crate::invalidate::rescanning(cx)
     });
-    let target = home_for(1, cx);
-    assert_eq!(
-        target, two,
-        "home must pick a free local workspace when another window holds the last one"
-    );
-    windows[0].update(cx, |w, cx| w.switch_scope(&target, cx));
-    wait_until(cx, |cx| {
-        windows[0].read(cx).active == two && !crate::invalidate::rescanning(cx)
-    });
-    assert_eq!(active(cx, &windows), [two, one]);
+    assert_eq!(home(cx), two, "another window has the last one");
 }

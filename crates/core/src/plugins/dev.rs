@@ -17,7 +17,6 @@ pub(crate) struct DevRegistry(pub(super) Mutex<BTreeMap<(Scope, String), DevEntr
 pub(super) struct DevEntry {
     pub(super) dir: PathBuf,
     pub(super) on: bool,
-    has_tracker: bool,
     hash: String,
     error: Option<String>,
     pub(super) settings: BTreeMap<String, SettingValue>,
@@ -102,7 +101,6 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
             DevEntry {
                 dir: from.clone(),
                 on: true,
-                has_tracker: m.tracker.is_some(),
                 hash: hash.clone(),
                 error: None,
                 settings: BTreeMap::new(),
@@ -133,21 +131,6 @@ pub fn add_dev(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
         skills,
         playbooks,
     })
-}
-
-/// Whether any enabled dev plugin in `workspace` (or global) provides a tracker.
-pub fn has_dev_tracker(state: &AppState, workspace: Option<&str>) -> bool {
-    let in_scope = |scope: &Scope| match scope {
-        Scope::Global => true,
-        Scope::Workspace(w) => workspace == Some(w.as_str()),
-    };
-    state
-        .plugin_dev
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|((scope, _), e)| e.on && e.has_tracker && in_scope(scope))
 }
 
 /// Canonical directory paths of all currently linked dev plugins.
@@ -189,7 +172,6 @@ pub fn reload_dev(state: &AppState, changed_dirs: &BTreeSet<String>) -> bool {
             if entry.dir != prev.dir {
                 continue;
             }
-            entry.has_tracker = loaded.as_ref().is_ok_and(|l| l.manifest.tracker.is_some());
             entry.hash = new_hash.clone();
             entry.error = new_err;
         }

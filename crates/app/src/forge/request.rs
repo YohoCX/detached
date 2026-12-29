@@ -556,7 +556,7 @@ impl Form {
         self.jira_move = Some(JiraMove {
             key,
             project,
-            source: chip.source.or(detail.source),
+            source: chip.source,
             transitions: detail.transitions,
             enabled: false,
             to: to.unwrap_or(0),

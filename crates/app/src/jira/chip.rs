@@ -133,11 +133,9 @@ impl JiraKeyCache {
         match self.issues.get(key) {
             Some((cached, interest)) if *cached == source => {
                 let r = interest.read(cx);
-                let detail = r.value.clone();
-                let source = source.or_else(|| detail.as_ref()?.source.clone());
                 JiraChipState {
-                    detail,
-                    source,
+                    detail: r.value.clone(),
+                    source: source.or_else(|| r.value.as_ref()?.source.clone()),
                     loading: r.loading(),
                     error: r.error.clone(),
                 }
@@ -524,11 +522,9 @@ impl OwnCommits {
 /// The issue of the mission's branch, beside its repositories.
 pub(super) struct BranchJiraChip {
     cache: JiraKeyCache,
-    plugins: Option<(ScopeId, Subscription)>,
     _own: Subscription,
     _workspace: Subscription,
     _settings: Subscription,
-    _dev: Subscription,
 }
 
 impl BranchJiraChip {
@@ -537,30 +533,20 @@ impl BranchJiraChip {
         let _own = cx.observe(&own, |_, _, cx| cx.notify());
         let _workspace = Workspace::observe(cx, |_, cx| cx.notify());
         let _settings = cx.observe(&Settings::global(cx), |_, _, cx| cx.notify());
-        let _dev = cx.observe_global::<kernel::plugins::DevDirs>(|_, cx| cx.notify());
         Self {
             cache: JiraKeyCache::default(),
-            plugins: None,
             _own,
             _workspace,
             _settings,
-            _dev,
         }
     }
 }
 
 impl Render for BranchJiraChip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (scope, current) = {
-            let w = Workspace::get(cx);
-            (w.scope().clone(), w.session_current().map(str::to_owned))
-        };
-        if self.plugins.as_ref().map(|(id, _)| id) != Some(scope.id()) {
-            let list = kernel::plugins::list(cx, scope.clone());
-            let watch = cx.observe(&list, |_, _, cx| cx.notify());
-            self.plugins = Some((scope.id().clone(), watch));
-        }
-        let Some(current) = current else {
+        let w = Workspace::get(cx);
+        let scope = w.scope().clone();
+        let Some(current) = w.session_current().map(str::to_owned) else {
             self.cache.issues.clear();
             return div().hidden().into_any_element();
         };

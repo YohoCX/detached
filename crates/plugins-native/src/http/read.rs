@@ -40,12 +40,8 @@ pub fn read(state: &State, host: &mut dyn Host, params: &Value) -> Result<Value,
     let mut doc = parse(text);
     let lines = lines(text);
     let mut problems = std::mem::take(&mut doc.problems);
-    let needs_env = text.contains("{{")
-        || doc
-            .requests
-            .iter()
-            .any(|r| matches!(r.body, Body::File(..)) || !r.before.is_empty());
-    let envs = if needs_env {
+    let has_script = doc.requests.iter().any(|r| !r.before.is_empty());
+    let envs = if text.contains("{{") || has_script {
         environments(host, path)
     } else {
         Ok(Vec::new())
@@ -79,7 +75,6 @@ pub fn read(state: &State, host: &mut dyn Host, params: &Value) -> Result<Value,
     let form = Form {
         doc: &doc,
         lines: &lines,
-        path,
         scope,
     };
     let having = |name: &str| {

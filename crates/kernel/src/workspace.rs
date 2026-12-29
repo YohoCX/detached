@@ -65,7 +65,6 @@ pub struct Workspace {
     local: ScopeId,
     to: Option<String>,
     reveal: Option<(ScopeId, String, Doc, bool)>,
-    show_seq: u64,
 }
 
 /// The repositories and missions of every workspace, here and on hosts.
@@ -305,19 +304,10 @@ impl Workspace {
             return;
         }
         self.switch_session(&session, cx);
-        if self.view(cx).session_id() == session {
-            self.set_shown(Some(doc.clone()), cx);
-        }
-        self.show_seq = self.show_seq.wrapping_add(1);
-        let seq = self.show_seq;
         let this = cx.entity();
         cx.defer(move |cx| {
             this.update(cx, |w, cx| {
-                if w.show_seq == seq
-                    && w.active == scope
-                    && w.to.is_none()
-                    && w.view(cx).session_id() == session
-                {
+                if w.active == scope && w.to.is_none() && w.view(cx).session_id() == session {
                     w.show_tab(doc, keep, cx);
                 }
             })
@@ -329,7 +319,6 @@ impl Workspace {
     }
 
     pub fn show_tab(&mut self, doc: Doc, keep: bool, cx: &mut Context<Self>) {
-        self.show_seq = self.show_seq.wrapping_add(1);
         self.set_shown(Some(doc.clone()), cx);
         cx.emit(Event::Shown {
             scope: self.active.clone(),

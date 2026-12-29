@@ -105,43 +105,38 @@ pub(crate) fn key(entry: &Entry) -> String {
     }
 }
 
+/// The mission to open it in: the one at hand when it belongs there.
 pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
-    let places = missions(entry, cx);
     let w = Workspace::get(cx);
-    if let Some(scope) = &entry.scope {
-        let selected = w.session_id_in(scope);
-        return places
-            .iter()
-            .find(|(_, id)| id == selected)
-            .or_else(|| places.first())
-            .cloned();
-    }
-    places
-        .iter()
-        .find(|(ws, session)| w.id() == Some(ws) && w.session_id() == session)
+    let places = missions(entry, cx);
+    let at_hand = |(ws, id): &&(String, String)| match &entry.scope {
+        Some(scope) => w.session_id_in(scope) == id,
+        None => w.id() == Some(ws) && w.session_id() == id,
+    };
+    (places.iter().find(at_hand))
         .or_else(|| places.iter().find(|(ws, _)| w.id() == Some(ws)))
         .or_else(|| places.first())
         .cloned()
 }
 
-fn scope_of(entry: &Entry, owner: Option<&(String, String)>, cx: &App) -> ScopeId {
-    match (&entry.scope, owner) {
-        (Some(scope), _) => scope.clone(),
-        (None, Some((ws, _))) => ScopeId::local(ws.clone()),
-        (None, None) => Workspace::get(cx).local_id().clone(),
-    }
+fn scope_of(entry: &Entry, cx: &App) -> ScopeId {
+    entry
+        .scope
+        .clone()
+        .unwrap_or_else(|| match owner(entry, cx) {
+            Some((ws, _)) => ScopeId::local(ws),
+            None => Workspace::get(cx).local_id().clone(),
+        })
 }
 
 /// Where to act on it, when its machine can be reached.
 pub(crate) fn route(entry: &Entry, cx: &App) -> Option<Scope> {
-    let scope = scope_of(entry, owner(entry, cx).as_ref(), cx);
-    chat::route(&scope, cx).filter(Scope::is_connected)
+    chat::route(&scope_of(entry, cx), cx).filter(Scope::is_connected)
 }
 
 fn show_doc(entry: &Entry, doc: Doc, cx: &mut App) {
-    let owner = owner(entry, cx);
-    let scope = scope_of(entry, owner.as_ref(), cx);
-    let set = owner.map_or_else(
+    let scope = scope_of(entry, cx);
+    let set = owner(entry, cx).map_or_else(
         || Workspace::get(cx).session_id_in(&scope).to_owned(),
         |(_, id)| id,
     );
@@ -176,8 +171,8 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
             review,
             ..
         } => {
-            let scope_id = scope_of(entry, owner(entry, cx).as_ref(), cx);
-            let scope = chat::route(&scope_id, cx).filter(Scope::is_connected);
+            let scope_id = scope_of(entry, cx);
+            let scope = route(entry, cx);
             let mut shas = vec![review.head.clone()];
             if let Some(oldest) = &review.oldest {
                 shas.push(oldest.clone());
@@ -233,7 +228,7 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
             finding,
             ..
         } => {
-            let scope_id = scope_of(entry, owner(entry, cx).as_ref(), cx);
+            let scope_id = scope_of(entry, cx);
             if let Some(scope) = chat::route(&scope_id, cx) {
                 council::read(&scope, [repo, task, round], cx);
             }

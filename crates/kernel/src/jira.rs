@@ -30,35 +30,44 @@ const FRESH_SOURCES: Duration = Duration::from_secs(30);
 const FRESH_PROJECTS: Duration = Duration::from_secs(300);
 const FRESH_ISSUES: Duration = Duration::from_secs(60);
 
-const fn policy<T>(fresh: Duration) -> Policy<T> {
-    Policy {
-        fresh_for: Some(fresh),
-        poll: None,
-    }
-}
+const SOURCES_POLICY: Policy<Vec<TrackerInfo>> = Policy {
+    fresh_for: Some(FRESH_SOURCES),
+    poll: None,
+};
 
+const PROJECTS_POLICY: Policy<BTreeMap<String, TrackerSource>> = Policy {
+    fresh_for: Some(FRESH_PROJECTS),
+    poll: None,
+};
+
+const SEARCH_POLICY: Policy<SearchPage> = Policy {
+    fresh_for: Some(FRESH_ISSUES),
+    poll: None,
+};
+
+const ISSUE_POLICY: Policy<JiraIssueDetail> = Policy {
+    fresh_for: Some(FRESH_ISSUES),
+    poll: None,
+};
+
+const BOARDS_POLICY: Policy<JiraBoards> = Policy {
+    fresh_for: Some(FRESH_PROJECTS),
+    poll: None,
+};
+
+const BOARD_DATA_POLICY: Policy<BoardData> = Policy {
+    fresh_for: Some(FRESH_ISSUES),
+    poll: None,
+};
+
+/// True when the scope has a Jira account or a plugin, enabled or linked, that may provide a tracker.
 pub fn has_sources(cx: &App, scope: &ScopeId) -> bool {
+    if scope.is_local() && !crate::plugins::dev_dirs(cx).is_empty() {
+        return true;
+    }
     let ws = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());
-    let settings = Settings::in_scope(cx, scope);
-    if settings.is_some_and(|s| !jira::config_from(s).accounts.is_empty()) {
-        return true;
-    }
-    if scope.is_local() && plugins::has_dev_tracker(crate::core(cx), ws) {
-        return true;
-    }
-    if let Some(res) = resource::find_named::<Vec<plugins::Plugin>>(cx, scope, crate::plugins::LIST)
-    {
-        let res = res.read(cx);
-        if !res.loading()
-            && res.error.is_none()
-            && let Some(all) = &res.value
-        {
-            return all.iter().any(|p| {
-                !p.shadowed && p.state == plugins::State::On && p.manifest.tracker.is_some()
-            });
-        }
-    }
-    settings.is_some_and(|s| plugins::has_enabled(s, ws))
+    Settings::in_scope(cx, scope)
+        .is_some_and(|s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws))
 }
 
 fn source_key(source: Option<&TrackerSource>) -> String {
@@ -68,8 +77,7 @@ fn source_key(source: Option<&TrackerSource>) -> String {
 pub fn sources(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<TrackerInfo>>> {
     let key = "jira.sources".to_string();
     let on = vec![On::Jira, On::Plugins];
-    let p = policy(FRESH_SOURCES);
-    resource::named(cx, scope, key, p, on, move |scope, cx| {
+    resource::named(cx, scope, key, SOURCES_POLICY, on, move |scope, cx| {
         scope.jira_read(cx, JiraRead::Sources, |view| match view {
             JiraView::Sources(list) => Some(list),
             _ => None,
@@ -80,8 +88,7 @@ pub fn sources(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<TrackerInfo>>>
 pub fn projects(cx: &mut App, scope: Scope) -> Entity<Resource<BTreeMap<String, TrackerSource>>> {
     let key = "jira.projects".to_string();
     let on = vec![On::Jira, On::Plugins];
-    let p = policy(FRESH_PROJECTS);
-    resource::named(cx, scope, key, p, on, move |scope, cx| {
+    resource::named(cx, scope, key, PROJECTS_POLICY, on, move |scope, cx| {
         scope.jira_read(cx, JiraRead::Projects, |view| match view {
             JiraView::Projects(map) => Some(map),
             _ => None,
@@ -100,8 +107,7 @@ pub fn search(
     let cur = cursor.as_deref().unwrap_or("");
     let key = format!("jira.search\0{src}\0{query}\0{cur}");
     let on = vec![On::Jira, On::Plugins];
-    let p = policy(FRESH_ISSUES);
-    resource::named_for_view(cx, scope, key, p, on, move |scope, cx| {
+    resource::named_for_view(cx, scope, key, SEARCH_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::Search {
@@ -127,8 +133,7 @@ pub fn issue(
     let src = source_key(source.as_ref());
     let res_key = format!("jira.issue\0{src}\0{key}");
     let on = vec![On::Jira, On::Plugins, On::JiraIssue(key.clone())];
-    let p = policy(FRESH_ISSUES);
-    resource::named_for_view(cx, scope, res_key, p, on, move |scope, cx| {
+    resource::named_for_view(cx, scope, res_key, ISSUE_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::IssueDetail {
@@ -151,8 +156,7 @@ pub fn boards(
     let src = source_key(source.as_ref());
     let key = format!("jira.boards\0{src}");
     let on = vec![On::Jira, On::Plugins];
-    let p = policy(FRESH_PROJECTS);
-    resource::named(cx, scope, key, p, on, move |scope, cx| {
+    resource::named(cx, scope, key, BOARDS_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::Boards {
@@ -180,8 +184,7 @@ pub fn board_data(
         None => format!("jira.board\0{src}\0fallback\0{fallback_query}"),
     };
     let on = vec![On::Jira, On::Plugins];
-    let p = policy(FRESH_ISSUES);
-    resource::named_for_view(cx, scope, key, p, on, move |scope, cx| {
+    resource::named_for_view(cx, scope, key, BOARD_DATA_POLICY, on, move |scope, cx| {
         scope.jira_read(
             cx,
             JiraRead::BoardData {
@@ -261,6 +264,7 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                 tracker::resolve_transition(&detail.transitions, to).map_err(|e| e.to_string())?;
             let target = info.source.target_of(tr);
             Ok(Prepared {
+                info,
                 op: PreparedOp::Transition {
                     key: detail.issue.key,
                     summary: detail.issue.summary,
@@ -268,7 +272,6 @@ fn prepare_act(core: &AppState, ws: Option<&str>, act: &TrackerAct) -> Result<Pr
                     to: target,
                     to_status: tr.leads_to().to_owned(),
                 },
-                info,
             })
         }
         TrackerAct::Comment { key, body } => {
@@ -542,8 +545,6 @@ pub(crate) fn act(
 
 #[cfg(test)]
 mod tests {
-    mod dev;
-
     use std::env::consts::EXE_SUFFIX;
     use std::fs;
     use std::sync::Arc;
@@ -556,7 +557,9 @@ mod tests {
 
     use super::*;
     use crate::calls::JiraEdit;
-    use crate::{resource::Interest, wait_until, workspace::Workspace};
+    use crate::resource::Interest;
+    use crate::wait_until;
+    use crate::workspace::Workspace;
 
     fn install_tracker_plugin(
         core: &AppState,

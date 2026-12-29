@@ -93,6 +93,8 @@ pub struct IssueDetail {
     pub issue: Issue,
     #[serde(default)]
     pub transitions: Vec<Transition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TrackerSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,7 +315,11 @@ impl TrackerProvider for JiraTracker<'_> {
         let issue = jira::get_issue(self.state, Some(&self.account_id), key)?;
         let transitions =
             jira::transitions(self.state, Some(&self.account_id), key).unwrap_or_default();
-        Ok(IssueDetail { issue, transitions })
+        Ok(IssueDetail {
+            issue,
+            transitions,
+            source: None,
+        })
     }
 
     fn boards(&self, project: Option<&str>) -> Result<Vec<Board>> {
@@ -667,6 +673,10 @@ pub fn get_issue(
     source: Option<&TrackerSource>,
     key: &str,
 ) -> Result<(TrackerInfo, IssueDetail)> {
+    let found = |info: TrackerInfo, mut detail: IssueDetail| {
+        detail.source = Some(info.source.clone());
+        (info, detail)
+    };
     if let Some(src) = source {
         let info = sources(state, ws)
             .into_iter()
@@ -675,7 +685,7 @@ pub fn get_issue(
                 source: src.clone(),
                 label: fallback_label(src),
             });
-        return Ok((info, open(state, ws, src)?.issue(key)?));
+        return Ok(found(info, open(state, ws, src)?.issue(key)?));
     }
     let mut all = active_sources(state, ws)?;
     if all.len() > 1
@@ -691,7 +701,7 @@ pub fn get_issue(
     let mut err = None;
     for info in all {
         match open(state, ws, &info.source).and_then(|p| p.issue(key)) {
-            Ok(detail) => return Ok((info, detail)),
+            Ok(detail) => return Ok(found(info, detail)),
             Err(e) => _ = err.get_or_insert(e),
         }
     }

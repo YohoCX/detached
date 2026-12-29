@@ -242,16 +242,11 @@ impl JiraView {
 
     fn apply_board_transition(&mut self, key: String, tr: Transition, cx: &mut Context<Self>) {
         self.selected_key = Some(key.clone());
-        let target_status = if tr.to_status.is_empty() {
-            tr.name.clone()
-        } else {
-            tr.to_status.clone()
-        };
         self.board.optimistic.insert(
             key.clone(),
             OptimisticStatus {
                 status_id: tr.to_status_id.clone(),
-                status: target_status.clone(),
+                status: tr.leads_to().to_owned(),
                 category: tr.to_category,
                 applied: false,
             },
@@ -267,6 +262,7 @@ impl JiraView {
             },
         );
         let target_status_id = tr.to_status_id.clone();
+        let target_status = tr.leads_to().to_owned();
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {

@@ -161,12 +161,9 @@ impl SettingsTab {
         let hosts = data.map_or(&[][..], |d| &d.hosts);
         let git: Vec<_> = (hosts.iter().enumerate())
             .map(|(n, h)| {
-                let fits = accounts.iter().filter(|a| {
-                    h.fits.contains(&a.id)
-                        || (h.fits.is_empty()
-                            && (h.account_id.is_some() || h.ambiguous)
-                            && detached_core::accounts::parse_remote(&a.base_url)
-                                .is_some_and(|b| !b.ssh && b.host == h.host))
+                let fits = accounts.iter().filter(|a| match &h.fits {
+                    Some(ids) => ids.contains(&a.id),
+                    None => a.base_url.contains(&h.host),
                 });
                 let first = if h.ambiguous {
                     "Choose an account"

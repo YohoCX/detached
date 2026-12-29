@@ -1,6 +1,6 @@
 //! The windows, each with the workspace it has open.
 
-use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, WindowId};
+use gpui::{App, AppContext, Context, Entity, Global, Subscription, WindowId};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{CURRENT, Event, Source, Sources, View, Workspace};
@@ -83,7 +83,6 @@ fn add(slot: usize, open: Option<Scope>, cx: &mut App) -> Entity<Workspace> {
         local: none,
         to: None,
         reveal: None,
-        show_seq: 0,
     };
     match open {
         None => {}
@@ -273,19 +272,20 @@ impl Workspace {
         }
     }
 
-    /// The workspace of this computer that the window at hand goes back to: its last one, else the
-    /// first that no window has.
+    /// The workspace of this computer that the window at hand goes back to: its last one or the first
+    /// that no other window has.
     pub fn home(cx: &App) -> ScopeId {
-        let me = Self::global(cx).entity_id();
-        let last = Self::get(cx).local_id().clone();
-        let spaces = &Settings::get(cx).workspaces;
-        let exists = spaces.is_empty() || spaces.iter().any(|w| w.id == last.workspace);
-        let free = |id: &ScopeId| Self::other_window(me, id, cx).is_none();
-        if !last.workspace.is_empty() && exists && free(&last) {
-            return last;
-        }
-        let mut all = spaces.iter().map(|w| ScopeId::local(w.id.clone()));
-        all.clone().find(free).or(all.next()).unwrap_or(last)
+        let me = Self::global(cx);
+        let last = Some(me.read(cx).local.clone()).filter(|id| !id.workspace.is_empty());
+        let all = Settings::get(cx).workspaces.iter();
+        let mut all = last
+            .into_iter()
+            .chain(all.map(|w| ScopeId::local(w.id.clone())));
+        let free = |id: &ScopeId| {
+            let taken = |w: &Entity<Self>| *w != me && w.read(cx).has(id);
+            !Self::entities(cx).iter().any(taken)
+        };
+        (all.clone().find(free).or(all.next())).unwrap_or_else(|| ScopeId::local(String::new()))
     }
 
     /// The window that has `scope` on screen or is about to.
@@ -309,17 +309,13 @@ impl Workspace {
         self.active == *scope || scope.is_local() && self.to.as_ref() == Some(&scope.workspace)
     }
 
-    fn other_window(me: EntityId, scope: &ScopeId, cx: &App) -> Option<Entity<Self>> {
+    /// The other window that has `scope`.
+    pub(super) fn other_with(&self, scope: &ScopeId, cx: &Context<Self>) -> Option<Entity<Self>> {
         let list = &cx.global::<Windows>().list;
-        let mut others = list.iter().filter(|(_, w)| w.entity_id() != me);
+        let mut others = list.iter().filter(|(_, w)| w.entity_id() != cx.entity_id());
         others
             .find(|(_, w)| w.read(cx).has(scope))
             .map(|(_, w)| w.clone())
-    }
-
-    /// The other window that has `scope`.
-    pub(super) fn other_with(&self, scope: &ScopeId, cx: &Context<Self>) -> Option<Entity<Self>> {
-        Self::other_window(cx.entity_id(), scope, cx)
     }
 
     pub(super) fn remember(&self, cx: &mut App) {

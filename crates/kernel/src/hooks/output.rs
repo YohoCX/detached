@@ -2,6 +2,7 @@ use detached_core::plugins::{self, Plugin};
 use gpui::App;
 
 use crate::inbox;
+use crate::plugins::output;
 use crate::workspace::{View, Workspace};
 
 const DETAIL_CAP: usize = 240;
@@ -21,19 +22,15 @@ pub(super) fn handle_output(
     let stdout = String::from_utf8_lossy(&out.stdout);
     let trimmed = stdout.trim();
     if !trimmed.is_empty() {
-        let parsed = plugins::parse_output(&out.stdout);
-        if parsed.notice.is_none() && parsed.inbox.is_none() {
+        let parsed = plugins::parse_output(trimmed.as_bytes());
+        if parsed == plugins::PluginOutput::default() {
             notes.push(clip(trimmed, DETAIL_CAP));
-        } else {
-            if let Some(n) = parsed.notice {
-                let notice = crate::plugins::output::notice(n, &plugin.manifest.name);
-                crate::activity::notify(notice, cx);
-            }
-            if let Some(item) = parsed.inbox
-                && let Some(warn) = route_inbox(workspace, repo, &plugin.manifest.id, item, cx)
-            {
-                notes.push(warn);
-            }
+        }
+        if let Some(notice) = parsed.notice {
+            crate::activity::notify(output::notice(notice, &plugin.manifest.name), cx);
+        }
+        if let Some(item) = parsed.inbox {
+            notes.extend(route_inbox(workspace, repo, &plugin.manifest.id, item, cx));
         }
     }
     let stderr = out.stderr.trim();

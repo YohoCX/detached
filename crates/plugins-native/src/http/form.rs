@@ -1,13 +1,11 @@
 //! The file as cards with fields, and what its variables have.
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, VecDeque};
 
 use serde_json::{Value, json};
 
 use super::fill::{Found, Scope, form_line, has_secret, is_builtin, placeholders};
 use super::parse::{Body, HttpFile, Kind, Request};
-use super::run::{body_name, read_body};
 use super::script::Script;
 
 /// What fits one line of a card, in characters.
@@ -17,7 +15,6 @@ pub struct Form<'a> {
     pub doc: &'a HttpFile,
     /// The text by lines.
     pub lines: &'a [&'a str],
-    pub path: &'a Path,
     /// With no more than one environment.
     pub scope: Scope<'a>,
 }
@@ -54,11 +51,8 @@ impl Form<'_> {
                 }
             }
         }
-        let lacks: Vec<_> = self
-            .lacks(request)
-            .into_iter()
-            .filter(|name| self.maker(name, at).is_none())
-            .collect();
+        let mut lacks = self.lacks(request);
+        lacks.retain(|name| self.maker(name, at).is_none());
         json!({
             "line": request.line,
             "title": request.title(),
@@ -73,49 +67,34 @@ impl Form<'_> {
         })
     }
 
-    /// The lines of the requests whose scripts set what the one at `at` lacks, in dependency order.
+    /// The lines of the requests whose scripts set what the one at `at` lacks, each after what it needs.
     fn first(&self, at: usize) -> Vec<usize> {
-        fn visit(form: &Form, one: usize, seen: &mut BTreeSet<usize>, out: &mut Vec<usize>) {
-            for name in form.lacks(&form.doc.requests[one]) {
-                if let Some(maker) = form.maker(&name, one)
-                    && seen.insert(maker)
-                {
-                    visit(form, maker, seen, out);
-                    out.push(maker);
-                }
+        let (mut seen, mut order) = (BTreeSet::from([at]), Vec::new());
+        self.makers(at, &mut seen, &mut order);
+        order
+    }
+
+    fn makers(&self, at: usize, seen: &mut BTreeSet<usize>, order: &mut Vec<usize>) {
+        for name in self.lacks(&self.doc.requests[at]) {
+            let maker = self.maker(&name, at);
+            if let Some(maker) = maker.filter(|maker| seen.insert(*maker)) {
+                self.makers(maker, seen, order);
+                order.push(self.doc.requests[maker].line);
             }
         }
-        let mut seen = BTreeSet::from([at]);
-        let mut order = Vec::new();
-        visit(self, at, &mut seen, &mut order);
-        order
-            .into_iter()
-            .map(|ix| self.doc.requests[ix].line)
-            .collect()
     }
 
     /// The names a request uses that have no value yet.
     fn lacks(&self, request: &Request) -> Vec<String> {
-        let file_body = match &request.body {
-            Body::File(line, file) => body_name(self.scope, *line, file)
-                .ok()
-                .and_then(|name| read_body(self.path, &name).ok()),
-            _ => None,
-        };
         let mut texts: Vec<&str> = request.url.iter().map(|(_, part)| part.as_str()).collect();
         let headers = request.headers.iter();
         texts.extend(headers.flat_map(|(_, name, value)| [name.as_str(), value]));
         match &request.body {
             Body::None => {}
-            Body::File(_, file) => {
-                texts.push(file);
-                if let Some(body) = file_body.as_deref() {
-                    texts.push(body);
-                }
-            }
+            Body::File(_, file) => texts.push(file),
             Body::Text(lines) => texts.extend(lines.iter().map(|(_, line)| line.as_str())),
         }
-        let mut names: Vec<_> = texts.into_iter().flat_map(names_in).collect();
+        let mut names: VecDeque<_> = texts.into_iter().flat_map(names_in).collect();
         let before = request
             .before
             .iter()
@@ -129,10 +108,7 @@ impl Form<'_> {
 
         let mut lacks = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut at = 0;
-        while at < names.len() {
-            let name = names[at];
-            at += 1;
+        while let Some(name) = names.pop_front() {
             if !seen.insert(name) || is_builtin(name) || sets.contains(&name) {
                 continue;
             }

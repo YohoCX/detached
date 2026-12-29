@@ -90,11 +90,7 @@ pub struct Find {
 }
 
 fn show(open: bool, cx: &mut App) {
-    let s = own::<Search>(cx);
-    if open {
-        super::clear_palette(s);
-    }
-    s.find = open;
+    own::<Search>(cx).find = open;
 }
 
 impl Find {
@@ -113,10 +109,7 @@ impl Find {
             cx.subscribe(&input, edit),
             cx.subscribe(&glob, edit),
         ];
-        let action = actions::register(cx, "find.inFiles", |_, cx| {
-            let open = !own::<Search>(cx).find;
-            show(open, cx);
-        });
+        let action = actions::register(cx, "find.inFiles", |_, cx| show(true, cx));
         Find {
             open: false,
             before: None,
@@ -332,9 +325,8 @@ impl Find {
             Row::File(f) => {
                 let file = &self.files[f];
                 let hits = file.hits.len();
-                let w = Workspace::get(cx);
-                let count = match scope(cx).mission_repos(w).len() > 1 {
-                    true => format!("{} {hits}", w.name_of(&file.repo)),
+                let count = match scope(cx).is_all() {
+                    true => format!("{} {hits}", Workspace::get(cx).name_of(&file.repo)),
                     false => hits.to_string(),
                 };
                 return found(("find.file", i), base_name(&file.path).to_owned(), &[])

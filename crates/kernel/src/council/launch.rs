@@ -233,7 +233,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             s.session = cx.update(|cx| me.read(cx).who.workset.as_ref().map(|(_, id)| id.clone()));
             let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
             let pv = pv.await.map_err(|e| e.to_string())?.sound()?;
-            let seats = seats::finder_roles(&pv);
+            let seats = pv.finders();
             s.head = Some(pv.subject.head_sha.clone());
             let task = run::task_of(&s);
             if let Some((id, result)) = cx.update(|cx| {

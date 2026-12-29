@@ -141,38 +141,17 @@ fn trigger_label(w: View, repo: &str) -> String {
 
 type RepoPick = Rc<dyn Fn(RepoScope, &mut Window, &mut App)>;
 
-fn menu_single<'a>(
-    w: View<'a>,
-    scope: &'a RepoScope,
-    allow_all: bool,
-    in_mission: bool,
-) -> Option<&'a str> {
-    match scope {
-        RepoScope::Workspace => None,
-        RepoScope::Follow | RepoScope::All
-            if in_mission && allow_all && w.session_repos().len() >= 2 =>
-        {
-            None
-        }
-        RepoScope::All if in_mission => {
-            (w.session_repos().len() == 1).then(|| w.session_repos()[0].path.as_str())
-        }
-        _ => scope.resolve(w),
-    }
-}
-
 fn repo_menu_label(w: View, scope: &RepoScope, allow_all: bool, in_mission: bool) -> String {
-    match menu_single(w, scope, allow_all, in_mission) {
-        Some(repo) => trigger_label(w, repo),
-        None if !scope.is_workspace()
-            && in_mission
-            && allow_all
-            && w.session_repos().len() >= 2 =>
-        {
+    match scope {
+        RepoScope::Workspace => "All repos".into(),
+        RepoScope::Follow if in_mission && allow_all && w.session_repos().len() >= 2 => {
             "Mission repos".into()
         }
-        None if allow_all => "All repos".into(),
-        None => "Repository".into(),
+        _ => match scope.resolve(w) {
+            Some(repo) => trigger_label(w, repo),
+            None if allow_all => "All repos".into(),
+            None => "Repository".into(),
+        },
     }
 }
 
@@ -314,7 +293,11 @@ pub fn repo_menu(
     Some(menu_button(trigger, move |cx| {
         let w = Workspace::get(cx);
         let in_mission = w.session_id() != MAIN && !w.session_repos().is_empty();
-        let current = menu_single(w, &scope, allow_all, in_mission);
+        let current = match &scope {
+            RepoScope::Workspace => None,
+            RepoScope::Follow if in_mission && allow_all && w.session_repos().len() >= 2 => None,
+            _ => scope.resolve(w),
+        };
         let mut all = menu();
         if allow_all {
             let pick = on_pick.clone();
@@ -324,7 +307,11 @@ pub fn repo_menu(
                 RepoScope::All
             };
             let every = item(("repo", 0usize), "All repos")
-                .checked(scope.is_workspace() || (!in_mission && current.is_none()))
+                .checked(match &scope {
+                    RepoScope::Workspace => true,
+                    RepoScope::All if !in_mission => true,
+                    _ => current.is_none() && !in_mission,
+                })
                 .on_click(move |window, cx| pick(all_target.clone(), window, cx));
             all = all.item(every);
             if in_mission && w.session_repos().len() >= 2 {

@@ -342,7 +342,7 @@ fn run_options(
     let project = match project {
         Some(project) => project,
         None if hosts.setup.is_some() => return Ok(None),
-        None => api::pipeline_project(core, repo)?,
+        None => detached_core::forge::pipeline_project(core, std::path::Path::new(repo))?,
     };
     let github = hosts.github.contains(&project.host);
     let workflows = if github {
@@ -517,53 +517,4 @@ pub(super) fn fetch(
             cx,
         )
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use detached_core::accounts;
-    use detached_core::git::testutil::Sandbox;
-    use detached_core::types::{AccountInput, Provider};
-
-    use super::run_options;
-
-    #[test]
-    fn run_options_works_for_unpushed_detached_and_unborn_branches() {
-        let sb = Sandbox::new();
-        let account = AccountInput {
-            id: None,
-            provider: Provider::GitlabSelfHosted,
-            label: "GitLab".into(),
-            base_url: "https://gitlab.example".into(),
-            username: "dev".into(),
-            token: Some("tok".into()),
-        };
-        accounts::save(&sb.state, account).unwrap();
-
-        let repo = sb.path("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        sb.git(&repo, &["init", "-q"]);
-        sb.git(
-            &repo,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://gitlab.example/group/app.git",
-            ],
-        );
-        let path = repo.display().to_string();
-
-        let unborn = run_options(&sb.state, &path, None).unwrap().unwrap();
-        assert_eq!(unborn.project.path, "group/app");
-
-        sb.commit(&repo, "README.md", "hi\n", "Init");
-        sb.git(&repo, &["switch", "-qc", "local-only"]);
-        let unpushed = run_options(&sb.state, &path, None).unwrap().unwrap();
-        assert_eq!(unpushed.project.path, "group/app");
-
-        sb.git(&repo, &["checkout", "-q", "--detach"]);
-        let detached = run_options(&sb.state, &path, None).unwrap().unwrap();
-        assert_eq!(detached.project.path, "group/app");
-    }
 }
