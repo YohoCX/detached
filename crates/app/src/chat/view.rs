@@ -267,6 +267,7 @@ impl ChatView {
                 }
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
+                this.take_kept_draft(window, cx);
                 this.keep(cx);
                 if let Some(prompt) = super::session::returned(&session, cx) {
                     this.put_back(prompt, window, cx);

@@ -649,3 +649,499 @@ fn council_owner_findings_and_has_council_match_alias_across_workspaces(cx: &mut
         "has_council failed to match canonical path for symlink checkout"
     );
 }
+
+#[gpui::test]
+fn jira_account_and_transition_invalidate_other_workspaces(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::jira::{JiraAccountInput, JiraFlavor};
+    use detached_forge_fake::Forge;
+
+    use crate::calls::{JiraEdit, Scope};
+    use crate::resource::Interest;
+
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let ws_a = sb.state.save_workspace("Alpha".into(), None).unwrap();
+    let ws_b = sb.state.save_workspace("Beta".into(), None).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| crate::settings::loaded(cx) && !rescanning(cx));
+
+    let scope_a = Scope::local(ws_a);
+    let scope_b = Scope::local(ws_b);
+    let sources_b = cx.update(|cx| Interest::new(crate::jira::sources(cx, scope_b.clone()), cx));
+    wait_until(cx, |cx| sources_b.read(cx).value.is_some());
+    assert!(cx.read(|cx| sources_b.read(cx).value.as_ref().unwrap().is_empty()));
+
+    let saved = cx.read(|cx| {
+        scope_a.save_jira_account(
+            cx,
+            JiraAccountInput {
+                id: None,
+                flavor: JiraFlavor::Cloud,
+                base_url: forge.jira_cloud(),
+                email: "dev@example.com".into(),
+                label: "Cloud".into(),
+                token: Some("jira-cloud-token".into()),
+            },
+        )
+    });
+    let account = cx.foreground_executor().block_test(saved).unwrap();
+    wait_until(cx, |cx| {
+        sources_b
+            .read(cx)
+            .value
+            .as_ref()
+            .is_some_and(|list| list.len() == 1)
+    });
+
+    let issue_b = cx.update(|cx| {
+        Interest::new(
+            crate::jira::issue(cx, scope_b.clone(), None, "DET-101".into()),
+            cx,
+        )
+    });
+    wait_until(cx, |cx| issue_b.read(cx).value.is_some());
+    let detail = cx.read(|cx| issue_b.read(cx).value.clone().unwrap());
+    assert_eq!(detail.issue.status, "In Progress");
+    let to_review = detail
+        .transitions
+        .iter()
+        .find(|t| t.name == "In Review")
+        .unwrap()
+        .id
+        .clone();
+    let moved = cx.read(|cx| {
+        scope_a.edit_jira(
+            cx,
+            JiraEdit::Transition {
+                source: None,
+                key: "DET-101".into(),
+                to: to_review,
+            },
+        )
+    });
+    cx.foreground_executor().block_test(moved).unwrap();
+    wait_until(cx, |cx| {
+        issue_b
+            .read(cx)
+            .value
+            .as_ref()
+            .is_some_and(|d| d.issue.status == "In Review")
+    });
+
+    let removed = cx.read(|cx| scope_a.edit_jira(cx, JiraEdit::RemoveAccount(account.id)));
+    cx.foreground_executor().block_test(removed).unwrap();
+    wait_until(cx, |cx| {
+        sources_b.read(cx).value.as_ref().is_some_and(Vec::is_empty)
+    });
+}
+
+fn install_secret_tracker(
+    sb: &detached_core::git::testutil::Sandbox,
+    scope: &detached_core::plugins::Scope,
+    id: &str,
+    prefix: &str,
+) {
+    use detached_core::plugins;
+
+    let exe = detached_core::testutil::fake_tracker();
+    let bin = detached_core::os::canonical(exe.parent().unwrap()).unwrap();
+    let name = exe.file_name().unwrap().to_str().unwrap();
+    let old = sb.state.env().path.clone();
+    if !std::env::split_paths(&old).any(|p| p == bin) {
+        sb.state.env.write().unwrap().path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
+                .unwrap()
+                .into_string()
+                .unwrap();
+    }
+    let dir = sb.path(&format!("plugin-{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            "detached = 2\nid = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\n\n\
+             [[secrets]]\nname = \"TOKEN\"\ntitle = \"Token\"\nrequired = true\n\n\
+             [tracker]\nrun = [\"{name}\", \"--prefix\", \"{prefix}\", \"--tag\", \"{id}\"]\n"
+        ),
+    )
+    .unwrap();
+    let installed = plugins::install(&sb.state, &dir, scope).unwrap();
+    plugins::set_on(&sb.state, &installed, true).unwrap();
+    plugins::accept(&sb.state, &installed).unwrap();
+}
+
+#[track_caller]
+fn wait_tracker_ready(
+    app: &mut TestAppContext,
+    issue: &crate::resource::Interest<crate::calls::JiraIssueDetail>,
+    projects: &crate::resource::Interest<
+        std::collections::BTreeMap<String, detached_core::tracker::TrackerSource>,
+    >,
+    want: (&str, &detached_core::tracker::TrackerSource),
+    remote: Option<&Entity<crate::remote::Remote>>,
+) {
+    crate::wait_on(
+        app,
+        Duration::from_secs(30),
+        |cx| {
+            let (i, p) = (issue.read(cx), projects.read(cx));
+            let matched = p.value.as_ref().and_then(|m| m.get(want.0)) == Some(want.1);
+            (
+                i.value.is_some(),
+                matched,
+                i.error.clone(),
+                i.loads(),
+                i.loading(),
+                p.value.clone(),
+                p.error.clone(),
+                p.loads(),
+                p.loading(),
+                remote.map(|r| r.read(cx).state().clone()),
+            )
+        },
+        |(ok, matched, ..)| *ok && *matched,
+    );
+}
+
+#[gpui::test]
+fn saving_plugin_secrets_invalidates_local_and_remote_tracker_resources(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::plugins;
+    use detached_core::tracker::TrackerSource;
+
+    use crate::calls::Scope;
+    use crate::remote::{LinkState, Remote};
+    use crate::resource::Interest;
+
+    let _client = crate::boot(cx);
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Work".into(), None).unwrap();
+    let global_scope = plugins::Scope::Global;
+    let ws_scope = plugins::Scope::Workspace(ws.clone());
+    install_secret_tracker(&sb, &global_scope, "global-sec", "DET");
+    install_secret_tracker(&sb, &ws_scope, "ws-sec", "OPS");
+
+    let Sandbox { dir: _host, state } = sb;
+    let mut host = cx.new_app();
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !rescanning(cx)
+    });
+
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx)));
+    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+
+    let host_scope = Scope::local(ws.clone());
+    let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let src = |scope, id: &str| TrackerSource::Plugin {
+        scope,
+        id: id.into(),
+    };
+    let (global_src, ws_src) = (
+        src(global_scope.clone(), "global-sec"),
+        src(ws_scope.clone(), "ws-sec"),
+    );
+    let watch = |cx: &mut App, scope: &Scope| {
+        let g = crate::jira::issue(cx, scope.clone(), Some(global_src.clone()), "DET-1".into());
+        let w = crate::jira::issue(cx, scope.clone(), Some(ws_src.clone()), "OPS-1".into());
+        let p = crate::jira::projects(cx, scope.clone());
+        (
+            Interest::new(g, cx),
+            Interest::new(w, cx),
+            Interest::new(p, cx),
+        )
+    };
+    let (host_issue, host_ws_issue, host_projects) = host.update(|cx| watch(cx, &host_scope));
+    let (remote_issue, remote_ws_issue, remote_projects) = cx.update(|cx| watch(cx, &remote_scope));
+    let needs_token = |issue: &Interest<crate::calls::JiraIssueDetail>, cx: &App| {
+        issue
+            .read(cx)
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("TOKEN"))
+    };
+    let empty_projects =
+        |projects: &Interest<std::collections::BTreeMap<String, TrackerSource>>, cx: &App| {
+            projects
+                .read(cx)
+                .value
+                .as_ref()
+                .is_some_and(std::collections::BTreeMap::is_empty)
+        };
+    wait_until(&mut host, |cx| {
+        needs_token(&host_issue, cx)
+            && needs_token(&host_ws_issue, cx)
+            && empty_projects(&host_projects, cx)
+    });
+    wait_until(cx, |cx| {
+        needs_token(&remote_issue, cx)
+            && needs_token(&remote_ws_issue, cx)
+            && empty_projects(&remote_projects, cx)
+    });
+
+    let save = |host: &mut TestAppContext, scope, id: &str, secret: &str| {
+        let vars = vec![("TOKEN".into(), Some(secret.into()))];
+        let task = host.read(|cx| host_scope.save_plugin_secrets(cx, scope, id.into(), vars));
+        host.foreground_executor().block_test(task).unwrap();
+    };
+    save(&mut host, global_scope, "global-sec", "top-secret");
+    wait_tracker_ready(
+        &mut host,
+        &host_issue,
+        &host_projects,
+        ("DET", &global_src),
+        None,
+    );
+    wait_tracker_ready(
+        cx,
+        &remote_issue,
+        &remote_projects,
+        ("DET", &global_src),
+        Some(&remote),
+    );
+
+    save(&mut host, ws_scope, "ws-sec", "ws-secret");
+    wait_tracker_ready(
+        &mut host,
+        &host_ws_issue,
+        &host_projects,
+        ("OPS", &ws_src),
+        None,
+    );
+    wait_tracker_ready(
+        cx,
+        &remote_ws_issue,
+        &remote_projects,
+        ("OPS", &ws_src),
+        Some(&remote),
+    );
+}
+
+fn forge_host_repo() -> (
+    detached_core::git::testutil::Sandbox,
+    detached_forge_fake::Forge,
+    String,
+    String,
+    String,
+    String,
+) {
+    use detached_core::api;
+    use detached_core::git::testutil::Sandbox;
+    use detached_forge_fake::{
+        Forge, Kind, Mr, MrState, Pipeline as FakePipeline, Project, Seed, Status,
+    };
+
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let repo_path = sb.path("repos/app");
+    let wt_path = sb.path("repos/wt");
+    std::fs::create_dir_all(&repo_path).unwrap();
+    sb.git(&repo_path, &["init", "-q"]);
+    sb.commit(&repo_path, "f", "x\n", "initial");
+    let sha = sb.git(&repo_path, &["rev-parse", "HEAD"]);
+    sb.git(
+        &repo_path,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("{}/group/app.git", forge.gitlab()),
+        ],
+    );
+    sb.git(
+        &repo_path,
+        &["worktree", "add", "-qb", "wt", wt_path.to_str().unwrap()],
+    );
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Kind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![Mr {
+                number: 1,
+                title: "Add feature".into(),
+                description: String::new(),
+                author: "tester".into(),
+                state: MrState::Open,
+                draft: false,
+                source_branch: "feature".into(),
+                target_branch: "main".into(),
+                base_sha: sha.clone(),
+                head_sha: sha.clone(),
+                source: None,
+            }],
+            pipelines: vec![FakePipeline {
+                id: 20,
+                r#ref: "feature".into(),
+                sha,
+                status: Status::Success,
+                jobs: vec![],
+                source: None,
+            }],
+            issues: vec![],
+            git: None,
+        }],
+    });
+    api::add_folder(&sb.state, None, sb.path("repos").display().to_string()).unwrap();
+    let home = sb.state.get_settings().workspaces[0].id.clone();
+    let other = sb.state.save_workspace("Other".into(), None).unwrap();
+    (
+        sb,
+        forge,
+        home,
+        other,
+        repo_path.display().to_string(),
+        wt_path.display().to_string(),
+    )
+}
+
+#[gpui::test]
+fn host_account_and_check_edits_invalidate_subscribed_remote_workspace(cx: &mut TestAppContext) {
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::processes::gate;
+    use detached_core::settings::repo_defaults::{CheckSpec, DefaultEdit};
+    use detached_core::types::{AccountInput, MrAction, MrFilter, Provider};
+
+    use crate::calls::{ForgeEdit, Scope, SettingsEdit};
+    use crate::forge::Listed;
+    use crate::remote::{LinkState, Remote};
+    use crate::resource::Interest;
+
+    let _client = crate::boot(cx);
+    let (sb, forge, home, other, repo, wt) = forge_host_repo();
+    let Sandbox { dir: _host, state } = sb;
+    let mut host = cx.new_app();
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !rescanning(cx)
+    });
+    host.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
+    wait_until(&mut host, |cx| {
+        Workspace::get(cx).id() == Some(other.as_str()) && !rescanning(cx)
+    });
+
+    let remote = host
+        .read(|server| cx.update(|cx| Remote::loopback("host".into(), home.clone(), server, cx)));
+    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let (local_home, host_home, host_other) = (
+        ScopeId::local(home.clone()),
+        Scope::local(home.clone()),
+        Scope::local(other),
+    );
+
+    let (mrs, pipes, defs) = cx.update(|cx| {
+        let m = crate::forge::mrs(cx, remote_scope.clone(), &repo, MrFilter::Open);
+        let p = crate::forge::pipelines(cx, remote_scope.clone(), &repo, None, true);
+        let d = crate::proc::definitions_in(cx, remote_scope.clone(), &repo);
+        (
+            Interest::new(m, cx),
+            Interest::new(p, cx),
+            Interest::new(d, cx),
+        )
+    });
+    let has_mr =
+        |cx: &App| matches!(mrs.read(cx).value.as_ref(), Some(Listed::Mrs(l)) if l.len() == 1);
+    let has_setup = |cx: &App| matches!(mrs.read(cx).value, Some(Listed::Setup(_)));
+    let has_pipe = |cx: &App| pipes.read(cx).value.as_ref().is_some_and(|l| l.len() == 1);
+    wait_until(cx, |cx| {
+        has_setup(cx)
+            && pipes.read(cx).error.is_some()
+            && defs.read(cx).value.as_ref().is_some_and(Vec::is_empty)
+    });
+    wait_until(&mut host, |cx| {
+        held_watches(&local_home, cx).contains(&WatchPath::Repo(repo.clone()))
+    });
+
+    let edit = |host: &mut TestAppContext, change| {
+        let task = host.read(|cx| host_other.edit_settings(cx, change));
+        host.foreground_executor().block_test(task).unwrap()
+    };
+    let account = |label: &str| {
+        SettingsEdit::SaveAccount(AccountInput {
+            id: None,
+            provider: Provider::GitlabSelfHosted,
+            base_url: forge.gitlab(),
+            username: "tester".into(),
+            label: label.into(),
+            token: Some("gitlab-token".into()),
+        })
+    };
+
+    let first = edit(&mut host, account("First")).unwrap();
+    wait_until(cx, |cx| has_mr(cx) && has_pipe(cx));
+
+    // A forge mutation on a sibling worktree refreshes the main repo's remote MR view.
+    let detail = cx.update(|cx| Interest::new(crate::forge::mr(cx, remote_scope, &repo, 1), cx));
+    wait_until(cx, |cx| detail.read(cx).value.is_some());
+    let project = cx.read(|cx| {
+        detail
+            .read(cx)
+            .value
+            .as_ref()
+            .unwrap()
+            .mr
+            .target_project
+            .clone()
+    });
+    let action = MrAction::Comment {
+        body: "from wt".into(),
+    };
+    let edited = host.read(|cx| {
+        host_home.edit_forge(
+            cx,
+            wt,
+            ForgeEdit::Review {
+                project,
+                number: 1,
+                action,
+            },
+        )
+    });
+    host.foreground_executor().block_test(edited).unwrap();
+    wait_until(cx, |cx| {
+        detail
+            .read(cx)
+            .value
+            .as_ref()
+            .is_some_and(|d| d.threads.iter().any(|t| t.notes[0].body == "from wt"))
+    });
+
+    let second = edit(&mut host, account("Second")).unwrap();
+    wait_until(cx, |cx| has_setup(cx) && pipes.read(cx).error.is_some());
+
+    let pick = SettingsEdit::RepoAccount {
+        repo: repo.clone(),
+        account: Some(first.id.clone()),
+    };
+    edit(&mut host, pick);
+    wait_until(cx, |cx| has_mr(cx) && has_pipe(cx));
+
+    let spec = CheckSpec {
+        command: "cargo test".into(),
+        ..Default::default()
+    };
+    edit(
+        &mut host,
+        SettingsEdit::RepoDefault {
+            workspace: home,
+            edit: DefaultEdit::Check(Some(spec)),
+        },
+    );
+    wait_until(cx, |cx| {
+        defs.read(cx).value.as_ref().is_some_and(|all| {
+            all.iter().any(|e| {
+                e.name == gate::NAME && e.def.as_ref().is_ok_and(|d| d.command == "cargo test")
+            })
+        })
+    });
+
+    for id in [first.id, second.id] {
+        edit(&mut host, SettingsEdit::RemoveAccount(id));
+    }
+    wait_until(cx, has_setup);
+}

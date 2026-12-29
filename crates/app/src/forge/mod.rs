@@ -81,6 +81,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     pages::picks_repo(cx, pages::PIPELINES, pipelines_repo);
     pages::focuses(cx, pages::MERGE_REQUESTS, pages::focus_for::<MrList>);
     pages::focuses(cx, pages::PIPELINES, pages::focus_for::<Pipelines>);
+    pages::on_shown(cx, pages::MERGE_REQUEST, |view, _, cx| {
+        if let Ok(mr) = view.clone().downcast::<MrPage>() {
+            mr.update(cx, |mr, cx| mr.shown(cx));
+        }
+    });
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
     window::foot(cx, Foot::Center, 0, |w, cx| {
@@ -157,7 +162,10 @@ impl DocKind for MrDocs {
 
     fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
         if let Ok(mr) = view.clone().downcast::<MrPage>() {
-            mr.read(cx).raise(cx);
+            mr.update(cx, |mr, cx| {
+                mr.raise(cx);
+                mr.shown(cx);
+            });
         }
     }
 

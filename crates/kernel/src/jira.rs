@@ -523,11 +523,7 @@ pub(crate) fn act(
             })?;
             let (key, status) = run.await?;
             cx.update(|cx| {
-                invalidate::publish(
-                    cx,
-                    &scope,
-                    [On::Jira, On::JiraIssue(key.clone())].into_iter().collect(),
-                );
+                invalidate::publish_local(cx, [On::Jira, On::JiraIssue(key.clone())].into());
                 let recorded = if as_jira_alias {
                     Act::Jira(act)
                 } else {

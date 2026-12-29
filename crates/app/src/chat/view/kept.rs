@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 
 use detached_core::backend::{Part, StopReason};
-use gpui_kit::{App, AppContext, Context, Entity};
+use gpui_kit::{App, AppContext, Context, Entity, Window};
 use kernel::chat::{Chat, DRAFT, KeptPart, delete_copies, draft_file, save_part};
 use kernel::session::{End, Item, State};
 use kernel::{blocking, ui_state};
+use kit::controls::fill;
 use serde::{Deserialize, Serialize};
 
 use super::{ChatView, Outgoing};
@@ -46,14 +47,12 @@ pub(super) enum KeptFile {
 impl Kept {
     /// What `chat` was left with, by the last run or when it went to History.
     pub(super) fn of(chat: &Entity<Chat>, cx: &mut App) -> Self {
-        let ended = chat.update(cx, |chat, cx| chat.take_down(DRAFT, cx));
+        chat.update(cx, |chat, cx| {
+            chat.take_kept_draft();
+            chat.take_down(DRAFT, cx);
+        });
         let key = chat.read(cx).ui_key(DRAFT);
-        let mut kept: Self = ui_state::get(&key, cx).unwrap_or_default();
-        if ended {
-            kept.cut = false;
-            ui_state::set(&key, &kept, cx);
-        }
-        kept
+        ui_state::get(&key, cx).unwrap_or_default()
     }
 
     fn copies(&self) -> impl Iterator<Item = &PathBuf> {
@@ -104,6 +103,29 @@ pub(super) fn keep_copy(a: &mut Attached, cx: &mut App) -> Option<KeptPart> {
 }
 
 impl ChatView {
+    /// Loads a shelved draft taken down into an existing blank view without overwriting typing.
+    pub(super) fn take_kept_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.update(cx, |chat, _| chat.take_kept_draft())
+            || !self.composer_empty(cx)
+            || !self.outgoing.is_empty()
+        {
+            return;
+        }
+        let key = self.session.read(cx).ui_key(DRAFT);
+        let kept: Kept = ui_state::get(&key, cx).unwrap_or_default();
+        let (text, files, sent) = (kept.text.clone(), kept.files.clone(), kept.sent.clone());
+        self.pasted = kept.pasted.clone();
+        self.kept = kept;
+        self.hold_again(files, cx);
+        self.send_again(sent, cx);
+        for entry in &self.outgoing {
+            Self::observe_outgoing(entry, cx);
+        }
+        self.input.update(cx, |s, cx| fill(s, text, window, cx));
+        let has = !self.composer_empty(cx) || !self.kept.files.is_empty();
+        crate::chat::session::set_has_draft(&self.session, has, cx);
+    }
+
     pub(super) fn keep(&mut self, cx: &mut Context<Self>) {
         let local = !self.session.read(cx).is_mirror();
         let files = self.attached.iter_mut();

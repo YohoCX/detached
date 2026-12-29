@@ -327,7 +327,7 @@ pub(crate) fn start(
                         }
                     }
                     if matches!(outcome, Outcome::Published(_)) {
-                        invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());
+                        invalidate::forge(cx, &scope, &row.checkout, On::Mrs);
                     }
                     if let (Some(failed), Outcome::Failed(e)) = (failed, outcome) {
                         let name = Workspace::get(cx).name_of_in(&scope, &row.repo);

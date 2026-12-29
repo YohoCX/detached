@@ -628,3 +628,54 @@ fn adopt_rename_and_finish_record_invalidate_history_resources(cx: &mut TestAppC
         })
     });
 }
+
+#[gpui::test]
+fn renaming_a_mission_returns_the_set_and_updates_the_workspace_at_once(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let tree = sb.path("topic").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "topic", &tree]);
+    let set = sessions::adopt(&sb.state, &ws, "Original", &[tree]).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    cx.update(|cx| crate::init(Arc::new(state), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let scope = Scope::local(ws);
+    wait_until(cx, |cx| {
+        Workspace::get(cx)
+            .sessions_in(scope.id())
+            .iter()
+            .any(|s| s.id == set.id && s.name == "Original")
+    });
+
+    let renamed = cx
+        .foreground_executor()
+        .block_test(cx.read(|cx| {
+            scope.edit_session(
+                cx,
+                EditSession::Rename {
+                    id: set.id.clone(),
+                    name: "Better name".into(),
+                },
+            )
+        }))
+        .unwrap();
+    assert_eq!(
+        renamed.as_ref().map(|s| s.name.as_str()),
+        Some("Better name")
+    );
+    assert_eq!(
+        cx.read(|cx| {
+            Workspace::get(cx)
+                .sessions_in(scope.id())
+                .iter()
+                .find(|s| s.id == set.id)
+                .map(|s| s.name.clone())
+        })
+        .as_deref(),
+        Some("Better name")
+    );
+}

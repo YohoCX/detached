@@ -142,7 +142,7 @@ pub(crate) enum Input<'a> {
     On(On),
     Reset(On),
     Scoped(&'a ScopeId, &'a BTreeSet<On>),
-    Machine(&'a Machine, On),
+    Machine(&'a Machine, &'a BTreeSet<On>),
     Reconnected(&'a Scope),
     Revoked(&'a ScopeId),
 }
@@ -262,8 +262,8 @@ impl<T: Send + 'static> Resource<T> {
             match input {
                 Input::Activated => self.stale(cx),
                 Input::On(on) => self.on.contains(on),
-                Input::Machine(_, on) => {
-                    let stale = self.on.contains(on);
+                Input::Machine(_, inputs) => {
+                    let stale = self.on.iter().any(|on| inputs.contains(on));
                     self.discard_load |= stale && self.loading();
                     stale
                 }

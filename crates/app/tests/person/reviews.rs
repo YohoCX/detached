@@ -362,3 +362,19 @@ everywhere!(an_account_is_connected_where_it_is_missed, |place| {
     me.goes_to("Merge requests");
     me.sees("!1");
 });
+
+everywhere!(
+    a_kept_merge_request_page_reloads_when_shown_again,
+    |place| {
+        let (me, forge, seed) = &mut servers(place, |_| ());
+        lists(me);
+        me.press("gitlab · !1");
+        me.sees("Ready to merge");
+        me.goes_to("Merge requests");
+        seed.projects[0].mrs[0].draft = true;
+        forge.reset(seed.clone());
+        me.press("gitlab · !1");
+        me.sees("Cannot merge: it is a draft");
+        me.cannot("Merge…");
+    }
+);

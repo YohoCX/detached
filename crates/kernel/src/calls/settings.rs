@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, invalid};
 use crate::blocking;
-use crate::workspace::Workspace;
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct SettingsPage {
@@ -128,13 +127,12 @@ pub(super) fn read(core: &AppState, repo: Option<&str>) -> Reply {
 pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     // The repositories whose merge requests may be read as someone else from now on.
-    let read_anew: Vec<_> = match &edit {
-        SettingsEdit::SaveAccount(_) | SettingsEdit::RemoveAccount(_) => {
-            let repos = Workspace::all(cx).flat_map(|w| w.repos_in(w.local_id()));
-            repos.map(|r| r.path.clone()).collect()
+    let read_anew = match &edit {
+        SettingsEdit::SaveAccount(_) | SettingsEdit::RemoveAccount(_) => Some(None),
+        SettingsEdit::ForgeAccount { repo, .. } | SettingsEdit::RepoAccount { repo, .. } => {
+            Some(Some(repo.clone()))
         }
-        SettingsEdit::ForgeAccount { repo, .. } => vec![repo.clone()],
-        _ => Vec::new(),
+        _ => None,
     };
     let done = blocking::run(cx, move || {
         match edit {
@@ -188,10 +186,10 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
         async move |cx| {
             let result = done.await;
             if result.is_ok() {
-                cx.update(|cx| {
-                    for repo in read_anew {
-                        crate::invalidate::mr_remote(cx, repo);
-                    }
+                cx.update(|cx| match read_anew {
+                    Some(None) => crate::invalidate::mr_remotes(cx),
+                    Some(Some(repo)) => crate::invalidate::mr_remote(cx, repo),
+                    None => {}
                 });
             }
             result

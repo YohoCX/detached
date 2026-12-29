@@ -144,17 +144,17 @@ impl Prepared {
         }
     }
 
-    fn invalidation(&self, repo: String) -> Option<On> {
+    fn invalidation(&self) -> Option<fn(String) -> On> {
         match self {
             Prepared::OpenMr { .. }
             | Prepared::CommentMr { .. }
             | Prepared::Reply { .. }
             | Prepared::Resolve { .. }
             | Prepared::Approve { .. }
-            | Prepared::Merge { .. } => Some(On::Mrs(repo)),
+            | Prepared::Merge { .. } => Some(On::Mrs),
             Prepared::RetryJob { .. }
             | Prepared::CancelPipeline { .. }
-            | Prepared::RunPipeline { .. } => Some(On::Pipelines(repo)),
+            | Prepared::RunPipeline { .. } => Some(On::Pipelines),
             Prepared::CommentIssue { .. } => None,
         }
     }
@@ -326,7 +326,7 @@ pub(crate) fn act(
             let prep = prepared.await?;
             let card = prep.card();
             let danger = prep.danger();
-            let on = prep.invalidation(repo_path.clone());
+            let on = prep.invalidation();
             let (said, answer) = oneshot::channel();
             let reply = Reply::new(move |a| _ = said.send(a));
             cx.update(|cx| {
@@ -356,7 +356,7 @@ pub(crate) fn act(
             if result.is_ok() {
                 cx.update(|cx| {
                     if let Some(on) = on {
-                        invalidate::publish(cx, &scope, [on].into());
+                        invalidate::forge(cx, &scope, &repo_path, on);
                     }
                     me.update(cx, |s, cx| s.acted(Act::Forge(Box::new(act)), cx));
                 });

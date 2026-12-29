@@ -517,9 +517,8 @@ fn apply(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>
     let done = crate::blocking::run(cx, move || {
         let set = match edit {
             EditSession::Adopt { name, paths } => sessions::adopt(&core, &ws, &name, &paths)?,
-            EditSession::Rename { id, name } => {
-                return sessions::rename(&core, &ws, &id, &name).map(|()| (None, None));
-            }
+            EditSession::Rename { id, name } => sessions::rename(&core, &ws, &id, &name)
+                .and_then(|()| sessions::get(&core, &ws, &id))?,
             EditSession::AddExisting { id, path } => {
                 sessions::add_existing(&core, &ws, &id, &path)?
             }

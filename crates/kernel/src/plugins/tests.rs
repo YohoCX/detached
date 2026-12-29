@@ -1143,3 +1143,71 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     let cancelled = resolve(cx, hang_task);
     assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
 }
+
+#[gpui::test]
+fn dev_plugin_changes_invalidate_remote_plugin_lists(cx: &mut TestAppContext) {
+    use crate::remote::{LinkState, Remote};
+    use crate::workspace::Workspace;
+
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let sandbox = Sandbox::new();
+    let dev_dir = sandbox.path("dev-plug");
+    fs::create_dir(&dev_dir).unwrap();
+    fs::write(
+        dev_dir.join("plugin.toml"),
+        "detached = 2\nid = \"dev-plug\"\nname = \"Dev V1\"\n",
+    )
+    .unwrap();
+    let Sandbox { dir: _dir, state } = sandbox;
+    host.update(|cx| crate::init(Arc::new(state), cx));
+    crate::wait_until(&mut host, |cx| {
+        crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+    });
+    let ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let remote =
+        host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx)));
+    crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let remote_scope = cx.read(|cx| remote.read(cx).scope().clone());
+
+    let held = cx.update(|cx| Interest::new(list(cx, remote_scope.clone()), cx));
+    crate::wait_until(cx, |cx| {
+        held.read(cx).value.as_ref().is_some_and(Vec::is_empty)
+    });
+
+    let linked = host.update(|cx| add_dev_local(cx, plugins::Scope::Global, dev_dir.clone()));
+    let plugin = resolve(&mut host, linked).unwrap();
+    crate::wait_until(cx, |cx| {
+        held.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|all| all.iter().any(|p| p.manifest.name == "Dev V1"))
+    });
+
+    fs::write(
+        dev_dir.join("plugin.toml"),
+        "detached = 2\nid = \"dev-plug\"\nname = \"Dev V2\"\n",
+    )
+    .unwrap();
+    let canonical = detached_core::os::canonical(&dev_dir)
+        .unwrap()
+        .display()
+        .to_string();
+    host.update(|cx| dev_changed(cx, [canonical].into()));
+    crate::wait_until(cx, |cx| {
+        held.read(cx)
+            .value
+            .as_deref()
+            .is_some_and(|all| all.iter().any(|p| p.manifest.name == "Dev V2"))
+    });
+
+    let install: InstallRef = (&plugin).into();
+    let disable = host.update(|cx| Scope::local(ws).edit_plugin(cx, Edit::Enable(install, false)));
+    resolve(&mut host, disable).unwrap();
+    crate::wait_until(cx, |cx| {
+        held.read(cx).value.as_deref().is_some_and(|all| {
+            all.iter()
+                .any(|p| p.manifest.id == "dev-plug" && p.state == State::Off)
+        })
+    });
+}
