@@ -514,6 +514,32 @@ everywhere!(
     }
 );
 
+#[test]
+fn opening_a_page_inside_a_list_keeps_its_menu_item_picked() {
+    let (me, _forge, _) = &mut servers(Place::Here, |_| ());
+    let picked = |me: &mut Person, name: &str| {
+        let look = me.stands_still();
+        look.called(name).into_iter().any(|e| {
+            e.visible() && e.role() == Some(gpui_kit::Role::ListItem) && e.selected() == Some(true)
+        })
+    };
+    me.goes_to("Repositories");
+    me.press("gitlab");
+    me.sees("Worktrees");
+    assert!(picked(me, "Repositories"), "Repositories stays picked");
+
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.goes_to("Less");
+    assert!(picked(me, "Merge requests"), "Merge requests is picked");
+    me.press("Add feature");
+    me.sees("Adds the feature.");
+    assert!(
+        picked(me, "Merge requests"),
+        "Merge requests stays visible and picked behind folded More"
+    );
+}
+
 everywhere!(a_failed_refresh_keeps_an_open_request_on_screen, |place| {
     let (me, forge, _) = &mut servers(place, |_| ());
     lists(me);

@@ -1,5 +1,5 @@
 crates/app/src/files/markdown.rs src 914
-crates/core/src/adapters.rs src 1238
+crates/core/src/adapters.rs src 1235
 crates/core/src/claude.rs src 1642
 crates/core/src/codex/session.rs src 862
 crates/core/src/council/run.rs src 926

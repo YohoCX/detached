@@ -26,7 +26,7 @@ use kit::basis::{column, row, small};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
-use crate::dock::{self, DocKind};
+use crate::dock::{self, DocKind, register_show_mr};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
 use crate::util::now;
@@ -86,6 +86,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     });
     dock::register_doc(cx, "mr", MrDocs);
     dock::register_doc(cx, "job", JobDocs);
+    register_show_mr(cx, mr::show_mr);
     window::foot(cx, Foot::Center, 0, |w, cx| {
         cx.new(|cx| MrChip::new(w, cx)).into()
     });
@@ -149,8 +150,8 @@ impl DocKind for MrDocs {
         };
         let page = view.and_then(|v| v.clone().downcast::<MrPage>().ok());
         let named = page.and_then(|p| p.read(cx).title());
-        let base = named.unwrap_or_else(|| format!("!{number}"));
         let w = Workspace::get(cx);
+        let base = named.unwrap_or_else(|| mr::number_in(w.scope().id(), repo, *number, cx));
         if w.session_repos().len() >= 2 {
             format!("{} · {base}", w.name_of(repo)).into()
         } else {

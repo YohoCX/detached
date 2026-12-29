@@ -2,6 +2,7 @@
 
 mod docs;
 mod items;
+mod live;
 mod render;
 mod row;
 
@@ -40,6 +41,7 @@ use kernel::calls::ScopeId;
 use kernel::doc::Location;
 use kernel::nav;
 use kernel::own::{Own, owned};
+use kernel::resource::Interest;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kit::controls::Spot;
@@ -93,12 +95,15 @@ enum Item {
     /// The name over the rows after it.
     Group(String),
     ExternalDoc(detached_core::ext_docs::DocHit),
-    ExternalDocError(String),
+    Notice {
+        text: String,
+        error: bool,
+    },
 }
 
 impl Item {
     fn selectable(&self) -> bool {
-        !matches!(self, Item::Group(_) | Item::ExternalDocError(_))
+        !matches!(self, Item::Group(_) | Item::Notice { .. })
     }
 
     /// Tells it from the others, as the rows are made anew at each draw.
@@ -120,7 +125,7 @@ impl Item {
             | Item::NewSession { name: id, .. }
             | Item::Checkout { path: id, .. }
             | Item::Group(id)
-            | Item::ExternalDocError(id) => id.clone(),
+            | Item::Notice { text: id, .. } => id.clone(),
         };
         format!("{:?}\0{id}", std::mem::discriminant(self))
     }
@@ -143,7 +148,7 @@ impl Item {
             | Item::Chat(title, ..)
             | Item::Waiting(title, _)
             | Item::Group(title)
-            | Item::ExternalDocError(title) => title,
+            | Item::Notice { text: title, .. } => title,
             Item::ExternalDoc(hit) => &hit.title,
         }
     }
@@ -190,6 +195,12 @@ struct MrSearch {
     _load: Task<()>,
 }
 
+struct ChatSearch {
+    query: String,
+    matches: Option<HashSet<String>>,
+    _load: Task<()>,
+}
+
 pub struct Palette {
     scope: ScopeId,
     /// The mode this view last saw open.
@@ -215,12 +226,14 @@ pub struct Palette {
     branches: Vec<Item>,
     branch_repos: Vec<String>,
     load: Option<Task<()>>,
+    mrs: HashMap<String, Interest<kernel::forge::Listed>>,
     ext_docs: Vec<detached_core::ext_docs::ProviderHits>,
     ext_docs_asked: Option<String>,
     ext_docs_seq: u64,
     ext_docs_load: Option<Task<()>>,
     ext_docs_notified: HashSet<String>,
     mr: Option<MrSearch>,
+    chats: Option<ChatSearch>,
     said: RefCell<Said>,
     scroll: UniformListScrollHandle,
     /// Where the lit row stands.
@@ -254,6 +267,7 @@ impl Palette {
                     this.search(cx);
                     this.search_ext_docs(cx);
                     this.search_mr(cx);
+                    this.search_chats(cx);
                     cx.notify();
                 }
             }),
@@ -306,12 +320,14 @@ impl Palette {
             branches: vec![],
             branch_repos: vec![],
             load: None,
+            mrs: HashMap::new(),
             ext_docs: vec![],
             ext_docs_asked: None,
             ext_docs_seq: 0,
             ext_docs_load: None,
             ext_docs_notified: HashSet::new(),
             mr: None,
+            chats: None,
             said: RefCell::default(),
             scroll: UniformListScrollHandle::new(),
             spot: Spot::default(),
@@ -387,9 +403,11 @@ impl Palette {
             self.branch_repos.clear();
             self.branches.clear();
             self.load = None;
+            self.mrs.clear();
             self.clear_ext_docs();
             self.ext_docs_notified.clear();
             self.mr = None;
+            self.chats = None;
             self.picked = None;
         }
         let (repos, rev) = super::source(&repo_scope, cx);
@@ -435,7 +453,9 @@ impl Palette {
         self.search(cx);
         self.search_ext_docs(cx);
         self.search_mr(cx);
+        self.search_chats(cx);
         self.load_branches(cx);
+        self.watch_mrs(cx);
         cx.notify();
     }
 

@@ -547,6 +547,95 @@ fn alerts_an_older_version_had_turned_off_stay_off() {
     me.has_set("Tell me", "When I am needed");
 }
 
+fn pair_host(
+    me: &mut Person,
+    id: &str,
+    name: &str,
+    repo: &str,
+) -> (Sandbox, gpui_kit::VisualTestContext, common::Line) {
+    let sb = Sandbox::new();
+    let repos = sb.path("repos");
+    fs::create_dir(&repos).unwrap();
+    detached_core::api::add_folder(&sb.state, None, repos.display().to_string()).unwrap();
+    past(&sb, repo);
+    let mut app = common::boot_app(&mut me.cx.new_app(), &sb);
+    let ws = app.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx)
+            .local_id()
+            .workspace
+            .clone()
+    });
+    let line = common::Line::to(&mut app);
+    let dial = line.dial();
+    let (id, name) = (id.to_owned(), name.to_owned());
+    let scope = me.cx.update(|_, cx| {
+        let open = move || std::future::ready(dial());
+        let remote = kernel::remote::Remote::connect(id, ws, open, cx);
+        detached_app::remote::register_host(name, remote.clone(), cx);
+        remote.read(cx).scope().id().clone()
+    });
+    common::wait_until(&mut me.cx, |cx| common::linked(cx, &scope));
+    (sb, app, line)
+}
+
+#[test]
+fn history_clears_gone_filters_and_tells_same_named_machines_apart() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        past(sb, "api");
+        past(sb, "web");
+    });
+    let (_sb_a, app_a, _line_a) = pair_host(me, "host-a", "Office", "alpha");
+    let (_sb_b, app_b, _line_b) = pair_host(me, "host-b", "Office", "beta");
+
+    me.sizes(1200., 2000.);
+    me.goes_to("History");
+    me.sees("4 missions");
+    me.press("Repository");
+    me.press("api");
+    me.sees("1 mission ");
+    me.press_by("api work", "More");
+    me.press("Delete…");
+    me.press("Delete");
+    me.sees("Deleted");
+    me.press_by("api work", "More");
+    me.press("Erase this line…");
+    me.press("Erase");
+    me.sees("3 missions");
+    me.sees("web work");
+
+    me.press_by("Repository", "Machine");
+    let first = me.until("two Office machines", |look| {
+        let mut choices = look.called("Office");
+        (choices.len() == 2).then(|| {
+            choices.sort_by(|a, b| a.bounds().top().partial_cmp(&b.bounds().top()).unwrap());
+            choices[0].bounds().center()
+        })
+    });
+    me.clicks(first, false);
+    me.sees("alpha work");
+    me.sees_no("beta work");
+    me.sees("1 mission ");
+
+    me.cx.update(|_, cx| {
+        detached_app::remote::rename_host("host-a", "Studio".into(), cx);
+    });
+    me.sees("Studio");
+    me.sees("alpha work");
+    me.sees_no("beta work");
+
+    me.goes_to("Machines");
+    me.sees("Disconnect Studio");
+    me.press_by("Disconnect Studio", "Disconnect…");
+    me.press("Disconnect");
+    me.goes_to("History");
+    me.sees("2 missions");
+    me.sees("web work");
+    me.sees("beta work");
+
+    app_a.quit();
+    app_b.quit();
+}
+
 everywhere!(history_shows_errors_and_honest_cost_totals, |place| {
     let me = &mut Person::at(place, |sb| {
         let (api_id, _) = mission(sb, "api");

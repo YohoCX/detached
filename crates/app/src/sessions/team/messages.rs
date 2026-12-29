@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::App;
+use gpui_kit::{App, Context};
 use kernel::inbox::{DETACHED, Messages, View, workers};
 use kernel::workspace::Workspace;
 use kit::Tone;
@@ -11,7 +11,7 @@ use kit::controls::dot;
 use kit::patterns::{ListRow, list_row};
 use kit::tokens::ICON_SMALL;
 
-use super::{CardKind, cards, display_name};
+use super::{CardKind, Team, cards, display_name};
 use crate::{chat, util};
 
 const LAST: usize = 8;
@@ -41,7 +41,7 @@ fn members(inbox: &View, cx: &App) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn rows(cx: &App) -> Vec<ListRow> {
+pub(super) fn rows(open: &HashSet<(String, String)>, cx: &Context<Team>) -> Vec<ListRow> {
     let w = Workspace::get(cx);
     let Some(inbox) = Messages::in_scope(w.scope().id(), cx) else {
         return vec![];
@@ -64,12 +64,19 @@ pub(super) fn rows(cx: &App) -> Vec<ListRow> {
             true => (Tone::Dim, "Read"),
             false => (Tone::Waits, "Not read yet"),
         };
-        list_row(
+        let text = short_ids(m.said());
+        let key = (to.clone(), m.id.clone());
+        let unfolded = open.contains(&key);
+        let row = list_row(
             ("team.message", i),
             format!("{} to {}", name(&m.from), name(to)),
         )
         .leading(dot(tone, word))
-        .under(util::clip(&short_ids(m.said()), 160))
+        .on_click(cx.listener(move |team, _, _, cx| team.toggle_message(key.clone(), cx)));
+        match unfolded {
+            true => row.under(text).whole(),
+            false => row.under(util::clip(&text, 160)),
+        }
     });
     let here = |repo: &str| w.session_repos().iter().any(|r| r.path == repo);
     let waits = inbox

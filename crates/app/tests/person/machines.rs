@@ -85,6 +85,54 @@ fn a_machine_out_of_reach_is_read_from_what_is_kept_and_tried_again() {
 }
 
 #[test]
+fn retrying_a_machine_wakes_all_of_its_workspaces() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        for name in ["Shop", "Bank"] {
+            let folder = sb.path(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::rename(common::pushed(sb, name), folder.join(name)).unwrap();
+            let ws = api::save_workspace(&sb.state, name.into(), None).unwrap();
+            api::add_folder(&sb.state, Some(ws), folder.display().to_string()).unwrap();
+        }
+    });
+    me.key("secondary-o");
+    me.press_line("Bank");
+    me.stands_still();
+    me.key("secondary-o");
+    me.menu_of("Shop");
+    me.press_item("Open in a new window");
+    me.is_taken_to("Shop");
+    me.loses_the_line();
+
+    me.waits(65);
+    me.sees("Home is unreachable");
+    me.goes_to_the_window_of("Bank");
+    me.sees("Home is unreachable");
+    me.press("Retry now");
+    me.sees("Reconnecting to Home");
+    me.goes_to_the_window_of("Shop");
+    assert!(me.stands_still().times("Reconnecting to Home") > 0);
+
+    me.waits(65);
+    me.sees("Home is unreachable");
+    me.key("secondary-o");
+    me.press("Connect");
+    me.sees("Reconnecting to Home");
+    me.goes_to_the_window_of("Bank");
+    assert!(me.stands_still().times("Reconnecting to Home") > 0);
+
+    me.waits(65);
+    me.sees("Home is unreachable");
+    me.goes_to_the_window_of("Shop");
+    me.sees("Home is unreachable");
+    comes_home(me);
+    me.press("Try now");
+    me.sees("Connecting again");
+    me.goes_to_the_window_of("Bank");
+    assert!(me.stands_still().times("Reconnecting to Home") > 0);
+}
+
+#[test]
 fn what_a_machine_out_of_reach_has_to_do_waits_for_it() {
     let resets = detached_core::os::now_ms() / 1000 + 5000;
     let words = format!("Mend it\nfake: limited-until {resets}");
