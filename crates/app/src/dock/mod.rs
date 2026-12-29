@@ -48,15 +48,15 @@ pub(crate) use tabs::{
     unmount_where,
 };
 pub(crate) use terminals::{
-    active as terminal_active, add as add_terminal, click as click_terminal,
-    close_others as close_other_terminals, count as terminal_count, focus as focus_terminal,
-    focused as terminal_focused, has_any as has_terminals, hide as hide_terminal,
-    is_expanded as terminal_expanded, is_open as terminal_open, is_split as terminal_split,
-    move_to as move_terminal, opened as terminal_opened, pair_next as pair_next_terminal,
-    running_hidden as terminal_running_hidden, seen as terminals_seen, show as show_terminal,
-    show_at as select_terminal, shrink as shrink_terminal,
-    split_existing as split_existing_terminal, tabs as terminal_tabs, terminal_below_in,
-    toggle_expanded as toggle_terminal_expanded, unsplit as unsplit_terminal,
+    active as terminal_active, add as add_terminal, add_in as add_terminal_in,
+    click as click_terminal, close_others as close_other_terminals, count as terminal_count,
+    focus as focus_terminal, focused as terminal_focused, has_any as has_terminals,
+    hide as hide_terminal, is_expanded as terminal_expanded, is_open as terminal_open,
+    is_split as terminal_split, move_to as move_terminal, opened as terminal_opened,
+    pair_next as pair_next_terminal, running_hidden as terminal_running_hidden,
+    seen as terminals_seen, show as show_terminal, show_at as select_terminal,
+    shrink as shrink_terminal, split_existing as split_existing_terminal, tabs as terminal_tabs,
+    terminal_below_in, toggle_expanded as toggle_terminal_expanded, unsplit as unsplit_terminal,
 };
 use tools::{Missing, Tab, ToolDocs, ToolStub, missing};
 

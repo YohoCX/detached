@@ -570,10 +570,75 @@ fn end_chat_is_disabled_while_in_a_terminal() {
     me.press_by("/", "More");
     me.press("Continue in a terminal");
     me.sees("Opened in a terminal");
+    me.sees("Close fake_claude");
     me.menu_of("Mend it");
     me.cannot("End chat");
     me.sees("The conversation is in a terminal now");
     me.key("escape");
+    me.press("Close fake_claude");
+    me.press_by("Cancel", "Close");
+    me.sees_no("Opened in a terminal");
+    me.menu_of("Mend it");
+    me.press("End chat");
+    me.sees("Mend it is in History");
+}
+
+#[test]
+fn continuing_in_a_terminal_after_another_act_waits_in_the_strip() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        _ = common::pushed(sb, "api");
+        crate::past::mission(sb, "web");
+    });
+    chats(me, "Mend it\nfake: say Done");
+    me.hears("Done");
+    me.sees_no("Working 1");
+
+    me.press_by("/", "More");
+    let busy = me.has_no_free_thread();
+    me.press("Continue in a terminal");
+    me.sees("Opened in a terminal");
+    me.menu_of("Mend it");
+    me.cannot("End chat");
+    me.key("escape");
+    drop(busy);
+    me.sees("Running in terminal");
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Close fake_claude"), 0, "{}", look.describe());
+    me.press("Terminal");
+    me.sees("Close fake_claude");
+    me.press("Close fake_claude");
+    me.press_by("Cancel", "Close");
+    me.sees_no("Opened in a terminal");
+
+    me.press("Terminal");
+    me.sees("Hide terminal");
+    let before = me.cx.update(|_, cx| {
+        detached_app::terminal::Terminals::global(cx)
+            .read(cx)
+            .docked
+            .len()
+    });
+    me.press_by("/", "More");
+    let busy = me.has_no_free_thread();
+    me.press("Continue in a terminal");
+    me.sees("Opened in a terminal");
+    me.goes_to("web work");
+    me.sees("web · topic-web");
+    drop(busy);
+    common::wait_until(&mut me.cx, |cx| {
+        cx.update(|_, cx| {
+            detached_app::terminal::Terminals::global(cx)
+                .read(cx)
+                .docked
+                .len()
+                > before
+        })
+    });
+    let look = me.stands_still();
+    assert_eq!(look.buttons("Close fake_claude"), 0, "{}", look.describe());
+    assert!(!look.says("Running in terminal"), "{}", look.describe());
+    me.goes_to("Mend it");
+    me.sees("Close fake_claude");
     me.press("Close fake_claude");
     me.press_by("Cancel", "Close");
     me.sees_no("Opened in a terminal");

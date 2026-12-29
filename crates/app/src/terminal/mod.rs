@@ -39,7 +39,8 @@ use gpui_kit::{
 
 use crate::actions::{self, Registration};
 use crate::dock::{
-    self, DocKind, DocTab, add_terminal, enter_session, has_terminals, hide_terminal, show_terminal,
+    self, DocKind, DocTab, add_terminal_in, enter_session, has_terminals, hide_terminal,
+    show_terminal,
 };
 use crate::remote;
 use kernel::calls::{HostedPty, Machine, Scope, ScopeId};
@@ -97,8 +98,14 @@ fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mu
     dock::open_doc(tab_doc(session, cwd, cx), true, window, cx);
 }
 
-fn add_tab(session: &Entity<Session>, cwd: String, cx: &mut App) {
-    add_terminal(tab_doc(session, cwd, cx), cx);
+fn add_tab(
+    scope: &ScopeId,
+    mission: &str,
+    session: &Entity<Session>,
+    cwd: String,
+    cx: &mut App,
+) -> bool {
+    add_terminal_in(scope, mission, tab_doc(session, cwd, cx), cx)
 }
 
 fn docked_session(id: u64, cx: &App) -> Option<&Entity<Session>> {
@@ -392,6 +399,13 @@ impl DocKind for TerminalDocs {
     }
 
     fn closing_unseen(&self, doc: &Doc, scope: &ScopeId, cx: &mut App) {
+        if let Some(session) = docked_doc_in(doc, Some(scope), cx).cloned() {
+            cx.defer(move |cx| {
+                session.update(cx, |s, cx| s.close(cx));
+                Terminals::global(cx).update(cx, |t, cx| t.forget(&session, cx));
+            });
+            return;
+        }
         let w = Workspace::get(cx);
         if let Some(shell) = shared::shell_of(doc)
             && let Some(scope) = match shell.is_local() {
