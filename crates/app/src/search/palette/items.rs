@@ -122,7 +122,7 @@ impl Palette {
             }
             Some(Mode::Everywhere) => self.everywhere(query.trim(), window, cx),
             Some(Mode::Tabs) => {
-                let tabs = dock::focused_tabs(cx).0.into_iter();
+                let tabs = dock::focused_tabs(window, cx).0.into_iter();
                 let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
                 hits(&items, &query)
             }

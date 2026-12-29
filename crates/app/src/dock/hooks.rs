@@ -64,7 +64,11 @@ pub(crate) struct Question {
 }
 pub(crate) type AskFn = fn(Question, &mut Window, &mut App) -> Receiver<bool>;
 /// Whether the page in sight shows the file itself, so that the mission need not come forward.
-pub(crate) type FilePageFn = fn(&kernel::doc::Doc, &mut Window, &mut App) -> bool;
+#[derive(Clone, Copy)]
+struct FilePage {
+    open: fn(&kernel::doc::Doc, &mut Window, &mut App) -> bool,
+    shown: fn(&kernel::doc::Doc, &Window, &App) -> bool,
+}
 pub(crate) type AppOpenerFn = fn(&mut Window, &mut App);
 
 #[derive(Clone, Copy)]
@@ -91,7 +95,7 @@ struct Hooks {
     terminal_below: Option<TerminalBelow>,
     checkout_picker: Option<CheckoutPicker>,
     chat_visibility: Option<ChatVisibilityFn>,
-    file_page: Option<FilePageFn>,
+    file_page: Option<FilePage>,
     ask: Option<AskFn>,
     live_work: Vec<(&'static str, LiveWorkFn)>,
     focus_blockers: Vec<(&'static str, FocusBlockerFn)>,
@@ -117,8 +121,12 @@ pub(crate) fn register_strip_ends(cx: &mut App, ends: StripEnds) {
     cx.default_global::<Hooks>().strip_ends = Some(ends);
 }
 
-pub(crate) fn register_file_page(cx: &mut App, page: FilePageFn) {
-    cx.default_global::<Hooks>().file_page = Some(page);
+pub(crate) fn register_file_page(
+    cx: &mut App,
+    open: fn(&kernel::doc::Doc, &mut Window, &mut App) -> bool,
+    shown: fn(&kernel::doc::Doc, &Window, &App) -> bool,
+) {
+    cx.default_global::<Hooks>().file_page = Some(FilePage { open, shown });
 }
 
 pub(crate) fn register_ask(cx: &mut App, ask: AskFn) {
@@ -135,7 +143,12 @@ pub(super) fn ask(question: Question, window: &mut Window, cx: &mut App) -> Rece
 
 pub(super) fn on_file_page(doc: &kernel::doc::Doc, window: &mut Window, cx: &mut App) -> bool {
     let page = cx.try_global::<Hooks>().and_then(|h| h.file_page);
-    page.is_some_and(|page| page(doc, window, cx))
+    page.is_some_and(|page| (page.open)(doc, window, cx))
+}
+
+pub(super) fn shown_on_file_page(doc: &kernel::doc::Doc, window: &Window, cx: &App) -> bool {
+    let page = cx.try_global::<Hooks>().and_then(|h| h.file_page);
+    page.is_some_and(|page| (page.shown)(doc, window, cx))
 }
 
 pub(crate) fn register_terminal_below(cx: &mut App, below: TerminalBelow) {

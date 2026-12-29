@@ -90,7 +90,11 @@ pub struct Find {
 }
 
 fn show(open: bool, cx: &mut App) {
-    own::<Search>(cx).find = open;
+    let s = own::<Search>(cx);
+    if open {
+        super::clear_palette(s);
+    }
+    s.find = open;
 }
 
 impl Find {
@@ -109,7 +113,10 @@ impl Find {
             cx.subscribe(&input, edit),
             cx.subscribe(&glob, edit),
         ];
-        let action = actions::register(cx, "find.inFiles", |_, cx| show(true, cx));
+        let action = actions::register(cx, "find.inFiles", |_, cx| {
+            let open = !own::<Search>(cx).find;
+            show(open, cx);
+        });
         Find {
             open: false,
             before: None,

@@ -246,8 +246,8 @@ impl Palette {
             reg("vcs.popup", Mode::Vcs),
             reg("file.recent", Mode::Recent),
             reg("session.switch", Mode::Session),
-            actions::register(cx, "tabs.switcher", |_, cx| open_tabs(1, cx)),
-            actions::register(cx, "tabs.switcherBack", |_, cx| open_tabs(-1, cx)),
+            actions::register(cx, "tabs.switcher", |w, cx| open_tabs(1, w, cx)),
+            actions::register(cx, "tabs.switcherBack", |w, cx| open_tabs(-1, w, cx)),
         ];
         Palette {
             scope: Workspace::get(cx).scope().id().clone(),
@@ -318,7 +318,7 @@ impl Palette {
         }
         if mode == Some(Mode::Tabs) {
             if previous != mode {
-                self.sel = crate::dock::focused_tabs(cx).1;
+                self.sel = crate::dock::focused_tabs(window, cx).1;
             }
             let by = owned::<Search>(cx).map_or(0, |s| s.tab_step.take());
             self.step(by, window, cx);
@@ -652,6 +652,8 @@ impl Palette {
         }) = rows.into_iter().nth(sel)
         {
             self.attach_doc(hit, window, cx);
+        } else {
+            self.row_menu(window, cx);
         }
     }
 

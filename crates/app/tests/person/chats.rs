@@ -1,5 +1,7 @@
 //! The menu of missions and chats, and what one does with a whole chat.
 
+use gpui_kit::test::TestWindowExt;
+
 use crate::common;
 use crate::hand::{Person, Place, everywhere, own};
 use crate::work::begins_to;
@@ -312,4 +314,102 @@ fn a_chat_over_all_repositories_knows_each() {
     chats(me, "Look\nfake: query { workspace { repos { path } } }");
     me.sees(&own("repos/api"));
     me.sees(&own("repos/web"));
+}
+
+#[test]
+fn dragging_a_mission_across_state_groups_does_not_reorder_it() {
+    let me = &mut three(Place::Here);
+    me.sees("Working 0");
+    me.goes_to("First");
+    me.says("Look\nfake: ask Bash {\"command\":\"echo hi\"}");
+    me.sees("Allow once");
+    me.goes_to("Second");
+    me.sees("Needs you 1");
+    me.sees_over("First", "Third");
+    me.sees_over("Third", "Second");
+    let top = |look: &crate::hand::Look, name: &str| look.called(name)[0].bounds().top();
+
+    me.drags_to("Third", "First");
+    let look = me.stands_still();
+    assert!(
+        top(&look, "Third") < top(&look, "Second"),
+        "cross-group drop moved Third below Second"
+    );
+
+    me.goes_to("First");
+    me.press("Allow once");
+    me.sees("Working 0");
+    me.sees_no("Needs you 1");
+    me.sees_over("First", "Third");
+    me.sees_over("Third", "Second");
+    me.drags_to("Third", "First");
+    let look = me.stands_still();
+    assert!(
+        top(&look, "Third") < top(&look, "Second"),
+        "dropping onto a held mission moved Third below Second"
+    );
+
+    me.drags_to("Second", "Third");
+    me.sees_over("Second", "Third");
+    me.sees_over("First", "Second");
+}
+
+#[test]
+fn alt_arrows_start_at_first_from_home_cross_loose_chats_and_ignore_hidden_filters() {
+    let me = &mut three(Place::Here);
+    for name in ["Zebra", "Giraffe"] {
+        chats(me, &format!("{name} question\nfake: say {name} answer"));
+        me.hears(&format!("{name} answer"));
+    }
+
+    me.goes_to("Third");
+    me.comes_to("Third is open", |l| l.said("Third") == 1);
+    me.goes_to("Home");
+    me.key("alt-down");
+    assert_eq!(
+        me.stands_still().said("Third"),
+        1,
+        "Alt+Down from Home skipped the first mission"
+    );
+
+    me.goes_to("First");
+    me.comes_to("First is open", |l| l.said("First") == 1);
+    let look = me.stands_still();
+    let zebra_first = look.called("Zebra question")[0].bounds().top()
+        < look.called("Giraffe question")[0].bounds().top();
+    let second = if zebra_first {
+        "Giraffe answer"
+    } else {
+        "Zebra answer"
+    };
+    me.cx.update(|w, cx| {
+        w.press("alt-down", cx);
+        w.press("alt-down", cx);
+    });
+    common::settle(&me.cx);
+    me.comes_to("stepped past loose chat or wrapped", |l| {
+        l.answers(second) || l.said("Third") == 1
+    });
+    assert!(
+        me.stands_still().answers(second),
+        "rapid Alt+Down across loose chat wrapped back to the top"
+    );
+
+    me.goes_to("First");
+    me.says("Look\nfake: ask Bash {\"command\":\"echo hi\"}");
+    me.sees("Allow once");
+    me.goes_to("Home");
+    me.sees("Needs you 1");
+    me.press("Needs you 1");
+    me.press("Allow once");
+    me.sees("Nothing waits for you");
+    me.sees("Working 0");
+    me.key("secondary-2");
+    me.sees_no("Nothing waits for you");
+    me.key("alt-down");
+    assert_eq!(
+        me.stands_still().said("Third"),
+        1,
+        "Alt+Down failed silently while the menu was hidden under an empty filter"
+    );
 }

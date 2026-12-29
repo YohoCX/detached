@@ -66,7 +66,7 @@ impl Filter {
 }
 
 #[derive(Clone)]
-struct Moved(String);
+struct Moved<const BUCKET: u8>(String);
 
 enum Of {
     Mission(Workset),
@@ -112,12 +112,21 @@ fn chat_id(repo: &str, n: u32) -> String {
 }
 
 /// The row of what is open: a mission or a chat without one.
-fn current(cx: &App) -> String {
-    let id = Workspace::get(cx).session_id();
-    match dock::chat(cx).map(|tab| tab.read(cx).doc.clone()) {
-        Some(Doc::Chat { repo, n }) if id == MAIN => chat_id(&repo, n),
-        _ => id.to_owned(),
+fn current(all: &[Entry], cx: &App) -> String {
+    let w = Workspace::get(cx);
+    let id = w.session_id();
+    if id != MAIN {
+        return id.to_owned();
     }
+    let chat_of = |doc: &Doc| match doc {
+        Doc::Chat { repo, n } => Some(chat_id(repo, *n)),
+        _ => None,
+    };
+    w.shown()
+        .and_then(chat_of)
+        .filter(|id| all.iter().any(|row| row.id == *id))
+        .or_else(|| dock::chat(cx).and_then(|tab| chat_of(&tab.read(cx).doc)))
+        .unwrap_or_else(|| id.to_owned())
 }
 
 /// What waits for the person first, then what is ready, what works and what sleeps.
@@ -134,6 +143,7 @@ struct Entry {
     of: Of,
     id: String,
     state: State,
+    bucket: u8,
     meta: data::SessionRowMeta,
 }
 
@@ -336,7 +346,7 @@ fn move_mission(from: &str, onto: &str, cx: &mut App) {
     }
 }
 
-fn plan(shell: &mut Shell, window: &Window, cx: &App) -> Plan {
+fn plan(shell: &mut Shell, window: &Window, apply_filter: bool, cx: &App) -> Plan {
     let (scope, newest) = {
         let w = Workspace::get(cx);
         let scope = w.scope().id().clone();
@@ -344,7 +354,6 @@ fn plan(shell: &mut Shell, window: &Window, cx: &App) -> Plan {
         let newest: Vec<Workset> = visible.rev().cloned().collect();
         (scope, newest)
     };
-    let picked = pages::is_open(pages::MISSION, window, cx).then(|| current(cx));
     let saved: Vec<String> = ui_state::get(&order_key(&scope), cx).unwrap_or_default();
     let filter: Option<Filter> = ui_state::get(&filter_key(&scope), cx);
     let newest_ids: Vec<&str> = newest.iter().map(|s| s.id.as_str()).collect();
@@ -370,9 +379,11 @@ fn plan(shell: &mut Shell, window: &Window, cx: &App) -> Plan {
             id: of.id(),
             of,
             state: at,
+            bucket: place(at),
             meta,
         });
     }
+    let picked = pages::is_open(pages::MISSION, window, cx).then(|| current(&all, cx));
     // The mission at hand goes up when it wants the person, and down only once it is left.
     let at_hand = all.iter().find(|row| Some(&row.id) == picked.as_ref());
     shell.held = at_hand.map(|row| {
@@ -380,12 +391,17 @@ fn plan(shell: &mut Shell, window: &Window, cx: &App) -> Plan {
         let at = place(row.state);
         (row.id.clone(), was.map_or(at, |(_, was)| was.min(at)))
     });
-    all.sort_by_key(|row| match &shell.held {
-        Some((id, at)) if *id == row.id => *at,
-        _ => place(row.state),
-    });
+    for row in &mut all {
+        if let Some((id, at)) = &shell.held
+            && *id == row.id
+        {
+            row.bucket = *at;
+        }
+    }
+    all.sort_by_key(|row| row.bucket);
     let has_any = !all.is_empty();
-    let fits = |entry: &Entry| filter.is_none_or(|filter| entry.state == filter.state());
+    let active_filter = apply_filter.then_some(filter).flatten();
+    let fits = |entry: &Entry| active_filter.is_none_or(|f| entry.state == f.state());
     let rows = all.into_iter().filter(fits).collect();
     Plan {
         counts,
@@ -400,12 +416,15 @@ pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) {
     let Some(shell) = super::shell(window, cx) else {
         return;
     };
-    let rows = shell.update(cx, |shell, cx| plan(shell, window, cx).rows);
+    let shown = super::menu_shown(window, cx);
+    let Plan { rows, picked, .. } = shell.update(cx, |shell, cx| plan(shell, window, shown, cx));
     if rows.is_empty() {
         return;
     }
-    let current = current(cx);
-    let next = match rows.iter().position(|row| row.id == current) {
+    let at = picked
+        .as_deref()
+        .and_then(|id| rows.iter().position(|row| row.id == id));
+    let next = match at {
         Some(ix) => (ix as isize + by).rem_euclid(rows.len() as isize) as usize,
         None if by < 0 => rows.len() - 1,
         None => 0,
@@ -424,7 +443,7 @@ pub(super) fn list(
         rows,
         picked,
         has_any,
-    } = plan(shell, window, cx);
+    } = plan(shell, window, true, cx);
     let show_head = has_any || filter.is_some();
     let empty_view = rows.is_empty().then_some(filter).flatten().map(|active| {
         let show_all = button("missions.show-all", "Show all").on_click(|_, window, cx| {
@@ -535,6 +554,7 @@ fn mission(
         of,
         id,
         state: at_state,
+        bucket,
         meta,
     } = entry;
     let name = SharedString::from(of.name(cx));
@@ -601,13 +621,28 @@ fn mission(
     if !is_mission {
         return row.into_any_element();
     }
-    let target_id = id.clone();
     let place = SharedString::from(format!("sessions.place.{id}"));
+    match bucket {
+        0 => movable_in::<0>(place, at, id, name, row),
+        1 => movable_in::<1>(place, at, id, name, row),
+        2 => movable_in::<2>(place, at, id, name, row),
+        _ => movable_in::<3>(place, at, id, name, row),
+    }
+}
+
+fn movable_in<const BUCKET: u8>(
+    place: SharedString,
+    at: usize,
+    id: String,
+    name: SharedString,
+    row: impl IntoElement,
+) -> AnyElement {
+    let target_id = id.clone();
     movable(
         place,
         Axis::Vertical,
         at,
-        (Moved(id), name),
+        (Moved::<BUCKET>(id), name),
         row,
         move |Moved(from), window, cx| {
             move_mission(from, &target_id, cx);

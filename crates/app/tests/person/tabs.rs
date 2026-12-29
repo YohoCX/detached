@@ -1,6 +1,6 @@
 //! The tabs of a mission: its tools, its files and its terminals.
 
-use gpui_kit::{Pixels, Point, point, px};
+use gpui_kit::{Modifiers, Pixels, Point, Role, point, px};
 
 use crate::common;
 use crate::files::BACK;
@@ -281,4 +281,94 @@ fn a_tool_follows_the_repository_until_one_picks_its_own() {
     looks_at(me, "api");
     me.press_tab("Docs");
     me.sees("web has no index of its docs.");
+}
+
+#[test]
+fn ctrl_tab_switches_the_strip_at_hand_only_on_a_mission() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let (_, tree) = past::mission(sb, "api");
+        for file in ["one.txt", "two.txt"] {
+            sb.commit(&tree, file, &format!("Of {file}"), "Files");
+        }
+    });
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press_tab("Files");
+    for file in ["one.txt", "two.txt"] {
+        me.press_by("README.md", file);
+        me.finds_written(&format!("Of {file}"));
+        me.menu_of(&format!("Close {file}"));
+        me.press("Keep open");
+    }
+    let dialog = |look: &crate::hand::Look| {
+        look.things
+            .iter()
+            .any(|e| e.role() == Some(Role::Dialog) && e.label() == Some("Switch tab"))
+    };
+    let options = |look: &crate::hand::Look| -> Vec<String> {
+        look.things
+            .iter()
+            .filter(|e| e.role() == Some(Role::ListBoxOption))
+            .filter_map(|e| e.label().map(String::from))
+            .collect()
+    };
+
+    me.goes_to("Home");
+    me.sees("Nothing needs you");
+    me.holding(Modifiers::control(), |me| me.key("ctrl-tab"));
+    me.orders("Next tab");
+    assert!(
+        me.stands_still().times("Nothing needs you") > 0,
+        "tab switching on Home pulled the window off Home"
+    );
+
+    me.goes_to("api work");
+    me.press_by("README.md", "two.txt");
+    me.finds_written("Of two.txt");
+    me.holding(Modifiers::control(), |me| {
+        me.key("ctrl-tab");
+        me.sees("Switch tab");
+        let listed = options(&me.stands_still());
+        assert!(
+            listed.iter().any(|s| s == "one.txt") && listed.iter().any(|s| s == "two.txt"),
+            "expected open file tabs in switcher, got {listed:?}"
+        );
+    });
+    me.finds_written("Of one.txt");
+
+    me.orders("Switch tab");
+    me.sees("Switch tab");
+    me.cx.simulate_modifiers_change(Modifiers::shift());
+    me.cx.simulate_modifiers_change(Modifiers::none());
+    assert!(
+        dialog(&me.stands_still()),
+        "Switch tab committed on Shift without Ctrl held"
+    );
+    me.key("escape");
+    me.sees_no("Switch tab");
+
+    me.press("Terminal");
+    me.types(&says_42("first"));
+    me.key("enter");
+    me.sees("first-42");
+    me.press("New terminal");
+    me.types(&says_42("second"));
+    me.key("enter");
+    me.sees("second-42");
+    me.holding(Modifiers::control(), |me| {
+        me.key("ctrl-tab");
+        me.sees("Switch tab");
+        let listed = options(&me.stands_still());
+        assert_eq!(
+            listed.len(),
+            2,
+            "expected 2 terminal tabs in switcher, got {listed:?}"
+        );
+        assert!(
+            !listed.iter().any(|s| s == "Files"),
+            "switcher listed tool tabs while terminal was focused: {listed:?}"
+        );
+    });
+    me.sees("first-42");
 }

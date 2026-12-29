@@ -7,7 +7,7 @@ use kernel::own::{own, owned};
 use kernel::workspace::Workspace;
 
 use super::held::{self, Held};
-use super::{DocTab, Layouts, doc_kind, hooks, layout_key, panes, tool_doc};
+use super::{DocTab, Layouts, PanelId, doc_kind, hooks, layout_key, panes, tool_doc};
 
 const TOOL: &str = "project";
 
@@ -36,6 +36,21 @@ pub(crate) fn file(cx: &App) -> Option<Entity<DocTab>> {
     current(cx)?.shown().cloned()
 }
 
+fn bring_strip(doc: &Doc, window: &mut Window, cx: &mut App) -> bool {
+    if hooks::on_file_page(doc, window, cx) {
+        super::area(window, cx);
+        return true;
+    }
+    hooks::enter_session(window, cx);
+    let area = super::area(window, cx);
+    super::place::uncover(window, cx);
+    let Some(tool) = tool_doc(TOOL, cx) else {
+        return false;
+    };
+    area.update(cx, |a, cx| panes::bring(a, tool, window, cx));
+    true
+}
+
 /// Opens it where the files are: on the page in sight when that shows them, else in the panel.
 pub(super) fn open(
     doc: Doc,
@@ -43,14 +58,8 @@ pub(super) fn open(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<DocTab>> {
-    if hooks::on_file_page(&doc, window, cx) {
-        super::area(window, cx);
-    } else {
-        hooks::enter_session(window, cx);
-        let area = super::area(window, cx);
-        super::place::uncover(window, cx);
-        let tool = tool_doc(TOOL, cx)?;
-        area.update(cx, |a, cx| panes::bring(a, tool, window, cx));
+    if !bring_strip(&doc, window, cx) {
+        return None;
     }
     let tab = show(doc, keep, window, cx)?;
     if keep {
@@ -130,41 +139,45 @@ fn has_keyboard(cx: &App) -> bool {
 }
 
 /// The files in one strip and which of them is in sight: a repository's page shows its own alone.
-fn strip(window: &mut Window, cx: &mut App) -> (Vec<Entity<DocTab>>, usize) {
+pub(super) fn focused_strip(
+    on_mission: bool,
+    window: &Window,
+    cx: &App,
+) -> Option<(Vec<Entity<DocTab>>, usize)> {
+    if !has_keyboard(cx) {
+        return None;
+    }
     let (mut tabs, at) = files(cx);
-    let Some(shown) = tabs.get(at).cloned() else {
-        return (tabs, at);
-    };
-    let mut on_page = |tab: &Entity<DocTab>| {
-        let doc = tab.read(cx).doc.clone();
-        hooks::on_file_page(&doc, window, cx)
-    };
+    let shown = tabs.get(at)?.clone();
+    let on_page = |tab: &Entity<DocTab>| hooks::shown_on_file_page(&tab.read(cx).doc, window, cx);
     let here = on_page(&shown);
+    if !here && !on_mission {
+        return None;
+    }
     tabs.retain(|tab| on_page(tab) == here);
     let at = tabs.iter().position(|tab| *tab == shown).unwrap_or(0);
-    (tabs, at)
+    Some((tabs, at))
 }
 
-/// Goes to a file next to the one in sight; false when the files do not have the keyboard.
-pub(super) fn step(by: isize, window: &mut Window, cx: &mut App) -> bool {
-    if !has_keyboard(cx) {
+pub(super) fn select_panel_id(id: PanelId, window: &mut Window, cx: &mut App) -> bool {
+    let Some(tab) = files(cx).0.into_iter().find(|t| t.panel_id(cx) == id) else {
         return false;
-    }
-    let (tabs, at) = strip(window, cx);
-    if tabs.len() < 2 {
-        return false;
-    }
-    let at = (at as isize + by).rem_euclid(tabs.len() as isize) as usize;
-    select_file(&tabs[at], window, cx);
+    };
+    let doc = tab.read(cx).doc.clone();
+    _ = bring_strip(&doc, window, cx);
+    select_file(&tab, window, cx);
     true
 }
 
 /// Moves the file in sight one place along its strip; false when the files do not have the keyboard.
 pub(super) fn shift(by: isize, window: &mut Window, cx: &mut App) -> bool {
-    if !has_keyboard(cx) {
+    if crate::pages::is_floating(window, cx) {
         return false;
     }
-    let (tabs, at) = strip(window, cx);
+    let on_mission = crate::pages::is_open(crate::pages::MISSION, window, cx);
+    let Some((tabs, at)) = focused_strip(on_mission, window, cx) else {
+        return false;
+    };
     if let Some(to) = at.checked_add_signed(by).and_then(|to| tabs.get(to)) {
         move_file(&tabs[at], to, window, cx);
     }

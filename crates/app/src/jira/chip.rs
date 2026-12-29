@@ -133,8 +133,10 @@ impl JiraKeyCache {
         match self.issues.get(key) {
             Some((cached, interest)) if *cached == source => {
                 let r = interest.read(cx);
+                let detail = r.value.clone();
+                let source = source.or_else(|| detail.as_ref()?.source.clone());
                 JiraChipState {
-                    detail: r.value.clone(),
+                    detail,
                     source,
                     loading: r.loading(),
                     error: r.error.clone(),

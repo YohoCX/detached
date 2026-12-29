@@ -453,6 +453,15 @@ pub fn view(window: &mut Window, cx: &mut App) -> Option<AnyView> {
     view_for(&page, window, cx)
 }
 
+/// The built view of the open page, without building one.
+pub(crate) fn loaded_view(window: &Window, cx: &App) -> Option<AnyView> {
+    let open = cx
+        .try_global::<Pages>()?
+        .windows
+        .get(&window.window_handle().window_id())?;
+    open.views.get(&open.now).cloned()
+}
+
 /// Forgets the built views, as they show what another workspace had, and the pages of repositories
 /// that are not among `repos`. The page in front keeps the keyboard.
 pub fn reset(repos: Vec<RepoInfo>, window: &mut Window, cx: &mut App) {

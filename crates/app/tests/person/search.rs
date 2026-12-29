@@ -248,3 +248,46 @@ everywhere!(search_in_a_mission_matches_its_repo_picker, |place| {
     me.press("Mission repos");
     me.sees("2 matches in 2 files");
 });
+
+#[test]
+fn a_list_closes_on_its_own_key_and_opens_a_rows_menu() {
+    let me = &mut Person::at(Place::Here, two);
+    let open = |look: &crate::hand::Look, title: &str| {
+        look.things
+            .iter()
+            .any(|e| e.role() == Some(Role::Dialog) && e.label() == Some(title))
+    };
+    for (key, title) in [
+        ("secondary-shift-p", "Find action"),
+        ("secondary-shift-g", "VCS operations"),
+        ("secondary-e", "Recent files"),
+        ("secondary-shift-f", "Find in files"),
+    ] {
+        me.key(key);
+        me.comes_to(title, |l| open(l, title));
+        me.key(key);
+        assert!(
+            !open(&me.stands_still(), title),
+            "{key} did not close {title}"
+        );
+    }
+    me.taps_shift_twice();
+    me.comes_to("Search everywhere", |l| open(l, "Search everywhere"));
+    me.taps_shift_twice();
+    assert!(
+        !open(&me.stands_still(), "Search everywhere"),
+        "double Shift did not close Search everywhere"
+    );
+    me.press("New chat");
+    me.says("Zebra question\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    me.key("secondary-k");
+    me.types("zebra");
+    me.sees("Zebra question");
+    me.key("alt-enter");
+    assert_eq!(
+        me.stands_still().buttons("Archive conversation"),
+        1,
+        "Alt+Enter did not open the chat row's menu"
+    );
+}

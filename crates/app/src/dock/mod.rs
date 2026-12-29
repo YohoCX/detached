@@ -603,6 +603,9 @@ fn visit(tab: &mut DocTab, cx: &mut Context<DocTab>) {
 }
 
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
+    if file_tabs::select_panel_id(id, w, cx) {
+        return;
+    }
     hooks::enter_session(w, cx);
     if terminals::select_panel_id(id, w, cx) {
         return;
@@ -764,8 +767,31 @@ pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
 }
 
-pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
-    current_area(cx).map_or_else(Default::default, |area| {
-        panes::focused_tabs(area.read(cx), cx)
-    })
+/// The strip at hand and which tab is in sight: terminals, then files, then the panel's group.
+pub(crate) fn focused_tabs(window: &Window, cx: &App) -> (Vec<(PanelId, String)>, usize) {
+    if crate::pages::is_floating(window, cx) {
+        return Default::default();
+    }
+    let on_mission = crate::pages::is_open(crate::pages::MISSION, window, cx);
+    let named = |tabs: Vec<Entity<DocTab>>, at| {
+        let tabs = tabs
+            .into_iter()
+            .map(|t| (t.panel_id(cx), t.read(cx).title(cx).to_string()));
+        (tabs.collect(), at)
+    };
+    if on_mission && terminals::focused(cx) {
+        let (tabs, at, _) = terminals::tabs(cx);
+        if tabs.len() >= 2 {
+            return named(tabs, at);
+        }
+    }
+    if let Some((tabs, at)) = file_tabs::focused_strip(on_mission, window, cx)
+        && tabs.len() >= 2
+    {
+        return named(tabs, at);
+    }
+    if !on_mission {
+        return Default::default();
+    }
+    current_area(cx).map_or_else(Default::default, |a| panes::focused_tabs(a.read(cx), cx))
 }

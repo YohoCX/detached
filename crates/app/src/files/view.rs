@@ -68,6 +68,13 @@ pub(crate) fn tell(words: String, cx: &mut App) -> Task<bool> {
 /// A file from outside that is to be shown on a page of its own.
 pub(super) struct FromOutside(pub Doc);
 
+/// Whether the page in sight already shows `doc`'s strip.
+pub(super) fn shown_on_page(doc: &Doc, window: &Window, cx: &App) -> bool {
+    pages::is_open(pages::FILE, window, cx)
+        || repos::shown_read(window, cx)
+            .is_some_and(|(repo, tab)| tab == TAB && doc.repo() == Some(repo.as_str()))
+}
+
 /// Whether the page in sight shows `doc`, or the page of files from outside when it came so.
 pub(super) fn on_page(doc: &Doc, window: &mut Window, cx: &mut App) -> bool {
     if owned::<FromOutside>(cx).is_some_and(|f| f.0 == *doc) {

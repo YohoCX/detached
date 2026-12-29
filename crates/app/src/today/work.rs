@@ -6,7 +6,6 @@ use detached_core::sessions::{MAIN, MAIN_NAME};
 use gpui_kit::{App, Entity, IntoElement, SharedString, Window};
 use kernel::council::owner::{council_mission, fix_mission, session_name_in};
 use kernel::council::{fixes, live};
-use kernel::doc::Doc;
 use kernel::session::{Session, State as RunState};
 use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
@@ -24,15 +23,11 @@ enum TurnTarget {
     Chat(Entity<chat::Chat>),
     Worker(Entity<Session>),
     Council {
+        mission: String,
         repo: String,
         task: String,
         round: String,
-    },
-    Fix {
-        repo: String,
-        task: String,
-        round: String,
-        finding: String,
+        finding: Option<String>,
     },
 }
 
@@ -42,27 +37,18 @@ impl TurnTarget {
             TurnTarget::Mission(id) => sessions::resume(id, window, cx),
             TurnTarget::Chat(chat) => chat::show_chat(chat, cx),
             TurnTarget::Worker(session) => chat::foreground_worker(session.clone(), cx),
-            TurnTarget::Council { repo, task, round } => {
-                crate::window::enter_session(window, cx);
-                dock::open_doc(
-                    Doc::Council {
-                        repo: repo.clone(),
-                        task: task.clone(),
-                        round: round.clone(),
-                    },
-                    true,
-                    window,
-                    cx,
-                );
-            }
-            TurnTarget::Fix {
+            TurnTarget::Council {
+                mission,
                 repo,
                 task,
                 round,
                 finding,
             } => {
-                crate::window::enter_session(window, cx);
-                crate::council::show_finding(repo, task, round, Some(finding), cx);
+                sessions::enter(mission, window, cx);
+                let scope = Workspace::get(cx).scope().id().clone();
+                let doc =
+                    crate::council::round_doc(&scope, repo, task, round, finding.as_deref(), cx);
+                dock::open_doc(doc, true, window, cx);
             }
         }
     }
@@ -128,9 +114,11 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         }
         let (mission, _) = council_mission(scope, c, cx);
         let target = TurnTarget::Council {
+            mission: mission.clone(),
             repo: c.repo.clone(),
             task: c.task.clone(),
             round: c.run.clone(),
+            finding: None,
         };
         let mut pushed = false;
         for m in c.live.iter().filter(|m| m.status == live::Status::Running) {
@@ -183,14 +171,15 @@ fn live_turns(cx: &App) -> Vec<LiveTurn> {
         let session = f.session.as_ref().map(|s| s.read(cx));
         let running = session.filter(|s| s.state == RunState::Running && s.workspace() == scope);
         out.push(LiveTurn {
-            mission,
+            mission: mission.clone(),
             elapsed: running.and_then(|s| turn_elapsed(s, cx)),
             waiting: running.is_some_and(Session::is_waiting),
-            target: TurnTarget::Fix {
+            target: TurnTarget::Council {
+                mission,
                 repo: f.repo.clone(),
                 task: f.task.clone(),
                 round: f.run.clone(),
-                finding: f.finding.clone(),
+                finding: Some(f.finding.clone()),
             },
         });
     }

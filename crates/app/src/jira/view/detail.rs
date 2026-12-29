@@ -151,7 +151,18 @@ impl IssueView {
         }
     }
 
-    fn detail_header(&self, issue: &Issue, transitions: &[Transition]) -> AnyElement {
+    pub(super) fn effective_source(&self, cx: &App) -> Option<TrackerSource> {
+        self.source
+            .clone()
+            .or_else(|| self.detail.read(cx).value.as_ref()?.source.clone())
+    }
+
+    fn detail_header(
+        &self,
+        issue: &Issue,
+        transitions: &[Transition],
+        source: Option<TrackerSource>,
+    ) -> AnyElement {
         let status = if transitions.is_empty() {
             div()
                 .id("jira.detail.status")
@@ -161,7 +172,7 @@ impl IssueView {
                 .child(tag(issue.status.clone()).tone(status_tone(issue.status_category)))
                 .into_any_element()
         } else {
-            let (scope, source) = (self.scope.clone(), self.source.clone());
+            let scope = self.scope.clone();
             let (key, list) = (issue.key.clone(), transitions.to_vec());
             tag_menu("jira.detail.status", issue.status.clone(), move |_| {
                 move_items(menu(), &key, source.as_ref(), &scope, &list)
@@ -348,11 +359,12 @@ impl IssueView {
         let Some(detail) = value else {
             return div().flex_1().into_any_element();
         };
+        let source = self.source.clone().or(detail.source);
         let issue = detail.issue;
         self.sync_markdown(&issue, cx);
-        self.sync_avatars(&issue, cx);
+        self.sync_avatars(&issue, source.as_ref(), cx);
 
-        let header = self.detail_header(&issue, &detail.transitions);
+        let header = self.detail_header(&issue, &detail.transitions, source);
         let people = self.detail_people(&issue, cx);
         let desc_md = self.description_md.as_ref().map(|(_, md)| md.clone());
         let comments = self.detail_comments(&issue, cx);

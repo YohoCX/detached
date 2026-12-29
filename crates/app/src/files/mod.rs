@@ -176,7 +176,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             },
         },
     );
-    dock::register_file_page(cx, view::on_page);
+    dock::register_file_page(cx, view::on_page, view::shown_on_page);
     dock::register_doc(cx, "file", ViewerDocs);
     dock::register_doc(cx, "diff", ViewerDocs);
     dock::register_doc(cx, "loose", LooseDocs);

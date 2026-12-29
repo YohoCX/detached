@@ -1,6 +1,6 @@
 //! The windows, each with the workspace it has open.
 
-use gpui::{App, AppContext, Context, Entity, Global, Subscription, WindowId};
+use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, WindowId};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{CURRENT, Event, Source, Sources, View, Workspace};
@@ -83,6 +83,7 @@ fn add(slot: usize, open: Option<Scope>, cx: &mut App) -> Entity<Workspace> {
         local: none,
         to: None,
         reveal: None,
+        show_seq: 0,
     };
     match open {
         None => {}
@@ -272,13 +273,15 @@ impl Workspace {
     /// The workspace of this computer that the window at hand goes back to: its last one, else the
     /// first that no window has.
     pub fn home(cx: &App) -> ScopeId {
+        let me = Self::global(cx).entity_id();
         let last = Self::get(cx).local_id().clone();
-        if !last.workspace.is_empty() {
+        let spaces = &Settings::get(cx).workspaces;
+        let exists = spaces.is_empty() || spaces.iter().any(|w| w.id == last.workspace);
+        let free = |id: &ScopeId| Self::other_window(me, id, cx).is_none();
+        if !last.workspace.is_empty() && exists && free(&last) {
             return last;
         }
-        let all = Settings::get(cx).workspaces.iter();
-        let mut all = all.map(|w| ScopeId::local(w.id.clone()));
-        let free = |id: &ScopeId| Self::window_of(id, cx).is_none();
+        let mut all = spaces.iter().map(|w| ScopeId::local(w.id.clone()));
         all.clone().find(free).or(all.next()).unwrap_or(last)
     }
 
@@ -303,13 +306,17 @@ impl Workspace {
         self.active == *scope || scope.is_local() && self.to.as_ref() == Some(&scope.workspace)
     }
 
-    /// The other window that has `scope`.
-    pub(super) fn other_with(&self, scope: &ScopeId, cx: &Context<Self>) -> Option<Entity<Self>> {
+    fn other_window(me: EntityId, scope: &ScopeId, cx: &App) -> Option<Entity<Self>> {
         let list = &cx.global::<Windows>().list;
-        let mut others = list.iter().filter(|(_, w)| w.entity_id() != cx.entity_id());
+        let mut others = list.iter().filter(|(_, w)| w.entity_id() != me);
         others
             .find(|(_, w)| w.read(cx).has(scope))
             .map(|(_, w)| w.clone())
+    }
+
+    /// The other window that has `scope`.
+    pub(super) fn other_with(&self, scope: &ScopeId, cx: &Context<Self>) -> Option<Entity<Self>> {
+        Self::other_window(cx.entity_id(), scope, cx)
     }
 
     pub(super) fn remember(&self, cx: &mut App) {

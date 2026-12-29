@@ -359,17 +359,12 @@ fn room(node: NodeId, cx: &mut App) -> bool {
 }
 
 pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
-    if super::terminals::step(by, w, cx) || super::file_tabs::step(by, w, cx) {
+    let (tabs, ix) = super::focused_tabs(w, cx);
+    if tabs.len() < 2 {
         return;
     }
-    super::with(cx, |a, cx| {
-        if let Some((node, tabs, ix)) = groups(a).into_iter().find(|g| is_focused(a, g.0, cx))
-            && !tabs.is_empty()
-        {
-            let at = (ix as isize + by).rem_euclid(tabs.len() as isize) as usize;
-            focus(a, node, tabs[at], w, cx);
-        }
-    });
+    let at = (ix as isize + by).rem_euclid(tabs.len() as isize) as usize;
+    super::select_tab(tabs[at].0, w, cx);
 }
 
 /// The chat, the terminal strip, the panel and its lower half, in turn.

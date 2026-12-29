@@ -52,6 +52,7 @@ struct Search {
     scope: RepoScope,
     find: bool,
     tab_step: Cell<isize>,
+    tab_release: bool,
     checkout: Option<CheckoutAction>,
 }
 
@@ -62,6 +63,7 @@ impl Default for Search {
             scope: RepoScope::All,
             find: false,
             tab_step: Cell::new(0),
+            tab_release: false,
             checkout: None,
         }
     }
@@ -83,33 +85,44 @@ fn open(mode: Mode, cx: &mut App) {
     let many = scope(cx).mission_repos(w).len() > 1;
     let current = w.session_current().map(String::from);
     let s = own::<Search>(cx);
+    s.find = false;
     s.checkout = None;
+    s.tab_release = false;
     if s.mode == Some(mode) && mode == Mode::File {
         s.scope = match (many, in_mission, current) {
             (true, true, Some(repo)) => RepoScope::Pinned(repo),
             (true, false, Some(_)) => RepoScope::Follow,
             _ => RepoScope::All,
         };
-    } else if s.mode == Some(mode) && mode == Mode::Session {
+    } else if s.mode == Some(mode) {
         s.mode = None;
     } else {
         s.mode = Some(mode);
     }
 }
 
-fn open_tabs(by: isize, cx: &mut App) {
-    if crate::dock::focused_tabs(cx).0.len() > 1 {
+fn open_tabs(by: isize, window: &Window, cx: &mut App) {
+    if crate::dock::focused_tabs(window, cx).0.len() > 1 {
         let search = own::<Search>(cx);
+        if search.mode != Some(Mode::Tabs) {
+            search.tab_release = window.modifiers().control;
+        }
         search.mode = Some(Mode::Tabs);
+        search.find = false;
         search.checkout = None;
         search.tab_step.set(search.tab_step.get() + by);
     }
 }
 
-fn close(cx: &mut App) {
-    let s = own::<Search>(cx);
+fn clear_palette(s: &mut Search) {
     s.mode = None;
+    s.tab_release = false;
+    s.tab_step.set(0);
     s.checkout = None;
+}
+
+fn close(cx: &mut App) {
+    clear_palette(own::<Search>(cx));
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -117,7 +130,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         |cx| {
             let search = own::<Search>(cx);
             search.find = false;
-            close(cx);
+            clear_palette(search);
         },
         cx,
     );

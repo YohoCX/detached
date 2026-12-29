@@ -56,3 +56,55 @@ fn has_sources_ignores_non_tracker_plugins_once_listed(cx: &mut TestAppContext) 
     wait_until(cx, |cx| crate::plugins::loaded(cx, scope.id()).is_some());
     assert!(!cx.read(|cx| super::super::has_sources(cx, scope.id())));
 }
+
+#[test]
+fn plugin_transition_falls_back_to_name_when_to_status_is_empty() {
+    let sb = Sandbox::new();
+    let dir = sb.path("plugin-empty-status");
+    fs::create_dir_all(&dir).unwrap();
+    let script = r#"import json, sys
+status = "In Progress"
+for line in sys.stdin:
+    req = json.loads(line)
+    rid, m, p = req.get("id"), req.get("method"), req.get("params", {})
+    if m == "tracker/projects":
+        out = {"result": {"projects": [{"key": "ENG", "name": "Eng", "issueTypes": ["Task"]}]}}
+    elif m == "tracker/issue":
+        out = {"result": {"issue": {"key": "ENG-1", "summary": "Fix leak", "status": status, "statusCategory": "inProgress", "issueType": "Task", "project": "ENG", "description": "", "comments": [], "webUrl": "", "updated": 0}, "transitions": [{"id": "st_ship", "name": "Ship", "toStatus": "", "toCategory": "done"}]}}
+    elif m == "tracker/transition":
+        to = p.get("to", "")
+        if to == "Ship":
+            status = to
+            out = {"result": {"key": "ENG-1", "status": status, "statusCategory": "done"}}
+        else:
+            out = {"error": {"code": -32000, "message": f"bad target {to!r}"}}
+    else:
+        out = {"result": {"ok": True, "user": "Alice"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": rid, **out}), flush=True)
+"#;
+    fs::write(dir.join("tracker.py"), script).unwrap();
+    fs::write(
+        dir.join("plugin.toml"),
+        "detached = 2\nid = \"strict\"\nname = \"Strict\"\nversion = \"0.1.0\"\n\n[tracker]\nrun = [\"python3\", \"{plugin_dir}/tracker.py\"]\n",
+    )
+    .unwrap();
+    let installed = plugins::install(&sb.state, &dir, &plugins::Scope::Global).unwrap();
+    plugins::set_on(&sb.state, &installed, true).unwrap();
+    plugins::accept(&sb.state, &installed).unwrap();
+
+    let prepared = prepare_act(
+        &sb.state,
+        None,
+        &TrackerAct::Transition {
+            key: "ENG-1".into(),
+            to: "Ship".into(),
+        },
+    )
+    .unwrap();
+    let PreparedOp::Transition { to, .. } = &prepared.op else {
+        panic!("expected transition op");
+    };
+    assert_eq!(to, "Ship");
+    let (key, status) = apply_act(&sb.state, None, prepared).unwrap();
+    assert_eq!((key.as_str(), status.as_str()), ("ENG-1", "Ship"));
+}

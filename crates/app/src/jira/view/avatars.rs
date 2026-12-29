@@ -25,8 +25,13 @@ pub(super) enum AvatarState {
 }
 
 impl IssueView {
-    pub(super) fn sync_avatars(&mut self, issue: &Issue, cx: &mut Context<Self>) {
-        if self.source.as_ref().is_some_and(|s| !s.is_jira()) {
+    pub(super) fn sync_avatars(
+        &mut self,
+        issue: &Issue,
+        source: Option<&TrackerSource>,
+        cx: &mut Context<Self>,
+    ) {
+        if source.is_some_and(|s| !s.is_jira()) {
             return;
         }
         let mut urls: Vec<String> = Vec::new();
@@ -52,12 +57,12 @@ impl IssueView {
             if url.trim().is_empty() {
                 continue;
             }
-            let key: AvatarKey = (self.scope.id().clone(), self.source.clone(), url.clone());
+            let key: AvatarKey = (self.scope.id().clone(), source.cloned(), url.clone());
             if self.avatars.contains_key(&key) {
                 continue;
             }
             self.avatars.insert(key.clone(), AvatarState::Loading);
-            let done = kernel_jira::avatar(cx, &self.scope, self.source.clone(), url);
+            let done = kernel_jira::avatar(cx, &self.scope, source.cloned(), url);
             kernel::spawn_entity(cx, async move |this, cx| {
                 let state = match done.await {
                     Ok(avatar) => ImageFormat::from_mime_type(&avatar.mime)
@@ -84,8 +89,9 @@ impl IssueView {
         url: Option<&str>,
         cx: &App,
     ) -> Stateful<Div> {
+        let source = self.effective_source(cx);
         let loaded = url.and_then(|u| {
-            let key: AvatarKey = (self.scope.id().clone(), self.source.clone(), u.to_string());
+            let key: AvatarKey = (self.scope.id().clone(), source.clone(), u.to_string());
             match self.avatars.get(&key) {
                 Some(AvatarState::Ready(image)) => Some(image.clone()),
                 _ => None,

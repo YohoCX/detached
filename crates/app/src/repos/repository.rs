@@ -104,14 +104,24 @@ pub(super) fn open_tab_anew(path: &str, name: &'static str, window: &mut Window,
     }
 }
 
-/// The repository whose page is in sight, with the name of its tab.
-pub fn shown(window: &mut Window, cx: &mut App) -> Option<(String, &'static str)> {
-    if !pages::is_open(pages::REPOSITORY, window, cx) {
-        return None;
-    }
-    let page = pages::view(window, cx)?.downcast::<Repository>().ok()?;
+fn tab_of(view: Option<AnyView>, cx: &App) -> Option<(String, &'static str)> {
+    let page = view?.downcast::<Repository>().ok()?;
     let page = page.read(cx);
     Some((page.path.to_string(), page.at))
+}
+
+/// The repository whose page is in sight, with the name of its tab.
+pub fn shown(window: &mut Window, cx: &mut App) -> Option<(String, &'static str)> {
+    pages::is_open(pages::REPOSITORY, window, cx)
+        .then(|| tab_of(pages::view(window, cx), cx))
+        .flatten()
+}
+
+/// Read-only form of `shown`, without building the page's view.
+pub(crate) fn shown_read(window: &Window, cx: &App) -> Option<(String, &'static str)> {
+    pages::is_open(pages::REPOSITORY, window, cx)
+        .then(|| tab_of(pages::loaded_view(window, cx), cx))
+        .flatten()
 }
 
 struct Repository {
