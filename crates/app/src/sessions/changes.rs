@@ -131,13 +131,15 @@ pub(super) enum From {
 
 const FROM: [From; 3] = [From::Base, From::Commit, From::Turn];
 
+type Stamps = Interest<HashMap<String, Option<FileStamp>>>;
+
 pub(super) struct RepoChanges {
     pub(super) path: String,
     name: String,
     since_base: Changed,
     since_commit: Changed,
     main: Interest<Option<String>>,
-    pub(super) stamps: Option<(Vec<String>, Interest<HashMap<String, Option<FileStamp>>>)>,
+    pub(super) stamps: Option<(Vec<String>, Stamps)>,
 }
 
 struct Changes {

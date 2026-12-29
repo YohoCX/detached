@@ -1,4 +1,3 @@
-
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::sync::Arc;
