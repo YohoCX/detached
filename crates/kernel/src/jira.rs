@@ -526,7 +526,7 @@ pub(crate) fn act(
                 if let Some(to) = &moved {
                     crate::hooks::issue_transitioned(&scope.workspace, &key, to, id.as_deref(), cx);
                 }
-                invalidate::publish(cx, &scope, [On::JiraIssue(key.clone())].into());
+                invalidate::publish_local(cx, [On::JiraIssue(key.clone())].into());
                 let recorded = if as_jira_alias {
                     Act::Jira(act)
                 } else {
@@ -693,30 +693,18 @@ mod tests {
         )
         .unwrap();
         let ws_id = sb.state.save_workspace("Work".into(), None).unwrap();
-        install_tracker_plugin(
-            &sb.state,
-            sb.dir.path(),
-            &plugins::Scope::Global,
-            "global-tracker",
-            "DET",
-            "global",
-        );
-        install_tracker_plugin(
-            &sb.state,
-            sb.dir.path(),
-            &plugins::Scope::Workspace(ws_id.clone()),
-            "ws-tracker",
-            "DET",
-            "ws",
-        );
-        install_tracker_plugin(
-            &sb.state,
-            sb.dir.path(),
-            &plugins::Scope::Global,
-            "linear",
-            "ENG",
-            "linear",
-        );
+        for (scope, id, prefix, tag) in [
+            (plugins::Scope::Global, "global-tracker", "DET", "global"),
+            (
+                plugins::Scope::Workspace(ws_id.clone()),
+                "ws-tracker",
+                "DET",
+                "ws",
+            ),
+            (plugins::Scope::Global, "linear", "ENG", "linear"),
+        ] {
+            install_tracker_plugin(&sb.state, sb.dir.path(), &scope, id, prefix, tag);
+        }
 
         let Sandbox { dir: _dir, state } = sb;
         cx.update(|cx| crate::init(Arc::new(state), cx));

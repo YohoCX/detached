@@ -283,6 +283,7 @@ impl ChatView {
                 }
                 let now = cx.background_executor().now();
                 this.changed.get_or_insert(now);
+                this.take_kept_draft(window, cx);
                 this.follow_edited(window, cx);
                 this.keep_telling(window, cx);
                 this.keep(cx);

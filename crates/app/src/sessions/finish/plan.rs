@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use detached_core::sessions::finish::{Job, Record, Target};
-use detached_core::sessions::{MAIN, Workset};
+use detached_core::sessions::{MAIN, MAIN_NAME, Workset};
 use gpui_kit::{App, Entity};
 use kernel::calls::ScopeId;
 use kernel::session;
@@ -124,6 +124,55 @@ pub(super) fn label(job: &Job) -> String {
         Job::Process { name, .. } => format!("{name} runs"),
         Job::Archive { name, .. } => name.clone(),
         Job::Tabs { .. } => "Its tabs".into(),
+    }
+}
+
+/// Which mission or repository `job` belongs to when finishing every mission of a workspace.
+pub(super) fn owner(
+    scope: &ScopeId,
+    target: &Target,
+    job: &Job,
+    jobs: &[Job],
+    cx: &App,
+) -> Option<String> {
+    if *target != Target::Workspace {
+        return None;
+    }
+    let w = Workspace::get(cx);
+    let sets = w.sessions_in(scope);
+    match job {
+        Job::Draft { session, .. } | Job::Agent { session, .. } | Job::Tabs { session } => {
+            let archived = jobs.iter().find_map(|j| match j {
+                Job::Archive { session: id, name } if id == session => Some(name.as_str()),
+                _ => None,
+            });
+            let name = sets
+                .iter()
+                .find(|set| set.id == *session)
+                .map(|set| set.name.as_str())
+                .or(archived)
+                .unwrap_or(MAIN_NAME);
+            Some(name.to_owned())
+        }
+        Job::Process { repo, .. } => {
+            let set = sets
+                .iter()
+                .find(|s| s.visible() && s.members.iter().any(|m| m.path == *repo))
+                .or_else(|| {
+                    let tree = |s: &&Workset| {
+                        s.members
+                            .iter()
+                            .any(|m| m.path == *repo && m.path != m.repo)
+                    };
+                    sets.iter().find(tree)
+                });
+            let name = set.map_or_else(
+                || w.name_of_in(scope, repo).to_owned(),
+                |set| set.name.clone(),
+            );
+            Some(name)
+        }
+        Job::Archive { .. } => None,
     }
 }
 

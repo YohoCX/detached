@@ -251,6 +251,95 @@ everywhere!(what_opens_late_leaves_the_keyboard_to_the_search, |place| {
     me.finds_written("mend");
 });
 
+everywhere!(
+    a_terminal_of_another_mission_stays_in_the_switcher_when_typed,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            past::mission(sb, "api");
+            past::mission(sb, "web");
+        });
+        me.goes_to("api work");
+        me.press("Terminal");
+        me.types(&crate::terminals::says_42("srv"));
+        me.key("enter");
+        me.sees("srv-42");
+        me.press("Search or run a command");
+        me.types("Rename terminal tab");
+        me.key("enter");
+        me.types("deploy");
+        me.key("enter");
+        me.press_tab("deploy");
+        me.goes_to("web work");
+        me.sees_no("srv-42");
+        me.key("secondary-k");
+        me.sees("deploy");
+        me.types("deploy");
+        me.press_line("deploy");
+        me.sees("srv-42");
+        me.press_field("Message");
+        me.key("secondary-k");
+        me.types("deploy");
+        me.press_line("deploy");
+    }
+);
+
+#[test]
+fn search_everywhere_finds_a_setting_when_another_page_title_matches() {
+    let me = &mut Person::at(Place::Here, two);
+    for (query, page, on_page) in [
+        ("log", "Updates", "Command line"),
+        ("agent", "New missions", "Second opinion"),
+    ] {
+        me.taps_shift_twice();
+        me.types(query);
+        me.press_line(page);
+        me.sees(on_page);
+        me.key("escape");
+    }
+}
+
+everywhere!(a_chat_is_found_by_its_words_after_a_restart, |place| {
+    let me = &mut begins_over(place, "Mend it\nfake: say First answer", "{}", |sb, _| {
+        _ = past::mission(sb, "docs")
+    });
+    me.hears("First answer");
+    me.stands_still();
+    me.says("Check the quokka\nfake: say Xylophone");
+    me.hears("Xylophone");
+    me.stands_still();
+    me.says("Wrap up\nfake: say All done");
+    me.hears("All done");
+    me.stands_still();
+    me.goes_to("docs work");
+    me.sees_no("Xylophone");
+    me.sees_no("quokka");
+    if place == Place::OtherMachine {
+        me.starts_anew_there();
+    }
+    me.restarts();
+    me.sees_no("Xylophone");
+    me.key("secondary-k");
+    me.types("quokka");
+    me.comes_to("found by what was asked", |look| {
+        look.things.iter().any(|e| {
+            e.visible() && e.role() == Some(Role::ListBoxOption) && e.label() == Some("Mend it")
+        })
+    });
+    me.key("secondary-a");
+    me.types("xylophone");
+    me.press_line("Mend it");
+    me.hears("Xylophone");
+    if place == Place::OtherMachine {
+        me.is_older_there(Some(1));
+        me.goes_to("docs work");
+        me.key("secondary-k");
+        me.types("xylophone");
+        me.press_line("Mend it");
+        me.hears("Xylophone");
+        me.sees_no("Detached on that machine is older");
+    }
+});
+
 #[test]
 fn late_rows_keep_the_picked_item_under_enter() {
     let first = "First\nfake: say First ready; wait gate; ask";

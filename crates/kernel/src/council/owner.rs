@@ -95,7 +95,12 @@ pub(crate) fn round_mission(
     if let Some(council) = live::find_in(scope, cx, repo, task, run) {
         return Some(council_mission(scope, council.read(cx), cx));
     }
-    let rounds = super::loaded_rounds_in(cx, scope, repo)?;
+    let rounds = super::loaded_rounds_in(cx, scope, repo).or_else(|| {
+        scope
+            .is_local()
+            .then(|| crate::waiting::Waiting::get(cx).rounds(repo, cx))
+            .flatten()
+    })?;
     let state = rounds.records.get(&(task.to_owned(), run.to_owned()))?;
     let mut askers = state.askers.iter();
     let id = askers

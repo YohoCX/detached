@@ -101,7 +101,7 @@ pub(super) fn sync(repo: String, op: SyncOp, scope: &ScopeId, cx: &mut App) -> T
             let result = done.await;
             cx.update(|cx| {
                 invalidate::refs(cx, &scope, &repo);
-                invalidate::fetched(cx, &scope, &repo);
+                invalidate::fetched_family(cx, &scope, &repo);
             });
             result.map(Reply::Synced)
         },
@@ -147,6 +147,7 @@ pub(super) fn edit_worktree(
     let main = info.worktree_of.as_ref().unwrap_or(&info.path);
     let folder = repos.iter().find(|r| &r.path == main).unwrap_or(info);
     let (main, folder) = (main.clone(), folder.folder.clone());
+    let main_repo = main.clone();
     let path = repo.clone();
     let done = Activity::global(cx).update(cx, |a, cx| {
         a.run_op_in(
@@ -182,6 +183,9 @@ pub(super) fn edit_worktree(
                 if let Ok((_, Some(root))) = &result {
                     crate::chat::close_under(&scope, vec![root.clone()], cx);
                     crate::session::history_changed(cx);
+                }
+                if result.is_ok() {
+                    invalidate::process_definitions_changed(cx, &scope, &main_repo);
                 }
                 invalidate::rescan(cx);
             });
@@ -316,5 +320,104 @@ mod tests {
             assert!(Activity::global(cx).read(cx).ops.is_empty());
         });
         host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(other.as_str())));
+    }
+
+    #[gpui::test]
+    fn manual_fetch_and_prune_invalidate_linked_worktrees_in_the_same_family(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::resource::{self, Interest, On, Policy};
+
+        let sb = Sandbox::new();
+        let main = sb.clone_pair("project");
+        let editor = sb.clone_pair("editor");
+        sb.git(&main, &["push", "-q", "origin", "main:topic"]);
+        let tree = sb.path("topic");
+        let tree_arg = tree.display().to_string();
+        sb.git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "--track",
+                "-qb",
+                "topic",
+                &tree_arg,
+                "origin/topic",
+            ],
+        );
+        let main_path = main.display().to_string();
+        sb.state.add_folder(None, main_path.clone()).unwrap();
+
+        sb.git(&editor, &["fetch", "-q"]);
+        sb.git(
+            &editor,
+            &["switch", "-qc", "topic", "--track", "origin/topic"],
+        );
+        sb.commit(&editor, "g", "new\n", "incoming");
+        sb.git(&editor, &["push", "-q", "origin", "topic"]);
+
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+
+        let (scope, wt_path) = cx.read(|cx| {
+            let w = Workspace::get(cx);
+            let wt = w
+                .repos()
+                .iter()
+                .find(|r| r.worktree_of.is_some())
+                .unwrap()
+                .path
+                .clone();
+            (w.scope().clone(), wt)
+        });
+        let make = |cx: &mut App, key: &str, on: On| {
+            let r = resource::named(
+                cx,
+                scope.clone(),
+                key.into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![on],
+                |_, _| Task::ready(Ok(())),
+            );
+            Interest::new(r, cx)
+        };
+        let wt_fetched = cx.update(|cx| make(cx, "wt.fetched", On::Fetched(wt_path.clone())));
+        let wt_refs = cx.update(|cx| make(cx, "wt.refs", On::Refs(wt_path.clone())));
+        wait_until(cx, |cx| {
+            wt_fetched.loaded(cx).is_some()
+                && wt_refs.loaded(cx).is_some()
+                && Repo::get_in(cx, scope.id(), &wt_path)
+                    .and_then(Repo::status)
+                    .is_some()
+        });
+        let fetched_before = cx.read(|cx| wt_fetched.read(cx).loads());
+        let refs_before = cx.read(|cx| wt_refs.read(cx).loads());
+
+        let foreground = cx.foreground_executor().clone();
+        foreground
+            .block_test(cx.read(|cx| scope.sync(cx, main_path.clone(), SyncOp::Fetch)))
+            .unwrap();
+        wait_until(cx, |cx| {
+            wt_fetched.read(cx).loads() > fetched_before
+                && Repo::get_in(cx, scope.id(), &wt_path)
+                    .and_then(Repo::status)
+                    .is_some_and(|s| s.behind == 1)
+        });
+        assert_eq!(
+            cx.read(|cx| wt_refs.read(cx).loads()),
+            refs_before,
+            "fetching main must not reload linked worktree logs via On::Refs"
+        );
+
+        let fetched_before_prune = cx.read(|cx| wt_fetched.read(cx).loads());
+        foreground
+            .block_test(cx.read(|cx| scope.sync(cx, main_path, SyncOp::Prune)))
+            .unwrap();
+        wait_until(cx, |cx| wt_fetched.read(cx).loads() > fetched_before_prune);
     }
 }

@@ -20,11 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
 use crate::blocking;
-use crate::calls::{
-    Call, HostedPty, Machine, Reply, Scope, ScopeId, WriteOutcome, invalid, written,
-};
+use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::pty::{self, Ptys};
-use crate::resource::{self, Input, On, Policy, Resource, When};
+use crate::resource::{self, On, Policy, Resource, When};
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
@@ -620,7 +618,7 @@ pub(crate) fn change(
                         crate::hooks::cancel_plugin(&scope, &id, cx);
                     }
                     sync_schedules(true, cx);
-                    resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+                    crate::invalidate::publish_local(cx, [On::Plugins].into());
                 }
             });
             reply
@@ -1073,7 +1071,7 @@ fn stop_all_schedules(cx: &mut App) -> Vec<oneshot::Receiver<()>> {
 
 /// Links a local dev plugin directly in memory and arms directory watching (for the owner socket).
 pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<Result<Plugin>> {
-    let core = crate::core(cx).clone();
+    let (core, notify) = (crate::core(cx).clone(), scope.clone());
     let run = blocking::run(cx, move || {
         if !dir.is_absolute() {
             return Err(Error::Other("Choose an absolute folder path".into()));
@@ -1090,7 +1088,7 @@ pub fn add_dev_local(cx: &mut App, scope: plugins::Scope, dir: PathBuf) -> Task<
             cx.update(|cx| {
                 sync_dev_dirs(dirs, cx);
                 sync_schedules(true, cx);
-                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+                crate::invalidate::plugin(cx, &notify, On::Plugins);
             });
             Ok(plugin)
         },
@@ -1104,7 +1102,7 @@ pub(crate) fn dev_changed(cx: &mut App, dirs: BTreeSet<String>) {
         if run.await {
             cx.update(|cx| {
                 sync_schedules(true, cx);
-                resource::input(cx, Input::Machine(&Machine::Local, On::Plugins));
+                crate::invalidate::publish_local(cx, [On::Plugins].into());
             });
         }
     })
@@ -1204,11 +1202,7 @@ pub(crate) fn read_secrets(
     scope: plugins::Scope,
     id: &str,
 ) -> Result<Reply> {
-    if let plugins::Scope::Workspace(ws) = &scope
-        && ws != workspace
-    {
-        return Err(invalid());
-    }
+    let scope = within_workspace(workspace, scope)?;
     detached_core::secrets::plugin_names(core, &scope, id).map(Reply::PluginSecrets)
 }
 
@@ -1218,11 +1212,7 @@ pub(crate) fn read_log(
     scope: plugins::Scope,
     id: &str,
 ) -> Result<Reply> {
-    if let plugins::Scope::Workspace(ws) = &scope
-        && ws != workspace
-    {
-        return Err(invalid());
-    }
+    let scope = within_workspace(workspace, scope)?;
     plugins::log::read(core, &scope, id).map(Reply::PluginLog)
 }
 
@@ -1233,17 +1223,25 @@ pub(crate) fn save_secrets(
     vars: Vec<(String, Option<String>)>,
     cx: &mut App,
 ) -> Task<Result<Reply>> {
-    if let plugins::Scope::Workspace(ws) = &scope
-        && ws != workspace
-    {
+    let Ok(scope) = within_workspace(workspace, scope) else {
         return Task::ready(Err(invalid()));
-    }
-    let core = crate::core(cx).clone();
-    let id = id.to_owned();
-    blocking::run(cx, move || {
+    };
+    let (core, id, notify) = (crate::core(cx).clone(), id.to_owned(), scope.clone());
+    let done = blocking::run(cx, move || {
         detached_core::secrets::save_plugin(&core, &scope, &id, &vars)?;
         Ok(Reply::Written)
-    })
+    });
+    crate::spawn_or(
+        cx,
+        || Err(crate::app_closed()),
+        async move |cx| {
+            let reply = done.await;
+            if reply.is_ok() {
+                cx.update(|cx| crate::invalidate::plugin(cx, &notify, On::Plugins));
+            }
+            reply
+        },
+    )
 }
 
 pub(crate) fn test_mcp(

@@ -13,10 +13,12 @@ use crate::resource::Interest;
 use crate::ui_state;
 use crate::workspace::Workspace;
 
-pub(super) type Place = (String, String);
+pub type Place = (String, String);
 pub(crate) type Checkouts = Vec<(RepoInfo, Place)>;
 
 pub(super) struct Checkout {
+    pub(super) scope: ScopeId,
+    pub(super) path_key: String,
     pub(super) info: RepoInfo,
     pub(super) places: Vec<Place>,
     pub(super) owner: String,
@@ -30,7 +32,7 @@ pub(super) struct History {
     pub(super) _update: Subscription,
 }
 
-fn build_entries(repo: &str, rounds: &Rounds, cx: &App) -> Vec<Entry> {
+fn build_entries(scope: &ScopeId, repo: &str, rounds: &Rounds, cx: &App) -> Vec<Entry> {
     let entry = |kind| Entry {
         repo: repo.into(),
         kind,
@@ -38,7 +40,7 @@ fn build_entries(repo: &str, rounds: &Rounds, cx: &App) -> Vec<Entry> {
         worksets: vec![],
     };
     let mut entries = vec![];
-    for (task, round, finding, title, review) in rounds.ready_fixes(repo, cx) {
+    for (task, round, finding, title, review) in rounds.ready_fixes(scope, repo, cx) {
         entries.push(entry(Kind::Fix {
             task: task.into(),
             round: round.into(),
@@ -47,7 +49,7 @@ fn build_entries(repo: &str, rounds: &Rounds, cx: &App) -> Vec<Entry> {
             review,
         }));
     }
-    for (task, round, count, finding) in rounds.owner_findings(repo, cx) {
+    for (task, round, count, finding) in rounds.owner_findings(scope, repo, cx) {
         if !ui_state::has(SEEN_COUNCILS, &council_seen_key(repo, task, round), cx) {
             entries.push(entry(Kind::Council {
                 task: task.into(),
@@ -62,16 +64,26 @@ fn build_entries(repo: &str, rounds: &Rounds, cx: &App) -> Vec<Entry> {
 
 impl Waiting {
     pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
-        let owner = &self.repos.get(repo)?.owner;
+        let owner = &self.checkout(repo)?.owner;
         let loaded = self.histories.get(owner)?.rounds.loaded(cx)?;
         loaded.value.as_ref().filter(|_| loaded.error.is_none())
     }
 
     pub(super) fn rebuild(&mut self, repo: &str, cx: &mut Context<Self>) {
-        let Some(owner) = self.repos.get(repo).map(|c| c.owner.clone()) else {
+        let Some((key, owner)) = self
+            .repos
+            .get(repo)
+            .map(|c| (repo.to_owned(), c.owner.clone()))
+            .or_else(|| {
+                self.repos
+                    .iter()
+                    .find(|(_, c)| c.path_key == repo)
+                    .map(|(k, c)| (k.clone(), c.owner.clone()))
+            })
+        else {
             return;
         };
-        if self.rebuild_checkout(repo, &owner, cx) {
+        if self.rebuild_checkout(&key, &owner, cx) {
             cx.notify();
         }
     }
@@ -93,13 +105,16 @@ impl Waiting {
     }
 
     fn rebuild_checkout(&mut self, repo: &str, owner: &str, cx: &App) -> bool {
+        let Some(scope) = self.repos.get(repo).map(|c| c.scope.clone()) else {
+            return false;
+        };
         let entries = self
             .histories
             .get(owner)
             .and_then(|h| h.rounds.loaded(cx))
             .filter(|r| r.error.is_none())
             .and_then(|r| r.value.as_ref())
-            .map_or_else(Vec::new, |r| build_entries(repo, r, cx));
+            .map_or_else(Vec::new, |r| build_entries(&scope, repo, r, cx));
         let Some(checkout) = self.repos.get_mut(repo) else {
             return false;
         };
@@ -138,8 +153,42 @@ pub(crate) fn checkouts(workspace: &str, list: &RepoList, sets: &[Workset]) -> C
     all
 }
 
+type RepoPlaces = BTreeMap<String, (RepoInfo, Vec<Place>)>;
+
+fn collect_owners(
+    repos: &mut RepoPlaces,
+    cx: &App,
+) -> (
+    BTreeMap<String, (ScopeId, RepoInfo)>,
+    HashMap<String, String>,
+) {
+    let mut owners = BTreeMap::<String, (ScopeId, RepoInfo)>::new();
+    let mut repo_owners = HashMap::<String, String>::new();
+    let w = Workspace::get(cx);
+    for (repo, (info, places)) in repos.iter_mut() {
+        places.sort();
+        places.dedup();
+        let scope = ScopeId::local(places[0].0.clone());
+        let raw = info.worktree_of.as_deref().unwrap_or(repo.as_str());
+        let owner = w.path_key_in(&scope, raw).to_owned();
+        repo_owners.insert(repo.clone(), owner.clone());
+        if info.worktree_of.is_none()
+            && let BTreeEntry::Vacant(slot) = owners.entry(owner)
+        {
+            slot.insert((scope, info.clone()));
+        }
+    }
+    for (repo, (info, places)) in repos.iter() {
+        let owner = repo_owners[repo].clone();
+        if let BTreeEntry::Vacant(slot) = owners.entry(owner) {
+            slot.insert((ScopeId::local(places[0].0.clone()), info.clone()));
+        }
+    }
+    (owners, repo_owners)
+}
+
 pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
-    let mut repos = BTreeMap::<String, (RepoInfo, Vec<Place>)>::new();
+    let mut repos = RepoPlaces::new();
     for (info, place) in all {
         repos
             .entry(info.path.clone())
@@ -148,31 +197,7 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
             .push(place);
     }
     Waiting::global(cx).update(cx, |index, cx| {
-        let mut owners = BTreeMap::<String, (ScopeId, RepoInfo)>::new();
-        let mut repo_owners = HashMap::<String, String>::new();
-        {
-            let w = Workspace::get(cx);
-            for (repo, (info, places)) in &mut repos {
-                places.sort();
-                places.dedup();
-                let scope = ScopeId::local(places[0].0.clone());
-                let raw = info.worktree_of.as_deref().unwrap_or(repo.as_str());
-                let owner = w.path_key_in(&scope, raw).to_owned();
-                repo_owners.insert(repo.clone(), owner.clone());
-                if info.worktree_of.is_none()
-                    && let BTreeEntry::Vacant(slot) = owners.entry(owner)
-                {
-                    slot.insert((scope, info.clone()));
-                }
-            }
-            for (repo, (info, places)) in &repos {
-                let owner = repo_owners[repo].clone();
-                if let BTreeEntry::Vacant(slot) = owners.entry(owner) {
-                    let scope = ScopeId::local(places[0].0.clone());
-                    slot.insert((scope, info.clone()));
-                }
-            }
-        }
+        let (owners, mut repo_owners) = collect_owners(&mut repos, cx);
         let before_repos = index.repos.len();
         index.repos.retain(|repo, _| repos.contains_key(repo));
         let before_histories = index.histories.len();
@@ -212,11 +237,25 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
         }
         for (repo, (info, places)) in repos {
             let owner = repo_owners.remove(&repo).unwrap();
+            let scope = index
+                .repos
+                .get(&repo)
+                .filter(|c| places.iter().any(|(ws, _)| ws == &c.scope.workspace))
+                .map_or_else(|| ScopeId::local(places[0].0.clone()), |c| c.scope.clone());
+            let path_key = Workspace::get(cx).path_key_in(&scope, &repo).to_owned();
             if let Some(checkout) = index.repos.get_mut(&repo) {
-                let owner_changed = checkout.owner != owner;
-                changed |= checkout.places != places || owner_changed;
-                (checkout.info, checkout.places, checkout.owner) = (info, places, owner);
-                if owner_changed {
+                let recheck = checkout.owner != owner
+                    || checkout.scope != scope
+                    || checkout.path_key != path_key;
+                changed |= checkout.places != places || recheck;
+                (
+                    checkout.scope,
+                    checkout.path_key,
+                    checkout.info,
+                    checkout.places,
+                    checkout.owner,
+                ) = (scope, path_key, info, places, owner);
+                if recheck {
                     index.rebuild(&repo, cx);
                 }
                 continue;
@@ -224,6 +263,8 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
             index.repos.insert(
                 repo.clone(),
                 Checkout {
+                    scope,
+                    path_key,
                     info,
                     places,
                     owner,

@@ -369,13 +369,13 @@ fn turn_on(host: Option<&HostView>) -> Button {
 }
 
 fn again(host: &HostView) -> Button {
-    let remote = host.remote.clone();
+    let id = host.id.clone();
     let lost = matches!(host.state, LinkState::Refused(_));
     match lost {
         true => button("machine.again", "Connect again")
             .on_click(|_, window, cx| remote::open_connect(window, cx)),
         false => {
-            button("machine.again", "Try now").on_click(move |_, _, cx| remote.read(cx).retry())
+            button("machine.again", "Try now").on_click(move |_, _, cx| remote::retry_host(&id, cx))
         }
     }
 }

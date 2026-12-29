@@ -914,3 +914,48 @@ fn a_plan_that_ran_at_the_update_stops_in_the_list_and_its_lead_hears_of_it(
     m.until(2, TaskState::Done, cx);
     assert!(m.has("w.txt"));
 }
+
+#[gpui::test]
+fn landing_a_task_into_local_main_refreshes_the_main_repository(cx: &mut TestAppContext) {
+    let m = mission("true", cx);
+    tasks::Goes::Main.set(&m.f.core, m.f.repo.clone()).unwrap();
+    assert_eq!(
+        tasks::Goes::of(
+            &m.f.core.get_settings(),
+            (&*m.owner.0, Path::new(&m.f.repo))
+        ),
+        tasks::Goes::Main
+    );
+    let before = cx
+        .read(|cx| {
+            crate::repo::Repo::get(cx, &m.f.repo)
+                .and_then(crate::repo::Repo::status)
+                .and_then(|s| s.head.clone())
+        })
+        .unwrap();
+
+    m.track(
+        json!({"items": [item("Land", "a.txt", "write a.txt a; commit a; report-step Landed")]}),
+        cx,
+    );
+    m.until(1, TaskState::Done, cx);
+    m.idle(cx);
+
+    let head = out(
+        &m.f.core.env(),
+        Path::new(&m.f.repo),
+        &["rev-parse", "HEAD"],
+        Git::Read,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    assert_ne!(head, before);
+    assert!(Path::new(&m.f.repo).join("a.txt").exists());
+    wait_until(cx, |cx| {
+        crate::repo::Repo::get(cx, &m.f.repo)
+            .and_then(crate::repo::Repo::status)
+            .and_then(|s| s.head.as_deref())
+            == Some(head.as_str())
+    });
+}

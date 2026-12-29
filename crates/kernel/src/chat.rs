@@ -713,11 +713,12 @@ fn name_mission(ws: &str, id: &str, prompt: &str, cx: &mut App) {
     let (core, ws) = (crate::core(cx).clone(), ws.to_owned());
     let (id, prompt) = (id.to_owned(), prompt.to_owned());
     let named = crate::blocking::run(cx, move || {
-        detached_core::sessions::name_by_prompt(&core, &ws, &id, &prompt)
+        detached_core::sessions::name_by_prompt(&core, &ws, &id, &prompt)?;
+        detached_core::sessions::get(&core, &ws, &id)
     });
     crate::spawn(cx, async move |cx| {
-        if named.await.is_ok() {
-            cx.update(|cx| crate::workset::publish(&scope, None, cx));
+        if let Ok(set) = named.await {
+            cx.update(|cx| crate::workset::publish(&scope, Some(&set), cx));
         }
     })
     .detach();

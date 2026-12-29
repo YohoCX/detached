@@ -367,12 +367,7 @@ async fn run_matches(
                 crate::activity::background(text, cx);
             });
         }
-        cx.update(|cx| match &plugin.scope {
-            plugins::Scope::Global => invalidate::publish_local(cx, On::PluginLog),
-            plugins::Scope::Workspace(ws) => {
-                invalidate::publish(cx, &ScopeId::local(ws.clone()), [On::PluginLog].into())
-            }
-        });
+        cx.update(|cx| invalidate::plugin(cx, &plugin.scope, On::PluginLog));
     }
 }
 

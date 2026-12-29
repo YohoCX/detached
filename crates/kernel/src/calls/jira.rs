@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use detached_core::error::Result;
 use detached_core::jira::{self, JiraAccount, JiraAccountInput, JiraAvatar};
@@ -211,10 +211,10 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
         JiraEdit::Transition { key, to, .. } => Some((key.clone(), to.clone())),
         _ => None,
     };
-    let invalidations: Vec<On> = match &edit {
-        JiraEdit::SaveAccount(_) | JiraEdit::RemoveAccount(_) => vec![On::Jira],
-        JiraEdit::Transition { key, .. } => vec![On::JiraIssue(key.clone())],
-        JiraEdit::RememberMrTransition { .. } => vec![],
+    let invalidations: BTreeSet<On> = match &edit {
+        JiraEdit::SaveAccount(_) | JiraEdit::RemoveAccount(_) => [On::Jira].into(),
+        JiraEdit::Transition { key, .. } => [On::JiraIssue(key.clone())].into(),
+        JiraEdit::RememberMrTransition { .. } => BTreeSet::new(),
     };
     let done = blocking::run(cx, move || {
         let ws = (!workspace.is_empty()).then_some(workspace.as_str());
@@ -254,9 +254,7 @@ pub(super) fn edit(edit: JiraEdit, scope: &ScopeId, cx: &mut App) -> Task<Result
                     let (ws, account) = (&scope.workspace, account.as_deref());
                     crate::hooks::issue_transitioned(ws, &key, &to, account, cx);
                 }
-                if !invalidations.is_empty() {
-                    invalidate::publish(cx, &scope, invalidations.into_iter().collect());
-                }
+                invalidate::publish_local(cx, invalidations);
             });
             Ok(reply)
         },

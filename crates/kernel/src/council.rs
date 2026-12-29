@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -75,10 +75,12 @@ pub struct Check {
 impl Rounds {
     pub(crate) fn ready_fixes<'a>(
         &'a self,
+        scope: &'a ScopeId,
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
         let w = Workspace::get(cx);
+        let want = w.path_key_in(scope, repo);
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -92,8 +94,10 @@ impl Rounds {
                                 let state = self.records.get(&(task.clone(), round.clone()))?;
                                 let fix = state.fixes.get(finding)?;
                                 let subject = &state.started.as_ref()?.subject;
-                                let here = w.path_key(&subject.repo) == w.path_key(repo);
-                                if fix.merged || fix.discarded || !here {
+                                if fix.merged
+                                    || fix.discarded
+                                    || w.path_key_in(scope, &subject.repo) != want
+                                {
                                     return None;
                                 }
                                 let status = entry.fixing.get(&(round.clone(), finding.into()))?;
@@ -131,11 +135,12 @@ impl Rounds {
     /// Open findings of the last round of each finished Council that the person started.
     pub(crate) fn owner_findings<'a>(
         &'a self,
+        scope: &'a ScopeId,
         repo: &'a str,
         cx: &'a App,
     ) -> impl Iterator<Item = (&'a str, &'a str, usize, &'a str)> + 'a {
         let w = Workspace::get(cx);
-        let want = w.path_key(repo);
+        let want = w.path_key_in(scope, repo);
         self.tasks.iter().filter_map(move |(task, entry)| {
             let track = entry.track.as_ref().filter(|t| !t.running)?;
             let round = track.rounds.last()?;
@@ -143,7 +148,7 @@ impl Rounds {
             let started = state.started.as_ref()?;
             if !state.askers.is_empty()
                 || started.ask.is_some()
-                || w.path_key(&started.subject.repo) != want
+                || w.path_key_in(scope, &started.subject.repo) != want
             {
                 return None;
             }
@@ -419,30 +424,33 @@ pub fn refresh(cx: &mut App, repo: &str) {
 }
 
 fn refresh_in(cx: &mut App, scope: &ScopeId, repo: &str) {
-    let (key, main) = {
-        let w = Workspace::get(cx);
-        (
-            w.path_key_in(scope, repo).to_owned(),
-            w.main_repo_in(scope, repo).to_owned(),
-        )
-    };
     let hist = history_repo(cx, scope, repo);
-    live::history_changed(cx, scope, &key);
-    if hist != key {
-        live::history_changed(cx, scope, &hist);
-    }
+    let main = Workspace::get(cx).main_repo_in(scope, repo).to_owned();
+    let mut scopes = HashSet::from([scope.clone()]);
     if scope.is_local() {
-        let machine = &crate::calls::Machine::Local;
-        resource::input(
-            cx,
-            Input::Machine(machine, On::CouncilHistory(hist.clone())),
-        );
-        if main != hist {
-            resource::input(cx, Input::Machine(machine, On::CouncilHistory(main)));
+        let waiting = crate::waiting::Waiting::get(cx);
+        for path in [repo, hist.as_str(), main.as_str()] {
+            scopes.extend(
+                waiting
+                    .workspaces_of(scope, path, cx)
+                    .into_iter()
+                    .map(ScopeId::local),
+            );
         }
-    } else {
-        let inputs = BTreeSet::from([On::CouncilHistory(hist)]);
-        resource::input(cx, Input::Scoped(scope, &inputs));
+    }
+    for scope in scopes {
+        let path = Workspace::get(cx).path_key_in(&scope, repo).to_owned();
+        let paths = BTreeSet::from([
+            path,
+            history_repo(cx, &scope, repo),
+            hist.clone(),
+            main.clone(),
+        ]);
+        for path in &paths {
+            live::history_changed(cx, &scope, path);
+        }
+        let inputs = paths.into_iter().map(On::CouncilHistory).collect();
+        resource::input(cx, Input::Scoped(&scope, &inputs));
     }
 }
 

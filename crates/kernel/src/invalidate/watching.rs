@@ -124,6 +124,7 @@ impl Watched {
 pub(super) struct Watch {
     watcher: Arc<Watcher>,
     pub(super) applied: Option<Watched>,
+    pub(super) refresh: bool,
     pub(super) rearm: bool,
     busy: bool,
     errors: HashSet<String>,
@@ -155,6 +156,7 @@ pub fn watch(cx: &mut App) {
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
+        refresh: false,
         rearm: false,
         busy: false,
         errors: HashSet::new(),
@@ -173,7 +175,10 @@ pub fn watch(cx: &mut App) {
 /// Whether the watcher watches the workspace as it is now.
 pub fn watching(cx: &App) -> bool {
     cx.try_global::<Watch>().is_some_and(|watch| {
-        !watch.busy && !watch.rearm && watch.applied.as_ref() == Some(&Watched::new(cx))
+        !watch.busy
+            && !watch.refresh
+            && !watch.rearm
+            && watch.applied.as_ref() == Some(&Watched::new(cx))
     })
 }
 
@@ -185,16 +190,18 @@ pub(super) fn follow(cx: &mut App) {
     }
     if watch.applied.is_none() && want == Watched::default() {
         watch.applied = Some(want);
+        watch.refresh = false;
         watch.rearm = false;
         watches_ready(cx);
         return;
     }
-    if !watch.rearm && watch.applied.as_ref() == Some(&want) {
+    if !watch.refresh && !watch.rearm && watch.applied.as_ref() == Some(&want) {
         watches_ready(cx);
         return;
     }
+    let rearm = std::mem::take(&mut watch.rearm);
+    watch.refresh = false;
     watch.busy = true;
-    watch.rearm = false;
     let watcher = watch.watcher.clone();
     let armed = super::status_seq(cx);
     let repos: Vec<_> = want.repos.values().cloned().collect();
@@ -202,7 +209,11 @@ pub(super) fn follow(cx: &mut App) {
     let files = want.files.keys().cloned().collect();
     let dirs = want.dirs.clone();
     let set = blocking::run(cx, move || {
-        watcher.set_all(&repos, &paths, &files, &dirs);
+        if rearm {
+            watcher.rearm(&repos, &paths, &files, &dirs);
+        } else {
+            watcher.set_all(&repos, &paths, &files, &dirs);
+        }
         watcher.skipped()
     });
     crate::spawn(cx, async move |cx| {
