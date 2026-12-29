@@ -431,6 +431,7 @@ everywhere!(
         me.press("Search or run a command");
         me.types("auth token");
         me.sees("Auth Token Rotation");
+        me.sees("Enter to open · Alt+Enter to attach to chat");
         me.key("alt-enter");
         me.sees("File 1 · Auth Token Rotation.md");
     }

@@ -173,6 +173,47 @@ pub fn git_common_dir(env: &Env, repo: &Path) -> Result<PathBuf> {
     ))
 }
 
+/// `root` followed by the main checkout and linked worktrees sharing its git common dir.
+pub(crate) fn checkouts(env: &Env, root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_path_buf()];
+    let Ok(common) = git_common_dir(env, root) else {
+        return roots;
+    };
+    let key = |p: &Path| crate::os::canonical(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut seen = std::collections::HashSet::from([key(root)]);
+    let mut add = |p: PathBuf| {
+        if p.join(".git").exists() {
+            let p = key(&p);
+            if seen.insert(p.clone()) {
+                roots.push(p);
+            }
+        }
+    };
+    if common.file_name() == Some(std::ffi::OsStr::new(".git"))
+        && let Some(main) = common.parent()
+    {
+        add(main.to_path_buf());
+    }
+    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
+        let mut trees: Vec<_> = entries
+            .flatten()
+            .filter_map(|e| {
+                let text = std::fs::read_to_string(e.path().join("gitdir")).ok()?;
+                let target = text.trim();
+                if target.is_empty() {
+                    return None;
+                }
+                e.path().join(target).parent().map(Path::to_path_buf)
+            })
+            .collect();
+        trees.sort();
+        for wt in trees {
+            add(wt);
+        }
+    }
+    roots
+}
+
 /// What Git said besides the counters it draws for `--progress`.
 fn without_counters(stderr: &str) -> String {
     const COUNTERS: [&str; 8] = [
