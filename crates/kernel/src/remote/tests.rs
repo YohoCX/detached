@@ -83,6 +83,7 @@ fn snapshot(status: &str, revision: u64, repo: &str) -> Snapshot {
             }],
             aliases: HashMap::new(),
             sessions: Vec::new(),
+            missing_excluded: Default::default(),
         }
         .into(),
         statuses: Arc::new([(repo.into(), Err(status.into()))].into()),

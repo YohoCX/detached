@@ -469,3 +469,21 @@ fn quitting_while_installing_asks_and_an_undone_update_is_told_at_start() {
     drop(held);
     me.sees("Download");
 }
+
+#[test]
+fn restarting_for_an_update_names_paired_machines_to_update_first() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    let _served = installed(me);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.press("Download");
+    me.sees("Detached 9.9.9 is ready and installs on Restart now.");
+    me.press("Restart now");
+    me.sees("Update Home first");
+    me.press("Not now");
+    me.press("Back");
+    me.sees("Version 9.9.9 is ready");
+    me.press("Restart");
+    me.sees("Update Home first");
+    me.press("Cancel");
+}

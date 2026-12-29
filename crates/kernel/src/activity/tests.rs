@@ -434,3 +434,32 @@ fn the_same_failure_stands_once(cx: &mut TestAppContext) {
         assert_eq!(counts, [2, 1]);
     });
 }
+
+#[gpui::test]
+fn notice_text_and_log_include_conflicted_files(cx: &mut TestAppContext) {
+    let (_dir, activity) = boot(cx);
+    let notice = Notice {
+        level: Level::Error,
+        title: "Checked out spike, your changes did not apply cleanly".into(),
+        body: Some("1 file has conflicts\nConflicts:".into()),
+        files: vec!["README.md".into(), "src/lib.rs".into()],
+        ..Notice::default()
+    };
+    assert_eq!(
+        notice.text(None),
+        "Checked out spike, your changes did not apply cleanly\n\
+         1 file has conflicts\nConflicts:\nREADME.md\nsrc/lib.rs"
+    );
+    activity.update(cx, |a, cx| {
+        a.notify_with_details(notice, Some("CONFLICT in README.md".into()), cx);
+    });
+    activity.read_with(cx, |a, _| {
+        assert_eq!(a.log.len(), 1);
+        assert_eq!(
+            a.log[0].text,
+            "Checked out spike, your changes did not apply cleanly\n\
+             1 file has conflicts\nConflicts:\nREADME.md\nsrc/lib.rs\n\
+             CONFLICT in README.md"
+        );
+    });
+}

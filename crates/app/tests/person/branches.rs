@@ -151,6 +151,13 @@ everywhere!(what_is_in_the_way_of_a_checkout_is_put_aside, |place| {
     me.sees("1 file has conflicts");
     me.press("Copy");
     me.has_copied("Stash kept: detached: main -> spike");
+    me.has_copied("Conflicts:\nREADME.md");
+    me.press("Dismiss");
+    me.opens_settings("General", "Updates");
+    me.press("Open the log");
+    me.press("Checked out spike, your changes did not apply cleanly");
+    me.press("Copy");
+    me.has_copied("Conflicts:\nREADME.md");
     assert!(git(me, &["stash", "list"]).contains("detached: main -> spike"));
 });
 

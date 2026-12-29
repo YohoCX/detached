@@ -489,6 +489,15 @@ pub(crate) fn checks_changed(cx: &mut App) {
 pub struct RepoList {
     pub(crate) repos: Vec<RepoInfo>,
     pub(crate) aliases: HashMap<String, String>,
+    pub(crate) missing_excluded: HashSet<String>,
+}
+
+fn missing_excluded(w: &detached_core::settings::Workspace) -> HashSet<String> {
+    w.excluded_repos
+        .iter()
+        .filter(|p| !Path::new(p).join(".git").exists())
+        .cloned()
+        .collect()
 }
 
 impl RepoList {
@@ -502,7 +511,25 @@ impl RepoList {
                 (real != r.path).then(|| (r.path.clone(), real))
             })
             .collect();
-        Self { repos, aliases }
+        Self {
+            repos,
+            aliases,
+            missing_excluded: HashSet::new(),
+        }
+    }
+
+    pub fn for_workspace(core: &AppState, id: &str, repos: Vec<RepoInfo>) -> Self {
+        let missing_excluded = core
+            .get_settings()
+            .workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .map(missing_excluded)
+            .unwrap_or_default();
+        Self {
+            missing_excluded,
+            ..Self::new(repos)
+        }
     }
 }
 
@@ -583,7 +610,10 @@ fn find(core: &AppState, asked: Vec<Asked>) -> (Listed, waiting::Checkouts) {
     for w in &all {
         let (repos, trees) = core.list_repos_with_linked(&w.id);
         linked.extend(trees);
-        lists.push(RepoList::new(repos));
+        lists.push(RepoList {
+            missing_excluded: missing_excluded(w),
+            ..RepoList::new(repos)
+        });
     }
     let inputs: Vec<(&str, &[RepoInfo])> = all
         .iter()

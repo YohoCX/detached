@@ -118,8 +118,9 @@ pub struct Markdown {
     /// A long text's pieces still to show, last first, and the length shown so far.
     rest: Vec<String>,
     fed: usize,
-    /// A line to scroll to once it is laid out, and the block it was put at last.
+    /// A line or heading to scroll to once laid out, and the block it was put at last.
     sought: Option<u32>,
+    sought_heading: Option<String>,
     placed: usize,
     preparing: Option<Task<()>>,
     pending: Option<SharedString>,
@@ -161,6 +162,7 @@ impl Markdown {
             rest: vec![],
             fed: 0,
             sought: None,
+            sought_heading: None,
             placed: 0,
             preparing: None,
             pending: None,
@@ -256,6 +258,11 @@ impl Markdown {
                 offset_in_item: px(0.),
             });
         }
+        if let Some(id) = self.sought_heading.clone()
+            && (self.scroll_heading(&id, cx) || self.rest.is_empty())
+        {
+            self.sought_heading = None;
+        }
         if let Some(piece) = self.rest.pop() {
             self.fed += piece.len();
             self.state.update(cx, |s, cx| s.push_str(&piece, cx));
@@ -264,6 +271,7 @@ impl Markdown {
 
     /// Brings what is written at `line`, counted from 1, to the top.
     pub fn show_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        self.sought_heading = None;
         self.sought = Some(line);
         cx.notify();
     }
@@ -401,24 +409,44 @@ impl Markdown {
         }
     }
 
-    fn go_to(&self, anchor: &str, cx: &mut App) {
+    fn go_to(&mut self, anchor: &str, cx: &mut Context<Self>) {
         let id = percent_decode(anchor);
-        let id = String::from_utf8_lossy(&id);
+        let id = String::from_utf8_lossy(&id).into_owned();
+        self.sought = None;
+        self.sought_heading = None;
+        if !self.scroll_heading(&id, cx) && (self.preparing.is_some() || !self.rest.is_empty()) {
+            self.sought_heading = Some(id);
+            cx.notify();
+        }
+    }
+
+    fn scroll_heading(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let mut found = None;
         self.state.update(cx, |s, cx| {
             let text = s.rendered_text();
-            let Some((block, range)) = heading(text.source(), &id) else {
+            let Some((block, range)) = heading(text.source(), id) else {
                 return;
             };
+            let count = block_lines(text.source()).len();
+            let list = s.list_state();
+            if list.item_count() != count {
+                list.reset(count);
+            }
             // Puts the heading at the top; `reveal_range` alone scrolls only until it is seen.
-            s.list_state().scroll_to(ListOffset {
+            list.scroll_to(ListOffset {
                 item_ix: block,
                 offset_in_item: px(0.),
             });
             if let Some(range) = text.range_for_source(range) {
                 s.reveal_range(range, cx).ok();
             }
+            found = Some(block);
             cx.notify();
         });
+        if let Some(block) = found {
+            self.placed = block;
+        }
+        found.is_some()
     }
 
     /// Those loaded; it asks for the others.

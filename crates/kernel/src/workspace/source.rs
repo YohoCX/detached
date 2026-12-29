@@ -22,6 +22,7 @@ pub(super) struct Source {
     pub(super) repos: Vec<RepoInfo>,
     pub(super) entities: HashMap<String, Held>,
     pub(super) aliases: HashMap<String, String>,
+    pub(super) missing_excluded: HashSet<String>,
     pub(super) sessions: Vec<Workset>,
     pub(super) pending_session: Option<String>,
     pub(super) session_problems: HashSet<PathBuf>,
@@ -40,6 +41,7 @@ impl Source {
             repos: vec![],
             entities: HashMap::new(),
             aliases: HashMap::new(),
+            missing_excluded: HashSet::new(),
             sessions: vec![],
             pending_session: None,
             session_problems: HashSet::new(),
@@ -127,6 +129,7 @@ impl Source {
     ) -> Option<Event> {
         self.aliases.retain(|path, _| self.held.contains_key(path));
         self.aliases.extend(list.aliases);
+        self.missing_excluded = list.missing_excluded;
         let previous = self.session.clone();
         let mut how = Event::SessionChanged;
         if let Some(sessions) = sessions {

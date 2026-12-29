@@ -125,4 +125,14 @@ To look at: `Hold::Checking` stays blocked while a pipeline runs until the forge
 - Moved `Question`/`Choice` to `crates/core/src/backend/ask.rs`; suppressed `DragFile`/Reveal on historical refs; added
   `GotoLine` to `Loose`.
 - `Activity::cancel_in` reports `Refused`/`Unknown` via `say`; `sync_actions` deduplicates Fetch by repo family.
+- `Markdown::go_to` queues `#heading` anchors (`sought_heading`) until progressive `feed()` loads them.
+- Clicking another queued message while one is edited (`chat/view/queue.rs`) saves the open edit first, then opens it.
+- Greyed `"Second tool under this one"` (`dock/panes.rs::split_blocked`) with `"there are two already"` at two halves.
+- `DiffView::open_goto` targets `State::default_side()` (`Side::Old` on deleted files) and notifies on missing lines.
+- Guarded `"Open in browser"` and `o` on `!web_url.is_empty()`, refocused board on `Clear`, added `"Earlier columns"`.
+- `remove_folder` and `relocate_repo` prune uncovered exclusions; `RepoList`/`Listing` track missing excluded paths on
+  disk so removed rows show `"Not on disk"` and `"Forget"` instead of `"Put back"`.
+- Deleted files grey `"Edit"` (`"The file is deleted"`) and hide Reveal in `files::changed_menu` and `Pane::head`.
+- `inbox::awaited` reads `Messages::in_scope` and `inbox::capture`/`View::patch` mirror active council asker ids.
 To look at: `today/repositories.rs` still lists main checkouts only.
+To look at: An excluded repo deleted from disk updates to "Not on disk" on rescan, since excluded dirs are unwatched.
