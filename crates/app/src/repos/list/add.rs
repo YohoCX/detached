@@ -22,7 +22,7 @@ use kit::patterns::{list_row, setting, sheet};
 use kit::tokens::space;
 
 use super::Repositories;
-use crate::repos::{repository, select_workspace};
+use crate::repos::{ready_workspace, repository, select_workspace};
 use crate::util::{MANY, folder_name, fuzzy};
 
 const FIND: &str = "Find a repository";
@@ -209,19 +209,20 @@ impl Add {
             false => WorkspaceEdit::AddFolder(folder),
         };
         let mut scope = self.scope.clone();
+        let old = scope.id().clone();
         let left = self.left.clone();
         let added = scope.edit_workspace(cx, edit);
         self.busy = true;
         let this = cx.weak_entity();
         // Not the window's own task: the first folder makes a workspace, and pages are built anew.
         crate::spawn_window(window, cx, async move |cx| {
+            let mut created = None;
             let done = async {
                 if let Some(id) = added.await? {
-                    if scope.id().is_local() {
-                        scope = Scope::local(id);
-                    } else {
-                        _ = cx.update(|_, cx| select_workspace(&scope, id, cx));
+                    if let Ok(ready) = cx.update(|_, cx| ready_workspace(&scope, id.clone(), cx)) {
+                        scope = ready.await?;
                     }
+                    created = Some(id);
                 }
                 for path in left {
                     let left = WorkspaceEdit::ExcludeRepo(path);
@@ -232,7 +233,16 @@ impl Add {
                 detached_core::error::Result::Ok(())
             };
             match done.await {
-                Ok(()) => _ = this.update(cx, |this, cx| this.finish(cx)),
+                Ok(()) => {
+                    _ = this.update(cx, |this, cx| this.finish(cx));
+                    if let Some(id) = created {
+                        _ = cx.update(|_, cx| {
+                            if Workspace::get(cx).scope().id() == &old {
+                                select_workspace(&scope, id, cx);
+                            }
+                        });
+                    }
+                }
                 Err(e) => crate::tell(&this, cx, e.to_string(), Self::fail),
             }
         })
@@ -244,25 +254,53 @@ impl Add {
         let url = Self::written(&self.link, cx);
         let parent = Self::written(&self.parent, cx);
         let path = clone_path(&url, &parent);
-        let done = (self.scope).edit_workspace(cx, WorkspaceEdit::Clone { url, parent });
+        let scope = self.scope.clone();
+        let old = scope.id().clone();
+        let done = scope.edit_workspace(cx, WorkspaceEdit::Clone { url, parent });
         self.fault = None;
         self.busy = true;
         let handle = window.window_handle();
         kernel::spawn_entity(cx, async move |this, cx| {
-            let done = done.await;
-            if matches!(done, Err(Error::Cancelled)) {
-                _ = this.update(cx, |this, cx| {
-                    this.busy = false;
-                    cx.notify();
+            let id = match done.await {
+                Ok(id) => id,
+                Err(Error::Cancelled) => {
+                    _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let why = format!("Could not clone {}: {e}", folder_name(&path));
+                    return crate::tell(&this, cx, why, |this, _, cx| {
+                        this.fail(&e.to_string(), cx)
+                    });
+                }
+            };
+            let ready = match id {
+                Some(id) => {
+                    let ready = cx.update(|cx| ready_workspace(&scope, id.clone(), cx));
+                    match ready.await {
+                        Ok(next) => Some((next, id)),
+                        Err(e) => {
+                            let why = format!("Could not clone {}: {e}", folder_name(&path));
+                            return crate::tell(&this, cx, why, |this, _, cx| {
+                                this.fail(&e.to_string(), cx)
+                            });
+                        }
+                    }
+                }
+                None => None,
+            };
+            let asked = this.update(cx, |this, cx| this.finish(cx)).unwrap_or(false);
+            if let Some((next, id)) = ready {
+                _ = handle.update(cx, |_, _, cx| {
+                    if Workspace::get(cx).scope().id() == &old {
+                        select_workspace(&next, id, cx);
+                    }
                 });
-                return;
             }
-            if let Err(e) = done {
-                let why = format!("Could not clone {}: {e}", folder_name(&path));
-                return crate::tell(&this, cx, why, |this, _, cx| this.fail(&e.to_string(), cx));
-            }
-            let asked = this.update(cx, |this, cx| this.finish(cx));
-            if asked.unwrap_or(false) {
+            if asked {
                 _ = handle.update(cx, |_, window, cx| repository::open(&path, window, cx));
             }
         })

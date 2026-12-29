@@ -5,9 +5,10 @@ use std::fs;
 use detached_core::git::worktree::RECIPE;
 use detached_core::store::{Kind, RepoStore};
 use detached_core::{api, sessions};
+use kernel::workspace::Workspace;
 
 use crate::common::{self, mission::topic};
-use crate::hand::{HOME, Person, everywhere, own};
+use crate::hand::{HOME, Person, Place, everywhere, own};
 use crate::work::{WORK, begins_to};
 
 everywhere!(only_worktrees_that_can_go_are_counted, |place| {
@@ -293,3 +294,53 @@ everywhere!(an_orphan_worktree_that_is_merged_is_removed, |place| {
     me.sees_no("merged and clean");
     assert!(!tree.exists());
 });
+
+#[test]
+fn failed_worktree_recovery_in_another_workspace_tells_instead_of_popping_over_it() {
+    let mut of = None;
+    let mut other_id = String::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        let topic = topic(sb, &["api"]);
+        let recipe = b"install = \"exit 1\"\n";
+        let files = [(std::path::PathBuf::new(), recipe.to_vec())].into();
+        let store = RepoStore::open(&sb.state, &topic.repos[0]).unwrap();
+        store
+            .write(&sb.state, Kind::Recipes, RECIPE, &files)
+            .unwrap();
+        fs::remove_dir_all(&topic.trees[0]).unwrap();
+        let web = sb.clone_pair("web");
+        other_id = api::save_workspace(&sb.state, "Other".into(), None).unwrap();
+        api::add_folder(&sb.state, Some(other_id.clone()), web.display().to_string()).unwrap();
+        of = Some(topic);
+    });
+    let default_id = of.unwrap().ws;
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.sees("api: worktree removed");
+    let held = me.work_waits();
+    me.press("Make it again");
+    me.key("secondary-o");
+    me.press_line("Other");
+    common::wait_until(&mut me.cx, |cx| {
+        Workspace::get(cx).id() == Some(other_id.as_str())
+    });
+    drop(held);
+    me.sees("Could not make worktrees for Retry payments");
+    let look = me.stands_still();
+    assert_eq!(
+        look.buttons("Archive the mission"),
+        0,
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.buttons("Retry install"), 0, "{}", look.describe());
+    me.key("secondary-o");
+    me.press_line("Default");
+    common::wait_until(&mut me.cx, |cx| {
+        Workspace::get(cx).id() == Some(default_id.as_str())
+    });
+    me.goes_to("Retry payments");
+    me.sees("api: install incomplete");
+    me.sees("Repair…");
+    assert_eq!(me.stands_still().buttons("Archive the mission"), 0);
+}

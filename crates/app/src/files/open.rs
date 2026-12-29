@@ -141,7 +141,9 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
                 for mut target in targets.into_iter().take(first) {
                     cx.update(|cx| {
                         let w = workspace.read(cx).view(cx);
-                        if !from_os && here(w) != clicked {
+                        let stayed = here(w) == clicked
+                            || (clicked.0.workspace.is_empty() && w.scope_id() == &scopes[0]);
+                        if !from_os && !stayed {
                             return;
                         }
                         let id = scopes.iter().find(|id| holds(id, &target, cx));

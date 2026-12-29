@@ -708,22 +708,28 @@ pub(super) fn acts(set: &Workset, spot: Spot, shell: WeakEntity<Shell>, cx: &App
         .iter()
         .any(|m| broken(m) || m.stage != Stage::Ready)
     {
+        let scope = Workspace::get(cx).scope().clone();
         let gone = set.members.iter().filter(|m| m.state.is_gone());
         let gone: Vec<_> = gone.map(|m| m.repo.clone()).collect();
         if !gone.is_empty() {
-            let id = set.id.clone();
+            let (scope, id) = (scope.clone(), set.id.clone());
             acts = acts.item(
                 item("drop", "Drop the missing repositories")
                     .grey(off)
                     .on_click(move |_, cx| {
-                        sessions::provision::drop_members_now(id.clone(), gone.clone(), cx);
+                        sessions::provision::drop_members_now(
+                            scope.clone(),
+                            id.clone(),
+                            gone.clone(),
+                            cx,
+                        );
                     }),
             );
         }
         let set = set.clone();
         acts = acts.item(item("details", "Worktree details…").grey(off).on_click(
             move |window, cx| {
-                sessions::provision::recover(set.clone(), window, cx);
+                sessions::provision::recover(scope.clone(), set.clone(), window, cx);
             },
         ));
     }

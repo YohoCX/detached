@@ -8,7 +8,7 @@ use detached_core::types::RepoInfo;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, IntoElement, Render, Task, WeakEntity, Window,
 };
-use kernel::activity::Activity;
+use kernel::activity::{Activity, Level, Notice, ToastAction};
 use kernel::calls::{EditSession, RunWorkset, Scope, ScopeId, WorksetRun};
 use kernel::own::{owned, set_own};
 use kernel::workset::Change;
@@ -31,8 +31,10 @@ impl Render for Sheets {
             let sheet = sheet.read(cx);
             *id == here || sheet.busy || sheet.dialog.is_some()
         });
-        let sheet = self.0.entry(here);
-        sheet.or_insert_with(|| Sheet::new(window, cx)).clone()
+        let sheet = self.0.entry(here.clone());
+        sheet
+            .or_insert_with(|| Sheet::new(here, window, cx))
+            .clone()
     }
 }
 
@@ -43,7 +45,7 @@ pub fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 impl Sheet {
-    fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
+    fn new(owner: ScopeId, window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             let branch = cx.new(|cx| FieldState::new(window, cx));
             cx.subscribe(&branch, |s: &mut Sheet, _, e: &FieldEvent, cx| {
@@ -59,6 +61,7 @@ impl Sheet {
             })
             .detach();
             Sheet {
+                owner,
                 branch,
                 dialog: None,
                 loading: None,
@@ -80,7 +83,7 @@ fn sheet(of: &ScopeId, window: &mut Window, cx: &mut App) -> Option<Entity<Sheet
     if let Some(sheet) = sheets.read(cx).0.get(of) {
         return Some(sheet.clone());
     }
-    let sheet = Sheet::new(window, cx);
+    let sheet = Sheet::new(of.clone(), window, cx);
     sheets.update(cx, |all, _| all.0.insert(of.clone(), sheet.clone()));
     Some(sheet)
 }
@@ -182,8 +185,15 @@ fn form(set: Workset, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn manage(scope: Scope, set: Workset, mode: Manage, window: &mut Window, cx: &mut App) {
-    if let Some(sheet) = sheet(scope.id(), window, cx) {
+fn manage(
+    at: &ScopeId,
+    scope: Scope,
+    set: Workset,
+    mode: Manage,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(sheet) = sheet(at, window, cx) {
         sheet.update(cx, |s, cx| {
             if s.busy {
                 return;
@@ -206,17 +216,16 @@ pub(super) fn ask_to_stop(
     cx: &mut App,
 ) {
     let of = scope.id().clone();
-    manage(scope, set, Manage::Archive, window, cx);
+    manage(&of, scope, set, Manage::Archive, window, cx);
     if let Some(sheet) = sheet(&of, window, cx) {
         sheet.update(cx, |s, _| s.error = Some(why));
     }
 }
 
-pub(crate) fn drop_members_now(id: String, repos: Vec<String>, cx: &mut App) {
+pub(crate) fn drop_members_now(scope: Scope, id: String, repos: Vec<String>, cx: &mut App) {
     if repos.is_empty() {
         return;
     }
-    let scope = Workspace::get(cx).scope().clone();
     kernel::spawn(cx, async move |cx| {
         for repo in repos {
             let task = cx.update(|cx| {
@@ -242,9 +251,9 @@ pub fn resume(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
         .members
         .iter()
         .any(|m| m.stage != Stage::Pending && !m.state.usable());
-    let of = scope.id().clone();
-    manage(scope, set, Manage::Resume(recreate), window, cx);
-    if !recreate && let Some(sheet) = sheet(&of, window, cx) {
+    let at = Workspace::get(cx).scope().id().clone();
+    manage(&at, scope, set, Manage::Resume(recreate), window, cx);
+    if !recreate && let Some(sheet) = sheet(&at, window, cx) {
         sheet.update(cx, |s, cx| s.commit_manage(window, cx));
     }
 }
@@ -270,12 +279,10 @@ pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window,
                 set,
                 error: Some(e),
                 ..
-            }) => {
-                if Workspace::get(cx).scope().id() != scope.id() {
-                    kernel::activity::say(e, true, cx);
-                }
-                recover_in(scope, set, window, cx);
-            }
+            }) => match Workspace::get(cx).scope().id() == scope.id() {
+                true => recover(scope, set, window, cx),
+                false => tell_trees(&set.name, Some(e), cx),
+            },
             Ok(_) => {}
             Err(e) => kernel::activity::say(e.to_string(), true, cx),
         });
@@ -283,11 +290,11 @@ pub(crate) fn make_again(set: &Workset, repos: Vec<String>, window: &mut Window,
     .detach();
 }
 
-pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
-    recover_in(Workspace::get(cx).scope().clone(), set, window, cx);
-}
-
-fn recover_in(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
+pub(crate) fn recover(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
+    if Workspace::get(cx).scope().id() != scope.id() {
+        let body = set.members.iter().find_map(|m| m.error.clone());
+        return tell_trees(&set.name, body, cx);
+    }
     if let Some(sheet) = sheet(scope.id(), window, cx) {
         sheet.update(cx, |s, cx| {
             if !s.busy {
@@ -299,6 +306,16 @@ fn recover_in(scope: Scope, set: Workset, window: &mut Window, cx: &mut App) {
             }
         });
     }
+}
+
+fn tell_trees(name: &str, body: Option<String>, cx: &mut App) {
+    let notice = Notice {
+        level: Level::Error,
+        title: format!("Could not make worktrees for {name}"),
+        body,
+        ..Notice::default()
+    };
+    kernel::activity::notify(notice, cx);
 }
 
 enum Dialog {
@@ -355,6 +372,7 @@ struct Management {
 }
 
 struct Sheet {
+    owner: ScopeId,
     branch: Entity<FieldState>,
     dialog: Option<Dialog>,
     loading: Option<Task<()>>,
@@ -370,13 +388,7 @@ struct Sheet {
 
 impl Sheet {
     fn in_scope(&self, cx: &App) -> bool {
-        let scope = match &self.dialog {
-            Some(Dialog::Form(form)) => &form.scope,
-            Some(Dialog::Manage(m)) => &m.scope,
-            Some(Dialog::Result(scope, ..)) => scope,
-            None => return true,
-        };
-        scope.id() == Workspace::get(cx).scope().id()
+        self.owner == *Workspace::get(cx).scope().id()
     }
 
     fn preview(&mut self, cx: &mut Context<Self>) {
@@ -520,7 +532,7 @@ impl Sheet {
                 }
                 None => {
                     self.close(cx);
-                    archive_now(set, window, cx);
+                    archive_now(scope, set, window, cx);
                 }
             },
         }
@@ -542,20 +554,13 @@ impl Sheet {
         let task = scope.edit_session(cx, edit);
         crate::spawn_entity_in(window, cx, async move |this, cx| {
             let result = task.await;
-            _ = this.update_in(cx, |s, window, cx| {
+            _ = this.update_in(cx, |s, _, cx| {
                 s.busy = false;
                 match result {
                     Ok(Some(set)) => {
                         s.close(cx);
-                        if Workspace::get(cx).scope().id() != scope.id() {
-                            if resume {
-                                let place = scope.id().clone();
-                                crate::repos::open_place(place, Some(set.id), window, cx);
-                            }
-                            return;
-                        }
                         if resume {
-                            resumed(&scope, &set, cx);
+                            finish_resume(&scope, &set, cx);
                         }
                     }
                     Ok(None) => s.close(cx),
@@ -624,9 +629,7 @@ impl Sheet {
                 }
                 if reopening && set.archived.is_none() {
                     s.close(cx);
-                    if Workspace::get(cx).scope().id() == scope.id() {
-                        resumed(&scope, &set, cx);
-                    }
+                    finish_resume(&scope, &set, cx);
                     return;
                 }
                 match &s.dialog {
@@ -721,8 +724,22 @@ fn valid(f: &Form) -> bool {
             .all(|r| r.adopt || matches!(r.preview, Some(Ok(_))))
 }
 
-fn resumed(scope: &Scope, set: &Workset, cx: &mut App) {
-    select(scope, &set.id, cx);
+fn finish_resume(scope: &Scope, set: &Workset, cx: &mut App) {
+    if Workspace::get(cx).scope().id() == scope.id() {
+        select(scope, &set.id, cx);
+    } else {
+        let open = ToastAction::Place {
+            scope: scope.id().clone(),
+            session: Some(set.id.clone()),
+        };
+        let notice = Notice {
+            title: format!("{} is back", set.name),
+            action: Some(("Open".into(), open)),
+            duration_ms: Some(10_000),
+            ..Notice::default()
+        };
+        kernel::activity::notify(notice, cx);
+    }
 }
 
 fn select(scope: &Scope, id: &str, cx: &mut App) {
