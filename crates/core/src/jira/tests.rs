@@ -1222,3 +1222,53 @@ fn an_address_out_of_the_browser_names_the_site_of_the_cloud() {
         assert_eq!(flavor_of(address, ""), flavor, "{address}");
     }
 }
+
+#[test]
+fn caches_project_sources_and_cloud_410_without_caching_errors() {
+    let sb = Sandbox::new();
+    let forge = Forge::start().unwrap();
+    let mut seed = detached_forge_fake::JiraSeed::sample();
+    seed.cloud_search_jql_only = true;
+    forge.seed_jira(seed);
+    let cloud = save_cloud(&sb, &forge, "wrong-token");
+    let dc = save_dc(&sb, &forge, "jira-dc-token");
+    let cloud_src = crate::tracker::TrackerSource::Jira {
+        account_id: cloud.id.clone(),
+    };
+    let dc_src = crate::tracker::TrackerSource::Jira {
+        account_id: dc.id.clone(),
+    };
+    let ws_id = sb.state.save_workspace("Work".into(), None).unwrap();
+
+    // Failed project fetches must not be cached as empty.
+    let map = crate::tracker::project_sources(&sb.state, Some(&ws_id));
+    assert_eq!(map.get("DET"), Some(&dc_src));
+
+    sb.state.tokens.set(&cloud.id, "jira-cloud-token").unwrap();
+    let map = crate::tracker::project_sources(&sb.state, Some(&ws_id));
+    assert_eq!(map.get("DET"), Some(&cloud_src));
+
+    let count = |path: &str| {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == path)
+            .count()
+    };
+    let cloud_before = count("/jira-cloud/rest/api/3/project");
+    let dc_before = count("/jira-dc/rest/api/2/project");
+    let _ = crate::tracker::project_sources(&sb.state, Some(&ws_id));
+    let _ = crate::tracker::source_for_project(&sb.state, Some(&ws_id), None, "OPS").unwrap();
+    let ops = crate::tracker::source_for_key(&sb.state, Some(&ws_id), None, "OPS-1").unwrap();
+    assert_eq!(ops.source, cloud_src);
+    assert_eq!(count("/jira-cloud/rest/api/3/issue/OPS-1"), 0);
+    let _ = crate::tracker::get_issue(&sb.state, Some(&ws_id), None, "DET-101").unwrap();
+    assert_eq!(count("/jira-cloud/rest/api/3/project"), cloud_before);
+    assert_eq!(count("/jira-dc/rest/api/2/project"), dc_before);
+
+    let p1 = search(&sb.state, Some(&cloud.id), "", 0, 1, None).unwrap();
+    let p2 = search(&sb.state, Some(&cloud.id), "", 0, 1, None).unwrap();
+    assert_eq!((p1.issues.len(), p2.issues.len()), (1, 1));
+    assert_eq!(count("/jira-cloud/rest/api/3/search"), 1);
+    assert_eq!(count("/jira-cloud/rest/api/3/search/jql"), 2);
+}

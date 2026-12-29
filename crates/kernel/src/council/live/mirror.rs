@@ -277,7 +277,11 @@ impl Patch {
             });
         }
         if !self.history.is_empty() {
-            let inputs = self.history.into_iter().map(On::CouncilHistory).collect();
+            let inputs = self
+                .history
+                .into_iter()
+                .map(|repo| On::CouncilHistory(super::super::history_repo(cx, scope, &repo)))
+                .collect();
             resource::input(cx, Input::Scoped(scope, &inputs));
         }
         true

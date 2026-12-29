@@ -479,7 +479,7 @@ impl Session {
             wake_counted: false,
             changed,
             changes: Some(changes),
-            _watch: vec![],
+            _watch: None,
             _held: None,
             _tasks: vec![],
             _model_check: None,
@@ -625,18 +625,15 @@ impl Session {
                 (room, workspace, plugin_skills),
             );
             let started = started.map(|mut s| {
-                s.watch = s
-                    .access
-                    .trees
-                    .iter()
-                    .filter_map(|tree| {
-                        let changed = changed.clone();
-                        trust::watch(Path::new(&tree.path), spec.provider.trust, move || {
-                            let _ = changed.unbounded_send(());
-                        })
-                        .ok()
-                    })
-                    .collect();
+                let trees: Vec<&Path> = s.access.trees.iter().map(|t| Path::new(&t.path)).collect();
+                if !trees.is_empty() {
+                    let watch = trust::watch_all(&trees, spec.provider.trust, move || {
+                        let _ = changed.unbounded_send(());
+                    });
+                    if let Ok(watch) = watch {
+                        s.watch = Some(watch);
+                    }
+                }
                 s
             });
             let _ = tx.unbounded_send(Box::new(move |cx| {

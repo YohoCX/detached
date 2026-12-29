@@ -819,50 +819,46 @@ fn sync_schedules(force: bool, cx: &mut App) {
 
 fn collect_schedules(core: &AppState, active_ws: &str) -> HashMap<ScheduleKey, DesiredSchedule> {
     let settings = core.get_settings();
-    let mut out = HashMap::new();
-    let mut global_plugins = Vec::new();
+    let has_dev = !plugins::dev_dirs(core).is_empty();
+    let has = |ws: Option<&str>| has_dev || plugins::has_enabled(&settings, ws);
+    let cwd = |w: &detached_core::settings::Workspace| {
+        w.folders.first().map(PathBuf::from).filter(|p| p.is_dir())
+    };
     let default_cwd = settings
         .workspaces
         .iter()
         .find(|w| w.id == active_ws)
         .or_else(|| settings.workspaces.first())
-        .and_then(|w| w.folders.first())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir());
-
+        .and_then(cwd);
+    let mut out = HashMap::new();
+    let mut global = HashMap::new();
     if settings.workspaces.is_empty() {
-        if let Ok(all) = plugins::list(core, None) {
-            global_plugins = all;
+        if has(None)
+            && let Ok(all) = plugins::list(core, None)
+        {
+            for p in all.into_iter().filter(|p| p.state == State::On) {
+                add_schedules(&mut out, p, default_cwd.clone());
+            }
         }
-    } else {
-        for ws in &settings.workspaces {
-            let Ok(all) = plugins::list(core, Some(&ws.id)) else {
-                continue;
-            };
-            let ws_cwd = ws.folders.first().map(PathBuf::from).filter(|p| p.is_dir());
-            for p in all {
-                match &p.scope {
-                    plugins::Scope::Global
-                        if !p.shadowed
-                            && !global_plugins
-                                .iter()
-                                .any(|g: &Plugin| g.manifest.id == p.manifest.id) =>
-                    {
-                        global_plugins.push(p);
-                    }
-                    plugins::Scope::Workspace(_) if p.state == State::On => {
-                        add_schedules(&mut out, p, ws_cwd.clone());
-                    }
-                    _ => {}
+        return out;
+    }
+    for ws in settings.workspaces.iter().filter(|w| has(Some(&w.id))) {
+        let Ok(all) = plugins::list(core, Some(&ws.id)) else {
+            continue;
+        };
+        let ws_cwd = cwd(ws);
+        for p in all.into_iter().filter(|p| p.state == State::On) {
+            match &p.scope {
+                plugins::Scope::Global if !p.shadowed => {
+                    global.entry(p.manifest.id.clone()).or_insert(p);
                 }
+                plugins::Scope::Workspace(_) => add_schedules(&mut out, p, ws_cwd.clone()),
+                _ => {}
             }
         }
     }
-
-    for p in global_plugins {
-        if p.state == State::On {
-            add_schedules(&mut out, p, default_cwd.clone());
-        }
+    for p in global.into_values() {
+        add_schedules(&mut out, p, default_cwd.clone());
     }
     out
 }

@@ -1,10 +1,15 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
+use crate::capped::CapMap;
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::runner::{Cred, Kind, Opts, Output, out, run};
-use crate::git::{arg, locked};
+use crate::git::{arg, git_common_dir, git_dir, locked};
 use crate::state::{AppState, Cancel};
+
+static LFS_TREES: LazyLock<Mutex<CapMap<(PathBuf, String), bool, 512>>> =
+    LazyLock::new(Default::default);
 
 /// `(remote, url)` pairs for fetch and push URLs, without repeats.
 pub fn remotes(env: &Env, repo: &Path) -> Result<Vec<(String, String)>> {
@@ -38,17 +43,97 @@ pub fn lfs_cred(state: &AppState, repo: &Path, target: &str) -> Result<Option<Cr
     }
 }
 
+fn is_hex_oid(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn read_ref(common: &Path, name: &str, depth: u8) -> Option<String> {
+    if depth == 0
+        || name.is_empty()
+        || name.starts_with('/')
+        || name.contains("..")
+        || name.contains('\\')
+    {
+        return None;
+    }
+    if let Ok(text) = std::fs::read_to_string(common.join(name)) {
+        let trimmed = text.trim();
+        if let Some(target) = trimmed.strip_prefix("ref:") {
+            return read_ref(common, target.trim(), depth - 1);
+        }
+        return is_hex_oid(trimmed).then(|| trimmed.to_owned());
+    }
+    let packed = std::fs::read_to_string(common.join("packed-refs")).ok()?;
+    for line in packed.lines() {
+        if line.starts_with('#') || line.starts_with('^') {
+            continue;
+        }
+        let Some((oid, refname)) = line.split_once(' ') else {
+            continue;
+        };
+        if refname.trim() == name && is_hex_oid(oid) {
+            return Some(oid.to_owned());
+        }
+    }
+    None
+}
+
+fn resolve_oid(git: &Path, common: &Path, rev: &str) -> Option<String> {
+    if is_hex_oid(rev) {
+        return Some(rev.to_owned());
+    }
+    if rev == "HEAD" {
+        let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+        let trimmed = head.trim();
+        if let Some(target) = trimmed.strip_prefix("ref:") {
+            return read_ref(common, target.trim(), 4);
+        }
+        return is_hex_oid(trimmed).then(|| trimmed.to_owned());
+    }
+    if rev.is_empty()
+        || rev.starts_with('/')
+        || rev.contains(['^', '~', ':', '@', ' ', '\\'])
+        || rev.contains("..")
+    {
+        return None;
+    }
+    if rev.starts_with("refs/") {
+        return read_ref(common, rev, 4);
+    }
+    for prefix in ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] {
+        if let Some(oid) = read_ref(common, &format!("{prefix}{rev}"), 4) {
+            return Some(oid);
+        }
+    }
+    read_ref(common, &format!("refs/remotes/{rev}/HEAD"), 4)
+}
+
 pub fn lfs_in_play(env: &Env, repo: &Path, target: &str) -> Result<bool> {
-    let attrs = out(
-        env,
-        repo,
-        &["rev-parse", "--git-path", "info/attributes"],
-        Kind::Read,
-    )?;
-    if std::fs::read_to_string(repo.join(attrs.trim())).is_ok_and(|s| s.contains("filter=lfs")) {
+    let common = git_common_dir(env, repo)?;
+    if std::fs::read_to_string(common.join("info/attributes"))
+        .is_ok_and(|s| s.contains("filter=lfs"))
+    {
         return Ok(true);
     }
-    for rev in ["HEAD", target] {
+    let git = git_dir(env, repo).ok();
+    let revs: &[&str] = if target == "HEAD" {
+        &["HEAD"]
+    } else {
+        &["HEAD", target]
+    };
+    for &rev in revs {
+        let oid = git.as_deref().and_then(|g| resolve_oid(g, &common, rev));
+        if let Some(ref oid) = oid
+            && let Some(&found) = LFS_TREES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(common.clone(), oid.clone()))
+        {
+            if found {
+                return Ok(true);
+            }
+            continue;
+        }
         let args = [
             "grep",
             "-q",
@@ -57,7 +142,14 @@ pub fn lfs_in_play(env: &Env, repo: &Path, target: &str) -> Result<bool> {
             "--",
             ":(glob)**/.gitattributes",
         ];
-        if run(env, repo, &args, Kind::Read, Opts::default())?.code == 0 {
+        let found = run(env, repo, &args, Kind::Read, Opts::default())?.code == 0;
+        if let Some(oid) = oid {
+            LFS_TREES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((common.clone(), oid), found);
+        }
+        if found {
             return Ok(true);
         }
     }

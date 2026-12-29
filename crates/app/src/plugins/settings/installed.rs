@@ -190,6 +190,10 @@ impl Page {
         let warning = (!matches!(p.state, State::Broken(_)))
             .then(|| p.manifest.tracker_warning())
             .flatten();
+        let theme_note = (!matches!(p.state, State::Broken(_))
+            && p.scope != Scope::Global
+            && !p.manifest.themes.is_empty())
+        .then_some("Its themes show when it is installed for every workspace");
         let (line, tone) = state(p, update);
         let title = plugin_title(p);
         let look = (p.state == State::Consent).then(|| {
@@ -236,6 +240,9 @@ impl Page {
             .when_some(switch, Setting::control)
             .when_some(warning, |r, msg| {
                 r.under(said(id("warning"), msg, Tone::Waits))
+            })
+            .when_some(theme_note, |r, msg| {
+                r.under(said(id("theme_scope"), msg, Tone::Dim))
             })
             .when(open, |r| r.under(self.details(p, &id, cx)))
             .when_some(self.update.as_ref(), |r, (scope, of, view)| {

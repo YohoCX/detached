@@ -588,6 +588,80 @@ fn lines_are_counted_before_the_first_commit() {
 }
 
 #[test]
+fn file_reads_and_diffs_avoid_repeated_lfs_and_conflict_checks() {
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    sb.commit(&work, "a.txt", "one\n", "add a");
+    sb.commit(&work, "b.txt", "two\n", "add b");
+    fs::write(work.join("a.txt"), "one edited\n").unwrap();
+    fs::write(work.join("b.txt"), "two staged\n").unwrap();
+    sb.git(&work, &["add", "b.txt"]);
+
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+
+    let d1 = file_diff(
+        &sb.state,
+        &work,
+        "a.txt",
+        None,
+        &Side::Head,
+        &Side::Worktree,
+    )
+    .unwrap();
+    assert_eq!(
+        (text(d1.left), text(d1.right)),
+        ("one\n".into(), "one edited\n".into())
+    );
+    let d2 = file_diff(&sb.state, &work, "b.txt", None, &Side::Head, &Side::Index).unwrap();
+    assert_eq!(
+        (text(d2.left), text(d2.right)),
+        ("two\n".into(), "two staged\n".into())
+    );
+    assert_eq!(
+        text(content(&sb.state, &work, &Side::Worktree, "a.txt").unwrap()),
+        "one edited\n"
+    );
+
+    let ran: Vec<String> = fs::read_to_string(&trace)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+        .collect();
+    let all = ran.join("\n");
+    let count = |needle: &str| ran.iter().filter(|c| c.contains(needle)).count();
+    assert_eq!(count("git rev-parse"), 0, "rev-parse runs:\n{all}");
+    assert!(count("git grep") <= 1, "grep runs:\n{all}");
+    assert!(count("ls-files -u") <= 1, "ls-files -u runs:\n{all}");
+
+    sb.commit(&work, ".gitattributes", "*.bin filter=lfs\n", "lfs");
+    assert!(crate::git::remotes::lfs_in_play(&sb.state.env(), &work, "HEAD").unwrap());
+
+    sb.git(&work, &["switch", "-qc", "conflict-side"]);
+    sb.commit(&work, "a.txt", "side\n", "side");
+    sb.git(&work, &["switch", "-q", "main"]);
+    sb.commit(&work, "a.txt", "main\n", "main");
+    let env = sb.state.env();
+    run(
+        &env,
+        &work,
+        &["merge", "conflict-side"],
+        Kind::Write,
+        Opts::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        content(&sb.state, &work, &Side::Worktree, "a.txt").unwrap(),
+        Content::Conflicted { deleted: false, .. }
+    ));
+}
+
+#[test]
 fn a_rev_against_the_worktree_includes_untracked_and_conflicted_files() {
     let sb = Sandbox::new();
     let work = sb.clone_pair("work");

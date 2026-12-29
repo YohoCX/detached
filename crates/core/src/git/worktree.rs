@@ -54,7 +54,7 @@ pub struct Recipe {
     pub(crate) provider: Option<plugins::Plugin>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Linked {
     pub path: PathBuf,
     pub head: String,

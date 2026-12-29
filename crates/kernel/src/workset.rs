@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use detached_core::api::SessionBase;
 use detached_core::sessions::{Beginning, Member, Overlap, Planned, Workset};
-use gpui::{App, AsyncApp, Entity, Global};
+use gpui::{App, AsyncApp, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
@@ -27,7 +27,7 @@ fn overlap_targets(
     cx: &App,
     scope: &ScopeId,
     session: &str,
-) -> (BTreeSet<String>, BTreeSet<String>) {
+) -> (BTreeSet<String>, BTreeSet<String>, bool) {
     let w = Workspace::get(cx);
     let Some(current) = w
         .sessions_in(scope)
@@ -51,6 +51,7 @@ fn overlap_targets(
     if repo_keys.is_empty() {
         return Default::default();
     }
+    let mut has_peers = false;
     let mut add_peers = |other_scope: &ScopeId, other: &Workset| {
         if other.id == session || !other.visible() {
             return;
@@ -61,6 +62,7 @@ fn overlap_targets(
             .filter(|m| m.claims_path() && m.state.usable())
         {
             if repo_keys.contains(w.path_key_in(other_scope, &m.repo)) {
+                has_peers = true;
                 checkouts.insert(m.path.clone());
             }
         }
@@ -68,12 +70,12 @@ fn overlap_targets(
     for (other_scope, other) in w.sessions_on(scope) {
         add_peers(other_scope, other);
     }
-    (repos, checkouts)
+    (repos, checkouts, has_peers)
 }
 
 pub fn overlaps(cx: &mut App, session: &str) -> Entity<Resource<Vec<Overlap>>> {
     let scope = Workspace::get(cx).scope().clone();
-    let (repos, checkouts) = overlap_targets(cx, scope.id(), session);
+    let (repos, checkouts, has_peers) = overlap_targets(cx, scope.id(), session);
     let mut key = format!("session-overlaps\0{session}");
     for path in &checkouts {
         key.push('\0');
@@ -82,15 +84,20 @@ pub fn overlaps(cx: &mut App, session: &str) -> Entity<Resource<Vec<Overlap>>> {
     if let Some(existing) = resource::find_named(cx, scope.id(), &key) {
         return existing;
     }
-    let on = checkouts
-        .into_iter()
-        .flat_map(|p| [On::Status, On::Head, On::Refs, On::Fetched].map(|on| on(p.clone())))
-        .chain(
-            repos
-                .into_iter()
-                .flat_map(|p| [On::Refs, On::Fetched, On::Head].map(|on| on(p.clone()))),
-        )
-        .collect();
+    let solo_local = scope.id().is_local() && !has_peers;
+    let on = if solo_local {
+        vec![]
+    } else {
+        checkouts
+            .into_iter()
+            .flat_map(|p| [On::Status, On::Head, On::Refs, On::Fetched].map(|on| on(p.clone())))
+            .chain(
+                repos
+                    .into_iter()
+                    .flat_map(|p| [On::Refs, On::Fetched, On::Head].map(|on| on(p.clone()))),
+            )
+            .collect()
+    };
     let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));
     let session = session.to_owned();
     resource::named_for_view(
@@ -103,6 +110,9 @@ pub fn overlaps(cx: &mut App, session: &str) -> Entity<Resource<Vec<Overlap>>> {
         },
         on,
         move |scope, cx| {
+            if solo_local {
+                return Task::ready(Ok(vec![]));
+            }
             let repos = Workspace::get(cx)
                 .sessions_in(scope.id())
                 .iter()

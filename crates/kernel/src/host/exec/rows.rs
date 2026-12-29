@@ -337,14 +337,10 @@ pub(super) const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let source = n.row().get("_source").and_then(|v| {
             serde_json::from_value::<detached_core::tracker::TrackerSource>(v.clone()).ok()
         });
-        let (_, detail) = detached_core::tracker::get_issue(core, ws, source.as_ref(), key)
+        let transitions = detached_core::tracker::transitions(core, ws, source.as_ref(), key)
             .map_err(|e| e.to_string())?;
         Ok(Out::Rows(
-            detail
-                .transitions
-                .iter()
-                .map(tracker_transition_row)
-                .collect(),
+            transitions.iter().map(tracker_transition_row).collect(),
         ))
     }),
     ("TrackerComment", "id", |_, n, _| {

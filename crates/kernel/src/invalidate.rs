@@ -1,7 +1,6 @@
 //! The one place that decides what is stale: a job's end or a write, the rescan, window activation,
 //! time and the watcher.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::path::Path;
@@ -13,8 +12,7 @@ use detached_core::state::AppState;
 use detached_core::types::RepoInfo;
 use futures::StreamExt;
 use futures::channel::oneshot;
-use gpui::{App, AppContext, BorrowAppContext, Entity, EntityId, Global, Subscription, Task};
-use serde::{Deserialize, Serialize};
+use gpui::{App, BorrowAppContext, Global, Subscription, Task};
 
 use crate::activity::{Activity, OpEnded};
 use crate::blocking;
@@ -24,7 +22,14 @@ use crate::resource::{self, Input, On};
 use crate::waiting;
 use crate::workspace::{self, Asked, Found, Listed, Workspace};
 
+mod interests;
 mod watching;
+#[cfg(test)]
+pub(crate) use interests::hold;
+use interests::interests;
+pub(crate) use interests::{
+    Interests, WatchPath, WatchSet, held_watches, hold_for, set_watches, watch_client,
+};
 use watching::{Watch, follow, watched};
 pub use watching::{watch, watch_dir, watching};
 
@@ -50,6 +55,17 @@ pub(crate) fn bump_status(cx: &mut App, scope: &ScopeId, path: &str) -> u64 {
     let seq = loading.seq;
     loading.latest.insert((scope.clone(), path.into()), seq);
     seq
+}
+
+pub(super) fn status_seq(cx: &App) -> u64 {
+    cx.try_global::<Loading>().map_or(0, |l| l.seq)
+}
+
+pub(super) fn status_started_since(cx: &App, scope: &ScopeId, path: &str, since: u64) -> bool {
+    cx.try_global::<Loading>().is_some_and(|l| {
+        let key = (scope.clone(), path.to_owned());
+        l.waiters.contains_key(&key) || l.latest.get(&key).is_some_and(|&s| s > since)
+    })
 }
 
 pub(crate) fn accept_status(cx: &mut App, scope: &ScopeId, path: &str, seq: u64) -> bool {
@@ -94,6 +110,8 @@ enum Which {
 struct Rescan {
     running: bool,
     again: bool,
+    next_status: u64,
+    statuses: Vec<(u64, Task<()>)>,
     /// What the next pass loads.
     which: Which,
     /// Bumped by each list a settings change applies, so a listing begun before it is dropped.
@@ -514,22 +532,36 @@ fn pass(cx: &mut App, which: Which) {
             let (found, checkouts) = cx
                 .update(|cx| blocking::run(cx, move || find(&core, asked)))
                 .await;
-            let repos = cx.update(|cx| {
-                if cx.global::<Rescan>().listed == listed {
+            let again = cx.update(|cx| {
+                let repos = if cx.global::<Rescan>().listed == listed {
                     workspace::listed(found, cx);
                     waiting::set_checkouts(cx, checkouts);
                     if cx.has_global::<Watch>() {
                         follow(cx);
                     }
+                    old_statuses(cx, which)
+                } else {
+                    let r = cx.global_mut::<Rescan>();
+                    r.which = r.which.max(which);
+                    Vec::new()
+                };
+                if !repos.is_empty() {
+                    let r = cx.global_mut::<Rescan>();
+                    r.next_status += 1;
+                    let id = r.next_status;
+                    let task = crate::spawn(cx, async move |cx| {
+                        futures::stream::iter(repos)
+                            .map(|(scope, repo)| cx.update(|cx| status_in(cx, &scope, &repo)))
+                            .buffer_unordered(8)
+                            .collect::<Vec<()>>()
+                            .await;
+                        cx.update(|cx| {
+                            let r = cx.global_mut::<Rescan>();
+                            r.statuses.retain(|(k, _)| *k != id);
+                        });
+                    });
+                    cx.global_mut::<Rescan>().statuses.push((id, task));
                 }
-                old_statuses(cx, which)
-            });
-            futures::stream::iter(repos)
-                .map(|(scope, repo)| cx.update(|cx| status_in(cx, &scope, &repo)))
-                .buffer_unordered(8)
-                .collect::<Vec<()>>()
-                .await;
-            let again = cx.update(|cx| {
                 let r = cx.global_mut::<Rescan>();
                 r.running = r.again;
                 r.again
@@ -546,11 +578,30 @@ fn pass(cx: &mut App, which: Which) {
 fn find(core: &AppState, asked: Vec<Asked>) -> (Listed, waiting::Checkouts) {
     _ = api::assign_ids(core);
     let all = api::get_settings(core).workspaces;
+    let mut lists = Vec::with_capacity(all.len());
+    let mut linked = detached_core::sessions::LinkedTrees::new();
+    for w in &all {
+        let (repos, trees) = core.list_repos_with_linked(&w.id);
+        linked.extend(trees);
+        lists.push(RepoList::new(repos));
+    }
+    let inputs: Vec<(&str, &[RepoInfo])> = all
+        .iter()
+        .zip(&lists)
+        .map(|(w, list)| (w.id.as_str(), list.repos.as_slice()))
+        .collect();
+    let per_ws = match detached_core::sessions::list_all(core, &inputs, &linked) {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = e.to_string();
+            (0..all.len())
+                .map(|_| Err(detached_core::error::Error::Other(msg.clone())))
+                .collect()
+        }
+    };
     let mut checkouts = Vec::new();
     let mut workspaces = Vec::new();
-    for w in &all {
-        let list = RepoList::new(api::list_repos(core, &w.id));
-        let sessions = detached_core::sessions::list_for(core, &w.id, &list.repos);
+    for ((w, list), sessions) in all.iter().zip(lists).zip(per_ws) {
         let sets = sessions.as_ref().map_or(&[][..], |s| &s.sets);
         checkouts.extend(waiting::checkouts(&w.id, &list, sets));
         let sessions = sessions.map_err(|error| FileProblem {
@@ -647,13 +698,16 @@ pub fn listed(cx: &mut App, ws: Option<String>, list: RepoList) {
 
 /// A switch: a listing already on its way is for the workspace left, so it is dropped.
 pub(crate) fn relist(cx: &mut App) {
-    cx.default_global::<Rescan>().listed += 1;
+    let r = cx.default_global::<Rescan>();
+    r.listed += 1;
+    r.statuses.clear();
     rescan(cx);
 }
 
 /// Whether a rescan runs.
 pub fn rescanning(cx: &App) -> bool {
-    cx.try_global::<Rescan>().is_some_and(|r| r.running)
+    cx.try_global::<Rescan>()
+        .is_some_and(|r| r.running || !r.statuses.is_empty())
 }
 
 /// The window came forward: the folders are rescanned with the statuses loaded before the window
@@ -702,96 +756,6 @@ pub fn set_visible(cx: &mut App, visible: bool) {
 
 pub(crate) fn visible(cx: &App) -> bool {
     cx.try_global::<Visible>().is_none_or(|v| v.0)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) enum WatchPath {
-    Repo(String),
-    File(String),
-}
-
-impl WatchPath {
-    fn initial(&self) -> On {
-        match self {
-            Self::Repo(repo) => On::RepoWatched(repo.clone()),
-            Self::File(file) => On::File(file.clone()),
-        }
-    }
-}
-
-pub(crate) type WatchSet = BTreeSet<WatchPath>;
-
-#[derive(Default)]
-pub(crate) struct Interests(HashMap<EntityId, WatchInterest>);
-
-impl Global for Interests {}
-
-struct WatchInterest {
-    scope: ScopeId,
-    paths: WatchSet,
-    feed: Option<WatchFeed>,
-}
-
-struct WatchFeed {
-    ready: RefCell<WatchSet>,
-    emit: Box<dyn Fn(On)>,
-}
-
-fn register(scope: ScopeId, paths: WatchSet, feed: Option<WatchFeed>, cx: &mut App) -> Entity<()> {
-    let key = cx.new(|_| ());
-    let id = key.entity_id();
-    cx.observe_release(&key, move |_, cx| {
-        cx.default_global::<Interests>().0.remove(&id);
-    })
-    .detach();
-    cx.default_global::<Interests>()
-        .0
-        .insert(id, WatchInterest { scope, paths, feed });
-    key
-}
-
-pub(crate) fn hold(scope: ScopeId, paths: WatchSet, cx: &mut App) -> Entity<()> {
-    register(scope, paths, None, cx)
-}
-
-pub(crate) fn watch_client(
-    scope: ScopeId,
-    emit: impl Fn(On) + 'static,
-    cx: &mut App,
-) -> Entity<()> {
-    let feed = WatchFeed {
-        ready: RefCell::default(),
-        emit: Box::new(emit),
-    };
-    register(scope, WatchSet::new(), Some(feed), cx)
-}
-
-pub(crate) fn set_watches(key: &Entity<()>, paths: WatchSet, cx: &mut App) {
-    let entry = &cx.global::<Interests>().0[&key.entity_id()];
-    if entry.paths != paths {
-        let entry = cx
-            .global_mut::<Interests>()
-            .0
-            .get_mut(&key.entity_id())
-            .expect("live watch registration");
-        if let Some(feed) = &entry.feed {
-            feed.ready.borrow_mut().retain(|path| paths.contains(path));
-        }
-        entry.paths = paths;
-    }
-}
-
-fn interests(cx: &App) -> impl Iterator<Item = &WatchInterest> {
-    cx.try_global::<Interests>()
-        .into_iter()
-        .flat_map(|interests| interests.0.values())
-}
-
-pub(crate) fn held_watches(scope: &ScopeId, cx: &App) -> WatchSet {
-    interests(cx)
-        .filter(|entry| &entry.scope == scope)
-        .flat_map(|entry| entry.paths.iter().cloned())
-        .collect()
 }
 
 #[cfg(test)]

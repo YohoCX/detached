@@ -1,6 +1,7 @@
 //! What the word at the caret could become: a command, a file, a repository, a worker.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -114,9 +115,18 @@ impl ChatView {
             HashMap::new()
         };
         let mut known = self.known_mentions(&names, &q, cx);
-        let found = scope.quick_open(cx, repos, None, q, SUGGESTIONS as u32);
         self._files = Some(cx.spawn(async move |this, cx| {
-            let found = found.await.unwrap_or_default();
+            cx.background_executor()
+                .timer(Duration::from_millis(75))
+                .await;
+            let found = match cx
+                .update(|cx| scope.quick_open(cx, repos, None, q, SUGGESTIONS as u32))
+                .await
+            {
+                Ok(found) => found,
+                Err(detached_core::error::Error::Cancelled) => return,
+                Err(_) => vec![],
+            };
             known.extend(found.into_iter().map(|m| {
                 let path = match names.get(&m.repo) {
                     Some(name) => format!("{name}/{}", m.path),

@@ -13,6 +13,7 @@ use super::record::{Of, Subject};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Kind, Opts, out};
+use crate::git::worktree::{self, Linked};
 use crate::settings::repo_defaults::{self, ExceptionEdit, TrustSetting};
 use crate::settings::{Settings, Workspace};
 use crate::state::AppState;
@@ -263,18 +264,22 @@ pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
 
 /// Refuses where agents may not work.
 pub(crate) fn require(core: &AppState, repo: &Path) -> Result<()> {
-    match checkout(core, repo)? {
-        trust if trust.trusted => Ok(()),
-        trust => Err(Error::Other(format!(
-            "Agents may not work here: {}.",
-            trust.why
-        ))),
-    }
+    require_in(core, repo, None)
+}
+
+pub(crate) fn require_in(core: &AppState, repo: &Path, trees: Option<&[Linked]>) -> Result<()> {
+    let t = checkout_in(core, repo, trees)?;
+    let err = || Error::Other(format!("Agents may not work here: {}.", t.why));
+    t.trusted.then_some(()).ok_or_else(err)
 }
 
 /// Classifies the checked-out branch, including the main checkout's marks for a linked tree.
-pub(crate) fn checkout(core: &AppState, repo: &Path) -> Result<Trust> {
-    let trees = crate::git::worktree::all_linked(&core.env(), repo)?;
+fn checkout_in(core: &AppState, repo: &Path, trees: Option<&[Linked]>) -> Result<Trust> {
+    let owned = match trees {
+        Some(_) => vec![],
+        None => worktree::all_linked(&core.env(), repo)?,
+    };
+    let trees = trees.unwrap_or(&owned);
     let root = crate::os::canonical(repo)?;
     let Some(tree) = trees
         .iter()
@@ -563,7 +568,7 @@ mod tests {
         t.git(&["worktree", "add", "-qb", "topic", tree.to_str().unwrap()]);
 
         mark_repo(core, alias).unwrap();
-        assert!(checkout(core, &tree).unwrap().trusted);
+        assert!(checkout_in(core, &tree, None).unwrap().trusted);
 
         let ws = core.save_workspace("Work".into(), None).unwrap();
         core.add_folder(Some(ws.clone()), alias.into()).unwrap();
@@ -575,9 +580,9 @@ mod tests {
             });
         })
         .unwrap();
-        assert!(checkout(core, &tree).unwrap().trusted);
+        assert!(checkout_in(core, &tree, None).unwrap().trusted);
         core.exclude_repo(ws, alias.into()).unwrap();
-        assert!(!checkout(core, &tree).unwrap().trusted);
+        assert!(!checkout_in(core, &tree, None).unwrap().trusted);
     }
 
     #[test]

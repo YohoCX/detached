@@ -402,6 +402,105 @@ fn a_short_absence_reads_the_mission_on_screen_and_what_no_watch_sees(cx: &mut T
 }
 
 #[gpui::test]
+fn overlap_check_skips_reloads_and_git_when_no_peer_shares_the_repo(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    sb.commit(&repo, "shared.txt", "base\n", "base");
+    let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+    sb.state
+        .add_folder(Some(ws.clone()), repo.display().to_string())
+        .unwrap();
+    let add = |name: &str| {
+        let path = sb.path(name);
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", name, path.to_str().unwrap()],
+        );
+        path
+    };
+    let solo_dir = add("solo");
+    let solo = sessions::adopt(&sb.state, &ws, "Solo", &[solo_dir.display().to_string()]).unwrap();
+    let peer_dir = add("peer");
+    fs::write(solo_dir.join("shared.txt"), "solo\n").unwrap();
+    fs::write(peer_dir.join("shared.txt"), "peer\n").unwrap();
+
+    let trace = sb.path("git.trace");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("GIT_TRACE".into(), trace.display().to_string()));
+    let main_repo = solo.members[0].repo.clone();
+    let solo_path = solo.members[0].path.clone();
+    let Sandbox { dir: _dir, state } = sb;
+    let core = Arc::new(state);
+    cx.update(|cx| crate::init(core.clone(), cx));
+    wait_until(cx, |cx| !invalidate::rescanning(cx));
+    let interest = cx.update(|cx| {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_session(&solo.id, cx));
+        Interest::new(overlaps(cx, &solo.id), cx)
+    });
+    wait_until(cx, |cx| {
+        !invalidate::status_loading(cx, &solo_path)
+            && interest.loaded(cx).is_some_and(|r| !r.loading())
+            && crate::blocking::idle(cx)
+    });
+    cx.run_until_parked();
+
+    let read = || -> Vec<String> {
+        fs::read_to_string(&trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+            .collect()
+    };
+    let before_loads = cx.read(|cx| interest.read(cx).loads());
+    let before_git = read().len();
+    fs::write(solo_dir.join("shared.txt"), "solo again\n").unwrap();
+    let scope = cx.read(|cx| Workspace::get(cx).local_id().clone());
+    let status = cx.update(|cx| invalidate::status(cx, &solo_path));
+    cx.foreground_executor().block_test(status);
+    cx.update(|cx| invalidate::fetched(cx, &scope, &main_repo));
+    wait_until(cx, |cx| {
+        !invalidate::status_loading(cx, &solo_path)
+            && !interest.read(cx).loading()
+            && crate::blocking::idle(cx)
+    });
+    cx.run_until_parked();
+    let ran = read().split_off(before_git);
+    assert_eq!(
+        cx.read(|cx| interest.read(cx).loads()),
+        before_loads,
+        "solo mission reloaded overlaps"
+    );
+    assert!(
+        !ran.iter()
+            .any(|c| c.starts_with("git worktree") || c.starts_with("git rev-parse")),
+        "solo mission ran overlap git:\n{}",
+        ran.join("\n")
+    );
+
+    sessions::adopt(&core, &ws, "Peer", &[peer_dir.display().to_string()]).unwrap();
+    cx.update(invalidate::rescan);
+    wait_until(cx, |cx| {
+        !invalidate::rescanning(cx)
+            && Workspace::get(cx)
+                .sessions()
+                .iter()
+                .any(|s| s.name == "Peer")
+    });
+    let with_peer = cx.update(|cx| Interest::new(overlaps(cx, &solo.id), cx));
+    wait_until(cx, |cx| {
+        with_peer
+            .loaded(cx)
+            .filter(|r| !r.loading())
+            .and_then(|r| r.value.as_ref())
+            .is_some_and(|v| v.len() == 1)
+    });
+}
+
+#[gpui::test]
 fn a_held_plan_reloads_when_sharing_or_worktrees_change(cx: &mut TestAppContext) {
     use crate::calls::{WorktreeEdit, WriteOutcome};
     use crate::sharing::{RepoEdit, SharingEdit};
@@ -732,7 +831,8 @@ fn overlap_targets_includes_other_workspaces_on_a_remote_host(cx: &mut TestAppCo
             w.project(s2, vec![], std::collections::HashMap::new(), vec![two], cx);
         });
     });
-    let (_, checkouts) = cx.read(|cx| overlap_targets(cx, &id1, &one_id));
+    let (_, checkouts, has_peers) = cx.read(|cx| overlap_targets(cx, &id1, &one_id));
+    assert!(has_peers);
     assert!(checkouts.contains(&tree1));
     assert!(checkouts.contains(&tree2));
 }

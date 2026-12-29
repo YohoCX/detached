@@ -6,7 +6,7 @@ use gpui::{App, Entity};
 use crate::calls::Scope;
 use crate::resource::{self, On, Policy, Resource};
 
-/// `repo`'s docs, reloaded when its status does.
+/// `repo`'s docs, reloaded when its status changes.
 pub fn get(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Docs>> {
     let repo = repo.to_string();
     let key = format!("docs:{repo}");
@@ -14,7 +14,7 @@ pub fn get(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Docs>> {
         fresh_for: Some(Duration::ZERO),
         poll: None,
     };
-    let on = vec![On::Status(repo.clone())];
+    let on = vec![On::status_changed(scope.id(), repo.clone())];
     resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
         scope.docs(cx, repo.clone())
     })
