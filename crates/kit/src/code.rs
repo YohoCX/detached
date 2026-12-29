@@ -27,7 +27,7 @@ pub use gpui_kit::base::input::EditorState;
 pub use card::{Card, Lines, card, lines};
 pub(crate) use complete::init;
 pub use complete::{Word, Words};
-pub use log::log;
+pub use log::{LogList, log};
 pub use plugin::{ColorSpan, Mark, Notes, ProblemNote};
 
 use crate::controls::{Menu, More, edits, look};

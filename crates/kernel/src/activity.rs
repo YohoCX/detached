@@ -114,6 +114,18 @@ pub struct Notice {
     pub duration_ms: Option<u64>,
 }
 
+impl Notice {
+    /// The notice as plain lines: title, body, any conflicted files, and optional log details.
+    pub fn text(&self, details: Option<&str>) -> String {
+        std::iter::once(self.title.as_str())
+            .chain(self.body.as_deref())
+            .chain(self.files.iter().map(String::as_str))
+            .chain(details.filter(|d| Some(*d) != self.body.as_deref()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// An entry in the app log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Logged {
@@ -430,11 +442,7 @@ impl Activity {
         let actionable =
             n.action.as_ref().is_some_and(acts) || n.open.is_some() || n.reveal.is_some();
         if n.level != Level::Info || actionable {
-            let text = std::iter::once(n.title.as_str())
-                .chain(n.body.as_deref())
-                .chain(details.as_deref().filter(|d| Some(*d) != n.body.as_deref()))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = n.text(details.as_deref());
             self.record(n.level, text, cx);
         }
         let auto_ms = if failed {
