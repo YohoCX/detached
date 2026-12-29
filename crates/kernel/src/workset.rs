@@ -21,7 +21,7 @@ pub mod requests;
 pub mod tasks;
 
 /// A stopped agent has its own deadline; past this one the work that is left is named instead.
-const STOP_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+const STOP_LIMIT: Duration = Duration::from_secs(30);
 
 fn overlap_targets(
     cx: &App,

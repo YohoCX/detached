@@ -1815,7 +1815,18 @@ fn finish_session_blocks_on_own_background_task_even_when_unprojected(cx: &mut T
         cx.notify();
     });
     let act = json!({"action": "finish_session", "args": {}});
-    let refused = turn(&chat, &act_prompt(&act), cx);
+    let from = chat.read_with(cx, |s, _| s.items.len());
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&act), cx));
+    // No stop ends this task: the clock runs ahead of the wait for it.
+    for _ in 0..3000 {
+        if state(&chat, cx) != State::Running {
+            break;
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let refused = said(&chat, from, cx);
     assert!(refused.contains("background task"), "{refused}");
     assert!(Path::new(&checkout).exists());
 
