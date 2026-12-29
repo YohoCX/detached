@@ -38,8 +38,11 @@ pub(crate) fn register_waits(cx: &mut App, count: fn(&ScopeId, &App) -> usize) {
 /// What is on a machine and what waits there, in a few words.
 pub(crate) fn work_on(scope: &ScopeId, answers: bool, cx: &App) -> String {
     let ws = Workspace::get(cx);
-    let (repos, _) = crate::util::repo_counts(ws.repos_in(scope));
-    let missions = ws.sessions_in(scope).len();
+    let repos = ws
+        .repos_on(scope)
+        .filter(|r| r.worktree_of.is_none())
+        .count();
+    let missions = ws.sessions_on(scope).filter(|(_, s)| s.visible()).count();
     let waits = cx.try_global::<Waits>().map_or(0, |w| (w.0)(scope, cx));
     let parts: Vec<_> = [
         (missions, "mission", "missions"),
@@ -111,6 +114,7 @@ impl Machines {
             devices,
             cx.observe(&hosts, |this, _, cx| this.follow(cx)),
             Workspace::observe(cx, Self::follow),
+            Workspace::observe_listings(cx, Self::follow),
         ];
         let mut page = Self {
             updates: HashMap::new(),

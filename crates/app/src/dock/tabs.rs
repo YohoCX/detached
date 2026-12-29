@@ -38,6 +38,18 @@ pub(crate) fn tabs_in(id: &ScopeId, cx: &App) -> Vec<Entity<DocTab>> {
     .collect()
 }
 
+/// The titles of open terminal tabs in workspace `id`, across all windows.
+pub(crate) fn open_terminals(id: &ScopeId, cx: &App) -> Vec<String> {
+    tabs_in(id, cx)
+        .into_iter()
+        .filter_map(|t| {
+            let tab = t.read(cx);
+            (!tab.archived() && matches!(tab.doc, Doc::Terminal { .. }))
+                .then(|| tab.title(cx).to_string())
+        })
+        .collect()
+}
+
 /// Drops the built views `stale` names; their tabs build them again when next shown.
 pub(crate) fn unmount_where(stale: fn(&AnyView, &App) -> bool, cx: &mut App) {
     let tabs: Vec<_> = super::all_tabs(cx)

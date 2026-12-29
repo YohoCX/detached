@@ -480,7 +480,7 @@ impl Render for Team {
             }
         }
         workers.extend(fixers("team.fix", cx));
-        let found = self.councils.findings(cx);
+        let found = self.councils.findings("team.found", cx);
         let messages = messages::rows(&self.open_messages, tasks, cx);
         let bare =
             workers.is_empty() && councils.is_empty() && found.is_empty() && messages.is_empty();

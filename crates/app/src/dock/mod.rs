@@ -44,7 +44,7 @@ pub(crate) use skin::{commit_rename, rename_input, render_rename_input, start_re
 pub use tabs::tabs_of;
 pub(crate) use tabs::{
     RecentTab, archived_tabs, close_terminal, focused_tabs, forget_session, open_archived,
-    recent_tabs, switchable_tabs, tabs_at_hand, tabs_in, unmount_where,
+    open_terminals, recent_tabs, switchable_tabs, tabs_at_hand, tabs_in, unmount_where,
 };
 pub(crate) use terminals::{
     active as terminal_active, add as add_terminal, click as click_terminal,
