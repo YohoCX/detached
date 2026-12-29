@@ -1,6 +1,6 @@
 //! What each repository of the mission stands at: its files, its merge request and its checks.
 
-use detached_core::said::Hold;
+use detached_core::said::{Hold, Setup};
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::tasks::Goes;
 use detached_core::sessions::{MAIN, Workset};
@@ -398,13 +398,37 @@ impl RepoFacts {
         mr.zip(status).is_some_and(|(mr, status)| took(mr, status))
     }
 
+    pub fn setup(&self, cx: &App) -> Option<Setup> {
+        match self.hosts.known(cx) {
+            Known::Is(h, _) => h.setup.clone(),
+            _ => None,
+        }
+    }
+
     pub fn runs_state<'a>(&self, cx: &'a App) -> Option<Known<'a, Vec<Pipeline>>> {
         if let Some(runs) = &self.runs {
-            return Some(runs.list.known(cx));
+            let state = runs.list.known(cx);
+            if matches!(state, Known::Is(list, None) if list.is_empty())
+                && let Some(branch) = &self.branch
+            {
+                match branch.mr.known(cx) {
+                    Known::Reading => return Some(Known::Reading),
+                    Known::Is(_, None) => {}
+                    other => return other.error().map(Known::Failed),
+                }
+            }
+            return Some(state);
         }
         match self.hosts.known(cx) {
             Known::Reading => Some(Known::Reading),
             Known::Failed(err) => Some(Known::Failed(err)),
+            Known::Is(h, _) if h.setup.is_none() => {
+                match Repo::get(cx, &self.path).and_then(|r| r.status.as_ref()) {
+                    None => Some(Known::Reading),
+                    Some(Err(err)) => Some(Known::Failed(err)),
+                    Some(Ok(_)) => None,
+                }
+            }
             Known::Is(..) => None,
         }
     }
@@ -510,6 +534,11 @@ impl RepoFacts {
     }
 
     fn refresh(&self, cx: &mut App) {
+        if Repo::get(cx, &self.path).is_some_and(|r| matches!(r.status, Some(Err(_)))) {
+            let scope = Workspace::get(cx).scope().id().clone();
+            kernel::invalidate::status_in(cx, &scope, &self.path).detach();
+        }
+        self.hosts.refresh(cx);
         if let Some(branch) = &self.branch {
             branch.mr.refresh(cx);
         }

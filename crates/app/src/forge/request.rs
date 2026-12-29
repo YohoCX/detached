@@ -15,7 +15,7 @@ use kernel::activity::{self, Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, JiraEdit, Scope};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workset::acceptance;
@@ -245,19 +245,23 @@ impl Form {
     }
 
     fn way<'a>(&'a self, line: &'a Line, cx: &'a App) -> Way<'a> {
-        let Some(status) = Repo::get(cx, &line.repo).and_then(Repo::status) else {
-            return Way::Reading;
+        let status = match Repo::get(cx, &line.repo).and_then(|r| r.status.as_ref()) {
+            Some(Ok(status)) => status,
+            Some(Err(why)) => return Way::No(why.clone()),
+            None => return Way::Reading,
         };
         let pushed = status.upstream.is_some();
-        if let Some(rows) = self.rows.as_ref().map(|rows| rows.read(cx)) {
-            let all = rows.value.as_ref();
-            if all.is_none() && rows.error.is_none() {
-                return Way::Reading;
-            }
-            let row = all.and_then(|all| all.iter().find(|row| row.checkout == line.repo));
-            let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
-            if let Some(row) = row.filter(work) {
-                return Way::Work(row);
+        if let Some(rows) = self.rows.as_ref().map(|rows| rows.read(cx).known()) {
+            match rows {
+                Known::Reading => return Way::Reading,
+                Known::Failed(why) | Known::Is(_, Some(why)) => return Way::No(why.to_owned()),
+                Known::Is(all, None) => {
+                    let row = all.iter().find(|row| row.checkout == line.repo);
+                    let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
+                    if let Some(row) = row.filter(work) {
+                        return Way::Work(row);
+                    }
+                }
             }
         }
         if !pushed {
@@ -314,13 +318,37 @@ impl Form {
             }
     }
 
-    fn ready(&self, cx: &App) -> bool {
+    fn off(&self, line: &Line, cx: &App) -> bool {
+        match self.way(line, cx) {
+            Way::Work(row) => !row.can_publish(),
+            Way::No(_) => true,
+            _ => false,
+        }
+    }
+
+    fn not_ready(&self, cx: &App) -> Option<&'static str> {
         let waits =
             |line: &Line| line.ticked && matches!(self.way(line, cx), Way::Reading | Way::Unread);
-        !self.pending
-            && !self.title.read(cx).value().trim().is_empty()
-            && self.lines.iter().any(|line| self.goes(line, cx))
-            && !self.lines.iter().any(waits)
+        if self.lines.iter().any(waits) {
+            Some("Reading…")
+        } else if !self.lines.iter().any(|line| self.goes(line, cx)) {
+            let pickable = self
+                .lines
+                .iter()
+                .any(|line| self.listed(line, cx) && !self.off(line, cx));
+            match pickable {
+                true => Some("Choose a repository"),
+                false => Some("No repository is ready"),
+            }
+        } else if self.title.read(cx).value().trim().is_empty() {
+            Some("Enter a title")
+        } else {
+            None
+        }
+    }
+
+    fn ready(&self, cx: &App) -> bool {
+        !self.pending && self.not_ready(cx).is_none()
     }
 
     /// Whether it could be read; what stands in the way of a request is no failure.
@@ -357,11 +385,14 @@ impl Form {
         let form = cx.entity();
         cx.spawn(async move |_, cx| {
             let failed = match read {
-                Some(read) => !read.await,
-                None => false,
+                Some(read) => Some(!read.await),
+                None => None,
             };
             form.read_with(cx, |form, cx| match form.way(&form.lines[0], cx) {
-                Way::No(why) => Err((why, failed)),
+                Way::No(why) => {
+                    let is_err = failed.unwrap_or(why != NOT_PUSHED);
+                    Err((why, is_err))
+                }
                 _ => Ok(()),
             })
         })

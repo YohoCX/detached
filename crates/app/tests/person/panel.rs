@@ -497,3 +497,38 @@ everywhere!(
         me.sees("The checks could not be read");
     }
 );
+
+everywhere!(
+    checks_tab_says_when_no_account_is_connected_and_retries_errors,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            let url = sb.git(&topic.repos[0], &["remote", "get-url", "origin"]);
+            topic.open_mr(sb, 0, 142, &[("lint", Status::Success)]);
+            let other = "https://code.example/team/api.git";
+            sb.git(&topic.trees[0], &["remote", "set-url", "origin", other]);
+            of = Some((topic, url));
+        });
+        let (topic, url) = of.unwrap();
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.press("Add a tool");
+        me.press_item("Checks");
+        me.sees("Connect GitLab or GitHub to see checks");
+        assert_eq!(me.stands_still().times("No checks have run"), 0);
+        me.press("Connect…");
+        me.sees("Connections");
+        me.press("Back");
+        topic.forge.fail("/pipelines");
+        me.sb
+            .git(&topic.trees[0], &["remote", "set-url", "origin", &url]);
+        me.sees("!142");
+        me.sees("The checks could not be read");
+        me.stands_still();
+        topic.forge.fail("");
+        me.press("Try again");
+        me.sees("lint");
+        me.sees_no("The checks could not be read");
+    }
+);

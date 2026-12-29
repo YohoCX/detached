@@ -1,14 +1,18 @@
 //! What other verticals and tests call on `forge`.
 
+use detached_core::said::Setup;
 use detached_core::types::{MrState, PipelineStatus};
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use kit::basis::{Icon, spinner_in};
-use kit::controls::{dot, tip};
+use kit::controls::{button, dot, tip};
+use kit::patterns::{Empty, empty};
 use kit::tokens::ICON_SMALL;
 use kit::{TestSupportExt, Tone};
+
+use crate::settings;
 
 pub use super::chip::MrChip;
 pub(crate) use super::chip::create_mrs_for;
@@ -80,4 +84,31 @@ pub(super) fn mark_said(s: &PipelineStatus, words: SharedString, cx: &App) -> An
     };
     let place = place.role(Role::Image).tooltip(tip(words));
     place.child(shape).into_any_element()
+}
+
+/// Why a forge view is empty, and the way to Settings; `name` is the repository's, in a view of
+/// several.
+pub(crate) fn setup_empty(
+    (repo, problem): (String, Setup),
+    name: Option<&str>,
+    what: &str,
+) -> Empty {
+    let none = matches!(problem, Setup::NoAccount(_));
+    let alone = matches!(problem, Setup::NoRemote(_));
+    let text = match name {
+        Some(name) if none => format!("Connect GitLab or GitHub to see {what} of {name}"),
+        None if none => format!("Connect GitLab or GitHub to see {what}"),
+        Some(_) if alone => "No repository here has a remote on GitLab or GitHub".into(),
+        Some(name) => format!("{name}: {problem}"),
+        None => problem.into(),
+    };
+    let words = if none { "Connect…" } else { "Settings…" };
+    let connect = button("forge.connect", words).on_click(move |_, _, cx| match none {
+        true => settings::open(cx, "accounts"),
+        false => settings::open_project(cx, repo.clone()),
+    });
+    match alone {
+        true => empty(text),
+        false => empty(text).button(connect),
+    }
 }

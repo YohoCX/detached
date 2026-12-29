@@ -334,3 +334,54 @@ fn a_place_without_repositories_leads_to_them() {
         me.press("Close");
     }
 }
+
+everywhere!(a_new_request_form_says_what_holds_it_back, |place| {
+    let (me, topic) = &mut changes(place);
+    asks(me);
+    me.press_field("Title");
+    me.key("secondary-a");
+    me.key("backspace");
+    me.cannot_as("Create", "Enter a title");
+    me.press("api");
+    me.press("web");
+    me.cannot_as("Create", "Choose a repository");
+    me.press("Cancel");
+
+    let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+    let index = me.sb.git(&topic.trees[1], &at);
+    let whole = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "no index").unwrap();
+    me.press_tab("Changes");
+    me.sees("web: ");
+    me.press_tab("Mission");
+    me.press("What to do with the changes");
+    me.press("Open merge request…");
+    me.sees("New merge request");
+    assert_eq!(me.stands_still().times("Reading…"), 0);
+    me.press("Cancel");
+    std::fs::write(&index, whole).unwrap();
+    me.press_tab("Changes");
+    me.sees_no("web: ");
+
+    let manifest = me
+        .sb
+        .state
+        .data_dir
+        .join("workspaces")
+        .join(&topic.ws)
+        .join("sessions")
+        .join(&topic.set.id)
+        .join("manifest.json");
+    let mut set = serde_json::to_value(&topic.set).unwrap();
+    set["archived"] = serde_json::json!(1);
+    std::fs::write(&manifest, set.to_string()).unwrap();
+    me.sb.commit(&topic.trees[0], "more.txt", "more\n", "More");
+    me.sees("more.txt");
+    me.goes_to("More");
+    me.goes_to("Merge requests");
+    me.sees("No merge requests");
+    me.press("Create");
+    me.press_line("api");
+    me.sees("Session is no longer open");
+    assert_eq!(me.stands_still().times("Push this branch first"), 0);
+});

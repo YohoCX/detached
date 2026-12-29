@@ -250,7 +250,7 @@ impl Archive {
         for shelf in &self.shelves {
             let (name, record) = (&shelf.machine.name, shelf.record.read(cx));
             match (shelf.machine.scope.is_connected(), &record.value) {
-                (true, _) => lines.extend(record.error.as_ref().map(|e| format!("{name}: {e}"))),
+                (true, _) => lines.extend(record.known().error().map(|e| format!("{name}: {e}"))),
                 (_, Some(r)) => {
                     off.push(format!("{name} (as of {})", crate::util::when(r.at)));
                 }
@@ -269,14 +269,7 @@ impl Archive {
             record.value.is_none() && record.loading()
         });
         let filters = self.filters(&all, &shown, all.is_empty() && !loading, cx);
-        let away = self.away(cx).map(|line| {
-            div()
-                .id("history.error")
-                .test_support()
-                .aria_label(line.clone())
-                .flex_none()
-                .child(tiny(line).faint().whole())
-        });
+        let mut away = self.away(cx);
         let list = if !shown.is_empty() {
             div()
                 .flex_1()
@@ -285,6 +278,15 @@ impl Archive {
                 .into_any_element()
         } else if loading {
             empty("Reading the missions…").into_any_element()
+        } else if all.is_empty()
+            && let Some(line) = away.take()
+        {
+            let again = button("history.retry", "Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
+            empty(line)
+                .id("history.error")
+                .button(again)
+                .into_any_element()
         } else if all.is_empty() {
             let new = button("history.new", "New mission")
                 .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"));
@@ -294,6 +296,14 @@ impl Archive {
         } else {
             empty("No mission matches.").into_any_element()
         };
+        let away = away.map(|line| {
+            div()
+                .id("history.error")
+                .test_support()
+                .aria_label(line.clone())
+                .flex_none()
+                .child(tiny(line).faint().whole())
+        });
         column()
             .size_full()
             .min_h_0()
@@ -522,21 +532,12 @@ pub(super) fn enter(entry: &Entry, window: &mut Window, cx: &mut App) {
 fn totals(shown: &[Entry]) -> impl IntoElement {
     let mut sum = Totals::default();
     for Entry { line, .. } in shown {
-        let t = &line.spent;
-        sum.input_tokens += t.total_tokens();
-        for (sum, part) in [
-            (&mut sum.reported_cost, t.reported_cost),
-            (&mut sum.estimated_cost, t.estimated_cost),
-        ] {
-            if let Some(part) = part {
-                *sum = Some(sum.unwrap_or(0.) + part);
-            }
-        }
+        sum.add(&line.spent);
     }
     let words = format!(
         "{} · {} tokens · {}",
         kit::fmt::count(shown.len(), "mission", "missions"),
-        tokens(sum.input_tokens),
+        tokens(sum.total_tokens()),
         cost(&sum)
     );
     div()

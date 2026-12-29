@@ -420,3 +420,146 @@ fn alerts_an_older_version_had_turned_off_stay_off() {
     me.opens_settings("General", "Alerts");
     me.has_set("Tell me", "When I am needed");
 }
+
+everywhere!(history_shows_errors_and_honest_cost_totals, |place| {
+    let me = &mut Person::at(place, |sb| {
+        let (api_id, _) = mission(sb, "api");
+        let (web_id, _) = mission(sb, "web");
+        let store = detached_core::run_record::Store::open_global(&sb.state).unwrap();
+        let at = detached_core::os::now_ms() as i64;
+        let mut unknown = common::seed_turn("u", "claude", at, 1_000, 200, None);
+        unknown.cost_per_turn = false;
+        unknown.metrics.cache_read = None;
+        unknown.mission = Some(api_id);
+        store.save_turn(&unknown).unwrap();
+        let mut priced = common::seed_turn("p", "claude", at, 1_000, 200, Some(0.50));
+        priced.metrics.cache_read = None;
+        priced.mission = Some(web_id);
+        store.save_turn(&priced).unwrap();
+        fs::write(sb.state.data_dir.join("missions"), "").unwrap();
+    });
+    me.goes_to("History");
+    me.sees("Try again");
+    assert_eq!(me.stands_still().times("Missions show up here"), 0);
+    fs::remove_file(me.sb.state.data_dir.join("missions")).unwrap();
+    me.press("Try again");
+    me.sees("2 missions · 2.4k tokens · $0.50 +");
+    me.press("Repository");
+    me.press("api");
+    me.sees("1 mission · 1.2k tokens · cost unknown");
+});
+
+#[test]
+fn a_failed_agent_does_not_hide_loading_chats_in_history() {
+    let mut id = String::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        id = past(sb, "api").0;
+    });
+    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    let rx = std::rc::Rc::new(std::cell::RefCell::new(Some(rx)));
+    let _held = me.cx.update(|_, cx| {
+        let w = kernel::workspace::Workspace::get(cx);
+        let scope = w.scope().clone();
+        let folders: Vec<_> = w
+            .sessions_in(scope.id())
+            .iter()
+            .filter(|s| s.id == id)
+            .flat_map(|s| &s.members)
+            .map(|m| m.path.clone())
+            .collect();
+        let archived = std::collections::BTreeMap::from([(id.clone(), folders.clone())]);
+        let loading = kernel::resource::named_for_view::<kernel::calls::ArchiveHistory>(
+            cx,
+            scope.clone(),
+            format!("chat.archive:claude:{folders:?}:{archived:?}"),
+            kernel::session::history_policy(),
+            vec![],
+            move |_, cx| {
+                let rx = rx.borrow_mut().take();
+                cx.spawn(async move |_| {
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    Ok(kernel::calls::ArchiveHistory {
+                        history: detached_core::backend::History::default(),
+                        scratch: Default::default(),
+                        homes: Default::default(),
+                    })
+                })
+            },
+        );
+        let failed = kernel::resource::named_for_view::<kernel::calls::ArchiveHistory>(
+            cx,
+            scope,
+            format!("chat.archive:codex:{folders:?}:{archived:?}"),
+            kernel::session::history_policy(),
+            vec![],
+            |_, _| {
+                gpui_kit::Task::ready(Err(detached_core::error::Error::Other(
+                    "codex history unreadable".into(),
+                )))
+            },
+        );
+        (loading, failed)
+    });
+    me.goes_to("History");
+    me.press("api work");
+    me.sees("codex history unreadable");
+    me.sees("Reading its chats…");
+    let _ = tx.send(());
+    me.sees_no("Reading its chats…");
+    assert_eq!(me.stands_still().times("It has no saved chats."), 0);
+}
+
+everywhere!(
+    delete_sheet_retries_failed_preview_and_names_only_agents,
+    |place| {
+        let mut api_id = String::new();
+        let me = &mut Person::at(place, |sb| {
+            api_id = past(sb, "api").0;
+            let tree = mission(sb, "web").1;
+            let serve = Definition {
+                name: "serve".into(),
+                command: "sleep 600".into(),
+                ..Definition::default()
+            };
+            processes::save(&sb.state, &tree, &serve).unwrap();
+        });
+        me.goes_to("History");
+        me.sees("api work");
+        let manifest = me
+            .sb
+            .state
+            .data_dir
+            .join("workspaces")
+            .join(workspace(&me.sb))
+            .join("sessions")
+            .join(&api_id)
+            .join("manifest.json");
+        let saved = fs::read(&manifest).unwrap();
+        fs::write(&manifest, "{").unwrap();
+        me.press_by("api work", "More");
+        me.press("Delete…");
+        me.sees("Delete api work?");
+        me.cannot_as("Delete", "What goes with them could not be read");
+        fs::write(&manifest, saved).unwrap();
+        me.press("Try again");
+        me.sees("A line stays in History");
+        me.press("Delete");
+        me.sees("Deleted");
+
+        me.goes_to("web work");
+        me.key("secondary-6");
+        me.press("Start");
+        me.sees("Running");
+        me.key("escape");
+        me.menu_of("web work");
+        me.press("Delete…");
+        me.sees("Delete web work?");
+        assert_eq!(me.stands_still().times("An agent still works"), 0);
+        me.press("Cancel");
+        me.key("secondary-6");
+        me.press_by("sleep 600", "Stop");
+        me.sees_no("Running");
+    }
+);

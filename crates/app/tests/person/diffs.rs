@@ -381,3 +381,73 @@ everywhere!(
         me.sees("api / new.txt, was old.txt");
     }
 );
+
+everywhere!(
+    changes_name_their_base_branch_and_keep_to_the_shown_repositories,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let docs = common::repo(sb, "docs");
+            sb.git(&docs, &["branch", "-m", "master"]);
+            sb.git(&docs, &["switch", "-qc", "work"]);
+            sb.commit(&docs, "note.txt", "note\n", "Note");
+            let topic = topic(sb, &["api", "web"]);
+            for n in 10..22 {
+                fs::write(topic.trees[0].join(format!("new_{n}.rs")), "one\n").unwrap();
+            }
+            let ws = common::mission::workspace(sb);
+            let (_, empty) = detached_core::sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+            detached_core::sessions::rename(&sb.state, &ws, &empty.id, "Empty mission").unwrap();
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.goes_to("Repositories");
+        me.press("docs");
+        me.press_tab("Changes");
+        me.sees("Against master");
+        assert_eq!(me.stands_still().times("Against main"), 0);
+
+        me.goes_to("Retry payments");
+        me.sees("2 repositories, 14 files");
+        let at = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+        let index = me.sb.git(&topic.trees[1], &at);
+        let was = fs::read(&index).unwrap();
+        fs::write(&index, "broken").unwrap();
+        me.press_tab("Changes");
+        me.sees("web: ");
+        me.press_tab("Mission");
+        me.press("api");
+        me.sees("Show the other repositories");
+        assert_eq!(me.stands_still().times("web: "), 0);
+        me.press("Compare with another branch or commit");
+        me.sees("Compare api with");
+        me.key("escape");
+        fs::write(&index, was).unwrap();
+
+        me.goes_to("Empty mission");
+        me.key("secondary-3");
+        me.sees("Nothing has changed yet.");
+        assert!(
+            me.stands_still()
+                .called("Compare with another branch or commit")
+                .is_empty()
+        );
+
+        if place == Place::Here {
+            let scope = kernel::calls::Scope::remote("ghost".into(), "ws".into(), || async {
+                Err(detached_core::error::Error::Other("offline".into()))
+            });
+            me.cx.update(|_, cx| {
+                kernel::workspace::Workspace::global(cx)
+                    .update(cx, |w, cx| w.open_scope(scope, cx));
+            });
+            me.stands_still();
+            me.cx.update(|window, cx| {
+                detached_app::pages::open(detached_app::pages::MISSION, window, cx);
+                detached_app::panel::open_tool("changes", window, cx);
+            });
+            me.sees("Reading the changes…");
+            assert_eq!(me.stands_still().times("Nothing has changed yet."), 0);
+        }
+    }
+);

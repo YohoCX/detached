@@ -348,3 +348,16 @@ everywhere!(running_for_an_unconfigured_repository_says_why, |place| {
     assert!(!blank, "blank error banner{}", look.describe());
     me.sees("Pipelines of gitlab cannot be run");
 });
+
+everywhere!(run_pipeline_says_why_it_cannot_start, |place| {
+    let (me, _forge) = &mut servers(place);
+    let gitlab = me.sb.path("repos/gitlab");
+    me.sb.git(&gitlab, &["checkout", "-q", "--detach"]);
+    me.goes_to("Repositories");
+    me.sees("no branch");
+    me.goes_to("Pipelines");
+    picks(me, "github", "gitlab");
+    me.press("Run…");
+    me.sees("Run pipeline");
+    me.cannot_as("Run", "Choose a branch");
+});

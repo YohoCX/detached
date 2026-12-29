@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use kernel::calls::{EditSession, Scope};
 use kernel::own::{owned, set_own};
-use kernel::workset::{Except, blocker};
+use kernel::workset::agents_at_work;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{column, small};
@@ -176,6 +176,7 @@ struct Ask {
     missions: Vec<Mission>,
     /// None while the machines are asked.
     plans: Option<Vec<(Scope, Plan)>>,
+    preview_failed: bool,
     unsaved: Vec<String>,
     error: Option<String>,
     busy: bool,
@@ -225,7 +226,10 @@ impl Delete {
                 ask.unsaved = unsaved;
                 match error {
                     None => ask.plans = Some(plans),
-                    Some(e) => ask.error = Some(e),
+                    Some(e) => {
+                        ask.preview_failed = true;
+                        ask.error = Some(e);
+                    }
                 }
                 cx.notify();
             });
@@ -233,6 +237,7 @@ impl Delete {
         let mut ask = Ask {
             missions,
             plans: None,
+            preview_failed: false,
             unsaved: vec![],
             error: None,
             busy: false,
@@ -254,6 +259,9 @@ impl Delete {
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ask) = &mut self.0 else { return };
+        if ask.busy || ask.plans.is_none() {
+            return;
+        }
         ask.error = ask.at_work(cx);
         cx.notify();
         if ask.error.is_some() {
@@ -300,11 +308,7 @@ impl Render for Delete {
                     count(many.len(), "archived mission", "archived missions")
                 ),
             };
-            let works = |m: &Mission| {
-                let set = set_of(m, cx);
-                set.and_then(|set| blocker(m.0.id(), set, None, Except::Nothing, cx))
-                    .is_some()
-            };
+            let works = |m: &Mission| agents_at_work(m.0.id(), &m.1, cx);
             let works = ask.error.is_none() && ask.missions.iter().any(works);
             let stop = match ask.busy {
                 true => "Stopping the agent…",
@@ -320,11 +324,23 @@ impl Render for Delete {
                 words.extend(works.then(|| say(stop)));
                 parts(words)
             });
-            let looking = words.is_none() && ask.error.is_none();
+            let looking = words.is_none() && !ask.preview_failed;
             let goes = ask
                 .plans
                 .as_ref()
                 .map(|plans| plans.iter().any(|(_, p)| goes(p)));
+            let tip = goes.is_none().then_some(match ask.preview_failed {
+                true => "What goes with them could not be read",
+                false => "Still reading what goes with them",
+            });
+            let retry = ask.preview_failed.then(|| {
+                let (missions, after) = (ask.missions.clone(), ask.after.clone());
+                button("sessions.delete.retry", "Try again").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.ask(missions.clone(), after.clone(), cx);
+                    },
+                ))
+            });
             let act = match goes {
                 Some(false) => {
                     let missions = ask.missions.clone();
@@ -338,10 +354,7 @@ impl Render for Delete {
                 _ => button("sessions.delete.confirm", "Delete")
                     .bad()
                     .disabled(ask.busy)
-                    .grey(
-                        goes.is_none()
-                            .then_some("Still reading what goes with them"),
-                    )
+                    .grey(tip)
                     .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             };
             let none = ask.plans.as_ref().is_some_and(Vec::is_empty);
@@ -362,6 +375,7 @@ impl Render for Delete {
                     .disabled(ask.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
+            .when_some(retry, |sheet, retry| sheet.act(retry))
             .when(!none, |sheet| sheet.act(act))
         });
         div().children(shown)

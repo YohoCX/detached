@@ -22,15 +22,12 @@ use gpui_kit::{
     AnyView, App, AppContext, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
-use kit::controls::button;
-use kit::patterns::{Empty, empty};
 use kit::tokens::{space, width};
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, DocKind};
 use crate::pages::{self, PageSpec, Place};
 use crate::panel::{self, Shelf, ToolSpec};
-use crate::settings;
 use crate::util::now;
 use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
@@ -308,29 +305,6 @@ fn list_summary<'a>(
         .map(|(_, name, s)| label(&name, &s));
     let bar: Vec<String> = stale.into_iter().chain(errors).chain(bar_setups).collect();
     (empty, (!bar.is_empty()).then(|| bar.join("\n")))
-}
-
-/// Why a forge view is empty, and the way to Settings; `name` is the repository's, in a view of
-/// several.
-fn setup_empty((repo, problem): (String, Setup), name: Option<&str>, what: &str) -> Empty {
-    let none = matches!(problem, Setup::NoAccount(_));
-    let alone = matches!(problem, Setup::NoRemote(_));
-    let text = match name {
-        Some(name) if none => format!("Connect GitLab or GitHub to see {what} of {name}"),
-        None if none => format!("Connect GitLab or GitHub to see {what}"),
-        Some(_) if alone => "No repository here has a remote on GitLab or GitHub".into(),
-        Some(name) => format!("{name}: {problem}"),
-        None => problem.into(),
-    };
-    let words = if none { "Connect…" } else { "Settings…" };
-    let connect = button("forge.connect", words).on_click(move |_, _, cx| match none {
-        true => settings::open(cx, "accounts"),
-        false => settings::open_project(cx, repo.clone()),
-    });
-    match alone {
-        true => empty(text),
-        false => empty(text).button(connect),
-    }
 }
 
 #[cfg(test)]

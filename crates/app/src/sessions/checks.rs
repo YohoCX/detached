@@ -3,14 +3,16 @@
 use std::collections::HashSet;
 
 use detached_core::processes::{Unusable, gate::Status};
+use detached_core::said::Setup;
 use detached_core::sessions::acceptance::{Action, Merge, Row};
 use detached_core::types::PipelineStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, prelude::FluentBuilder,
+    SharedString, Styled, Subscription, Window,
 };
 use kernel::resource::Known;
+use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::basis::{Icon, column, row, scroll};
 use kit::controls::{button, dot, icon_button};
@@ -369,13 +371,19 @@ impl ChecksTool {
         let mut rows = rows("checks", at, &self.facts, cx);
         let runs = repo.last_runs(cx);
         if let Some(why) = repo.runs_state(cx).and_then(Known::error) {
+            let again = button(("checks.retry", at), "Try again")
+                .quiet()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.facts.update(cx, |facts, cx| facts.refresh(cx));
+                }));
             rows.push(
                 list_row(
                     SharedString::from(format!("checks.error.{at}")),
                     "The checks could not be read",
                 )
                 .leading(dot(Tone::Bad, "Failed"))
-                .under(why.to_owned()),
+                .under(why.to_owned())
+                .offers(again),
             );
         }
         if rows.is_empty() && runs.is_empty() {
@@ -401,10 +409,11 @@ impl ChecksTool {
 impl Render for ChecksTool {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let facts = self.facts.read(cx);
-        let reading = facts
-            .repos
-            .iter()
-            .any(|r| matches!(r.runs_state(cx), Some(Known::Reading)));
+        let reading = !Workspace::get(cx).loaded()
+            || facts
+                .repos
+                .iter()
+                .any(|r| matches!(r.runs_state(cx), Some(Known::Reading)));
         let runs: Vec<_> = facts
             .repos
             .iter()
@@ -414,17 +423,30 @@ impl Render for ChecksTool {
         let more = list_row("checks.all", "All runs")
             .leading(Icon::History.size(ICON_SMALL))
             .on_click(|_, w, cx| panel::open_tool("pipelines", w, cx));
-        let empty_text = match reading {
-            true => "Reading the checks…",
-            false => "No checks have run for this branch.",
-        };
+        let note = runs.is_empty().then(|| {
+            if reading {
+                return empty("Reading the checks…");
+            }
+            let hosted = facts.repos.iter().any(|r| r.hosted(cx));
+            let setup = facts
+                .repos
+                .iter()
+                .filter_map(|r| Some((r, r.setup(cx)?)))
+                .min_by_key(|(_, problem)| matches!(problem, Setup::NoRemote(_)))
+                .filter(|(_, problem)| !hosted || !matches!(problem, Setup::NoRemote(_)));
+            if let Some((repo, problem)) = setup {
+                let name = (facts.repos.len() > 1).then_some(repo.name.as_str());
+                return forge::setup_empty((repo.path.clone(), problem), name, "checks");
+            }
+            empty("No checks have run for this branch.")
+        });
         column()
             .id("checks")
             .test_support()
             .size_full()
             .gap_0()
             .px(space::WORDS - space::XS / 2.)
-            .when(runs.is_empty(), |d| d.child(empty(empty_text)))
+            .children(note)
             .child(scroll(
                 "checks.runs",
                 column()

@@ -47,11 +47,7 @@ impl Form {
     fn line(&self, at: usize, alone: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = &self.lines[at];
         let name = Workspace::get(cx).name_of(&line.repo).to_owned();
-        let off = match self.way(line, cx) {
-            Way::Work(row) => !row.can_publish(),
-            Way::No(_) => true,
-            _ => false,
-        };
+        let off = self.off(line, cx);
         let name = match alone {
             true => small(name).strong().into_any_element(),
             false => checkbox(("mr.repo", at), name)
@@ -232,7 +228,7 @@ impl Render for Form {
         let create = button("mr.submit", "Create")
             .main()
             .busy(self.pending)
-            .disabled(!self.ready(cx))
+            .grey((!self.pending).then(|| self.not_ready(cx)).flatten())
             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
         let name = match several {
             true => "New merge requests",

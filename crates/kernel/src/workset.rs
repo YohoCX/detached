@@ -327,11 +327,26 @@ fn works_in(
     op_in(paths, cx)
 }
 
+/// Whether any of the mission's own agents or tasks is still working.
+pub fn agents_at_work(scope: &ScopeId, id: &str, cx: &App) -> bool {
+    let chat = session::all(cx).any(|chat| {
+        owned(&chat, scope, id, cx) && {
+            let chat = chat.read(cx);
+            chat.busy() || !chat.tasks.is_empty()
+        }
+    });
+    let task = match scope.is_local() {
+        true => session::plan::at_work(cx, id, None).is_some(),
+        false => tasks::loaded(cx, scope, id).is_some_and(|list| list.running().next().is_some()),
+    };
+    chat || task
+}
+
 fn owned(session: &Entity<Session>, scope: &ScopeId, id: &str, cx: &App) -> bool {
-    let who = &session.read(cx).who;
+    let s = session.read(cx);
     let mission =
-        (who.workset.as_ref()).is_some_and(|(ws, set)| *ws == scope.workspace && set == id);
-    mission && who.council.is_none()
+        (s.who.workset.as_ref()).is_some_and(|(ws, set)| *ws == scope.workspace && set == id);
+    s.workspace() == scope && mission && s.who.council.is_none()
 }
 
 /// Stops the mission's agents and tasks and waits until they end.
