@@ -276,7 +276,7 @@ pub fn query_in(cx: &mut App, scope: ScopeId, who: &Identity, query: &str) -> Ta
                 {
                     cx.background_executor().timer(FRAME).await;
                 }
-                let asks = |n: &Need| matches!(n, Need::Forge | Need::Mrs(..));
+                let asks = |n: &Need| matches!(n, Need::Server | Need::Mrs(..));
                 let asks = needs.iter().any(asks);
                 let done = cx.update(|cx| {
                     let mut snap = snapshot(cx, &scope, &who, &held);

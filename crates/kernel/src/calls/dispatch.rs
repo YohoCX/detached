@@ -30,6 +30,17 @@ use crate::update;
 use crate::workset::load;
 use crate::workspace::Workspace;
 
+impl Call {
+    /// Whether this call asks an external server and belongs in the bounded asks lane.
+    pub(super) fn asks(&self) -> bool {
+        match self {
+            Self::Forge { read, .. } => read.asks(),
+            Self::JiraRead(read) => !matches!(read, jira::JiraRead::Sources),
+            _ => false,
+        }
+    }
+}
+
 /// Begins at once what changes only the app's own settings, so the quit waits for it. Another call comes back.
 pub(super) fn keep(
     call: Call,
@@ -547,7 +558,7 @@ pub(super) fn dispatch(
         id,
         cancel,
     };
-    let ask = matches!(&call, Call::Forge { read, .. } if read.asks());
+    let ask = call.asks();
     let done = blocking::run_as(cx, ask, move || {
         let result = if ctx.cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)

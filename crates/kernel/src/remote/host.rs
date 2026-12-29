@@ -12,7 +12,7 @@ use gpui::{App, AsyncApp, Entity, Global, Task};
 
 use crate::activity::Activity;
 use crate::agents::Agents;
-use crate::calls::{Pipe, ScopeId, closed, encode, pages};
+use crate::calls::{Pipe, ScopeId, closed, encode, pages, transfer_timeout};
 use crate::chat;
 use crate::council::fixes;
 use crate::council::live::Councils;
@@ -388,7 +388,10 @@ pub(crate) async fn subscribe(
     };
     let run = async {
         within(cx, DIAL, async {
-            while !cx.update(|cx| Settings::ready(cx)) {
+            while !cx.update(|cx| {
+                crate::settings::refresh(cx);
+                Settings::global(cx).read(cx).revision() == Some(crate::core(cx).revision())
+            }) {
                 dirty.next().await.ok_or_else(closed)?;
             }
             Ok(())
@@ -485,8 +488,8 @@ async fn feed(
             device_changes,
         };
         last.transcripts.clear();
-        pages::send(&mut pipe.tx, frame, cx).await?;
-        within(cx, SILENCE, async {
+        let bytes = pages::send(&mut pipe.tx, frame, cx).await?;
+        within(cx, transfer_timeout(SILENCE, bytes), async {
             loop {
                 match pipe.recv().await? {
                     Control::Ack(n) if n == seq => return Ok(()),

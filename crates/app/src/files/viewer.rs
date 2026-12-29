@@ -90,16 +90,25 @@ impl Viewer {
                         view.update(cx, |v, cx| v.show(doc, cx));
                         view
                     }
-                    _ => cx.new(|cx| {
-                        DiffView::new(
-                            doc,
-                            DiffOptions {
-                                in_tab: true,
-                                ..DiffOptions::default()
-                            },
-                            cx,
-                        )
-                    }),
+                    other => {
+                        let left = match other {
+                            Some(Shown::File(file)) => file.read(cx).leaving(cx),
+                            _ => None,
+                        };
+                        if let Some((scope, prev, line)) = left {
+                            kernel::nav::remember_line(cx, &scope, &prev, line);
+                        }
+                        cx.new(|cx| {
+                            DiffView::new(
+                                doc,
+                                DiffOptions {
+                                    in_tab: true,
+                                    ..DiffOptions::default()
+                                },
+                                cx,
+                            )
+                        })
+                    }
                 };
                 // A show asking for focus wins over one in the same frame that does not.
                 if focus {
@@ -305,6 +314,18 @@ impl DocKind for ViewerDocs {
             && let Some(Shown::File(file)) = &viewer.read(cx).shown
         {
             file.clone().update(cx, |file, _| file.restore(at));
+        }
+    }
+
+    fn removed(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
+        let left = view.clone().downcast::<Viewer>().ok().and_then(|viewer| {
+            match &viewer.read(cx).shown {
+                Some(Shown::File(file)) => file.read(cx).leaving(cx),
+                _ => None,
+            }
+        });
+        if let Some((scope, prev, line)) = left {
+            kernel::nav::remember_line(cx, &scope, &prev, line);
         }
     }
 

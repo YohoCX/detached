@@ -335,6 +335,22 @@ impl Install {
         matches!(self, Install::Deb | Install::Rpm)
     }
 
+    /// Whether this copy's folder can be written to for an in-place update.
+    pub fn writable(&self) -> bool {
+        let path = match self {
+            Install::Mac(path) | Install::AppImage(path) => path,
+            Install::Windows => return true,
+            Install::Deb | Install::Rpm => return false,
+        };
+        let Some(dir) = path.parent() else {
+            return false;
+        };
+        tempfile::Builder::new()
+            .prefix(".detached-write-check-")
+            .tempfile_in(dir)
+            .is_ok()
+    }
+
     /// None when not run from a release package: cargo runs, `make app`, tests.
     pub fn current() -> Option<Install> {
         let exe = env::current_exe().ok()?;
@@ -667,6 +683,30 @@ mod tests {
     #[test]
     fn a_cargo_built_binary_is_not_an_install() {
         assert_eq!(Install::current(), None);
+    }
+
+    #[test]
+    fn install_writability_checks_the_apps_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Install::Mac(dir.path().join("Detached.app")).writable());
+        assert!(Install::AppImage(dir.path().join("Detached.AppImage")).writable());
+        assert!(Install::Windows.writable());
+        assert!(!Install::Deb.writable());
+        assert!(!Install::Rpm.writable());
+        assert!(!Install::Mac(dir.path().join("missing/Detached.app")).writable());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            fs::create_dir(&locked).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            let app = locked.join("Detached.app");
+            let writable = Install::Mac(app).writable();
+            if tempfile::NamedTempFile::new_in(&locked).is_err() {
+                assert!(!writable);
+            }
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     #[cfg(unix)]

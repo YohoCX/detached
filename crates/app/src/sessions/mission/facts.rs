@@ -243,6 +243,18 @@ impl Facts {
         rows.iter().find(|r| r.checkout == repo)
     }
 
+    /// Whether the acceptance preview is still loading, failed, or loaded.
+    pub fn rows_known<'a>(&self, cx: &'a App) -> Known<'a, [Row]> {
+        match &self.rows {
+            Some((_, rows)) => match rows.known(cx) {
+                Known::Reading => Known::Reading,
+                Known::Failed(why) => Known::Failed(why),
+                Known::Is(list, why) => Known::Is(list.as_slice(), why),
+            },
+            None => Known::Is(&[], None),
+        }
+    }
+
     /// Whether it is known how the repositories could join here, and which have a merge request.
     pub fn looked(&self, cx: &App) -> bool {
         let asked = |r: &RepoFacts| {
@@ -296,7 +308,7 @@ fn named<'a>(id: &str, cx: &'a App) -> Option<&'a Workset> {
 }
 
 /// Whether the work of `repo` joins its main branch without a merge request.
-fn goes_to_main(repo: &str, cx: &App) -> bool {
+pub(super) fn goes_to_main(repo: &str, cx: &App) -> bool {
     let scope = Workspace::get(cx).scope().id();
     let settings = Settings::in_scope(cx, scope);
     settings.is_some_and(|s| effective(s, &scope.workspace, repo).work_goes.value == Goes::Main)

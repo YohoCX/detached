@@ -43,15 +43,20 @@ impl Sheet {
     }
 
     /// For a mission that has no worktrees where it should.
-    pub(super) fn archive_button(&self, set: &Workset, cx: &Context<Self>) -> Option<Button> {
+    pub(super) fn archive_button(
+        &self,
+        scope: &Scope,
+        set: &Workset,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
         let whole = set.archived.is_some() || set.members.iter().all(|m| m.state.usable());
-        let set = set.clone();
+        let (scope, set) = (scope.clone(), set.clone());
         (!whole).then(|| {
             button("sessions.result.archive", "Archive the mission")
                 .disabled(self.busy)
                 .on_click(cx.listener(move |s, _, window, cx| {
                     s.close(cx);
-                    archive_now(set.clone(), window, cx);
+                    archive_now(scope.clone(), set.clone(), window, cx);
                 }))
         })
     }
@@ -143,7 +148,7 @@ impl Sheet {
                 })
                 .child(remove(i, m, scope, set, cx)),
             false if set.archived.is_none() || m.state.is_gone() => {
-                acts.child(drop_out(i, m, set, cx))
+                acts.child(drop_out(i, m, scope, set, cx))
             }
             false => acts,
         };
@@ -205,12 +210,12 @@ fn remove(i: usize, m: &Member, scope: &Scope, set: &Workset, cx: &Context<Sheet
         }))
 }
 
-fn drop_out(i: usize, m: &Member, set: &Workset, cx: &Context<Sheet>) -> Button {
-    let (id, repo) = (set.id.clone(), m.repo.clone());
+fn drop_out(i: usize, m: &Member, scope: &Scope, set: &Workset, cx: &Context<Sheet>) -> Button {
+    let (scope, id, repo) = (scope.clone(), set.id.clone(), m.repo.clone());
     button(("sessions.result.drop", i), "Take out of the mission")
         .quiet()
         .on_click(cx.listener(move |s, _, _, cx| {
             s.close(cx);
-            drop_members_now(id.clone(), vec![repo.clone()], cx);
+            drop_members_now(scope.clone(), id.clone(), vec![repo.clone()], cx);
         }))
 }
