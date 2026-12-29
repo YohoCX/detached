@@ -216,6 +216,26 @@ everywhere!(the_menu_says_what_is_left_for_the_model_in_use, |place| {
     me.sees("Claude 5% left");
 });
 
+everywhere!(
+    the_numbers_of_another_period_do_not_stand_under_this_one,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            worked(sb, "today", "claude", 0, Some(0.12));
+            worked(sb, "old", "claude", 20, Some(0.40));
+        });
+        me.goes_to("Usage");
+        me.press("Today");
+        me.sees("$0.12");
+        let held = me.work_waits();
+        me.press("30 days");
+        me.sees_no("$0.12");
+        me.sees("Counting…");
+        drop(held);
+        me.sees("$0.52");
+    }
+);
+
 #[test]
 fn custom_dates_hold_refresh_while_invalid() {
     let me = &mut Person::at(Place::Here, |sb| {

@@ -158,7 +158,6 @@ fn run_prepared(
     let path = Path::new(repo_path);
     match prep {
         Prepared::OpenMr { input, source, .. } => {
-            core_forge::check_pushed(core, path).map_err(|e| e.to_string())?;
             let mr = detached_core::api::create_mr_from(core, repo_path, &input, &source)
                 .map_err(|e| e.to_string())?;
             let said = json!({
@@ -212,13 +211,11 @@ fn run_prepared(
             Ok(json!({"ok": true, "pipeline": pipeline}))
         }
         Prepared::RunPipeline { input, .. } => {
-            let p = core_forge::run_pipeline(core, path, &input).map_err(|e| e.to_string())?;
-            Ok(json!({
-                "id": p.id,
-                "ref": p.ref_,
-                "sha": p.sha,
-                "url": p.web_url,
-            }))
+            let run = core_forge::run_pipeline(core, path, &input).map_err(|e| e.to_string())?;
+            Ok(match run {
+                Some(p) => json!({"id": p.id, "ref": p.ref_, "sha": p.sha, "url": p.web_url}),
+                None => json!({"ok": true, "started": true}),
+            })
         }
     }
 }

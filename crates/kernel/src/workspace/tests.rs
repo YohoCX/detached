@@ -776,7 +776,7 @@ fn open_scope_switches_before_projection_and_remove_scope_returns_to_local(
         assert!(!w.loaded());
     });
     cx.update(|cx| {
-        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&remote_id, cx));
+        Workspace::remove_scope(&remote_id, cx);
     });
     cx.read(|cx| {
         let w = Workspace::get(cx);
@@ -1154,4 +1154,22 @@ fn a_window_on_another_machine_keeps_its_local_workspace_across_restart(cx: &mut
             Some(three.workspace.clone())
         );
     });
+}
+
+#[gpui::test]
+fn a_window_goes_home_to_a_workspace_that_no_other_window_has(cx: &mut TestAppContext) {
+    let (_dir, [one, two, _], windows) = boot_two(cx);
+    let remote = Scope::remote("home".into(), "ws".into(), || async {
+        Err(detached_core::error::Error::Other("offline".into()))
+    });
+    let home = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.at_window(Some(WindowId::from(1)), |cx| Workspace::home(cx)))
+    };
+    windows[0].update(cx, |w, cx| w.open_scope(remote, cx));
+    assert_eq!(home(cx), one);
+    windows[1].update(cx, |w, cx| w.switch_scope(&one, cx));
+    wait_until(cx, |cx| {
+        windows[1].read(cx).active == one && !crate::invalidate::rescanning(cx)
+    });
+    assert_eq!(home(cx), two, "another window has the last one");
 }

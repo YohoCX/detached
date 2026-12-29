@@ -7,11 +7,15 @@ mod plan;
 mod steps;
 mod view;
 
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
+use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::MAIN;
 use detached_core::sessions::finish::{Edit, Job, Outcome, Record, Summary, Target};
+use futures::future::join_all;
 use gpui_kit::{
     AnyView, App, AppContext, AsyncApp, AsyncWindowContext, Context, Entity, Subscription, Task,
     WeakEntity, Window,
@@ -24,50 +28,46 @@ use kit::controls::{FieldEvent, FieldState};
 
 use crate::settings;
 use drafts::Unseen;
-use left::{Left, Stock};
+use left::{Left, Stock, Tree};
 
 /// How long the merge requests are waited for before the sheet shows without them.
 const PATIENCE: Duration = Duration::from_secs(3);
 
 pub(super) const FIELDS: [&str; 4] = ["Goal", "Result", "Checks", "What remains"];
 
-/// Holds the sheet over the window.
-struct Finish(Option<Entity<Sheet>>);
+/// The missions being finished; the first that has something to say is over the window.
+struct Finish(Vec<Entity<Sheet>>);
 
 pub(super) fn overlay(_: &mut Window, cx: &mut App) -> AnyView {
-    let view = cx.new(|_| Finish(None));
+    let view = cx.new(|_| Finish(vec![]));
     set_own(view.downgrade(), cx);
     view.into()
 }
 
 /// Finishes the mission, or every mission of the workspace; asks only when something is left.
 pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
-    if is_busy(cx) {
-        return;
-    }
     let target = session.map_or(Target::Workspace, Target::Session);
-    let sheet = cx.new(|cx| Sheet::new(target, window, cx));
-    set(Some(sheet), cx);
-}
-
-fn close(cx: &mut App) {
-    set(None, cx);
-}
-
-fn is_busy(cx: &App) -> bool {
-    let shown = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
-    let sheet = shown.and_then(|shown| shown.read(cx).0.clone());
-    sheet.is_some_and(|sheet| sheet.read(cx).busy)
-}
-
-fn set(sheet: Option<Entity<Sheet>>, cx: &mut App) {
-    let shown = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
-    if let Some(shown) = shown {
-        shown.update(cx, |shown, cx| {
-            shown.0 = sheet;
-            cx.notify();
-        });
+    let Some(all) = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade) else {
+        return;
+    };
+    let here = Workspace::get(cx).scope().id().clone();
+    let meets = |sheet: &Sheet| {
+        let both = [&sheet.target, &target];
+        *sheet.scope.id() == here && (both[0] == both[1] || both.contains(&&Target::Workspace))
+    };
+    let (mut others, now) = (all.read(cx).0.iter(), &*cx);
+    if others.any(|s| s.read(now).busy && meets(s.read(now))) {
+        return activity::say("It is being finished already", false, cx);
     }
+    let sheet = cx.new(|cx| Sheet::new(target.clone(), window, cx));
+    all.update(cx, |all, cx| {
+        all.0.retain(|other| {
+            let other = other.read(cx);
+            other.busy || !other.shown && !meets(other)
+        });
+        all.0.push(sheet);
+        cx.notify();
+    });
 }
 
 struct Sheet {
@@ -75,11 +75,14 @@ struct Sheet {
     workspace: String,
     target: Target,
     words: [Entity<FieldState>; 4],
+    trees: Vec<Tree>,
     /// Whether the words for History show.
     says: bool,
     history: Option<Vec<Record>>,
     stock: Stock,
     unseen: Vec<Unseen>,
+    /// Files with text that a finish kept as drafts, until they are told.
+    kept: BTreeSet<PathBuf>,
     /// Whether the worktrees without changes go.
     remove: bool,
     /// Until something needs an answer there is nothing on screen.
@@ -98,8 +101,8 @@ impl Sheet {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let workspace = w.name(cx).unwrap_or(&scope.id().workspace).to_owned();
-        let missions = plan::missions(scope.id(), &target, cx).into_iter();
-        let missions: Vec<_> = missions.cloned().collect();
+        let missions = plan::missions(scope.id(), &target, cx);
+        let missions = missions.into_iter().cloned().collect();
         let words = FIELDS.map(|label| cx.new(|cx| FieldState::new(window, cx).placeholder(label)));
         let _typed = std::array::from_fn(|i| {
             cx.subscribe(&words[i], move |sheet: &mut Self, field, e, cx| {
@@ -111,12 +114,14 @@ impl Sheet {
             })
         });
         let mut sheet = Self {
-            stock: Stock::new(&scope, &missions, cx),
+            stock: Stock::new(&scope, missions, cx),
             unseen: vec![],
+            kept: BTreeSet::new(),
             scope,
             workspace,
             words,
             says: false,
+            trees: vec![],
             history: None,
             remove: true,
             shown: false,
@@ -128,12 +133,14 @@ impl Sheet {
             _patience: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 let _ = this.update(cx, |sheet, cx| {
-                    sheet.shown |= !sheet.busy;
+                    if !sheet.busy {
+                        sheet.show(cx);
+                    }
                     cx.notify();
                 });
             }),
             _workspace: Workspace::observe(cx, |sheet: &mut Sheet, cx| {
-                sheet.stock.follow(&sheet.scope, cx);
+                sheet.follow(cx);
                 sheet.landed(cx);
             }),
             _typed,
@@ -141,6 +148,16 @@ impl Sheet {
         sheet.read(window, cx);
         sheet.fill(window, cx);
         sheet
+    }
+
+    /// Takes what came into the missions or left them; a finish that runs changes them itself.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let missions = plan::missions(self.scope.id(), &self.target, cx);
+        if self.busy || missions.iter().copied().eq(&self.stock.missions) {
+            return self.stock.follow(&self.scope, cx);
+        }
+        let missions = missions.into_iter().cloned().collect();
+        self.stock = Stock::new(&self.scope, missions, cx);
     }
 
     /// Where the words typed here wait until a finish took them.
@@ -167,10 +184,18 @@ impl Sheet {
         };
         let sessions = plan::sessions(self.scope.id(), &self.target, cx);
         let unseen = drafts::unseen(self.scope.id(), &sessions, cx);
+        let looks: Vec<_> = plan::missions(self.scope.id(), &self.target, cx)
+            .into_iter()
+            .map(|set| self.scope.inspect_worktrees(cx, set.id.clone()))
+            .collect();
         self._fill = Some(cx.spawn_in(window, async move |this, cx| {
             let words = |s: Summary| [s.goal, s.outcome, s.checks, s.remaining];
             let said = [typed, draft.await.ok().map(words)];
             let unseen = unseen.await;
+            // One that cannot be read is looked at again before it goes, and told then.
+            let looks = join_all(looks).await.into_iter().flatten().flatten();
+            let trees = looks.filter_map(|(member, lost)| Tree::of(&member, &lost.ok()?));
+            let trees = trees.collect();
             let _ = this.update_in(cx, |sheet, window, cx| {
                 for (i, field) in sheet.words.iter().enumerate() {
                     let mut texts = said.iter().flatten().map(|said| &said[i]);
@@ -180,7 +205,7 @@ impl Sheet {
                         field.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
                     }
                 }
-                (sheet.unseen, sheet._fill) = (unseen, None);
+                (sheet.unseen, sheet.trees, sheet._fill) = (unseen, trees, None);
                 sheet.decide(window, cx);
             });
         }));
@@ -198,7 +223,7 @@ impl Sheet {
                     }
                     Err(error) => {
                         sheet.error = Some(error.to_string());
-                        sheet.shown = true;
+                        sheet.show(cx);
                     }
                 }
                 sheet.decide(window, cx);
@@ -221,7 +246,25 @@ impl Sheet {
     fn left(&self, cx: &App) -> Vec<Left> {
         let mut left = self.stock.left(&self.scope, cx);
         left.extend(left::running(&self.scope, &self.target, &self.unseen, cx));
+        if self.remove {
+            left.extend(left::edited(&self.trees, cx));
+        }
         left
+    }
+
+    /// What git ignores and goes with the worktrees, in words.
+    fn goes(&self, cx: &App) -> Option<String> {
+        let w = Workspace::get(cx);
+        let of = |tree: &Tree| {
+            Some(format!(
+                "{}: {}",
+                w.name_of(&tree.repo),
+                tree.goes.as_ref()?
+            ))
+        };
+        let all: Vec<_> = self.trees.iter().filter_map(of).collect();
+        (self.remove && !all.is_empty())
+            .then(|| format!("With the worktrees go {}.", all.join("; ")))
     }
 
     fn pending(&self) -> Option<Record> {
@@ -236,7 +279,7 @@ impl Sheet {
         }
         let asks = self.target != Target::Workspace && self.scope.is_connected();
         if !asks || self.pending().is_some() || !self.left(cx).is_empty() {
-            self.shown = true;
+            self.show(cx);
         } else if self.stock.ready(&self.scope, cx) {
             self.run(window, cx);
         }
@@ -253,30 +296,46 @@ impl Sheet {
         if self.busy {
             return;
         }
+        let mut works = plan::blockers(self.scope.id(), &self.target, cx).into_iter();
+        if let Some(why) = works.next() {
+            self.error = Some(format!("Still at work: {why}"));
+            self.show(cx);
+            return cx.notify();
+        }
         let begin = Edit::Begin {
             jobs: plan::jobs(self.scope.id(), &self.target, &self.unseen, cx),
             target: self.target.clone(),
             summary: self.summary(cx),
         };
-        let (scope, saved, remove) = (self.scope.clone(), self.pending(), self.remove);
+        let (scope, saved) = (self.scope.clone(), self.pending());
+        let trees = self.remove.then(|| self.trees.clone());
+        let mut also = self.stock.unpushed(&self.scope, cx);
+        also.extend(self.goes(cx));
+        let mut kept = std::mem::take(&mut self.kept);
         self.busy = true;
         self.error = None;
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = finish(&this, &scope, saved.map(|r| r.id), begin, cx).await;
-            if let (Ok(record), true) = (&result, remove) {
-                clear(scope, record, cx);
+            let result = finish(&this, &scope, saved.map(|r| r.id), begin, &mut kept, cx).await;
+            if let (Ok(record), Some(trees)) = (&result, trees) {
+                clear(scope, record, trees, cx);
             }
             let _ = this.update_in(cx, |sheet, _, cx| {
                 sheet.busy = false;
                 match result {
                     Ok(record) => {
                         ui_state::remove(&sheet.note_key(), cx);
-                        activity::say(done_words(&record), false, cx);
-                        close(cx);
+                        also.insert(0, done_words(&record));
+                        activity::say(also.join(" "), false, cx);
+                        for file in kept {
+                            drafts::say_kept(file, cx);
+                        }
+                        sheet.close(cx);
                     }
                     Err(e) => {
+                        sheet.kept = kept;
                         sheet.error = Some(e.to_string());
-                        sheet.shown = true;
+                        sheet.show(cx);
+                        sheet.follow(cx);
                     }
                 }
                 cx.notify();
@@ -296,7 +355,34 @@ impl Sheet {
             })
             .detach();
         }
-        close(cx);
+        self.close(cx);
+    }
+
+    /// Comes over the window, behind those that are there already.
+    fn show(&mut self, cx: &mut Context<Self>) {
+        let all = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
+        if let Some(all) = all.filter(|_| !self.shown) {
+            let own = cx.entity_id();
+            all.update(cx, |all, cx| {
+                if let Some(at) = all.0.iter().position(|sheet| sheet.entity_id() == own) {
+                    let sheet = all.0.remove(at);
+                    all.0.push(sheet);
+                }
+                cx.notify();
+            });
+        }
+        self.shown = true;
+    }
+
+    fn close(&self, cx: &mut Context<Self>) {
+        let own = cx.entity_id();
+        let all = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade);
+        if let Some(all) = all {
+            all.update(cx, |all, cx| {
+                all.0.retain(|sheet| sheet.entity_id() != own);
+                cx.notify();
+            });
+        }
     }
 
     fn summary(&self, cx: &App) -> Summary {
@@ -323,8 +409,8 @@ fn done_words(record: &Record) -> String {
     }
 }
 
-/// Removes the worktrees that hold nothing of their own.
-fn clear(scope: Scope, record: &Record, cx: &mut AsyncWindowContext) {
+/// Removes the worktrees that hold nothing of their own, but for what `told` says of them.
+fn clear(scope: Scope, record: &Record, told: Vec<Tree>, cx: &mut AsyncWindowContext) {
     let sessions = record.jobs.iter().filter_map(|job| match job {
         Job::Archive { session, .. } => Some(session.clone()),
         _ => None,
@@ -343,7 +429,14 @@ fn clear(scope: Scope, record: &Record, cx: &mut AsyncWindowContext) {
                 }
             };
             for (member, lost) in rows {
-                if !lost.is_ok_and(|lost| lost.clean()) {
+                let Some(lost) = lost.ok().filter(Cleanup::clean) else {
+                    continue;
+                };
+                let told = told.iter().find(|tree| tree.path == member.path);
+                let new = |f: &&String| !told.is_some_and(|tree| tree.edited.contains(f));
+                if let Some(file) = lost.edited.iter().find(new) {
+                    let words = format!("{} stays: {file} was changed there", member.path);
+                    cx.update(|cx| activity::say(words, false, cx));
                     continue;
                 }
                 let (how, tag) = ((false, false), detached_core::backend::random());
@@ -365,6 +458,7 @@ async fn finish(
     scope: &Scope,
     saved: Option<String>,
     begin: Edit,
+    kept: &mut BTreeSet<PathBuf>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Record> {
     let gone = |_| Error::Cancelled;
@@ -401,7 +495,7 @@ async fn finish(
         if matches!(record.results.get(&key), Some(Outcome::Confirmed(_))) {
             continue;
         }
-        let outcome = steps::execute(scope, &record, job, cx)
+        let outcome = steps::execute(scope, &record, job, kept, cx)
             .await
             .map_or_else(|e| Outcome::Failed(e.to_string()), Outcome::Confirmed);
         let failed = match &outcome {

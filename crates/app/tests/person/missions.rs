@@ -6,10 +6,11 @@ use detached_core::git::worktree::RECIPE;
 use detached_core::sessions::tasks::State;
 use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
+use kernel::workspace::Workspace;
 
 use crate::common;
-use crate::common::mission::topic;
-use crate::hand::{Person, Place, everywhere};
+use crate::common::mission::{topic, workspace};
+use crate::hand::{Look, Person, Place, everywhere};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(
@@ -141,6 +142,84 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("made.txt");
     me.sees("2 repositories");
 });
+
+#[test]
+fn a_base_picked_for_one_mission_is_not_given_to_another() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let [api, docs, _web] = ["api", "docs", "web"].map(|name| common::pushed(sb, name));
+        let ws = workspace(sb);
+        let tree = |repo: &std::path::Path, branch: &str| {
+            let path = sb.path(branch).display().to_string();
+            sb.git(repo, &["worktree", "add", "-qb", branch, &path]);
+            path
+        };
+        let alpha = [tree(&api, "alpha")];
+        sessions::adopt(&sb.state, &ws, "Alpha", &alpha).unwrap();
+        let beta = [tree(&api, "beta-api"), tree(&docs, "beta-docs")];
+        sessions::adopt(&sb.state, &ws, "Beta", &beta).unwrap();
+    });
+    // Alpha can take docs and web, Beta only web: the first row of one and none of the other.
+    for repo in ["docs", "web"] {
+        me.press("Alpha");
+        me.menu_of("Alpha");
+        me.press("Add a repository…");
+        me.press(repo);
+        me.press("Options");
+        me.press("The main checkout");
+        me.cx.update(|w, cx| {
+            let sessions = Workspace::get(cx).sessions();
+            let beta = sessions.iter().find(|s| s.name == "Beta");
+            let beta = beta.unwrap().id.clone();
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(&beta, cx));
+            detached_app::actions::dispatch(w, cx, "session.addRepo");
+        });
+        common::settle(&me.cx);
+        me.press_line("origin/main");
+        me.press("web");
+        me.press("Options");
+        me.sees("The main checkout");
+        me.sees_no("origin/main");
+        me.press("Cancel");
+    }
+}
+everywhere!(
+    a_worktree_that_is_being_made_is_not_told_as_a_fault,
+    |place| {
+        let mut of = None;
+        let mut ready = std::path::PathBuf::new();
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            ready = sb.path("ready");
+            let at = ready.display();
+            let wait = match cfg!(windows) {
+                true => format!("powershell -c \"while (!(Test-Path '{at}')) {{ sleep 1 }}\""),
+                false => format!("until [ -e \"{at}\" ]; do sleep 0.1; done"),
+            };
+            let recipe = format!("install = '''{wait}'''\n").into_bytes();
+            let files = [(std::path::PathBuf::new(), recipe)].into();
+            let store = RepoStore::open(&sb.state, &web).unwrap();
+            store
+                .write(&sb.state, Kind::Recipes, RECIPE, &files)
+                .unwrap();
+        });
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.menu_of("Retry payments");
+        me.press("Add a repository…");
+        me.press("web");
+        me.press("Add web");
+        me.sees("Running ");
+        match place {
+            Place::OtherMachine => me.over_there(Person::comes_back),
+            _ => me.comes_back(),
+        }
+        me.sees("web: making the worktree");
+        me.sees_no("install incomplete");
+        fs::write(&ready, "").unwrap();
+        me.sees_no("making the worktree");
+    }
+);
 
 #[cfg(unix)]
 everywhere!(
@@ -304,6 +383,22 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+#[test]
+fn no_tip_comes_over_the_menu_of_a_mission() {
+    let me = &mut Person::at(Place::Here, |sb| _ = topic(sb, &["api"]));
+    let has_tip = |look: &Look| {
+        let is_tip = |words: &str| words.starts_with("Retry payments\n");
+        let mut texts = look.texts.iter();
+        texts.any(|t| t.visible() && is_tip(t.text()))
+    };
+    me.points_at("Retry payments");
+    me.comes_to("its tip", has_tip);
+    me.menu_of("Retry payments");
+    me.sees("Archive");
+    me.waits(1);
+    assert!(!has_tip(&Look::of(&mut me.cx)));
+}
 
 #[test]
 fn a_failed_check_in_add_repository_stops_checking_and_clears_when_mended() {

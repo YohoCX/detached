@@ -53,6 +53,8 @@ pub struct Proc {
     pub ready: bool,
     pub ready_line: Option<String>,
     pub log: VecDeque<String>,
+    /// The last line of the log has not ended.
+    open: bool,
     workspace: String,
     log_revision: u64,
     mirrored_running: Option<bool>,
@@ -76,6 +78,7 @@ impl Proc {
             ready: false,
             ready_line: None,
             log: VecDeque::new(),
+            open: false,
             workspace: String::new(),
             log_revision: 0,
             mirrored_running: None,
@@ -106,10 +109,13 @@ impl Proc {
         }
         let mut status = false;
         for o in batch {
+            let open = matches!(o, Output::Open(_));
             match o {
-                Output::Line(l) => {
+                Output::Line(l) | Output::Open(l) => {
                     self.log_revision += 1;
-                    if self.log.len() == LOG {
+                    if std::mem::replace(&mut self.open, open) {
+                        self.log.pop_back();
+                    } else if self.log.len() == LOG {
                         self.log.pop_front();
                     }
                     self.log.push_back(l);
@@ -623,7 +629,7 @@ fn run(
         (p.state, p.ready, p.ready_line) = (State::Starting, false, None);
         p.workspace = ws.clone();
         p.busy += 1;
-        p.log.clear();
+        (p._drain, p.log) = (None, VecDeque::new());
         p.log_revision += 1;
         changed(cx);
     });
@@ -769,31 +775,15 @@ pub(crate) fn act_in(
     act.repo = Some(repo.path.clone());
     let name = act.name.as_str();
     let local_git = who.can.contains(&"report_step");
+    let ws = Some(scope.workspace.as_str());
     let (done, verb) = match act.op {
         Op::Start => (
-            start_with(
-                cx,
-                Some(&scope.workspace),
-                &repo.path,
-                name,
-                true,
-                local_git,
-            ),
+            start_with(cx, ws, &repo.path, name, true, local_git),
             "started",
         ),
-        Op::Stop => (
-            stop_with(cx, Some(&scope.workspace), &repo.path, name, true),
-            "stopped",
-        ),
+        Op::Stop => (stop_with(cx, ws, &repo.path, name, true), "stopped"),
         Op::Restart => (
-            restart_with(
-                cx,
-                Some(&scope.workspace),
-                &repo.path,
-                name,
-                true,
-                local_git,
-            ),
+            restart_with(cx, ws, &repo.path, name, true, local_git),
             "restarted",
         ),
     };

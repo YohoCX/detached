@@ -57,6 +57,10 @@ pub enum WorkspaceEdit {
         workspace: String,
         path: String,
     },
+    Relocate {
+        from: String,
+        to: String,
+    },
     SetReadOnly {
         path: String,
         read_only: bool,
@@ -88,6 +92,9 @@ pub enum BranchEdit {
     DeleteRemote {
         remote: String,
         name: String,
+        /// Whether commits that only it holds are answered instead.
+        #[serde(default)]
+        asks: bool,
     },
 }
 
@@ -251,6 +258,7 @@ fn change_workspace(core: &AppState, id: String, edit: WorkspaceEdit) -> Result<
         WorkspaceEdit::RemoveFolder(path) => api::remove_folder(core, id, path)?,
         WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(core, id, path)?,
         WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(core, id, path)?,
+        WorkspaceEdit::Relocate { from, to } => api::relocate_repo(core, id, from, to)?,
         WorkspaceEdit::SetReadOnly { path, read_only } => {
             api::set_repo_read_only(core, id, path, read_only)?
         }
@@ -305,15 +313,15 @@ pub(super) fn edit_branch(
                 cx,
             )
         })
-    } else if let BranchEdit::DeleteRemote { remote, name } = edit {
+    } else if let BranchEdit::DeleteRemote { remote, name, asks } = edit {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.run_op_in(
                 scope.clone(),
                 &repo,
                 &format!("Delete {remote}/{name}"),
                 move |core, id, progress| {
-                    api::delete_remote_branch(core, &path, &remote, &name, id, progress)
-                        .map(|()| BranchResult::Done)
+                    api::delete_remote_branch(core, &path, (&remote, &name), !asks, id, progress)
+                        .map(BranchResult::Deleted)
                 },
                 cx,
             )

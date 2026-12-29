@@ -16,7 +16,7 @@ mod places;
 pub use places::{
     Environments, Level, Place, environments, open_to_agents, places, set_open_to_agents,
 };
-pub(crate) use places::{adopt, prune};
+pub(crate) use places::{adopt, copy_repo, prune};
 
 /// Settings' block: profile -> its variables' names.
 pub const BLOCK: &str = "envProfiles";

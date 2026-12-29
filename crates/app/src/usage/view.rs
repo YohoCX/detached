@@ -97,7 +97,7 @@ pub struct UsageView {
     focus: FocusHandle,
     repo: RepoScope,
     /// The numbers of Council in a repository of the open workspace.
-    reviews: Option<(String, Entity<Reviews>, Subscription)>,
+    reviews: Option<((ScopeId, String), Entity<Reviews>, Subscription)>,
     asked: bool,
     /// Council is to be scrolled to when it can be.
     bring: bool,
@@ -187,14 +187,16 @@ impl UsageView {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = self.repo.resolve(Workspace::get(cx)).map(str::to_owned);
-        if self.reviews.as_ref().map(|(repo, ..)| repo) == repo.as_ref() {
+        let w = Workspace::get(cx);
+        let repo = self.repo.resolve(w).map(str::to_owned);
+        let of = repo.map(|repo| (w.scope().id().clone(), repo));
+        if self.reviews.as_ref().map(|(of, ..)| of) == of.as_ref() {
             return;
         }
-        self.reviews = repo.map(|repo| {
-            let reviews = cx.new(|cx| Reviews::new(&repo, cx));
+        self.reviews = of.map(|of| {
+            let reviews = cx.new(|cx| Reviews::new(&of.1, cx));
             let drawn = cx.observe(&reviews, |_, _, cx| cx.notify());
-            (repo, reviews, drawn)
+            (of, reviews, drawn)
         });
         cx.notify();
     }
@@ -272,6 +274,9 @@ impl UsageView {
         );
         match period {
             Ok(period) => {
+                if self.period != period {
+                    self.report = None;
+                }
                 self.period = period;
                 self.reload(cx);
             }

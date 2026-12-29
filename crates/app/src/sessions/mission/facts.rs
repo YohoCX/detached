@@ -187,6 +187,12 @@ impl Facts {
         cx.notify();
     }
 
+    /// Those of the checkouts `paths` that are still in the mission.
+    pub fn repos_at(&self, paths: &[String]) -> Vec<&RepoFacts> {
+        let at = |path: &String| self.repos.iter().find(|r| r.path == *path);
+        paths.iter().filter_map(at).collect()
+    }
+
     /// How the mission's checkout `repo` could join its target branch here.
     pub fn row<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Row> {
         let rows = self.rows.as_ref()?.1.loaded(cx)?.value.as_ref()?;

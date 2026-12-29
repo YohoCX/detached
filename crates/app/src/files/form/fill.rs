@@ -12,7 +12,7 @@ use kit::fmt::count;
 use kit::tokens::{TIP, height, space};
 
 use super::environments;
-use super::variables::{find, is_missing, maker, sounds_secret};
+use super::variables::{find, maker, missing_for, sounds_secret};
 
 pub(in crate::files) enum FillEvent {
     Close,
@@ -36,6 +36,8 @@ struct Entry {
     name: String,
     typed: Entity<FieldState>,
     secret: bool,
+    /// Whether it has a value that is no secret.
+    plain: bool,
     /// What it began with, none where the whole value is not known, and whether as a secret.
     was: (Option<String>, bool),
     _typed: Subscription,
@@ -133,8 +135,9 @@ impl Fill {
             shown.value = find(read, &shown.name).and_then(|v| v.text.clone());
             cx.notify();
         }
-        if self.then.is_some() && !self.saving {
-            self.entries.retain(|entry| is_missing(read, &entry.name));
+        if let Some(line) = self.then.filter(|_| !self.saving) {
+            let missing = missing_for(read, line);
+            self.entries.retain(|entry| missing.contains(&entry.name));
             cx.notify();
         }
         self.then.is_none() || !self.entries.is_empty()
@@ -200,9 +203,10 @@ impl Fill {
                     .ok();
             });
         let place = (self.entries.len() == 1 && self.environment.is_some()).then(|| {
-            tiny(match entry.secret {
-                true => "Kept in Detached, out of git",
-                false => "Saved in the environment's file",
+            tiny(match (entry.secret, entry.plain) {
+                (true, true) => "Kept in Detached, and taken out of the environment's file",
+                (true, false) => "Kept in Detached, out of git",
+                (false, _) => "Saved in the environment's file",
             })
             .faint()
             .wraps()
@@ -276,7 +280,7 @@ impl Fill {
         let picks = self.environment.is_none() && !self.environments.is_empty();
         let pick = picks.then(|| {
             let fill = cx.weak_entity();
-            environments("plugin.fill.env", &self.environments, move |name, cx| {
+            environments("plugin.fill.env", &self.environments, move |name, _, cx| {
                 fill.update(cx, |_, cx| cx.emit(FillEvent::Pick(name))).ok();
             })
         });
@@ -330,6 +334,7 @@ impl Entry {
             name: name.to_owned(),
             typed,
             secret,
+            plain: of.is_some_and(|v| v.state == VariableState::Value),
             was,
             _typed,
         }

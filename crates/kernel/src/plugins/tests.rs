@@ -512,6 +512,19 @@ run = ["pg-dev", "sleep"]
         1
     );
 
+    // Its first failure is told, the next ones stand in the log.
+    fs::write(&dbs, "nonsense").unwrap();
+    let failures = |cx: &App| {
+        let a = Activity::global(cx).read(cx);
+        let told = a.notices.iter().filter(|n| n.level == Level::Error);
+        let log = a.log.iter().filter(|e| e.level == Level::Error);
+        (told.count(), log.map(|e| e.count).sum::<u32>())
+    };
+    for times in 1..3 {
+        cx.executor().advance_clock(Duration::from_secs(60));
+        crate::wait_until(cx, |cx| failures(cx) == (1, times));
+    }
+
     // Turning the plugin off cancels the running schedule process and stops future ticks.
     let disable =
         cx.update(|cx| Scope::local(String::new()).edit_plugin(cx, Edit::Enable(install, false)));
@@ -1088,9 +1101,8 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     let local_takers = resolve(&mut host, task).unwrap();
     assert_eq!(local_takers.len(), 1);
     assert_eq!(local_takers[0].id, "demo");
-    let task = host.read(|cx| {
-        local_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
-    });
+    let task = host
+        .read(|cx| local_scope.plugin_file_read(cx, "demo".into(), "a.demo", text.clone(), None));
     let local_read = resolve(&mut host, task).unwrap();
     assert_eq!(local_read.marks.len(), 1);
 
@@ -1104,9 +1116,8 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     assert_eq!(takers.len(), 1);
     assert_eq!(takers[0].id, "demo");
 
-    let task = cx.read(|cx| {
-        remote_scope.plugin_file_read(cx, "demo".into(), "a.demo".into(), text.clone(), None)
-    });
+    let task = cx
+        .read(|cx| remote_scope.plugin_file_read(cx, "demo".into(), "a.demo", text.clone(), None));
     let read = resolve(cx, task).unwrap();
     assert_eq!(
         read.marks,
@@ -1117,7 +1128,7 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     );
 
     let (query, run_task) = cx.read(|cx| {
-        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo".into(), text.clone(), 1, None)
+        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo", text.clone(), 1, None)
     });
     assert_ne!(query.id, 0);
     let run_out = resolve(cx, run_task).unwrap();
@@ -1126,7 +1137,7 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     assert_eq!(run_out.parts[0].text.as_deref(), Some("method not found"));
 
     let task = cx.read(|cx| {
-        remote_scope.plugin_file_complete(cx, "demo".into(), "a.demo".into(), "ru".into(), 1, 2)
+        remote_scope.plugin_file_complete(cx, "demo".into(), "a.demo", "ru".into(), 1, 2)
     });
     let comp = resolve(cx, task).unwrap();
     assert_eq!(comp.items.len(), 1);
@@ -1134,16 +1145,50 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
 
     // Cancel a remote run via its QueryId.
     let (hang_query, hang_task) = cx.read(|cx| {
-        remote_scope.plugin_file_run(
-            cx,
-            "demo".into(),
-            "a.demo".into(),
-            "run hang\n".into(),
-            1,
-            None,
-        )
+        remote_scope.plugin_file_run(cx, "demo".into(), "a.demo", "run hang\n".into(), 1, None)
     });
     hang_query.cancel();
     let cancelled = resolve(cx, hang_task);
     assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+}
+
+#[test]
+fn a_workspace_with_its_own_plugin_does_not_hear_what_the_global_one_asks() {
+    let sb = Sandbox::new();
+    let ws = sb.state.save_workspace("Test".into(), None).unwrap();
+    let from = sb.path("source");
+    fs::create_dir(&from).unwrap();
+    let toml = "detached = 1\nid = \"sample\"\nname = \"Sample\"\n";
+    fs::write(from.join("plugin.toml"), toml).unwrap();
+    let all = plugins::install(&sb.state, &from, &plugins::Scope::Global).unwrap();
+    let _asks = sb.state.plugin_files.enter(&all, Some("Send it?".into()));
+    let asks = || match super::files::waiting(&sb.state, &ws, "sample") {
+        Reply::PluginFileWaiting(question) => question,
+        _ => unreachable!(),
+    };
+    assert_eq!(asks().as_deref(), Some("Send it?"));
+    plugins::install(&sb.state, &from, &plugins::Scope::Workspace(ws.clone())).unwrap();
+    assert_eq!(asks(), None);
+}
+
+#[gpui::test]
+fn a_plugin_that_warns_or_fails_is_told_by_the_system(cx: &mut TestAppContext) {
+    use crate::activity::ToastSignal;
+    let _dir = crate::boot(cx);
+    let key = ScheduleKey {
+        scope: plugins::Scope::Global,
+        plugin: "nightly".into(),
+        schedule: "nightly".into(),
+    };
+    for (level, want) in [
+        ("info", None),
+        ("warn", Some(ToastSignal::Wait)),
+        ("Error", Some(ToastSignal::Fail)),
+    ] {
+        let said = format!(r#"{{"notice": {{"level": "{level}", "title": "Told"}}}}"#);
+        let said = plugins::parse_output(said.as_bytes());
+        cx.update(|cx| output::finish_schedule("", "", &key, "Nightly", Ok(said), cx));
+        let signal = cx.read(|cx| Activity::global(cx).read(cx).notices.last().unwrap().signal);
+        assert_eq!(signal, want, "{level}");
+    }
 }

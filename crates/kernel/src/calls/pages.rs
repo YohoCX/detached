@@ -59,7 +59,7 @@ pub(crate) async fn send(
     Ok(())
 }
 
-pub(crate) async fn read<T: DeserializeOwned>(
+pub(crate) async fn read<T: DeserializeOwned + Send + 'static>(
     mut frame: Vec<u8>,
     rx: &mut futures::channel::mpsc::Receiver<Vec<u8>>,
     cx: &AsyncApp,
@@ -84,7 +84,8 @@ pub(crate) async fn read<T: DeserializeOwned>(
         }
         bytes.extend_from_slice(data);
         if data.len() == remaining {
-            return Ok(serde_json::from_slice(&bytes)?);
+            let read = async move { serde_json::from_slice(&bytes) };
+            return Ok(cx.background_executor().spawn(read).await?);
         }
         expected = Some(remaining - data.len());
         frame = within(cx, IDLE, async { rx.next().await.ok_or_else(closed) }).await?;

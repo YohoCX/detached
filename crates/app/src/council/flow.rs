@@ -271,7 +271,8 @@ fn finding_card(
         Some(s) => format!("{} · {s}", f.severity),
         None => f.severity.clone(),
     };
-    let why = status.map(|s| format!("\n{s}: {}", f.body));
+    let said = status.filter(|_| !f.said.is_empty());
+    let why = said.map(|s| format!("\n{s}: {}", f.said));
     let tip = format!(
         "{}\n{}:{}{}",
         f.title,

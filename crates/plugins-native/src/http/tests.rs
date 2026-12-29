@@ -1110,6 +1110,7 @@ fn a_file_is_cards_with_fields() {
             ],
             "code": [],
             "first": [],
+            "lacks": ["client"],
         })
     );
     let steps =

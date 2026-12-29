@@ -98,13 +98,11 @@ impl JiraView {
                     cx.stop_propagation();
                 }
                 "o" => {
-                    let url = self.selected_key.as_deref().and_then(|key| {
-                        self.board_data(cx)
-                            .and_then(|d| d.issues.into_iter().find(|i| i.key == key))
-                            .map(|i| i.web_url)
-                    });
-                    if let Some(url) = url {
-                        open_in_browser(url, cx);
+                    if let Some(data) = self.board_data(cx)
+                        && let Some(key) = self.visible_selected(&data, cx)
+                        && let Some(issue) = data.issues.into_iter().find(|i| i.key == key)
+                    {
+                        open_in_browser(issue.web_url, cx);
                         cx.stop_propagation();
                     }
                 }

@@ -52,7 +52,7 @@ fn two_repositories_of_one_name_are_told_apart() {
     me.menu_of(long);
     me.press("Delete…");
     me.sees("billing/api: the worktree goes");
-    me.sees("shop/api: the worktree and the merged branch");
+    me.sees("shop/api: the worktree and the branch retry go, the server has it");
     me.press("Cancel");
     me.key("secondary-p");
     me.types("retry");

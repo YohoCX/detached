@@ -77,20 +77,18 @@ pub(in crate::calls) fn history_edit(
             // Closed only now: another machine asks for the chat of its tab again.
             let gone = cx.update(|cx| {
                 for chat in &open {
-                    if archived.is_none() {
-                        chat::close(chat, cx);
-                    } else if !chat.read(cx).busy(cx) && !chat.read(cx).terminal {
-                        chat.update(cx, |chat, cx| chat.put_by(&id, cx));
+                    let idle = !chat.read(cx).busy(cx) && !chat.read(cx).terminal;
+                    if archived.is_none() || idle {
                         chat::close(chat, cx);
                     }
                 }
                 archived.is_none().then(|| {
-                    chat::forget_conversation(&id, cx);
                     session::delete(Spec::new(provider, &repo, Kind::Chat), id.clone(), cx)
                 })
             });
             if let Some(gone) = gone {
                 gone.await?;
+                cx.update(|cx| chat::forget_conversation(&id, cx));
             }
             Ok(Reply::Written)
         },

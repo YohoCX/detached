@@ -342,6 +342,35 @@ everywhere!(a_repository_leaves_the_list_and_comes_back, |place| {
     me.sees_no("Removed");
     me.press("api");
     me.sees("Pick a file");
+    me.press_by("New mission here", "More");
+    me.press("Read only");
+    me.sees_no("New mission here");
+    me.goes_to("Repositories");
+    me.menu_of("api");
+    me.press("Remove from the list");
+    me.press("Put back");
+    me.sees_no("Removed");
+    me.menu_of("api");
+    me.sees("Compare with the main branch");
+    me.sees_no("New mission here");
+});
+
+everywhere!(a_folder_whose_repository_is_gone_says_so, |place| {
+    let mut alone = std::path::PathBuf::new();
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        alone = sb.clone_pair("alone");
+        let ws = common::mission::workspace(sb);
+        api::add_folder(&sb.state, Some(ws), alone.display().to_string()).unwrap();
+    });
+    me.goes_to("Repositories");
+    me.sees("alone");
+    me.comes_to_rest();
+    me.sees_no("There is no repository in this folder now");
+    std::fs::remove_dir_all(&alone).unwrap();
+    me.sees("There is no repository in this folder now");
+    me.press("Remove from the list");
+    me.sees_no("alone");
 });
 
 everywhere!(a_repository_off_the_list_is_put_back_in_settings, |place| {
@@ -413,8 +442,12 @@ everywhere!(
     |place| {
         let me = &mut Person::at(place, |sb| {
             let api = common::pushed(sb, "api");
-            for name in ["one", "two", "three"] {
+            for name in ["one", "two", "three", "new"] {
                 worktree(sb, &api, name);
+            }
+            for name in ["one", "two"] {
+                sb.commit(&sb.path(name), name, "done\n", name);
+                sb.git(&api, &["merge", "-q", "--no-edit", name]);
             }
             sb.commit(&sb.path("three"), "wip.txt", "wip\n", "Not merged");
         });
@@ -430,6 +463,8 @@ everywhere!(
             [there("one"), there("two"), there("three")],
             [false, true, true]
         );
+        me.press("3 worktrees");
+        me.sees("no commits of its own");
     }
 );
 

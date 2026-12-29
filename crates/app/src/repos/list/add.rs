@@ -52,6 +52,7 @@ pub(super) struct Add {
     read_only: bool,
     fault: Option<String>,
     looking: Option<Task<()>>,
+    walking: Option<Task<()>>,
     busy: bool,
     _subs: Vec<Subscription>,
 }
@@ -74,7 +75,6 @@ impl Add {
         let link = input("https://… or git@…", String::new(), cx);
         let find = input(FIND, String::new(), cx);
         let parent = input("/path/to/folder", beside_the_others(&scope, cx), cx);
-        folder.read(cx).focus_handle(cx).focus(window, cx);
         let on_folder = |this: &mut Self, _, e: &FieldEvent, cx: &mut Context<Self>| match e {
             FieldEvent::PressEnter { .. } => this.look(cx),
             _ => cx.notify(),
@@ -89,6 +89,7 @@ impl Add {
             read_only: false,
             fault: None,
             looking: None,
+            walking: None,
             busy: false,
             _subs: vec![
                 cx.subscribe(&folder, on_folder),
@@ -176,7 +177,8 @@ impl Add {
 
     fn walk_to(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
         let done = self.scope.folders(cx, folder);
-        cx.spawn(async move |this, cx| {
+        // A folder gone into since does not show what was in the last one.
+        self.walking = Some(cx.spawn(async move |this, cx| {
             let folders = done.await;
             _ = this.update(cx, |this, cx| {
                 match folders {
@@ -190,8 +192,7 @@ impl Add {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn go(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,7 +209,7 @@ impl Add {
             false => WorkspaceEdit::AddFolder(folder),
         };
         let mut scope = self.scope.clone();
-        let left = std::mem::take(&mut self.left);
+        let left = self.left.clone();
         let added = scope.edit_workspace(cx, edit);
         self.busy = true;
         let this = cx.weak_entity();

@@ -141,6 +141,9 @@ impl FixCard {
         let task = match step {
             Step::Preview => {
                 self.preview = None;
+                if !self.edits {
+                    self.text = None;
+                }
                 let task = route.preview_fix(cx, ids);
                 cx.spawn(async move |_, _| task.await.map(Some))
             }
@@ -193,6 +196,9 @@ impl FixCard {
                         Step::Start => {
                             (v.text, v.edits) = (None, false);
                             v.preview = None;
+                            if v.focus.is_focused(window) {
+                                window.focus(&v.back, cx);
+                            }
                         }
                         Step::Preview => {}
                     },

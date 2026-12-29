@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::Tone;
 use crate::basis::{Icon, column, ring_inside, row, small, target, tiny, unfocused};
-use crate::controls::{Button, icon_button, tip};
+use crate::controls::{Button, icon_button, once, tip};
 use crate::theme::colors;
 use crate::tokens::{height, prose, radius, space, width};
 
@@ -103,12 +103,12 @@ impl Held {
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         let name = format!("Remove {}", self.name);
-        self.remove = Some(icon_button(id, Icon::Close, name).on_click(f));
+        self.remove = Some(icon_button(id, Icon::Close, name).on_click(once(f)));
         self
     }
 
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(f));
+        self.on_click = Some(Box::new(once(f)));
         self
     }
 }

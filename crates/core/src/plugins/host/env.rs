@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::git::git_common_dir;
+pub(super) use crate::git::{checkout_of as repo_root, existing_dir};
 use crate::secrets;
 use crate::settings::repo_defaults::At;
 use crate::state::AppState;
@@ -16,7 +17,7 @@ pub(super) const PUBLIC_FILE: &str = "http-client.env.json";
 const PRIVATE_FILE: &str = "http-client.private.env.json";
 const IN_STORE: &str = "Kept in Detached";
 const IN_MEMORY: &str = "Until Detached closes";
-const SHARED_ENV: &str = "$shared";
+pub(super) const SHARED_ENV: &str = "$shared";
 const MAX_ENV_FILE_BYTES: u64 = 1 << 20;
 
 #[derive(Default)]
@@ -63,18 +64,6 @@ impl EnvData {
     }
 }
 
-/// The nearest folder of `path` that exists; a plugin may name a file that is not there.
-pub(super) fn existing_dir(path: &Path) -> Option<PathBuf> {
-    let dir = path.ancestors().find(|dir| dir.is_dir())?;
-    crate::os::canonical(dir).ok()
-}
-
-pub(super) fn repo_root(path: &Path) -> Option<PathBuf> {
-    let dir = existing_dir(path)?;
-    let root = dir.ancestors().find(|dir| dir.join(".git").exists())?;
-    Some(root.to_owned())
-}
-
 /// The git folder that all worktrees of `path`'s repository share; without one, the folder of `path`.
 pub(crate) fn repo_key(state: &AppState, path: &Path) -> PathBuf {
     let common = repo_root(path).and_then(|root| {
@@ -84,6 +73,18 @@ pub(crate) fn repo_key(state: &AppState, path: &Path) -> PathBuf {
     common
         .or_else(|| existing_dir(path))
         .unwrap_or_else(|| path.to_owned())
+}
+
+/// Where a file is used: a private one lies in `.git` for all checkouts of its repository, so it is
+/// used in the checkout it was opened `from`.
+pub fn used_in<'a>(state: &AppState, path: &'a Path, from: Option<&'a Path>) -> &'a Path {
+    let private = || {
+        let (root, dir) = (repo_root(path)?, existing_dir(path)?);
+        Some(dir.starts_with(root.join(".git")))
+    };
+    from.filter(|from| from.is_dir() && private() == Some(true))
+        .filter(|from| repo_key(state, from) == repo_key(state, path))
+        .unwrap_or(path)
 }
 
 /// The environments for a file or a folder: the env store's profiles and the env files from the

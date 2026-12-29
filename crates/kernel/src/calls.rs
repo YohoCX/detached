@@ -62,7 +62,9 @@ pub use serve::{serve, serve_local};
 pub use settings::{SettingsEdit, SettingsPage};
 use wire::{BUFFER, payload, response};
 pub use wire::{Call, MAX_FRAME, Pipe};
-pub(crate) use wire::{Reply, Request, Response, closed, decode, encode, invalid, send};
+pub(crate) use wire::{
+    Reply, Request, Response, closed, decode, decode_apart, encode, invalid, send,
+};
 pub(crate) use worksets::WorksetReply;
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
@@ -138,6 +140,12 @@ impl ScopeId {
                 )
             }
         }
+    }
+
+    /// What the keys of `ui_key` for all that lies under `head` begin with.
+    pub(crate) fn ui_prefix(&self, prefix: &str, head: &str) -> String {
+        let key = self.ui_key(prefix, &[head, ""]);
+        key.strip_suffix(r#"""]]"#).unwrap_or(&key).to_owned()
     }
 }
 
@@ -570,7 +578,7 @@ impl Scope {
                         let reply = if transcript {
                             pages::read(frame, &mut rx, cx).await
                         } else {
-                            decode(&frame)
+                            decode_apart(frame, cx).await
                         };
                         Some((reply.and_then(|r| response(id, r)), rx))
                     });

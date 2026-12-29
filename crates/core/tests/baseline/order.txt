@@ -13,7 +13,6 @@ keymap terminal 1
 notices files 3
 notices remote 2
 notices sessions 1
-notices shell 1
 owner files 1
 owner remote 1
 owner shell 4
@@ -27,7 +26,7 @@ repos terminal 1
 search chat 6
 search sessions 2
 search shell 3
-search waiting 4
+search waiting 3
 settings remote 1
 settings repos 1
 settings sessions 1

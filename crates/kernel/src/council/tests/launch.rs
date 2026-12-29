@@ -505,6 +505,79 @@ fn reuse_checks_ask_subject_base_health_and_concurrent_calls_start_one_run(
 }
 
 #[gpui::test]
+fn a_council_whose_seat_cannot_be_filled_is_not_started_twice(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    f.core
+        .change_block(BLOCK, |c: &mut Config| {
+            c.claude = true;
+            c.codex = true;
+            c.antigravity = true;
+            c.cli.insert("codex".into(), "/nowhere/codex".into());
+            c.cli
+                .insert("antigravity".into(), "/nowhere/antigravity".into());
+        })
+        .unwrap();
+    mode(
+        &f,
+        "dialectic",
+        &["find", "rebut", "synthesize"],
+        &["thesis", "antithesis", "challenger"],
+    );
+    let noted = |note: &str| {
+        let done = json!({"action": "done", "args": {"nothing_found": false, "note": note}});
+        format!("fake: act {done}")
+    };
+    role(&f, "thesis", &noted("FOR"));
+    role(&f, "antithesis", &noted("AGAINST"));
+    role(&f, "challenger", &noted("THIRD"));
+    role(
+        &f,
+        "rebuttal",
+        &noted("POSITION: agree\nOBJECTION: none\nAgree."),
+    );
+    role(
+        &f,
+        "judge",
+        &format!(
+            "fake: act {};{}",
+            json!({"action": "report_synthesis", "args": {"recommendation": "pick A", "why": "faster"}}),
+            done()
+        ),
+    );
+    let chat = chat(&f, cx);
+    free(&f, cx);
+    crate::session::tests::turn(&chat, "pong", cx);
+    cx.executor().allow_parking();
+
+    let first = call_launch(&chat, act(None), cx);
+    let run = first["run"].as_str().unwrap().to_string();
+    let reuses = |cx: &mut TestAppContext| {
+        let again = call_launch(&chat, act(None), cx);
+        assert_eq!(
+            (&again["reused"], &again["run"]),
+            (&json!(true), &first["run"])
+        );
+    };
+    reuses(cx);
+    let p = cx.read(|cx| {
+        live::all(cx)
+            .into_iter()
+            .find(|p| p.read(cx).run == run)
+            .unwrap()
+    });
+    ended(&p, cx);
+    let sid = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    wait_for(cx, LONG, |cx| {
+        let told = !crate::inbox::Messages::get(cx).inbox(&sid).is_empty();
+        let s = chat.read(cx);
+        told && s.state == Run::Idle && s.wake_due.is_none()
+    });
+    cx.update(live::clear_owners);
+    reuses(cx);
+}
+
+#[gpui::test]
 fn a_paused_council_notifies_its_asker_once(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);

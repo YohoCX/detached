@@ -4,12 +4,14 @@ use gpui_kit::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString,
     Subscription, Window,
 };
+use kernel::calls::Scope;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 use kit::Tone;
 use kit::controls::{FieldEvent, FieldState, button, field};
 use kit::patterns::{said, sheet};
 
+use crate::files::plugin;
 use crate::{panel, window};
 
 const NEW: &str = "tree.private.new";
@@ -26,6 +28,7 @@ pub(super) fn new_file(
 }
 
 struct NewPrivate {
+    scope: Scope,
     repo: String,
     kind: String,
     default_ext: Option<String>,
@@ -61,6 +64,7 @@ impl NewPrivate {
             },
         );
         Self {
+            scope: Workspace::get(cx).scope().clone(),
             repo,
             kind,
             default_ext,
@@ -86,25 +90,29 @@ impl NewPrivate {
         {
             name = format!("{name}.{ext}");
         }
-        let scope = Workspace::get(cx).scope().clone();
-        let write = scope.plugin_private_new(cx, self.repo.clone(), self.kind.clone(), name);
+        let (repo, kind) = (self.repo.clone(), self.kind.clone());
+        let write = self.scope.plugin_private_new(cx, repo, kind, name);
         self.busy = true;
         self.error = None;
         cx.notify();
         crate::spawn_entity_in(window, cx, async move |this, cx| {
-            let result = write.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match result {
-                    Ok(path) => {
-                        let doc = Doc::Loose(path.to_string_lossy().into_owned());
-                        window::sink(window, cx);
-                        window.defer(cx, move |w, cx| panel::open_doc(doc, w, cx));
-                    }
-                    Err(err) => {
-                        this.error = Some(err.to_string().into());
+            let path = match write.await {
+                Ok(path) => path,
+                Err(e) => {
+                    return crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                        (this.busy, this.error) = (false, Some(why.to_owned().into()));
                         cx.notify();
-                    }
+                        true
+                    });
+                }
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let here = Workspace::get(cx).scope_id() == this.scope.id();
+                let doc = Doc::Loose(path.to_string_lossy().into_owned());
+                window::sink(window, cx);
+                plugin::opens_from(&this.scope, &path.to_string_lossy(), &this.repo, cx);
+                if here {
+                    window.defer(cx, move |w, cx| panel::open_doc(doc, w, cx));
                 }
             });
         })
@@ -124,7 +132,11 @@ impl Render for NewPrivate {
             .first(&self.field.focus_handle(cx))
             .child(field("tree.private.name", &self.field, "File name"))
             .children(error)
-            .act(button("tree.private.cancel", "Cancel").on_click(|_, w, cx| window::sink(w, cx)))
+            .act(
+                button("tree.private.cancel", "Cancel")
+                    .disabled(self.busy)
+                    .on_click(|_, w, cx| window::sink(w, cx)),
+            )
             .act(
                 button("tree.private.create", "Create")
                     .main()

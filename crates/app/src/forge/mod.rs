@@ -19,7 +19,8 @@ pub use api::*;
 
 use detached_core::error::Error;
 use gpui_kit::{
-    AnyView, App, AppContext, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    AnyView, App, AppContext, Div, FocusHandle, Focusable, IntoElement, ParentElement,
+    SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
 use kit::tokens::{space, width};
@@ -44,7 +45,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.mergeRequests"),
         badge: None,
         view: |w, cx| cx.new(|cx| MrList::new(w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(mrs_repo),
     };
     let pipelines = ToolSpec {
@@ -56,7 +57,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.pipelines"),
         badge: None,
         view: |w, cx| cx.new(|cx| Pipelines::new(None, None, false, w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(pipelines_repo),
     };
     panel::register_tool(cx, mrs);
@@ -173,6 +174,16 @@ struct JobDocs;
 impl DocKind for JobDocs {
     fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
         cx.new(|cx| JobLog::new(doc.clone(), cx)).into()
+    }
+
+    fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
+        if let Some(focus) = self.input_focus(view, cx) {
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn input_focus(&self, view: &AnyView, cx: &App) -> Option<FocusHandle> {
+        Some(view.clone().downcast::<JobLog>().ok()?.focus_handle(cx))
     }
 
     fn id(&self, doc: &Doc) -> SharedString {

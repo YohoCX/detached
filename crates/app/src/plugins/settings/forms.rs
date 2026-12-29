@@ -188,12 +188,14 @@ impl Page {
             let (old, new) = (version(&diff.old_version), version(&diff.new_version));
             line.push_str(&format!(", version {old} to {new}"));
         }
-        let parts: [(&str, &SectionDiff); 5] = [
+        let parts: [(&str, &SectionDiff); 7] = [
             ("What it runs", &diff.commands),
+            ("Binaries", &diff.binaries),
             ("Secrets", &diff.secrets),
             ("Hooks", &diff.hooks),
             ("Tool servers", &diff.mcp),
             ("Skills", &diff.skills),
+            ("Playbooks", &diff.playbooks),
         ];
         let parts = parts
             .into_iter()

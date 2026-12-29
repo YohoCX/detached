@@ -2,7 +2,7 @@
 //! after core's revision moved reloads it on a worker.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -189,6 +189,16 @@ impl Settings {
         cx.defer(move |cx| Workspace::redraw(cx, |w| w.scope_id().machine == machine));
     }
 
+    /// Shows an edit that is on its way to the disk of the machine.
+    pub(crate) fn show(cx: &mut App, scope: &ScopeId, edit: impl FnOnce(&mut settings::Settings)) {
+        if let Some(settings) = Self::entity_in(cx, scope) {
+            settings.update(cx, |s, cx| {
+                edit(&mut s.value);
+                cx.notify();
+            });
+        }
+    }
+
     pub fn revision(&self) -> Option<u64> {
         self.revision
     }
@@ -251,6 +261,12 @@ pub(crate) fn init(cx: &mut App) {
         host_boot: None,
     });
     cx.set_global(Snapshot(s));
+    refresh(cx);
+}
+
+/// Reads the snapshot anew, as it shows what was not saved.
+pub(crate) fn reload(cx: &mut App) {
+    Settings::global(cx).update(cx, |s, _| s.revision = None);
     refresh(cx);
 }
 
@@ -328,7 +344,9 @@ pub(crate) fn refresh(cx: &mut App) {
                     crate::invalidate::process_definitions_changed(cx, &scope, &repo);
                 }
             }
-            for repo in remotes {
+            let checkouts = |repo: &String| crate::invalidate::checkouts_of(cx, repo);
+            let checkouts: BTreeSet<_> = remotes.iter().flat_map(checkouts).collect();
+            for repo in checkouts {
                 crate::invalidate::mr_remote(cx, repo);
             }
             refresh(cx);

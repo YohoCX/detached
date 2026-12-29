@@ -145,7 +145,8 @@ impl Api {
         range: Option<u64>,
     ) -> Result<(Arc<Reply>, bool, u64)> {
         let (now, cache) = (now(), &self.cache);
-        if let Some(&until) = cache.limited.lock().unwrap().get(&self.base)
+        let who = (self.base.clone(), self.account.id.clone());
+        if let Some(&until) = cache.limited.lock().unwrap().get(&who)
             && until > now
         {
             return Err(limited(until));
@@ -226,11 +227,7 @@ impl Api {
                 .map(|s| now + s)
                 .or_else(|| num("x-ratelimit-reset").or_else(|| num("ratelimit-reset")))
                 .unwrap_or(now + 60);
-            cache
-                .limited
-                .lock()
-                .unwrap()
-                .insert(self.base.clone(), until);
+            cache.limited.lock().unwrap().insert(who, until);
             return Err(limited(until));
         }
         match (r.status, cached) {

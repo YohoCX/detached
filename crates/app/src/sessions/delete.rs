@@ -1,5 +1,6 @@
 //! Deleting missions: once asked, with what goes and what stays.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use detached_core::error::{Error, Result};
@@ -30,19 +31,37 @@ fn delete(scope: Scope, ids: Vec<String>, window: &mut Window, cx: &mut App) -> 
     let kept = drafts::keep(&unsaved(&scope, &ids, cx), cx);
     let unseen = drafts::unseen(scope.id(), &ids, cx);
     window.spawn(cx, async move |cx| {
-        let mut files = kept.await?;
+        let mut files = BTreeSet::from_iter(kept.await?);
         files.extend(unseen.await.into_iter().map(|draft| draft.file));
-        let done = cx.update(|window, cx| {
+        let done = cx.update(|_, cx| {
             let sets = Workspace::get(cx).sessions_in(scope.id()).iter();
             let sets = sets.filter(|set| ids.contains(&set.id));
             let trees: Vec<_> = sets.flat_map(|set| set.members.clone()).collect();
-            close_shells(&scope, &trees, window, cx);
-            scope.edit_session(cx, EditSession::Delete(ids.clone()))
+            (
+                trees,
+                scope.edit_session(cx, EditSession::Delete(ids.clone())),
+            )
         });
-        done.map_err(|_| Error::Cancelled)?.await?;
+        let (trees, done) = done.map_err(|_| Error::Cancelled)?;
+        done.await?;
+        // One that stays in History comes back with its tabs, as an archived one.
+        let mut gone = vec![];
+        for id in &ids {
+            let left = cx.update(|_, cx| scope.preview_delete(cx, vec![id.clone()]));
+            if left.map_err(|_| Error::Cancelled)?.await.is_err() {
+                gone.push(id);
+            }
+        }
+        // What was typed while the missions went.
+        let late = cx.update(|_, cx| drafts::keep(&unsaved(&scope, &ids, cx), cx));
+        files.extend(late.map_err(|_| Error::Cancelled)?.await?);
         let _ = cx.update(|window, cx| {
-            for id in &ids {
-                drafts::close_tabs(scope.id(), id, window, cx);
+            close_shells(&scope, &trees, window, cx);
+            for id in gone {
+                drafts::close_tabs(scope.id(), id, |_| true, window, cx);
+                if !scope.id().is_local() {
+                    kernel::chat::forget_mission(scope.id(), id, cx);
+                }
             }
             files
                 .into_iter()
@@ -111,23 +130,48 @@ fn goes(plan: &Plan) -> bool {
     !plan.keeps_record() || plan.rows.iter().any(|r| r.tree == Tree::Clean)
 }
 
-fn worktree(ignored: usize) -> String {
-    match ignored {
-        0 => "worktree".into(),
-        n => format!(
-            "worktree with {}",
-            count(n, "ignored path", "ignored paths")
-        ),
+fn worktree(row: &Row) -> String {
+    let counted = || count(row.ignored, "ignored path", "ignored paths");
+    let goes = (row.goes.clone()).or_else(|| (row.ignored > 0).then(counted));
+    goes.map_or("worktree".into(), |goes| format!("worktree with {goes}"))
+}
+
+/// What goes that no worktree and no branch of the mission holds.
+fn beside(plan: &Plan) -> Vec<String> {
+    let mut lines = vec![];
+    if plan.tasks > 0 {
+        let trees = count(
+            plan.tasks,
+            "worktree of a task goes",
+            "worktrees of tasks go",
+        );
+        lines.push(format!(
+            "{trees}; what was not brought in stays on a branch detached-task/{}/…",
+            plan.id
+        ));
     }
+    if let [first, more @ ..] = &plan.files[..] {
+        lines.push(match more.len() {
+            0 => format!("{first}, which its agent wrote, goes too"),
+            n => format!(
+                "{first} and {}, which its agent wrote, go too",
+                count(n, "more file", "more files")
+            ),
+        });
+    }
+    lines
 }
 
 fn plan_lines(scope: &Scope, plan: &Plan, cx: &App) -> Vec<String> {
     let names = names_in(scope.id(), plan.rows.iter().map(|r| r.repo.as_str()), cx);
     let line = |r: &Row| {
         let repo = &names[&r.repo];
-        let tree = worktree(r.ignored);
+        let tree = worktree(r);
         let what = match (&r.tree, &r.branch) {
             (Tree::Kept(why), _) => format!("stays with its branch, {why}"),
+            (Tree::Clean, Some(b)) if r.pushed => {
+                format!("the {tree} and the branch {b} go, the server has it")
+            }
             (Tree::Clean, Some(b)) if r.merged => {
                 format!("the {tree} and the merged branch {b} go")
             }
@@ -135,6 +179,7 @@ fn plan_lines(scope: &Scope, plan: &Plan, cx: &App) -> Vec<String> {
                 format!("the {tree} goes, the branch {b} stays because it is not merged")
             }
             (Tree::Clean, None) => format!("the {tree} goes"),
+            (Tree::Gone, Some(b)) if r.pushed => format!("the branch {b} goes, the server has it"),
             (Tree::Gone, Some(b)) if r.merged => format!("the merged branch {b} goes"),
             (Tree::Gone, Some(b)) => format!("the branch {b} stays because it is not merged"),
             (Tree::Gone, None) => "nothing is left of it".into(),
@@ -146,7 +191,8 @@ fn plan_lines(scope: &Scope, plan: &Plan, cx: &App) -> Vec<String> {
         false => "The mission and its chats go for good.",
     };
     let lines = plan.rows.iter().map(line);
-    lines.chain([end.to_owned()]).collect()
+    let beside = beside(plan).into_iter().filter(|_| !plan.keeps_record());
+    lines.chain(beside).chain([end.to_owned()]).collect()
 }
 
 /// Its workspace, its id and its name.

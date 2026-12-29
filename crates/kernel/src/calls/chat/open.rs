@@ -1,6 +1,9 @@
 //! What opens a chat: a new mission, a worker's, one more on a checkout, a past conversation.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::ui_state;
 
 /// What an agent reads of the conversation its mission goes on with, in the mission's own folder.
 pub const EARLIER: &str = "earlier-chat.md";
@@ -141,8 +144,9 @@ fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Resul
         if let Some((provider, text, e)) = earlier {
             sessions::prepare_chat(&core, &repo)?;
             std::fs::write(Path::new(&repo).join(EARLIER), text)?;
-            if !e.title.trim().is_empty() {
-                set.name = sessions::name_by_prompt(&core, &workspace, &set.id, &e.title)?;
+            // A title that no mission may have leaves the usual name.
+            if let Ok(name) = sessions::name_by_prompt(&core, &workspace, &set.id, &e.title) {
+                set.name = name;
             }
             agent = Some(provider);
         }
@@ -170,17 +174,54 @@ fn mission(scope: ScopeId, earlier: Option<Earlier>, cx: &mut App) -> Task<Resul
     )
 }
 
+/// The last missions that `Start` began: its receipt, their workspace and id.
+const BEGUN: &str = "missions.begun";
+const BEGUNS: usize = 32;
+type Begun = (String, String, String);
+
+/// One start at a time: the same one may come again before the first has made its mission.
+#[derive(Default)]
+struct OneStart(Arc<futures::lock::Mutex<()>>);
+
+impl gpui::Global for OneStart {}
+
 fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
     let agent = match provider(&start.provider) {
         Ok(p) if chat::provider_config(cx).shows(p) => p,
         _ => return Task::ready(Err(error("This agent is not available"))),
     };
-    let opened = mission(scope, None, cx);
+    if let Err(e) = whole(&start.prompt) {
+        return Task::ready(Err(e));
+    }
+    let core = crate::core(cx).clone();
+    let one = cx.default_global::<OneStart>().0.clone();
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
         async move |cx| {
-            let Reply::ChatOpened(at) = opened.await? else {
+            let _one = one.lock().await;
+            let begun = cx.update(|cx| {
+                let all: Vec<Begun> = ui_state::get(BEGUN, cx).unwrap_or_default();
+                all.into_iter()
+                    .rfind(|b| Some(&b.0) == start.receipt.as_ref())
+            });
+            if let Some((_, ws, id)) = begun {
+                let at = ScopeId::local(ws.clone());
+                let open = OpenChat::New {
+                    workset: id.clone(),
+                    repo: None,
+                    prompt: None,
+                };
+                let live = move || {
+                    let set = sessions::get(&core, &ws, &id);
+                    set.is_ok_and(|set| set.archived.is_none())
+                };
+                if cx.update(|cx| crate::blocking::run(cx, live)).await {
+                    return cx.update(|cx| self::open(open, &at, cx)).await;
+                }
+            }
+            let made = cx.update(|cx| mission(scope, None, cx));
+            let Reply::ChatOpened(at) = made.await? else {
                 return Err(invalid());
             };
             cx.update(|cx| {
@@ -200,6 +241,11 @@ fn begin(scope: ScopeId, start: Start, cx: &mut App) -> Task<Result<Reply>> {
                     chat.begin(start.begin, first, cx);
                     Ok::<_, Error>(())
                 })?;
+                if let Some(receipt) = start.receipt {
+                    let mut all: Vec<Begun> = ui_state::get(BEGUN, cx).unwrap_or_default();
+                    all.push((receipt, at.workspace.clone(), at.workset.clone()));
+                    ui_state::set(BEGUN, &all[all.len().saturating_sub(BEGUNS)..], cx);
+                }
                 Ok(Reply::ChatOpened(at))
             })
         },
@@ -217,6 +263,10 @@ impl Earlier {
             text += &match item {
                 Item::User(_) if item.own_line().is_some() => continue,
                 Item::User(words) => format!("\n## The person\n\n{words}\n"),
+                Item::Attached(files) => {
+                    let names: Vec<_> = files.into_iter().map(|file| file.name).collect();
+                    format!("\n- Attached: {}\n", names.join(", "))
+                }
                 Item::Text(words) => format!("\n## The agent\n\n{words}\n"),
                 Item::Note(line) => format!("\n---\n\n{line}\n"),
                 Item::Tool(tool) => {

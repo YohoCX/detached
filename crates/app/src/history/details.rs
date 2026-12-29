@@ -181,7 +181,9 @@ impl CommitDetails {
     fn find_branches(&mut self, sha: String, cx: &mut Context<Self>) {
         self.branches = Some(Err("Searching…".into()));
         cx.notify();
-        let job = self.scope.branches_containing(cx, self.repo.clone(), sha);
+        let job = self
+            .scope
+            .branches_containing(cx, self.repo.clone(), sha, None);
         self.search = cx.spawn(async move |this, cx| {
             let found = match job.await {
                 Ok(b) if b.is_empty() => Ok("No branches".into()),
@@ -228,6 +230,7 @@ impl CommitDetails {
             return false;
         }
         if key == "space" {
+            use crate::shell::popups::QuickLookItem;
             let Some(d) = &self.data.read(cx).value else {
                 return false;
             };
@@ -239,7 +242,7 @@ impl CommitDetails {
             let items: Vec<_> = d
                 .files
                 .iter()
-                .map(|c| crate::shell::popups::QuickLookItem::Diff {
+                .map(|c| QuickLookItem::Diff {
                     doc: DiffDoc {
                         repo: self.repo.clone(),
                         path: c.path.clone(),
@@ -252,15 +255,22 @@ impl CommitDetails {
                 })
                 .collect();
             let weak = cx.weak_entity();
-            let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
+            let on_select = move |item: &QuickLookItem, _: &mut Window, cx: &mut App| {
+                let QuickLookItem::Diff { doc, .. } = item else {
+                    return;
+                };
                 weak.update(cx, |this, cx| {
                     let files = this.data.read(cx).value.as_ref().map(|d| &d.files);
-                    this.sel = files.and_then(|files| Some(files.get(next)?.path.clone()));
-                    this.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-                    cx.notify();
+                    let at = files.and_then(|all| all.iter().position(|f| f.path == doc.path));
+                    if let Some(at) = at.filter(|_| this.repo == doc.repo) {
+                        this.sel = Some(doc.path.clone());
+                        this.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                        cx.notify();
+                    }
                 })
                 .ok();
-            });
+            };
+            let on_select = std::rc::Rc::new(on_select);
             crate::shell::popups::open_quick_look(items, idx, Some(on_select), w, cx);
             return true;
         }

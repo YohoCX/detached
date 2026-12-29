@@ -8,14 +8,6 @@ const SAVE_CONFLICT: &str =
     "The file changed on disk. Choose which version to keep in the file tab.";
 
 impl Code {
-    pub(super) fn remove_draft(&mut self, cx: &App) -> Task<()> {
-        let (Some(key), Some(draft)) = (self.draft_key(), self.kept.take()) else {
-            return Task::ready(());
-        };
-        let data_dir = kernel::core(cx).data_dir.clone();
-        blocking::run(cx, move || key.remove(&data_dir, &draft))
-    }
-
     pub(in super::super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.reload_requested = false;
         if !self.dirty {
@@ -74,8 +66,11 @@ impl Code {
             async move |this, cx| {
                 let result = write.await;
                 let update = this.update(cx, |c, cx| {
-                    if matches!(&result, WriteOutcome::Confirmed(_)) {
+                    if let WriteOutcome::Confirmed(write) = &result {
                         resource.update(cx, |r, cx| {
+                            if let TextWrite::Saved(written) = write {
+                                r.edit(|tab| tab.set_text(written), cx);
+                            }
                             // A read started before the save can still report the old version.
                             if r.loading() {
                                 r.refresh(cx);
@@ -107,7 +102,11 @@ impl Code {
                         say_save_error(e, cx);
                     }
                     cx.notify();
-                    (result.is_ok() && !c.dirty).then(|| c.remove_draft(cx))
+                    if c.dirty {
+                        c.keep_draft(cx);
+                        return None;
+                    }
+                    result.is_ok().then(|| c.remove_draft(cx))
                 });
                 if let Ok(Some(remove)) = update {
                     remove.await;

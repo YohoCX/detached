@@ -37,7 +37,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         action: Some("panel.log"),
         badge: None,
         view: |w, cx| cx.new(|cx| Log::new(w, cx)).into(),
-        shown: None,
+        keys: None,
         repo: Some(|v, cx| v.clone().downcast::<Log>().ok()?.read(cx).picked_repo()),
     };
     panel::register_tool(cx, log);

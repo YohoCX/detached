@@ -60,11 +60,12 @@ const BOARD_DATA_POLICY: Policy<BoardData> = Policy {
     poll: None,
 };
 
-/// True when the scope has a Jira account or at least one enabled plugin that may provide a tracker.
+/// True when the scope has a Jira account or a plugin, enabled or linked, that may provide a tracker.
 pub fn has_sources(cx: &App, scope: &ScopeId) -> bool {
+    let linked = scope.is_local() && !crate::plugins::dev_dirs(cx).is_empty();
     let ws = (!scope.workspace.is_empty()).then_some(scope.workspace.as_str());
-    Settings::in_scope(cx, scope)
-        .is_some_and(|s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws))
+    let has = |s| !jira::config_from(s).accounts.is_empty() || plugins::has_enabled(s, ws);
+    linked || Settings::in_scope(cx, scope).is_some_and(has)
 }
 
 fn source_key(source: Option<&TrackerSource>) -> String {
@@ -254,14 +255,20 @@ pub(crate) fn prepare_act(
         );
     }
     let err = |e: detached_core::error::Error| e.to_string();
-    let issue = |key: &str, sel: &Option<String>| -> Result<_, String> {
+    let sel = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let issue = |key: &str, tracker: &Option<String>| -> Result<_, String> {
         let key = key.trim();
         if key.is_empty() {
             return Err("Issue key cannot be empty.".into());
         }
-        let sel = sel.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let src = sel.map(|s| tracker::resolve_source(core, ws, Some(s)));
-        let src = src.transpose().map_err(err)?.map(|i| i.source);
+        let mut src = None;
+        if let Some(sel) = sel(tracker) {
+            src = Some(
+                tracker::resolve_source(core, ws, Some(sel))
+                    .map_err(err)?
+                    .source,
+            );
+        }
         tracker::get_issue(core, ws, src.as_ref(), key).map_err(err)
     };
     match act {
@@ -323,7 +330,7 @@ pub(crate) fn prepare_act(
             if project.is_empty() || issue_type.is_empty() || summary.is_empty() {
                 return Err("Project, type, and summary are required.".into());
             }
-            let info = tracker::source_for_project(core, ws, tracker.as_deref(), project)
+            let info = tracker::source_for_project(core, ws, sel(tracker), project)
                 .map_err(|e| e.to_string())?;
             Ok(Prepared {
                 info,

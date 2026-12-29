@@ -271,7 +271,7 @@ fn run_check(
                 }
             }
             Output::Exit(code) => _ = send.send(code),
-            Output::Ready => {}
+            Output::Ready | Output::Open(_) => {}
         },
     )?;
     let exit_code = loop {

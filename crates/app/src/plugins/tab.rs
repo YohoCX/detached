@@ -18,6 +18,7 @@ use kit::markdown::Markdown;
 use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 use crate::terminal;
+use crate::util::Chosen;
 
 mod page;
 mod rows;
@@ -205,7 +206,7 @@ struct View {
     current: Option<(Plugin, Tab)>,
     rows_res: Option<Entity<Resource<Vec<Row>>>>,
     rows: Option<Interest<Vec<Row>>>,
-    selected: Option<Row>,
+    selected: Option<Chosen<Row>>,
     detail_md: Option<(String, Entity<Markdown>)>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,

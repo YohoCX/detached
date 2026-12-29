@@ -18,7 +18,7 @@ Used by session start, the agent host tools and a repository's settings, Skills.
 ## Public API
 
 - `BLOCK` (`"skills"`) holds `Config { agents, disabled }`: whether `~/.agents/skills` is read
-  (default on) and the set of disabled skill keys (`Skill::key()`).
+  (default on) and the set of disabled skill keys (`Skill::key()`), which name the main checkout of a repository.
 - `Source`: `Local`, `Shared`, `Project`, `Plugin`, `User`, `Agents`, in precedence order; `title()`.
 - `PluginSource { id, name }`: identifies the plugin behind a `Source::Plugin` skill or folder.
 - `Folder { source, plugin, path, on, present }`: one source as the serving filesystem sees it.

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use detached_core::remote::invite_tag;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyWindowHandle, App, Context, InteractiveElement, IntoElement, ParentElement, Render,
@@ -38,6 +39,7 @@ pub(super) struct InviteSheet {
     window: AnyWindowHandle,
     state: InviteState,
     baseline_knocks: HashSet<String>,
+    baseline_repaired: usize,
     transitioned: bool,
     _issue_task: Option<Task<()>>,
     _tick_task: Option<Task<()>>,
@@ -70,6 +72,7 @@ impl InviteSheet {
             window: handle,
             state: InviteState::Loading,
             baseline_knocks: HashSet::new(),
+            baseline_repaired: 0,
             transitioned: false,
             _issue_task: None,
             _tick_task: None,
@@ -119,14 +122,12 @@ impl InviteSheet {
         self.state = InviteState::Loading;
         self.transitioned = false;
         self._tick_task = None;
-        self.baseline_knocks = match &self.target {
-            InviteTarget::Local { .. } => HashSet::new(),
-            InviteTarget::Remote { remote, .. } => remote
-                .read(cx)
-                .devices()
-                .map(|d| d.pending.iter().map(|k| k.id.clone()).collect())
-                .unwrap_or_default(),
-        };
+        if let InviteTarget::Remote { remote, .. } = &self.target {
+            let remote = remote.read(cx);
+            let pending = remote.devices().into_iter().flat_map(|d| &d.pending);
+            self.baseline_knocks = pending.map(|k| k.id.clone()).collect();
+            self.baseline_repaired = remote.repaired();
+        }
         let target = self.target.clone();
         let handle = self.window;
         self._issue_task = Some(cx.spawn(async move |this, cx| {
@@ -191,29 +192,27 @@ impl InviteSheet {
         match &self.target {
             InviteTarget::Local { .. } => match devices::invite_status(cx, code) {
                 Ok(InviteStatus::Pending(knock)) => self.transition_to_confirm(knock, window, cx),
-                Ok(InviteStatus::Repaired(_)) => {
-                    self.transitioned = true;
-                    self._tick_task = None;
-                    window.defer(cx, |window, cx| {
-                        if window::afloat(window, cx) == Some(INVITE_ID) {
-                            window::sink(window, cx);
-                        }
-                    });
-                }
+                Ok(InviteStatus::Repaired(_)) => self.done(window, cx),
                 Ok(InviteStatus::Waiting | InviteStatus::Refused(_)) => {}
                 Err(_) => self.end(InviteState::Expired, cx),
             },
             InviteTarget::Remote { remote, name, .. } => {
                 let r = remote.read(cx);
+                // Which code it came with is not told.
+                if r.repaired() != self.baseline_repaired {
+                    return self.done(window, cx);
+                }
                 if let Some(devices) = r.devices() {
                     if !devices.enabled {
                         let line = format!("{name} lets nobody in any more");
                         return self.end(InviteState::Error(line), cx);
                     }
-                    let knock = (devices.pending.iter())
-                        .find(|k| !self.baseline_knocks.contains(&k.id))
-                        .cloned();
-                    if let Some(knock) = knock {
+                    let tag = invite_tag(code);
+                    let ours = |k: &&Knock| match &k.invite {
+                        Some(of) => *of == tag,
+                        None => !self.baseline_knocks.contains(&k.id),
+                    };
+                    if let Some(knock) = devices.pending.iter().find(ours).cloned() {
                         self.transition_to_confirm(knock, window, cx);
                     }
                 } else if matches!(r.state(), LinkState::Refused(_) | LinkState::Down) {
@@ -222,6 +221,17 @@ impl InviteSheet {
                 }
             }
         }
+    }
+
+    /// Closes when a device the machine knew is in again: there is nothing to confirm.
+    fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.transitioned = true;
+        self._tick_task = None;
+        window.defer(cx, |window, cx| {
+            if window::afloat(window, cx) == Some(INVITE_ID) {
+                window::sink(window, cx);
+            }
+        });
     }
 
     fn transition_to_confirm(&mut self, knock: Knock, window: &mut Window, cx: &mut Context<Self>) {

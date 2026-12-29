@@ -16,7 +16,7 @@ use kit::diff::{Line, Side as Half};
 use kit::tokens::{ICON_SMALL, height, space};
 
 use super::super::mr::{is_gitlab, links};
-use super::super::thread::{DraftKey, Thread};
+use super::super::thread::{Thread, line_key};
 use super::{MrPage, Refs, Tab, views, words};
 use crate::files::{self, Annotation, DiffDoc, DiffOptions, DiffView};
 use crate::util::{MANY, fuzzy};
@@ -56,8 +56,15 @@ impl MrPage {
                         },
                     );
             let hunks = self.hunks.clone();
-            self._hunks = cx.spawn(async move |_, cx| match ranges.await {
-                Ok(h) => *hunks.borrow_mut() = h,
+            self._hunks = cx.spawn(async move |this, cx| match ranges.await {
+                Ok(h) => {
+                    *hunks.borrow_mut() = h;
+                    _ = this.update(cx, |this, cx| {
+                        if let Some(diff) = &this.diff {
+                            diff.update(cx, |_, cx| cx.notify());
+                        }
+                    });
+                }
                 Err(e) => cx.update(|cx| kernel::activity::say(e.to_string(), true, cx)),
             });
         }
@@ -117,14 +124,9 @@ impl MrPage {
         let start = line_comment(is_gitlab(m), f, [&r.base, &r.start, &r.head], line, other);
         let queueable = !is_gitlab(m) && self.pending_review.as_ref().is_none_or(|r| r.matches(m));
         let page = cx.weak_entity();
-        let key = DraftKey::Line {
-            path: f.path.clone(),
-            head: r.head.clone(),
-            original: line.side == Half::Old,
-            line: line.number as u32,
-        };
-        let saved = self.discussion_drafts.get(&key).cloned();
-        let view = cx.new(|cx| Thread::draft(page, start, queueable, key, saved, window, cx));
+        let key = line_key(&f.path, line.side == Half::Old, line.number);
+        let kept = (self.drafts.clone(), key);
+        let view = cx.new(|cx| Thread::draft(page, start, queueable, kept, window, cx));
         self.draft = Some((line, view));
         self.annotate(cx);
     }
@@ -150,7 +152,14 @@ impl MrPage {
             .filter(|t| t.position.as_ref().is_some_and(|p| p.line > 0))
             .collect();
         let at: Vec<_> = on.iter().filter_map(|t| t.position.clone()).collect();
-        self.zones = views(mem::take(&mut self.zones), on, true, &links, cx);
+        self.zones = views(
+            mem::take(&mut self.zones),
+            on,
+            true,
+            &links,
+            &self.drafts,
+            cx,
+        );
         let mut notes: Vec<_> = (at.into_iter().zip(&self.zones))
             .map(|(p, v)| Annotation {
                 line: Line::new(

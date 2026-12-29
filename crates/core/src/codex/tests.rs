@@ -1348,3 +1348,54 @@ fn invalid_utf8_in_codex_output_does_not_end_the_session() {
     assert_eq!(turn(&rx).0, "still alive");
     close(session, &rx);
 }
+
+#[test]
+fn a_question_asked_twice_has_two_answers() {
+    let method = "item/tool/requestUserInput";
+    let question = |id: &str| json!({"id": id, "header": "", "question": "Which?", "options": []});
+    let params = json!({"questions": [question("q1"), question("q2")]});
+    let ask = super::wire::ask(method, &params, None).unwrap();
+    let asked = ask.questions.into_iter().map(|q| q.question);
+    let picked = asked.zip(["A", "B"].map(String::from)).collect();
+    assert_eq!(
+        super::wire::answer(method, &params, Answer::Answers(picked)),
+        json!({"answers": {"q1": {"answers": ["A"]}, "q2": {"answers": ["B"]}}})
+    );
+}
+
+#[test]
+fn codex_is_told_of_the_skills_it_does_not_find_itself() {
+    let (sb, home, mut spec) = setup();
+    let repo = sb.clone_pair("main");
+    for name in ["deploy", "silent"] {
+        let dir = repo.join(".claude/skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Ships it\n---\n").unwrap();
+    }
+    spec.repo = repo.display().to_string();
+    spec.skills = crate::skills::Skills::load(&sb.state, Some(&spec.repo))
+        .unwrap()
+        .all;
+    for skill in &mut spec.skills {
+        (skill.trusted, skill.disabled) = (true, skill.name == "silent");
+    }
+    let told = |spec: &Spec| {
+        let (session, rx, _) = open(&sb, spec, None);
+        close(session, &rx);
+        let start = frames(&home)
+            .into_iter()
+            .rfind(|f| f["method"] == "thread/start");
+        start.unwrap()["params"]["developerInstructions"].to_string()
+    };
+    assert!(
+        !told(&spec).contains("deploy"),
+        "it has no tool to read them"
+    );
+    spec.tools = Some(Arc::new(|_| Value::Null));
+    let said = told(&spec);
+    assert!(
+        said.contains("detached_read") && said.contains("- deploy: Ships it"),
+        "{said}"
+    );
+    assert!(!said.contains("silent"), "{said}");
+}

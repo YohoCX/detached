@@ -1,6 +1,7 @@
 //! What a chat has yet to do when the app closes.
 
 use detached_core::backend::{ChipKind, Prompt};
+use detached_core::chat_index;
 
 use super::renew::{chat_in, current, done, send};
 use super::*;
@@ -253,6 +254,16 @@ fn what_waits_stays_with_a_conversation_in_history_and_goes_with_a_deleted_one(
     cx.foreground_executor().block_test(away).unwrap();
     assert_eq!(copies(&f), 1);
     edit.archived = None;
+    let name = format!("{}.jsonl", edit.id);
+    let projects = std::fs::read_dir(f.dir.path().join("claude-config/projects")).unwrap();
+    let mut files = projects.map(|p| p.unwrap().path().join(&name));
+    let file = files.find(|f| f.exists()).unwrap();
+    let aside = f.dir.path().join("aside");
+    std::fs::rename(&file, &aside).unwrap();
+    let kept = cx.read(|cx| scope.edit_chat_history(cx, edit.clone()));
+    cx.foreground_executor().block_test(kept).unwrap_err();
+    assert_eq!(copies(&f), 1);
+    std::fs::rename(&aside, &file).unwrap();
     let gone = cx.read(|cx| scope.edit_chat_history(cx, edit));
     cx.foreground_executor().block_test(gone).unwrap();
     wait_until(cx, |_| copies(&f) == 0);
@@ -379,6 +390,44 @@ fn a_turn_to_be_tried_again_is_tried_after_a_restart(cx: &mut TestAppContext) {
         assert!(s.items.contains(&Item::User(CONTINUE.into())));
         assert_eq!(s.retries, 0);
     });
+}
+
+#[gpui::test]
+fn a_waiting_chat_reopens_after_its_tab_was_reused(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    let at = detached_core::os::now_ms() / 1000 + 600;
+    send(&chat, &format!("limited-until {at}"), cx);
+    let waits = move |chat: &Entity<Chat>, cx: &App| {
+        let run = chat.read(cx).current();
+        run.is_some_and(|s| s.read(cx).resume_at == Some(at * 1000))
+    };
+    wait_until(cx, |cx| waits(&chat, cx));
+    assert!(chat.update(cx, |c, cx| c.queue("say later", cx)));
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+
+    // Another conversation takes its number, and first is on screen after the restart, then not.
+    let mut chat = chat;
+    for (other, shown) in [("one", true), ("two", false)] {
+        let number = chat.read_with(cx, |c, _| c.number);
+        let home = || chat_index::index(&f.core).remove(&id)?.home;
+        wait_until(cx, |_| home().is_some_and(|h| h.tab == Some(number)));
+        chat_index::place(&f.core, other, &f.repo, home().unwrap()).unwrap();
+        restart(&chat, cx);
+        let instead = shown.then(|| restored(&f, cx));
+        let reopened = |cx: &App| {
+            chat::locals(cx)
+                .find(|c| c.read(cx).shows(&id, cx))
+                .cloned()
+        };
+        wait_until(cx, |cx| reopened(cx).is_some_and(|c| waits(&c, cx)));
+        chat = cx.read(reopened).unwrap();
+        cx.read(|cx| assert_eq!(chat.read(cx).queued(cx), ["say later"]));
+        if let Some(instead) = instead {
+            assert!(instead.read_with(cx, |c, cx| c.queued(cx).is_empty()));
+        }
+    }
 }
 
 fn stop(chat: &Entity<Chat>, cx: &mut TestAppContext) {
@@ -722,4 +771,27 @@ fn receipts_are_kept_until_the_chat_is_closed(cx: &mut TestAppContext) {
     chat.read_with(cx, |c, cx| {
         assert!(ui_state::value(&c.ui_key("chat.heard"), cx).is_none());
     });
+}
+
+#[gpui::test]
+fn what_waits_comes_to_the_box_of_a_chat_that_went_on_with_another_conversation(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let other = open(&f, Kind::Chat, cx);
+    turn(&other, "say hello", cx);
+    let other = other.read_with(cx, |s, _| s.id.clone().unwrap());
+    let chat = chat_in(&f, Mode::Ask, cx);
+    closed_with_a_queue(&f, &chat, cx);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    cx.update(|cx| {
+        chat::restore(&chat, cx);
+        let chat = chat.clone();
+        chat::when_indexed(cx, move |cx| {
+            chat.update(cx, |c, cx| c.open_past(&adapters::CLAUDE, other, cx));
+        });
+    });
+    assert_eq!(box_gets(&chat, cx).text, "say later");
 }

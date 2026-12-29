@@ -266,7 +266,7 @@ impl JiraView {
             .into_any_element()
     }
 
-    pub(super) fn render_board(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let data = self.board_data(cx);
         let loading = self
             .board

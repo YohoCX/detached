@@ -105,12 +105,22 @@ pub(super) fn publish(
             ));
         }
         if let Some(mr) = api::current_mr(core, path)? {
-            return if mr.target_branch == target {
+            if mr.target_branch != target {
+                return Err(Error::Other(format!(
+                    "An MR for this branch already targets {}.",
+                    mr.target_branch
+                )));
+            }
+            // The same words again are the request whose answer was lost.
+            let title = |of: &str| forge::bare_title(of.trim());
+            let same = title(&mr.title) == title(&new.title)
+                && mr.description.trim() == new.description.trim();
+            return if same {
                 Ok(mr)
             } else {
                 Err(Error::Other(format!(
-                    "An MR for this branch already targets {}.",
-                    mr.target_branch
+                    "{} is open already for this branch and was left as it is",
+                    mr.label()
                 )))
             };
         }
@@ -329,6 +339,37 @@ mod tests {
                 "{how}"
             );
         }
+    }
+
+    #[test]
+    fn a_request_that_is_open_already_is_not_told_as_the_one_that_was_written() {
+        let (sb, ws, repo, forge) = on_a_server();
+        let tree = sb.path("fix");
+        let path = tree.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "fix", &path]);
+        let set = sessions::adopt(&sb.state, &ws, "Fix", &[path]).unwrap();
+        sb.commit(&tree, "fix", "one", "Fix it");
+        let send = |title: &str, text: &str| {
+            let row = review(&sb.state, &ws, &set)[0].selection().unwrap();
+            let action = Action::Publish {
+                title: title.into(),
+                text: text.into(),
+                draft: true,
+            };
+            match send(&sb, &ws, &set.id, &row, &action) {
+                Outcome::Published(went) => went.map(|mr| mr.number),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(send("Topic", "Why"), Ok(1));
+        // The answer was lost, and the same is sent again.
+        assert_eq!(send("Topic", "Why"), Ok(1));
+        for (title, text) in [("Another", "Why"), ("Topic", "Because")] {
+            let why = send(title, text).unwrap_err();
+            assert!(why.contains("!1 is open already"), "{why}");
+        }
+        let opened = |w: &detached_forge_fake::Write| w.body["title"].is_string();
+        assert_eq!(forge.writes().iter().filter(|w| opened(w)).count(), 1);
     }
 
     #[test]

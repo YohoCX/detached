@@ -53,7 +53,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `diff::{save_text, write_text, format_text, text_version}`: a tab's save, checked or not.
 - `files::{paths, list_files, tree, children, walker, working_file, revision_file}`; hidden
   names (`TreeSettings`, `hide`, `change_hidden`) live in the `files` settings block.
-- `discovery::discover(folders, excluded)`: repos up to three levels below each folder.
+- `discovery::discover(folders, excluded)`: repos up to three levels below each folder; the worktrees of an
+  excluded one are left out with it.
 - `snapshot::{snapshot, plan, apply}` with `Restore`, `Change`, `Skip`; crate `back_up_dirty`.
 - `testutil::Sandbox` (tests and the `testutil` feature): temp HOME, global config, no system
   config, `GIT_ALLOW_PROTOCOL=file:http:ssh`; `clone_pair`, `commit`, `hook`.
@@ -116,7 +117,8 @@ auto-fetch: [autofetch.md](../../kernel/src/autofetch.md); `patch::file_patch`:
 - `log`: 7 to 40 hex characters filter by hash prefix only; text or author filters drop the
   graph; 100 000 rows truncate.
 - Discovery stops at a `.git`, skips dot folders and `node_modules`; the first folder wins a repo.
-- `branches::delete_remote` is `git push <remote> --delete <name>`.
+- `branches::delete_remote` is `git push <remote> --delete <name>` with a lease on what the last fetch saw;
+  without `force` it names the commits that only that branch holds.
 
 ## Tests
 - `runner.rs`: `cancel_stops_the_whole_group_and_leaves_no_lock`,

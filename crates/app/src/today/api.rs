@@ -3,6 +3,7 @@
 use gpui_kit::{App, AppContext, Window};
 use kit::basis::Icon;
 
+pub(crate) use super::away::activated;
 pub use super::first::welcome;
 pub(crate) use super::needs::{Need, What, count, needs, next};
 use super::page::Today;

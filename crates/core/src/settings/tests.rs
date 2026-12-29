@@ -433,3 +433,94 @@ fn malformed_forge_and_appearance_blocks_are_reported() {
     std::fs::write(dir.path().join(FILE), valid.to_string()).unwrap();
     assert!(Settings::load(dir.path()).invalid_blocks().is_empty());
 }
+
+#[test]
+fn a_repository_taken_off_the_list_comes_back_as_it_was() {
+    let sb = crate::git::testutil::Sandbox::new();
+    let core = &sb.state;
+    let work = sb.path("work");
+    for name in ["a", "b"] {
+        std::fs::create_dir_all(work.join(name)).unwrap();
+        sb.git(&work.join(name), &["init", "-q"]);
+        sb.commit(&work.join(name), "a.txt", "a", "a");
+    }
+    let at = |name: &str| work.join(name).display().to_string();
+    let folder = work.display().to_string();
+    let (ws, _) = core.add_folder_in(None, folder.clone(), true).unwrap();
+    let listed = |repos: Vec<RepoInfo>| -> Vec<_> {
+        (repos.into_iter().map(|r| (r.name, r.read_only))).collect()
+    };
+    core.exclude_repo(ws.clone(), at("b")).unwrap();
+    crate::knowledge::set_read_only(core, &ws, at("a"), false).unwrap();
+    let both = [("a".to_owned(), false), ("b".to_owned(), true)];
+    let back = core.include_repo(ws.clone(), at("b")).unwrap();
+    assert_eq!(listed(back), both);
+
+    core.exclude_repo(ws.clone(), at("b")).unwrap();
+    let back = core.add_folder(Some(ws.clone()), folder.clone()).unwrap();
+    assert_eq!(listed(back), both);
+
+    let origin = sb.path("c");
+    std::fs::rename(work.join("b"), &origin).unwrap();
+    core.exclude_repo(ws.clone(), at("c")).unwrap();
+    let url = format!("file://{}", origin.display());
+    let (_, repos) = crate::api::clone_repo(core, Some(ws), &url, &folder, 1, &|_| {}).unwrap();
+    assert!(repos.iter().any(|r| r.name == "c"));
+}
+
+#[test]
+fn a_repository_found_elsewhere_keeps_what_is_set_for_it() {
+    use crate::secrets::{self, Place};
+    let sb = crate::git::testutil::Sandbox::new();
+    let core = &sb.state;
+    let [old, new] = ["work/b", "moved"].map(|p| sb.path(p));
+    for repo in [&old, &new] {
+        std::fs::create_dir_all(repo).unwrap();
+        sb.git(repo, &["init", "-q"]);
+        sb.commit(repo, "a.txt", "a", "a");
+    }
+    let [old, new] = [old, new].map(|p| p.display().to_string());
+    let work = sb.path("work").display().to_string();
+    let (ws, _) = core.add_folder_in(None, work, false).unwrap();
+    crate::knowledge::set_read_only(core, &ws, old.clone(), true).unwrap();
+    core.set_repo_account(old.clone(), Some("acc".into()))
+        .unwrap();
+    core.set_forge_account(old.clone(), "forge.test".into(), Some("bot".into()))
+        .unwrap();
+    core.set_mr_remote(old.clone(), Some("upstream".into()))
+        .unwrap();
+    let fetch = repo_defaults::ExceptionEdit::Fetch(Some(false));
+    repo_defaults::edit_exception(core, &ws, &old, fetch).unwrap();
+    let skill = |path: &str| format!("project:{}:deploy", norm(Path::new(path)).display());
+    let (key, on) = (skill(&old), false);
+    let off = repo_defaults::ExceptionEdit::SkillsToggle { key, on };
+    repo_defaults::edit_exception(core, &ws, &old, off).unwrap();
+    let place = |path: &str| Place::Repository(ws.clone(), path.into());
+    let vars = [("KEY".to_owned(), "value".to_owned())];
+    secrets::save_in(core, &place(&old), "dev", &vars, true).unwrap();
+
+    let repos = core
+        .relocate_repo(ws.clone(), old.clone(), new.clone())
+        .unwrap();
+    let listed: Vec<_> = repos.iter().map(|r| (&r.path, r.read_only)).collect();
+    assert_eq!(listed, [(&new, true)]);
+    let now = core.get_settings();
+    assert_eq!(now.repo_accounts[&new], "acc");
+    assert_eq!(now.forge_accounts[&new]["forge.test"], "bot");
+    assert_eq!(now.mr_remotes[&new], "upstream");
+    let set = repo_defaults::effective(&now, &ws, &new);
+    assert!(!set.fetch.value && set.skills.value.disabled.contains(&skill(&new)));
+    let kept = secrets::values_for(core, "dev", (&*ws, Path::new(&new))).unwrap();
+    assert_eq!(kept, vars);
+}
+
+#[test]
+fn settings_are_read_while_a_change_goes_to_the_disk() {
+    let sb = crate::git::testutil::Sandbox::new();
+    sb.state
+        .update(|_| {
+            assert!(sb.state.settings.try_lock().is_ok());
+            Ok(())
+        })
+        .unwrap();
+}

@@ -14,7 +14,8 @@ on merge, naming the repository, the other session, the colliding files and thei
 ## Public API
 - `sessions::overlaps(core, session, repos)` checks a session against live sessions of every
   saved workspace; `repos` are the main checkouts of its usable members.
-- `Overlap` holds the main checkout path, the peer session's name, the sorted paths, the
+- `Overlap` holds the main checkout path, the peer session's name, its id and workspace (0.11.3
+  sends only the name), the sorted paths, the
   `conflicts` (file and 1-based hunk lines) and a suggested `merge_order`, cleanest first.
 - `kernel::workset::overlaps(cx, session)` is the resource for the mission's workspace scope.
 

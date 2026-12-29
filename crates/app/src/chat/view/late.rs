@@ -11,6 +11,8 @@ use kit::patterns::empty;
 use crate::chat::open::{open_gone_in_archive, projected, show_chat};
 use crate::remote;
 
+use super::ChatView;
+
 type Show = Box<dyn FnOnce(&mut App)>;
 
 /// Asks the machine to open the chat, which then takes the place.
@@ -57,6 +59,10 @@ impl Late {
 
     pub fn has_come(&self, cx: &App) -> bool {
         model::find(self.scope.id(), &self.mission, &self.repo, self.n, cx).is_some()
+    }
+
+    pub fn is_refused(&self) -> bool {
+        self.refused.is_some()
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
@@ -118,8 +124,11 @@ impl Late {
 }
 
 pub(in crate::chat) fn is_settled(view: &AnyView, cx: &App) -> bool {
-    let late = view.clone().downcast::<Late>();
-    late.is_ok_and(|late| late.read(cx).done)
+    let late = match view.clone().downcast::<ChatView>() {
+        Ok(view) => view.read(cx).late.clone(),
+        Err(view) => view.downcast::<Late>().ok(),
+    };
+    late.is_some_and(|late| late.read(cx).done)
 }
 
 impl Render for Late {

@@ -163,6 +163,22 @@ fn a_chat_goes_on_in_a_terminal_and_comes_back() {
     me.sees("In a terminal");
 }
 
+#[test]
+fn a_chat_whose_words_cannot_be_read_stays_out_of_the_terminal() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    let kept = me.sb.path("claude/projects");
+    std::fs::rename(&kept, kept.with_extension("away")).unwrap();
+    me.press_by("Search or run a command", "More");
+    me.press("Continue in a terminal");
+    me.sees("The transcript is unavailable");
+    me.sees_no("In a terminal");
+    std::fs::rename(kept.with_extension("away"), &kept).unwrap();
+    me.press_by("Search or run a command", "More");
+    me.press("Continue in a terminal");
+    me.sees("In a terminal");
+}
+
 /// Adds a turn to what the agent keeps of its only conversation.
 fn says_in_the_terminal(me: &Person, words: &str) {
     let only = |folder: &Path| {
@@ -193,6 +209,19 @@ fn an_idle_agent_out_of_sight_sleeps_and_wakes() {
     me.sees("Nothing needs you");
     me.waits(30 * 60);
     me.goes_to("Retry payments");
+    me.says("Look\nfake: session; say Same one");
+    me.sees("resumed ");
+    me.hears("Same one");
+}
+
+#[test]
+fn an_idle_agent_behind_the_settings_sleeps() {
+    let me = &mut begins_to(Place::Here, WORDS, "{}");
+    me.sees("Payments wait");
+    me.sees_no("Working 1");
+    me.opens_settings("Agents", "Installed agents");
+    me.waits(30 * 60);
+    me.press("Back");
     me.says("Look\nfake: session; say Same one");
     me.sees("resumed ");
     me.hears("Same one");

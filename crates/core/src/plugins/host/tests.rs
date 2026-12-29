@@ -166,33 +166,38 @@ fn environments_merge_profiles_and_env_files_and_give_only_names_of_secrets() {
 
     let plugin = dummy_plugin(&sb);
     let cancel = Cancel::default();
-    let mut host = Host::reading(&sb.state, &plugin, &repo, &cancel);
-    // `request.http` is not there, and a relative path starts at the repository.
-    for path in [sub.join("request.http"), "sub/request.http".into()] {
-        let all = host
-            .handle("host/environments", json!({ "path": path }))
-            .unwrap();
+    let open = repo.join("open.http");
+    fs::write(&open, "").unwrap();
+    let unsaved = repo.join("unsaved.http");
+    // Relative paths start at the folder of the repository or open file.
+    for base in [&repo, &open, &unsaved] {
+        let mut host = Host::reading(&sb.state, &plugin, base, &cancel);
+        for path in [sub.join("request.http"), "sub/request.http".into()] {
+            let all = host
+                .handle("host/environments", json!({ "path": path }))
+                .unwrap();
+            assert_eq!(
+                all,
+                json!({"environments": [{
+                    "name": "dev",
+                    "values": {"host": "https://sub.test", "common": "yes"},
+                    "secrets": ["PRIV_KEY", "PROF_TOKEN", "shared"],
+                    "places": {
+                        "host": "http-client.env.json",
+                        "common": "http-client.env.json",
+                        "PRIV_KEY": "http-client.private.env.json",
+                        "shared": "http-client.private.env.json",
+                        "PROF_TOKEN": "Kept in Detached",
+                    },
+                }]})
+            );
+        }
+        let all = host.handle("host/environments", json!({})).unwrap();
         assert_eq!(
-            all,
-            json!({"environments": [{
-                "name": "dev",
-                "values": {"host": "https://sub.test", "common": "yes"},
-                "secrets": ["PRIV_KEY", "PROF_TOKEN", "shared"],
-                "places": {
-                    "host": "http-client.env.json",
-                    "common": "http-client.env.json",
-                    "PRIV_KEY": "http-client.private.env.json",
-                    "shared": "http-client.private.env.json",
-                    "PROF_TOKEN": "Kept in Detached",
-                },
-            }]})
+            all["environments"][0]["values"]["host"],
+            "https://root.test"
         );
     }
-    let all = host.handle("host/environments", json!({})).unwrap();
-    assert_eq!(
-        all["environments"][0]["values"]["host"],
-        "https://root.test"
-    );
     assert_eq!(environments(&sb.state, &sub).unwrap(), ["dev"]);
 
     fs::write(sub.join("http-client.env.json"), r#"{"dev":"#).unwrap();
@@ -782,13 +787,13 @@ fn a_plugin_that_waits_does_not_hold_up_what_reads_its_files() {
 
     let files = &sb.state.plugin_files;
     let sends = files.enter(&plugin, None);
-    assert_eq!(files.question(None, "dummy"), None);
+    assert_eq!(files.question(&plugin), None);
     let asks = files.enter(
         &plugin,
         Some("Send TOKEN to https://api.example.com".into()),
     );
     drop(sends);
-    let question = files.question(Some("ws"), "dummy");
+    let question = files.question(&plugin);
     assert_eq!(
         question.as_deref(),
         Some("Send TOKEN to https://api.example.com")
@@ -798,7 +803,7 @@ fn a_plugin_that_waits_does_not_hold_up_what_reads_its_files() {
     let unknown = read(&repo.join("b.demo"), "run ping\n").unwrap();
     assert!(unknown.late && unknown.marks.is_empty());
     drop(asks);
-    assert_eq!(files.question(None, "dummy"), None);
+    assert_eq!(files.question(&plugin), None);
     let after = read(&path, "run changed\n").unwrap();
     assert!(!after.late && after.marks[0].title == "changed");
 }
@@ -1281,4 +1286,73 @@ fn removing_a_secret_drops_its_allowed_addresses() {
     secrets::remove(&sb.state, &secrets::Place::Everywhere, "dev").unwrap();
     save(&sb, "dev", &[("OTHER", "secret-other-new")]);
     assert_eq!(as_agent(&repo, "dev", "OTHER", Some(false)).1.len(), 1);
+}
+
+#[test]
+fn a_value_kept_as_a_secret_leaves_the_files_that_are_committed() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("api");
+    let sub = repo.join("a");
+    fs::create_dir_all(&sub).unwrap();
+    let env = |dir: &Path| dir.join("http-client.env.json");
+    let root = "{\n  \"dev\": {\n    \"token\": \"old\",\n    \"host\": 1.10\n  },\n  \"stage\": {\"token\": \"other\"}\n}\n";
+    fs::write(env(&repo), root).unwrap();
+    fs::write(
+        env(&sub),
+        "{\"dev\": {\"a\": 1, \"token\": \"old\", \"token\": \"older\"}, \"x\": 1}",
+    )
+    .unwrap();
+    let try_keep = |name: &str| {
+        let (file, to) = (sub.join("x.http"), Keep::Secret);
+        keep_variable(&sb.state, &file, Some("dev"), (name, "s3cret"), to)
+    };
+    let keep = |name: &str| try_keep(name).unwrap();
+    let text = |dir: &Path| fs::read_to_string(env(dir)).unwrap();
+    let store = sb.state.data_dir.join("secrets");
+    keep("first");
+    fs::write(&store, "broken").unwrap();
+    try_keep("token").unwrap_err();
+    assert_eq!(text(&repo), root);
+    fs::remove_file(&store).unwrap();
+    keep("token");
+    assert_eq!(text(&repo), root.replace("\"token\": \"old\",\n    ", ""));
+    assert_eq!(text(&sub), "{\"dev\": {\"a\": 1}, \"x\": 1}");
+    keep("a");
+    assert_eq!(text(&sub), "{\"dev\": {}, \"x\": 1}");
+
+    let shared = "{\"$shared\": {\"key\": \"old\"}, \"dev\": {}}";
+    fs::write(env(&sub), shared).unwrap();
+    let told = try_keep("key").unwrap_err().to_string();
+    assert!(
+        told.contains("is kept in Detached") && told.contains("$shared"),
+        "{told}"
+    );
+    assert_eq!(text(&sub), shared);
+}
+
+#[test]
+fn a_private_file_is_used_in_the_checkout_it_was_opened_from() {
+    let sb = Sandbox::new();
+    let (repo, other) = (sb.clone_pair("api"), sb.clone_pair("web"));
+    let tree = sb.path("tree");
+    let at = tree.display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "side", &at]);
+    for (dir, name) in [(&repo, "main"), (&tree, "side"), (&other, "other")] {
+        let text = format!("{{\"{name}\": {{}}}}");
+        fs::write(dir.join("http-client.env.json"), text).unwrap();
+    }
+    let private = repo.join(".git/detached/local/private/Requests/p.http");
+    fs::create_dir_all(private.parent().unwrap()).unwrap();
+    fs::write(&private, "").unwrap();
+    assert_eq!(
+        crate::api::repo_root(&private),
+        crate::os::canonical(&repo).ok()
+    );
+    let names = |file: &Path, from: Option<&Path>| {
+        environments(&sb.state, used_in(&sb.state, file, from)).unwrap()
+    };
+    assert_eq!(names(&private, None), ["main"]);
+    assert_eq!(names(&private, Some(&tree)), ["side"]);
+    assert_eq!(names(&private, Some(&other)), ["main"]);
+    assert_eq!(names(&repo.join("x.http"), Some(&tree)), ["main"]);
 }

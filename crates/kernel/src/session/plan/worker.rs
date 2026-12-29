@@ -96,7 +96,8 @@ impl Run {
 
     async fn worked(&self, cx: &mut AsyncApp, open: &Open) -> Result<Turn, Stuck> {
         let Open { list, task, run } = open;
-        let past = run.worker.clone();
+        let provider = cx.update(|cx| provider_of(crate::core(cx), list, task));
+        let past = (run.worker.clone()).filter(|_| run.worker_is_of(&provider));
         let ready = cx.update(|cx| {
             let core = crate::core(cx).clone();
             let (owner, run) = (self.owner.clone(), run.clone());
@@ -166,7 +167,8 @@ impl Run {
         open: &Open,
         prompt: String,
     ) -> Result<Turn, Stuck> {
-        let past = open.run.worker.as_ref();
+        let provider = worker.session.read_with(cx, |s, _| s.spec.provider.id);
+        let past = (open.run.worker.as_ref()).filter(|_| open.run.worker_is_of(provider));
         let id = match worker.ready(cx).await {
             Ok(id) => id,
             Err(_) if cx.update(|cx| self.control(cx).halted) => return Ok(Turn::Halted),
@@ -204,7 +206,7 @@ impl Run {
         let (notes, mut heard) = (open.run.notes.clone(), None);
         let has_it = |cx: &mut App| {
             heard = Some(self.saving(cx, move |_, run| {
-                run.worker = Some(id);
+                (run.worker, run.provider) = (Some(id), Some(provider.into()));
                 run.told(&notes);
             }));
         };

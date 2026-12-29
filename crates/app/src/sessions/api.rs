@@ -1,8 +1,10 @@
 //! What other verticals call on `sessions`.
 
+use std::collections::HashSet;
+
 use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, SharedString, Subscription, Window, WindowId,
+    AnyView, App, AppContext, Context, Entity, Global, SharedString, Subscription, Window, WindowId,
 };
 use kernel::calls::ScopeId;
 use kernel::chat::when_indexed;
@@ -83,7 +85,8 @@ pub(super) fn open_bare(id: &str, window: &mut Window, cx: &mut App) {
         let at = window.window_handle().window_id();
         when_indexed(cx, move |cx| {
             let asks = crate::waiting::asks_in(&scope.workspace, &id, cx);
-            if !is_open(at, &scope, &id, cx) || asks.count() == 0 {
+            let over = crate::pages::is_floating_in(at, cx);
+            if over || !is_open(at, &scope, &id, cx) || asks.count() == 0 {
                 return;
             }
             let chats = crate::chat::chats_of(&scope, &id, cx);
@@ -122,14 +125,25 @@ pub(crate) fn talk(window: &mut Window, cx: &mut App) {
     .detach();
 }
 
+/// The missions whose chat waits for the index. Opened twice, it would close what stands over it.
+#[derive(Default)]
+struct Restores(HashSet<(WindowId, ScopeId, String)>);
+
+impl Global for Restores {}
+
 /// Brings back the tabs of the current mission, and its chat when they came without it.
 pub(crate) fn restore(window: &mut Window, cx: &mut App) {
     restore_dock(window, cx);
     let w = Workspace::get(cx);
     let (scope, id) = (w.scope().id().clone(), w.session_id().to_owned());
     let at = window.window_handle().window_id();
+    let key = (at, scope.clone(), id.clone());
+    if !cx.default_global::<Restores>().0.insert(key.clone()) {
+        return;
+    }
     // The chats of a mission just brought back are archived until the index is read again.
     when_indexed(cx, move |cx| {
+        cx.default_global::<Restores>().0.remove(&key);
         if is_open(at, &scope, &id, cx) && chat_comes(cx) {
             let chats = crate::chat::chats_of(&scope, &id, cx);
             if let Some(chat) = chats.into_iter().find(|c| c.conductor) {

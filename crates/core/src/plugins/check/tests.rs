@@ -9,7 +9,7 @@ use crate::plugins::files::{
 use crate::plugins::host::SendParams;
 use crate::plugins::pipe::RpcCall;
 use crate::plugins::rpc::Daemon;
-use crate::plugins::valid_file_name;
+use crate::plugins::{program, valid_file_name};
 
 pub(super) fn put(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -990,4 +990,33 @@ fn check_knows_every_key_and_the_icons_of_tabs() {
     };
     assert_eq!(problem.key, "tabs[0].icon");
     assert!(problem.message.contains("no icon bogus"), "{problems:?}");
+}
+
+#[test]
+fn a_plugin_that_ships_its_binary_is_tested_with_it() {
+    const CHILD: &str = "DETACHED_TEST_PLUGIN_BINARY";
+    let tmp = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        return crate::testutil::again(|cmd| {
+            for dir in ["CONFIG", "DATA", "CACHE"] {
+                cmd.env(format!("DETACHED_{dir}_DIR"), tmp.path().join(dir));
+            }
+            cmd.env(CHILD, "1");
+        });
+    }
+    let fixture = crate::plugins::catalog::testutil::Fixture::new();
+    let bytes = fs::read(crate::testutil::fake_mcp()).unwrap();
+    let bin = fixture.serve_binary("/mcp", &bytes);
+    let toml = format!(
+        "detached = 2\nid = \"shipped\"\nname = \"Shipped\"\n\
+         [mcp]\nrun = [\"{{binary}}\"]\n\
+         [mcp.binary.{}]\nurl = {:?}\nsha256 = {:?}\nsize = {}\n",
+        crate::update::platform(),
+        bin.url,
+        bin.sha256,
+        bin.size,
+    );
+    put(&tmp.path().join("plugin.toml"), &toml);
+    let report = test_plugin(tmp.path(), &TestOptions::default(), &Cancel::default()).unwrap();
+    assert_eq!(report.server_name.as_deref(), Some("fake-mcp"));
 }

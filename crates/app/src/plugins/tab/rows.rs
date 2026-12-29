@@ -13,20 +13,21 @@ use kit::patterns::empty;
 use kit::tokens::{height, radius, space};
 
 use super::View;
+use crate::util::Chosen;
 
 /// The letters of a cell that may not fit it, so that its row says all in a tip.
 const LONG: usize = 24;
 
 impl View {
     pub(super) fn selected(&self, cx: &App) -> Option<&Row> {
-        let row = self.selected.as_ref()?;
+        let row = &self.selected.as_ref()?.id;
         let rows = self.rows_res.as_ref()?.read(cx);
         (rows.error.is_none() && !rows.loading() && rows.value.as_ref()?.contains(row))
             .then_some(row)
     }
 
     pub(super) fn selected_for_display(&self, cx: &App) -> Option<&Row> {
-        let row = self.selected.as_ref()?;
+        let row = &self.selected.as_ref()?.id;
         let rows = self.rows_res.as_ref()?.read(cx);
         (rows.error.is_none() && rows.value.as_ref()?.contains(row)).then_some(row)
     }
@@ -87,14 +88,14 @@ impl View {
                 if rows.is_empty() {
                     return;
                 }
-                let at = self
-                    .selected
-                    .as_ref()
-                    .and_then(|sel| rows.iter().position(|r| r == sel));
+                let at = self.selected.as_ref().and_then(|s| s.find(rows.iter()));
                 let step = if e.keystroke.key == "down" { 1 } else { -1 };
                 let last = rows.len() as isize - 1;
                 let next = at.map_or(0, |i| (i as isize + step).clamp(0, last)) as usize;
-                self.selected = Some(rows[next].clone());
+                self.selected = Some(Chosen {
+                    id: rows[next].clone(),
+                    at: next,
+                });
                 self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                 if !self.focus.is_focused(window) {
                     window.focus(&self.focus, cx);
@@ -132,12 +133,17 @@ impl View {
 
     fn row(&self, ix: usize, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let (_, tab) = self.current.as_ref()?;
-        let row = self.rows_res.as_ref()?.read(cx).value.as_ref()?.get(ix)?;
+        let rows = self.rows_res.as_ref()?.read(cx).value.as_ref()?;
+        let row = rows.get(ix)?;
         let label = row_label(row, &tab.columns);
-        let picked = self.selected.as_ref() == Some(row);
+        let picked = self.selected.as_ref().and_then(|s| s.find(rows.iter())) == Some(ix);
         let c = colors(cx);
         let over = if picked { c.sel } else { c.hov };
-        let (pressed, entered) = (row.clone(), row.clone());
+        let chosen = Chosen {
+            id: row.clone(),
+            at: ix,
+        };
+        let entered = chosen.clone();
         let cells = tab.columns.iter().map(|(key, _)| {
             let text = row.get(key).map(cell_text).unwrap_or_default();
             text.replace(['\r', '\n'], " ")
@@ -164,14 +170,14 @@ impl View {
             .hover(|d| d.bg(over))
             .child(target(None, Some(label.into())))
             .on_click(cx.listener(move |v, _, window, cx| {
-                v.selected = Some(pressed.clone());
+                v.selected = Some(chosen.clone());
                 window.focus(&v.focus, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| {
                 if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" {
                     v.selected = Some(entered.clone());
-                    if v.open_row_url(&entered, false, cx) {
+                    if v.open_row_url(&entered.id, false, cx) {
                         cx.stop_propagation();
                     }
                     cx.notify();

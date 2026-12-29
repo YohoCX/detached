@@ -37,7 +37,14 @@ const PAGES: &[(&str, &[&str])] = &[
     ("keymap", &["Keys file"]),
     (
         "updates",
-        &["Command line", "First start", "Tour", "What is new", "Log"],
+        &[
+            "Git",
+            "Command line",
+            "First start",
+            "Tour",
+            "What is new",
+            "Log",
+        ],
     ),
     ("agents", &["Check for updates"]),
     (
@@ -184,23 +191,24 @@ impl Screen {
     }
 
     pub(super) fn visible_nav(&self, cx: &App) -> Vec<NavTarget> {
-        GROUPS
+        let mut nav: Vec<_> = GROUPS
             .into_iter()
             .flat_map(|group| self.matches(group, cx))
             .map(|(target, _)| target)
-            .collect()
+            .collect();
+        if let Some((repo, tabs)) = self.found_tabs(cx) {
+            nav.extend(tabs.into_iter().map(|id| NavTarget::Tab(repo.clone(), id)));
+        }
+        nav
     }
 
     /// The tabs of the repository in sight that the search names.
-    pub(super) fn found_tabs(
-        &self,
-        cx: &App,
-    ) -> Option<(String, Vec<&'static (&'static str, &'static str)>)> {
+    fn found_tabs(&self, cx: &App) -> Option<(String, Vec<&'static str>)> {
         let query = self.filter.read(cx).value();
         let query = query.trim();
         let repo = target_repo(cx).filter(|_| !query.is_empty())?;
         let found = kit::fuzzy::filter(&TABS, query, |t| t.1);
-        let found: Vec<_> = found.into_iter().map(|hit| hit.item).collect();
+        let found: Vec<_> = found.into_iter().map(|hit| hit.item.0).collect();
         (!found.is_empty()).then_some((repo, found))
     }
 
@@ -229,20 +237,24 @@ impl Screen {
                     None => row,
                 }
             }
+            NavTarget::Tab(_, id) => {
+                let title = TABS.iter().find(|t| t.0 == *id)?.1;
+                list_row(format!("settings.nav.{id}"), title)
+            }
         };
         let row = match setting {
             Some(setting) => row.under(setting),
             None => row,
         };
-        let picked = self.selected_nav(cx).as_ref() == Some(&target);
-        let row = row
-            .on(On::Ground)
-            .picked(picked)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = false;
-                this.select_nav(target.clone(), cx);
-                cx.notify();
-            }));
+        let picked = self.selected_nav(cx) == target;
+        let row =
+            row.on(On::Ground)
+                .picked(picked)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = false;
+                    this.select_nav(target.clone(), cx);
+                    this.open_tab(window, cx);
+                }));
         Some(row.into_any_element())
     }
 
@@ -270,7 +282,7 @@ impl Screen {
                     .ok();
             }
         });
-        let line = bar().middle(div().min_w_0().child(groups));
+        let line = bar().middle(div().min_w_0().child(groups.fit()));
         match menu {
             Some(menu) => line.lead(menu),
             None => line.lead(small("Settings").strong()),
@@ -318,14 +330,9 @@ impl Screen {
         }
         if let Some((repo, tabs)) = self.found_tabs(cx) {
             empty = false;
-            let rows = tabs.into_iter().map(|(id, title)| {
-                let repo = repo.clone();
-                list_row(format!("settings.nav.{id}"), *title)
-                    .on(On::Ground)
-                    .on_click(move |_, window, cx| {
-                        super::open_repository_tab(&repo, id, window, cx);
-                    })
-            });
+            let rows = tabs
+                .into_iter()
+                .filter_map(|id| self.nav_row((NavTarget::Tab(repo.clone(), id), None), cx));
             let title = group_title(Workspace::get(cx).name_of(&repo).to_owned());
             groups = groups.child(column().gap_0().child(title).children(rows));
         }

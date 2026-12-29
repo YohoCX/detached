@@ -4,14 +4,15 @@ use detached_core::tracker::{
     BoardColumn, Issue, Sprint, StatusCategory, TrackerSource, Transition,
 };
 use detached_core::utc::month_day;
+use kernel::calls::ScopeId;
 
 pub(in super::super) const VIEW_STATE_KEY: &str = "jira.view";
 
-pub(super) fn board_state_key(source: Option<&TrackerSource>) -> String {
-    let suffix = source
-        .map(TrackerSource::storage_key)
-        .unwrap_or_else(|| "default".into());
-    format!("jira.board.{suffix}")
+/// Where the board picked in this workspace is kept, and where earlier versions had one for all.
+pub(super) fn board_state_keys(scope: &ScopeId, source: Option<&TrackerSource>) -> [String; 2] {
+    let suffix = source.map_or_else(|| "default".into(), TrackerSource::storage_key);
+    let old = format!("jira.board.{suffix}");
+    [scope.ui_key("jira.board", &[&suffix]), old]
 }
 
 pub(super) fn column_for_issue(columns: &[BoardColumn], issue: &Issue) -> Option<usize> {

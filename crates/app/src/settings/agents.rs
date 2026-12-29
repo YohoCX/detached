@@ -331,7 +331,19 @@ impl Page {
             None => missing.then(|| ("installer", "Install", adapters::installer(p).to_owned())),
         };
         buttons.extend(line.map(|(what, label, line)| {
-            let run = button(at(id, what), label).tip(format!("Runs {line}"));
+            let other = self.at_work.as_ref().map(|w| {
+                let name = PROVIDERS
+                    .iter()
+                    .find(|p| p.id == w.agent)
+                    .map_or(w.agent, |p| p.name);
+                match w.installs {
+                    true => format!("Finish installing {name} first"),
+                    false => format!("Finish the login of {name} first"),
+                }
+            });
+            let run = button(at(id, what), label)
+                .disabled(other.is_some())
+                .tip(other.unwrap_or_else(|| format!("Runs {line}")));
             run.on_click(cx.listener(move |page, _, window, cx| {
                 page.run(id, what == "installer", &line, window, cx);
             }))

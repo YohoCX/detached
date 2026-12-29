@@ -106,7 +106,7 @@ impl Chat {
     /// Whether the agent of the next message is known to take no images; before it opens, it is not.
     pub fn takes_no_images(&self, cx: &App) -> bool {
         let session = self.session_of_agent(cx);
-        session.is_some_and(|s| s.version.is_some() && !s.images)
+        session.is_some_and(|s| s.version.is_some() && !s.takes_images())
     }
 
     pub fn set_provider(&mut self, p: &'static Provider, cx: &mut Context<Self>) {
@@ -149,9 +149,25 @@ impl Chat {
         let runs = session.filter(|s| self.mode.is_none() || !matches!(s.state, State::Ended(_)));
         let mode = match &self.next {
             Some(next) => next.choices.mode.as_deref(),
-            None => runs.and_then(|s| s.option("mode")).or(self.mode.as_deref()),
+            None => runs.and_then(|s| s.shown("mode")).or(self.mode.as_deref()),
         };
         (self.agent()).works_in(mode.unwrap_or(Mode::Auto.as_str()), true)
+    }
+
+    /// The model and the effort `agent` works on; None is its default.
+    pub fn works_on<'a>(&'a self, cx: &'a App) -> (Option<&'a str>, Option<&'a str>) {
+        let choices = (self.next.as_ref()).map_or((&self.model, &self.effort), |n| {
+            (&n.choices.model, &n.choices.effort)
+        });
+        let opened = self.session_of_agent(cx).filter(|s| s.version.is_some());
+        let of = |key, chosen: &'a Option<String>| {
+            let value = match opened {
+                Some(s) if !matches!(s.state, State::Ended(_)) => s.shown(key),
+                s => chosen.as_deref().or_else(|| s?.option(key)),
+            };
+            value.filter(|v| !v.is_empty())
+        };
+        (of("model", choices.0), of("effort", choices.1))
     }
 
     /// The ways `agent` can be told to work: those it offers, and the one the chat came with.
@@ -211,7 +227,12 @@ impl Chat {
         }
         if let Some(s) = self.current().cloned() {
             s.update(cx, |s, cx| match &setting {
-                Setting::Mode(_) => s.way_changed(cx),
+                Setting::Mode(m) => {
+                    if matches!(s.state, State::Ended(_)) {
+                        s.spec.mode.clone_from(m);
+                    }
+                    s.way_changed(cx);
+                }
                 Setting::Model(m) => s.model_picked(m, cx),
                 Setting::Effort(_) => {}
             });
@@ -220,15 +241,17 @@ impl Chat {
         match setting {
             Setting::Mode(m) => self.mode = Some(m),
             Setting::Model(m) => {
-                if self.live(cx).is_none() {
-                    let preset = Preset::read(Settings::get(cx));
-                    self.effort = preset.usual_effort(self.provider.id, Some(&m));
-                }
+                let (preset, p) = (Preset::read(Settings::get(cx)), self.provider.id);
+                self.effort = match self.live(cx) {
+                    Some(_) => (self.effort.take()).filter(|e| preset.takes_effort(p, Some(&m), e)),
+                    None => preset.usual_effort(p, Some(&m)),
+                };
                 self.model = Some(m);
             }
             Setting::Effort(e) => self.effort = Some(e),
         }
         self.place(cx);
+        self.keep(cx);
         cx.notify();
         Ok(())
     }
@@ -259,43 +282,38 @@ impl Chat {
         Ok(())
     }
 
-    pub(crate) fn save_defaults(&self, cx: &App) -> Task<Result<()>> {
-        let p = self.agent().id;
-        let (model, effort, mode) = match &self.next {
-            Some(next) => (
-                &next.choices.model,
-                &next.choices.effort,
-                &next.choices.mode,
-            ),
-            None => (&self.model, &self.effort, &self.mode),
-        };
-        let session = self.session_of_agent(cx);
-        let opened = session.filter(|s| s.version.is_some());
-        let choice = |key, fallback: &Option<String>| {
-            match opened {
-                Some(s) => s.option(key).map(String::from),
-                _ => fallback.clone(),
+    /// What this chat works with becomes the usual.
+    fn as_defaults(&self, cx: &App) -> impl FnOnce(&mut Preset) + Clone + Send + 'static {
+        let (p, mode) = (self.agent().id, self.way(cx).as_str().to_owned());
+        let (model, effort) = self.works_on(cx);
+        let model = model.filter(|m| *m != "default").map(String::from);
+        let effort = effort.map(String::from);
+        let runs =
+            self.next.is_none() && self.live(cx).is_some_and(|s| s.read(cx).version.is_some());
+        move |preset| {
+            let effort = effort.filter(|e| runs || preset.takes_effort(p, model.as_deref(), e));
+            preset.provider = p.into();
+            let choices = preset.choices(p);
+            (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
+        }
+    }
+
+    /// A mission begun before the defaults are saved starts with them too.
+    pub fn show_defaults(&self, cx: &mut App) {
+        let edit = self.as_defaults(cx);
+        Settings::show(cx, &self.scope, |settings| Preset::show(settings, edit));
+    }
+
+    pub(crate) fn save_defaults(&self, cx: &mut App) -> Task<Result<()>> {
+        self.show_defaults(cx);
+        let (core, edit) = (crate::core(cx).clone(), self.as_defaults(cx));
+        let saved = blocking::save(cx, move || Preset::save(&core, edit).map(drop));
+        cx.spawn(async move |cx| {
+            let saved = saved.await;
+            if saved.is_err() {
+                cx.update(crate::settings::reload);
             }
-            .filter(|v| !v.is_empty())
-        };
-        let mode = session
-            .and_then(Session::configured_mode)
-            .or(mode.as_deref())
-            .unwrap_or(Mode::Auto.as_str())
-            .to_owned();
-        let model = choice("model", model).filter(|m| m != "default");
-        let effort = choice("effort", effort);
-        let opened = opened.is_some();
-        let core = crate::core(cx).clone();
-        blocking::run(cx, move || {
-            Preset::save(&core, move |preset| {
-                let effort =
-                    effort.filter(|e| opened || preset.takes_effort(p, model.as_deref(), e));
-                preset.provider = p.into();
-                let choices = preset.choices(p);
-                (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
-            })
-            .map(drop)
+            saved
         })
     }
 
@@ -512,25 +530,17 @@ pub fn provider(id: &str) -> &'static Provider {
         .unwrap_or_else(default_provider)
 }
 
-fn preferred_provider(preset: &Preset, config: &Config) -> Option<&'static Provider> {
-    let mut providers = PROVIDERS.into_iter().filter(|p| config.shows(p));
-    providers
-        .clone()
-        .find(|p| p.id == preset.provider)
-        .or_else(|| providers.next())
-}
-
 pub fn default_provider_in(scope: &ScopeId, cx: &App) -> Option<&'static Provider> {
     let settings = Settings::in_scope(cx, scope)?;
     if scope.is_local() && !Settings::ready(cx) {
         return None;
     }
-    preferred_provider(&Preset::read(settings), &provider_config_in(scope, cx))
+    Preset::read(settings).agent(&provider_config_in(scope, cx))
 }
 
 pub(super) fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
     let preset = Preset::read(Settings::get(cx));
-    let p = preferred_provider(&preset, &provider_config(cx))?;
+    let p = preset.agent(&provider_config(cx))?;
     Some((p, choices(&preset, p)))
 }
 
