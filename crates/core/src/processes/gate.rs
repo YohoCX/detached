@@ -181,7 +181,33 @@ pub fn run_once_on<'a>(
 }
 
 pub(crate) fn run_for_review(state: &AppState, repo: At, cancel: &Cancel) -> Result<Report> {
-    run_check(state, repo, cancel, false, None, None)
+    let (branch, head) = clean_head(state, repo.path)
+        .ok_or_else(|| Error::Other("Commit or stash changes before running the check.".into()))?;
+    run_check(state, repo, cancel, false, Some((&branch, &head)), None)
+}
+
+fn changed_error(state: &AppState, repo: &Path, review: bool) -> Error {
+    if review
+        && let Ok(st) = crate::git::status::status(&state.env(), repo)
+        && !st.changes.is_empty()
+    {
+        let names: Vec<&str> = st.changes.iter().map(|c| c.path.as_str()).take(3).collect();
+        let extra = st.changes.len().saturating_sub(names.len());
+        let list = match extra {
+            0 => names.join(", "),
+            n => format!("{} and {n} more", names.join(", ")),
+        };
+        return Error::Other(format!(
+            "The check changed files in the worktree, so its result does not count ({list})."
+        ));
+    }
+    if review {
+        return Error::Other(
+            "The worktree or check definition changed while the check ran, so its result does not count."
+                .into(),
+        );
+    }
+    Error::Other("The stage worktree or check definition changed.".into())
 }
 
 fn run_check(
@@ -326,7 +352,7 @@ fn run_check(
         }
         store::atomic(&latest, &bytes)?;
     } else if expected.is_some() {
-        return Err(changed());
+        return Err(changed_error(state, repo, !agent));
     }
     Ok(Report {
         exit_code,
@@ -725,5 +751,28 @@ mod tests {
         assert_eq!(failures("no diagnostics\n"), None);
         let truncated = format!("{}test first ... FAILED\n", "error: noisy\n".repeat(1024));
         assert_eq!(failures(&truncated), failures("test first ... FAILED\n"));
+    }
+
+    #[test]
+    fn a_review_check_that_dirties_the_worktree_fails_while_an_agent_check_reports() {
+        let sb = Sandbox::new();
+        let repo = crate::os::canonical(&sb.clone_pair("repo")).unwrap();
+        marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        let def = Definition {
+            name: NAME.into(),
+            command: "echo dirty>made.txt".into(),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        save(&sb.state, &repo, &def).unwrap();
+        let err = run_for_review(&sb.state, (&repo).into(), &Cancel::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("changed files in the worktree"), "{err}");
+        assert!(err.contains("made.txt"), "{err}");
+        let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+        assert_eq!(status(&sb.state, &repo, "main", &head), Ok(Status::Needed));
+        let report = run(&sb.state, &repo, sb.state.ops.id()).unwrap();
+        assert_eq!(report.exit_code, Some(0));
     }
 }

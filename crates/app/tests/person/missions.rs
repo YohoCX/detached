@@ -255,3 +255,25 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+everywhere!(a_check_that_dirties_the_worktree_says_so, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api"]);
+        common::mark_trusted(sb, &topic.repos[0]);
+        let def = detached_core::processes::Definition {
+            name: detached_core::processes::gate::NAME.into(),
+            command: "echo dirty>made.txt".into(),
+            agents: detached_core::processes::Agents::Start,
+            ..Default::default()
+        };
+        detached_core::processes::save(&sb.state, &topic.repos[0], &def).unwrap();
+        of = Some(topic);
+    });
+    let _topic = of;
+    me.press("Retry payments");
+    me.shows_the_panel();
+    me.press("Run all");
+    me.sees("changed files in the worktree");
+    me.sees("made.txt");
+});

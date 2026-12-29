@@ -53,55 +53,60 @@ enum WaitStatus {
     Failed(Failure),
 }
 
+enum After {
+    Retry,
+    Another,
+    Done,
+}
+
 struct Failure {
     what: &'static str,
     /// What to check.
     check: String,
-    /// The same code may be tried again.
-    again: bool,
+    after: After,
 }
 
 impl Failure {
     fn of(detail: &str) -> Self {
-        let lower = detail.to_ascii_lowercase();
-        let has = |word: &str| lower.contains(word);
-        let (what, check, again) = if has("denied") {
-            (
+        use detached_core::said::Knock;
+        let (what, check, after) = match Knock::from(detail) {
+            Knock::Denied(_) => (
                 "They said no",
-                "Nothing was connected. Ask who is at the other computer.",
-                false,
-            )
-        } else if has("differ") {
-            (
+                "Nothing was connected. Ask who is at the other computer.".into(),
+                After::Another,
+            ),
+            Knock::Differ(_) => (
                 "The words differ",
-                "Nothing was connected: someone may stand between the two. Make a new code there and try once more.",
-                false,
-            )
-        } else if has("access is off") {
-            (
+                "Nothing was connected: someone may stand between the two. Make a new code there and try once more.".into(),
+                After::Another,
+            ),
+            Knock::AccessOff(_) => (
                 "It lets nobody in",
-                "On the other computer turn on Settings › Network › Let other computers in.",
-                true,
-            )
-        } else if has("expired") || has("already used") || has("already resolved") {
-            (
+                "On the other computer turn on Settings › Network › Let other computers in.".into(),
+                After::Retry,
+            ),
+            Knock::Expired(_) => (
                 "The code is over",
-                "A code works once, for five minutes. Make a new one there.",
-                false,
-            )
-        } else if has("version") {
-            ("The versions differ", detail, false)
-        } else {
-            (
+                "A code works once, for five minutes. Make a new one there.".into(),
+                After::Another,
+            ),
+            Knock::Version(words) => ("The versions differ", words, After::Another),
+            Knock::NoAnswer(_) => (
                 "It did not answer",
-                "Check that the other computer is on, is online and has Detached running.",
-                true,
-            )
+                "Check that the other computer is on, is online and has Detached running.".into(),
+                After::Retry,
+            ),
+            Knock::Other(words) => ("It could not be connected", words, After::Retry),
         };
+        Self { what, check, after }
+    }
+
+    fn paired_offline() -> Self {
         Self {
-            what,
-            check: check.into(),
-            again,
+            what: "Paired, waiting for it to answer",
+            check: "This computer is paired and will connect as soon as the other one answers."
+                .into(),
+            after: After::Done,
         }
     }
 }
@@ -383,7 +388,12 @@ impl ConnectSheet {
             }
             LinkState::Down => {
                 self._remote_sub = None;
-                self.fail_knock("It let this computer in and then went away", cx);
+                self._knock_task = None;
+                self._tick_task = None;
+                if let ConnectStep::Waiting { status, .. } = &mut self.step {
+                    *status = WaitStatus::Failed(Failure::paired_offline());
+                    cx.notify();
+                }
             }
             LinkState::Connecting | LinkState::Reconnecting => {}
         }
@@ -412,7 +422,7 @@ impl ConnectSheet {
                             } if !matches!(status, WaitStatus::Failed(_) | WaitStatus::Syncing) => {
                                 let rem = d.saturating_duration_since(now);
                                 if rem.is_zero() {
-                                    *status = WaitStatus::Failed(Failure::of("expired"));
+                                    *status = WaitStatus::Failed(Failure::of("Invitation expired"));
                                     this._knock_task = None;
                                     cx.notify();
                                     None
@@ -459,6 +469,9 @@ impl ConnectSheet {
                         ("Compare the words", format!("Now answer on {name}"))
                     }
                     WaitStatus::Syncing => ("Connecting", format!("Opening {name}")),
+                    WaitStatus::Failed(f) if matches!(f.after, After::Done) => {
+                        ("Paired", name.clone())
+                    }
                     WaitStatus::Failed(_) => ("Not connected", name.clone()),
                 }
             }

@@ -59,6 +59,9 @@ pub struct FixState {
     /// The diff of the hook files it changed.
     pub hooks: String,
     pub check: Option<Check>,
+    /// Uncommitted files left in the Fix's worktree.
+    #[serde(default)]
+    pub dirty: usize,
 }
 
 /// A Fix's latest re-check.
@@ -311,8 +314,7 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
             .map(|range| council::fix(core, repo, &range));
         let waits = track.threads.iter().any(|t| t.fate == Fate::FixReady);
         let last = runs.last().and_then(|(_, s)| s.started.as_ref());
-        // Whether it moved matters only to a fix-ready finding, and costs an MR a
-        // forge request.
+        // Checking whether it moved costs an MR a forge request.
         let now = last.map(|s| fix::now(core, &s.subject, waits));
         let (trusted, moved) = match &now {
             Some(Ok(t)) => *t,
@@ -342,6 +344,7 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
                     commits,
                     hooks: fix::hooks(&env, path, &f.base, &f.branch).unwrap_or_default(),
                     check,
+                    dirty: fix_dirty(&env, f),
                 };
                 fixing.insert((run.to_string(), id.clone()), state);
             }
@@ -394,6 +397,14 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
         tasks,
         records,
     })
+}
+
+fn fix_dirty(env: &detached_core::env::Env, f: &record::Fixing) -> usize {
+    if !f.merged && !f.discarded && Path::new(&f.tree).is_dir() {
+        detached_core::git::status::status(env, Path::new(&f.tree)).map_or(0, |st| st.changes.len())
+    } else {
+        0
+    }
 }
 
 pub fn refresh(cx: &mut App, repo: &str) {

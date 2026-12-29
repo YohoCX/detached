@@ -7,6 +7,7 @@ use detached_forge_fake::Write;
 
 use crate::common::mission::{Topic, topic};
 use crate::hand::{Person, Place, everywhere};
+use crate::reviews;
 
 /// Before the changes of a mission in two repositories; its server is there while the topic is kept.
 fn changes(place: Place) -> (Person, Topic) {
@@ -277,3 +278,48 @@ fn a_place_without_repositories_leads_to_them() {
         me.press("Close");
     }
 }
+
+everywhere!(
+    a_refused_token_leads_to_accounts_and_marks_settings,
+    |place| {
+        let (mut me, _forge, _seed) = reviews::servers(place, |_| ());
+        let accounts = detached_core::api::list_accounts(&me.sb.state).unwrap();
+        let gitlab = accounts
+            .iter()
+            .find(|a| a.provider == detached_core::types::Provider::GitlabSelfHosted)
+            .unwrap()
+            .id
+            .clone();
+        me.goes_to("More");
+        me.goes_to("Merge requests");
+        me.press("github");
+        me.press("gitlab");
+        me.press("Add feature");
+        me.sees("Approve");
+
+        me.sb.state.tokens.set(&gitlab, "dead").unwrap();
+        me.press("Refresh");
+        me.sees("401");
+        me.sees("Open Accounts");
+
+        me.goes_to("Merge requests");
+        me.press("Refresh");
+        me.sees("401");
+        me.sees("Open Accounts");
+
+        me.goes_to("Pipelines");
+        me.press("github");
+        me.press("gitlab");
+        me.sees("401");
+        me.sees("Open Accounts");
+
+        // Settings is marked before the Accounts page itself has opened.
+        me.press("Settings");
+        me.sees("A token no longer works");
+        me.key("escape");
+
+        me.press("Open Accounts");
+        me.sees("Fake GitLab");
+        me.sees("The token no longer works");
+    }
+);

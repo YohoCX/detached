@@ -230,7 +230,8 @@ impl Pipelines {
     fn error_empty(&self, err: String, cx: &mut Context<Self>) -> Empty {
         let again = button("pipelines.retry", "Try again")
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-        empty(err).id("pipelines.error").button(again)
+        let act = super::super::error_action("pipelines.accounts", &err, again);
+        empty(err).id("pipelines.error").button(act)
     }
 
     fn none_empty(&self, cx: &mut Context<Self>) -> Empty {

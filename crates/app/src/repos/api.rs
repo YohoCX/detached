@@ -91,6 +91,22 @@ pub(crate) fn checkout_in(
     })
 }
 
+pub(crate) fn remember_recent(
+    cx: &mut App,
+    scope: &ScopeId,
+    repo: &str,
+    name: &str,
+    from: Option<String>,
+) {
+    State::global(cx).update(cx, |s, _| {
+        let list = s
+            .recent
+            .entry((scope.clone(), repo.to_owned()))
+            .or_default();
+        *list = recent(list, name, from.as_deref());
+    });
+}
+
 pub(crate) fn finish_checkout(
     cx: &mut App,
     scope: &ScopeId,
@@ -102,13 +118,7 @@ pub(crate) fn finish_checkout(
 ) {
     use CheckoutResult::{Carried, Switched};
     if !rev && matches!(result, Ok(Switched { .. } | Carried { .. })) {
-        State::global(cx).update(cx, |s, _| {
-            let list = s
-                .recent
-                .entry((scope.clone(), repo.to_owned()))
-                .or_default();
-            *list = recent(list, name, from.as_deref());
-        });
+        remember_recent(cx, scope, repo, name, from);
     }
     let (notice, details) = match result {
         Ok(result) => checkout_notice(name, result),

@@ -330,3 +330,209 @@ fn a_log_one_reads_stays_where_it_is() {
     me.rolls(at, point(px(0.), px(-900.)));
     me.sees("line 201");
 }
+
+everywhere!(a_permanent_job_log_error_stops_retrying, |place| {
+    let (mut me, forge, seed) = reviews::servers(place, runs);
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    picks(&mut me, "github", "gitlab");
+    me.press("Running");
+    me.press("feature");
+    me.press("test");
+    me.sees("gitlab tests");
+    me.sees("Following live output");
+
+    let trace_hits = || {
+        forge
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with("/jobs/111/trace"))
+            .count()
+    };
+    let mut missing = seed.clone();
+    missing.projects[0].pipelines[0]
+        .jobs
+        .retain(|j| j.id != 111);
+    forge.reset(missing);
+    me.waits(4);
+    me.sees("404");
+    me.sees_no("Retrying");
+    let hits = trace_hits();
+    me.waits(15);
+    assert_eq!(trace_hits(), hits, "404 should not keep retrying");
+
+    forge.reset(seed);
+    let accounts = detached_core::api::list_accounts(&me.sb.state).unwrap();
+    let gitlab = accounts
+        .iter()
+        .find(|a| a.provider == detached_core::types::Provider::GitlabSelfHosted)
+        .unwrap();
+    me.sb.state.tokens.set(&gitlab.id, "dead").unwrap();
+    me.press("Try again");
+    me.sees("401");
+    me.sees_no("Retrying");
+    let hits = trace_hits();
+    me.waits(15);
+    assert_eq!(trace_hits(), hits, "401 should not keep retrying");
+});
+
+fn trace_proxy(
+    upstream: String,
+    fail_trace: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let halt = stop.clone();
+    let handle = std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            if halt.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(mut client) = conn else { continue };
+            let (fails, upstream) = (fail_trace.clone(), upstream.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(client.try_clone().unwrap());
+                let (mut head, mut first, mut content_len) = (Vec::new(), String::new(), 0usize);
+                if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                    return;
+                }
+                head.extend_from_slice(first.as_bytes());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                    head.extend_from_slice(line.as_bytes());
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; content_len];
+                if content_len > 0 && reader.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                if path.ends_with("/jobs/111/trace")
+                    && fails
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .is_ok()
+                {
+                    let msg = r#"{"message":"502 Bad Gateway"}"#;
+                    let _ = write!(
+                        client,
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+                        msg.len()
+                    );
+                    return;
+                }
+                let Ok(mut up) = TcpStream::connect(&upstream) else {
+                    return;
+                };
+                let _ = up.write_all(&head);
+                let _ = up.write_all(&body);
+                let _ = std::io::copy(&mut up, &mut client);
+            });
+        }
+    });
+    (addr, stop, handle)
+}
+
+#[test]
+fn a_local_job_log_retries_transient_errors_with_backoff() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fail_trace = Arc::new(AtomicUsize::new(0));
+    let mut proxy = None;
+    let mut forge_out = None;
+    let mut me = Person::at(Place::Here, |sb| {
+        let (forge, mut seed) = crate::common::make_forge(sb, &sb.path("repos"));
+        runs(&mut seed);
+        forge.reset(seed);
+        let upstream = forge.url().trim_start_matches("http://").to_owned();
+        let (addr, stop, handle) = trace_proxy(upstream, fail_trace.clone());
+        let proxy_gitlab = format!("http://{addr}/gitlab");
+        let accounts = detached_core::api::list_accounts(&sb.state).unwrap();
+        let gl = accounts
+            .iter()
+            .find(|a| a.provider == detached_core::types::Provider::GitlabSelfHosted)
+            .unwrap();
+        detached_core::api::save_account(
+            &sb.state,
+            detached_core::types::AccountInput {
+                id: Some(gl.id.clone()),
+                provider: gl.provider.clone(),
+                base_url: proxy_gitlab.clone(),
+                username: gl.username.clone(),
+                label: gl.label.clone(),
+                token: None,
+            },
+        )
+        .unwrap();
+        sb.git(
+            &sb.path("repos/gitlab"),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                &format!("{proxy_gitlab}/group/app.git"),
+            ],
+        );
+        proxy = Some((addr, stop, handle));
+        forge_out = Some(forge);
+    });
+    let forge = forge_out.unwrap();
+    let (addr, stop, handle) = proxy.unwrap();
+    me.goes_to("More");
+    me.goes_to("Pipelines");
+    me.sees("feature work");
+    picks(&mut me, "github", "gitlab");
+    me.press("Running");
+    me.press("feature");
+    me.press("test");
+    me.sees("gitlab tests");
+    me.sees("Following live output");
+
+    fail_trace.store(2, Ordering::SeqCst);
+    me.waits(4);
+    me.sees("Retrying…");
+    me.sees_no("Retrying on the host");
+    forge.append(
+        GITLAB.0,
+        GITLAB.1,
+        111,
+        "back after blip\n",
+        Some(Status::Success),
+    );
+    me.waits(4);
+    me.comes_to("second transient failure did not happen", |_| {
+        fail_trace.load(Ordering::SeqCst) == 0
+    });
+    // Backoff doubled from 3s to 6s, so 3s later it has not retried yet.
+    me.waits(3);
+    me.sees("Retrying…");
+    me.sees_no("back after blip");
+    me.waits(4);
+    me.sees("back after blip");
+    me.sees_no("Following live output");
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = handle.join();
+}

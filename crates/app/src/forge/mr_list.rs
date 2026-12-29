@@ -246,10 +246,30 @@ impl MrList {
         let filter = FILTERS[self.filter].0.clone();
         let active: HashSet<&str> = self.repos.iter().map(String::as_str).collect();
         self.mrs.retain(|r, _| active.contains(r.as_str()));
+        let scope_id = scope.id().clone();
         for repo in &self.repos {
             self.mrs.entry(repo.clone()).or_insert_with(|| {
                 let mrs = forge::mrs(cx, scope.clone(), repo, filter.clone());
-                Interest::observe_view(mrs, true, |this: &mut Self, _| this.cache = None, cx)
+                if let Some(err) = mrs.read(cx).error.clone() {
+                    super::note_login(&scope_id, &err, cx);
+                }
+                let id = scope_id.clone();
+                Interest::observe_view(
+                    mrs,
+                    true,
+                    move |this: &mut Self, cx| {
+                        this.cache = None;
+                        let errors: Vec<String> = this
+                            .mrs
+                            .values()
+                            .filter_map(|m| m.read(cx).error.clone())
+                            .collect();
+                        for err in errors {
+                            super::note_login(&id, &err, cx);
+                        }
+                    },
+                    cx,
+                )
             });
         }
     }
@@ -660,15 +680,17 @@ impl Render for MrList {
                 let name = (self.repos.len() > 1).then_some(name.as_str());
                 nothing(setup_empty(setup, name, "merge requests").id("mrs.setup"))
             }
-            MrItems::Error(error) => nothing(empty(error).id("mrs.note").button(Self::retry(cx))),
+            MrItems::Error(error) => {
+                let act = super::error_action("mrs.accounts", &error, Self::retry(cx));
+                nothing(empty(error).id("mrs.note").button(act))
+            }
             MrItems::Empty => nothing(empty("No merge requests").id("mrs.note")),
             MrItems::NoMatch => nothing(self.no_match()),
         };
         let stale = stale_error.map(|error| {
+            let act = super::error_action("mrs.stale.accounts", &error, Self::retry(cx));
             let stale = banner("mrs.stale", error).tone(Tone::Bad);
-            framed(stale.button(Self::retry(cx)))
-                .flex_none()
-                .pb(space::MD)
+            framed(stale.button(act)).flex_none().pb(space::MD)
         });
         filter_keys(
             column()

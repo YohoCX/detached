@@ -265,8 +265,14 @@ impl FixCard {
         }
     }
 
-    /// The branch, how it stands, its commits and the hooks it changed.
-    fn made(&self, fix: &Fixing, stands: &Stands, state: Option<&FixState>) -> Vec<AnyElement> {
+    /// The branch, how it stands, its commits, uncommitted work and the hooks it changed.
+    fn made(
+        &self,
+        fix: &Fixing,
+        stands: &Stands,
+        phase: Option<&Phase>,
+        state: Option<&FixState>,
+    ) -> Vec<AnyElement> {
         let merged = if fix.merged { " · merged" } else { "" };
         let label = format!("Fix on {}: {}{merged}", fix.branch, stands.words);
         let words = format!("Fix: {}{merged}", stands.words);
@@ -282,6 +288,15 @@ impl FixCard {
                     .min_w_0()
                     .child(tiny(fix.branch.clone()).faint()),
             );
+        let busy = matches!(phase, Some(Phase::Making | Phase::Working));
+        let dirty = state.filter(|s| !busy && s.dirty > 0).map(|s| {
+            let files = count(s.dirty, "file not committed", "files not committed");
+            note(
+                "council.fix.dirty",
+                format!("{files} in the Fix worktree — Throw away deletes them."),
+                Tone::Waits,
+            )
+        });
         let commits = state.map_or(&[][..], |s| &s.commits[..]);
         let commits = commits.iter().enumerate().map(|(i, [sha, _, subject])| {
             let short = kit::fmt::short_sha(sha, 8).to_owned();
@@ -313,6 +328,7 @@ impl FixCard {
         let parts = [head.into_any_element(), commits.into_any_element()];
         parts
             .into_iter()
+            .chain(dirty)
             .chain(hooks.map(IntoElement::into_any_element))
             .collect()
     }
@@ -448,7 +464,7 @@ impl Render for FixCard {
         let council =
             check.and_then(|c| live::find_in(self.scope.id(), cx, &self.repo, &c.task, &c.run));
         let stands = self.stands(phase.as_ref(), state, council.as_ref(), cx);
-        card.children(self.made(fix, &stands, state))
+        card.children(self.made(fix, &stands, phase.as_ref(), state))
             .child(self.choices(fix, &s, phase.as_ref(), state, &stands, cx))
     }
 }

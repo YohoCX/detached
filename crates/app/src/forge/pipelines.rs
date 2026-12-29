@@ -273,11 +273,18 @@ impl Pipelines {
         cx: &mut Context<Self>,
     ) {
         self.cache = None;
-        let list = list.read(cx);
-        if list.loading() || list.error.is_some() {
+        let (loading, error, pipelines) = {
+            let list = list.read(cx);
+            (list.loading(), list.error.clone(), list.value.clone())
+        };
+        if let Some(err) = error {
+            super::note_login(self.scope.id(), &err, cx);
             return;
         }
-        let Some(pipelines) = list.value.clone() else {
+        if loading {
+            return;
+        }
+        let Some(pipelines) = pipelines else {
             return;
         };
         let ids: HashSet<u64> = pipelines.iter().map(|p| p.id).collect();
@@ -553,7 +560,8 @@ impl Render for Pipelines {
         let stale = bar_note.filter(|_| self.run.is_none()).map(|e| {
             let retry = button("pipelines.retry", "Try again")
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-            self.placed(banner("pipelines.note", e).tone(Tone::Bad).button(retry))
+            let act = super::error_action("pipelines.accounts", &e, retry);
+            self.placed(banner("pipelines.note", e).tone(Tone::Bad).button(act))
                 .flex_none()
                 .pb(space::MD)
         });

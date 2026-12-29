@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use detached_core::processes::{Unusable, gate::Status};
-use detached_core::sessions::acceptance::{Action, Merge, Row};
+use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row};
 use detached_core::types::PipelineStatus;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -63,12 +63,34 @@ fn job(id: String, repo: &str, check: &Check, cx: &App) -> ListRow {
         .on_click(move |_, w, cx| open(w, cx))
 }
 
+/// Last failed `Action::Check` error for `checkout` in the active mission, if any.
+fn check_failure(checkout: &str, cx: &App) -> Option<String> {
+    let w = kernel::workspace::Workspace::get(cx);
+    let run = kernel::workset::acceptance::peek(cx, w.scope().id(), w.session_id())?;
+    run.results.iter().rev().find_map(|(sel, act, out)| {
+        if sel.checkout == checkout && matches!(act, Action::Check) {
+            match out {
+                Outcome::Failed(why) => Some(why.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    })
+}
+
 /// The repository's own check on this disk, when it has one for this commit.
 fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<ListRow> {
     if matches!(row.merge, Ok(Merge::NoCommits | Merge::AlreadyMerged)) {
         return None;
     }
+    let failed_run = matches!(row.gate, Ok(Status::Needed))
+        .then(|| check_failure(&row.checkout, cx))
+        .flatten();
     let (lead, tone, words) = match &row.gate {
+        Ok(Status::Needed) if failed_run.is_some() => {
+            (forge::mark(&PipelineStatus::Failed, cx), Tone::Ink, "here")
+        }
         Ok(Status::Needed) => (
             dot(Tone::Dim, "Not run").into_any_element(),
             Tone::Dim,
@@ -103,6 +125,7 @@ fn own_check(id: String, facts: &Entity<Facts>, row: &Row, cx: &App) -> Option<L
     let allow = allow.filter(|_| !matches!(row.gate, Ok(Status::Passed)));
     let own = match &row.gate {
         Ok(Status::Failed(why)) => own.under(why.clone()),
+        Ok(Status::Needed) if let Some(why) = failed_run => own.under(why),
         _ if allow.is_some() => own.under("Agents may not work here yet"),
         _ => own,
     };
@@ -221,6 +244,13 @@ fn collect_checks(facts: &Entity<Facts>, cx: &App) -> Collected {
             continue;
         }
         match &row.gate {
+            Ok(Status::Needed) if check_failure(&row.checkout, cx).is_some() => {
+                if let Some(el) = own_check(format!("mission.check.own.{at}"), facts, row, cx) {
+                    let key = ("repository's check".into(), repo.name.to_lowercase());
+                    out.failed.push((key, label_repo(el, repo)));
+                    out.open.insert(at);
+                }
+            }
             Ok(Status::Needed) if settings::agents_may_work(&row.repo, cx) => {
                 out.not_run += 1;
                 out.can_run_all |= row.can_check();

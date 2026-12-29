@@ -453,7 +453,7 @@ impl Fix {
         )
     }
 
-    /// Its one turn ended: the commits it made go to their re-check.
+    /// Its one turn ended: clean commits go to re-check; a cut-off Fix waits for the person.
     fn watch(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         let s = s.read(cx);
         let ended = matches!(s.state, session::State::Ended(_))
@@ -461,7 +461,11 @@ impl Fix {
         if self.phase != Phase::Working || !ended {
             return;
         }
-        let failure = s.failure.as_ref().map(|f| f.text.clone());
+        let reason = s.end_reason();
+        let said = s.items.iter().rev().find_map(|i| match i {
+            Item::Text(t) if !t.trim().is_empty() => Some(t.trim().to_owned()),
+            _ => None,
+        });
         self.close(cx);
         let core = crate::core(cx).clone();
         let (repo, base, branch) = (self.repo.clone(), self.base.clone(), self.branch.clone());
@@ -481,10 +485,22 @@ impl Fix {
                     })
                     .await;
                 this.update(cx, |f: &mut Fix, cx| match commits {
-                    Ok(c) if !c.is_empty() => f.recheck(cx).detach(),
+                    Ok(c) if !c.is_empty() => match reason {
+                        Some(why) => {
+                            f.phase = Phase::Failed(format!("cut off: {why}"));
+                            super::refresh_in(cx, &f.scope, &f.repo);
+                            cx.notify();
+                        }
+                        None => f.recheck(cx).detach(),
+                    },
                     Ok(_) => {
-                        let why = failure.unwrap_or_else(|| "It made no commits".into());
-                        f.phase = Phase::Ended(why);
+                        f.phase = match reason {
+                            Some(why) => Phase::Failed(format!("cut off: {why}")),
+                            None => {
+                                Phase::Ended(said.unwrap_or_else(|| "It made no commits".into()))
+                            }
+                        };
+                        super::refresh_in(cx, &f.scope, &f.repo);
                         cx.notify();
                     }
                     Err(e) => f.failed(e.to_string(), cx),

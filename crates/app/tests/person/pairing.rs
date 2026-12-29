@@ -225,3 +225,138 @@ fn history_keeps_the_missions_of_a_machine_that_is_off() {
     lets_in(me, true);
     me.hears("Rounded");
 }
+
+fn invite() -> String {
+    let host = detached_remote::SecretKey::generate().public().to_string();
+    detached_app::remote::pair::Invitation {
+        name: "Home".into(),
+        host,
+        code: "123456".into(),
+        workspace: "ws".into(),
+        relays: vec![],
+        addrs: vec![],
+        grants: vec![],
+        expires_at: None,
+    }
+    .encode()
+    .unwrap()
+}
+
+#[test]
+fn a_refused_connection_keeps_its_reason_instead_of_saying_it_did_not_answer() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use detached_core::error::Error;
+
+    let me = &mut Person::at(crate::hand::Place::Here, |_| ());
+    let queue = Arc::new(Mutex::new(VecDeque::from([
+        "Relay refused grant: 403",
+        "Permission denied reading key",
+        "This device already has a pending request",
+        "The other machine did not answer in time",
+        "The link to the other machine broke off",
+    ])));
+    me.cx.update(|_, cx| {
+        detached_app::remote::pair::set_pipe_opener(
+            move |_| {
+                let msg = queue.lock().unwrap().pop_front().unwrap();
+                Err(Error::Other(msg.into()))
+            },
+            cx,
+        );
+    });
+    let raw = invite();
+    gives(me, &raw);
+    for (i, (title, body, absent)) in [
+        (
+            "It could not be connected",
+            "Relay refused grant: 403",
+            "It did not answer",
+        ),
+        (
+            "It could not be connected",
+            "Permission denied reading key",
+            "They said no",
+        ),
+        (
+            "It could not be connected",
+            "This device already has a pending request",
+            "It did not answer",
+        ),
+        (
+            "It did not answer",
+            "Check that the other computer is on",
+            "It could not be connected",
+        ),
+        (
+            "It did not answer",
+            "Check that the other computer is on",
+            "It could not be connected",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            me.press("Another code");
+            me.types(&raw);
+            me.press("Continue");
+        }
+        me.sees(title);
+        me.sees(body);
+        me.sees_no(absent);
+    }
+}
+
+#[test]
+fn a_host_that_drops_after_approving_does_not_retry_the_spent_code() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime};
+
+    use detached_core::error::Error;
+    use detached_core::remote::Knock;
+    use kernel::calls::Pipe;
+
+    fn frame(v: &impl serde::Serialize) -> Vec<u8> {
+        let body = serde_json::to_vec(v).unwrap();
+        let mut out = (body.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(&body);
+        out
+    }
+    let me = &mut Person::at(crate::hand::Place::Here, |_| ());
+    let n = Arc::new(AtomicUsize::new(0));
+    let pipes = Arc::new(Mutex::new(Vec::new()));
+    me.cx.update(|_, cx| {
+        detached_app::remote::pair::set_pipe_opener(
+            move |_| {
+                if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let (client, mut server) = Pipe::pair();
+                    let knock: Result<Knock, String> = Ok(Knock {
+                        id: "k1".into(),
+                        endpoint: "e1".into(),
+                        name: "Laptop".into(),
+                        expires_at: SystemTime::now() + Duration::from_secs(300),
+                        host: None,
+                    });
+                    server.tx.try_send(frame(&knock)).unwrap();
+                    server.tx.try_send(frame(&Ok::<(), String>(()))).unwrap();
+                    pipes.lock().unwrap().push(server);
+                    return Ok(client);
+                }
+                Err(Error::Link("The link to the other machine broke off"))
+            },
+            cx,
+        );
+    });
+    let raw = invite();
+    gives(me, &raw);
+    me.sees("Opening Home");
+    me.waits(35);
+    me.sees_no("It did not answer");
+    me.sees_no("Try again");
+    me.press("Done");
+    me.sees_no("Opening Home");
+    me.sees("Home");
+}

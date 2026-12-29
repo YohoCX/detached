@@ -175,6 +175,9 @@ impl MrPage {
             .and_then(|s| s.mr_remotes.get(&repo))
             .cloned();
         let detail = forge::mr(cx, scope.clone(), &repo, number);
+        if let Some(err) = detail.read(cx).error.clone() {
+            super::note_login(scope.id(), &err, cx);
+        }
         let subscription = cx.observe(&detail, |this, entity, cx| {
             let detail = entity.read(cx);
             if detail.value.is_none() && detail.error.is_none() && this.mr.is_some() {
@@ -190,8 +193,11 @@ impl MrPage {
                     detail.value.clone().filter(|_| error.is_none())
                 {
                     this.set(mr, threads, cx);
-                } else if error.is_some() && (this.mr.is_none() || this.scope.is_connected()) {
-                    this.error = error;
+                } else if let Some(err) =
+                    error.filter(|_| this.mr.is_none() || this.scope.is_connected())
+                {
+                    super::note_login(this.scope.id(), &err, cx);
+                    this.error = Some(err);
                     this.merge = MergeWidget::default();
                 }
             }
@@ -441,7 +447,18 @@ impl MrPage {
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         match (&self.error, &self.mr, self.tab, &self.refs) {
-            (Some(e), ..) => words("mr.error", e.clone()),
+            (Some(e), ..) => {
+                let retry = button("mr.retry", "Try again")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+                let act = super::error_action("mr.accounts", e, retry);
+                div()
+                    .id("mr.error")
+                    .test_support()
+                    .aria_label(e.clone())
+                    .size_full()
+                    .child(empty(e.clone()).button(act))
+                    .into_any_element()
+            }
             (_, None, ..) => words("mr.loading", "Loading…"),
             (_, Some(m), Tab::Overview, _) => self.overview(m, cx).into_any_element(),
             (_, Some(_), Tab::Pipelines, _) => div()
@@ -471,7 +488,16 @@ impl Render for MrPage {
                     this.failure = None;
                     cx.notify();
                 }));
-            banner("mr.failure", why).tone(Tone::Bad).button(dismiss)
+            let b = banner("mr.failure", why.clone()).tone(Tone::Bad);
+            let b = if super::is_login(&why) {
+                b.button(
+                    button("mr.failure.accounts", "Open Accounts")
+                        .on_click(|_, _, cx| crate::settings::open(cx, "accounts")),
+                )
+            } else {
+                b
+            };
+            b.button(dismiss)
         });
         let sheet = self.mr.as_ref().filter(|_| !self.read_only);
         let sheet = sheet.and_then(|m| self.merge.sheet(m, self.busy, cx));

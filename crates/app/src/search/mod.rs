@@ -26,7 +26,7 @@ enum Mode {
     Recent,
     Session,
     Tabs,
-    Checkout(&'static str),
+    Checkout(&'static str, bool),
 }
 
 impl Mode {
@@ -40,7 +40,7 @@ impl Mode {
             Mode::Recent => "Recent files",
             Mode::Session => "Switch mission or tab",
             Mode::Tabs => "Switch tab",
-            Mode::Checkout(title) => title,
+            Mode::Checkout(title, _) => title,
         }
     }
 }

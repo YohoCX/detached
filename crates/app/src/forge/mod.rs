@@ -17,12 +17,12 @@ mod thread;
 pub use api::*;
 
 use detached_core::error::Error;
-use detached_core::said::Setup;
+use detached_core::said::{Refusal, Setup};
 use gpui_kit::{
     AnyView, App, AppContext, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
 };
 use kit::basis::{column, row, small};
-use kit::controls::button;
+use kit::controls::{Button, button};
 use kit::patterns::{Empty, empty};
 use kit::tokens::{space, width};
 
@@ -34,6 +34,7 @@ use crate::settings;
 use crate::util::now;
 use crate::window::{self, Foot};
 use kernel::activity::{Level, Notice};
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
@@ -273,5 +274,26 @@ fn setup_empty((repo, problem): (String, Setup), name: Option<&str>, what: &str)
     match alone {
         true => empty(text),
         false => empty(text).button(connect),
+    }
+}
+
+pub(super) fn is_login(error: &str) -> bool {
+    matches!(Refusal::from(error), Refusal::Login(_))
+        || error
+            .split_once(": ")
+            .is_some_and(|(_, rest)| matches!(Refusal::from(rest), Refusal::Login(_)))
+}
+
+pub(super) fn note_login(scope: &ScopeId, error: &str, cx: &mut App) {
+    if is_login(error) {
+        settings::mark_token_refused(scope, cx);
+    }
+}
+
+pub(super) fn error_action(id: &'static str, error: &str, retry: Button) -> Button {
+    if is_login(error) {
+        button(id, "Open Accounts").on_click(|_, _, cx| settings::open(cx, "accounts"))
+    } else {
+        retry
     }
 }

@@ -3,11 +3,11 @@ use std::time::Duration;
 use detached_core::types::{Job, JobLogChunk, PipelineStatus, Project, Step};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, AsyncApp, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
     Styled, Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb,
 };
-use kernel::calls::Scope;
+use kernel::calls::{Scope, ScopeId};
 use kernel::doc::Doc;
 use kernel::forge::{self, active};
 use kernel::workspace::Workspace;
@@ -141,15 +141,15 @@ impl JobLog {
         }
         cx.notify();
         self._fetch = kernel::spawn_entity(cx, async move |this, cx| {
+            let mut backoff = 3u64;
             loop {
                 if !scope.is_connected() {
                     let _ = this.update(cx, |this, cx| {
                         this.error = Some("Connection lost while reading the job log.".into());
-                        this.retrying = true;
-                        this.following = false;
+                        (this.retrying, this.following) = (true, false);
                         cx.notify();
                     });
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    wait_backoff(cx, &mut backoff).await;
                     continue;
                 }
                 let log =
@@ -157,19 +157,19 @@ impl JobLog {
                 let chunk = match log.await {
                     Ok(chunk) => chunk,
                     Err(e) => {
+                        let stop = permanent(&e);
                         let _ = this.update(cx, |this, cx| {
-                            this.error = Some(e.to_string());
-                            this.following = false;
-                            this.retrying = !scope.id().is_local();
+                            this.fail(scope.id(), e.to_string(), stop, cx);
                             cx.notify();
                         });
-                        if scope.id().is_local() {
+                        if stop {
                             return;
                         }
-                        cx.background_executor().timer(Duration::from_secs(3)).await;
+                        wait_backoff(cx, &mut backoff).await;
                         continue;
                     }
                 };
+                backoff = 3;
                 offset = chunk.next;
                 raw += &chunk.text;
                 let cut = offset > 20 * MB as u64;
@@ -235,6 +235,13 @@ impl JobLog {
         });
     }
 
+    fn fail(&mut self, scope: &ScopeId, msg: String, stop: bool, cx: &mut App) {
+        super::note_login(scope, &msg, cx);
+        self.error = Some(msg);
+        self.following = false;
+        self.retrying = !stop;
+    }
+
     // Past the display limit, keep only the final complete lines.
     fn parse(&mut self, chunk: &JobLogChunk, raw: Option<&str>, cx: &mut Context<Self>) -> bool {
         self.error = None;
@@ -285,7 +292,13 @@ impl JobLog {
         let at = format!("{} #{}", self.project.path, self.id);
         let live = self.job.as_ref().is_none_or(|job| job.live_log);
         let news = match (self.retrying, self.following) {
-            (true, _) => Some(said("job.retrying", "Retrying on the host…")),
+            (true, _) => {
+                let words = match self.scope.id().is_local() {
+                    true => "Retrying…",
+                    false => "Retrying on the host…",
+                };
+                Some(said("job.retrying", words))
+            }
             (_, true) if live => Some(said("job.following", "Following live output…")),
             (_, true) => Some(said("job.following", "Refreshing job steps…")),
             _ => None,
@@ -425,7 +438,8 @@ impl Render for JobLog {
         let error = self.error.clone().map(|error| {
             let retry = button("job.retry", "Try again")
                 .on_click(cx.listener(|this, _, _, cx| this.fetch(this.cut, cx)));
-            let banner = banner("job.error", error).tone(Tone::Bad).button(retry);
+            let act = super::error_action("job.accounts", &error, retry);
+            let banner = banner("job.error", error).tone(Tone::Bad).button(act);
             div().flex_none().px(space::LG).pb(space::SM).child(banner)
         });
         let github = self.job.as_ref().filter(|j| self.following && !j.live_log);
@@ -448,6 +462,29 @@ impl Render for JobLog {
             .children(error)
             .children(body)
     }
+}
+
+async fn wait_backoff(cx: &AsyncApp, backoff: &mut u64) {
+    cx.background_executor()
+        .timer(Duration::from_secs(*backoff))
+        .await;
+    *backoff = (*backoff * 2).min(30);
+}
+
+/// Permanent forge errors that retrying cannot fix (auth, permission, gone).
+fn permanent(error: &detached_core::error::Error) -> bool {
+    if matches!(
+        error,
+        detached_core::error::Error::Refused(detached_core::said::Refusal::Login(_))
+    ) {
+        return true;
+    }
+    let text = error.to_string();
+    let text = text.strip_prefix("job log: ").unwrap_or(&text);
+    ["401", "403", "404"].iter().any(|code| {
+        text.strip_prefix(code)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']))
+    })
 }
 
 /// Small words with a name of their own.

@@ -149,6 +149,18 @@ struct Refused(HashMap<ScopeId, usize>);
 
 impl Global for Refused {}
 
+pub(crate) fn mark_refused(scope: &ScopeId, cx: &mut App) {
+    let entry = cx
+        .default_global::<Refused>()
+        .0
+        .entry(scope.clone())
+        .or_insert(0);
+    if *entry == 0 {
+        *entry = 1;
+        cx.refresh_windows();
+    }
+}
+
 pub(super) fn register(cx: &mut App) {
     use super::{Group, mark_page, register_page};
     register_page(cx, "accounts", "Accounts", Group::Connections, page);

@@ -2180,3 +2180,38 @@ fn issue_comments_and_metadata_work_on_gitlab_and_github() {
     comment_issue(&t.sb.state, &t.repo, 4, "Fixed").unwrap();
     assert_eq!(t.fake.writes()[0].2, json!({"body": "Fixed"}));
 }
+
+#[test]
+fn refused_token_is_returned_as_refusal() {
+    let gl = gitlab(vec![
+        route(
+            "POST /gitlab/api/graphql",
+            401,
+            json!({"message": "401 Unauthorized"}),
+        ),
+        route(
+            &format!("GET {GL}/merge_requests"),
+            401,
+            json!({"message": "401 Unauthorized"}),
+        ),
+    ]);
+    let err = list_mrs(&gl.sb.state, &gl.repo, MrFilter::Open).unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    assert!(err.to_string().starts_with("401"), "{err}");
+
+    let gh = github(vec![
+        route(
+            "POST /ghe/api/graphql",
+            401,
+            json!({"message": "Bad credentials"}),
+        ),
+        route(
+            &format!("GET {GH}/pulls"),
+            401,
+            json!({"message": "Bad credentials"}),
+        ),
+    ]);
+    let err = list_mrs(&gh.sb.state, &gh.repo, MrFilter::Open).unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    assert!(err.to_string().starts_with("401"), "{err}");
+}

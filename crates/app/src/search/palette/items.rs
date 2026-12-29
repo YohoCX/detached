@@ -126,8 +126,14 @@ impl Palette {
                 let items: Vec<_> = tabs.map(|(id, title)| Item::Tab(title, id)).collect();
                 hits(&items, &query)
             }
-            Some(Mode::Checkout(_)) => {
-                checkouts(Workspace::get(cx).repos_at_hand().to_vec(), &query)
+            Some(Mode::Checkout(_, writable)) => {
+                let repos = Workspace::get(cx)
+                    .repos_at_hand()
+                    .iter()
+                    .filter(|r| !writable || !r.read_only)
+                    .cloned()
+                    .collect();
+                checkouts(repos, &query)
             }
             Some(Mode::Session) => self.session_rows(query.trim(), cx),
             None => vec![],
