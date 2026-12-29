@@ -1065,7 +1065,9 @@ everywhere!(
             "work",
             json!({"repo": repo, "brief": "Index the files\nfake: wait never"}),
         );
-        me.says(&format!("Start both\nfake: {track}; {work}; say Started"));
+        me.says(&format!(
+            "Start both\nfake: {track}; {work}; say Started\nfake-wake: say Noted"
+        ));
         me.hears("Started");
 
         let file = me.sb.state.data_dir.join("messages.json");
@@ -1083,9 +1085,7 @@ everywhere!(
             "work",
             json!({"repo": repo, "brief": "Audit rates\nfake: say All rates verified"}),
         );
-        me.says(&format!(
-            "Audit\nfake: {audit}; say Auditing\nfake-wake: say Noted"
-        ));
+        me.says(&format!("Audit\nfake: {audit}; say Auditing"));
         me.sees("Noted");
 
         me.press("Add a tool");

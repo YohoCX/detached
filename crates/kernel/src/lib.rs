@@ -233,6 +233,17 @@ fn boot(cx: &mut gpui::TestAppContext) -> tempfile::TempDir {
     dir
 }
 
+/// The first word of a client that watches `workspace`.
+#[cfg(any(test, feature = "testutil"))]
+pub async fn subscribe(
+    line: &mut calls::Pipe,
+    workspace: String,
+) -> detached_core::error::Result<()> {
+    let version = remote::Version::current();
+    let sub = calls::Request::Subscribe { workspace, version };
+    line.send(&sub).await
+}
+
 /// Runs the executor, letting real time pass for the core threads, until `done` holds; the limit
 /// stretches with the machine's load, which the load average shows only a minute late.
 #[cfg(any(test, feature = "testutil"))]

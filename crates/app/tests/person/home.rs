@@ -907,6 +907,123 @@ everywhere!(
 );
 
 everywhere!(
+    out_of_extra_usage_shows_its_reason_on_home_instead_of_an_earlier_error,
+    |place| {
+        let words = "Look around\nfake: fail earlier error";
+        let me = &mut begins_to(place, words, "{}");
+        me.sees("earlier error");
+        me.says("Try again\nfake: out-of-usage");
+        me.sees("Claude Agent is out of extra usage");
+        me.goes_to("Home");
+        me.sees("1 mission needs you");
+        me.sees("The agent could not answer");
+        me.sees("out of extra usage");
+        assert_eq!(me.stands_still().times("earlier error"), 0);
+    }
+);
+
+everywhere!(
+    a_mission_with_a_failed_check_stays_not_ready_while_rechecking_or_away,
+    |place| {
+        let mut hold = std::path::PathBuf::new();
+        let mut started = std::path::PathBuf::new();
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api"]);
+            Goes::Main
+                .set(&sb.state, topic.repos[0].display().to_string())
+                .unwrap();
+            common::mark_trusted(sb, &topic.repos[0]);
+            hold = sb.path("hold");
+            started = sb.path("started");
+            let command = if cfg!(windows) {
+                format!(
+                    "if exist \"{}\" (echo 1>\"{}\" & ping -n 60 127.0.0.1 >NUL) else (exit 1)",
+                    hold.display(),
+                    started.display()
+                )
+            } else {
+                format!(
+                    "if [ -f '{}' ]; then : > '{}' && sleep 60; else exit 1; fi",
+                    hold.display(),
+                    started.display()
+                )
+            };
+            let def = detached_core::processes::Definition {
+                name: detached_core::processes::gate::NAME.into(),
+                command,
+                agents: detached_core::processes::Agents::Start,
+                ..Default::default()
+            };
+            detached_core::processes::save(&sb.state, &topic.repos[0], &def).unwrap();
+            of = Some(topic);
+        });
+        let _topic = of;
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.press("Run all");
+        me.sees("1 failed");
+
+        me.goes_to("History");
+        me.sees("Ready 0");
+        assert_eq!(me.stands_still().times("Ready for review"), 0);
+
+        me.goes_to("Retry payments");
+        fs::write(&hold, "").unwrap();
+        me.press("Checks");
+        me.points_at("Repository's check");
+        me.press("Run it");
+        let running = started.clone();
+        me.comes_to("the check did not start", |_| running.exists());
+
+        me.goes_to("Home");
+        let look = me.stands_still();
+        assert_eq!(look.times("Ready to ship"), 0, "{}", look.describe());
+        me.sees("Ready 0");
+
+        me.goes_to("Retry payments");
+        me.press_by("Run check api", "Stop");
+        me.sees_no("Run check api");
+    }
+);
+
+everywhere!(
+    waiting_task_on_all_repositories_appears_in_menu_and_matches_home,
+    |place| {
+        let me = &mut Person::at(place, |sb| {
+            common::pushed(sb, "api");
+            let ws = common::mission::workspace(sb);
+            let mut waits = Edit::add("Pick a target".into(), State::Waiting);
+            waits.items[0].why = Some("Staging or production".into());
+            tasks::edit(&sb.state, &ws, sessions::MAIN, &waits).unwrap();
+        });
+        me.sees("1 mission needs you");
+        me.sees("Staging or production");
+        me.goes_to("History");
+        me.sees("Needs you 1");
+        me.sees("All repositories");
+        me.sees("1 task waits for you");
+        me.key("secondary-o");
+        me.sees("1 waits for you");
+        me.key("escape");
+        me.press("Needs you 1");
+        me.sees("All repositories");
+        me.press("Needs you 1");
+        me.goes_to("Home");
+
+        let done = me.cx.update(|_, cx| {
+            let scope = kernel::workspace::Workspace::get(cx).scope().clone();
+            kernel::workset::tasks::edit(cx, scope, sessions::MAIN.into(), Edit::drop_task(1))
+        });
+        me.cx.foreground_executor().block_test(done).unwrap();
+        me.sees("Nothing needs you");
+        let look = me.stands_still();
+        assert_eq!(look.times("All repositories"), 0, "{}", look.describe());
+        assert_eq!(look.times("Needs you 1"), 0, "{}", look.describe());
+    }
+);
+
+everywhere!(
     home_shows_loading_repos_and_offers_no_actions_for_read_only_ones,
     |place| {
         let me = &mut Person::at(place, |sb| {

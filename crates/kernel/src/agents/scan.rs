@@ -1,5 +1,8 @@
 //! Looks which agents are on this computer.
 
+use detached_core::chat_settings::Preset;
+use detached_core::limits;
+
 use super::*;
 
 pub(super) type Scan = Vec<(Installed, Option<CliInfo>, bool)>;

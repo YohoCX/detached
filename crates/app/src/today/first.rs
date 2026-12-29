@@ -1,11 +1,11 @@
 //! First start: what Detached needs to work, on one page. Updates opens it again.
 
-use detached_core::adapters::{self, Config, LoginStatus, Provider};
+use detached_core::adapters::{self, Config, Provider};
 use gpui_kit::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, Window, div,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Task, Window, div,
 };
-use kernel::agents::{Agents, Edit};
+use kernel::agents::{Agents, Edit, Hindrance};
 use kernel::calls::ScopeId;
 use kernel::own::{owned, set_own, take_own};
 use kernel::settings::Settings;
@@ -38,7 +38,9 @@ pub(super) fn register(cx: &mut App) {
 
 /// Shows it to one who has nothing here yet, and the tour to others.
 pub fn welcome(cx: &mut App) {
-    let bare = tour::completed(cx).is_empty() && !ready(cx);
+    let bare = tour::completed(cx).is_empty()
+        && matches!(repositories(cx), Repos::Found(0))
+        && remote::hosts(cx).is_empty();
     match crate::window::main_window(cx).filter(|_| bare) {
         Some(window) => {
             _ = window.update(cx, |_, window, cx| pages::open(pages::FIRST, window, cx));
@@ -65,17 +67,61 @@ pub(super) fn come_back(page: &'static str, window: &mut Window, cx: &mut App) {
     set_own(Adding(seen), cx);
 }
 
-fn repositories(cx: &App) -> usize {
-    // The folders stand in for the repositories until those are read.
-    let folders = Settings::get(cx).workspaces.iter().map(|w| w.folders.len());
-    match Workspace::get(cx).repos().len() {
-        0 => folders.sum(),
-        n => n,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Repos {
+    Scanning,
+    Found(usize),
+}
+
+fn repositories(cx: &App) -> Repos {
+    let ws = Workspace::get(cx);
+    let mut count = 0;
+    let mut scanning = false;
+    for w in &Settings::get(cx).workspaces {
+        let scope = ScopeId::local(w.id.clone());
+        let active_scanning = ws.scope().id() == &scope && kernel::invalidate::rescanning(cx);
+        if ws.loaded_in(&scope) && !active_scanning {
+            count += ws.repos_in(&scope).len();
+        } else if !w.folders.is_empty() {
+            scanning = true;
+        }
+    }
+    if count > 0 {
+        Repos::Found(count)
+    } else if scanning {
+        Repos::Scanning
+    } else {
+        Repos::Found(ws.repos().len())
     }
 }
 
 fn ready(cx: &App) -> bool {
-    repositories(cx) > 0 || !remote::hosts(cx).is_empty()
+    matches!(repositories(cx), Repos::Found(n) if n > 0) || !remote::hosts(cx).is_empty()
+}
+
+/// What Home shows over the composer when no writable repository can be picked.
+pub(super) fn repo_help(read_only: bool, label: &'static str) -> Vec<AnyElement> {
+    if read_only {
+        vec![
+            said("today.readOnly", label, Tone::Dim).into_any_element(),
+            button("today.openRepos", "Repositories")
+                .quiet()
+                .icon(Icon::Repo)
+                .on_click(|_, window, cx| pages::open(pages::REPOSITORIES, window, cx))
+                .into_any_element(),
+        ]
+    } else {
+        vec![
+            button("today.addRepo", "Add a repository")
+                .main()
+                .icon(Icon::Plus)
+                .on_click(|_, window, cx| {
+                    come_back(pages::TODAY, window, cx);
+                    repos::open_add(window, cx);
+                })
+                .into_any_element(),
+        ]
+    }
 }
 
 /// The agents installed on the machine of `scope` that are off, in words, and what turns each on.
@@ -158,20 +204,21 @@ impl First {
     /// Who is on here, if anyone, and whether one can work.
     fn agents(&self, cx: &App) -> (Option<String>, bool) {
         let agents = self.agents.read(cx);
+        if !agents.loaded() {
+            return (Some("Looking for agents here".into()), true);
+        }
         let config: Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
-        let here = |in_: bool| -> Vec<&str> {
-            let shown = agents.rows.iter().filter(|r| config.shows(r.provider));
-            let of = shown.filter(|r| {
-                let cli = r.cli.as_ref();
-                cli.is_some_and(|c| (c.login != LoginStatus::LoggedOut) == in_)
-            });
-            of.map(|r| r.provider.name).collect()
-        };
-        let (ready, out) = (here(true), here(false));
-        match (agents.loaded(), ready.is_empty(), out.is_empty()) {
-            (false, ..) => (Some("Looking for agents here".into()), true),
-            (_, false, _) => (Some(format!("{} can work here", ready.join(", "))), true),
-            (_, _, false) => (Some(format!("{} not logged in", out.join(", "))), false),
+        let (mut ready, mut out) = (vec![], vec![]);
+        for r in &agents.rows {
+            match agents.hindrance(r.provider, &config) {
+                None => ready.push(r.provider.name),
+                Some(Hindrance::LoggedOut) => out.push(r.provider.name),
+                Some(_) => {}
+            }
+        }
+        match (ready.is_empty(), out.is_empty()) {
+            (false, _) => (Some(format!("{} can work here", ready.join(", "))), true),
+            (_, false) => (Some(format!("{} not logged in", out.join(", "))), false),
             _ => (None, false),
         }
     }
@@ -196,10 +243,11 @@ impl Render for First {
             "repositories",
             "Repositories",
             Icon::Repo,
-            repositories > 0,
+            matches!(repositories, Repos::Found(n) if n > 0),
             match repositories {
-                0 => "A folder on the disk, or an address to clone".into(),
-                n => format!("{} here", count(n, "repository", "repositories")),
+                Repos::Scanning => "Looking for repositories…".into(),
+                Repos::Found(0) => "A folder on the disk, or an address to clone".into(),
+                Repos::Found(n) => format!("{} here", count(n, "repository", "repositories")),
             },
             vec![
                 button("first.repositories", "Add").on_click(|_, window, cx| {

@@ -133,7 +133,9 @@ impl Sandbox {
     }
 
     pub fn commit(&self, repo: &Path, file: &str, content: &str, msg: &str) -> String {
-        std::fs::write(repo.join(file), content).unwrap();
+        let at = repo.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, content).unwrap();
         self.git(repo, &["add", file]);
         self.git(repo, &["commit", "-qm", msg]);
         self.git(repo, &["rev-parse", "HEAD"])

@@ -26,12 +26,25 @@ use crate::panel;
 #[derive(Default)]
 pub(in crate::sessions) struct Councils(HashMap<String, Interest<Rounds>>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Life {
+    Running,
+    Paused,
+    Ended,
+}
+
+impl Life {
+    fn live(self) -> bool {
+        self != Self::Ended
+    }
+}
+
 struct Row {
     id: CouncilRef,
     title: String,
     /// When it began, in Unix milliseconds.
     at: i64,
-    runs: bool,
+    life: Life,
     aside: String,
     stands: (&'static str, Tone),
 }
@@ -50,7 +63,14 @@ fn far(c: &Council) -> String {
 }
 
 fn live_row(c: &Council) -> Row {
-    let runs = council::council_active(c) || council::council_paused(c);
+    let paused = council::council_paused(c);
+    let life = if paused {
+        Life::Paused
+    } else if council::council_active(c) {
+        Life::Running
+    } else {
+        Life::Ended
+    };
     let ending = match c.phase {
         Phase::Failed(_) => Some(Ending::Failed),
         _ => c.state.ending(),
@@ -60,13 +80,17 @@ fn live_row(c: &Council) -> Row {
         id: c.id(),
         title: c.title(),
         at: Some(c.state.at).filter(|at| *at > 0).unwrap_or(c.asked),
-        runs,
-        aside: if runs {
+        life,
+        aside: if life.live() {
             far(c)
         } else {
             council::told(&run, Some(&c.state), ending)
         },
-        stands: council::stands(&run, Some(&c.state), None, ending),
+        stands: if paused {
+            ("Paused", Tone::Waits)
+        } else {
+            council::stands(&run, Some(&c.state), None, ending)
+        },
     }
 }
 
@@ -81,7 +105,7 @@ fn recorded_row(repo: &str, run: &Run, state: &State, track: Option<&Track>) -> 
         },
         title: live::title_of(&started.mode, &started.subject),
         at: run.started_at,
-        runs: false,
+        life: Life::Ended,
         aside: council::told(run, Some(state), ending),
         stands: council::stands(run, Some(state), track, ending),
     })
@@ -104,7 +128,7 @@ fn draw(at: usize, row: Row, repo: Option<String>) -> ListRow {
         Some(repo) => line.beside(repo),
         None => line,
     };
-    match row.runs {
+    match row.life.live() {
         true => line.action(
             icon_button("stop", Icon::Stop, "Stop")
                 .on_click(move |_, _, cx| stop(stopped.clone(), cx)),
@@ -185,9 +209,9 @@ impl Councils {
                 rows.push(row);
             }
         }
-        rows.sort_by_key(|r| Reverse((r.runs, r.at)));
+        rows.sort_by_key(|r| Reverse((r.life.live(), r.at)));
         let mut seen = HashSet::new();
-        rows.retain(|r| seen.insert((r.id.repo.clone(), r.id.task.clone())) || r.runs);
+        rows.retain(|r| seen.insert((r.id.repo.clone(), r.id.task.clone())) || r.life.live());
         rows
     }
 
@@ -204,7 +228,8 @@ impl Councils {
         if rows.is_empty() && found.is_empty() {
             return Some(head);
         }
-        let (all, run) = (rows.len(), rows.iter().filter(|r| r.runs).count());
+        let all = rows.len();
+        let said = summary(&rows);
         let more_found = found.len() > LIMIT;
         rows.truncate(LIMIT);
         found.truncate(LIMIT);
@@ -217,11 +242,8 @@ impl Councils {
             list_row("mission.councils.all", "All Councils")
                 .on_click(|_, w, cx| panel::open_tool("council", w, cx))
         });
-        let said = [(run, "running"), (all - run, "ended")];
-        let said = said.iter().filter(|(n, _)| *n > 0);
-        let said: Vec<_> = said.map(|(n, word)| format!("{n} {word}")).collect();
         Some(
-            head.summary(said.join(", "))
+            head.summary(said)
                 .folded(folded("councils", false, cx))
                 .on_fold(|to, _, cx| set_folded("councils", to, cx))
                 .rows(rows.chain(found).chain(more)),
@@ -272,5 +294,47 @@ impl Councils {
             }
         }
         rows
+    }
+}
+
+fn summary(rows: &[Row]) -> String {
+    let running = rows.iter().filter(|r| r.life == Life::Running).count();
+    let paused = rows.iter().filter(|r| r.life == Life::Paused).count();
+    let ended = rows.len() - running - paused;
+    [(running, "running"), (paused, "paused"), (ended, "ended")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(life: Life) -> Row {
+        Row {
+            id: CouncilRef {
+                repo: String::new(),
+                task: String::new(),
+                run: String::new(),
+            },
+            title: String::new(),
+            at: 0,
+            life,
+            aside: String::new(),
+            stands: ("", Tone::Dim),
+        }
+    }
+
+    #[test]
+    fn paused_councils_are_summarized_as_paused_and_not_running() {
+        assert_eq!(summary(&[row(Life::Paused)]), "1 paused");
+        assert_eq!(
+            summary(&[row(Life::Running), row(Life::Paused), row(Life::Ended)]),
+            "1 running, 1 paused, 1 ended"
+        );
+        assert_eq!(summary(&[row(Life::Ended), row(Life::Ended)]), "2 ended");
     }
 }

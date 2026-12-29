@@ -15,7 +15,9 @@ pub(crate) use super::changes::show_all as show_changes;
 pub(crate) use super::mission::checkouts::{checkout, has_work};
 use super::mission::facts::Facts;
 use super::mission::next::Act;
-pub(crate) use super::state::{MissionState, has_commits_ahead, is_ready, mission_state};
+pub(crate) use super::state::{
+    MissionState, chat_state, has_commits_ahead, is_ready, main_extra_state, mission_state,
+};
 use crate::dock::{chat_comes, chat_in_sight, focus_chat, restore as restore_dock};
 
 pub(crate) fn archive_view(window: &mut Window, cx: &mut App) -> AnyView {

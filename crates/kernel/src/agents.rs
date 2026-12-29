@@ -2,17 +2,18 @@
 //! adapter once a new version is out of its cool-down and never installs a first one, and the Agents
 //! page's install, rollback and CLI check.
 
+mod readiness;
 mod scan;
+
+pub use readiness::Hindrance;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use detached_core::adapters::{self, Catalog, Cli, Config, Entry, Installed, PROVIDERS, Provider};
+use detached_core::adapters::{self, Catalog, Config, Entry, Installed, PROVIDERS, Provider};
 use detached_core::adapters::{BLOCK, CouncilStart, LoginStatus, Version};
-use detached_core::chat_settings::Preset;
 use detached_core::error::{Error, Result};
-use detached_core::limits::{self, Snapshot};
 use detached_core::state::AppState;
 use detached_core::update::Progress;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
@@ -79,20 +80,6 @@ impl Row {
     /// The catalog's entry of the version in use, whose `min_cli` and `blocked_cli` hold.
     pub fn entry<'a>(&self, catalog: Option<&'a Catalog>) -> Option<&'a Entry> {
         catalog?.entry(self.provider.adapter()?, self.installed.current.as_ref()?)
-    }
-
-    /// What the CLI's version allows, once one is found.
-    pub fn verdict(&self, config: &Config, catalog: Option<&Catalog>) -> Option<Cli> {
-        let version = self.cli.as_ref()?.version.as_ref()?;
-        Some(match config.backend(self.provider) {
-            detached_core::backend::Name::Codex => {
-                adapters::check_own_cli(self.provider, None, version)
-            }
-            _ if self.provider.has_adapter() => {
-                adapters::check_cli(self.provider, self.entry(catalog), version)
-            }
-            _ => adapters::check_own_cli(self.provider, catalog, version),
-        })
     }
 }
 
@@ -169,76 +156,6 @@ impl Agents {
 
     fn row_mut(&mut self, id: &str) -> Option<&mut Row> {
         self.rows.iter_mut().find(|r| r.provider.id == id)
-    }
-
-    /// The version a new session of `provider` would run on, unless the catalog blocks it.
-    pub(crate) fn usable(&self, provider: &Provider, config: &Config) -> Option<&Version> {
-        let row = self.row(provider.id)?;
-        let cli = row.cli.as_ref()?.version.as_ref()?;
-        let catalog = self.catalog.as_ref();
-        if row.verdict(config, catalog) != Some(Cli::Ok)
-            || adapters::check_own_cli(provider, catalog, cli) != Cli::Ok
-        {
-            return None;
-        }
-        match config.adapter(provider) {
-            Some(_) => row.installed.current.as_ref(),
-            None => Some(cli),
-        }
-    }
-
-    /// Another agent than `provider` that is on, logged in and has something left of its limits.
-    pub fn stand_in(
-        &self,
-        provider: &Provider,
-        config: &Config,
-        preset: &Preset,
-        limits: &Snapshot,
-    ) -> Option<&'static Provider> {
-        let now = detached_core::os::now_ms();
-        let ready = |r: &&Row| {
-            let p = r.provider;
-            p.id != provider.id
-                && config.shows(p)
-                && r.cli.as_ref().map(|c| c.login) == Some(LoginStatus::LoggedIn)
-                && self.usable(p, config).is_some()
-                && !limits::used_up(limits.current(p.id), preset.model(p.id), now)
-        };
-        self.rows.iter().find(ready).map(|r| r.provider)
-    }
-
-    /// What keeps `provider` from starting here when it is on and looked for.
-    pub fn hindrance(&self, provider: &Provider, config: &Config) -> Option<&'static str> {
-        if !self.loaded || !config.shows(provider) {
-            return None;
-        }
-        let row = self.row(provider.id)?;
-        if row.cli.is_none() {
-            Some("not installed")
-        } else if config.adapter(provider).is_some() && row.installed.current.is_none() {
-            Some("no adapter")
-        } else {
-            None
-        }
-    }
-
-    /// Whether `provider` is on, looked for and cannot start for lack of a CLI or adapter.
-    pub fn missing(&self, provider: &Provider, config: &Config) -> bool {
-        self.hindrance(provider, config).is_some()
-    }
-
-    /// The agents found here that are off.
-    pub fn off(&self, config: &Config) -> Vec<&'static Provider> {
-        let found = self.rows.iter().filter(|r| r.cli.is_some());
-        (found.map(|r| r.provider))
-            .filter(|p| !config.shows(p))
-            .collect()
-    }
-
-    pub fn logged_out(&self, provider: &Provider) -> bool {
-        self.row(provider.id)
-            .and_then(|r| r.cli.as_ref())
-            .is_some_and(|c| c.login == LoginStatus::LoggedOut)
     }
 
     /// Rescans login state after an auth-failed turn, or a turn that succeeded while marked logged out.

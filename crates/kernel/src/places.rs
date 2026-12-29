@@ -1,6 +1,6 @@
 //! Places: sessions of any local or remote workspace, loaded lazily through `Call::Sessions`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
@@ -60,9 +60,11 @@ impl Counts {
                 *working.entry(id).or_default() += 1;
             }
         }
+        let mut chats = HashSet::new();
         for c in chat::all(scope, cx) {
             let chat = c.read(cx);
             let id = chat.owner().map_or(MAIN, |(_, id)| id);
+            chats.extend(chat.current().map(|s| s.read(cx).entry_id().to_owned()));
             match chat.state(cx) {
                 ChatState::Failed => *asks.entry(id.to_owned()).or_default() += 1,
                 ChatState::Waiting => {}
@@ -76,9 +78,22 @@ impl Counts {
         }
         for s in inbox::workers(scope, cx) {
             let s = s.read(cx);
-            if s.workspace() == scope && s.busy() {
+            if s.workspace() == scope && s.busy() && !chats.contains(s.entry_id()) {
                 let id = s.who.workset.as_ref().map_or(MAIN, |(_, id)| id);
                 *working.entry(id.to_owned()).or_default() += 1;
+            }
+        }
+        for set in Workspace::get(cx)
+            .sessions_in(scope)
+            .iter()
+            .filter(|s| s.visible())
+        {
+            if set
+                .members
+                .iter()
+                .any(|m| m.state.usable() && pipeline_running(scope, &m.path, cx))
+            {
+                *working.entry(set.id.clone()).or_default() += 1;
             }
         }
         Self { asks, working }
@@ -205,6 +220,34 @@ pub fn activity(cx: &App, scope: &ScopeId) -> (usize, usize) {
     let waits = all.iter().filter(|m| m.asks > 0).count();
     let working = all.iter().filter(|m| m.asks == 0 && m.working > 0);
     (working.count(), waits)
+}
+
+fn pipeline_running(scope: &ScopeId, path: &str, cx: &App) -> bool {
+    let Some(status) =
+        crate::repo::Repo::get_in(cx, scope, path).and_then(crate::repo::Repo::status)
+    else {
+        return false;
+    };
+    if status.upstream.is_some() && !status.upstream_gone && status.ahead > 0 {
+        return false;
+    }
+    let Some(head) = status.head.as_deref() else {
+        return false;
+    };
+    let mrs = crate::forge::loaded_mrs(cx, scope, path);
+    let Some(mr) = mrs
+        .iter()
+        .find(|mr| mr.state == detached_core::types::MrState::Open && mr.head_sha == head)
+    else {
+        return false;
+    };
+    if let Some(res) = crate::forge::loaded_pipelines_in(cx, scope, path, Some(mr.number))
+        && let Some(runs) = res.read(cx).value.as_deref()
+    {
+        return crate::forge::worst(&crate::forge::last_runs(runs))
+            .is_some_and(|p| crate::forge::active(&p.status));
+    }
+    mr.pipeline.as_ref().is_some_and(crate::forge::active)
 }
 
 #[cfg(test)]
@@ -359,5 +402,124 @@ mod tests {
         }
         cx.update(|cx| held.refresh(cx));
         crate::wait_until(cx, |cx| activity(cx, &scope) == (1, 0));
+    }
+
+    #[gpui::test]
+    fn running_pipeline_counts_as_working_in_places(cx: &mut gpui::TestAppContext) {
+        use detached_core::types::{
+            MergeRequest, MrFilter, MrState, Pipeline, PipelineStatus, Project, Provider,
+        };
+
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let (ws, _) = api::add_folder_in(&sb.state, None, repo.display().to_string()).unwrap();
+        let tree = sb.path("retry");
+        let checkout = tree.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "retry", &checkout]);
+        sb.commit(&tree, "work.txt", "done\n", "Work");
+        sessions::adopt(&sb.state, &ws, "Retry", &[checkout.clone()]).unwrap();
+
+        cx.update(|cx| crate::init(Arc::new(sb.state), cx));
+        crate::wait_until(cx, |cx| {
+            crate::settings::loaded(cx)
+                && !crate::invalidate::rescanning(cx)
+                && crate::repo::Repo::get(cx, &checkout)
+                    .and_then(crate::repo::Repo::status)
+                    .and_then(|s| s.head.as_ref())
+                    .is_some()
+        });
+        let scope = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let scope_id = scope.id().clone();
+        let head = cx.read(|cx| {
+            crate::repo::Repo::get(cx, &checkout)
+                .unwrap()
+                .status()
+                .unwrap()
+                .head
+                .clone()
+                .unwrap()
+        });
+        assert_eq!(cx.read(|cx| activity(cx, &scope_id)), (0, 0));
+
+        let project = Project {
+            host: "forge.test".into(),
+            path: "group/api".into(),
+        };
+        let mut mr = MergeRequest {
+            provider: Provider::Gitlab,
+            number: 42,
+            title: "Retry".into(),
+            description: String::new(),
+            state: MrState::Open,
+            draft: false,
+            author: "tester".into(),
+            source_project: project.clone(),
+            source_branch: "retry".into(),
+            target_project: project.clone(),
+            target_branch: "main".into(),
+            base_sha: "base".into(),
+            start_sha: String::new(),
+            head_sha: head.clone(),
+            labels: vec![],
+            reviewers: vec![],
+            approved_by: vec![],
+            approved: false,
+            approvals_required: None,
+            has_conflicts: false,
+            blocking: None,
+            merge_methods: vec![],
+            squash: false,
+            delete_source_branch: false,
+            can_delete_source_branch: false,
+            auto_merge: false,
+            pipeline: None,
+            web_url: String::new(),
+            project_url: String::new(),
+            updated: 1,
+        };
+        let pipe = |status| Pipeline {
+            id: 1,
+            workflow_id: None,
+            project: project.clone(),
+            status,
+            ref_: "retry".into(),
+            sha: head.clone(),
+            source: "merge_request_event".into(),
+            created: 1,
+            started: None,
+            finished: None,
+            web_url: String::new(),
+            cancellable: false,
+            retryable: false,
+        };
+
+        let (mr_res, pipe_res) = cx.update(|cx| {
+            let mr_res = crate::forge::mrs(cx, scope.clone(), &checkout, MrFilter::Open);
+            mr_res.update(cx, |r, _| {
+                r.value = Some(crate::forge::Listed::Mrs(vec![mr.clone()]));
+            });
+            let pipe_res = crate::forge::pipelines(cx, scope.clone(), &checkout, Some(42), false);
+            pipe_res.update(cx, |r, _| {
+                r.value = Some(vec![pipe(PipelineStatus::Running)])
+            });
+            (mr_res, pipe_res)
+        });
+        assert_eq!(cx.read(|cx| activity(cx, &scope_id)), (1, 0));
+
+        cx.update(|cx| {
+            pipe_res.update(cx, |r, _| {
+                r.value = Some(vec![pipe(PipelineStatus::Success)])
+            });
+        });
+        assert_eq!(cx.read(|cx| activity(cx, &scope_id)), (0, 0));
+
+        cx.update(|cx| {
+            pipe_res.update(cx, |r, _| r.value = None);
+            mr.pipeline = Some(PipelineStatus::Running);
+            mr_res.update(cx, |r, _| {
+                r.value = Some(crate::forge::Listed::Mrs(vec![mr]));
+            });
+        });
+        assert_eq!(cx.read(|cx| activity(cx, &scope_id)), (1, 0));
     }
 }
