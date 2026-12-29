@@ -567,6 +567,28 @@ everywhere!(work_does_not_begin_on_a_branch_git_refuses, |place| {
     me.finds_written("Look around");
 });
 
+everywhere!(usual_work_starts_at_once_on_a_slow_machine, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.key("secondary-n");
+    me.sees("New branch");
+    let mut busy = None;
+    let mut holds = |me: &mut Person| busy = Some(me.has_no_free_thread());
+    match place {
+        Place::OtherMachine => me.over_there(holds),
+        _ => holds(me),
+    }
+    me.press("api");
+    me.types("Look around\nfake: say Looked");
+    me.key("enter");
+    // One that only waits can be pressed to take the words back.
+    me.cannot("Starting");
+    drop(busy);
+    me.hears("Looked");
+});
+
 #[test]
 fn work_whose_answer_was_lost_begins_once() {
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));

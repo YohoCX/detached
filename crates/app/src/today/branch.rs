@@ -132,13 +132,15 @@ impl Field {
         });
     }
 
-    /// Whether it is known what a start would make, or that this cannot be known before it.
+    /// Whether a start need not wait to hear if it can go from what the person chose. All that is
+    /// usual goes at once.
     pub(super) fn planned(&self, cx: &App) -> bool {
         let start = self.beginning(String::new(), cx);
+        let usual = start.branch.is_none() && start.bases.is_empty();
         let failed = self.plan.asked.as_ref().is_some_and(|(of, plan)| {
             *of == start && plan.loaded(cx).is_some_and(|plan| plan.error.is_some())
         });
-        start.repos.is_empty() || self.older(cx) || failed || self.known(cx).is_some()
+        usual || start.repos.is_empty() || self.older(cx) || failed || self.known(cx).is_some()
     }
 
     /// The last answer, while it is still about what is chosen.

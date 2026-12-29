@@ -166,6 +166,10 @@ impl Field {
     }
 
     fn keep(&self, text: String, asked: bool, cx: &mut App) {
+        if text.trim().is_empty() {
+            // The same words typed anew are new work.
+            ui_state::remove(&key("sent", &self.scope), cx);
+        }
         match self.scope.workspace.is_empty() {
             true => set_own(Early { text, asked }, cx),
             false => ui_state::set(&key("draft", &self.scope), text, cx),
