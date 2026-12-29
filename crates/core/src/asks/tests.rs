@@ -250,10 +250,8 @@ fn a_call_that_failed_made_nothing() {
 }
 
 /// A program of this test, marked or not, ended with it.
-#[cfg(unix)]
 struct Program(std::process::Child);
 
-#[cfg(unix)]
 impl Program {
     fn start(mark: &str) -> Program {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
@@ -264,7 +262,6 @@ impl Program {
     }
 }
 
-#[cfg(unix)]
 impl Drop for Program {
     fn drop(&mut self) {
         _ = self.0.kill();
@@ -327,6 +324,19 @@ fn stopping_a_program_asks_unless_it_is_its_own() {
     ]);
     c.guard.runs_as(crate::os::ProcessTree::new(other).unwrap());
     c.free(&[&format!("kill {other}")]);
+}
+
+#[cfg(windows)]
+#[test]
+fn ending_a_program_asks_unless_it_is_its_own() {
+    let c = chat();
+    let (own, other) = (Program::start("mission"), Program::start("another"));
+    let (own, other) = (own.0.id(), other.0.id());
+    c.free(&[
+        &format!("taskkill //F //PID {own}"),
+        &format!("kill {other}"),
+    ]);
+    c.asks(Row::Foreign, &[&format!("taskkill /PID {other} /T /F")]);
 }
 
 #[test]

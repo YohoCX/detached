@@ -326,19 +326,19 @@ fn file_facts_detects_apps_code_running_documents_and_scripts() {
         assert_eq!(facts_of(name), (false, false), "{name}");
     }
     assert!(
-        open_file(&dir.path().join("x.command"))
+        open_file(&dir.path().join("x.command"), None)
             .unwrap_err()
             .to_string()
             .contains("runs code")
     );
     assert!(
-        open_file(&dir.path().join("x.py"))
+        open_file(&dir.path().join("x.py"), None)
             .unwrap_err()
             .to_string()
             .contains("script")
     );
     assert!(
-        open_file(&app)
+        open_file(&app, None)
             .unwrap_err()
             .to_string()
             .contains("application")

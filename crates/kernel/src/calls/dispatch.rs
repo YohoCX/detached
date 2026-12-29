@@ -28,15 +28,37 @@ use crate::update;
 use crate::workset::load;
 use crate::workspace::Workspace;
 
+/// Begins at once what changes only the app's own settings, so the quit waits for it. Another call comes back.
+pub(super) fn keep(
+    call: Call,
+    scope: &ScopeId,
+    cx: &App,
+) -> std::result::Result<Task<Result<Reply>>, Box<Call>> {
+    Ok(match call {
+        Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
+        Call::EditSettings(edit) if !edit.is_of_account() => settings::edit(edit, cx),
+        Call::EditEnv(edit) => {
+            let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
+            blocking::save(cx, move || {
+                crate::secrets::edit(&core, &ws, edit).map(|()| Reply::Written)
+            })
+        }
+        call => return Err(Box::new(call)),
+    })
+}
+
 pub(super) fn dispatch_write(
     call: Call,
     scope: &ScopeId,
     remote: bool,
     cx: &mut App,
 ) -> Task<Result<Reply>> {
+    let call = match keep(call, scope, cx) {
+        Ok(done) => return done,
+        Err(call) => *call,
+    };
     match call {
         Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
-        Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
         call @ (Call::EditPlugin(_)
         | Call::PluginFileKeep { .. }
@@ -49,12 +71,6 @@ pub(super) fn dispatch_write(
         Call::EditAgents(edit) => crate::agents::edit(edit, cx),
         Call::OpenAgentTerminal { cwd, id, install } => {
             crate::agents::open_terminal(cwd, id, install, scope, cx)
-        }
-        Call::EditEnv(edit) => {
-            let (core, ws) = (crate::core(cx).clone(), scope.workspace.clone());
-            blocking::run(cx, move || {
-                crate::secrets::edit(&core, &ws, edit).map(|()| Reply::Written)
-            })
         }
         Call::EditFinish(edit) => {
             let core = crate::core(cx).clone();

@@ -965,7 +965,7 @@ mod tests {
         let d = data();
         let bin = d.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        fs::write(bin.join(cli_file(&CLAUDE)), "").unwrap();
+        crate::testutil::program(&bin.join(cli_file(&CLAUDE)));
         let mine = d.path().join("mine");
         fs::write(&mine, "").unwrap();
         let env = Env {
@@ -1001,9 +1001,9 @@ mod tests {
         let (relative, absolute) = (Path::new("relative"), data());
         let bin = cli_file(&CLAUDE);
         fs::create_dir(relative).unwrap();
-        fs::write(relative.join(&bin), "").unwrap();
+        crate::testutil::program(&relative.join(&bin));
         let installed = absolute.path().join(&bin);
-        fs::write(&installed, "").unwrap();
+        crate::testutil::program(&installed);
         let env = Env {
             path: std::env::join_paths([Path::new(""), relative, absolute.path()])
                 .unwrap()
@@ -1034,10 +1034,7 @@ mod tests {
         let cli = testutil::fake_cli(d.path(), "2.1.400");
         let env = Env::default();
         let found = find_cli(&CLAUDE, cli.to_str(), &env).unwrap();
-        // A busy macOS looks at a new script for a while before it runs.
-        let late =
-            std::time::Instant::now() + crate::testutil::scaled(std::time::Duration::from_secs(60));
-        let version = cli_version_until(&CLAUDE, &found, &env, Some(late)).unwrap();
+        let version = testutil::version_of(&CLAUDE, &found, &env);
         assert_eq!(check_own_cli(&CLAUDE, Some(&catalog), &version), Cli::Ok);
         assert!(login(&CLAUDE, &found).ends_with("/login"));
     }

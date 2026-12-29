@@ -305,6 +305,14 @@ pub enum Install {
     Deb,
 }
 
+/// The AppImage this app runs from. Children of another one inherit its variables; ours runs from
+/// its own mount.
+pub fn own_appimage() -> Option<PathBuf> {
+    let mount = env::var_os("APPDIR")?;
+    let ours = env::current_exe().ok()?.starts_with(mount);
+    env::var_os("APPIMAGE").filter(|_| ours).map(PathBuf::from)
+}
+
 impl Install {
     /// None when not run from a release package: cargo runs, `make app`, tests.
     pub fn current() -> Option<Install> {
@@ -321,12 +329,9 @@ impl Install {
                 .exists()
                 .then_some(Install::Windows);
         }
-        // Children of another AppImage inherit its variables; ours runs from its own mount.
-        let mounted = env::var_os("APPDIR").is_some_and(|d| exe.starts_with(d));
-        match env::var_os("APPIMAGE") {
-            Some(image) if mounted => Some(Install::AppImage(image.into())),
-            _ => (exe == Path::new("/usr/bin/detached")).then_some(Install::Deb),
-        }
+        own_appimage()
+            .map(Install::AppImage)
+            .or_else(|| (exe == Path::new("/usr/bin/detached")).then_some(Install::Deb))
     }
 
     /// Puts the verified package in place and has the new version start once this process exits,
@@ -638,5 +643,27 @@ mod tests {
         assert_eq!(get(&format!("{}/ok", server.base)).unwrap().len(), 1024);
         let err = get(&format!("{}/big", server.base)).unwrap_err();
         assert!(err.to_string().contains("4 MB"), "{err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn started_from_a_terminal_of_another_appimage_it_links_its_own_cli() {
+        const CHILD: &str = "DETACHED_TEST_OTHER_APPIMAGE";
+        if std::env::var_os(CHILD).is_none() {
+            return crate::testutil::again(|cmd| {
+                cmd.env(CHILD, "1").env("APPIMAGE", "/opt/other.AppImage");
+                cmd.env("APPDIR", "/tmp/.mount_other");
+            });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("detached-cli"), "").unwrap();
+        let env = crate::env::Env {
+            vars: vec![("HOME".into(), dir.path().display().to_string())],
+            ..Default::default()
+        };
+        crate::owner::install(dir.path(), &env).unwrap();
+        let link =
+            std::fs::read_link(crate::owner::install_path(dir.path(), &env).unwrap()).unwrap();
+        assert_eq!(link, dir.path().join("detached-cli"));
     }
 }

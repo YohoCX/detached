@@ -37,11 +37,6 @@ pub enum Mode {
     Dark,
 }
 
-#[derive(Default)]
-struct TextSizeSave(Option<Task<()>>);
-
-impl Global for TextSizeSave {}
-
 /// The size a pinch gave the text, until the settings have it.
 #[derive(Default)]
 struct Pinched {
@@ -354,21 +349,17 @@ fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
 }
 
 fn save_text_size(change: impl FnOnce(i32) -> i32 + Send + 'static, cx: &mut App) {
-    let previous = cx.default_global::<TextSizeSave>().0.take();
     let core = kernel::core(cx).clone();
-    let save = kernel::spawn(cx, async move |cx| {
-        if let Some(previous) = previous {
-            previous.await;
-        }
-        let saved = cx.update(|cx| blocking::run(cx, move || core.change_text_size(change)));
+    let saved = blocking::save(cx, move || core.change_text_size(change));
+    kernel::spawn(cx, async move |cx| {
         if let Err(error) = saved.await {
             cx.update(|cx| {
                 show_saved(cx);
                 kernel::activity::say(error.to_string(), true, cx)
             });
         }
-    });
-    cx.default_global::<TextSizeSave>().0 = Some(save);
+    })
+    .detach();
 }
 
 pub(crate) fn register(cx: &mut App) -> Vec<Registration> {

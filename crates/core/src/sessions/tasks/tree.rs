@@ -13,7 +13,7 @@ use crate::docs::Docs;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
-use crate::git::worktree::{self, Steps, all_linked, hookless};
+use crate::git::worktree::{self, Steps, all_linked, hookless, hookless_checkout};
 use crate::git::{arg, compare, locked, status};
 use crate::processes::{self, Agents, gate};
 use crate::sessions::worker_checkout;
@@ -60,7 +60,7 @@ pub fn open(
             Some(_) => args.extend([&*path, &branch]),
             None => args.extend(["--no-track", "-b", &branch, &*path, &head]),
         }
-        hookless(&env, &home, &args)?;
+        hookless_checkout(core, &home, &args, kept.as_ref().unwrap_or(&head))?;
         match kept {
             Some(kept) => out(&env, &home, &["merge-base", &kept, &head], Kind::Read),
             None => Ok(head),

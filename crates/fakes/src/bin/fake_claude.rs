@@ -3,7 +3,7 @@
 //!   `stage` stages every change, `commit <message>` commits them with git, `merge <branch>` merges one, and `report-step <summary>` reports HEAD;
 //! - `in <repo>` does the steps after it in the mission's checkout of that repository;
 //! - `stall` runs a command until `interrupt`; `hang` ignores `interrupt` and stdin's EOF;
-//! - `die` exits with code 3 mid-turn;
+//! - `die` exits with code 3 mid-turn; `mute` closes its output, on Windows;
 //! - `ask [<tool> <json input>]` asks for the tool (Write notes.txt), offering a rule, and says
 //!   what it got; a rule handed back is written to `.claude/settings.local.json`, as the CLI does;
 //!   `bash <command>` runs at once in `auto` and `bypassPermissions` and asks for it in any other
@@ -991,6 +991,13 @@ impl Turn<'_> {
             "hang" => loop {
                 std::thread::park();
             },
+            #[cfg(windows)]
+            "mute" => {
+                use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+                let out = std::io::stdout().as_raw_handle();
+                // SAFETY: nothing is written after this.
+                drop(unsafe { OwnedHandle::from_raw_handle(out) });
+            }
             "mcp-die" if self.shared.lock().unwrap().mcp => {
                 let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
                 self.send(json!({"type": "control_request", "request_id": "fake-die",

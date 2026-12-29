@@ -264,6 +264,24 @@ fn write_stop_decision_is_polite_only_and_never_force_kills() {
     assert_eq!(write_stop_reason(true, false, true), Some("was cancelled"));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_write_stuck_in_a_hook_is_ended_after_it_was_cancelled() {
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    std::fs::write(work.join("edit"), "edited").unwrap();
+    sb.git(&work, &["add", "edit"]);
+    sb.hook(&work, "pre-commit", "while :; do sleep 1; done");
+    let cancel = Cancel::new(true.into());
+    let opts = Opts {
+        cancel: Some(&cancel),
+        ..Opts::default()
+    };
+    let args = ["commit", "-qm", "x"];
+    let error = run(&sb.state.env(), &work, &args, Kind::Write, opts).unwrap_err();
+    assert!(error.to_string().contains("index.lock"), "{error}");
+}
+
 #[test]
 #[cfg(unix)]
 fn a_cancelled_write_reports_stopping_and_releases_the_repo_lock_on_exit() {

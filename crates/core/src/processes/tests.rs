@@ -178,6 +178,29 @@ fn cmd_runs_a_quoted_program_path_and_expands_its_dynamic_variables() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn every_line_after_a_batch_file_runs() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    std::fs::write(repo.join("say.cmd"), "@echo %1\r\n").unwrap();
+    let def = Definition {
+        name: "lines".into(),
+        command: "say one && \".\\say.cmd\" two\necho \"three && say\"".into(),
+        ..Default::default()
+    };
+    let line = |l: &str| Output::Line(l.into());
+    assert_eq!(
+        printed(&sb, &repo, &def),
+        [
+            line("one"),
+            line("two"),
+            line("\"three && say\""),
+            Output::Exit(Some(0))
+        ]
+    );
+}
+
 #[test]
 fn a_missing_folder_fails_the_start() {
     let sb = Sandbox::new();
@@ -427,6 +450,27 @@ fn stop_still_ends_what_outlived_the_leader() {
     run.stop();
     assert!(!group());
     assert!(matches!(rx.recv().unwrap(), Output::Exit(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_ends_a_child_with_a_group_of_its_own() {
+    let sb = Sandbox::new();
+    let repo = sb.clone_pair("repo");
+    let def = Definition {
+        name: "server".into(),
+        command: "set -m; sleep 60 & echo $!; wait".into(),
+        ..Default::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    let run = start(&sb.state, &repo, &def, move |o| _ = tx.send(o)).unwrap();
+    let Output::Line(pid) = rx.recv().unwrap() else {
+        panic!("no pid");
+    };
+    let pid = pid.trim().parse().unwrap();
+    assert!(crate::testutil::alive(pid));
+    run.stop();
+    assert!(!crate::testutil::alive(pid));
 }
 
 #[test]

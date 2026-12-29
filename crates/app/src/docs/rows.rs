@@ -77,6 +77,7 @@ pub(super) fn groups<'a>(
         (Kind::Plan, "Plans"),
         (Kind::Decision, "Decisions"),
         (Kind::Contract, "Contracts"),
+        (Kind::Unindexed, "Not in the index"),
     ];
     kinds.into_iter().filter_map(move |(kind, name)| {
         let of = |d: &&Doc| d.kind == kind && doc_matches(d, query);

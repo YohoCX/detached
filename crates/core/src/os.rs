@@ -26,6 +26,8 @@ pub use memory::{Memory, memory};
 pub use open::open_path;
 #[cfg(target_os = "macos")]
 pub(crate) use process::child_pids;
+#[cfg(windows)]
+pub(crate) use process::environment;
 pub use process::{ProcessSampler, ProcessSnapshot, ProcessTree, ProcessUsage};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use sigterm::Sigterm;
@@ -277,7 +279,7 @@ fn show_in_file_manager(path: &Path) -> bool {
     }
 }
 
-pub fn reveal_path(path: &Path) -> Result<()> {
+pub fn reveal_path(path: &Path, display: Option<&crate::owner::DisplayEnv>) -> Result<()> {
     #[cfg(not(windows))]
     let path = {
         path.symlink_metadata()?;
@@ -299,6 +301,7 @@ pub fn reveal_path(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let _ = display;
         let path = canonical(path)?;
         Command::new("explorer.exe")
             .raw_arg(format!("/select,\"{}\"", path.display()))
@@ -306,7 +309,7 @@ pub fn reveal_path(path: &Path) -> Result<()> {
         Ok(())
     }
     #[cfg(not(windows))]
-    open_path(path.parent().unwrap_or(&path))
+    open_path(path.parent().unwrap_or(&path), display)
 }
 
 /// The current user's numeric id.
@@ -327,16 +330,14 @@ pub fn euid() -> u32 {
 pub fn host_name() -> Option<String> {
     let name = std::env::var("HOSTNAME")
         .ok()
-        .filter(|s| !s.trim().is_empty());
-    #[cfg(unix)]
-    let name = name.or_else(sys_hostname);
-    let name = name?;
+        .filter(|s| !s.trim().is_empty())
+        .or_else(sys_hostname)?;
     let name = name.trim();
     let name = name.strip_suffix(".local").unwrap_or(name);
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Raw OS hostname (keeping `.local` on macOS), falling back to `host_name` on non-Unix.
+/// Raw OS hostname (keeping `.local` on macOS).
 pub fn sys_hostname() -> Option<String> {
     #[cfg(unix)]
     {
@@ -355,12 +356,17 @@ pub fn sys_hostname() -> Option<String> {
     }
     #[cfg(not(unix))]
     {
-        host_name()
+        std::env::var("COMPUTERNAME").ok()
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
 
     let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -479,8 +485,11 @@ pub fn shell(script: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new("cmd");
-        // cmd parses its own line; Rust's quoting would reach it as literal quotes.
-        cmd.arg("/C").raw_arg(script);
+        // cmd parses its own line, and only the first one: Rust's quoting would reach it as literal
+        // quotes, and `/S` takes off the outer two.
+        let lines: Vec<_> = script.lines().filter(|l| !l.trim().is_empty()).collect();
+        cmd.args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{}\"", lines.join(" & ")));
         cmd
     }
 }
@@ -521,11 +530,12 @@ impl Session {
         self.shutdown.before_reap(self.sid);
     }
 
-    pub fn terminate(&self) {
+    /// Asks all of it to end and ends what still lives after `grace`; at once on Windows.
+    pub fn terminate(&self, grace: std::time::Duration) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        self.shutdown.terminate(self.sid);
+        self.shutdown.terminate(self.sid, grace);
         #[cfg(windows)]
-        self.job.terminate();
+        let _ = (grace, self.job.terminate());
     }
 
     #[cfg(windows)]

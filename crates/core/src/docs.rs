@@ -27,6 +27,8 @@ pub enum Kind {
     Plan,
     Decision,
     Contract,
+    /// In `docs/`, and no line of the index names it.
+    Unindexed,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +67,10 @@ pub struct Section {
 pub struct Docs {
     /// Whether the repo has `docs/INDEX.md`.
     pub index: bool,
-    /// The index's docs in its order, the plans, the decisions newest first, the contracts.
+    /// Lines of the index that name a doc in another form than `entry` reads.
+    pub unread: usize,
+    /// The index's docs in its order, the plans, the decisions newest first, the contracts, then
+    /// the docs no line names.
     pub all: Vec<Doc>,
 }
 
@@ -129,6 +134,12 @@ impl Docs {
         for p in CONTRACTS.into_iter().filter(|p| repo.join(p).is_file()) {
             all.push(doc(p.into(), Kind::Contract, file(p)));
         }
+        for n in names(&repo.join("docs")) {
+            let p = format!("docs/{n}");
+            if p != INDEX && !all.iter().any(|d| d.path == p) {
+                all.push(doc(p.clone(), Kind::Unindexed, file(&p)));
+            }
+        }
         for d in all.iter_mut().filter(|d| d.error.is_none()) {
             match d.covers.iter().map(|c| inside(repo, c)).collect() {
                 Ok(covers) => d.covers = covers,
@@ -137,6 +148,11 @@ impl Docs {
         }
         Docs {
             index: index.is_some(),
+            unread: index
+                .iter()
+                .flat_map(|i| i.lines())
+                .filter(|l| unread(l))
+                .count(),
             all,
         }
     }
@@ -159,7 +175,7 @@ impl Docs {
                         2 * when + has(&d.path) + has(&d.covers.join(" "))
                     }
                     Kind::Plan | Kind::Decision => has(&d.body),
-                    Kind::Contract => 0,
+                    Kind::Contract | Kind::Unindexed => 0,
                 };
                 (score, d)
             })
@@ -223,6 +239,12 @@ fn entry(line: &str) -> Option<(String, Vec<String>, String)> {
         covers.filter(|c: &String| !c.is_empty()).collect(),
         when.into(),
     ))
+}
+
+/// Whether an index line names a doc, not in a sentence, and is no `entry`.
+fn unread(line: &str) -> bool {
+    let item = !line.trim_start().starts_with(char::is_alphabetic);
+    item && line.contains(".md") && entry(line).is_none()
 }
 
 fn doc(path: String, kind: Kind, text: Result<String, String>) -> Doc {
@@ -732,5 +754,22 @@ mod tests {
         }
         let hits = docs.find("how does the watcher work?");
         assert_eq!(hits[0].doc.path, "docs/crates/core/src/watch.md");
+        assert_eq!(docs.unread, 0);
+    }
+
+    #[test]
+    fn docs_no_index_line_names_are_listed_and_lines_not_understood_counted() {
+        let sb = Sandbox::new();
+        let r = repo(&sb, true);
+        let index = format!("{INDEX_MD}\nSee arch.md first.\n- [Arch](arch.md)\n1. `new.md`\n");
+        fs::write(r.join(INDEX), index).unwrap();
+        fs::write(r.join("docs/arch.md"), "---\ncovers: src\n---\n# Layers\n").unwrap();
+        let docs = Docs::read(&r);
+        assert_eq!(docs.unread, 2);
+        let of = |k| docs.all.iter().filter(move |d| d.kind == k);
+        let titles: Vec<_> = of(Kind::Unindexed).map(|d| d.title.as_str()).collect();
+        assert_eq!(titles, ["Layers"]);
+        assert_eq!(of(Kind::Module).count(), 2);
+        assert!(docs.may_need(&["src/x.rs".into()]).is_empty());
     }
 }

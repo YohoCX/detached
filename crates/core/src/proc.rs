@@ -2,7 +2,10 @@ pub mod pty;
 
 pub(crate) mod agent_temp;
 mod story;
+mod vars;
 pub use agent_temp::AgentTemp;
+use vars::login;
+pub use vars::{ALLOWED, NETWORK, env, parent};
 
 pub(crate) mod leash;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -16,45 +19,8 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::os::ProcessTree;
-
-/// What every agent process gets when set: what a shell, a CLI and their toolchains need.
-pub const ALLOWED: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "TERM",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "TMPDIR",
-    "TMP",
-    "TEMP",
-    "SSH_AUTH_SOCK",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_RUNTIME_DIR",
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "USERPROFILE",
-    "USERNAME",
-    "HOMEDRIVE",
-    "HOMEPATH",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "PROGRAMDATA",
-    "PROGRAMFILES",
-    "SYSTEMROOT",
-    "SYSTEMDRIVE",
-    "WINDIR",
-    "COMSPEC",
-    "PATHEXT",
-];
 
 /// How long an adapter gets to exit once its stdin closes, before a kill.
 pub const GRACE: Duration = Duration::from_secs(5);
@@ -92,32 +58,6 @@ pub fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Opt
     Ok(Some(line))
 }
 
-/// `ALLOWED` and `extra`, each only when `get` has it.
-pub fn env(extra: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<(String, OsString)> {
-    let names = ALLOWED.iter().chain(extra);
-    names
-        .filter_map(|k| Some((k.to_string(), get(k)?)))
-        .collect()
-}
-
-/// The app's env as an agent's parent: PATH from the login shell, core's variables over the
-/// process's own.
-pub fn parent(env: &Env) -> impl Fn(&str) -> Option<OsString> + '_ {
-    move |k| match k {
-        "PATH" => Some(env.path.clone().into()),
-        _ => {
-            if let Some(display) = &env.display
-                && let Some((_, v)) = display.vars().into_iter().find(|(n, _)| *n == k)
-            {
-                return v.map(Into::into);
-            }
-            (env.vars.iter().find(|(n, _)| n == k))
-                .map(|(_, v)| v.into())
-                .or_else(|| std::env::var_os(k))
-        }
-    }
-}
-
 pub(crate) fn toolchains(
     core: &crate::state::AppState,
     vars: &mut Vec<(String, OsString)>,
@@ -131,12 +71,8 @@ pub(crate) fn toolchains(
         "ANDROID_HOME",
         "JAVA_HOME",
     ] {
-        let configured = get(key).filter(|value| !value.is_empty()).or_else(|| {
-            env.login
-                .iter()
-                .find_map(|(name, value)| (name == key && !value.is_empty()).then(|| value.into()))
-        });
-        if let Some(value) = configured {
+        let configured = get(key).filter(|value| !value.is_empty());
+        if let Some(value) = configured.or_else(|| login(&env, key).map(Into::into)) {
             vars.retain(|(name, _)| name != key);
             vars.push((key.into(), value));
         }
@@ -347,16 +283,12 @@ impl Proc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(not(windows))]
         let mut child = unbusy(|| cmd.spawn())?;
         #[cfg(windows)]
-        let job = match job::Job::new(std::os::windows::io::AsRawHandle::as_raw_handle(&child)) {
-            Ok(job) => Arc::new(job),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e.into());
-            }
-        };
+        let (mut child, job) = unbusy(|| job::Job::spawn(&mut cmd))?;
+        #[cfg(windows)]
+        let job = Arc::new(job);
         let stderr = Arc::new(Mutex::new(vec![]));
         let (stderr_done, drained) = mpsc::channel();
         if let Some(mut pipe) = child.stderr.take() {
@@ -395,7 +327,7 @@ impl Proc {
             #[cfg(windows)]
             {
                 child_job.kill();
-                while child_job.active() {
+                while child_job.alive() {
                     thread::sleep(Duration::from_millis(50));
                 }
             }
@@ -506,6 +438,15 @@ fn unbusy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     spawn()
 }
 
+/// `code` as a program's own exit code: a failure that ends in a zero byte, as Windows has them,
+/// stays a failure.
+pub fn exit_byte(code: i32) -> u8 {
+    match code as u8 {
+        0 if code != 0 => 1,
+        byte => byte,
+    }
+}
+
 /// A status for a wait that failed, which only an invariant breach causes.
 fn failed() -> ExitStatus {
     #[cfg(unix)]
@@ -577,7 +518,9 @@ pub(crate) mod job {
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
-    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    };
 
     #[link(name = "ntdll")]
     unsafe extern "system" {
@@ -595,7 +538,7 @@ pub(crate) mod job {
         pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Job)> {
             // The CLI must join the job before it can start any children.
             let mut child = cmd
-                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
                 .spawn()?;
             let handle = child.as_raw_handle();
             match Self::new(handle).and_then(|job| {
@@ -644,7 +587,7 @@ pub(crate) mod job {
 
     impl Job {
         /// Whether a process of it runs.
-        pub fn active(&self) -> bool {
+        pub fn alive(&self) -> bool {
             // SAFETY: `info` outlives the call that writes it.
             unsafe {
                 let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
@@ -679,65 +622,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_env_holds_only_allowed_names_and_the_extra_ones_that_are_set() {
-        let parent = |k: &str| match k {
-            "HOME" | "PATH" | "ANTHROPIC_BASE_URL" | "AWS_SECRET_ACCESS_KEY" | "GITHUB_TOKEN" => {
-                Some(OsString::from(format!("{k}-value")))
-            }
-            _ => None,
-        };
-        let env = env(&["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"], parent);
-        let names: Vec<_> = env.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(names, ["PATH", "HOME", "ANTHROPIC_BASE_URL"]);
-        assert_eq!(env[2].1, "ANTHROPIC_BASE_URL-value");
-    }
-
-    #[test]
-    fn the_parent_takes_path_from_the_login_shell_and_core_vars_first() {
-        let env = Env {
-            path: "/login/bin".into(),
-            vars: vec![("HOME".into(), "/sandbox/home".into())],
-            ..Default::default()
-        };
-        let get = parent(&env);
-        assert_eq!(get("PATH").unwrap(), "/login/bin");
-        assert_eq!(get("HOME").unwrap(), "/sandbox/home");
-        assert_eq!(get("DETACHED_NEVER_SET_ANYWHERE"), None);
-    }
-
-    #[test]
-    fn display_env_overrides_display_variables_for_agents() {
-        let env = Env {
-            path: "/bin".into(),
-            vars: vec![("DISPLAY".into(), ":99".into())],
-            display: Some(crate::owner::DisplayEnv {
-                wayland_display: Some("wayland-1".into()),
-                x11_display: None,
-                xdg_runtime_dir: Some("/run/user/1000".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let get = parent(&env);
-        assert_eq!(get("WAYLAND_DISPLAY").unwrap(), "wayland-1");
-        assert_eq!(get("XDG_RUNTIME_DIR").unwrap(), "/run/user/1000");
-        assert_eq!(get("DISPLAY"), None);
-        let built = super::env(&[], get);
-        let find = |k: &str| {
-            built
-                .iter()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| v.as_os_str())
-        };
-        assert_eq!(
-            find("WAYLAND_DISPLAY"),
-            Some(std::ffi::OsStr::new("wayland-1"))
-        );
-        assert_eq!(
-            find("XDG_RUNTIME_DIR"),
-            Some(std::ffi::OsStr::new("/run/user/1000"))
-        );
-        assert_eq!(find("DISPLAY"), None);
+    fn a_failure_never_ends_well() {
+        let codes = [0, 3, 256, 0xC000_0100_u32 as i32];
+        assert_eq!(codes.map(exit_byte), [0, 3, 1, 1]);
     }
 
     #[test]

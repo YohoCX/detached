@@ -69,6 +69,11 @@ pub enum SettingsEdit {
 }
 
 impl SettingsEdit {
+    /// It asks a server, or touches what the workspaces show.
+    pub(super) fn is_of_account(&self) -> bool {
+        matches!(self, Self::SaveAccount(_) | Self::RemoveAccount(_))
+    }
+
     pub(super) fn level(&self) -> u32 {
         match self {
             Self::Asks(..) | Self::AskAgain(_) | Self::NewMissions(_) | Self::Price { .. } => 1,
@@ -129,14 +134,15 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     // The repositories whose merge requests may be read as someone else from now on.
     let read_anew: Vec<_> = match &edit {
-        SettingsEdit::SaveAccount(_) | SettingsEdit::RemoveAccount(_) => {
+        edit if edit.is_of_account() => {
             let repos = Workspace::all(cx).flat_map(|w| w.repos_in(w.local_id()));
             repos.map(|r| r.path.clone()).collect()
         }
         SettingsEdit::ForgeAccount { repo, .. } => vec![repo.clone()],
         _ => Vec::new(),
     };
-    let done = blocking::run(cx, move || {
+    let asks = edit.is_of_account();
+    let work = move || {
         match edit {
             SettingsEdit::SaveAccount(input) => {
                 return api::sign_in(&core, input).map(Reply::AccountSaved);
@@ -181,7 +187,11 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             }
         }
         Ok(Reply::Written)
-    });
+    };
+    let done = match asks {
+        true => blocking::run(cx, work),
+        false => blocking::save(cx, work),
+    };
     crate::spawn_or(
         cx,
         || Err(crate::app_closed()),
