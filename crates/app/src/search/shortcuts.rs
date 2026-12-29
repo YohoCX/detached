@@ -15,24 +15,29 @@ pub(super) fn toggle(window: &mut Window, cx: &mut App) {
         return window::sink(window, cx);
     }
     let terminal = keymap::in_terminal(window, cx);
+    let all: Vec<_> = actions::all_in(Some(window), cx)
+        .into_iter()
+        .filter(|(a, _)| a.id != SHEET)
+        .map(|(a, off)| (a, off.is_none()))
+        .collect();
     let keys = level("Keyboard shortcuts", "Find an action or its keys", {
-        move |typed, cx| lines(typed.trim(), terminal, cx)
+        move |typed, cx| lines(typed.trim(), terminal, &all, cx)
     });
     let chooser =
         cx.new(|cx| Chooser::new(SHEET, keys, "", |w, cx| window::sink(w, cx), window, cx));
     window::float(SHEET, chooser, window, cx);
 }
 
-fn lines(typed: &str, terminal: bool, cx: &App) -> Vec<Line> {
-    let all = actions::all(cx).into_iter().filter(|(a, _)| a.id != SHEET);
-    let all: Vec<_> = all
-        .map(|(action, can)| {
+fn lines(typed: &str, terminal: bool, actions: &[(actions::Action, bool)], cx: &App) -> Vec<Line> {
+    let all: Vec<_> = actions
+        .iter()
+        .map(|&(action, can)| {
             let keys = keymap::chords(action.id, terminal, cx).join("  ");
             (action, can, keys)
         })
         .filter(|(.., keys)| !keys.is_empty())
         .collect();
-    let bare = |keys: &str| keys.to_lowercase().replace([' ', '+'], "");
+    let query = keymap::Query::new(typed);
     let mut lines = Vec::new();
     for name in GROUPS {
         let own: Vec<_> = (all.iter())
@@ -41,7 +46,7 @@ fn lines(typed: &str, terminal: bool, cx: &App) -> Vec<Line> {
         let mut found = fuzzy::filter(&own, typed, |(a, ..)| a.title);
         let named: Vec<_> = found.iter().map(|hit| hit.item.0.id).collect();
         let keyed = (own.iter())
-            .filter(|(a, _, keys)| !named.contains(&a.id) && bare(keys).contains(&bare(typed)));
+            .filter(|(a, ..)| !named.contains(&a.id) && query.matches_action(a.id, terminal, cx));
         found.extend(keyed.map(|item| fuzzy::Hit {
             item,
             indices: vec![],

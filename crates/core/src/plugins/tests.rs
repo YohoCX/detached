@@ -2184,6 +2184,29 @@ fn parse_output_reads_notice_and_inbox() {
     for nothing in [&untitled[..], b"plain text", b""] {
         assert_eq!(parse_output(nothing), PluginOutput::default());
     }
+    let extra = br#"{"extra":1,"notice":{"level":"WARNING","body":"Heads up","unknown":true},"inbox":{"session":"s","text":"hi","more":2}}"#;
+    assert_eq!(
+        parse_output(extra),
+        PluginOutput {
+            notice: Some(PluginNotice {
+                level: NoticeLevel::Warn,
+                title: String::new(),
+                body: Some("Heads up".into()),
+                url: None,
+            }),
+            inbox: Some(PluginInbox {
+                session: "s".into(),
+                text: "hi".into(),
+            }),
+        }
+    );
+    assert_eq!(
+        parse_output(br#"{"notice":{"level":"debug","title":"Note"}}"#)
+            .notice
+            .unwrap()
+            .level,
+        NoticeLevel::Info
+    );
 }
 
 #[test]

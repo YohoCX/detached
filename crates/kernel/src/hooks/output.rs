@@ -1,29 +1,10 @@
 use detached_core::plugins::{self, Plugin};
 use gpui::App;
-use serde::Deserialize;
 
-use crate::activity::{Level, Notice, ToastAction, ToastSignal};
 use crate::inbox;
 use crate::workspace::{View, Workspace};
 
 const DETAIL_CAP: usize = 240;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HookOutput {
-    notice: Option<HookNotice>,
-    inbox: Option<plugins::PluginInbox>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HookNotice {
-    #[serde(default)]
-    level: String,
-    title: String,
-    body: Option<String>,
-    url: Option<String>,
-}
 
 pub(super) fn handle_output(
     workspace: &str,
@@ -40,18 +21,19 @@ pub(super) fn handle_output(
     let stdout = String::from_utf8_lossy(&out.stdout);
     let trimmed = stdout.trim();
     if !trimmed.is_empty() {
-        match serde_json::from_str::<HookOutput>(trimmed) {
-            Ok(parsed) => {
-                if let Some(notice) = parsed.notice {
-                    route_notice(notice, cx);
-                }
-                if let Some(item) = parsed.inbox
-                    && let Some(warn) = route_inbox(workspace, repo, &plugin.manifest.id, item, cx)
-                {
-                    notes.push(warn);
-                }
+        let parsed = plugins::parse_output(&out.stdout);
+        if parsed.notice.is_none() && parsed.inbox.is_none() {
+            notes.push(clip(trimmed, DETAIL_CAP));
+        } else {
+            if let Some(n) = parsed.notice {
+                let notice = crate::plugins::output::notice(n, &plugin.manifest.name);
+                crate::activity::notify(notice, cx);
             }
-            Err(_) => notes.push(clip(trimmed, DETAIL_CAP)),
+            if let Some(item) = parsed.inbox
+                && let Some(warn) = route_inbox(workspace, repo, &plugin.manifest.id, item, cx)
+            {
+                notes.push(warn);
+            }
         }
     }
     let stderr = out.stderr.trim();
@@ -60,32 +42,6 @@ pub(super) fn handle_output(
     }
     let detail = (!notes.is_empty()).then(|| notes.join(" | "));
     (out.code, detail)
-}
-
-fn route_notice(n: HookNotice, cx: &mut App) {
-    if n.title.trim().is_empty() {
-        return;
-    }
-    let (level, signal) = match n.level.to_ascii_lowercase().as_str() {
-        "warn" | "warning" => (Level::Warn, Some(ToastSignal::Wait)),
-        "error" => (Level::Error, Some(ToastSignal::Fail)),
-        _ => (Level::Info, None),
-    };
-    let action = n
-        .url
-        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-        .map(|u| ("Open".into(), ToastAction::Url(u)));
-    crate::activity::notify(
-        Notice {
-            level,
-            signal,
-            title: n.title,
-            body: n.body.filter(|b| !b.is_empty()),
-            action,
-            ..Notice::default()
-        },
-        cx,
-    );
 }
 
 pub(crate) fn route_inbox(

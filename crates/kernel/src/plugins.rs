@@ -1,5 +1,5 @@
 pub mod files;
-mod output;
+pub mod output;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;

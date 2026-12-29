@@ -1,7 +1,7 @@
 //! What the keyboard does, and how its keys are changed.
 
-use crate::common;
 use crate::common::mission::topic;
+use crate::common::{self, Drive};
 use crate::hand::{Look, Person, Place, everywhere};
 
 fn with_keys(keys: &str) -> Person {
@@ -195,5 +195,111 @@ fn a_shortcut_for_council_survives_startup_migration() {
         1,
         "Council shortcut should open Council{}",
         look.describe()
+    );
+}
+
+#[test]
+fn rebinding_find_here_takes_effect_in_chats_files_diffs_and_quick_look() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "notes.txt", "hello\n", "Add notes");
+        std::fs::write(api.join("notes.txt"), "hello\nchanged\n").unwrap();
+        let keys = r#"{"find.here": "Ctrl+F12", "file.goto": "Cmd+F"}"#;
+        std::fs::write(sb.state.config_dir.join("keymap.json"), keys).unwrap();
+    });
+    let checks = |me: &mut Person, place: &str| {
+        me.key("ctrl-f12");
+        common::find_opens(&mut me.cx);
+        me.key("secondary-f");
+        common::wait_until(&mut me.cx, |cx| cx.find("palette.query").is_some());
+        assert!(
+            me.cx.find("find.words").is_none(),
+            "rebound find.here still opened on Cmd/Ctrl+F in {place}"
+        );
+        me.key("escape");
+        common::wait_until(&mut me.cx, |cx| cx.find("palette.query").is_none());
+    };
+
+    me.press("New chat");
+    me.sees("What should we work on");
+    me.says("Check\nfake: say Found in chat");
+    me.hears("Found in chat");
+    checks(me, "chat");
+
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press("notes.txt");
+    me.finds_written("changed");
+    checks(me, "file");
+
+    me.press_tab("Changes");
+    me.press("notes.txt");
+    me.sees("changed");
+    me.press("Open in a tab of its own");
+    me.sees("1 of 1");
+    checks(me, "diff");
+
+    me.goes_to("Repositories");
+    me.press("api");
+    me.press_tab("Log");
+    me.press("Add notes");
+    me.key("space");
+    me.sees("Open in a tab");
+    me.sees("hello");
+    checks(me, "Quick Look");
+}
+
+#[test]
+fn keyboard_shortcuts_popup_matches_modifier_names_and_window_context() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        let api = common::pushed(sb, "api");
+        sb.commit(&api, "notes.txt", "hello\n", "Add notes");
+    });
+    let search = |me: &mut Person, words: &str| {
+        me.key("secondary-a");
+        me.key("backspace");
+        me.types(words);
+        me.stands_still()
+    };
+
+    me.key("secondary-/");
+    me.sees("Keyboard shortcuts");
+    for (typed, want) in [
+        ("cmd+p", "Go to file"),
+        ("double shift", "Search everywhere"),
+        ("shift", "Search everywhere"),
+    ] {
+        let look = search(me, typed);
+        assert!(
+            look.buttons(want) > 0,
+            "{typed:?} did not match {want:?}{}",
+            look.describe()
+        );
+    }
+    let on_home = search(me, "Find in the chat, file or diff");
+    let row = on_home.called("Find in the chat, file or diff");
+    assert!(
+        row.len() == 1
+            && row[0].disabled() == Some(true)
+            && row[0].description() == Some("Not here"),
+        "Find in the chat, file or diff should be unavailable on Home{}",
+        on_home.describe()
+    );
+    me.key("escape");
+
+    me.key("secondary-p");
+    me.types("notes.txt");
+    me.press_line("notes.txt");
+    me.finds_written("hello");
+    me.key("secondary-/");
+    me.sees("Keyboard shortcuts");
+    let in_file = search(me, "Find in the chat, file or diff");
+    let row = in_file.called("Find in the chat, file or diff");
+    assert!(
+        row.len() == 1
+            && row[0].disabled() != Some(true)
+            && row[0].description() != Some("Not here"),
+        "Find in the chat, file or diff should be available in a file{}",
+        in_file.describe()
     );
 }

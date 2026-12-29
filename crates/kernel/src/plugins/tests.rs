@@ -1147,3 +1147,33 @@ fn plugin_files_calls_run_locally_and_on_host_with_op_id_and_cancel(cx: &mut Tes
     let cancelled = resolve(cx, hang_task);
     assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
 }
+
+#[gpui::test]
+fn schedule_notices_carry_os_signals_for_warn_and_error(cx: &mut TestAppContext) {
+    use crate::activity::ToastSignal;
+
+    let _dir = crate::boot(cx);
+    for (level, want) in [
+        ("info", (Level::Info, None)),
+        ("warn", (Level::Warn, Some(ToastSignal::Wait))),
+        ("error", (Level::Error, Some(ToastSignal::Fail))),
+    ] {
+        let parsed = plugins::parse_output(
+            format!(r#"{{"notice":{{"level":"{level}","title":"{level}"}}}}"#).as_bytes(),
+        );
+        cx.update(|cx| {
+            assert!(!output::finish_schedule(
+                "",
+                "",
+                "sched",
+                "Sched · job",
+                Ok(parsed),
+                cx
+            ));
+        });
+        cx.read(|cx| {
+            let n = Activity::global(cx).read(cx).notices.last().unwrap();
+            assert_eq!((n.level, n.signal), want, "{level}");
+        });
+    }
+}

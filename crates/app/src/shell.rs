@@ -145,7 +145,9 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register_with_context(
             cx,
             "find.here",
-            |window, cx| window.is_none_or(|w| kit::find::can_open(w, cx)),
+            |window, cx| {
+                window.is_none_or(|w| !window::covered(w, cx) && kit::find::can_open(w, cx))
+            },
             |window, cx| {
                 if !window::covered(window, cx) {
                     kit::find::open(window, cx);

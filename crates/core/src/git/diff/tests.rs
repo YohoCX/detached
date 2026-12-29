@@ -586,3 +586,36 @@ fn lines_are_counted_before_the_first_commit() {
     assert_eq!(counts["staged"], Some((2, 0)));
     assert_eq!(counts["untracked"], Some((1, 0)));
 }
+
+#[test]
+fn a_rev_against_the_worktree_includes_untracked_and_conflicted_files() {
+    let sb = Sandbox::new();
+    let work = sb.clone_pair("work");
+    let base = sb.git(&work, &["rev-parse", "HEAD"]);
+    sb.git(&work, &["switch", "-qc", "side"]);
+    sb.commit(&work, "f", "side\n", "side");
+    sb.git(&work, &["switch", "-q", "main"]);
+    sb.commit(&work, "committed.txt", "c\n", "committed");
+    sb.commit(&work, "f", "main\n", "main");
+    let env = sb.state.env();
+    run(
+        &env,
+        &work,
+        &["merge", "side"],
+        Kind::Write,
+        Opts::default(),
+    )
+    .unwrap();
+    fs::write(work.join("untracked.txt"), "new\n").unwrap();
+
+    let mut changes = list_changes(&env, &work, &side(&base), &Side::Worktree).unwrap();
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    let paths: Vec<_> = changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths, ["committed.txt", "f", "untracked.txt"]);
+    assert!(!changes[0].conflicted);
+    assert!(changes[1].conflicted, "{:?}", changes[1]);
+    assert_eq!(
+        (changes[2].index, changes[2].worktree, changes[2].conflicted),
+        ('?', '?', false)
+    );
+}

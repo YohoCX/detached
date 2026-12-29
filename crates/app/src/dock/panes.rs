@@ -349,13 +349,22 @@ pub(super) fn open_history(a: &mut DockArea, doc: Doc, w: &mut Window, cx: &mut 
     show_doc(a, doc, kind, Open::Preview, at, w, cx);
 }
 
+fn has_room(node: NodeId, cx: &App) -> bool {
+    bounds(node, cx).is_none_or(|b| b.size.height > PANEL_MIN_SIZE * 2.)
+}
+
 /// Whether half of `node` is still a tool one can use; says so when it is not.
 fn room(node: NodeId, cx: &mut App) -> bool {
-    let fits = bounds(node, cx).is_none_or(|b| b.size.height > PANEL_MIN_SIZE * 2.);
+    let fits = has_room(node, cx);
     if !fits {
         kernel::activity::say("The window is too low for a second tool", false, cx);
     }
     fits
+}
+
+/// Whether dropping a tab onto `node` may split the panel into two halves.
+pub(super) fn can_split(a: &DockArea, node: NodeId, cx: &App) -> bool {
+    groups(a).len() < 2 && has_room(node, cx)
 }
 
 pub(super) fn step_tab(by: isize, w: &mut Window, cx: &mut App) {
@@ -476,27 +485,24 @@ pub(super) fn drop_tab(
         let Some(tree) = a.layout(DockPlacement::Center) else {
             return;
         };
+        let side = side.filter(|_| can_split(a, node, cx));
         if tree.find_panel_node(drag.id) != Some(drag.node)
             || tree.find_node(node).is_none()
             || (drag.node == node && ix.is_none() && side.is_none())
         {
             return;
         }
-        let target = if let Some(side) = side.filter(|_| groups(a).len() < 2) {
-            if !room(node, cx) {
-                return;
-            }
-            InsertTarget::Split {
+        let target = match side {
+            Some(placement) => InsertTarget::Split {
                 node,
-                placement: side,
+                placement,
                 size: None,
-            }
-        } else {
-            InsertTarget::Tabs {
+            },
+            None => InsertTarget::Tabs {
                 node,
                 ix,
                 activate: true,
-            }
+            },
         };
         keep(a, drag.id, cx);
         a.move_panel(drag.id, target, w, cx);

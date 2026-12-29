@@ -132,7 +132,7 @@ fn takes(seat: &Seat, effort: &str, preset: &Preset) -> bool {
     preset.takes_effort(p.id, model, effort)
 }
 
-pub(super) fn names(roster: &[Seat]) -> Vec<String> {
+pub fn names(roster: &[Seat]) -> Vec<String> {
     let mut names = vec![];
     for seat in roster {
         names.push(unique(&names, &seat.role));
@@ -270,6 +270,15 @@ pub fn preview(core: &AppState, s: &Start, cancel: &Cancel) -> Result<Preview> {
     pv.seats = mode.people().into_iter().map(seat).collect();
     pv.limits = limits;
     Ok(pv)
+}
+
+/// Configured finder roles in `pv`, excluding later-stage seats.
+pub fn finder_roles(pv: &Preview) -> Vec<String> {
+    pv.seats
+        .iter()
+        .map(|s| s.role.clone())
+        .filter(|r| !mode::is_stage(r))
+        .collect()
 }
 
 #[cfg(test)]

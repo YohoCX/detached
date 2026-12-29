@@ -483,6 +483,7 @@ impl TabGroupRenderer for Group {
             .drop
             .get()
             .filter(|(n, _)| *n == node && cx.has_active_drag());
+        let area = self.0.clone();
         let fit = self.1.clone();
         let drop_fit = self.1.clone();
         div()
@@ -496,9 +497,17 @@ impl TabGroupRenderer for Group {
             .map(|d| {
                 let c = colors(cx);
                 d.relative()
-                    .on_drag_move::<panes::Drag>(move |e, w, _| {
+                    .on_drag_move::<panes::Drag>(move |e, w, cx| {
                         let inside = e.bounds.contains(&e.event.position);
-                        let next = inside.then(|| (node, panes::zone(e.bounds, e.event.position)));
+                        let next = inside.then(|| {
+                            let split = area
+                                .upgrade()
+                                .is_some_and(|a| panes::can_split(a.read(cx), node, cx));
+                            let side = split
+                                .then(|| panes::zone(e.bounds, e.event.position))
+                                .flatten();
+                            (node, side)
+                        });
                         let clear = !inside && fit.drop.get().is_some_and(|(n, _)| n == node);
                         if (inside || clear) && fit.drop.replace(next) != next {
                             w.refresh();
@@ -589,7 +598,16 @@ pub(super) fn hints(cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use detached_core::git::testutil::Sandbox;
+    use gpui_kit::base::dock::{DockPlacement, InsertTarget, Panel, PanelEvent};
+    use gpui_kit::base::{Placement, Root};
+    use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+    use gpui_kit::{
+        AppContext, EventEmitter, FocusHandle, Focusable, TestAppContext, VisualTestContext, point,
+        px, size,
+    };
+
+    use super::*;
 
     #[test]
     fn tabs_that_do_not_fit_leave_from_the_end_and_the_active_one_stays() {
@@ -669,5 +687,105 @@ mod tests {
         assert!(narrow.kept.contains(&0) && narrow.kept.contains(&1) && narrow.kept.contains(&2));
         assert!(narrow.kept.contains(&6), "active opened tab stays");
         assert!(narrow.kept.len() < 7, "some opened tabs go to overflow");
+    }
+
+    struct Stub(FocusHandle);
+    impl EventEmitter<PanelEvent> for Stub {}
+    impl Focusable for Stub {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
+    impl Render for Stub {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+    impl Panel for Stub {
+        fn panel_name(&self) -> &'static str {
+            "stub"
+        }
+        fn dump(&self, _: &App) -> PanelState {
+            PanelState::new("stub")
+        }
+    }
+
+    #[gpui_kit::test]
+    fn split_preview_is_suppressed_when_already_split_or_too_short(cx: &mut TestAppContext) {
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            kit::init(cx);
+            kernel::init(Arc::new(state), cx);
+        });
+        cx.run_until_parked();
+
+        let (mut area, mut skin, mut b_id) = (None, None, None);
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let dock = cx.new(|cx| {
+                let s = Skin::new(cx);
+                skin = Some(s.clone());
+                let mut d = DockArea::new("dock", Some(2), w, cx).with_renderer(s);
+                let a = cx.new(|cx| Stub(cx.focus_handle()));
+                let b = cx.new(|cx| Stub(cx.focus_handle()));
+                b_id = Some(b.panel_id(cx));
+                d.add_panel(a, DockPlacement::Center, None, w, cx);
+                d.add_panel(b, DockPlacement::Center, None, w, cx);
+                d
+            });
+            area = Some(dock.clone());
+            Root::new(dock, w, cx)
+        });
+        let (area, skin, b_id) = (area.unwrap(), skin.unwrap(), b_id.unwrap());
+
+        let drag_bottom = |cx: &mut VisualTestContext, target: NodeId| {
+            let (from, to) = cx.update(|w, cx| {
+                w.activate_window();
+                w.render_frame(cx);
+                let tabs = w
+                    .elements()
+                    .into_iter()
+                    .filter(|e| e.role() == Some(Role::Tab));
+                let tab = tabs.min_by_key(|e| e.bounds().top()).unwrap();
+                let b = w.find(("pane.body", target.as_u64() as usize)).bounds();
+                let dst = point(b.center().x, b.bottom() - b.size.height * 0.15);
+                (tab.bounds().center(), dst)
+            });
+            cx.update(|w, cx| {
+                w.pointer_down(from, MouseButton::Left, cx);
+                w.pointer_move(from + point(px(10.), px(0.)), Some(MouseButton::Left), cx);
+                w.pointer_move(to, Some(MouseButton::Left), cx);
+                w.render_frame(cx);
+            });
+            let got = skin.fit.drop.get();
+            cx.update(|w, cx| {
+                w.pointer_up(from, MouseButton::Left, cx);
+                w.render_frame(cx);
+            });
+            got
+        };
+
+        cx.simulate_resize(size(px(800.), px(800.)));
+        let node1 = cx.read(|cx| panes::groups(area.read(cx))[0].0);
+        assert_eq!(
+            drag_bottom(cx, node1),
+            Some((node1, Some(Placement::Bottom)))
+        );
+        cx.simulate_resize(size(px(800.), px(180.)));
+        assert_eq!(drag_bottom(cx, node1), Some((node1, None)));
+        cx.simulate_resize(size(px(800.), px(800.)));
+        cx.update(|w, cx| {
+            let target = InsertTarget::Split {
+                node: node1,
+                placement: Placement::Bottom,
+                size: None,
+            };
+            area.update(cx, |a, cx| a.move_panel(b_id, target, w, cx));
+            w.render_frame(cx);
+        });
+        let node2 = cx.read(|cx| panes::groups(area.read(cx))[1].0);
+        assert_eq!(drag_bottom(cx, node2), Some((node2, None)));
+        cx.update(|_, cx| kernel::end(cx));
     }
 }

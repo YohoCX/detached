@@ -505,6 +505,105 @@ fn reuse_checks_ask_subject_base_health_and_concurrent_calls_start_one_run(
 }
 
 #[gpui::test]
+fn dialectic_reuse_matches_configured_seats_when_a_provider_lacks_cli(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    trust(&f);
+    f.core
+        .change_block(BLOCK, |c: &mut Config| {
+            c.claude = true;
+            c.codex = true;
+            c.antigravity = true;
+            c.cli.insert("codex".into(), "/nowhere/codex".into());
+            c.cli
+                .insert("antigravity".into(), "/nowhere/antigravity".into());
+        })
+        .unwrap();
+    mode(
+        &f,
+        "dialectic",
+        &["find", "rebut", "synthesize"],
+        &["thesis", "antithesis", "challenger"],
+    );
+    let noted = |note: &str| {
+        let done = json!({"action": "done", "args": {"nothing_found": false, "note": note}});
+        format!("fake: act {done}")
+    };
+    role(&f, "thesis", &noted("FOR"));
+    role(&f, "antithesis", &noted("AGAINST"));
+    role(&f, "challenger", &noted("THIRD"));
+    role(
+        &f,
+        "rebuttal",
+        &noted("POSITION: agree\nOBJECTION: none\nAgree."),
+    );
+    role(
+        &f,
+        "judge",
+        &format!(
+            "fake: act {};{}",
+            json!({"action": "report_synthesis", "args": {"recommendation": "pick A", "why": "faster"}}),
+            done()
+        ),
+    );
+    let chat = chat(&f, cx);
+    free(&f, cx);
+    crate::session::tests::turn(&chat, "pong", cx);
+    let sid = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    cx.executor().allow_parking();
+
+    let first = call_launch(&chat, act(None), cx);
+    let run = first["run"].as_str().unwrap().to_string();
+    let task = first["task"].as_str().unwrap().to_string();
+    let p = cx.read(|cx| {
+        live::all(cx)
+            .into_iter()
+            .find(|p| p.read(cx).run == run)
+            .unwrap()
+    });
+    ended(&p, cx);
+    let key = format!("council:{run}");
+    wait_for(cx, LONG, |cx| {
+        crate::inbox::Messages::get(cx)
+            .inbox(&sid)
+            .iter()
+            .any(|m| m.id == key)
+    });
+    wait_for(cx, LONG, |cx| {
+        let s = chat.read(cx);
+        s.state == Run::Idle && s.wake_due.is_none()
+    });
+    let dir = record_dir(&f, &task, &run);
+    let state = State::replay(&record::read(&dir).unwrap());
+    assert!(
+        !state
+            .participants
+            .iter()
+            .any(|p| p.status == Status::Degraded),
+        "first run must finish healthy: {:?}",
+        state.participants
+    );
+    let started = state.started.unwrap();
+    let seats: Vec<&str> = started.seats.iter().map(|s| s.role.as_str()).collect();
+    assert_eq!(seats, ["thesis", "antithesis"]);
+
+    let again = call_launch(&chat, act(None), cx);
+    assert_eq!(
+        (again["reused"].as_bool(), again["run"].as_str()),
+        (Some(true), Some(run.as_str())),
+        "live repeat must reuse: {again}"
+    );
+    assert_eq!(cx.read(|cx| live::all(cx).len()), 1);
+
+    cx.update(live::clear_owners);
+    let recorded = call_launch(&chat, act(None), cx);
+    assert_eq!(
+        (recorded["reused"].as_bool(), recorded["run"].as_str()),
+        (Some(true), Some(run.as_str())),
+        "recorded repeat must reuse: {recorded}"
+    );
+}
+
+#[gpui::test]
 fn a_paused_council_notifies_its_asker_once(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);

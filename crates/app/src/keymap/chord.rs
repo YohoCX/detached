@@ -121,7 +121,7 @@ pub fn format(c: &Chord, mac: bool) -> String {
     }
 }
 
-pub(super) fn format_key(k: &Keys, mac: bool) -> String {
+fn format_key(k: &Keys, mac: bool) -> String {
     let names = if mac {
         ["⌃", "⌥", "⇧", "⌘"]
     } else {

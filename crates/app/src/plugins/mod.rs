@@ -7,9 +7,9 @@ mod tab;
 pub(crate) use api::*;
 
 use detached_core::error::Error;
-use detached_core::plugins::{ActionOutput, NoticeLevel, Plugin, Scope, State};
+use detached_core::plugins::{ActionOutput, Plugin, Scope, State};
 use gpui_kit::{App, ClipboardItem, IntoElement, ParentElement, SharedString, Styled, Window};
-use kernel::activity::{Level, Notice, ToastAction};
+use kernel::activity::Notice;
 use kernel::plugins::{ActionResult, CommandPreview, GlobalActionRef};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -142,31 +142,7 @@ fn show_output(out: ActionResult, cx: &mut App) {
         kernel::activity::say(format!("{}: {warn}", out.title), true, cx);
     }
     if let Some(notice) = out.notice {
-        let level = match notice.level {
-            NoticeLevel::Info => Level::Info,
-            NoticeLevel::Warn => Level::Warn,
-            NoticeLevel::Error => Level::Error,
-        };
-        let title = if notice.title.trim().is_empty() {
-            out.title
-        } else {
-            notice.title
-        };
-        let body = notice.body.filter(|b| !b.trim().is_empty());
-        let action = notice
-            .url
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            .map(|u| ("Open".into(), ToastAction::Url(u)));
-        kernel::activity::notify(
-            Notice {
-                level,
-                title,
-                body,
-                action,
-                ..Notice::default()
-            },
-            cx,
-        );
+        kernel::activity::notify(kernel::plugins::output::notice(notice, &out.title), cx);
         return;
     }
     if out.inbox_routed {
@@ -284,4 +260,50 @@ fn open_logs(plugin: &Plugin, window: &mut Window, cx: &mut App) {
         window,
         cx,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::plugins::{ActionOutput, NoticeLevel, PluginNotice};
+    use gpui_kit::TestAppContext;
+    use kernel::activity::{Activity, Level, ToastSignal};
+    use kernel::plugins::ActionResult;
+
+    use super::show_output;
+
+    #[gpui_kit::test]
+    fn global_action_notices_carry_os_signals_for_warn_and_error(cx: &mut TestAppContext) {
+        let Sandbox { dir: _dir, state } = Sandbox::new();
+        cx.executor().allow_parking();
+        cx.update(|cx| kernel::init(Arc::new(state), cx));
+
+        for (level, want) in [
+            (NoticeLevel::Info, (Level::Info, None)),
+            (NoticeLevel::Warn, (Level::Warn, Some(ToastSignal::Wait))),
+            (NoticeLevel::Error, (Level::Error, Some(ToastSignal::Fail))),
+        ] {
+            let out = ActionResult {
+                title: "Fallback".into(),
+                output: ActionOutput::Status,
+                stdout: String::new(),
+                notice: Some(PluginNotice {
+                    level,
+                    title: format!("{level:?}"),
+                    body: None,
+                    url: None,
+                }),
+                inbox_routed: false,
+                inbox_warning: None,
+            };
+            cx.update(|cx| show_output(out, cx));
+            cx.read(|cx| {
+                let n = Activity::global(cx).read(cx).notices.last().unwrap();
+                assert_eq!((n.level, n.signal), want, "{level:?}");
+            });
+        }
+        cx.update(kernel::end);
+    }
 }

@@ -6,7 +6,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, Global, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Styled,
     Subscription, Task, WeakEntity, Window, actions,
-    base::input::{Escape, Search},
+    base::input::{Escape, Search as BaseSearch},
     div,
     prelude::FluentBuilder,
 };
@@ -18,25 +18,34 @@ use crate::controls::{Button, FieldEvent, FieldState, field, icon_button};
 use crate::theme::theme;
 use crate::tokens::{radius, space, width};
 
-actions!(kit_find, [Next, Previous]);
+actions!(kit_find, [Search, Next, Previous]);
 
 /// A place is shown with so many lines around it, also to keep it off the bar.
 pub(crate) const AROUND: usize = 3;
 
-const CONTEXT: &str = "KitFind";
+pub(crate) const CONTEXT: &str = "KitFind";
 
 pub(crate) fn init(cx: &mut App) {
+    // The kit's find bar replaces the base input's built-in search.
+    let mut keys: Vec<_> = cx
+        .key_bindings()
+        .borrow()
+        .bindings()
+        .filter(|b| !b.action().as_any().is::<BaseSearch>())
+        .cloned()
+        .collect();
     let on = Some(CONTEXT);
-    let [open, next, previous] = match cfg!(target_os = "macos") {
-        true => ["cmd-f", "cmd-g", "cmd-shift-g"],
-        false => ["ctrl-f", "ctrl-g", "ctrl-shift-g"],
+    let [next, previous] = match cfg!(target_os = "macos") {
+        true => ["cmd-g", "cmd-shift-g"],
+        false => ["ctrl-g", "ctrl-shift-g"],
     };
-    cx.bind_keys([
-        KeyBinding::new(open, Search, on),
+    keys.extend([
         KeyBinding::new(next, Next, on),
         KeyBinding::new(previous, Previous, on),
         KeyBinding::new("escape", Escape, on),
     ]);
+    cx.clear_key_bindings();
+    cx.bind_keys(keys);
 }
 
 /// What holds a text that can be searched.
