@@ -55,12 +55,15 @@ pub struct Sandbox {
 }
 
 /// The docker of this computer is not the tests': in this folder it fails.
-#[cfg(unix)]
 fn no_docker(dir: &Path) -> PathBuf {
     let bin = dir.join("no-docker");
     std::fs::create_dir(&bin).unwrap();
     for name in ["docker", "podman", "docker-compose"] {
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/usr/bin/false", bin.join(name)).unwrap();
+        // An empty program does not start.
+        #[cfg(windows)]
+        std::fs::File::create(bin.join(format!("{name}.exe"))).unwrap();
     }
     bin
 }
@@ -89,8 +92,8 @@ impl Sandbox {
         let git = GIT.clone();
         let s = |p: &Path| p.display().to_string();
         let path = std::env::var("PATH").unwrap();
-        #[cfg(unix)]
-        let path = format!("{}:{path}", s(&no_docker(dir.path())));
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let path = format!("{}{sep}{path}", s(&no_docker(dir.path())));
         let mut vars = vec![
             ("HOME".into(), s(&home)),
             ("USERPROFILE".into(), s(&home)),
