@@ -368,14 +368,10 @@ fn a_chat_whose_adapter_is_missing_offers_install_instead_of_restart() {
     me.says("Start\nacp: say Ready");
     me.hears("Ready");
 
-    let next = me.closes();
+    let mut next = me.closes();
     let adapters = me.sb.state.data_dir.join("adapters");
     // Windows holds a program's file until the program has ended.
-    let gone = (0..200).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        std::fs::remove_dir_all(&adapters).is_ok()
-    });
-    assert!(gone);
+    kernel::wait_until(&mut next, |_| std::fs::remove_dir_all(&adapters).is_ok());
     me.opens(next);
     let shop = Fixture::new();
     let (url, key) = (shop.url(), shop.key.clone());
