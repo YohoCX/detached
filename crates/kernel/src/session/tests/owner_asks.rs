@@ -168,6 +168,48 @@ fn an_act_that_always_asks_refuses_always(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_agent_s_change_of_a_process_keeps_what_it_leaves_out(cx: &mut TestAppContext) {
+    use detached_core::processes::{self, Definition};
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    detached_core::secrets::save(&f.core, "qa", &[("KEY".into(), "fixture".into())]).unwrap();
+    detached_core::secrets::set_open_to_agents(&f.core, false).unwrap();
+    let mut def = Definition {
+        name: "dev".into(),
+        command: "old".into(),
+        folder: "web".into(),
+        profile: Some("qa".into()),
+        ready: Some("up".into()),
+        ..Default::default()
+    };
+    processes::save(&f.core, Path::new(&f.repo), &def).unwrap();
+    let s = chat(&f, Mode::Full, cx);
+    let act = json!({"action": "define", "args":
+        {"repo": f.repo, "name": "dev", "command": "new", "folder": "web"}});
+    let (id, danger) = waits(&s, &act_prompt(&act), cx);
+    assert_eq!(danger.row, Row::Access);
+    s.read_with(cx, |s, _| {
+        let tool = s.items.iter().find_map(|item| match item {
+            Item::Ask { id: card, tool, .. } if *card == id => Some(tool),
+            _ => None,
+        });
+        let tool = tool.unwrap();
+        assert!(tool.title.as_ref().unwrap().starts_with("Change the"));
+        let shown = json!({"repo": f.repo, "name": "dev", "command": "new"});
+        assert_eq!(tool.input, Some(shown));
+    });
+    assert!(answer(&s, &id, Answer::Once, cx).contains("Saved"));
+    def.command = "new".into();
+    let saved = || processes::get(&f.core, Path::new(&f.repo), "dev").unwrap();
+    assert_eq!(saved(), def);
+    let act = json!({"action": "define", "args": {"repo": f.repo, "name": "dev",
+        "command": "new", "folder": "", "profile": "", "ready": ""}});
+    assert!(turn(&s, &act_prompt(&act), cx).contains("Saved"));
+    (def.folder, def.profile, def.ready) = Default::default();
+    assert_eq!(saved(), def);
+}
+
+#[gpui::test]
 fn a_worker_s_force_push_waits_for_the_owner_and_not_for_its_lead(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (lead, checkout) = conductor(&f, cx);

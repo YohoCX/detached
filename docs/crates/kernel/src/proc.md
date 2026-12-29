@@ -33,8 +33,8 @@ the session room and the right rail show the runs of the workspace they display,
 5. `define` validates with `processes::check` and refuses a definition that its owner closed. It goes
    through `Session::ask_action` (allowed at once in Auto or Full). The owner is asked in every mode for
    a command on the short list, and for a `profile` while environments are closed to agents.
-6. It saves with `agents = start` only in the same turn and if the definition did not change
-   meanwhile; the reply says when the owner must accept a shared one in the repository's Sharing.
+6. What the call leaves out of a definition that is there stays, an empty text clears it. It saves with
+   `agents = start` only in the same turn and if the definition did not change meanwhile; the reply says when the owner must accept a shared one in the repository's Sharing.
 
 7. `env` changes an environment at once in every mode (`secrets::change`, `remove`), refused where the
    owner closed them. Its card in the chat and its answer have names alone, and the answer names the

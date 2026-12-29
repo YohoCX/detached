@@ -245,6 +245,17 @@ fn busy(cx: &App, workspace: &str, id: &str, rows: &[Selection]) -> bool {
     })
 }
 
+fn held(cx: &App, ws: &str, id: &str, rows: &[Selection], action: &Action) -> Option<String> {
+    if busy(cx, ws, id, rows) {
+        return Some("Wait for the mission's agents to finish.".into());
+    }
+    // A rebase under a task would have it bring the old commits in again.
+    let task = session::plan::at_work(cx, id, None).filter(|_| matches!(action, Action::Rebase))?;
+    Some(format!(
+        "A worker is on the task \"{task}\". Let it end first."
+    ))
+}
+
 pub(crate) fn start(
     cx: &mut App,
     scope: ScopeId,
@@ -263,10 +274,8 @@ pub(crate) fn start(
     if run.read(cx).running {
         return Task::ready(Err(Error::Other("The last step still runs.".into())));
     }
-    if busy(cx, &workspace, &id, &rows) {
-        return Task::ready(Err(Error::Other(
-            "Wait for the mission's agents to finish.".into(),
-        )));
+    if let Some(why) = held(cx, &workspace, &id, &rows, &action) {
+        return Task::ready(Err(Error::Other(why)));
     }
     run.update(cx, |r, cx| {
         r.running = true;

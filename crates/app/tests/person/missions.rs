@@ -142,6 +142,45 @@ everywhere!(a_mission_takes_one_more_repository, |place| {
     me.sees("2 repositories");
 });
 
+everywhere!(
+    a_worktree_that_is_being_made_is_not_told_as_a_fault,
+    |place| {
+        let mut of = None;
+        let mut ready = std::path::PathBuf::new();
+        let me = &mut Person::at(place, |sb| {
+            of = Some(topic(sb, &["api"]));
+            let web = common::pushed(sb, "web");
+            ready = sb.path("ready");
+            let at = ready.display();
+            let wait = match cfg!(windows) {
+                true => format!("powershell -c \"while (!(Test-Path '{at}')) {{ sleep 1 }}\""),
+                false => format!("until [ -e \"{at}\" ]; do sleep 0.1; done"),
+            };
+            let recipe = format!("install = '''{wait}'''\n").into_bytes();
+            let files = [(std::path::PathBuf::new(), recipe)].into();
+            let store = RepoStore::open(&sb.state, &web).unwrap();
+            store
+                .write(&sb.state, Kind::Recipes, RECIPE, &files)
+                .unwrap();
+        });
+        me.press("Retry payments");
+        me.shows_the_panel();
+        me.menu_of("Retry payments");
+        me.press("Add a repository…");
+        me.press("web");
+        me.press("Add web");
+        me.sees("Running ");
+        match place {
+            Place::OtherMachine => me.over_there(Person::comes_back),
+            _ => me.comes_back(),
+        }
+        me.sees("web: making the worktree");
+        me.sees_no("install incomplete");
+        fs::write(&ready, "").unwrap();
+        me.sees_no("making the worktree");
+    }
+);
+
 #[cfg(unix)]
 everywhere!(
     worktrees_are_added_while_another_workspace_installs,
@@ -304,6 +343,33 @@ everywhere!(an_agent_gives_its_mission_a_name, |place| {
     me.goes_to("Faster search");
     me.sees_no("Look around, unread");
 });
+
+#[test]
+fn a_failed_check_in_add_repository_stops_checking_and_clears_when_mended() {
+    let mut of = None;
+    let me = &mut Person::at(Place::OtherMachine, |sb| {
+        of = Some(topic(sb, &["api"]));
+        common::pushed(sb, "web");
+    });
+    me.press("Retry payments");
+    me.menu_of("Retry payments");
+    me.press("Add a repository…");
+    me.sees("Add a repository to Retry payments");
+    me.stands_still();
+    me.loses_the_line();
+    me.press("web");
+    me.sees("cannot be reached");
+    me.sees_no("Checking…");
+    me.cannot("Add web");
+    me.has_the_line_again();
+    me.press_field("Branch");
+    me.key("secondary-a");
+    me.types("retry-web");
+    me.sees_no("cannot be reached");
+    me.sees_no("Checking…");
+    me.press("Add web");
+    me.sees("2 repositories");
+}
 
 everywhere!(services_of_a_mission_run_where_it_is, |place| {
     let mut ready = std::path::PathBuf::new();

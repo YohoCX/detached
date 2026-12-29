@@ -15,8 +15,9 @@
     `run_pipeline` confirm unless the chat is in Auto or Full mode. `open_mr` never pushes: the
     branch must already be pushed.
   - `approve` and `merge` always wait for the owner in every mode, including Auto and Full.
-    `merge` uses the repo's default merge method and deletes the source branch only if the owner's
-    setting (`forge.deleteSourceBranch`) enables it.
+    `merge` squashes and deletes the source branch when the request itself asks for it on the server, as
+    the owner's merge of it does; else it uses the repo's default merge method and deletes the branch only
+    if the owner's setting (`forge.deleteSourceBranch`) enables it. The card names both.
   - Confirmation cards name the op, the MR or pipeline, and show the body for comments and replies.
   - Council participants and untrusted/verifier roles never receive `forge` in `tools/list` and are
     refused if they call it.

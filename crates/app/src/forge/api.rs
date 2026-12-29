@@ -10,6 +10,7 @@ use kit::controls::{dot, tip};
 use kit::tokens::ICON_SMALL;
 use kit::{TestSupportExt, Tone};
 
+pub(crate) use super::bare::{Bare, bare};
 pub use super::chip::MrChip;
 pub(crate) use super::chip::create_mrs_for;
 pub use super::job_log::JobLog;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use detached_core::error::Result;
 use detached_core::os;
@@ -66,6 +66,15 @@ impl Work {
         match shell.busy() {
             true => Self::Front(shell.in_front()),
             false => shell.job().map_or(Self::Idle, Self::Behind),
+        }
+    }
+
+    /// What runs, or the folder `cwd` of a program without a name.
+    fn name(self, cwd: &Path) -> Option<String> {
+        match self {
+            Self::Idle => None,
+            Self::Front(Some(name)) | Self::Behind(name) => Some(name),
+            Self::Front(None) => Some(format!("a command in {}", cwd.display())),
         }
     }
 }
@@ -133,10 +142,30 @@ pub fn told(scope: &ScopeId, shell: &HostedPty, cx: &App) -> Option<Work> {
     shells.next()?.1.work
 }
 
+/// `Ptys::at_work_in`, as another machine tells it.
+pub(crate) fn told_in(
+    scope: &ScopeId,
+    paths: &[&str],
+    mission: Option<&str>,
+    cx: &App,
+) -> Option<String> {
+    let hit = |p: &Place| {
+        let of = mission.is_some() && p.session.as_deref() == mission;
+        of || paths.iter().any(|path| p.cwd.starts_with(path))
+    };
+    let shells = shells(scope, cx)?.into_iter().map(|(_, shell)| shell);
+    let mut hits = shells.filter(|s| hit(&s.place));
+    hits.find_map(|s| s.work?.name(&s.place.cwd))
+}
+
 /// Makes `ptys` those of the app; every change of its shells rings `Shells`.
 pub fn install(ptys: Ptys, cx: &mut App) {
     let (news, mut changed) = mpsc::channel(0);
     ptys.0.lock().unwrap().news = Some(news);
+    if let Some(core) = crate::try_core(cx) {
+        let ptys = ptys.clone();
+        core.on_leaving(move |folder| ptys.close_under(folder));
+    }
     cx.set_global(ptys);
     crate::spawn(cx, async move |cx| {
         while changed.next().await.is_some() {
@@ -205,6 +234,31 @@ impl Ptys {
         self.0.lock().unwrap().shells()
     }
 
+    /// Ends every shell in `folder`: an open one keeps Windows from removing it.
+    fn close_under(&self, folder: &Path) {
+        let real = os::real(folder);
+        let inside = |p: &Place| p.cwd.starts_with(folder) || os::real(&p.cwd).starts_with(&real);
+        let (mut shells, mut ends) = (vec![], vec![]);
+        {
+            let state = self.0.lock().unwrap();
+            for (id, run) in state.runs.iter().filter(|(_, run)| inside(&run.place)) {
+                shells.push((run.place.workspace.clone(), *id));
+                ends.push(run.ended.clone());
+            }
+            #[cfg(unix)]
+            for (id, run) in state.durable.iter().filter(|(_, run)| inside(&run.place)) {
+                shells.push((run.place.workspace.clone(), *id));
+            }
+        }
+        for (workspace, id) in shells {
+            _ = self.close(&workspace, id);
+        }
+        let until = Instant::now() + Duration::from_secs(2);
+        while ends.iter().any(|end| !end.load(Ordering::Acquire)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Whether the machine still has the shell `id` for whoever attaches to it.
     pub fn keeps(&self, workspace: &str, id: Id) -> bool {
         let mut shells = self.shells().into_iter();
@@ -225,11 +279,7 @@ impl Ptys {
                 if !of && !inside(&place.cwd) && !inside(&cwd) {
                     return None;
                 }
-                match Work::of(&shell) {
-                    Work::Idle => None,
-                    Work::Front(Some(name)) | Work::Behind(name) => Some(name),
-                    Work::Front(None) => Some(format!("a command in {}", cwd.display())),
-                }
+                Work::of(&shell).name(&cwd)
             })
     }
 

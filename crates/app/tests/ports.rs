@@ -148,6 +148,11 @@ fn saved_forward_comes_back_after_restart_and_falls_back_when_port_is_taken(
                 && t.contains(&fallback_local.to_string())),
         "expected fallback message mentioning {desired_local} -> {fallback_local}, got {notice:?}"
     );
+    // The port one had is asked for again at the next start.
+    settle(&restarted);
+    let saved = Settings::load(&sb.state.config_dir).block::<serde_json::Value>("remote_hosts");
+    let saved = saved.unwrap().to_string();
+    assert!(saved.contains(&desired_local.to_string()), "{saved}");
     // Before the host reconnects, the pill shows offline state.
     assert_eq!(
         desc(&mut restarted, "ports.pill").as_deref(),

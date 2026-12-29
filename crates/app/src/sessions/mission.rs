@@ -24,11 +24,13 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::ui_state;
 use kernel::workset;
 use kernel::workspace::Workspace;
+use kit::Tone;
 use kit::basis::{Icon, column, scroll};
+use kit::controls::button;
 use kit::fmt::count;
 use kit::patterns::{Section, empty, list_row, section};
 use kit::tokens::space;
@@ -203,7 +205,12 @@ impl Mission {
 
     /// What other missions change in the same places.
     fn elsewhere(&self, cx: &App) -> Option<Section> {
-        let overlaps = self.overlaps.as_ref()?.loaded(cx)?.value.as_ref()?;
+        let compared = self.overlaps.as_ref()?;
+        let known = compared.known(cx);
+        let overlaps = match known {
+            Known::Is(overlaps, _) => &overlaps[..],
+            _ => &[],
+        };
         let w = Workspace::get(cx);
         let rows = overlaps.iter().enumerate().map(|(i, o)| {
             let what = match o.conflicts.len() {
@@ -228,7 +235,17 @@ impl Mission {
                 None => row,
             }
         });
-        let rows: Vec<_> = rows.collect();
+        let failed = known.error().map(|why| {
+            let compared = compared.resource().clone();
+            let again = button("mission.overlaps.again", "Try again")
+                .quiet()
+                .on_click(move |_, _, cx| compared.update(cx, |r, cx| r.refresh(cx)));
+            list_row("mission.overlaps.failed", "Could not be compared")
+                .tone(Tone::Dim)
+                .under(why.to_owned())
+                .offers(again)
+        });
+        let rows: Vec<_> = rows.chain(failed).collect();
         (!rows.is_empty()).then(|| section("mission.overlaps", "Changed elsewhere too").rows(rows))
     }
 }

@@ -15,7 +15,7 @@ use kernel::activity::{self, Notice, ToastAction, ToastSignal};
 use kernel::calls::{ForgeRead, ForgeView, JiraEdit, Scope};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{Interest, Known};
 use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workset::acceptance;
@@ -245,23 +245,27 @@ impl Form {
     }
 
     fn way<'a>(&'a self, line: &'a Line, cx: &'a App) -> Way<'a> {
-        let Some(status) = Repo::get(cx, &line.repo).and_then(Repo::status) else {
-            return Way::Reading;
+        let status = match Repo::get(cx, &line.repo).and_then(|r| r.status.as_ref()) {
+            Some(Ok(status)) => status,
+            Some(Err(why)) => return Way::No(why.clone()),
+            None => return Way::Reading,
         };
         let pushed = status.upstream.is_some();
-        if let Some(rows) = self.rows.as_ref().map(|rows| rows.read(cx)) {
-            let all = rows.value.as_ref();
-            if all.is_none() && rows.error.is_none() {
-                return Way::Reading;
+        let rows = self.rows.as_ref().map(|rows| rows.read(cx).known());
+        match rows {
+            Some(Known::Reading) => return Way::Reading,
+            Some(Known::Is(all, _)) => {
+                let row = all.iter().find(|row| row.checkout == line.repo);
+                let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
+                if let Some(row) = row.filter(work) {
+                    return Way::Work(row);
+                }
             }
-            let row = all.and_then(|all| all.iter().find(|row| row.checkout == line.repo));
-            let work = |row: &&Row| !pushed || row.commit.is_ok() && row.target.is_ok();
-            if let Some(row) = row.filter(work) {
-                return Way::Work(row);
-            }
+            _ => {}
         }
         if !pushed {
-            return Way::No(NOT_PUSHED.into());
+            let why = rows.and_then(Known::error).unwrap_or(NOT_PUSHED);
+            return Way::No(why.into());
         }
         match &line.new {
             Some((branch, new)) if Some(branch) == status.branch.as_ref() => match new {
@@ -314,13 +318,18 @@ impl Form {
             }
     }
 
-    fn ready(&self, cx: &App) -> bool {
+    /// Why it cannot be sent yet.
+    fn lacks(&self, cx: &App) -> Option<&'static str> {
         let waits =
             |line: &Line| line.ticked && matches!(self.way(line, cx), Way::Reading | Way::Unread);
-        !self.pending
-            && !self.title.read(cx).value().trim().is_empty()
-            && self.lines.iter().any(|line| self.goes(line, cx))
-            && !self.lines.iter().any(waits)
+        match () {
+            _ if self.lines.iter().any(waits) => Some("Reading…"),
+            _ if !self.lines.iter().any(|line| self.goes(line, cx)) => {
+                Some("No repository is ready and chosen")
+            }
+            _ if self.title.read(cx).value().trim().is_empty() => Some("Write a title first"),
+            _ => None,
+        }
     }
 
     /// Whether it could be read; what stands in the way of a request is no failure.
@@ -357,11 +366,14 @@ impl Form {
         let form = cx.entity();
         cx.spawn(async move |_, cx| {
             let failed = match read {
-                Some(read) => !read.await,
-                None => false,
+                Some(read) => Some(!read.await),
+                None => None,
             };
             form.read_with(cx, |form, cx| match form.way(&form.lines[0], cx) {
-                Way::No(why) => Err((why, failed)),
+                Way::No(why) => {
+                    let failed = failed.unwrap_or(why != NOT_PUSHED);
+                    Err((why, failed))
+                }
                 _ => Ok(()),
             })
         })
@@ -376,7 +388,7 @@ impl Form {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready(cx) {
+        if self.pending || self.lacks(cx).is_some() {
             return;
         }
         let publish = self.publish(cx);

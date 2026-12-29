@@ -119,11 +119,12 @@ impl Changed {
     }
 
     /// The branch or the commit the work is compared with.
-    pub fn against<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
-        Some(match &self.base.as_ref()?.reference {
-            Some(reference) => reference,
-            None => &self.since.as_ref()?.loaded(cx)?.value.as_ref()?.0.base,
-        })
+    pub fn against(&self, repo: &str, cx: &App) -> Option<String> {
+        if let Some(reference) = base(repo, cx).and_then(|b| b.reference) {
+            return Some(reference);
+        }
+        let (base, _) = self.since.as_ref()?.loaded(cx)?.value.as_ref()?;
+        Some(base.base.clone())
     }
 
     pub fn error<'a>(&self, cx: &'a App) -> Option<&'a str> {

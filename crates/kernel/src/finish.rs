@@ -5,7 +5,7 @@ use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
 use detached_core::error;
 use detached_core::host::FinishSessionAct;
 use detached_core::sessions::finish::{self as log, Edit, Job, Outcome, Summary, Target};
-use detached_core::sessions::{self, FinishOutcome};
+use detached_core::sessions::{self, FinishOutcome, FinishPreview};
 use detached_core::state::AppState;
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
@@ -39,6 +39,7 @@ pub(crate) fn finish_session(
     let check_id = id.clone();
     let check = move |cx: &App,
                       me: &Entity<Session>,
+                      except: Except,
                       fallback: Option<&sessions::Workset>|
           -> Result<String, String> {
         if !me.read(cx).same_turn(Some(at)) {
@@ -53,8 +54,7 @@ pub(crate) fn finish_session(
             if set.archived.is_some() {
                 return Err("This session is already archived.".into());
             }
-            if let Some(reason) = workset::blocker(&check_scope, set, None, Except::Turn(me_id), cx)
-            {
+            if let Some(reason) = workset::blocker(&check_scope, set, None, except, cx) {
                 return Err(format!("Refused: {reason}"));
             }
             return Ok(set
@@ -64,7 +64,8 @@ pub(crate) fn finish_session(
         }
         Ok(String::new())
     };
-    if let Err(e) = check(cx, &me, None) {
+    // What a finish stops does not hold it.
+    if let Err(e) = check(cx, &me, Except::Finish, None) {
         return Task::ready(Err(e));
     }
     let core = crate::core(cx).clone();
@@ -77,27 +78,20 @@ pub(crate) fn finish_session(
         || Err(CANCELLED.into()),
         async move |cx| {
             let plan = preview.await.map_err(|e| e.to_string())?;
-            let (said, answer) = oneshot::channel();
-            cx.update(|cx| {
-                check(cx, &me, Some(&plan.set))?;
-                let tool = card(&plan, act.force);
-                let reply = Reply::new(move |a| _ = said.send(a));
-                me.update(cx, |s, cx| {
-                    if act.force {
-                        s.ask_owner(tool, unsaved(), reply, cx);
-                    } else {
-                        s.ask_action(tool, None, reply, cx);
-                    }
-                });
-                Ok::<_, String>(())
+            let answer = cx.update(|cx| {
+                check(cx, &me, Except::Finish, Some(&plan.set))?;
+                let works = workset::blocker(&scope, &plan.set, None, Except::Turn(me_id), cx);
+                Ok::<_, String>(ask(&me, &plan, act.force, works, cx))
             })?;
             match answer.await {
                 Ok(ReplyAnswer::Allow) => {}
                 Ok(ReplyAnswer::Reject) => return Err("Declined by the user.".into()),
                 _ => return Err(CANCELLED.into()),
             }
+            cx.update(|cx| check(cx, &me, Except::Finish, Some(&plan.set)))?;
+            workset::stop_for(&me, &scope, &plan.set, cx).await;
             let op_task = cx.update(|cx| {
-                let repo = check(cx, &me, Some(&plan.set))?;
+                let repo = check(cx, &me, Except::Turn(me_id), Some(&plan.set))?;
                 me.update(cx, |s, _| s.set_finishing(true));
                 let (ws, id, scope) = (ws.clone(), id.clone(), scope.clone());
                 Ok::<_, String>(Activity::global(cx).update(cx, |a, cx| {
@@ -144,18 +138,46 @@ pub(crate) fn finish_session(
                 workset::publish(&scope, Some(&outcome.set), cx);
                 close_chats(&scope, &id, &me, cx);
             });
-            Ok(json!({
-                "session": outcome.set.id,
-                "archived": true,
-                "removed": outcome.removed,
-                "alreadyGone": outcome.already_gone,
-            }))
+            Ok(told(outcome))
         },
     )
 }
 
+/// Asks for a yes to `plan`, which stops `works` too.
+fn ask(
+    me: &Entity<Session>,
+    plan: &FinishPreview,
+    force: bool,
+    works: Option<String>,
+    cx: &mut App,
+) -> oneshot::Receiver<ReplyAnswer> {
+    let (said, answer) = oneshot::channel();
+    let tool = card(plan, force, works);
+    let reply = Reply::new(move |a| _ = said.send(a));
+    me.update(cx, |s, cx| match force || !plan.edited.is_empty() {
+        true => s.ask_owner(tool, unsaved(), reply, cx),
+        false => s.ask_action(tool, None, reply, cx),
+    });
+    answer
+}
+
+fn told(outcome: FinishOutcome) -> Value {
+    json!({
+        "session": outcome.set.id,
+        "archived": true,
+        "removed": outcome.removed,
+        "alreadyGone": outcome.already_gone,
+        "ignoredFilesGone": outcome.goes,
+        "workOfTasksOnBranches": outcome.kept,
+    })
+}
+
 /// Closes the chats of the mission `id`; that of `me` once its turn is over.
 fn close_chats(scope: &ScopeId, id: &str, me: &Entity<Session>, cx: &mut App) {
+    let (ws, set) = (scope.workspace.clone(), id.to_owned());
+    crate::pty::close_where(cx, move |place| {
+        place.workspace == ws && place.session.as_ref() == Some(&set)
+    });
     let ended = matches!(me.read(cx).state, State::Ended(_));
     let chats: Vec<_> = chat::all(scope, cx)
         .filter(|c| c.read(cx).owned_by(&scope.workspace, id))
@@ -224,15 +246,23 @@ fn unsaved() -> Danger {
     Danger::new(Row::Lost, "finish missions with unsaved work", why)
 }
 
-fn card(plan: &sessions::FinishPreview, force: bool) -> Tool {
-    let mut lines = Vec::new();
+fn card(plan: &FinishPreview, force: bool, works: Option<String>) -> Tool {
+    let mut lines: Vec<_> = works
+        .iter()
+        .map(|w| format!("Stop what goes on: {w}"))
+        .collect();
     for (path, clean) in &plan.worktrees {
         let note = if *clean {
             "clean"
         } else {
             "uncommitted or ignored files will be discarded"
         };
-        lines.push(format!("Remove {path} ({note})"));
+        let goes = plan.goes.iter().find(|(at, _)| at == path);
+        let goes = goes.map_or_else(String::new, |(_, what)| format!(", with {what}"));
+        lines.push(format!("Remove {path} ({note}{goes})"));
+    }
+    for file in &plan.edited {
+        lines.push(format!("{file} was changed there and is discarded"));
     }
     for path in &plan.already_gone {
         lines.push(format!("Already removed {path}"));

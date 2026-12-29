@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use std::path::Path;
 
+use detached_core::processes::Definition;
+
 use super::*;
 
 #[cfg(unix)]
@@ -88,6 +90,7 @@ fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
         Edit::Save {
             name: def.name.clone(),
             def: def.clone(),
+            was: None,
         },
     )
     .unwrap();

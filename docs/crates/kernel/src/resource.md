@@ -23,14 +23,17 @@ views never schedule reloads themselves.
   loader returns a named call's task. `named_for_view` does the same but drops it with its last handle.
 - `Resource::new(policy, load)`: `load` runs on the UI thread and returns the job for `blocking::run`.
   `Resource::on(on)` adds an input (chainable).
-- `Resource::value`, `error`, `at`, `loading()`, `refresh(cx)` (loads now, whatever the age).
+- `Resource::value`, `error`, `at`, `loading()`, `known()`, `refresh(cx)` (loads now, whatever the age).
+- `Known`: `Reading`, `Failed(why)`, or `Is(value, why)` with the older value of a failed refresh; a
+  refresh that runs takes neither away. A list that can be empty asks `known()`, so that it never says
+  "nothing" of what it could not read. `Interest::known(cx)` is `Reading` until `loaded(cx)`.
 - `Resource::edit(f, cx)` changes the value ahead of its write; what a load already running
   brings, a value or an error, is dropped.
   The caller refreshes once the write is done.
 - `Interest::new(resource, cx)` holds and refreshes it and starts its poll; `Interest::view` also
   redraws the view; `Interest::shared_view` joins without a refresh unless stale or unheld.
 - `Interest::resource`, `read`, `loaded` (`Some` only after a load started after the interest was
-  taken), `refresh(cx)` for a Refresh button.
+  taken), `known`, `refresh(cx)` for a Refresh button.
 
 ## Flow
 1. A keyed constructor (`forge::pipelines`, `proc::definitions_in`, ...) wraps `get` or `named`;
@@ -61,8 +64,8 @@ views never schedule reloads themselves.
 
 ## Tests
 - `crates/kernel/src/resource/tests.rs` on a counter resource: activation and `fresh_for`, the poll, a
-  failed refresh, refreshes during a load, `loaded`, `shared_view`, edits, scoped invalidations,
-  `named_view_resources_share_while_held_and_release_their_value`, resets.
+  failed refresh, `known`, refreshes during a load, `loaded`, `shared_view`, edits,
+  scoped invalidations, `named_view_resources_share_while_held_and_release_their_value`, resets.
 - `crates/kernel/src/forge.rs`: `a_pipeline_polls_every_5_s_while_it_runs_and_every_minute_after`.
 - `crates/app/tests/person/diffs.rs`: changes follow the disk (`On::Status`).
 - Run: `cargo test -p detached-kernel resource::`.

@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::invalidate;
-use kernel::own::{Own, set_own, take_own};
+use kernel::own::{Own, set_own};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::ui_state;
@@ -264,7 +264,7 @@ impl Changes {
                         name,
                         since_base: Changed::default(),
                         since_commit: Changed::default(),
-                        main: Interest::observe_view(main, true, |_, cx| cx.notify(), cx),
+                        main: Interest::view(main, cx),
                     }
                 }
             };
@@ -277,42 +277,6 @@ impl Changes {
         }
         self.count_seen(cx);
         cx.notify();
-    }
-
-    /// Takes what another view asked for.
-    fn take(&mut self, cx: &mut Context<Self>) {
-        if self.at != mission_key(cx) {
-            return;
-        }
-        let Some(want) = take_own::<Want>(cx) else {
-            return;
-        };
-        self.anew = true;
-        let doc = match want {
-            Want::All => {
-                self.only = None;
-                return self.compare(From::Base, cx);
-            }
-            Want::File(doc) => doc,
-            Want::Repo(repo) => {
-                let status = Repo::get(cx, &repo).and_then(Repo::status);
-                let from = match status.is_some_and(|s| s.changes.is_empty()) {
-                    true => From::Base,
-                    false => From::Commit,
-                };
-                return self.show_only(repo, from, cx);
-            }
-            Want::Work(repo) => return self.show_only(repo, From::Base, cx),
-        };
-        let from = match (&doc.left, &doc.right) {
-            (files::Side::Head, _) => From::Commit,
-            (_, files::Side::Worktree) => From::Base,
-            _ => From::Turn,
-        };
-        self.from = from;
-        self.only = None;
-        self.follow(cx);
-        self.pick(Some(doc), cx);
     }
 
     fn compare(&mut self, from: From, cx: &mut Context<Self>) {
@@ -338,10 +302,15 @@ impl Changes {
         self.only.as_ref().is_none_or(|only| *only == repo.path)
     }
 
+    fn shown(&self) -> impl Iterator<Item = &RepoChanges> {
+        self.repos.iter().filter(|r| self.shows(r))
+    }
+
     fn all(&self, cx: &App) -> Vec<ChangedFile> {
-        let shown = self.repos.iter().filter(|repo| self.shows(repo));
-        let files = shown.filter_map(|repo| self.files(repo, cx));
-        files.flatten().collect()
+        self.shown()
+            .filter_map(|repo| self.files(repo, cx))
+            .flatten()
+            .collect()
     }
 
     /// The files of `repo` that the list is narrowed to.
@@ -541,7 +510,8 @@ impl Changes {
     }
 
     fn trouble(&self, cx: &App) -> Option<AnyElement> {
-        let faults = self.repos.iter().filter_map(|repo| {
+        let shown: Vec<_> = self.shown().collect();
+        let faults = shown.iter().filter_map(|repo| {
             let status = Repo::get(cx, &repo.path)?.status.as_ref();
             let status = status.and_then(|s| s.as_ref().err()).map(String::as_str);
             let since = (self.from == From::Base)
@@ -550,7 +520,7 @@ impl Changes {
             Some(format!("{}: {}", repo.name, since.or(status)?))
         });
         let faults: Vec<_> = faults.collect();
-        let repos: Vec<_> = self.repos.iter().map(|repo| repo.path.clone()).collect();
+        let repos: Vec<_> = shown.iter().map(|repo| repo.path.clone()).collect();
         let again = button("changes.again", "Try again").on_click(move |_, _, cx| {
             let scope = Workspace::get(cx).scope().id().clone();
             for repo in &repos {
@@ -567,21 +537,23 @@ impl Changes {
 
     /// One menu instead of three words where the list stands `beside` a diff.
     fn head(&self, beside: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let main = |r: &'_ RepoChanges| r.main.loaded(cx)?.value.clone().flatten();
-        let shown = self.repos.iter().filter(|r| self.shows(r));
-        let against = shown.filter_map(|r| match r.since_base.against(cx)? {
-            // Where the remote's main branch was when the work began.
-            "origin/HEAD" => main(r),
-            name => Some(name.strip_prefix("origin/").unwrap_or(name).to_owned()),
+        let main = |r: &'_ RepoChanges| r.main.read(cx).value.clone().flatten();
+        let shown: Vec<_> = self.shown().collect();
+        let against = shown.iter().filter_map(|r| {
+            let name = r.since_base.against(&r.path, cx);
+            match name.as_deref() {
+                // Where the remote's main branch was when the work began.
+                Some("origin/HEAD") | None => main(r),
+                Some(name) => Some(name.strip_prefix("origin/").unwrap_or(name).to_owned()),
+            }
         });
         let against: BTreeSet<_> = against.collect();
         let against = match against.len() {
-            0 | 1 => against.first().map_or("main", String::as_str),
+            0 | 1 => against.first().map_or("the base", String::as_str),
             _ => "their bases",
         };
-        let against = format!("Against {against}");
         let names = [
-            SharedString::from(against),
+            SharedString::from(format!("Against {against}")),
             "Uncommitted".into(),
             "Last turn".into(),
         ];
@@ -601,13 +573,14 @@ impl Changes {
             let all = segmented(id, label, names).picked(at).on_pick(on_pick);
             div().flex_none().child(all)
         };
-        let repos = self.repos.iter().map(|r| (r.path.clone(), r.name.clone()));
+        let repo = |r: &RepoChanges| (r.path.clone(), r.name.clone());
+        let repos: Vec<_> = shown.into_iter().map(repo).collect();
         row()
             .flex_none()
             .pb(space::SM)
             .justify_between()
             .child(pick)
-            .child(compare::button(view, repos.collect()))
+            .children((!repos.is_empty()).then(|| compare::button(view, repos)))
     }
 
     fn body(
@@ -695,7 +668,8 @@ impl Render for Changes {
             let find = search("changes.find", &self.find, files::FIND, cx);
             div().flex_none().pb(space::SM).child(find)
         });
-        let known = self.repos.iter().all(|r| self.files(r, cx).is_some());
+        let known =
+            Workspace::get(cx).loaded() && self.shown().all(|r| self.files(r, cx).is_some());
         let words = match (known, self.from) {
             (false, _) => "Reading the changes…",
             _ if looks => "No changed file has these words.",

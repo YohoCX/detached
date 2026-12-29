@@ -166,6 +166,25 @@ everywhere!(a_name_is_given_by_the_person_and_by_the_agent, |place| {
     me.sees_no("Zebra question");
 });
 
+everywhere!(a_chat_a_person_named_keeps_its_name, |place| {
+    let me = &mut three(place);
+    let title = r#"act {"action":"title","args":{"title":"Its own"}}"#;
+    chats(me, "Zebra question\nfake: say Hello");
+    me.hears("Hello");
+    me.menu_of("Zebra question");
+    me.press("Rename");
+    me.key("secondary-a");
+    me.types("Mine");
+    me.key("enter");
+    me.sees_no("Rename");
+    me.press_field("Message");
+    me.says(&format!("Again\nfake: {title}; say Named"));
+    me.hears("Named");
+    me.sees("The owner named this chat");
+    me.sees("Mine");
+    me.sees_no("Its own");
+});
+
 everywhere!(a_mission_is_put_away_while_its_agent_works, |place| {
     let me = &mut three(place);
     me.goes_to("Second");

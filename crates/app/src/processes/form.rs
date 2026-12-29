@@ -150,8 +150,8 @@ impl Processes {
             return;
         };
         let def = f.definition(cx);
-        if f.editing.is_some() {
-            self.save(def, cx);
+        if let Some(was) = f.editing.clone() {
+            self.save(def, was, cx);
         } else {
             let name = def.name.clone();
             self.edit_process(Edit::Create { name, def }, true, cx);
