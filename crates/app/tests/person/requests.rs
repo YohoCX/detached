@@ -660,3 +660,58 @@ fn a_hidden_failed_request_tells_without_popping_and_several_created_are_told() 
     asks(me);
     me.finds_written("Keep these words");
 }
+
+everywhere!(
+    all_repos_scope_in_a_single_repo_mission_shows_its_repository,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = topic(sb, &["api"]);
+            topic.open_mr(sb, 0, 7, &[("lint", Status::Success)]);
+            crate::common::pushed(sb, "web");
+            of = Some(topic);
+        });
+        let _server = of;
+        let pick_all = |me: &mut Person| {
+            let current = me.until("no repository picker", |look| {
+                ["api", "web"].into_iter().find(|r| look.buttons(r) > 0)
+            });
+            me.press(current);
+            me.press_item("All repos");
+            me.sees("All repos");
+        };
+        me.goes_to("More");
+        for page in ["Merge requests", "Pipelines"] {
+            me.goes_to(page);
+            pick_all(me);
+        }
+
+        me.goes_to("Retry payments");
+        me.sees("1 file");
+
+        for page in ["Pipelines", "Merge requests"] {
+            me.goes_to(page);
+            me.sees("Refresh");
+            me.sees_no("All repos");
+            me.press_by("Refresh", "api");
+            let look = me.stands_still();
+            let checked: Vec<_> = look
+                .things
+                .iter()
+                .filter(|e| {
+                    e.role() == Some(gpui_kit::Role::MenuItemCheckBox) && e.checked() == Some(true)
+                })
+                .filter_map(|e| e.label())
+                .collect();
+            assert_eq!(checked, ["api"], "on {page}{}", look.describe());
+            let mission = look.times("Mission repos");
+            assert_eq!(mission, 0, "on {page}{}", look.describe());
+            me.key("escape");
+        }
+
+        me.press_by("Refresh", "All");
+        me.sees("All repos");
+        me.press_by("Refresh", "All");
+        me.sees_no("All repos");
+    }
+);

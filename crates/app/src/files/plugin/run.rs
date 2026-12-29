@@ -26,12 +26,15 @@ pub(super) struct Run {
 impl Run {
     /// Gives the result of the last mark that ran; the pane has kept those before it.
     pub(super) async fn outcome(
-        self,
+        mut self,
         shown: &WeakEntity<PluginFile>,
         pane: &WeakEntity<ResultPane>,
         cx: &mut AsyncApp,
     ) -> Result<RunResult> {
         let read = self.read(cx).await?;
+        if !read.environments {
+            self.environment = None;
+        }
         let marks = marks_of(&read);
         let line = self.line(&marks);
         let line = line.ok_or_else(|| Error::Other("There is nothing to run here".into()))?;
@@ -97,7 +100,8 @@ impl Run {
         cx: &mut AsyncApp,
     ) -> Result<RunResult> {
         let mark = MarkId::at(marks, line);
-        let _ = pane.update(cx, |p, cx| p.start(mark, cx));
+        let env = self.environment.clone();
+        let _ = pane.update(cx, |p, cx| p.start(mark, env, cx));
         let _ = shown.update(cx, |p, cx| p.runs(said, cx));
         // Dropped with this task, `_op` stops the run.
         let (_op, run) = cx.update(|cx| {

@@ -1127,3 +1127,66 @@ everywhere!(a_failed_external_doc_loads_when_tried_again, |place| {
     me.sees("Max 100 requests per minute.");
     me.sees_no("Try again");
 });
+
+everywhere!(
+    a_broken_catalog_plugin_can_be_installed_again_and_keeps_its_secrets,
+    |place| {
+        let catalog = Fixture::new();
+        let text = format!(
+            "{}\n[[secrets]]\nname = \"API_TOKEN\"\ntitle = \"API token\"\n",
+            demo("0.1.0", "[]")
+        );
+        let entry = catalog.entry(
+            "demo",
+            "Demo",
+            "Shows rows",
+            "0.1.0",
+            &[("plugin.toml", text.as_bytes())],
+        );
+        catalog.publish(1, &[entry]);
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        let (url, key) = (catalog.url(), catalog.key.clone());
+        let set_catalog = |me: &mut Person| {
+            let (url, key) = (url.clone(), key.clone());
+            me.cx
+                .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+        };
+        if place == Place::OtherMachine {
+            me.over_there(set_catalog);
+        } else {
+            set_catalog(me);
+        }
+        me.press("Settings");
+        me.press_tab("Plugins");
+        me.press("Open the Catalog");
+        me.press("Install");
+        me.press("Allow");
+        me.sees("On, 0.1.0");
+        me.press("Details");
+        me.press("Secrets");
+        me.press_field("API token");
+        me.types("keep-me");
+        me.press("Save");
+        me.sees_no("Save");
+        me.key("escape");
+
+        fs::write(me.sb.path("config/plugins/demo/plugin.toml"), "not toml =").unwrap();
+        me.waits(31);
+
+        me.opens_settings("Plugins", "Installed");
+        me.sees("Install again");
+        me.sees_no("On, 0.1.0");
+        me.press("Catalog");
+        me.sees("Install again");
+        assert_eq!(me.stands_still().times("Installed"), 1);
+
+        me.press("Install again");
+        me.sees_no("Install again");
+        me.comes_to("Catalog shows Installed", |l| l.times("Installed") == 2);
+        me.goes_to("Installed");
+        me.sees("On, 0.1.0");
+        me.press("Details");
+        me.press("Secrets");
+        me.sees("Forget it");
+    }
+);

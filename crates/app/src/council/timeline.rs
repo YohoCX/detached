@@ -93,8 +93,8 @@ pub fn layout(run: &Run, width: f32, measure: impl Fn(&str) -> f32) -> Layout {
         .filter_map(Event::time)
         .max()
         .unwrap_or(start);
-    let mut lanes: Vec<_> = run.participants.iter().map(|p| p.name.clone()).collect();
-    for name in run.timeline.iter().map(lane).chain(["merge", "verify"]) {
+    let mut lanes: Vec<String> = Vec::new();
+    for name in run.timeline.iter().map(lane) {
         if !name.is_empty() && !lanes.iter().any(|s| s == name) {
             lanes.push(name.into());
         }
@@ -496,19 +496,15 @@ pub(super) fn render(run: &Run, expanded: bool, cx: &Context<round::RunView>) ->
 }
 
 fn lane(e: &Event) -> &str {
-    let name = if e.kind == "stage" {
-        &e.stage
+    if e.kind == "stage" {
+        return "";
+    }
+    if e.agent.starts_with("synth") {
+        "synthesize"
+    } else if e.agent.starts_with("verify") {
+        "verify"
     } else {
         &e.agent
-    };
-    if name.starts_with("synth") || name == "merge" {
-        "merge"
-    } else if name.starts_with("verify") {
-        "verify"
-    } else if e.kind == "stage" {
-        ""
-    } else {
-        name
     }
 }
 
@@ -581,5 +577,86 @@ mod tests {
             .push(event("findings", &name, "", "2026-11-13T00:00:10Z"));
         let short = layout(&run, 600., |s| s.len() as f32 * 8.);
         assert!(short.ticks.iter().any(|t| t.label.ends_with('s')));
+    }
+
+    #[test]
+    fn lanes_come_only_from_present_events_and_keep_synthesize_separate() {
+        let participant = |name: &str, model: &str| detached_core::council::Participant {
+            name: name.into(),
+            actual_model: model.into(),
+            ..Default::default()
+        };
+        let event = |kind: &str, agent: &str, stage: &str, at: &str| Event {
+            kind: kind.into(),
+            agent: agent.into(),
+            stage: stage.into(),
+            at: at.into(),
+            text: "step".into(),
+        };
+        let names = |run: &Run| -> Vec<String> {
+            layout(run, 800., |s| s.len() as f32 * 8.)
+                .lanes
+                .into_iter()
+                .map(|l| l.name)
+                .collect()
+        };
+
+        let dialectic = Run {
+            participants: vec![
+                participant("thesis", "m-a"),
+                participant("antithesis", "m-b"),
+                participant("synthesize", "m-judge"),
+            ],
+            timeline: vec![
+                event("stage", "", "argue", "2026-11-13T00:00:00Z"),
+                event("agent_done", "thesis", "", "2026-11-13T00:00:10Z"),
+                event("agent_done", "antithesis", "", "2026-11-13T00:00:12Z"),
+                event("stage", "", "synthesize", "2026-11-13T00:00:12Z"),
+                event("agent_done", "synthesize", "", "2026-11-13T00:00:20Z"),
+            ],
+            ..Default::default()
+        };
+        let data = layout(&dialectic, 800., |s| s.len() as f32 * 8.);
+        assert_eq!(names(&dialectic), ["thesis", "antithesis", "synthesize"]);
+        let synth = data.lanes.iter().find(|l| l.name == "synthesize").unwrap();
+        assert_eq!(synth.model, "m-judge");
+        assert!(!spans(&dialectic, &data, "synthesize").is_empty());
+
+        let review = Run {
+            participants: vec![
+                participant("bugs", "m-a"),
+                participant("merge", "m-b"),
+                participant("verify-f1-1", "m-c"),
+                participant("verify-f1-2", "m-c"),
+            ],
+            timeline: vec![
+                event("stage", "", "find", "2026-11-13T00:00:00Z"),
+                event("agent_done", "bugs", "", "2026-11-13T00:00:10Z"),
+                event("stage", "", "merge", "2026-11-13T00:00:10Z"),
+                event("agent_done", "merge", "", "2026-11-13T00:00:15Z"),
+                event("stage", "", "verify", "2026-11-13T00:00:15Z"),
+                event("agent_done", "verify-f1-1", "", "2026-11-13T00:00:20Z"),
+                event("agent_done", "verify-f1-2", "", "2026-11-13T00:00:22Z"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(names(&review), ["bugs", "merge", "verify"]);
+
+        let skipped = Run {
+            participants: vec![participant("bugs", "m-a")],
+            timeline: vec![
+                event("stage", "", "find", "2026-11-13T00:00:00Z"),
+                event("agent_done", "bugs", "", "2026-11-13T00:00:10Z"),
+                event("stage", "", "merge", "2026-11-13T00:00:10Z"),
+                event("stage", "", "verify", "2026-11-13T00:00:11Z"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(names(&skipped), ["bugs"]);
+
+        let of = "../core/tests/fixtures/revmux/agent-host-plan/16-codex";
+        let imported = import(&Path::new(env!("CARGO_MANIFEST_DIR")).join(of)).unwrap();
+        let want = ["fit", "scope", "risk", "synthesize", "verify"];
+        assert_eq!(names(&imported), want);
     }
 }
