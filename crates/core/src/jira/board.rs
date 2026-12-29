@@ -12,7 +12,8 @@ use crate::error::Result;
 use crate::forge;
 use crate::state::AppState;
 
-const AGILE_FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,project,description,comment,updated,parent,epic";
+const AGILE_FIELDS: &str =
+    "summary,status,issuetype,priority,assignee,reporter,project,updated,parent,epic";
 const KANBAN_JQL: &str = "statusCategory != Done OR updated >= -14d";
 const AGILE_PAGE: u32 = 50;
 const MAX_PAGES: u32 = 20;

@@ -88,7 +88,7 @@ pub struct JiraView {
     pub(super) board: BoardState,
     pub(super) width: Pixels,
     pub(super) focus: FocusHandle,
-    seen: bool,
+    pub(super) seen: bool,
     _actions: Vec<Registration>,
     _settings: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -167,13 +167,17 @@ impl JiraView {
             search.hold(seen, cx);
         }
         if let Some(detail) = &self.detail {
-            detail.update(cx, |d, cx| d.set_seen(seen, cx));
+            let show = seen && self.mode == ViewMode::List;
+            detail.update(cx, |d, cx| d.set_seen(show, cx));
         }
-        if seen
-            && self.mode == ViewMode::List
-            && let Some(key) = self.selected_key.clone()
-        {
-            self.watch_detail(key, cx);
+        if seen && self.mode == ViewMode::List {
+            let key = self
+                .selected_key
+                .clone()
+                .or_else(|| self.issues(cx).first().map(|i| i.key.clone()));
+            if let Some(key) = key {
+                self.watch_detail(key, cx);
+            }
         }
         if let Some((boards, _)) = &mut self.board.boards {
             boards.hold(seen, cx);
@@ -310,7 +314,8 @@ impl JiraView {
             self.cursor.clone(),
         );
         let watch = cx.observe(&res, |this, res, cx| {
-            if this.mode == ViewMode::List
+            if this.seen
+                && this.mode == ViewMode::List
                 && this.selected_key.is_none()
                 && let Some(first) = res.read(cx).value.as_ref().and_then(|p| p.issues.first())
             {
@@ -340,8 +345,10 @@ impl JiraView {
             return;
         }
         let (scope, source) = (self.scope.clone(), self.source.clone());
-        let shown = self.detail.as_ref();
-        if shown.is_some_and(|d| d.read(cx).shows(&scope, source.as_ref(), &key)) {
+        if let Some(d) = self.detail.as_ref()
+            && d.read(cx).shows(&scope, source.as_ref(), &key)
+        {
+            d.update(cx, |d, cx| d.set_seen(self.seen, cx));
             return;
         }
         self.detail = Some(cx.new(|cx| IssueView::new(scope, source, key, cx)));

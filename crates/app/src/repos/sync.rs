@@ -1,12 +1,12 @@
 //! Fetch, pull and prune, with per-repository outcomes.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::Ordering;
 
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::error_summary;
 use detached_core::state::Cancel;
-use detached_core::types::PullResult;
+use detached_core::types::{PullResult, RepoInfo};
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
@@ -36,6 +36,22 @@ impl Kind {
             Self::Prune => SyncOp::Prune,
         }
     }
+}
+
+/// One checkout per repository family, preferring main repositories over linked worktrees.
+pub(super) fn families<'a>(
+    w: kernel::workspace::View<'a>,
+    repos: impl IntoIterator<Item = &'a RepoInfo>,
+) -> Vec<String> {
+    let (mains, linked): (Vec<_>, Vec<_>) =
+        repos.into_iter().partition(|r| r.worktree_of.is_none());
+    let mut seen = BTreeSet::new();
+    mains
+        .into_iter()
+        .chain(linked)
+        .filter(|r| seen.insert(w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path))))
+        .map(|r| r.path.clone())
+        .collect()
 }
 
 /// Runs `f` over `items`, at most `limit` at once; the results come in input order.
@@ -212,7 +228,10 @@ fn sync(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
 
 pub fn sync_repos(kind: Kind, cx: &mut App) {
     let w = Workspace::get(cx);
-    let repos = w.session_repos().iter().map(|r| r.path.clone()).collect();
+    let repos = match kind {
+        Kind::Pull => w.session_repos().iter().map(|r| r.path.clone()).collect(),
+        Kind::Fetch | Kind::Prune => families(w, w.session_repos()),
+    };
     sync_repos_in(w.scope().clone(), kind, repos, cx);
 }
 
@@ -364,8 +383,7 @@ pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
 pub fn prune_repos(cx: &mut App) {
     let w = Workspace::get(cx);
     let scope = w.scope().clone();
-    let repos = w.session_repos().iter().filter(|r| !r.read_only);
-    let repos = repos.map(|r| r.path.clone()).collect();
+    let repos = families(w, w.session_repos().iter().filter(|r| !r.read_only));
     prune_repos_in(scope, repos, cx);
 }
 

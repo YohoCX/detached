@@ -563,7 +563,7 @@ pub(super) async fn clean_over(cx: &mut AsyncApp, owner: &Owner, list: List) -> 
                 };
                 let task_id = run.branch.rsplit('/').next().and_then(|n| n.parse().ok());
                 let title = task_id
-                    .and_then(|n| {
+                    .and_then(|n: u32| {
                         titles
                             .iter()
                             .find(|(id, _)| *id == n)

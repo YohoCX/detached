@@ -51,11 +51,18 @@ pub(crate) fn beside_for_agent(
                     ));
                 }
             };
-            cx.update(|cx| {
-                let session = Session::attach_hosted(cwd, scope, pty, cx)?;
-                track_plugin(&session, cx);
-                Ok(session)
-            })
+            cx.update(
+                |cx| match Session::attach_hosted(cwd, scope.clone(), pty.clone(), cx) {
+                    Ok(session) => {
+                        track_plugin(&session, cx);
+                        Ok(session)
+                    }
+                    Err(error) => {
+                        scope.close_pty(cx, &pty).detach();
+                        Err(error.into())
+                    }
+                },
+            )
         },
     )
 }

@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
     SharedString, Styled, Task, Window, prelude::FluentBuilder,
 };
-use kernel::agents::{Agents, Edit, Hindrance, Row};
+use kernel::agents::{Agents, Edit, Hindrance, Row, State};
 use kernel::calls::Scope;
 use kernel::chat::Chats;
 use kernel::settings::Settings;
@@ -38,6 +38,17 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 pub(super) fn reset_scan(view: &AnyView, cx: &mut App) {
     if let Ok(page) = view.clone().downcast::<Page>() {
         page.update(cx, |p, _| p.loaded = false);
+    }
+}
+
+/// Resets scan state and stops any open or pending login/install console when Settings closes.
+pub(super) fn leave(view: &AnyView, cx: &mut App) {
+    if let Ok(page) = view.clone().downcast::<Page>() {
+        page.update(cx, |p, cx| {
+            p.loaded = false;
+            p.stop(cx);
+            cx.notify();
+        });
     }
 }
 
@@ -91,6 +102,7 @@ pub(super) fn agent_page(
             paths,
             filled,
             at_work: None,
+            run: 0,
             loaded: false,
         };
         if let (Some(agent), Some(line)) = (open, login) {
@@ -123,6 +135,7 @@ struct Page {
     /// The saved path each of `paths` was filled with.
     filled: [String; PROVIDERS.len()],
     at_work: Option<AtWork>,
+    run: u64,
     loaded: bool,
 }
 
@@ -171,6 +184,13 @@ impl Page {
         }
     }
 
+    fn stop(&mut self, cx: &mut App) {
+        self.run += 1;
+        if let Some(work) = self.at_work.take() {
+            work.console.update(cx, |c, cx| c.close(cx));
+        }
+    }
+
     /// Takes the terminal away once the agent is logged in, or installed.
     fn follow(&mut self, agents: Entity<Agents>, cx: &mut Context<Self>) {
         let done = self.at_work.as_ref().is_some_and(|work| {
@@ -181,7 +201,7 @@ impl Page {
             })
         });
         if done {
-            self.at_work = None;
+            self.stop(cx);
         }
         cx.notify();
     }
@@ -197,15 +217,35 @@ impl Page {
         if !self.scope.is_connected() {
             return kernel::activity::say("The machine is not connected", true, cx);
         }
+        self.stop(cx);
+        let run = self.run;
+        let window = window.window_handle();
         let opened = match self.scope.id().is_local() {
             true => Task::ready(terminal::beside(line, cx).map_err(Into::into)),
             false => terminal::beside_for_agent(self.scope.clone(), agent.into(), installs, cx),
         };
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
+        kernel::spawn_entity(cx, async move |this, cx| {
             let opened = opened.await;
-            _ = this.update_in(cx, |page, window, cx| match opened {
-                Ok(session) => page.show(agent, installs, session, window, cx),
-                Err(e) => kernel::activity::say(e.to_string(), true, cx),
+            cx.update(|cx| match opened {
+                Ok(session) => {
+                    let kept = cx.update_window(window, |_, window, cx| {
+                        this.update(cx, |page, cx| {
+                            if page.run != run || !super::shows_page(cx.entity_id(), window, cx) {
+                                return false;
+                            }
+                            page.show(agent, installs, session.clone(), window, cx);
+                            true
+                        })
+                    });
+                    if !matches!(kept, Ok(Ok(true))) {
+                        session.update(cx, |s, cx| s.close(cx));
+                    }
+                }
+                Err(e) => {
+                    if this.upgrade().is_some_and(|p| p.read(cx).run == run) {
+                        kernel::activity::say(e.to_string(), true, cx);
+                    }
+                }
             });
         })
         .detach();
@@ -219,9 +259,10 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let console = console(session, window, cx);
+        session.read(cx).focus.clone().focus(window, cx);
+        let console = console(session, cx);
         cx.subscribe(&console, |page, _, _: &Closed, cx| {
-            page.at_work = None;
+            page.stop(cx);
             page.send(Edit::Scan, cx);
             cx.notify();
         })
@@ -252,7 +293,6 @@ fn state(r: &Row, a: &Agents, config: &Config) -> (String, Tone) {
     let p = r.provider;
     let version = r.cli.as_ref().and_then(|c| c.version.as_ref());
     match a.hindrance(p, config) {
-        Some(Hindrance::Failed(e)) => (e, Tone::Bad),
         Some(Hindrance::Downloading { received, total }) => {
             let part = p.adapter().unwrap_or_default();
             let done = match total {
@@ -464,9 +504,16 @@ impl Page {
             agent = (self.buttons(r, a, config, cx).into_iter()).fold(agent, Setting::control);
             agent = agent.control(more);
         }
+        let failed = match &r.state {
+            State::Failed(e) if on => Some(e.clone()),
+            _ => None,
+        };
         let console = self.at_work.as_ref().filter(|w| w.agent == id);
         agent
             .control(switch)
+            .when_some(failed, |agent, e| {
+                agent.under(said(at(id, "failed"), e, Tone::Bad))
+            })
             .when_some(console, |agent, w| agent.under(w.console.clone()))
             .when(on && open, |agent| {
                 agent.under(self.details(n, r, a, config, cx))

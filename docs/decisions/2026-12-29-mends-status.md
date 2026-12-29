@@ -126,4 +126,14 @@ To look at: `has_remote` skips `includeIf` remotes; `shell/remote_state.rs` stil
   missions headline "Waits before merge" (`allowed_to_fail_job_warns_and_own_check_failure_badges_tabs`,
   `held_multi_branch_mission_never_headlines_ready_to_merge`).
 - `machines::work_on` counts across workspaces; `shut_out` uses `kernel::spawn`/`tell`; `Command::List` keeps `fault`.
+- `core::forge::last_runs` (re-exported by `kernel::forge`) deduplicates GitHub PR workflow runs before rollup
+  (`github_pr_rolls_up_only_the_newest_run_of_each_workflow`).
+- `finding::stands` and `FixCard` show paused rounds as `Paused` / `re-check paused` with `Go on` on the Fix card
+  (`a_paused_council_and_fix_recheck_say_paused_and_offer_go_on`).
+- `flow::note` says "Nothing found" unless findings lack raw records; `participant_dot` pairs tone and label
+  (`flow_says_nothing_found_unless_findings_lack_raw_records`, `participant_dot_pairs_tone_and_label`).
+- Adapter download errors stay off `Agents::hindrance`, render under the row in Settings, and clear on a good
+  check or a scan once no adapter is missing (`a_failed_download_does_not_block_a_working_agent_and_clears_on_check`,
+  `a_failed_adapter_download_keeps_version_and_login_and_clears_on_check_again`).
 To look at: the GitLab merge call still uses the 10 s HTTP timeout, so a slow merge can still error on the write.
+To look at: GitHub PR detail rolls up Actions runs only, not commit statuses; TaskView::looping still says running.

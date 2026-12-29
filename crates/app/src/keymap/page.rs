@@ -49,6 +49,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
         });
         Page {
             query,
+            recorder_focus: cx.focus_handle(),
             capture: cx.focus_handle().tab_stop(true),
             return_focus: None,
             editing: None,
@@ -66,6 +67,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 
 struct Page {
     query: Entity<FieldState>,
+    recorder_focus: FocusHandle,
     capture: FocusHandle,
     return_focus: Option<FocusHandle>,
     editing: Option<&'static str>,
@@ -146,7 +148,10 @@ impl Page {
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_edit();
-        if let Some(focus) = self.return_focus.take() {
+        let focus = self.return_focus.take();
+        if self.recorder_focus.contains_focused(window, cx)
+            && let Some(focus) = focus
+        {
             focus.focus(window, cx);
         }
         cx.notify();
@@ -471,6 +476,7 @@ impl Page {
         let c = kit::colors(cx);
         let this = cx.weak_entity();
         let bar = column()
+            .track_focus(&self.recorder_focus)
             .gap(space::XS)
             .px(space::SM)
             .pb(space::SM)

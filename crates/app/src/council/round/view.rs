@@ -6,6 +6,7 @@ use kit::controls::button;
 use kit::patterns::{banner, empty, list_row};
 use kit::tokens::width;
 
+use detached_core::council::Participant;
 use detached_core::said::Warning;
 
 use super::head::participant_label;
@@ -16,6 +17,13 @@ const SPLIT: usize = 100;
 /// From this width the picked finding stands beside the list.
 const BESIDE: usize = 125;
 const LIST: usize = 45;
+
+fn participant_dot(p: &Participant) -> (Tone, &'static str) {
+    match p.degraded {
+        true => (Tone::Bad, "Failed"),
+        false => (Tone::Dim, "Note"),
+    }
+}
 
 impl RunView {
     /// Too narrow for the place of a finding beside its title.
@@ -50,12 +58,12 @@ impl RunView {
         let troubled = run.participants.iter().filter(|_| live.is_none());
         let troubled = troubled.filter(|p| p.degraded || !p.cause.is_empty());
         let troubled = troubled.enumerate().map(|(i, p)| {
-            let tone = if p.degraded { Tone::Waits } else { Tone::Good };
+            let (tone, word) = participant_dot(p);
             let label = participant_label(p);
             list_row(("council.participant", i), mode_name(&p.name))
                 .says(label.clone())
                 .tip(label)
-                .leading(kit::controls::dot(tone, "Failed"))
+                .leading(kit::controls::dot(tone, word))
                 .aside(p.cause.clone())
         });
         let outcome = (self.mode == FINDINGS)
@@ -212,5 +220,26 @@ impl Render for RunView {
                 }
             })
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn participant_dot_pairs_tone_and_label() {
+        let failed = Participant {
+            degraded: true,
+            cause: "timed out".into(),
+            ..Participant::default()
+        };
+        let noted = Participant {
+            degraded: false,
+            cause: "retried once".into(),
+            ..Participant::default()
+        };
+        assert_eq!(participant_dot(&failed), (Tone::Bad, "Failed"));
+        assert_eq!(participant_dot(&noted), (Tone::Dim, "Note"));
     }
 }

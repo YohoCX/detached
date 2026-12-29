@@ -1063,6 +1063,49 @@ fn plugin_log_tab_says_loading_while_reading() {
     me.sees("Nothing in the log yet.");
 }
 
+#[test]
+fn a_late_plugin_install_keeps_another_settings_page_and_notifies() {
+    let theme =
+        r##"{"name": "Sunset", "light": {"primary": "#00aa00"}, "dark": {"primary": "#00aa00"}}"##;
+    let catalog = Fixture::new();
+    let pastel = "detached = 2\nid = \"pastel\"\nname = \"Pastel\"\nthemes = [\"pastel.json\"]\n";
+    let entry = catalog.entry(
+        "pastel",
+        "Pastel",
+        "Adds a theme",
+        "0.1.0",
+        &[
+            ("plugin.toml", pastel.as_bytes()),
+            ("pastel.json", theme.as_bytes()),
+        ],
+    );
+    catalog.publish(1, &[entry]);
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let (url, key) = (catalog.url(), catalog.key.clone());
+    me.cx
+        .update(|_, cx| cx.set_global(CatalogSource { url, key }));
+    me.press("Settings");
+    me.press_tab("Plugins");
+    me.press("Catalog");
+    me.sees("0.1.0. Adds a theme");
+    let held = me.work_waits();
+    me.press("Install");
+    me.press_tab("General");
+    me.sees("Appearance");
+    drop(held);
+    me.sees("Pastel is installed");
+    let look = me.stands_still();
+    assert!(
+        look.says("System follows the computer"),
+        "{}",
+        look.describe()
+    );
+    assert_eq!(look.times("Installed"), 0, "{}", look.describe());
+    me.press_by("Pastel is installed", "Open");
+    me.sees("Installed");
+    me.sees("Pastel");
+}
+
 everywhere!(
     a_plugin_tab_remembers_its_picked_repository_across_restarts,
     |place| {
