@@ -30,14 +30,14 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// What the person chose; all else is as usual.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-struct Own {
+pub(super) struct Own {
     branch: Option<String>,
     bases: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
 pub(super) struct Plan {
-    own: Own,
+    pub(super) own: Own,
     asked: Option<(Beginning, Interest<Planned>)>,
     /// The last answer and what it is about.
     known: Option<(Beginning, Planned)>,

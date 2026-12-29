@@ -723,3 +723,26 @@ fn receipts_are_kept_until_the_chat_is_closed(cx: &mut TestAppContext) {
         assert!(ui_state::value(&c.ui_key("chat.heard"), cx).is_none());
     });
 }
+
+#[gpui::test]
+fn what_waits_comes_to_the_box_of_a_chat_that_went_on_with_another_conversation(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let other = open(&f, Kind::Chat, cx);
+    turn(&other, "say hello", cx);
+    let other = other.read_with(cx, |s, _| s.id.clone().unwrap());
+    let chat = chat_in(&f, Mode::Ask, cx);
+    closed_with_a_queue(&f, &chat, cx);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    chat.update(cx, |c, _| c.has_box = true);
+    cx.update(|cx| {
+        chat::restore(&chat, cx);
+        let chat = chat.clone();
+        chat::when_indexed(cx, move |cx| {
+            chat.update(cx, |c, cx| c.open_past(&adapters::CLAUDE, other, cx));
+        });
+    });
+    assert_eq!(box_gets(&chat, cx).text, "say later");
+}

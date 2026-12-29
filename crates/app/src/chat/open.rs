@@ -234,9 +234,8 @@ fn open_chat_with(scope: Scope, open: OpenChat, draft: Option<String>, cx: &mut 
 
 const LATE: Duration = Duration::from_secs(12);
 
-/// Where the person is, whom a chat that comes late must not take away; the last says whether
-/// something stands over the page.
-type At = (ScopeId, String, Option<pages::Page>, bool);
+/// Where the person is, whom a chat that comes late must not take away.
+type At = (ScopeId, String, Option<pages::Page>);
 
 fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
     if shows && !panel_alone(cx) {
@@ -248,10 +247,13 @@ fn come(chat: &Entity<Chat>, shows: bool, from: &At, now: &At, cx: &mut App) {
 
 fn place(cx: &App) -> At {
     let w = Workspace::get(cx);
-    let window = crate::window::main_window(cx).map(|w| w.window_id());
-    let page = window.map(|w| pages::current_in(w, cx));
-    let over = window.is_some_and(|w| pages::is_floating_in(w, cx));
-    (w.scope().id().clone(), w.session_id().into(), page, over)
+    let page = crate::window::main_window(cx).map(|w| pages::current_in(w.window_id(), cx));
+    (w.scope().id().clone(), w.session_id().into(), page)
+}
+
+/// Whether something stands over the page.
+fn is_over(cx: &App) -> bool {
+    crate::window::main_window(cx).is_some_and(|w| pages::is_floating_in(w.window_id(), cx))
 }
 
 pub(super) fn opening(
@@ -271,7 +273,7 @@ pub(super) fn opening(
         OpenChat::GoOn(_) | OpenChat::Start(_) => "The mission",
         _ => "The chat",
     };
-    let from = place(cx);
+    let (from, was_over) = (place(cx), is_over(cx));
     let done = scope.open_chat(cx, open);
     let open = async move |cx: &mut gpui_kit::AsyncApp| {
         let done = done.await;
@@ -305,7 +307,7 @@ pub(super) fn opening(
                     let now = place(cx);
                     let stays = |page: &pages::Page| Some(page) == from.2.as_ref();
                     let shows = |page: &pages::Page| stays(page) || page.id == pages::MISSION;
-                    let shows = now.2.as_ref().is_none_or(shows) && (from.3 || !now.3);
+                    let shows = now.2.as_ref().is_none_or(shows) && (was_over || !is_over(cx));
                     come(&chat, shows, &from, &now, cx);
                 }
             });
@@ -321,7 +323,8 @@ pub(super) fn opening(
                 super::session::seed_draft(&chat, draft, cx);
             }
             let now = place(cx);
-            come(&chat, now == from, &from, &now, cx);
+            let shows = now == from && (was_over || !is_over(cx));
+            come(&chat, shows, &from, &now, cx);
         };
         match select(coming, late).await {
             Either::Left((chat, _)) => cx.update(|cx| shows(chat, cx)),

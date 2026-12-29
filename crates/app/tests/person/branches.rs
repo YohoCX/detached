@@ -161,14 +161,42 @@ everywhere!(a_branch_that_stays_says_so_where_one_is_now, |place| {
         let args = ["commit-tree", "spike^{tree}", "-p", "spike", "-m", "Go on"];
         let tip = sb.git(&api, &args);
         sb.git(&api, &["branch", "-qf", "spike", tip.trim()]);
+        // What the server has of `topic` stands on no other branch.
+        let args = ["commit-tree", "main^{tree}", "-p", "main", "-m", "Alone"];
+        let alone = sb.git(&api, &args);
+        let to = format!("{}:refs/heads/topic", alone.trim());
+        sb.git(&api, &["push", "-qf", "origin", &to]);
+        sb.git(&api, &["fetch", "-q"]);
     });
-    opens(me);
-    me.press_tab("Branches");
-    me.menu_of("spike");
-    let held = me.work_waits();
-    me.press("Delete");
-    me.goes_to("Home");
-    drop(held);
-    me.sees("spike was not deleted: it is not fully merged");
-    me.sees_no("Delete anyway");
+    for (name, delete, sure) in [
+        ("spike", "Delete", None),
+        (
+            "origin/topic",
+            "Delete on the remote…",
+            Some("Delete on remote"),
+        ),
+    ] {
+        opens(me);
+        me.press_tab("Branches");
+        me.menu_of(name);
+        let held = match sure {
+            Some(sure) => {
+                me.press(delete);
+                let held = me.work_waits();
+                me.press(sure);
+                held
+            }
+            None => {
+                let held = me.work_waits();
+                me.press(delete);
+                held
+            }
+        };
+        me.goes_to("Home");
+        drop(held);
+        me.sees(&format!("{name} was not deleted: it is not fully merged"));
+        me.sees_no("Delete anyway");
+    }
+    let there = git(me, &["ls-remote", "--heads", "origin"]);
+    assert!(there.contains("topic"), "{there}");
 });

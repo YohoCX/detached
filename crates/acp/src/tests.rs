@@ -2558,6 +2558,11 @@ fn settings_told_before_a_session_is_open_do_not_undo_those_it_opened_with() {
     let (tx, rx) = mpsc::channel();
     let opened = Opened {
         id: "s".into(),
+        config: vec![Config {
+            id: "mode".into(),
+            value: "full".into(),
+            values: vec![],
+        }],
         ..Opened::default()
     };
     let sink = Box::new(move |e| _ = tx.send(e));

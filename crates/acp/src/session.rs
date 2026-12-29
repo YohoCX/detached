@@ -481,11 +481,12 @@ impl Demux {
                 ..Default::default()
             },
         );
-        sink(backend::Event::Opened(o));
         // What was set as it opened is newer than the settings told before.
+        let set = !o.config.is_empty();
+        sink(backend::Event::Opened(o));
         let told = |e: &backend::Event| {
             use backend::Event::Update as Told;
-            !matches!(e, Told(Update::Config(_) | Update::Mode(_)))
+            !set || !matches!(e, Told(Update::Config(_) | Update::Mode(_)))
         };
         let early = self.early.remove(&id).into_iter().flatten();
         early.filter(told).for_each(&mut sink);

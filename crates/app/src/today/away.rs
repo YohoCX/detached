@@ -62,7 +62,8 @@ fn news(cx: &App) -> Vec<News> {
 
 /// Marks these as read; once nothing is left in any workspace, what ends from now on is no news.
 fn read(news: &[(String, i64)], cx: &mut App) {
-    for (seen, at) in news {
+    // The latest comes first, and a mission with several chats keeps that one.
+    for (seen, at) in news.iter().rev() {
         ui_state::set(seen, *at, cx);
     }
     let since = ui_state::get::<i64>(SINCE, cx).unwrap_or_default();

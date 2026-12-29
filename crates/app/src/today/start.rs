@@ -371,6 +371,7 @@ impl Field {
         cx.notify();
         let (draft, branch) = (key("draft", &self.scope), key("branch", &self.scope));
         let own = ui_state::value(&branch, cx).cloned();
+        let named = self.plan.own.clone();
         let scope = Workspace::get(cx).scope().clone();
         let begun = chat::begin(scope, start, cx);
         let sent = text.clone();
@@ -389,8 +390,10 @@ impl Field {
             let done = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.starting = false;
                 // What was written meanwhile is of the next one.
-                if begun && this.text.read(cx).value().trim() == sent {
+                if begun && this.plan.own == named {
                     this.forget_branch(cx);
+                }
+                if begun && this.text.read(cx).value().trim() == sent {
                     this.picked.clear();
                     this.text
                         .update(cx, |text, cx| text.set_value("", window, cx));

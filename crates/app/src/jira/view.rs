@@ -78,8 +78,8 @@ pub struct JiraView {
     pub(super) source: Option<TrackerSource>,
     pub(super) mode: ViewMode,
     jql_input: Entity<FieldState>,
-    /// The tracker for which the fields are filled in.
-    typed_for: Option<TrackerSource>,
+    /// What was typed for another tracker goes with the next frame.
+    left: bool,
     pub(super) active_jql: String,
     pub(super) page_offset: u32,
     pub(super) cursor: Option<String>,
@@ -128,7 +128,7 @@ impl JiraView {
             source: None,
             mode,
             jql_input,
-            typed_for: None,
+            left: false,
             active_jql: Self::default_query_for(None),
             page_offset: 0,
             cursor: None,
@@ -228,7 +228,7 @@ impl JiraView {
         let source_changed = self.source != prev_source;
         let left = source_changed && prev_source.is_some();
         if left {
-            self.selected_key = None;
+            (self.left, self.selected_key) = (true, None);
         }
         if left || source_changed && (self.active_jql == DEFAULT_JQL || self.active_jql.is_empty())
         {
@@ -357,8 +357,11 @@ impl JiraView {
     }
 
     fn switch_source(&mut self, src: TrackerSource, cx: &mut Context<Self>) {
+        if self.source.as_ref() == Some(&src) {
+            return;
+        }
         self.active_jql = Self::default_query_for(Some(&src));
-        self.source = Some(src);
+        (self.left, self.source) = (true, Some(src));
         self.reset_page();
         self.detail = None;
         self.selected_key = None;
@@ -529,10 +532,7 @@ impl Focusable for JiraView {
 
 impl Render for JiraView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.source.is_some()
-            && self.typed_for != self.source
-            && std::mem::replace(&mut self.typed_for, self.source.clone()).is_some()
-        {
+        if std::mem::take(&mut self.left) {
             for field in [&self.jql_input, &self.board.filter_input] {
                 field.update(cx, |field, cx| field.set_value("", window, cx));
             }

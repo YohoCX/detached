@@ -50,9 +50,10 @@ pub(crate) fn open(session: Option<String>, window: &mut Window, cx: &mut App) {
     let Some(all) = owned::<WeakEntity<Finish>>(cx).and_then(WeakEntity::upgrade) else {
         return;
     };
+    let here = Workspace::get(cx).scope().id().clone();
     let meets = |sheet: &Sheet| {
         let both = [&sheet.target, &target];
-        both[0] == both[1] || both.contains(&&Target::Workspace)
+        *sheet.scope.id() == here && (both[0] == both[1] || both.contains(&&Target::Workspace))
     };
     let (mut others, now) = (all.read(cx).0.iter(), &*cx);
     if others.any(|s| s.read(now).busy && meets(s.read(now))) {
