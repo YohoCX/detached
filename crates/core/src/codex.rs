@@ -504,17 +504,17 @@ impl backend::Session for Open {
     }
 
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), None))
+        self.send(Input::Prompt(prompt.clone(), None))
     }
 
     fn prompt_in_mode(&self, prompt: &Prompt, mode: Mode) -> Result<()> {
-        self.send(Input::Prompt(wire::prompt(prompt), Some(mode)))
+        self.send(Input::Prompt(prompt.clone(), Some(mode)))
     }
 
     fn steer(&self, prompt: &Prompt, ack: backend::SteerAck) -> Result<bool> {
         let reply = transport::SteerReply::new(ack);
         if let Err(mpsc::SendError(Input::Steer(_, mut reply))) =
-            self.send.send(Input::Steer(wire::prompt(prompt), reply))
+            self.send.send(Input::Steer(prompt.clone(), reply))
         {
             reply.disarm();
             return Err(disconnected());

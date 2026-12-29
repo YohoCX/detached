@@ -5,10 +5,11 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use super::asks::{always_rule, canonical};
+use super::prompt::content;
 use super::*;
 use crate::adapters::testutil::Fixture;
 use crate::adapters::{BLOCK, CLAUDE, CliRule};
-use crate::backend::{self as b, Cause, Probe};
+use crate::backend::{self as b, Cause, Part, Probe};
 use crate::git::testutil::Sandbox;
 
 struct Run {

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::backend::{Answer, Exit, Mode, Setting, SettingAck, SteerAck, SteerOutcome};
+use crate::backend::{Answer, Exit, Mode, Prompt, Setting, SettingAck, SteerAck, SteerOutcome};
 use crate::error::{Error, Result};
 use crate::proc::{self, GRACE, Proc};
 
@@ -19,8 +19,8 @@ pub(super) enum Input {
     Frame(Value),
     Eof,
     Error(String),
-    Prompt(Value, Option<Mode>),
-    Steer(Value, SteerReply),
+    Prompt(Prompt, Option<Mode>),
+    Steer(Prompt, SteerReply),
     Set(Setting, Option<SettingAck>),
     Cancel,
     StopTask(String),
