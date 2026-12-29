@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::{check_destination, hookless, linked};
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::git::locked;
+use crate::git::locked_common;
 use crate::state::AppState;
 
 /// Renames what is left in the folder of a worktree that is gone, so that a new one fits there.
@@ -42,7 +42,7 @@ pub(crate) fn gone_holder(env: &Env, repo: &Path, branch: &str) -> Result<Option
 /// Makes git forget a worktree whose folder is gone; its branch stays.
 pub(crate) fn forget(state: &AppState, repo: &Path, path: &Path) -> Result<()> {
     let (env, path) = (state.env(), path.to_string_lossy());
-    locked(state, repo, || {
+    locked_common(state, repo, || {
         hookless(&env, repo, &["worktree", "remove", "--", &path])
     })
 }

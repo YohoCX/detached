@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Cred, Kind, Opts, out};
-use crate::git::{locked, worktree};
+use crate::git::{locked_common, worktree};
 use crate::state::AppState;
 
 mod end;
@@ -75,7 +75,7 @@ pub fn finder(
 fn add(core: &AppState, repo: &Path, args: &[&str]) -> Result<()> {
     crate::knowledge::require_writable(core, repo)?;
     let env = core.env();
-    locked(core, repo, || worktree::hookless(&env, repo, args))
+    locked_common(core, repo, || worktree::hookless(&env, repo, args))
 }
 
 fn s(p: &Path) -> String {
@@ -87,7 +87,7 @@ pub fn remove(core: &AppState, repo: &Path, path: &Path) -> Result<()> {
     crate::knowledge::require_writable(core, repo)?;
     let env = core.env();
     let p = s(path);
-    locked(core, repo, || {
+    locked_common(core, repo, || {
         worktree::hookless(&env, repo, &["worktree", "remove", "--force", &p])
     })?;
     _ = fs::remove_dir_all(path);

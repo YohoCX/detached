@@ -184,6 +184,17 @@ impl<'a> View<'a> {
             .map_or(&[], |source| &source.repos)
     }
 
+    pub fn excluded_missing(self, path: &str) -> bool {
+        self.excluded_missing_in(self.scope_id(), path)
+    }
+
+    pub fn excluded_missing_in(self, scope: &ScopeId, path: &str) -> bool {
+        self.sources
+            .0
+            .get(scope)
+            .is_some_and(|source| source.missing_excluded.contains(path))
+    }
+
     pub(crate) fn session_repos_in(self, scope: &ScopeId) -> &'a [RepoInfo] {
         let source = self.sources.0.get(scope);
         source.map_or(&[], |source| &source.session_repos)
@@ -306,6 +317,7 @@ impl<'a> View<'a> {
                 repos: source.repos.clone(),
                 aliases: source.aliases.clone(),
                 sessions: source.sessions.clone(),
+                missing_excluded: source.missing_excluded.clone(),
             },
             source
                 .entities

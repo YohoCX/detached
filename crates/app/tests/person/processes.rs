@@ -535,3 +535,45 @@ everywhere!(
         me.finds_written("check");
     }
 );
+
+everywhere!(
+    a_process_log_opens_at_the_end_and_copies_short_output,
+    |place| {
+        let many = if cfg!(windows) {
+            "for /L %i in (1,1,30) do @echo line-%i"
+        } else {
+            "i=1; while [ $i -le 30 ]; do echo line-$i; i=$((i+1)); done"
+        };
+        let me = &mut Person::at(place, |sb| {
+            let api = common::pushed(sb, "api");
+            for (name, command) in [("short", "echo short-fail-42"), ("many", many)] {
+                let def = Definition {
+                    name: name.into(),
+                    command: command.into(),
+                    ..Default::default()
+                };
+                processes::save(&sb.state, &api, &def).unwrap();
+            }
+        });
+        opens(me);
+        me.press_by("short", "Start");
+        me.sees("Finished");
+        me.sees("short-fail-42");
+        me.press("Copy log");
+        me.has_copied("short-fail-42");
+
+        me.press_by("many", "Start");
+        me.sees("line-30");
+        me.comes_to("newest line is not scrolled into view", |look| {
+            let paints = |line: &str| {
+                look.texts
+                    .iter()
+                    .any(|t| t.visible() && t.text().trim() == line)
+            };
+            paints("line-30") && !paints("line-1")
+        });
+        me.press("Copy log");
+        me.has_copied("line-1");
+        me.has_copied("line-30");
+    }
+);

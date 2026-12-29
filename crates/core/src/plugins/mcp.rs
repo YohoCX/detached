@@ -321,7 +321,8 @@ pub fn list_tools(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<
     fetch_live(state, plugin, &slot, cancel)
 }
 
-/// Resets backoff and lists tools live from `plugin`'s MCP server (for the Settings Test button).
+/// Resets backoff, replaces any running server, and lists tools live from `plugin`'s MCP server
+/// (for the Settings Test button).
 pub fn test(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<ToolInfo>> {
     let slot = state
         .plugin_mcp
@@ -331,13 +332,12 @@ pub fn test(state: &AppState, plugin: &Plugin, cancel: &Cancel) -> Result<Vec<To
         s.crashes = 0;
         s.backoff_until = None;
         s.cached_tools = None;
-        if s.server.as_ref().is_some_and(|srv| !srv.alive()) || s.hash != plugin.hash {
-            s.server.take()
-        } else {
-            None
-        }
+        // Replace any running server; keep an in-flight start shared across callers.
+        s.server.take()
     };
-    drop(dropped);
+    if let Some(old) = dropped {
+        old.stop();
+    }
     fetch_live(state, plugin, &slot, cancel)
         .inspect_err(|_| clear_cache(state, &plugin.scope, &plugin.manifest.id))
 }

@@ -22,6 +22,8 @@ pub(super) struct Summary {
     title: Option<String>,
     model: Option<String>,
     current: Option<EntityId>,
+    newer: bool,
+    renewing: bool,
 }
 
 impl Chat {
@@ -254,6 +256,8 @@ impl Chat {
     }
 
     pub(super) fn summary(&self, cx: &App) -> Summary {
+        let live = self.live(cx);
+        let live = live.as_ref().map(|s| s.read(cx));
         Summary {
             state: self.state(cx),
             busy: self.busy(cx),
@@ -266,6 +270,8 @@ impl Chat {
             title: self.title(cx).map(str::to_owned),
             model: self.works_on(cx).0.map(str::to_owned),
             current: self.current().map(Entity::entity_id),
+            newer: live.is_some_and(|s| s.newer().is_some()),
+            renewing: live.is_some_and(Session::renewing),
         }
     }
 }

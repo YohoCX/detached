@@ -249,20 +249,22 @@ fn change_workspace(core: &AppState, id: String, edit: WorkspaceEdit) -> Result<
             let existing = (!id.is_empty()).then_some(id);
             let first = existing.is_none();
             let (id, repos) = api::add_folder_in(core, existing, path)?;
-            return Ok((first.then_some(id), Some(RepoList::new(repos))));
+            let list = RepoList::for_workspace(core, &id, repos);
+            return Ok((first.then_some(id), Some(list)));
         }
         WorkspaceEdit::AddKnowledgeFolder(path) => {
             let existing = (!id.is_empty()).then_some(id);
             let first = existing.is_none();
             let (id, repos) = api::add_folder_with_mode(core, existing, path, true)?;
-            return Ok((first.then_some(id), Some(RepoList::new(repos))));
+            let list = RepoList::for_workspace(core, &id, repos);
+            return Ok((first.then_some(id), Some(list)));
         }
-        WorkspaceEdit::RemoveFolder(path) => api::remove_folder(core, id, path)?,
-        WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(core, id, path)?,
-        WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(core, id, path)?,
-        WorkspaceEdit::Relocate { from, to } => api::relocate_repo(core, id, from, to)?,
+        WorkspaceEdit::RemoveFolder(path) => api::remove_folder(core, id.clone(), path)?,
+        WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(core, id.clone(), path)?,
+        WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(core, id.clone(), path)?,
+        WorkspaceEdit::Relocate { from, to } => api::relocate_repo(core, id.clone(), from, to)?,
         WorkspaceEdit::SetReadOnly { path, read_only } => {
-            api::set_repo_read_only(core, id, path, read_only)?
+            api::set_repo_read_only(core, id.clone(), path, read_only)?
         }
         WorkspaceEdit::Save { name, from } => {
             return api::save_workspace(core, name, from).map(|id| (Some(id), None));
@@ -272,7 +274,7 @@ fn change_workspace(core: &AppState, id: String, edit: WorkspaceEdit) -> Result<
         }
         WorkspaceEdit::Clone { .. } | WorkspaceEdit::Refresh => unreachable!(),
     };
-    Ok((None, Some(RepoList::new(repos))))
+    Ok((None, Some(RepoList::for_workspace(core, &id, repos))))
 }
 
 fn clone_repo(url: String, parent: String, scope: &ScopeId, cx: &mut App) -> Task<Result<Changed>> {
@@ -286,7 +288,8 @@ fn clone_repo(url: String, parent: String, scope: &ScopeId, cx: &mut App) -> Tas
             CLONE,
             move |core, id, progress| {
                 let (id, repos) = api::clone_repo(core, existing, &url, &parent, id, progress)?;
-                Ok((first.then_some(id), Some(RepoList::new(repos))))
+                let list = RepoList::for_workspace(core, &id, repos);
+                Ok((first.then_some(id), Some(list)))
             },
             cx,
         )

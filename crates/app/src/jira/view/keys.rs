@@ -101,6 +101,7 @@ impl JiraView {
                     if let Some(data) = self.board_data(cx)
                         && let Some(key) = self.visible_selected(&data, cx)
                         && let Some(issue) = data.issues.into_iter().find(|i| i.key == key)
+                        && !issue.web_url.is_empty()
                     {
                         open_in_browser(issue.web_url, cx);
                         cx.stop_propagation();

@@ -562,18 +562,27 @@ fn can_close_half(cx: &App) -> bool {
         || super::current_area(cx).is_some_and(|a| groups(a.read(cx)).len() > 1)
 }
 
+pub(super) fn split_blocked(cx: &App) -> Option<&'static str> {
+    let two = super::current_area(cx).is_some_and(|a| groups(a.read(cx)).len() >= 2);
+    two.then_some("there are two already")
+}
+
 fn menu_items(menu: Menu, node: NodeId, cx: &App) -> Menu {
     let close = item("pane.close", "Close")
         .keys(crate::keymap::keys_for("pane.close", cx))
         .grey((!can_close_half(cx)).then_some("no chat to show instead"))
         .on_click(move |w, cx| close_half(Some(node), w, cx));
     [
-        ("Second tool under this one", "pane.splitDown"),
-        ("Over the whole window", "pane.maximize"),
+        (
+            "Second tool under this one",
+            "pane.splitDown",
+            split_blocked(cx),
+        ),
+        ("Over the whole window", "pane.maximize", None),
     ]
     .into_iter()
-    .fold(menu, |menu, (title, id)| {
-        let act = item(id, title).on_click(move |w, cx| {
+    .fold(menu, |menu, (title, id, blocked)| {
+        let act = item(id, title).grey(blocked).on_click(move |w, cx| {
             click(node, w, cx);
             actions::dispatch(w, cx, id);
         });

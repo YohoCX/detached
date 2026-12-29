@@ -508,3 +508,32 @@ fn opening_in_a_hidden_panel_brings_it_into_sight() {
     me.sees("Hide the panel");
     me.sees("Saved hello");
 }
+
+#[test]
+fn second_tool_under_this_one_is_grey_when_two_halves_exist() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.sizes(1600., 1000.);
+    me.goes_to("api work");
+    me.shows_the_panel();
+    me.press("This half");
+    me.press("Second tool under this one");
+    me.line("dock");
+
+    me.press("This half");
+    me.cannot_as("Second tool under this one", "there are two already");
+    me.key("escape");
+
+    me.press("Add a tool");
+    me.cannot_as("Second tool under this one", "there are two already");
+    me.key("escape");
+
+    me.menu_of("Mission");
+    me.cannot_as("Second tool under this one", "there are two already");
+    me.key("escape");
+
+    me.key("secondary-shift-w");
+    me.press("This half");
+    me.sees("Second tool under this one");
+    let enabled = me.stands_still().called("Second tool under this one");
+    assert!(!enabled.is_empty() && enabled.iter().all(|e| e.disabled() != Some(true)));
+}

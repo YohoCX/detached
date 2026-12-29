@@ -189,9 +189,9 @@ pub fn fetch_mr(
     let refs = [arg(head_ref)?, arg(target_branch)?];
     let sync = crate::git::pull::sync_lock(state, repo)?;
     let _sync = sync.lock().unwrap_or_else(|e| e.into_inner());
+    quiet(state, repo, remote, &refs, true, cancel, progress)?;
+    // FETCH_HEAD lists the fetched refs in command-line order.
     locked(state, repo, || {
-        quiet(state, repo, remote, &refs, true, cancel, progress)?;
-        // FETCH_HEAD lists the fetched refs in command-line order.
         let head = out(&state.env(), repo, &["rev-parse", "FETCH_HEAD"], Kind::Read)?;
         Ok(head.trim().into())
     })
@@ -207,9 +207,9 @@ pub fn fetch_refs(
     cancel: &Cancel,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
-    locked(state, repo, || {
-        quiet(state, repo, remote, refspecs, false, cancel, progress)
-    })
+    let sync = crate::git::pull::sync_lock(state, repo)?;
+    let _sync = sync.lock().unwrap_or_else(|e| e.into_inner());
+    quiet(state, repo, remote, refspecs, false, cancel, progress)
 }
 
 fn quiet(
@@ -386,9 +386,46 @@ mod tests {
                     .try_lock()
                     .is_err()
             );
+            assert!(sb.state.locks.get(&work).try_lock().is_ok());
             drop(release);
             fetching.join().unwrap()
         });
         assert_eq!(fetched, expected);
+
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, release_rx) = (
+            std::sync::Mutex::new(started_tx),
+            std::sync::Mutex::new(release_rx),
+        );
+        std::thread::scope(|s| {
+            let fetching = s.spawn(|| {
+                let held = |_: &str| {
+                    if started_tx.lock().unwrap().send(()).is_ok() {
+                        release_rx.lock().unwrap().recv().ok();
+                    }
+                };
+                fetch_refs(
+                    &sb.state,
+                    &work,
+                    "origin",
+                    &["+refs/heads/mr:refs/kept"],
+                    &Cancel::default(),
+                    &held,
+                )
+                .unwrap();
+            });
+            started.recv().unwrap();
+            assert!(
+                crate::git::pull::sync_lock(&sb.state, &work)
+                    .unwrap()
+                    .try_lock()
+                    .is_err()
+            );
+            assert!(sb.state.locks.get(&work).try_lock().is_ok());
+            drop(release);
+            fetching.join().unwrap();
+        });
+        assert_eq!(sb.git(&work, &["rev-parse", "refs/kept"]), expected);
     }
 }

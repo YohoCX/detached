@@ -7,6 +7,9 @@ use gpui::{App, AsyncApp};
 
 /// How soon a wait sees that the machine slept through it.
 const LOOK: Duration = Duration::from_secs(60);
+pub(crate) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const RETRY_FIRST: Duration = Duration::from_secs(10 * 60);
+pub(crate) const RETRY_LATER: Duration = Duration::from_secs(60 * 60);
 
 /// How far a test moved the clock, in ms.
 #[cfg(test)]
@@ -36,6 +39,29 @@ pub(crate) async fn until(at: u64, cx: &AsyncApp) {
         let step = Duration::from_millis(left).min(LOOK);
         cx.background_executor().timer(step).await;
     }
+}
+
+/// Runs `check` now, daily on success, and after `RETRY_FIRST` then `RETRY_LATER` on failure.
+pub(crate) fn daily(cx: &mut App, mut check: impl FnMut(&mut App) -> gpui::Task<bool> + 'static) {
+    crate::spawn(cx, async move |cx| {
+        let mut failures = 0u32;
+        loop {
+            let wait = if cx.update(&mut check).await {
+                failures = 0;
+                DAY
+            } else {
+                failures = failures.saturating_add(1);
+                if failures == 1 {
+                    RETRY_FIRST
+                } else {
+                    RETRY_LATER
+                }
+            };
+            let at = cx.update(|cx| now(cx).saturating_add(wait.as_millis() as u64));
+            until(at, cx).await;
+        }
+    })
+    .detach();
 }
 
 /// The machine sleeps for `time`.
