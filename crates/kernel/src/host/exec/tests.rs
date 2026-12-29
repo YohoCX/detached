@@ -510,3 +510,84 @@ fn agents_query_returns_readiness_models_and_remaining_limits() {
     assert_eq!(rows[1]["why"], "Not logged in");
     assert_eq!(rows[1]["limits"], json!([]));
 }
+
+#[test]
+fn councils_query_exposes_what_the_verifier_said() {
+    use detached_core::council::record::{Event, State};
+    use detached_core::host::{Class, Finding, Judged, Severity, Verdict};
+
+    let mut state = State::default();
+    let finding = |id: &str| Event::Finding {
+        participant: "bugs".into(),
+        id: id.into(),
+        finding: Finding {
+            severity: Severity::Major,
+            class: Class::Correctness,
+            title: format!("Title {id}"),
+            body: "Original".into(),
+            fix: None,
+            file: "src/lib.rs".into(),
+            line: 10,
+            end_line: None,
+            quote: "q".into(),
+            lenses: vec![],
+        },
+        unverified: None,
+    };
+    state.apply(0, &finding("f1"));
+    state.apply(0, &finding("f2"));
+    state.apply(
+        1,
+        &Event::Verdict {
+            participant: "v1".into(),
+            model: "sonnet".into(),
+            verdict: Verdict {
+                finding: "f1".into(),
+                verdict: Judged::Refined,
+                quote: "q".into(),
+                body: Some("Only when input is negative".into()),
+                same_as: None,
+            },
+            earlier: vec![],
+        },
+    );
+    state.apply(
+        2,
+        &Event::Verdict {
+            participant: "v2".into(),
+            model: "sonnet".into(),
+            verdict: Verdict {
+                finding: "f2".into(),
+                verdict: Judged::Confirmed,
+                quote: "q".into(),
+                body: None,
+                same_as: None,
+            },
+            earlier: vec![],
+        },
+    );
+    let snap = Snap {
+        councils: vec![super::super::council_snap(
+            "r1".into(),
+            "/w/app".into(),
+            "review".into(),
+            &state,
+            None,
+        )],
+        ..Snap::default()
+    };
+    let (out, needs, _) = run(
+        &snap,
+        "{ councils { run findings { id verdict verifier } } }",
+    )
+    .unwrap();
+    assert!(needs.is_empty());
+    assert!(out.get("errors").is_none(), "{out}");
+    assert_eq!(
+        out["data"]["councils"][0]["findings"],
+        json!([
+            {"id": "f1", "verdict": "refined", "verifier": "Only when input is negative"},
+            {"id": "f2", "verdict": "confirmed", "verifier": null},
+        ])
+    );
+}

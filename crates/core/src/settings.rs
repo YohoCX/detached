@@ -482,6 +482,10 @@ impl AppState {
             if !w.folders.contains(&path) {
                 w.folders.push(path.clone());
             }
+            let added = crate::knowledge::norm(Path::new(&path));
+            w.excluded_repos.retain(|ex| {
+                !crate::knowledge::covers(&added, &crate::knowledge::norm(Path::new(ex)))
+            });
             let id = w.id.clone();
             match read_only {
                 true => crate::knowledge::mark(s, id, path),
@@ -500,6 +504,7 @@ impl AppState {
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
             w.folders.retain(|f| *f != path);
+            prune_excluded_under(w, &path);
             crate::knowledge::prune_folder(s, &id, &path);
             Ok(())
         })?;
@@ -507,23 +512,62 @@ impl AppState {
     }
 
     pub fn exclude_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
+        self.in_workspace(&id, |w| {
+            if !w.excluded_repos.contains(&path) {
+                w.excluded_repos.push(path);
+            }
+        })
+    }
+
+    pub fn include_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
+        let target = crate::knowledge::norm(Path::new(&path));
+        self.in_workspace(&id, |w| {
+            w.excluded_repos
+                .retain(|p| *p != path && crate::knowledge::norm(Path::new(p)) != target);
+        })
+    }
+
+    /// Moves a repository's listing and per-repo settings from `from` to `to` in one write.
+    pub fn relocate_repo(&self, id: String, from: String, to: String) -> Result<Vec<RepoInfo>> {
         self.update(|s| {
+            let read_only = crate::knowledge::is_read_only_in(s, &id, Path::new(&from), None);
+            let from_norm = crate::knowledge::norm(Path::new(&from));
+            let to_norm = crate::knowledge::norm(Path::new(&to));
+            let shared = s
+                .workspaces
+                .iter()
+                .any(|w| w.id != id && crate::knowledge::in_workspace(w, &from_norm, None));
             let w = s
                 .workspaces
                 .iter_mut()
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
-            if !w.excluded_repos.contains(&path) {
-                w.excluded_repos.push(path.clone());
+            let added = w.folders.contains(&from);
+            if added {
+                w.folders.retain(|f| *f != from);
+                prune_excluded_under(w, &from);
+            } else if from != to && !w.excluded_repos.contains(&from) {
+                w.excluded_repos.push(from.clone());
             }
-            crate::knowledge::prune_excluded(s, &id, &path);
+            if !w.folders.contains(&to) {
+                w.folders.push(to.clone());
+            }
+            w.excluded_repos.retain(|ex| {
+                !crate::knowledge::covers(&to_norm, &crate::knowledge::norm(Path::new(ex)))
+            });
+            move_key(&mut s.repo_accounts, &from, &to, shared);
+            move_key(&mut s.forge_accounts, &from, &to, shared);
+            move_key(&mut s.mr_remotes, &from, &to, shared);
+            repo_defaults::relocate(s, &id, &from, &to);
+            if added {
+                crate::knowledge::prune_folder(s, &id, &from);
+            }
+            if read_only {
+                crate::knowledge::mark(s, id.clone(), to)?;
+            }
             Ok(())
         })?;
         Ok(self.list_repos(&id))
-    }
-
-    pub fn include_repo(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
-        self.in_workspace(&id, |w| w.excluded_repos.retain(|p| *p != path))
     }
 
     /// A new empty workspace, or workspace `from` renamed when given: its id.
@@ -664,6 +708,33 @@ fn check_block_name(name: &str) -> Result<()> {
         return Err(Error::Other(format!("{name} is not a block")));
     }
     Ok(())
+}
+
+fn prune_excluded_under(w: &mut Workspace, removed: &str) {
+    let remaining: Vec<PathBuf> = w
+        .folders
+        .iter()
+        .map(|f| crate::knowledge::norm(Path::new(f)))
+        .collect();
+    let removed = crate::knowledge::norm(Path::new(removed));
+    w.excluded_repos.retain(|ex| {
+        let ex = crate::knowledge::norm(Path::new(ex));
+        !crate::knowledge::covers(&removed, &ex)
+            || remaining.iter().any(|f| crate::knowledge::covers(f, &ex))
+    });
+}
+
+fn move_key<T: Clone>(map: &mut BTreeMap<String, T>, from: &str, to: &str, keep: bool) {
+    if from == to {
+        return;
+    }
+    let value = match keep {
+        true => map.get(from).cloned(),
+        false => map.remove(from),
+    };
+    if let Some(value) = value {
+        map.entry(to.to_owned()).or_insert(value);
+    }
 }
 
 fn put<T>(map: &mut BTreeMap<String, T>, key: String, value: Option<T>) {

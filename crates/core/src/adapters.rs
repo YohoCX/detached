@@ -1122,11 +1122,8 @@ mod tests {
         let f = Fixture::new();
         let d = data();
         let name = CODEX.adapter().unwrap();
-        let one = f.entry(name, "0.1.0");
-        let two = f.entry(name, "0.2.0");
-        let three = f.entry(name, "0.3.0");
-        let four = f.entry(name, "0.4.0");
-        let five = f.entry(name, "0.5.0");
+        let [one, two, three, four, five] =
+            ["0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0"].map(|v| f.entry(name, v));
         put(d.path(), &one).unwrap();
         let lock_path = d.path().join("adapters").join(format!(".{name}.lock"));
         let path = d.path();

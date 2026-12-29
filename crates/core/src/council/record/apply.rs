@@ -1,5 +1,18 @@
 use super::{Event, Fixing, Found, Idea, Participant, Stage, State, Status};
 
+impl Found {
+    /// What the verifier added to its verdict, when non-empty.
+    pub fn said(&self) -> Option<&str> {
+        self.verdict
+            .as_ref()?
+            .0
+            .body
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
 impl State {
     pub(super) fn apply_participant(&mut self, at: i64, e: &Event) {
         match e {

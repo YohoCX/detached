@@ -13,6 +13,9 @@ use crate::state::AppState;
 use crate::store::{self, Kind, RepoStore, Scope};
 use crate::{claude, plugins, proc, trust};
 
+mod index;
+pub use index::{format_index, selected};
+
 pub const BLOCK: &str = "skills";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAX_SKILL_BYTES: u64 = 8 << 20;
@@ -211,17 +214,18 @@ impl Skills {
                     continue;
                 }
                 // Keep `entry.1` uncanonicalized so `store::read_capped` catches symlinked entries.
-                let checked = store::read_capped(&entry.1, MAX_SKILL_BYTES)
-                    .map(|(files, links)| store::hash(&files, &links));
-                match checked {
-                    Ok(hash) => s.add(
-                        (Source::Plugin, None, Some(plugin.clone())),
-                        entry,
-                        Some(hash),
-                        true,
-                        None,
-                        &config.disabled,
-                    ),
+                match store::read_capped(&entry.1, MAX_SKILL_BYTES) {
+                    Ok((files, links)) => {
+                        let hash = store::hash(&files, &links);
+                        s.add(
+                            (Source::Plugin, None, Some(plugin.clone())),
+                            entry,
+                            Some(hash),
+                            true,
+                            None,
+                            &config.disabled,
+                        );
+                    }
                     Err(e) => s.add(
                         (Source::Plugin, None, Some(plugin.clone())),
                         entry,
@@ -241,11 +245,10 @@ impl Skills {
             true,
             &config.disabled,
         );
-        let agents = home.map(|h| h.join(".agents"));
         s.load_folder(
             Source::Agents,
             None,
-            agents,
+            home.map(|h| h.join(".agents")),
             config.agents,
             true,
             &config.disabled,
@@ -517,13 +520,11 @@ pub fn read_file(skill: &Skill, path: &str) -> Result<Option<String>> {
             Err(e) => return Err(e.into()),
         }
         let meta = fs::metadata(&target)?;
-        if meta.is_dir() {
-            return Ok(None);
-        }
-        if !meta.is_file() {
-            return Err(Error::Other("Items cannot contain special files".into()));
-        }
-        return read_bounded(&target, path).map(Some);
+        return match (meta.is_dir(), meta.is_file()) {
+            (true, _) => Ok(None),
+            (_, false) => Err(Error::Other("Items cannot contain special files".into())),
+            _ => read_bounded(&target, path).map(Some),
+        };
     }
     let (from, files, links) = read_checked(skill)?;
     if let Some(bytes) = files.get(&rel) {
@@ -543,13 +544,11 @@ pub fn read_file(skill: &Skill, path: &str) -> Result<Option<String>> {
             return Err(Error::Other(format!("{path} leaves the skill folder")));
         }
         let meta = fs::metadata(&target)?;
-        if meta.is_dir() {
-            return Ok(None);
-        }
-        if !meta.is_file() {
-            return Err(Error::Other("Items cannot contain special files".into()));
-        }
-        return read_bounded(&target, path).map(Some);
+        return match (meta.is_dir(), meta.is_file()) {
+            (true, _) => Ok(None),
+            (_, false) => Err(Error::Other("Items cannot contain special files".into())),
+            _ => read_bounded(&target, path).map(Some),
+        };
     }
     Ok(None)
 }

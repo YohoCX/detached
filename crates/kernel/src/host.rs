@@ -712,6 +712,7 @@ fn council_snap(
                 .verdict
                 .as_ref()
                 .map(|_| detached_core::council::record::verdict(f)),
+            verifier: f.said().map(String::from),
         });
     let participants = state
         .participants

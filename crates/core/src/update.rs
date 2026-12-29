@@ -303,9 +303,25 @@ pub enum Install {
     AppImage(PathBuf),
     /// By the `.deb`, which only the package manager updates.
     Deb,
+    /// By the `.rpm`, which only the package manager updates.
+    Rpm,
+}
+
+fn packaged_by(dpkg_list: &Path) -> Install {
+    let owned =
+        fs::read_to_string(dpkg_list).is_ok_and(|s| s.lines().any(|l| l == "/usr/bin/detached"));
+    match owned {
+        true => Install::Deb,
+        false => Install::Rpm,
+    }
 }
 
 impl Install {
+    /// Installed by a system package manager, which updates it instead of Detached.
+    pub fn packaged(&self) -> bool {
+        matches!(self, Install::Deb | Install::Rpm)
+    }
+
     /// None when not run from a release package: cargo runs, `make app`, tests.
     pub fn current() -> Option<Install> {
         let exe = env::current_exe().ok()?;
@@ -325,7 +341,8 @@ impl Install {
         let mounted = env::var_os("APPDIR").is_some_and(|d| exe.starts_with(d));
         match env::var_os("APPIMAGE") {
             Some(image) if mounted => Some(Install::AppImage(image.into())),
-            _ => (exe == Path::new("/usr/bin/detached")).then_some(Install::Deb),
+            _ => (exe == Path::new("/usr/bin/detached"))
+                .then(|| packaged_by(Path::new("/var/lib/dpkg/info/detached.list"))),
         }
     }
 
@@ -350,6 +367,7 @@ impl Install {
                 Ok(())
             }
             Install::Deb => Err(Error::Other("the package manager updates a deb".into())),
+            Install::Rpm => Err(Error::Other("the package manager updates an rpm".into())),
         }
     }
 }
@@ -613,6 +631,20 @@ mod tests {
     #[test]
     fn a_cargo_built_binary_is_not_an_install() {
         assert_eq!(Install::current(), None);
+    }
+
+    #[test]
+    fn system_package_is_deb_only_when_dpkg_owns_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("detached.list");
+        assert_eq!(packaged_by(&list), Install::Rpm);
+        assert!(Install::Rpm.packaged());
+        assert!(Install::Deb.packaged());
+        assert!(!Install::Windows.packaged());
+        assert!(!Install::Mac(dir.path().into()).packaged());
+        assert!(!Install::AppImage(dir.path().into()).packaged());
+        fs::write(&list, "/usr/bin/detached\n").unwrap();
+        assert_eq!(packaged_by(&list), Install::Deb);
     }
 
     #[cfg(unix)]

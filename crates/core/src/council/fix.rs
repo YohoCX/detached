@@ -32,11 +32,12 @@ pub fn preview(
     core: &AppState,
     s: &Subject,
     f: &host::Finding,
+    said: Option<&str>,
     at: &str,
     cancel: &Cancel,
 ) -> Result<(Preview, String)> {
     let pv = run::look(core, &run::again(s), cancel)?;
-    let brief = brief::fix(f, &pv.subject.head_sha, at);
+    let brief = brief::fix(f, said, &pv.subject.head_sha, at);
     Ok((pv, brief))
 }
 

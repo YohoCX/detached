@@ -38,12 +38,14 @@ pub fn install(config_dir: &Path) -> io::Result<()> {
 extern "C" fn mark(signal: libc::c_int) {
     // Only async-signal-safe calls are allowed here.
     unsafe {
-        let record = [libc::getpid(), signal];
-        libc::write(
-            MARKER.load(Ordering::Relaxed),
-            record.as_ptr().cast(),
-            size_of_val(&record),
-        );
+        if signal != libc::SIGABRT || !super::ABORTING.load(Ordering::SeqCst) {
+            let record = [libc::getpid(), signal];
+            libc::write(
+                MARKER.load(Ordering::Relaxed),
+                record.as_ptr().cast(),
+                size_of_val(&record),
+            );
+        }
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);
     }
@@ -83,5 +85,69 @@ mod tests {
         assert!(report.contains("coredumpctl info 4321"));
         #[cfg(target_os = "macos")]
         assert!(report.contains("Console › Crash Reports"));
+    }
+
+    #[test]
+    fn abort_after_panic_keeps_the_panic_report_while_a_real_sigabrt_is_still_recorded() {
+        const MODE: &str = "DETACHED_CRASH_TEST_MODE";
+        const DIR: &str = "DETACHED_CRASH_TEST_DIR";
+        if let (Some(mode), Some(dir)) = (std::env::var_os(MODE), std::env::var_os(DIR)) {
+            let zero = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            unsafe { libc::setrlimit(libc::RLIMIT_CORE, &zero) };
+            let dir = std::path::PathBuf::from(dir);
+            let save_dir = dir.clone();
+            std::panic::set_hook(Box::new(move |info| super::super::save(&save_dir, info)));
+            install(&dir).unwrap();
+            match mode.to_string_lossy().as_ref() {
+                "cannot-unwind" => {
+                    fn trigger() {
+                        panic!("real boom");
+                    }
+                    extern "C" fn boom() {
+                        trigger();
+                    }
+                    std::hint::black_box(boom as extern "C" fn())();
+                }
+                "survived-then-abort" => {
+                    let _ = std::thread::spawn(|| panic!("survived")).join();
+                    unsafe { libc::abort() };
+                }
+                other => panic!("unknown mode {other}"),
+            }
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let test = std::thread::current().name().unwrap().to_owned();
+        for (mode, want_panic) in [("cannot-unwind", true), ("survived-then-abort", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(&exe)
+                .args(["--exact", &test])
+                .env(MODE, mode)
+                .env(DIR, dir.path())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(!status.success(), "{mode} should abort");
+            let crashes = dir.path().join("crashes");
+            let pending = fs::read(crashes.join("native-pending")).unwrap();
+            recover(&crashes, &pending).unwrap();
+            let newest = super::super::newest(dir.path()).unwrap();
+            let text = fs::read_to_string(newest).unwrap();
+            if want_panic {
+                assert!(pending.is_empty(), "{mode} wrote native-pending");
+                assert!(text.contains("panic: real boom\n"), "{mode}: {text}");
+                assert!(!text.contains("crashed with signal"), "{mode}: {text}");
+            } else {
+                assert!(!pending.is_empty(), "{mode} missed native-pending");
+                assert!(
+                    text.contains(&format!("signal {}", libc::SIGABRT)),
+                    "{mode}: {text}"
+                );
+            }
+        }
     }
 }

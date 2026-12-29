@@ -734,6 +734,17 @@ pub(crate) fn prune_workspace(settings: &mut Settings, workspace: &str) {
     }
 }
 
+pub(crate) fn relocate(settings: &mut Settings, workspace: &str, from: &str, to: &str) {
+    if from != to
+        && let Some(mut block) = settings.block::<Block>(BLOCK)
+        && let Some(ws) = block.workspaces.get_mut(workspace)
+        && let Some(own) = ws.exceptions.remove(from)
+    {
+        ws.exceptions.entry(to.to_owned()).or_insert(own);
+        put(settings, &block);
+    }
+}
+
 fn put(settings: &mut Settings, block: &Block) {
     if let Ok(block) = serde_json::to_value(block) {
         settings.other.insert(BLOCK.into(), block);

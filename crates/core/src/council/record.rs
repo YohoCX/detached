@@ -655,6 +655,7 @@ impl State {
                 .unwrap_or_default(),
             title: f.finding.title.clone(),
             body: f.finding.body.clone(),
+            said: f.said().unwrap_or_default().into(),
             fix: f.finding.fix.clone().unwrap_or_default(),
             sources,
             verdict: Some(verdict(f)),
@@ -786,13 +787,11 @@ pub fn corroboration(sources: &[&Found]) -> usize {
 pub fn verifier(verifiers: &[String], sources: &[&Found]) -> (String, Option<&'static str>) {
     let used: Vec<String> = sources.iter().map(|f| family(&f.model)).collect();
     let other = verifiers.iter().find(|v| !used.contains(&family(v)));
+    let note = Some("cross-model verification unavailable");
     match (other, verifiers.first()) {
         (Some(v), _) => (v.clone(), None),
-        (None, Some(v)) => (v.clone(), Some("cross-model verification unavailable")),
-        (None, None) => (
-            "default".into(),
-            Some("cross-model verification unavailable"),
-        ),
+        (None, Some(v)) => (v.clone(), note),
+        (None, None) => ("default".into(), note),
     }
 }
 

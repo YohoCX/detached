@@ -82,6 +82,7 @@ pub struct FindingSnap {
     pub title: String,
     pub body: String,
     pub verdict: Option<String>,
+    pub verifier: Option<String>,
 }
 
 pub(super) fn load_disk_councils(snap: &Snap, set: &[Selection<'_>]) -> Vec<CouncilSnap> {

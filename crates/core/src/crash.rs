@@ -17,6 +17,8 @@ use crate::logger;
 const KEEP: usize = 20;
 
 static SAVED: AtomicBool = AtomicBool::new(false);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) static ABORTING: AtomicBool = AtomicBool::new(false);
 
 /// Writes the report of the panic `info`, keeping the newest 20. It never panics and loses the
 /// report on an IO error.
@@ -25,10 +27,14 @@ pub fn save(config_dir: &Path, info: &PanicHookInfo) {
     let message = (payload.downcast_ref::<&str>().copied())
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
     let message = message.unwrap_or("(no message)");
-    // A panic unwinding into GPUI's `extern "C"` frames panics again there, with nothing to tell.
-    if message.starts_with("panic in a function that cannot unwind")
-        && SAVED.load(Ordering::Relaxed)
-    {
+    let aborting = message.starts_with("panic in a function that cannot unwind")
+        || message.starts_with("panic in a destructor during cleanup");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if aborting {
+        ABORTING.store(true, Ordering::SeqCst);
+    }
+    // Unwinding into `extern "C"` frames or a double panic panics again here, with nothing to tell.
+    if aborting && SAVED.load(Ordering::Relaxed) {
         return;
     }
     SAVED.store(true, Ordering::Relaxed);

@@ -421,6 +421,7 @@ impl Call {
                 WorksetQuery::Models | WorksetQuery::Plan(_) | WorksetQuery::Load(_),
             )
             | Self::OpenChat(OpenChat::Tab { .. })
+            | Self::EditWorkspace(WorkspaceEdit::Relocate { .. })
             | Self::OwnCommits { .. } => 1,
             Self::EditSettings(edit) => edit.level(),
             _ => 0,

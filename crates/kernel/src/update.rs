@@ -304,13 +304,13 @@ impl Update {
         )
     }
 
-    /// Downloads and verifies the offered release; a `.deb` never downloads.
+    /// Downloads and verifies the offered release; a system package never downloads.
     pub fn download(&mut self, cx: &mut Context<Self>) {
         let offered = matches!(self.state, State::Offered | State::Failed(_));
         let Some(release) = self.release.clone().filter(|_| offered) else {
             return;
         };
-        if matches!(self.install, None | Some(Install::Deb)) {
+        if self.install.as_ref().is_none_or(Install::packaged) {
             return;
         }
         let cancel = Cancel::default();
@@ -706,12 +706,47 @@ mod tests {
         let (key, sign) = keys();
         let server = Server::start(&sign, "9.9.9", b"p", &sign(b"p"));
         let [_dir, packages] = boot(cx, &server, &key, Install::Deb);
-        update(cx, |u, cx| u.check(cx));
-        wait_for(cx, |s| *s == State::Offered);
-        update(cx, |u, cx| u.download(cx));
-        cx.run_until_parked();
-        assert_eq!(state(cx), State::Offered);
-        assert_eq!(files(&packages), 0);
+        for install in [Install::Deb, Install::Rpm] {
+            update(cx, |u, cx| {
+                u.install = Some(install);
+                u.state = State::Idle;
+                u.release = None;
+                u.check(cx);
+            });
+            wait_for(cx, |s| *s == State::Offered);
+            update(cx, |u, cx| u.download(cx));
+            cx.run_until_parked();
+            assert_eq!(state(cx), State::Offered);
+            assert_eq!(files(&packages), 0);
+        }
+    }
+
+    #[gpui::test]
+    fn an_rpm_host_offers_no_deb_update_and_refuses_install(cx: &mut TestAppContext) {
+        let mut host = cx.new_app();
+        let (key, sign) = keys();
+        let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+        let _host_dirs = boot(&mut host, &server, &key, Install::Rpm);
+        let _client_dir = crate::boot(cx);
+        let fake = FakeInstaller::default();
+        host.update(|cx| serve_host(fake.clone(), cx));
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let remote =
+            host.read(|host| cx.update(|cx| Remote::loopback("home".into(), workspace, host, cx)));
+        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let foreground = cx.foreground_executor().clone();
+        let checked = cx.read(|cx| scope.check_host_update(cx));
+        let (target, status) = foreground.block_test(checked).unwrap();
+        assert_eq!(status.version, "0.3.0");
+        assert_eq!(status.offer, Ok(None));
+        let action = HostAction::Install {
+            version: "9.9.9".into(),
+        };
+        let install = cx.update(|cx| target.confirm(cx, action));
+        let out = foreground.block_test(install);
+        assert!(matches!(out, WriteOutcome::Refused(_)));
+        assert!(fake.events.lock().unwrap().is_empty());
     }
 
     #[gpui::test]

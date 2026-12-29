@@ -38,7 +38,7 @@ Features after milestone 1, newest first.
 | Finer Always rules for Antigravity | Questions now arrive through ACP elicitation forms; `Always` still matches the exact tool call, as ACP `session/request_permission` carries no rule shape. |
 | Per-model effort lists and context breakdown | ACP `configOptions` reports one session-level `thought_level` rather than per-model effort options, and `UsageUpdate` carries no category breakdown (`parts`). |
 | External CLI history, model metadata and remote delete | `crates/acp/src/history.rs` lists only Detached-owned chats (no `agy conversations list`), leaves `Past.model` empty, and `agy acp` has no `session/delete` (`DeletePolicy::KeepExternal`). |
-| Disabling agy's own skills | Detached's skills reach Antigravity sessions, but ACP has no skills override, so skills in `~/.agents/skills` stay on when disabled in Detached. |
+| Disabling agy's and Codex's own skills | Detached's skills reach Antigravity and Codex sessions, but neither has a skills override, so skills in `~/.agents/skills` stay on when disabled in Detached. |
 | Untrusted Council isolation and default verifier/Fixes | Isolate untrusted Antigravity Council participants (separate home/`--settings` sandbox); until then Antigravity is kept out of an untrusted subject, chosen or not. Allow Antigravity as an automatic cross-provider verifier and Fixer. |
 
 ## Plugin system v2

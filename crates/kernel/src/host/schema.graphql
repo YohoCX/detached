@@ -60,7 +60,7 @@ type Council { run: String!  repo: String!  mode: String!  stage: String  partic
                findings: [Finding!]! }
 type Participant { name: String!  role: String!  model: String!  state: String! }
 type Finding { id: ID!  severity: String!  file: String!  line: Int!  title: String!  body: String!
-               verdict: String }
+               verdict: String  verifier: String }
 type Status { changed: Int!  staged: Int!  conflicted: Int!  files(limit: Int): [FileChange!]! }
 type FileChange { path: String!  kind: ChangeKind!  repo: String!  source: ReadSource!  revision: String }
 type MergeRequest {

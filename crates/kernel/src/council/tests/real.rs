@@ -483,6 +483,7 @@ fn an_untrusted_participant_cannot_read_a_fix_s_worktree_or_its_env_copy_made_af
         &f.core,
         &subject,
         &finding,
+        None,
         &subject.head_sha,
         &Default::default(),
     )

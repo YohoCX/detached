@@ -1281,3 +1281,108 @@ fn invalid_utf8_in_codex_output_does_not_end_the_session() {
     assert_eq!(turn(&rx).0, "still alive");
     close(session, &rx);
 }
+
+#[test]
+fn codex_lists_active_detached_skills_in_developer_instructions() {
+    use crate::skills::{PluginSource, Skill, Source};
+
+    let (sb, home, mut spec) = setup();
+    let skill = |name: &str, source: Source, desc: &str, flags: [bool; 2], over| Skill {
+        name: name.into(),
+        source,
+        repo: None,
+        plugin: (source == Source::Plugin).then(|| PluginSource {
+            id: "ext".into(),
+            name: "Ext".into(),
+        }),
+        path: sb.path(&format!("skills/{name}")),
+        description: Some(desc.into()),
+        hash: None,
+        trusted: flags[0],
+        disabled: flags[1],
+        error: None,
+        overridden: over,
+    };
+    let skills = vec![
+        skill(
+            "local-s",
+            Source::Local,
+            "Local workflow",
+            [true, false],
+            None,
+        ),
+        skill(
+            "plug-s",
+            Source::Plugin,
+            "Plugin helper",
+            [true, false],
+            None,
+        ),
+        skill("user-s", Source::User, "User note", [true, false], None),
+        skill("agents-s", Source::Agents, "Native", [true, false], None),
+        skill(
+            "untrusted-s",
+            Source::Project,
+            "Untrusted",
+            [false, false],
+            None,
+        ),
+        skill("disabled-s", Source::Local, "Disabled", [true, true], None),
+        skill(
+            "overridden-s",
+            Source::User,
+            "Fallback",
+            [true, false],
+            Some(Source::Local),
+        ),
+    ];
+
+    spec.skills = skills.clone();
+    assert_eq!(super::developer_instructions(&spec), spec.instructions());
+
+    spec.tools = Some(Arc::new(|_| Value::Null));
+    let (session, rx, _) = open(&sb, &spec, None);
+    close(session, &rx);
+    let start = frames(&home)
+        .into_iter()
+        .rfind(|f| f["method"] == "thread/start")
+        .unwrap();
+    let text = start["params"]["developerInstructions"].as_str().unwrap();
+    assert!(text.contains("detached_read"), "{text}");
+    for want in [
+        "local-s",
+        "Local workflow",
+        "plug-s",
+        "Plugin helper",
+        "user-s",
+        "User note",
+    ] {
+        assert!(text.contains(want), "missing {want} in {text}");
+    }
+    for skip in ["agents-s", "untrusted-s", "disabled-s", "overridden-s"] {
+        assert!(!text.contains(skip), "unexpected {skip} in {text}");
+    }
+
+    spec.session_chat = true;
+    let joined = super::developer_instructions(&spec).unwrap();
+    assert!(joined.starts_with(seam::SESSION_CHAT_INSTRUCTIONS));
+    assert!(joined.contains("local-s"));
+
+    let mut verifier = Spec::new(&CODEX, &spec.repo, Kind::Verifier);
+    verifier.tools = spec.tools.clone();
+    verifier.skills = skills.clone();
+    let text = super::developer_instructions(&verifier).unwrap();
+    for want in ["user-s", "overridden-s"] {
+        assert!(text.contains(want), "missing {want} in {text}");
+    }
+    for skip in ["local-s", "plug-s", "agents-s", "disabled-s"] {
+        assert!(!text.contains(skip), "verifier saw {skip}: {text}");
+    }
+
+    for kind in [Kind::Draft, Kind::Untrusted] {
+        let mut isolated = Spec::new(&CODEX, &spec.repo, kind);
+        isolated.tools = spec.tools.clone();
+        isolated.skills = skills.clone();
+        assert_eq!(super::developer_instructions(&isolated), None);
+    }
+}

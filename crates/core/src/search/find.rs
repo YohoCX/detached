@@ -1,13 +1,14 @@
-//! Find in files: grep-searcher over the working tree, `git grep` at a rev.
+//! Find in files: grep-searcher over the working tree and revision regexes, `git grep -F` for
+//! plain text at a rev.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use grep_matcher::Matcher;
+use grep_matcher::{LineTerminator, Matcher};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
-use ignore::WalkState;
-use ignore::overrides::OverrideBuilder;
+use ignore::overrides::{Override, OverrideBuilder};
+use ignore::{Match, WalkState};
 
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -20,6 +21,8 @@ use crate::types::{FindEvent, FindQuery};
 const CAP: usize = 10_000;
 /// Longer lines (minified code) are cut, so one match can't flood the UI.
 const MAX_LINE: usize = 1000;
+const MAX_BLOB: u64 = 8 << 20;
+const MAX_BATCH: u64 = 16 << 20;
 
 /// Finds for these texts wait after each match until the text leaves the list or the find is
 /// cancelled, so a test sees one mid-way.
@@ -40,6 +43,7 @@ struct Find<'a> {
     text: &'a str,
     query_id: u64,
     matcher: RegexMatcher,
+    over: Override,
     cancel: &'a Cancel,
     emit: &'a (dyn Fn(FindEvent) + Sync),
     count: AtomicUsize,
@@ -98,11 +102,68 @@ impl Sink for Lines<'_> {
     }
 }
 
-fn globs(glob: Option<&str>) -> impl Iterator<Item = &str> {
-    glob.unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
+fn globs(glob: Option<&str>) -> Vec<&str> {
+    let text = glob.unwrap_or_default();
+    let mut out = Vec::new();
+    let (mut start, mut depth) = (0, 0usize);
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                let part = text[start..i].trim();
+                if !part.is_empty() {
+                    out.push(part);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn overrides(root: &Path, masks: &[&str]) -> Result<Override> {
+    let mut over = OverrideBuilder::new(root);
+    for g in masks {
+        over.add(g).map_err(|e| Error::Other(e.to_string()))?;
+    }
+    over.build().map_err(|e| Error::Other(e.to_string()))
+}
+
+fn allows(over: &Override, path: &str) -> bool {
+    if over.is_empty() {
+        return true;
+    }
+    let p = Path::new(path);
+    let mut whitelisted = false;
+    for dir in p.ancestors().skip(1) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        match over.matched(dir, true) {
+            Match::Ignore(_) => return false,
+            Match::Whitelist(_) => whitelisted = true,
+            Match::None => {}
+        }
+    }
+    match over.matched(p, false) {
+        Match::Ignore(_) => false,
+        Match::Whitelist(_) => true,
+        Match::None => whitelisted || over.num_whitelists() == 0,
+    }
+}
+
+fn searcher() -> Searcher {
+    SearcherBuilder::new()
+        .line_number(true)
+        .line_terminator(LineTerminator::crlf())
+        .binary_detection(BinaryDetection::quit(0))
+        .build()
 }
 
 /// Streams matches over `emit`, then one `Done` (or `Error`).
@@ -120,13 +181,17 @@ pub fn find(
             .case_insensitive(!q.case_sensitive)
             .word(q.whole_word)
             .fixed_strings(!q.regex)
-            .line_terminator(Some(b'\n'))
+            .multi_line(true)
+            .crlf(true)
             .build(&q.text)
             .map_err(|e| Error::Other(e.to_string()))?;
+        let masks = globs(q.glob.as_deref());
+        let over = overrides(Path::new(""), &masks)?;
         let find = Find {
             text: &q.text,
             query_id,
             matcher,
+            over,
             cancel,
             emit,
             count: AtomicUsize::new(0),
@@ -136,8 +201,9 @@ pub fn find(
                 break;
             }
             match rev {
-                None => worktree(&find, repo, q.glob.as_deref())?,
-                Some(rev) => at_rev(env, &find, repo, rev, q)?,
+                None => worktree(&find, repo, &masks)?,
+                Some(rev) if q.regex => at_rev_regex(env, &find, repo, rev)?,
+                Some(rev) => at_rev_literal(env, &find, repo, rev, q, &masks)?,
             }
         }
         Ok(find.count.load(Ordering::SeqCst) > CAP)
@@ -158,19 +224,14 @@ pub fn find(
     });
 }
 
-fn worktree(find: &Find, repo: &str, glob: Option<&str>) -> Result<()> {
+fn worktree(find: &Find, repo: &str, masks: &[&str]) -> Result<()> {
     let root = Path::new(repo);
     let mut walk = walker(root);
-    let mut over = OverrideBuilder::new(root);
-    for g in globs(glob) {
-        over.add(g).map_err(|e| Error::Other(e.to_string()))?;
+    if !masks.is_empty() {
+        walk.overrides(overrides(root, masks)?);
     }
-    walk.overrides(over.build().map_err(|e| Error::Other(e.to_string()))?);
     walk.build_parallel().run(|| {
-        let mut searcher = SearcherBuilder::new()
-            .line_number(true)
-            .binary_detection(BinaryDetection::quit(0))
-            .build();
+        let mut searcher = searcher();
         Box::new(move |entry| {
             if find.stopped() {
                 return WalkState::Quit;
@@ -193,10 +254,88 @@ fn worktree(find: &Find, repo: &str, glob: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn at_rev(env: &Env, find: &Find, repo: &str, rev: &str, q: &FindQuery) -> Result<()> {
-    // PCRE, close to the Rust regex syntax the working-tree search uses.
-    let kind = if q.regex { "-P" } else { "-F" };
-    let mut args = vec!["grep", "-n", "-z", "--full-name", "-I", "--no-color", kind];
+fn at_rev_regex(env: &Env, find: &Find, repo: &str, rev: &str) -> Result<()> {
+    let root = Path::new(repo);
+    let opts = || Opts {
+        cancel: Some(find.cancel),
+        ..Default::default()
+    };
+    let args = ["ls-tree", "-r", "-z", "-l", "--full-tree", arg(rev)?, "--"];
+    let raw = run(env, root, &args, Kind::Read, opts())?.ok()?.stdout;
+    let files: Vec<_> = raw
+        .split(|&b| b == 0)
+        .filter(|e| !e.is_empty())
+        .filter_map(|e| {
+            let e = String::from_utf8_lossy(e);
+            let (meta, path) = e.split_once('\t')?;
+            let mut m = meta.split_whitespace();
+            let (mode, _, oid, size) = (m.next()?, m.next()?, m.next()?, m.next()?);
+            let size: u64 = size.parse().ok()?;
+            (matches!(mode, "100644" | "100755") && size <= MAX_BLOB && allows(&find.over, path))
+                .then(|| (oid.to_owned(), path.to_owned(), size))
+        })
+        .collect();
+    let mut searcher = searcher();
+    let mut i = 0;
+    while i < files.len() && !find.stopped() {
+        let mut end = i;
+        let mut bytes = 0u64;
+        while end < files.len() && end - i < 256 && (end == i || bytes + files[end].2 <= MAX_BATCH)
+        {
+            bytes += files[end].2;
+            end += 1;
+        }
+        let batch = &files[i..end];
+        i = end;
+        let input = batch
+            .iter()
+            .map(|(oid, _, _)| format!("{oid}\n"))
+            .collect::<String>()
+            .into_bytes();
+        let out = run(
+            env,
+            root,
+            &["cat-file", "--batch"],
+            Kind::Read,
+            Opts {
+                input: Some(input),
+                ..opts()
+            },
+        )?
+        .ok()?
+        .stdout;
+        let mut rest = out.as_slice();
+        for (_, path, _) in batch {
+            let torn = || Error::Other("git cat-file answered short".into());
+            let nl = rest.iter().position(|&b| b == b'\n').ok_or_else(torn)?;
+            let head = String::from_utf8_lossy(&rest[..nl]);
+            let size: usize = head
+                .rsplit(' ')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(torn)?;
+            let after = rest.get(nl + 1..).ok_or_else(torn)?;
+            let body = after.get(..size).ok_or_else(torn)?;
+            rest = after.get(size.saturating_add(1)..).unwrap_or_default();
+            if find.stopped() {
+                return Ok(());
+            }
+            let sink = Lines { find, repo, path };
+            searcher.search_slice(&find.matcher, body, sink)?;
+        }
+    }
+    Ok(())
+}
+
+fn at_rev_literal(
+    env: &Env,
+    find: &Find,
+    repo: &str,
+    rev: &str,
+    q: &FindQuery,
+    masks: &[&str],
+) -> Result<()> {
+    let mut args = vec!["grep", "-n", "-z", "--full-name", "-I", "--no-color", "-F"];
     if !q.case_sensitive {
         args.push("-i");
     }
@@ -204,12 +343,17 @@ fn at_rev(env: &Env, find: &Find, repo: &str, rev: &str, q: &FindQuery) -> Resul
         args.push("-w");
     }
     args.extend(["-e", &q.text, arg(rev)?, "--"]);
-    let specs: Vec<String> = globs(q.glob.as_deref())
-        .map(|g| {
-            g.strip_prefix('!')
-                .map_or(g.into(), |x| format!(":(exclude){x}"))
-        })
-        .collect();
+    let braced = masks.iter().any(|g| g.contains('{'));
+    let specs: Vec<String> = match braced {
+        true => vec![],
+        false => masks
+            .iter()
+            .map(|g| {
+                g.strip_prefix('!')
+                    .map_or((*g).into(), |x| format!(":(exclude){x}"))
+            })
+            .collect(),
+    };
     args.extend(specs.iter().map(String::as_str));
     let prefix = format!("{rev}:");
     // `<rev>:<path>\0<line>\0<text>`
@@ -220,6 +364,9 @@ fn at_rev(env: &Env, find: &Find, repo: &str, rev: &str, q: &FindQuery) -> Resul
         };
         let name = String::from_utf8_lossy(name);
         let path = name.strip_prefix(&prefix).unwrap_or(&name);
+        if braced && !allows(&find.over, path) {
+            return true;
+        }
         let line = std::str::from_utf8(line)
             .ok()
             .and_then(|n| n.parse().ok())
@@ -479,5 +626,98 @@ mod tests {
         let tree = hits(&r, None, &q);
         assert_eq!(tree.len(), 2);
         assert_eq!(hits(&r, Some("HEAD"), &q), tree);
+    }
+
+    #[test]
+    fn regex_and_brace_globs_match_the_same_in_the_tree_and_at_a_rev() {
+        let r = repo(&[
+            ("src/a.rs", "// head\r\nlet x = 1;\r\n"),
+            ("b.md", "let y = 2;\n"),
+            ("c.txt", "let z = 3;\n"),
+            ("bin.rs", "let b = 0;\0binary\n"),
+        ]);
+        let work = Path::new(&r.path);
+        r.sb.git(work, &["add", "."]);
+        r.sb.git(work, &["commit", "-qm", "seed"]);
+        let trace = r.sb.path("git.trace");
+        r.sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("GIT_TRACE".into(), trace.display().to_string()));
+
+        let checks = [
+            (
+                FindQuery {
+                    regex: true,
+                    ..query(";$")
+                },
+                vec![
+                    at("b.md", 1, &[(9, 10)]),
+                    at("c.txt", 1, &[(9, 10)]),
+                    at("src/a.rs", 2, &[(9, 10)]),
+                ],
+            ),
+            (
+                FindQuery {
+                    regex: true,
+                    ..query("^let")
+                },
+                vec![
+                    at("b.md", 1, &[(0, 3)]),
+                    at("c.txt", 1, &[(0, 3)]),
+                    at("src/a.rs", 2, &[(0, 3)]),
+                ],
+            ),
+            (
+                FindQuery {
+                    glob: Some("*.{rs,md}".into()),
+                    ..query("let")
+                },
+                vec![at("b.md", 1, &[(0, 3)]), at("src/a.rs", 2, &[(0, 3)])],
+            ),
+            (
+                FindQuery {
+                    regex: true,
+                    glob: Some("*.{rs,md}".into()),
+                    ..query("^let")
+                },
+                vec![at("b.md", 1, &[(0, 3)]), at("src/a.rs", 2, &[(0, 3)])],
+            ),
+        ];
+        for (q, want) in checks {
+            let _ = std::fs::remove_file(&trace);
+            assert_eq!(hits(&r, None, &q), want, "tree: {q:?}");
+            assert_eq!(hits(&r, Some("HEAD"), &q), want, "HEAD: {q:?}");
+            if q.regex {
+                let ran = std::fs::read_to_string(&trace).unwrap_or_default();
+                assert!(
+                    !ran.lines()
+                        .any(|l| l.contains("built-in:") && l.contains("grep")),
+                    "regex at HEAD ran git grep: {ran}"
+                );
+            }
+        }
+        let cancel = Cancel::default();
+        let seen = AtomicUsize::new(0);
+        find(
+            &r.sb.state.env(),
+            std::slice::from_ref(&r.path),
+            Some("HEAD"),
+            &FindQuery {
+                regex: true,
+                ..query("^let")
+            },
+            1,
+            &cancel,
+            &|e| {
+                if matches!(e, FindEvent::Match { .. }) {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
     }
 }

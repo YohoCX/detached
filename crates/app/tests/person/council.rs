@@ -645,3 +645,31 @@ fn a_council_beyond_a_lost_line_is_told_as_old() {
     me.has_the_line_again();
     me.sees("Nothing found in this round.");
 }
+
+everywhere!(
+    what_the_verifier_said_is_shown_and_given_to_the_fix,
+    |place| {
+        let (me, _topic) = &mut finds(place);
+        let note = r#""body": "Only when attempt is negative""#;
+        let refined = VERDICT
+            .replace("confirmed", "refined")
+            .replace(r#""same_as": "e1""#, note);
+        role(&me.sb, "verifier", &format!("{refined}; {DONE}"));
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.press("Start");
+        me.sees("major · refined · It never ends");
+        me.sees("Six is too much");
+        me.sees("The verifier");
+        me.sees("Only when attempt is negative");
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.finds_written("Only when attempt is negative");
+        me.press("Cancel");
+        me.press("Wide");
+        me.press("Flow");
+        me.sees("refined: Only when attempt is negative");
+        me.sees_no("Six is too much");
+    }
+);

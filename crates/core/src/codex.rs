@@ -203,6 +203,27 @@ fn start_mode(spec: &Spec) -> Result<Mode> {
     }
 }
 
+fn developer_instructions(spec: &Spec) -> Option<String> {
+    let list = if spec.tools.is_some() {
+        crate::skills::selected(spec)
+    } else {
+        vec![]
+    };
+    let skills = (!list.is_empty()).then(|| {
+        let header = "Detached skills (read one before applying with \
+            detached_read { skills(name: \"<name>\") { body files } }):";
+        crate::skills::format_index(
+            header,
+            list.into_iter()
+                .map(|s| (s.name.as_str(), None, s.description.as_deref())),
+        )
+    });
+    match (spec.instructions(), skills) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (a, b) => a.or(b),
+    }
+}
+
 fn start(
     core: &AppState,
     spec: &Spec,
@@ -278,7 +299,7 @@ fn start(
         params["config"]["shell_environment_policy"] =
             json!({"set": {(crate::git::ALLOW_PROTOCOL): ""}});
     }
-    if let Some(instructions) = spec.instructions() {
+    if let Some(instructions) = developer_instructions(spec) {
         params["developerInstructions"] = json!(instructions);
     }
     let mut dirs = spec.extra_dirs.clone();

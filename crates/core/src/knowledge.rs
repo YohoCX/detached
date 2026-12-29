@@ -27,7 +27,7 @@ pub(crate) fn norm(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn covers(entry: &Path, target: &Path) -> bool {
+pub(crate) fn covers(entry: &Path, target: &Path) -> bool {
     target == entry || target.starts_with(entry)
 }
 
@@ -81,7 +81,11 @@ pub fn is_read_only_in(
     })
 }
 
-fn in_workspace(w: &crate::settings::Workspace, target: &Path, main: Option<&Path>) -> bool {
+pub(crate) fn in_workspace(
+    w: &crate::settings::Workspace,
+    target: &Path,
+    main: Option<&Path>,
+) -> bool {
     let matched = |p: &Path| {
         w.folders.iter().any(|f| covers(&norm(Path::new(f)), p))
             && !w
@@ -145,18 +149,6 @@ pub(crate) fn prune_folder(settings: &mut Settings, workspace: &str, removed: &s
                 let en = norm(Path::new(e));
                 !covers(&target, &en) || remaining.iter().any(|f| covers(f, &en))
             });
-            if entries.is_empty() {
-                map.remove(workspace);
-            }
-        }
-    });
-}
-
-pub(crate) fn prune_excluded(settings: &mut Settings, workspace: &str, excluded: &str) {
-    let target = norm(Path::new(excluded));
-    update_map(settings, |map| {
-        if let Some(entries) = map.get_mut(workspace) {
-            entries.retain(|e| !covers(&target, &norm(Path::new(e))));
             if entries.is_empty() {
                 map.remove(workspace);
             }
@@ -229,13 +221,15 @@ pub fn set_read_only(
                 }
                 if covers(&entry_norm, &target) {
                     // Making one repo writable inside a read-only folder keeps its siblings read-only.
-                    for repo in &repos {
-                        if repo.worktree_of.is_some() {
-                            continue;
-                        }
-                        let rn = norm(Path::new(&repo.path));
-                        if covers(&entry_norm, &rn) && !covers(&target, &rn) {
-                            next.push(repo.path.clone());
+                    let siblings = repos
+                        .iter()
+                        .filter(|r| r.worktree_of.is_none())
+                        .map(|r| r.path.as_str())
+                        .chain(ws.excluded_repos.iter().map(String::as_str));
+                    for sibling in siblings {
+                        let sn = norm(Path::new(sibling));
+                        if covers(&entry_norm, &sn) && !covers(&target, &sn) {
+                            next.push(sibling.to_owned());
                         }
                     }
                 } else {

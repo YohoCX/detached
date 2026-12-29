@@ -398,24 +398,16 @@ fn build_options(
             .chain(gradle)
             .chain(skills_dir.as_ref().map(|d| d.path().to_path_buf()))
             .collect(),
-        instructions: join_instructions(spec.instructions(), skill_text),
+        instructions: match (spec.instructions(), skill_text) {
+            (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+            (a, b) => a.or(b),
+        },
         config: config_of(spec),
         server,
         validate_choices: spec.validate_choices,
         full_by_flag,
     };
     Ok((options, skills_dir))
-}
-
-fn join_instructions(base: Option<String>, extra: Option<String>) -> Option<String> {
-    match (base, extra) {
-        (Some(mut a), Some(b)) => {
-            a.push('\n');
-            a.push_str(&b);
-            Some(a)
-        }
-        (a, b) => a.or(b),
-    }
 }
 
 fn wants_full_flag(spec: &Spec) -> Option<&'static str> {
