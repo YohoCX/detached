@@ -458,14 +458,17 @@ pub fn name_of(id: &str, cx: &App) -> String {
     let worker = kernel::inbox::workers(scope, cx).find(|s| s.read(cx).id.as_deref() == Some(id));
     match worker {
         Some(s) => {
+            if let Some(title) = kernel::session::task_title(cx, s.entity_id()) {
+                return format!("Worker · {}", first_line(&title));
+            }
             let given = Messages::in_scope(scope, cx).and_then(|m| m.saved.dispatches.get(id));
             let items = &s.read(cx).items;
             let task = (given.map(|d| d.brief.as_str()))
                 .or_else(|| items.iter().find_map(kernel::session::Item::asked));
             let mut lines = task.unwrap_or_default().lines().map(str::trim);
-            // A plan step's brief opens with an "Item" heading over the item's text.
+            // A task worker's brief opens with a heading over the task's title.
             let topic = match lines.find(|l| !l.is_empty()) {
-                Some("Item") => lines.find(|l| !l.is_empty()),
+                Some("Item" | "Your task") => lines.find(|l| !l.is_empty()),
                 line => line,
             };
             topic.map_or_else(

@@ -137,6 +137,34 @@ fn what_the_system_installs_is_only_told_of() {
     me.sees("Version 9.9.9 is out");
 }
 
+#[test]
+fn a_renewed_package_tells_the_person_to_restart() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let dir = tempfile::tempdir().unwrap();
+    from(me, &server, key, Install::Deb, &dir);
+    me.opens_settings("General", "Updates");
+    me.press("Check now");
+    me.sees("Detached 9.9.9 is out. The package manager updates it.");
+    me.press("Back");
+    me.sees("Version 9.9.9 is out");
+
+    let display = detached_core::owner::DisplayEnv {
+        version: Some("9.9.9".into()),
+        ..Default::default()
+    };
+    let shown = me.cx.update(|_, cx| detached_app::owner::show(display, cx));
+    me.cx.foreground_executor().block_test(shown).unwrap();
+
+    me.sees("Version 9.9.9 is installed");
+    me.sees("Restart");
+    me.press("Version 9.9.9 is installed");
+    me.sees("Detached 9.9.9 is installed. Restart to use it.");
+    me.sees("Restart now");
+    assert_eq!(me.stands_still().buttons("Open releases page"), 0);
+}
+
 struct Refuses(Arc<Mutex<Vec<String>>>);
 
 impl HostInstaller for Refuses {

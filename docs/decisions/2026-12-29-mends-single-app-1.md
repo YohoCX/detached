@@ -90,6 +90,39 @@ when reopened.
 To look at: remote bases picked now store `refs/remotes/...` and display shortened via `base_pick::short`, while
 previously saved short branch names keep their existing resolution.
 
+## Repository checks show state, logs and Fix it
+
+Failed repository checks had no log or Fix it, running checks stayed stale with active buttons, dirty worktrees hid
+button and reason, and Fix it sent only page 0 of >4 MB CI logs with raw ANSI and no double-click guard.
+
+- Keep `gate_log` on `acceptance::Row`, read via `Call::GateLog` (`gate::owner_log`) in `JobLog`, track `Run.checking`,
+  show the dirty-worktree reason, and surface `At::CheckFailed` with `Fix it`.
+- `acts::fix` pages CI and gate logs with `push_output_tail`, strips ANSI (`core::ansi::strip`), surfaces fetch errors
+  without sending empty prompts, and disables `Fix it` while busy. Rejected changing `gate::Status::Failed` (compat).
+- Rule & test: `gate::status_with_log`, `acts::fix`, `checks::own_check`; `panel::a_repository_check_*`,
+  `panel::fix_it_*`.
+
+To look at: `crates/kernel/src/hooks/forge.rs` still reads only page 0 of failed job logs for hooks; left untouched.
+
+## Last turn picks the latest chat once
+
+Last turn scanned chats in tab order per repository, mixed chats across repos, and fell back to older turns.
+
+- Pick the mission chat whose last turn began last (tie-breaking to the shown chat), stop at no-op, attachment-only and
+  woken turns, then filter per repo or say `The last turn changed no files.`. Rejected per-repo scans and fallback.
+- Rule & test: `last_turn`, `files` in `changes/turn.rs`; `work::last_turn_follows_the_latest_chat_and_empty_turns`.
+
+## Packaged Linux updates report install on handoff
+
+Upgrading a `.deb` or `.rpm` left the running app saying the release is out with no restart path.
+
+- Carry `version` in `DisplayEnv` on `Ask::Show`, record newer packages in `Update::note_installed`, show `is installed`
+  with `Restart` / `Restart now`, and relaunch `/usr/bin/detached` in `Install::start_again`. Rejected inode polling.
+- Rule & test: `Update::note_installed` (`kernel/src/update.rs`), `owner::show`; `updates::a_renewed_package_*`.
+
+To look at: `Detached X is out. The package manager updates it.` stays unchanged because existing unit and UI tests
+assert it verbatim; change both together if the owner wants manual download wording instead.
+
 ## Small ones
 
 - Search Everywhere settings-by-content: keep Settings pages matching `settings::holds` whenever that page is not
@@ -99,3 +132,9 @@ previously saved short branch names keep their existing resolution.
   stay distinct and renames stay selected, and prune gone repo or machine filters in `Archive::sync`
   (`crates/app/src/sessions/archive/missions.rs`,
   `past::history_clears_gone_filters_and_tells_same_named_machines_apart`).
+- Finish every mission: handle 0 archived missions in `done_words` and omit `MAIN` from `Job::Tabs`
+  (`finish.rs`, `finish/plan.rs`; `finish::finish_every_mission_with_none_keeps_main_tabs_and_says_so`).
+- Stuck tasks: add `Try again` (keeping the worktree) and `Leave it for later` on stuck and workerless `Now` tasks
+  (`sessions/mission/tasks.rs`; `tasks::a_stuck_task_can_be_retried_or_left_for_later`).
+- Agents Messages: stamp `Message.at`, pick newest 8 (or 2 per inbox if undated), pass tasks to `display_name`, strip
+  `Your task` in `chat::name_of` (`team/messages.rs`, `chat/tabs.rs`; `panel::agents_messages_keep_the_leads_inbox_*`).

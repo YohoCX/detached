@@ -26,9 +26,25 @@ pub struct Message {
     pub report: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 impl Message {
+    pub fn new(id: String, from: String, text: String) -> Self {
+        Self {
+            id,
+            from,
+            text,
+            reply_to: None,
+            read: false,
+            read_bytes: 0,
+            report: false,
+            worker: None,
+            at: Some(crate::os::now_ms() as i64),
+        }
+    }
+
     /// What its sender said, without the facts `Dispatch::report` puts around the words of a worker.
     pub fn said(&self) -> &str {
         let said = self.worker.as_ref().and_then(|worker| {
@@ -410,6 +426,7 @@ mod tests {
                 outcome: WorkerOutcome::Completed,
                 wake_suppressed: false,
             }),
+            at: None,
         };
         assert_eq!(message.said(), result);
         message.worker = None;
@@ -427,6 +444,7 @@ mod tests {
         let message = &inbox.messages[0];
         assert!(message.read);
         assert_eq!(message.read_bytes, 0);
+        assert_eq!(message.at, None);
     }
 
     #[test]
@@ -451,6 +469,7 @@ mod tests {
                 read_bytes: 0,
                 report: true,
                 worker: None,
+                at: Some(1_700_000_000_000),
             });
         store.save(&saved).unwrap();
 
@@ -476,6 +495,7 @@ mod tests {
                 read_bytes: 4,
                 report: false,
                 worker: None,
+                at: None,
             });
             if i % 10 == 0 {
                 inbox.messages.push(Message {
@@ -487,6 +507,7 @@ mod tests {
                     read_bytes: 0,
                     report: false,
                     worker: None,
+                    at: None,
                 });
             }
         }
