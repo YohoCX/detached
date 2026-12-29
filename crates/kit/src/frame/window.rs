@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{FocusTrapElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, DefiniteLength, Div, Empty, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement, Styled,
@@ -246,7 +246,6 @@ impl RenderOnce for Frame {
                 .inset_0()
                 .flex()
                 .occlude()
-                .track_focus(&focus)
                 .on_key_down(move |e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {
                         cx.stop_propagation();
@@ -267,6 +266,7 @@ impl RenderOnce for Frame {
                         .bg(c.veil())
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| hide(window, cx)),
                 )
+                .focus_trap("menu.trap", &focus)
         });
         column()
             .relative()
@@ -300,8 +300,9 @@ mod tests {
     use gpui_kit::{TestAppContext, VisualTestContext, point, px, size};
 
     use super::*;
+    use crate::controls::button;
     use crate::frame::{Chrome, bar, set_chrome, top_line_center};
-    use crate::stage::stage;
+    use crate::stage::{press, stage};
 
     fn shown(cx: &mut TestAppContext, width: f32) -> (VisualTestContext, Rc<Cell<bool>>) {
         let hidden = Rc::new(Cell::new(false));
@@ -441,6 +442,29 @@ mod tests {
             });
         }
         cx.update(|_, cx| set_chrome(None, cx));
+    }
+
+    #[gpui_kit::test]
+    fn tab_stays_in_the_menu_over_the_page(cx: &mut TestAppContext) {
+        let hidden = Rc::new(Cell::new(0));
+        let hide = hidden.clone();
+        let mut cx = stage(cx, move |_, _| {
+            let hide = hide.clone();
+            let menu = rail().foot(button("in", "In the menu"));
+            frame(bar(), button("under", "Under it")).rail(
+                menu,
+                px(250.),
+                |_, _, _| {},
+                move |_, _| hide.set(hide.get() + 1),
+            )
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        for times in 1..4 {
+            press(&mut cx, &["tab"]);
+            assert!(cx.update(|w, _| w.find("under").focused() != Some(true)));
+            press(&mut cx, &["escape"]);
+            assert_eq!(hidden.get(), times);
+        }
     }
 
     #[gpui_kit::test]

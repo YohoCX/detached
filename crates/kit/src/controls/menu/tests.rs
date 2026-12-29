@@ -561,6 +561,57 @@ fn a_submenu_searches_when_it_has_more_than_its_limit(cx: &mut TestAppContext) {
     assert!(back_at_the_button(&mut cx));
 }
 
+/// A long menu with a short one inside its first line, and a long one inside the second.
+fn found(cx: &mut TestAppContext) -> VisualTestContext {
+    fn long(of: &'static str, menu: Menu) -> Menu {
+        (0..12).fold(menu.search_over(6), |m, n: usize| {
+            m.item(item((of, n), format!("{of}-{n}")))
+        })
+    }
+    let mut cx = stage(cx, |_, _| {
+        menu_button(button("more", "More"), |_| {
+            let few = item("few", "Few").inside(menu().item(item("one", "One")));
+            let many = item("many", "Many").inside(long("inner", menu()));
+            long("line", menu().item(few).item(many))
+        })
+    });
+    click_held(&mut cx, "more");
+    cx
+}
+
+fn types(cx: &mut VisualTestContext, words: &str) {
+    cx.update(|w, cx| w.input(words, cx));
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_goes_into_a_short_menu_and_back_to_the_search(cx: &mut TestAppContext) {
+    let mut cx = found(cx);
+    types(&mut cx, "few");
+    press(&mut cx, &["enter"]);
+    assert!(shown(&mut cx, "one"));
+    press(&mut cx, &["x"]);
+    assert!(shown(&mut cx, "one"), "the search does not hear it");
+    press(&mut cx, &["left"]);
+    assert!(!shown(&mut cx, "one") && shown(&mut cx, "few"));
+    types(&mut cx, "x");
+    assert!(!shown(&mut cx, "few"), "the search hears it again");
+}
+
+#[gpui_kit::test]
+fn a_pointer_that_passes_leaves_the_keyboard_in_the_search(cx: &mut TestAppContext) {
+    let mut cx = found(cx);
+    let has = |cx: &mut VisualTestContext, of: &'static str, n: usize| {
+        cx.update(|w, _| w.try_find((of, n)).is_some())
+    };
+    cx.update(|w, cx| w.hover("many", cx));
+    settle(&mut cx);
+    assert!(has(&mut cx, "inner", 0));
+    types(&mut cx, "line-1");
+    assert!(!shown(&mut cx, "many"), "the first menu is searched");
+    assert!(has(&mut cx, "line", 11) && !has(&mut cx, "line", 2));
+}
+
 #[test]
 fn a_search_keeps_the_groups_of_what_it_finds() {
     let menu = menu()

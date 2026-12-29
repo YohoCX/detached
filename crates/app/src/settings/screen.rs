@@ -299,6 +299,7 @@ impl Render for Screen {
         let vp = window.viewport_size();
         let small = narrow(window);
         let turn = cx.listener(|this, _, _, cx| {
+        self.menu &= small;
             this.menu = !this.menu;
             cx.notify();
         });
