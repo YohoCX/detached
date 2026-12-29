@@ -561,7 +561,7 @@ impl Session {
                         };
                         crate::invalidate::status_in(cx, &s.workspace, repo).detach();
                     }
-                    if s.state == State::Idle && !s.queue.is_empty() {
+                    if s.state == State::Idle && (!s.queue.is_empty() || s.wake_due.is_some()) {
                         s.next_turn(cx);
                     }
                     cx.notify();
