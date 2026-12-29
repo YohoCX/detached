@@ -772,6 +772,42 @@ everywhere!(
     }
 );
 
+everywhere!(only_this_computers_paths_are_shortened_with_home, |place| {
+    let home = std::env::home_dir().unwrap();
+    let folder = home.join(".detached-path-test");
+    let excluded = folder.join("ghost").display().to_string();
+    let folder = folder.display().to_string();
+    let want = if place == Place::OtherMachine {
+        excluded.as_str()
+    } else {
+        "~/.detached-path-test/ghost"
+    };
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let ws = common::mission::workspace(sb);
+        sb.state.add_folder(Some(ws.clone()), folder).unwrap();
+        sb.state.exclude_repo(ws, excluded.clone()).unwrap();
+    });
+    me.sizes(1200., 2000.);
+    me.goes_to("Repositories");
+    me.press("Removed");
+    me.sees("ghost");
+    let look = me.stands_still();
+    assert!(
+        look.texts.iter().any(|t| t.visible() && t.text() == want),
+        "expected {want:?} in Removed{}",
+        look.describe()
+    );
+    me.opens_settings("Repositories", "Workspaces");
+    me.sees("Taken off the list");
+    let look = me.stands_still();
+    assert!(
+        look.texts.iter().any(|t| t.visible() && t.text() == want),
+        "expected {want:?} in Workspaces{}",
+        look.describe()
+    );
+});
+
 #[test]
 fn a_check_stays_in_its_field_until_its_machine_has_it() {
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));

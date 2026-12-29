@@ -25,7 +25,7 @@ pub const CLONE: &str = "Clone";
 /// The folder a clone of `url` gets in `parent`; its operation has it for a repository.
 pub fn clone_path(url: &str, parent: &str) -> String {
     let name = clone::folder_of(url).unwrap_or(url);
-    Path::new(parent).join(name).to_string_lossy().into_owned()
+    detached_core::any_path::join(parent, name)
 }
 
 /// What the commits beyond the default branch are asked of.
@@ -384,6 +384,20 @@ mod tests {
     use super::*;
     use crate::remote::{LinkState, Remote};
     use crate::repo::Repo;
+
+    #[test]
+    fn clone_path_keeps_the_parent_folders_path_syntax() {
+        let url = "https://example.com/org/app.git";
+        for (parent, want) in [
+            ("/work/repos", "/work/repos/app"),
+            ("/", "/app"),
+            (r"C:\work\repos", r"C:\work\repos\app"),
+            (r"C:\", r"C:\app"),
+            (r"\\host\share\repos", r"\\host\share\repos\app"),
+        ] {
+            assert_eq!(clone_path(url, parent), want, "{parent}");
+        }
+    }
 
     #[gpui::test]
     fn an_inactive_host_workspace_can_be_edited_and_checked_out(cx: &mut TestAppContext) {

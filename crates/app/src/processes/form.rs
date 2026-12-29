@@ -321,8 +321,8 @@ impl Processes {
         candidate: &Candidate,
         cx: &mut Context<Self>,
     ) -> (AnyElement, AnyElement) {
-        let cwd = std::path::Path::new(repo).join(&candidate.folder);
-        let folder_text = format!("Working directory · {}", cwd.display());
+        let cwd = detached_core::any_path::join(repo, &candidate.folder);
+        let folder_text = format!("Working directory · {cwd}");
         let script_text = format!("Package script · {}", candidate.script);
         let candidate = candidate.clone();
         let card = column()
