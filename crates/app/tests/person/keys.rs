@@ -2,7 +2,9 @@
 
 use crate::common;
 use crate::common::mission::topic;
+use crate::files::BACK;
 use crate::hand::{Look, Person, Place, everywhere};
+use crate::past;
 
 fn with_keys(keys: &str) -> Person {
     Person::at(Place::Here, |sb| {
@@ -197,3 +199,25 @@ fn a_shortcut_for_council_survives_startup_migration() {
         look.describe()
     );
 }
+
+#[test]
+fn what_lay_over_the_page_gives_the_keyboard_back() {
+    let me = &mut Person::at(Place::Here, |sb| _ = past::mission(sb, "api"));
+    me.goes_to("api work");
+    me.types("one ");
+    me.key("secondary-p");
+    me.key("secondary-,");
+    me.press_tab("General");
+    me.key("escape");
+    me.types("two ");
+    me.key("secondary-shift-f");
+    me.press("Cc");
+    me.key("escape");
+    me.types("three ");
+    me.key("secondary-shift-f");
+    me.key("secondary-p");
+    me.key("escape");
+    me.types("four");
+    me.finds_written("one two three four");
+}
+

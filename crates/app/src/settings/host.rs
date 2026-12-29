@@ -9,6 +9,7 @@ use gpui_kit::{
 use kernel::calls::ScopeId;
 use kernel::own::set_own;
 use kernel::workspace::Workspace;
+use kit::basis::give_back;
 use kit::patterns::Sought;
 
 use super::screen::Screen;
@@ -47,7 +48,7 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                             .flatten()
                     });
                     if let Some(focus) = focus {
-                        focus.focus(window, cx);
+                        give_back(focus, window, cx);
                     }
                     host.close(cx);
                 }
@@ -144,7 +145,7 @@ impl Host {
             window,
             |host: &mut Host, screen, _: &DismissEvent, window, cx| {
                 if let Some(focus) = screen.read(cx).return_focus.clone() {
-                    focus.focus(window, cx);
+                    give_back(focus, window, cx);
                 }
                 host.close(cx);
             },
