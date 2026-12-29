@@ -62,6 +62,7 @@ pub(super) fn fixable(
 pub(super) struct FixCard {
     scope: Scope,
     _fixes: Subscription,
+    _councils: Subscription,
     repo: String,
     task: String,
     round: String,
@@ -93,6 +94,7 @@ impl FixCard {
             rounds: Interest::view(rounds, cx),
             scope,
             _fixes: fixes::observe_runs(cx),
+            _councils: live::observe_runs(cx),
             repo: repo.into(),
             task: task.into(),
             round: round.into(),

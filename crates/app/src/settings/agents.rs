@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
     SharedString, Styled, Task, Window, prelude::FluentBuilder,
 };
-use kernel::agents::{Agents, Edit, Hindrance, Row};
+use kernel::agents::{Agents, Edit, Hindrance, Row, State};
 use kernel::calls::Scope;
 use kernel::chat::Chats;
 use kernel::settings::Settings;
@@ -252,7 +252,6 @@ fn state(r: &Row, a: &Agents, config: &Config) -> (String, Tone) {
     let p = r.provider;
     let version = r.cli.as_ref().and_then(|c| c.version.as_ref());
     match a.hindrance(p, config) {
-        Some(Hindrance::Failed(e)) => (e, Tone::Bad),
         Some(Hindrance::Downloading { received, total }) => {
             let part = p.adapter().unwrap_or_default();
             let done = match total {
@@ -464,9 +463,16 @@ impl Page {
             agent = (self.buttons(r, a, config, cx).into_iter()).fold(agent, Setting::control);
             agent = agent.control(more);
         }
+        let failed = match &r.state {
+            State::Failed(e) if on => Some(e.clone()),
+            _ => None,
+        };
         let console = self.at_work.as_ref().filter(|w| w.agent == id);
         agent
             .control(switch)
+            .when_some(failed, |agent, e| {
+                agent.under(said(at(id, "failed"), e, Tone::Bad))
+            })
             .when_some(console, |agent, w| agent.under(w.console.clone()))
             .when(on && open, |agent| {
                 agent.under(self.details(n, r, a, config, cx))

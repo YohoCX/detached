@@ -234,6 +234,7 @@ impl FixCard {
             live::Phase::Failed(e) => Some(e.clone()),
             _ => None,
         });
+        let paused = council.is_some_and(|p| super::super::finding::paused(p.read(cx)));
         let going =
             check.is_some_and(|c| c.passed.is_none() && failed.is_none() && council.is_some());
         let checking = going || matches!(phase, Some(Phase::Checking));
@@ -249,6 +250,7 @@ impl FixCard {
             (Some(Phase::Working), _) => ("working".to_string(), Tone::Runs),
             (Some(Phase::Making), _) => ("making its worktree".into(), Tone::Runs),
             (Some(Phase::Failed(e)), _) => (e.clone(), Tone::Bad),
+            _ if checking && paused => ("re-check paused".into(), Tone::Waits),
             _ if checking => ("re-check running…".into(), Tone::Runs),
             _ if let Some(e) = &failed => (format!("the re-check could not start: {e}"), Tone::Bad),
             _ if passed => ("re-check passed: fix ready".into(), Tone::Good),
@@ -376,6 +378,11 @@ impl FixCard {
         });
         let live =
             check.and_then(|c| live::find_in(self.scope.id(), cx, &self.repo, &c.task, &c.run));
+        let go = live.as_ref().and_then(|p| {
+            let c = p.read(cx);
+            (super::super::finding::paused(c) && c.offline.is_none())
+                .then(|| super::super::live::go_on("council.fix.resume", p, cx).main())
+        });
         let open = open.filter(|_| check.is_some_and(|c| c.recorded) || live.is_some());
         let scope = self.scope.id().clone();
         let open = open.map(|doc| {
@@ -430,6 +437,7 @@ impl FixCard {
             .children(kept)
             .child(
                 acts()
+                    .children(go)
                     .children(take)
                     .children(again)
                     .children(open)

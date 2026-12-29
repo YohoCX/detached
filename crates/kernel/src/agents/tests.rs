@@ -704,3 +704,88 @@ fn a_failed_catalog_check_retries_in_ten_minutes_across_sleep(cx: &mut TestAppCo
         !a.checking && a.error.is_none() && a.catalog.is_some()
     });
 }
+
+#[gpui::test]
+fn a_failed_download_does_not_block_a_working_agent_and_clears_on_check(cx: &mut TestAppContext) {
+    let dir = crate::boot(cx);
+    let f = Fixture::new();
+    let adapter = CODEX.adapter().unwrap();
+    f.publish(1, &[f.entry(adapter, "0.1.0")]);
+    let cli = dir.path().join("codex");
+    std::fs::write(&cli, "").unwrap();
+    let config = Config {
+        codex: true,
+        codex_acp: true,
+        cli: [(CODEX.id.into(), cli.to_string_lossy().into())].into(),
+        ..Config::default()
+    };
+    cx.read(|cx| crate::core(cx).set_block(BLOCK, &config))
+        .unwrap();
+    let agents = cx.read(Agents::global);
+    let ver = |s: &str| s.parse::<Version>().unwrap();
+    agents.update(cx, |a, _| {
+        a.loaded = true;
+        (a.url, a.key) = ("://bad".into(), f.key.clone());
+        let row = a.row_mut(CODEX.id).unwrap();
+        row.cli = Some(CliInfo {
+            path: cli.clone(),
+            version: Some(ver("0.166.0")),
+            login: LoginStatus::LoggedIn,
+        });
+        row.installed.current = Some(ver("0.1.0"));
+        row.state = State::Failed("download failed".into());
+    });
+
+    // A failed download never hides readiness of a working agent or a missing adapter.
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(a.hindrance(&CODEX, &config), None);
+    });
+    agents.update(cx, |a, _| {
+        a.row_mut(CODEX.id).unwrap().installed.current = None
+    });
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(
+            a.hindrance(&CODEX, &config),
+            Some(Hindrance::NoAdapter(adapter))
+        );
+    });
+
+    // A failed catalog check keeps the error; a scan keeps it while the adapter is still missing.
+    check(cx);
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(
+            a.row(CODEX.id).unwrap().state,
+            State::Failed("download failed".into())
+        );
+    });
+    agents.update(cx, |a, cx| a.load_with(true, cx));
+    wait_until(cx, |cx| !agents.read(cx).loading);
+    cx.read(|cx| {
+        let a = agents.read(cx);
+        assert_eq!(
+            a.row(CODEX.id).unwrap().state,
+            State::Failed("download failed".into())
+        );
+    });
+
+    // A succeeding catalog check clears the stale download error.
+    agents.update(cx, |a, _| a.url = f.url());
+    check(cx);
+    cx.read(|cx| assert_eq!(agents.read(cx).row(CODEX.id).unwrap().state, State::Idle));
+
+    // A scan clears the error when the agent no longer lacks an adapter.
+    agents.update(cx, |a, cx| {
+        a.row_mut(CODEX.id).unwrap().state = State::Failed("old failure".into());
+        let direct = Config {
+            codex_acp: false,
+            ..config.clone()
+        };
+        crate::core(cx).set_block(BLOCK, &direct).unwrap();
+        a.load_with(true, cx);
+    });
+    wait_until(cx, |cx| !agents.read(cx).loading);
+    cx.read(|cx| assert_eq!(agents.read(cx).row(CODEX.id).unwrap().state, State::Idle));
+}

@@ -539,3 +539,39 @@ everywhere!(
         me.sees("Went on with Codex");
     }
 );
+
+#[test]
+fn a_failed_adapter_download_keeps_version_and_login_and_clears_on_check_again() {
+    let me = &mut Person::at(Place::Here, |sb| {
+        common::pushed(sb, "api");
+        common::codex(sb);
+        let codex_cli = detached_core::testutil::codex::fake().display().to_string();
+        sb.state
+            .change_block(BLOCK, |c: &mut Config| {
+                c.cli.insert(CODEX.id.into(), codex_cli);
+            })
+            .unwrap();
+    });
+    let shop = Fixture::new();
+    let (url, key) = (shop.url(), shop.key.clone());
+    me.cx
+        .update(|_, cx| Agents::global(cx).update(cx, |a, _| (a.url, a.key) = (url, key)));
+    let codex = CODEX.adapter().unwrap();
+    let mut fresh = shop.entry(codex, "2.7.0");
+    fresh.published = adapters::today();
+    shop.publish(1, &[fresh]);
+    shop.server
+        .put(&format!("/{codex}-2.7.0.tar.gz"), b"bad".to_vec());
+
+    me.opens_settings("Agents", "Installed agents");
+    me.sees("0.166.0 · Logged in");
+    me.press("Check for updates");
+    me.press("Update");
+    me.sees("wrong size");
+    me.sees("0.166.0 · Logged in");
+
+    me.press_by("Use Codex", "Details");
+    me.press("Check again");
+    me.sees_no("wrong size");
+    me.sees("0.166.0 · Logged in");
+}
