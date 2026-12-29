@@ -64,7 +64,9 @@ everywhere!(a_process_is_defined_run_and_deleted, |place| {
     me.press("Cancel");
     // The list has the keyboard again.
     me.key("enter");
-    me.sees_no("port in use");
+    me.comes_to("the process stayed open", |look| {
+        look.buttons("Delete…") == 0
+    });
     me.key("enter");
     me.press("Delete…");
     me.press("Cancel");

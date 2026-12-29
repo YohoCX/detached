@@ -60,10 +60,12 @@ fn a_notice_waits_for_the_person_and_not_for_a_pointer_that_left() {
         me.cx.update(|_, cx| activity::say(words, failed, cx));
         me.sees(words);
     };
+    let comes = |me: &mut Person| me.cx.update(|w, _| w.activate_window());
+    comes(me);
     says(me, "Pulled 3 of 3", false);
     me.looks_away();
     me.waits(60);
-    me.cx.update(|w, _| w.activate_window());
+    comes(me);
     me.sees("Pulled 3 of 3");
     me.waits(11);
     me.sees_no("Pulled 3 of 3");

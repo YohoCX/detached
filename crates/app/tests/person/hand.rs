@@ -1070,7 +1070,10 @@ impl Person {
     #[track_caller]
     pub fn points_at(&mut self, name: &str) {
         let at = self.until(&format!("{name:?} is not there"), |look| {
-            Some(look.called(name).first()?.bounds().center())
+            let control = look.called(name).first().map(|e| e.bounds());
+            let mut texts = look.texts.iter().filter(|t| t.visible());
+            let words = || texts.find(|t| t.text() == name).map(|t| t.bounds());
+            Some(control.or_else(words)?.center())
         });
         self.cx.update(|w, cx| w.pointer_move(at, None, cx));
         common::settle(&self.cx);
