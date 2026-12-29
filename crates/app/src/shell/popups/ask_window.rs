@@ -6,12 +6,14 @@ use gpui_kit::{
     Subscription, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, size,
 };
 use kernel::waiting::{Kind, Waiting};
+use kernel::workspace::Workspace;
 use kit::basis::{Icon, row, small, tiny};
 use kit::controls::{State, button, icon_button, mark, tip};
 use kit::tokens::{height, space, width};
 
 use super::alerts;
 use crate::chat::{self, AskPicks};
+use crate::remote::Hosts;
 use crate::today::{self, Need, What};
 use crate::util::Chosen;
 
@@ -20,7 +22,7 @@ pub(super) struct AskWindow {
     /// The one on screen: one that comes later does not take its place under the pointer.
     shown: Chosen<String>,
     focus: FocusHandle,
-    _waiting: Subscription,
+    _subs: [Subscription; 3],
 }
 
 pub(super) fn is_ask(need: &Need) -> bool {
@@ -53,15 +55,21 @@ pub(super) fn open(key: String, cx: &mut App) -> gpui_kit::Result<WindowHandle<A
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            let waiting = cx.observe(&Waiting::global(cx), |this: &mut AskWindow, _, cx| {
-                this.picks.retain_waiting(cx);
-                cx.notify();
-            });
+            let waiting = Waiting::global(cx);
+            let hosts = Hosts::global(cx);
+            let subs = [
+                cx.observe(&waiting, |this: &mut AskWindow, _, cx| {
+                    this.picks.retain_waiting(cx);
+                    cx.notify();
+                }),
+                cx.observe(&hosts, |_, _, cx| cx.notify()),
+                Workspace::observe(cx, |_, cx| cx.notify()),
+            ];
             AskWindow {
                 picks: AskPicks::new(focus.clone(), true),
                 shown: Chosen { id: key, at: 0 },
                 focus,
-                _waiting: waiting,
+                _subs: subs,
             }
         })
     })
@@ -77,7 +85,12 @@ impl AskWindow {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "escape" => return window.remove_window(),
+            "escape" => {
+                if self.picks.leave_field(window, cx) {
+                    return cx.notify();
+                }
+                return window.remove_window();
+            }
             "tab" if event.keystroke.modifiers.shift => return window.focus_prev(cx),
             "tab" => return window.focus_next(cx),
             _ => {}
@@ -222,5 +235,56 @@ mod mac {
         })
         .detach();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use gpui_kit::TestAppContext;
+    use kernel::ui_state;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn ask_window_notifies_when_remote_hosts_or_workspace_change(cx: &mut TestAppContext) {
+        let Sandbox { dir, state } = Sandbox::new();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::actions::init(cx);
+            ui_state::init(dir.path(), cx);
+            crate::keymap::bind(&BTreeMap::new(), cx);
+            kernel::init(Arc::new(state), cx);
+            crate::register(cx);
+            crate::appearance::init(cx);
+        });
+        let Ok(window) = cx.update(|cx| open("k".into(), cx)) else {
+            panic!("AskWindow did not open");
+        };
+        let Ok(entity) = cx.update(|cx| window.update(cx, |_, _, cx| cx.entity())) else {
+            panic!("AskWindow entity missing");
+        };
+        let notified = Rc::new(Cell::new(false));
+        let hit = notified.clone();
+        let _sub = cx.update(|cx| cx.observe(&entity, move |_, _| hit.set(true)));
+        cx.update(|cx| {
+            Hosts::global(cx).update(cx, |_, cx| cx.notify());
+        });
+        assert!(notified.get(), "AskWindow did not observe Hosts changes");
+        notified.set(false);
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |_, cx| cx.notify());
+        });
+        assert!(
+            notified.get(),
+            "AskWindow did not observe Workspace changes"
+        );
     }
 }

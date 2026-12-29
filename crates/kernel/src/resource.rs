@@ -163,7 +163,7 @@ pub struct Resource<T> {
     /// changes that come faster than a load would keep any from being shown.
     thrown: bool,
     held: Rc<()>,
-    polling: bool,
+    polling: Option<Task<()>>,
 }
 
 /// Keeps a resource loaded while it lives.
@@ -220,7 +220,7 @@ impl<T: Send + 'static> Resource<T> {
             discard_load: false,
             thrown: false,
             held: Rc::default(),
-            polling: false,
+            polling: None,
         }
     }
 
@@ -372,33 +372,52 @@ impl<T: Send + 'static> Resource<T> {
         }
     }
 
+    /// Updates the resource's polling policy, cancelling or starting the timer as needed.
+    pub fn set_poll(&mut self, poll: Option<(Duration, When<T>)>, cx: &mut Context<Self>) {
+        let same = match (self.policy.poll, poll) {
+            (Some((a, _)), Some((b, _))) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        self.policy.poll = poll;
+        if !same {
+            self.polling = None;
+            self.poll(cx);
+        }
+    }
+
     /// Starts the policy's poll unless it runs; it stops at a tick that finds its conditions gone.
     fn poll(&mut self, cx: &mut Context<Self>) {
-        let Some((every, when)) = self.policy.poll else {
+        let Some((every, _)) = self.policy.poll else {
             return;
         };
-        if self.polling || !self.held() {
+        if self.polling.is_some() || !self.held() {
             return;
         }
-        self.polling = true;
-        crate::spawn_entity(cx, async move |this, cx| {
+        self.polling = Some(crate::spawn_entity(cx, async move |this, cx| {
             loop {
                 cx.background_executor().timer(every).await;
                 let go = this.update(cx, |r, cx| {
-                    r.polling = r.held();
+                    let Some((_, when)) = r.policy.poll else {
+                        r.polling = None;
+                        return false;
+                    };
+                    let go = r.held();
                     let idle = IDLE.max(every * 5);
                     let due = when(r.value.as_ref()) || r.older(idle, cx);
-                    if r.polling && due && r.loading.is_none() && invalidate::visible(cx) {
+                    if go && due && r.loading.is_none() && invalidate::visible(cx) {
                         r.refresh(cx);
                     }
-                    r.polling
+                    if !go {
+                        r.polling = None;
+                    }
+                    go
                 });
                 if !go.unwrap_or(false) {
                     return;
                 }
             }
-        })
-        .detach();
+        }));
     }
 }
 

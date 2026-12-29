@@ -459,6 +459,29 @@ impl Session {
         waiting::ask_added(cx, id.to_owned(), &self.spec.repo, title, question);
     }
 
+    pub(super) fn ask_gone(&mut self, tool_id: &str, cx: &mut Context<Self>) {
+        if tool_id.is_empty() {
+            return;
+        }
+        let mut gone = Vec::new();
+        for item in self.items.iter_mut().rev() {
+            if let Item::Ask {
+                id, tool, answer, ..
+            } = item
+                && *answer == Answer::Waiting
+                && tool.id == tool_id
+            {
+                *answer = Answer::Gone;
+                self.replies.remove(id);
+                gone.push(id.clone());
+            }
+        }
+        if !gone.is_empty() {
+            waiting::asks_removed(cx, gone.iter().map(String::as_str));
+            cx.notify();
+        }
+    }
+
     pub(super) fn drop_replies(&mut self, cx: &mut Context<Self>) {
         if let Some(assembly) = self.assembly.as_ref().filter(|a| a.awaited.is_none())
             && let Some(op) = &assembly.op

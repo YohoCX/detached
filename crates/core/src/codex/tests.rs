@@ -1405,7 +1405,7 @@ fn a_question_asked_twice_has_two_answers() {
     let method = "item/tool/requestUserInput";
     let question = |id: &str| json!({"id": id, "header": "", "question": "Which?", "options": []});
     let params = json!({"questions": [question("q1"), question("q2")]});
-    let ask = super::wire::ask(method, &params, None).unwrap();
+    let ask = super::wire::ask(&json!("q"), method, &params, None).unwrap();
     let asked = ask.questions.into_iter().map(|q| q.question);
     let picked = asked.zip(["A", "B"].map(String::from)).collect();
     assert_eq!(
@@ -1500,4 +1500,30 @@ fn a_codex_below_the_floor_or_blocked_warns_a_chat_and_refuses_a_participant() {
         .unwrap()
         .to_string();
     assert!(e.contains("blocked"), "{e}");
+}
+
+#[test]
+fn server_request_resolved_emits_ask_gone_and_sends_no_response() {
+    let (sb, home, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"resolve-ask".into()).unwrap();
+    let (ask, reply) = until(&rx, |e| match e {
+        Event::Ask(ask, reply) => Some((ask, reply)),
+        _ => None,
+    });
+    std::fs::write(home.join("resolve"), "").unwrap();
+    let gone = until(&rx, |e| match e {
+        Event::AskGone(id) => Some(id),
+        Event::Ended(..) | Event::Closed | Event::Exited(_) => panic!("ended before ask_gone"),
+        _ => None,
+    });
+    assert_eq!(gone, ask.tool.id);
+    drop(reply);
+    std::fs::write(home.join("done"), "").unwrap();
+    assert_eq!(turn(&rx).0, "resolved");
+    close(session, &rx);
+    assert!(
+        !frames(&home).iter().any(|f| f["id"] == "permission"),
+        "sent response for resolved request"
+    );
 }

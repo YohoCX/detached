@@ -554,7 +554,7 @@ impl ChecksTool {
     fn repo(&self, at: usize, repo: &RepoFacts, cx: &Context<Self>) -> Option<Section> {
         let rows = rows("checks", at, &self.facts, cx);
         let runs = repo.last_runs(cx);
-        if rows.is_empty() && runs.is_empty() {
+        if rows.is_empty() && (runs.is_empty() || !repo.jobs_loaded(cx)) {
             return None;
         }
         let head = section(("checks.repo", at), repo.name.clone())

@@ -16,7 +16,7 @@ calls for failed jobs and their logs.
 ## Public API
 
 - `mrs`, `current_mr`, `mr`, `pipelines`, `pipeline_hosts`, `jobs` — named resources keyed by
-  scope, repo and arguments; `loaded_pipelines(cx, repo)` finds the current scope's branch list.
+  scope, repo and arguments; `loaded_pipelines(cx, repo)` and `loaded_jobs` peek without loading.
 - `setup_problem(hosts)` — why MRs cannot load (no MR remote, no forge, no or ambiguous account).
 - `Scope::forge_read` — a `ForgeRead` query; `pipeline_jobs` and `job_log` wrap two of them.
 - `Scope::create_mr`, `edit_forge` (`ForgeEdit`: review, run, pipeline or job action) — writes.
@@ -28,8 +28,9 @@ calls for failed jobs and their logs.
    resolves the forge and account.
 2. Policies: the MR list polls every 60 s, the branch MR every 5 min and on `Fetched`; MR details
    and pipelines poll every 5 s while checking or while a pipeline is pending or running, else
-   every 60 s; jobs reload on refresh or their `On` events (`MrRemote`, `Mrs`, `Pipelines`, `Head`).
-   Reopening a kept MR page refreshes its detail. Polls pause while the window is hidden.
+   every 60 s; `jobs` takes whether its pipeline is active and polls every 5 s while active, else
+   only on refresh. Reopening a kept MR page refreshes its detail. Polls pause while the window is
+   hidden.
 3. A job log polls with the last accepted byte offset, drains pages marked `more`, and resumes
    that offset after a reconnect. GitHub serves the log only after the job ends; steps show meanwhile.
 4. `mr_comparison` asks `NeedsMrFetch`; if objects are missing, `Call::FetchMr` runs a `Fetch !<n>`

@@ -32,6 +32,7 @@ impl Client {
         match (r["subtype"].as_str().unwrap_or_default(), tools) {
             ("can_use_tool", _) => self.ask(rid.clone(), r),
             ("hook_callback", _) if r["input"]["hook_event_name"] == "PreToolUse" => {
+                self.asks.lock().unwrap().insert(rid.to_string(), None);
                 let (me, rid, call) = (self.clone(), rid.clone(), r["input"].clone());
                 thread::spawn(move || me.guarded(rid, &call));
             }
@@ -78,21 +79,51 @@ impl Client {
         }
     }
 
+    /// Drops a pending ask that the CLI withdrew, and tells the session once it was shown.
+    pub(super) fn cancel_ask(&self, v: &Value) {
+        let mut st = self.state.lock().unwrap();
+        let gone = self
+            .asks
+            .lock()
+            .unwrap()
+            .remove(&v["request_id"].to_string())
+            .flatten();
+        if let Some(id) = gone {
+            st.emit(Event::AskGone(id));
+        }
+    }
+
+    fn take_ask(&self, key: &str) -> bool {
+        self.asks.lock().unwrap().remove(key).is_some()
+    }
+
     /// Holds a tool call until the owner allows what in it is on the list.
     fn guarded(self: &Arc<Self>, rid: Value, call: &Value) {
-        let (id, input) = (text(&call["tool_use_id"]), &call["tool_input"]);
+        let key = rid.to_string();
+        let id = call["tool_use_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| text(&rid), String::from);
+        let input = &call["tool_input"];
         let act = Act::read(input, Path::new(&text(&call["cwd"])));
         if let Some(why) = self.guard.as_ref().and_then(|g| g.refuses(&act)) {
-            return self.decide(&rid, "deny", &why);
+            if self.take_ask(&key) {
+                self.decide(&rid, "deny", &why);
+            }
+            return;
         }
         let Some(danger) = self.guard.as_ref().and_then(|g| {
             g.begin(&id, &act);
             g.check(&id, &act)
         }) else {
-            return self.respond(&rid, json!({}));
+            if self.take_ask(&key) {
+                self.respond(&rid, json!({}));
+            }
+            return;
         };
         let (me, guard) = (Arc::downgrade(self), self.guard.clone());
         let ask = Ask::of(tool(&id, &text(&call["tool_name"]), input), danger);
+        let (tool_id, reply_key) = (id.clone(), key.clone());
         let reply = Reply::new(move |answer| {
             let (decision, why) = match answer {
                 Answer::Allow | Answer::Answers(_) => ("allow", "The owner allowed it.".into()),
@@ -100,14 +131,25 @@ impl Client {
                 Answer::Refuse(why) => ("deny", why),
                 Answer::Cancel => ("deny", "The turn was stopped.".into()),
             };
-            if let Some(guard) = guard.filter(|_| decision == "allow") {
-                guard.pass(&id);
-            }
-            if let Some(c) = me.upgrade() {
+            if let Some(c) = me.upgrade()
+                && c.take_ask(&reply_key)
+            {
+                if let Some(guard) = guard.filter(|_| decision == "allow") {
+                    guard.pass(&id);
+                }
                 c.decide(&rid, decision, &why);
             }
         });
-        self.emit(Event::Ask(Box::new(ask), reply));
+        let mut st = self.state.lock().unwrap();
+        let active = self
+            .asks
+            .lock()
+            .unwrap()
+            .get_mut(&key)
+            .map(|slot| *slot = Some(tool_id));
+        if active.is_some() {
+            st.emit(Event::Ask(Box::new(ask), reply));
+        }
     }
 
     fn decide(&self, rid: &Value, decision: &str, why: &str) {
@@ -119,24 +161,26 @@ impl Client {
     }
 
     fn ask(self: &Arc<Self>, rid: Value, r: &Value) {
+        let key = rid.to_string();
         let (name, input) = (text(&r["tool_name"]), r["input"].clone());
         let id = r["tool_use_id"]
             .as_str()
+            .filter(|s| !s.is_empty())
             .map_or_else(|| text(&rid), String::from);
         let questions = match name.as_str() {
             "AskUserQuestion" => list(&input["questions"], question),
             _ => vec![],
         };
-        let (key, always) = always_rule(&name, &input);
+        let (key_rule, always) = always_rule(&name, &input);
         let ask = Ask {
             tool: tool(&id, &name, &input),
-            key,
+            key: key_rule,
             always,
             options: vec![],
             questions,
             danger: None,
         };
-        let me: Weak<Client> = Arc::downgrade(self);
+        let (me, reply_key): (Weak<Client>, _) = (Arc::downgrade(self), key.clone());
         let reply = Reply::new(move |a| {
             let deny = |m: &str| json!({"behavior": "deny", "message": m});
             let answer = match a {
@@ -152,11 +196,15 @@ impl Client {
                     json!({"behavior": "deny", "message": "The turn was stopped.", "interrupt": true})
                 }
             };
-            if let Some(c) = me.upgrade() {
+            if let Some(c) = me.upgrade()
+                && c.take_ask(&reply_key)
+            {
                 c.respond(&rid, answer);
             }
         });
-        self.emit(Event::Ask(Box::new(ask), reply));
+        let mut st = self.state.lock().unwrap();
+        self.asks.lock().unwrap().insert(key, Some(id));
+        st.emit(Event::Ask(Box::new(ask), reply));
     }
 }
 

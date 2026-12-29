@@ -149,7 +149,7 @@ impl JobLog {
     }
 
     /// The job as the list of its pipeline has it.
-    fn known_job(&self, cx: &mut App) -> Option<Job> {
+    fn known_job(&self, cx: &App) -> Option<Job> {
         let Source::Job {
             project,
             pipeline,
@@ -158,8 +158,7 @@ impl JobLog {
         else {
             return None;
         };
-        let scope = self.scope.clone();
-        let jobs = forge::jobs(cx, scope, &self.repo, project, (*pipeline)?);
+        let jobs = forge::loaded_jobs(cx, self.scope.id(), &self.repo, project, (*pipeline)?)?;
         let stages = jobs.read(cx).value.as_ref()?;
         let mut all = stages.iter().flat_map(|stage| &stage.jobs);
         all.find(|job| job.id == *id).cloned()

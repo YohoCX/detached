@@ -1238,3 +1238,112 @@ fn a_late_run_form_does_not_pop_after_leaving_pipelines() {
         look.describe()
     );
 }
+
+everywhere!(
+    running_checks_update_as_jobs_end_and_failed_jobs_recover_on_retry,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let mut topic = common::mission::topic(sb, &["api"]);
+            topic.open_mr(
+                sb,
+                0,
+                142,
+                &[
+                    ("build", Status::Running),
+                    ("lint", Status::Running),
+                    ("test", Status::Running),
+                ],
+            );
+            topic.seed.projects[0].pipelines[0].jobs[1].log = "error: bad lint\n".into();
+            topic.forge.reset(topic.seed.clone());
+            of = Some(topic);
+        });
+        let mut topic = of.unwrap();
+        let jobs_hits = |forge: &Forge| {
+            forge
+                .requests()
+                .into_iter()
+                .filter(|r| r.path.ends_with("/jobs"))
+                .count()
+        };
+        me.goes_to("Retry payments");
+        me.shows_the_panel();
+        me.press_tab("Mission");
+        me.sees("Checks are running, 0 of 3");
+
+        topic.seed.projects[0].pipelines[0].jobs[0].status = Status::Success;
+        topic.forge.reset(topic.seed.clone());
+        me.waits(5);
+        me.sees("Checks are running, 1 of 3");
+
+        topic.seed.projects[0].pipelines[0].jobs[1].status = Status::Failed;
+        topic.forge.reset(topic.seed.clone());
+        me.waits(5);
+        me.sees("lint failed");
+        me.comes_to("Fix it is offered", |look| look.buttons("Fix it") == 1);
+
+        topic.seed.projects[0].pipelines[0].jobs[2].status = Status::Success;
+        topic.seed.projects[0].pipelines[0].status = Status::Failed;
+        topic.forge.reset(topic.seed.clone());
+        me.waits(5);
+        me.comes_to("pipeline end is read", |_| {
+            topic
+                .forge
+                .requests()
+                .iter()
+                .any(|r| r.path.contains("/pipelines") && !r.path.ends_with("/jobs"))
+                && jobs_hits(&topic.forge) > 0
+        });
+        me.stands_still();
+        let ended = jobs_hits(&topic.forge);
+        me.waits(65);
+        me.stands_still();
+        assert_eq!(
+            jobs_hits(&topic.forge),
+            ended,
+            "finished pipeline kept polling jobs"
+        );
+
+        let mut broken = topic.seed.projects[0].pipelines[0].clone();
+        broken.id = 1430;
+        topic.seed.projects[0].pipelines[0] = broken;
+        topic.forge.reset(topic.seed.clone());
+        topic.forge.fail("/pipelines/1430/jobs");
+        me.press("What else can be done");
+        me.press("Look again");
+        me.sees("The checks could not be read");
+        me.comes_to("Try again is offered on the card", |look| {
+            look.buttons("Try again") == 1
+        });
+        assert_eq!(me.stands_still().times("A check failed"), 0);
+
+        me.press("Add a tool");
+        me.press_item("Checks");
+        me.sees("500");
+        me.comes_to("Try again is offered in Checks", |look| {
+            look.buttons("Try again") == 1
+        });
+
+        topic.forge.fail("");
+        me.press_tab("Mission");
+        me.press("Try again");
+        me.sees("lint failed");
+        me.sees_no("The checks could not be read");
+
+        let mut slow = topic.seed.projects[0].pipelines[0].clone();
+        slow.id = 1440;
+        topic.seed.projects[0].pipelines[0] = slow;
+        topic.forge.reset(topic.seed.clone());
+        topic.forge.holds(Some("/pipelines/1440/jobs"));
+        me.press("What else can be done");
+        me.press("Look again");
+        me.sees("A check failed");
+        me.press("Fix it");
+        me.cannot("Fix it");
+        topic.forge.holds(None);
+        me.sees("The check `lint` failed in api");
+        me.sees("error: bad lint");
+        assert_eq!(me.stands_still().times("The check `pipeline` failed"), 0);
+    }
+);

@@ -473,12 +473,18 @@ impl Fix {
     /// Its one turn ended: clean commits go to re-check; a cut-off Fix waits for the person.
     fn watch(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         let s = s.read(cx);
-        let ended = matches!(s.state, session::State::Ended(_))
-            || s.items.iter().any(|i| matches!(i, Item::End { .. }));
+        let has_end = s.items.iter().any(|i| matches!(i, Item::End { .. }));
+        let prompt_failed = !has_end && s.state == session::State::Idle && !s.busy();
+        let ended = matches!(s.state, session::State::Ended(_)) || has_end || prompt_failed;
         if self.phase != Phase::Working || !ended {
             return;
         }
-        let reason = s.end_reason();
+        let reason = s.end_reason().or_else(|| {
+            prompt_failed.then(|| {
+                s.failure_reason()
+                    .unwrap_or_else(|| "The prompt did not reach the agent.".into())
+            })
+        });
         let said = s.items.iter().rev().find_map(|i| match i {
             Item::Text(t) if !t.trim().is_empty() => Some(t.trim().to_owned()),
             _ => None,

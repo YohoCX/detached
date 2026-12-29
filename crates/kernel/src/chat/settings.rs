@@ -78,11 +78,13 @@ impl Chat {
     }
 
     pub fn commands(&self, cx: &App) -> Option<Vec<SlashCommand>> {
-        let session = self.session_of_agent(cx);
-        if let Some(commands) = session.and_then(|s| s.commands.as_ref()) {
+        if let Some(commands) = self.session_of_agent(cx).and_then(|s| s.commands.as_ref()) {
             return Some(commands.clone());
         }
-        let agent = self.agent().id;
+        self.commands_for(self.agent().id, cx)
+    }
+
+    pub(super) fn commands_for(&self, agent: &str, cx: &App) -> Option<Vec<SlashCommand>> {
         let preset = |settings| {
             let choices = Preset::read(settings).providers.remove(agent)?;
             choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
