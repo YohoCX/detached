@@ -252,18 +252,18 @@ pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
             catalog.serial, last.serial
         )));
     }
-    verify::save_catalog(data, key, &json, &signature)?;
+    verify::save(&data.join("adapters"), key, &json, &signature)?;
     Ok(catalog)
 }
 
 /// The last catalog `fetch` accepted, once its signature holds.
 pub fn stored(data: &Path) -> Option<Catalog> {
-    verify::stored(data)
+    verify::stored(&data.join("adapters"), CATALOG_KEY)
 }
 
 /// The stored catalog once its signature by `key` holds.
 pub fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
-    verify::stored_with_key(data, key)
+    verify::stored_with_key(&data.join("adapters"), key)
 }
 
 /// The version in use and the one kept for rollback.
@@ -1119,8 +1119,11 @@ mod tests {
         let f = Fixture::new();
         let d = data();
         let name = CODEX.adapter().unwrap();
-        let [one, two, three, four, five] =
-            ["0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0"].map(|x| f.entry(name, x));
+        let one = f.entry(name, "0.1.0");
+        let two = f.entry(name, "0.2.0");
+        let three = f.entry(name, "0.3.0");
+        let four = f.entry(name, "0.4.0");
+        let five = f.entry(name, "0.5.0");
         put(d.path(), &one).unwrap();
         let lock_path = d.path().join("adapters").join(format!(".{name}.lock"));
         let path = d.path();

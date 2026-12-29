@@ -6,7 +6,7 @@ use semver::Version;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{CATALOG_KEY, Catalog, Installed};
+use super::Installed;
 use crate::error::{Error, Result};
 use crate::update;
 
@@ -38,12 +38,8 @@ mod test_keys {
     }
 }
 
-pub(crate) fn save_signed_catalog(
-    dir: &Path,
-    key: &str,
-    json: &[u8],
-    signature: &[u8],
-) -> Result<()> {
+/// Keeps a catalog and its signature in `dir`.
+pub(crate) fn save(dir: &Path, key: &str, json: &[u8], signature: &[u8]) -> Result<()> {
     fs::create_dir_all(dir)?;
     let _lock = crate::store::file_lock(&dir.join(".catalog.lock"))?;
     crate::store::atomic(&dir.join("catalog.json.minisig"), signature)?;
@@ -55,23 +51,17 @@ pub(crate) fn save_signed_catalog(
     Ok(())
 }
 
-pub(crate) fn stored_signed_catalog<T: DeserializeOwned>(
-    dir: &Path,
-    default_key: &str,
-) -> Option<T> {
+pub(crate) fn stored<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
     #[cfg(any(test, feature = "testutil"))]
     {
-        let key = test_keys::get(dir).unwrap_or_else(|| default_key.to_owned());
-        stored_signed_catalog_with_key(dir, &key)
+        let key = test_keys::get(dir).unwrap_or_else(|| key.to_owned());
+        stored_with_key(dir, &key)
     }
     #[cfg(not(any(test, feature = "testutil")))]
-    stored_signed_catalog_with_key(dir, default_key)
+    stored_with_key(dir, key)
 }
 
-pub(crate) fn stored_signed_catalog_with_key<T: DeserializeOwned>(
-    dir: &Path,
-    key: &str,
-) -> Option<T> {
+pub(crate) fn stored_with_key<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
     if key.is_empty() {
         return None;
     }
@@ -83,18 +73,6 @@ pub(crate) fn stored_signed_catalog_with_key<T: DeserializeOwned>(
     let sig = fs::read(dir.join("catalog.json.minisig")).ok()?;
     update::verify(&json, &String::from_utf8_lossy(&sig), key).ok()?;
     serde_json::from_slice(&json).ok()
-}
-
-pub(super) fn save_catalog(data: &Path, key: &str, json: &[u8], signature: &[u8]) -> Result<()> {
-    save_signed_catalog(&data.join("adapters"), key, json, signature)
-}
-
-pub(super) fn stored(data: &Path) -> Option<Catalog> {
-    stored_signed_catalog(&data.join("adapters"), CATALOG_KEY)
-}
-
-pub(super) fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
-    stored_signed_catalog_with_key(&data.join("adapters"), key)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

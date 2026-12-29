@@ -11,7 +11,7 @@ pub use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use super::{Binary, MAX, Plugin, Scope};
-use crate::adapters;
+use crate::adapters::{self, verify};
 use crate::error::{Error, Result};
 use crate::hash::Sha256;
 use crate::state::{AppState, Cancel};
@@ -102,18 +102,18 @@ pub fn fetch(url: &str, key: &str, data: &Path) -> Result<Catalog> {
             catalog.serial, last.serial
         )));
     }
-    adapters::verify::save_signed_catalog(&data.join("plugins"), key, &json, &signature)?;
+    verify::save(&data.join("plugins"), key, &json, &signature)?;
     Ok(catalog)
 }
 
 /// The last catalog `fetch` accepted, once its signature holds.
 pub fn stored(data: &Path) -> Option<Catalog> {
-    adapters::verify::stored_signed_catalog(&data.join("plugins"), CATALOG_KEY)
+    verify::stored(&data.join("plugins"), CATALOG_KEY)
 }
 
 /// The stored catalog once its signature by `key` holds.
 pub fn stored_with_key(data: &Path, key: &str) -> Option<Catalog> {
-    adapters::verify::stored_signed_catalog_with_key(&data.join("plugins"), key)
+    verify::stored_with_key(&data.join("plugins"), key)
 }
 
 /// A catalog archive downloaded, verified and unpacked into a temp dir.
