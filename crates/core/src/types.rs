@@ -559,6 +559,12 @@ pub struct MergeRequest {
 }
 
 impl MergeRequest {
+    /// `!N` on GitLab, `#N` on GitHub.
+    pub fn label(&self) -> String {
+        let gitlab = matches!(self.provider, Provider::Gitlab | Provider::GitlabSelfHosted);
+        format!("{}{}", if gitlab { '!' } else { '#' }, self.number)
+    }
+
     /// How it is merged until somebody picks: squashed when it asks for that and may be.
     pub fn method(&self) -> MergeMethod {
         match self.squash && self.merge_methods.contains(&MergeMethod::Squash) {
@@ -709,6 +715,9 @@ pub struct NewMr {
     pub target_branch: String,
     /// The last commit's subject.
     pub title: String,
+    /// The request that is open for the branch already, as its server writes its number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

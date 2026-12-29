@@ -11,8 +11,8 @@ use std::time::Duration;
 use detached_core::error::{Error, Result};
 use detached_core::plugins::files::{ColorKind, ProblemLevel, ReadResult, RunResult, Taker};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, Global, IntoElement, Pixels,
-    SharedString, Subscription, Task, Window,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, EventEmitter, Global,
+    IntoElement, Pixels, SharedString, Subscription, Task, Window,
 };
 use kernel::calls::Scope;
 use kernel::plugins::files::Opened;
@@ -409,7 +409,7 @@ impl PluginFile {
         };
         match line {
             Some(line) => self.run_line(line, by, window, cx),
-            None => self.run(None, cx),
+            None => self.run(None, Some((by, window.window_handle())), cx),
         }
     }
 
@@ -420,7 +420,7 @@ impl PluginFile {
 
     fn run_known(&mut self, line: u32, cx: &mut Context<Self>) {
         if let Some(mark) = MarkId::at(&self.marks(), line) {
-            self.run(Some(mark), cx);
+            self.run(Some(mark), None, cx);
         }
     }
 
@@ -429,8 +429,13 @@ impl PluginFile {
     }
 
     /// Runs `mark`, or the one at or above the caret. One that runs goes on: what it sends is not
-    /// sent twice.
-    fn run(&mut self, mark: Option<MarkId>, cx: &mut Context<Self>) {
+    /// sent twice. `asks` is where to ask for what the text lacks once it is read.
+    fn run(
+        &mut self,
+        mark: Option<MarkId>,
+        asks: Option<(Bounds<Pixels>, AnyWindowHandle)>,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(file), Some(plugin)) = (self.file.clone(), self.chosen.clone()) else {
             return;
         };
@@ -456,6 +461,7 @@ impl PluginFile {
             mark,
             environment: self.selected_env.clone(),
             read: self.fresh.then(|| self.read.clone()),
+            asks,
         };
         let pane = self.pane.downgrade();
         self.run_task = cx.spawn(async move |this, cx| {

@@ -2,9 +2,9 @@
 
 use std::fs;
 
-use detached_core::api;
 use detached_core::git::worktree::RECIPE;
 use detached_core::store::{Kind, RepoStore};
+use detached_core::{api, sessions};
 use detached_forge_fake::Status;
 use kernel::calls::EditSession;
 use kernel::workspace::Workspace;
@@ -453,4 +453,61 @@ everywhere!(a_finish_names_what_goes_with_the_worktree, |place| {
     me.press("Finish");
     me.sees("With the worktrees go api: 2 ignored paths (.env, run.log).");
     me.comes_to("the worktree stays", |_| !of.as_ref().unwrap().exists());
+});
+
+everywhere!(
+    what_is_written_after_the_card_outlives_a_forced_finish,
+    |place| {
+        let mut of = None;
+        let me = &mut Person::at(place, |sb| {
+            let topic = topic(sb, &["api", "web"]);
+            fs::write(topic.trees[0].join("draft.md"), "Not needed\n").unwrap();
+            of = Some(topic);
+        });
+        let topic = of.unwrap();
+        me.press("Retry payments");
+        me.sees("What should we work on");
+        me.says("Finish\nfake: act {\"action\": \"finish\", \"args\": {\"result\": \"Done\", \"force\": true}}; say Tried");
+        me.sees("files will be discarded");
+        let late = topic.trees[1].join("late.md");
+        fs::write(&late, "Written while the card waited\n").unwrap();
+        me.press("Allow once");
+        me.hears("Tried");
+        assert!(late.exists());
+        me.sees("2 repos");
+        me.says("Again\nfake: act {\"action\": \"finish\", \"args\": {\"result\": \"Done\", \"force\": true}}");
+        me.sees("files will be discarded");
+        me.press("Allow once");
+        me.sees("Nothing needs you");
+        assert!(!late.exists());
+    }
+);
+
+everywhere!(finish_names_what_came_into_the_mission_meanwhile, |place| {
+    let mut of = None;
+    let me = &mut Person::at(place, |sb| {
+        let topic = topic(sb, &["api", "web"]);
+        let (ws, id) = (&topic.ws, &topic.set.id);
+        let [api, web] = [0, 1].map(|at| topic.trees[at].clone());
+        let web_repo = &topic.set.members[1].repo;
+        sessions::drop_member(&sb.state, ws, id, web_repo).unwrap();
+        fs::write(api.join("a.md"), "Kept\n").unwrap();
+        fs::write(web.join("a.md"), "Kept\n").unwrap();
+        fs::write(web.join("b.md"), "Kept\n").unwrap();
+        of = Some(topic);
+    });
+    let topic = of.unwrap();
+    me.menu_of("Retry payments");
+    me.press("Finish…");
+    me.sees("1 file not committed");
+    me.sees_no("2 files not committed");
+    let tree = topic.trees[1].display().to_string();
+    me.another_saves(|core| {
+        sessions::add_existing(core, &topic.ws, &topic.set.id, &tree).unwrap();
+    });
+    match place {
+        Place::OtherMachine => me.over_there(Person::comes_back),
+        _ => me.comes_back(),
+    }
+    me.sees("2 files not committed");
 });

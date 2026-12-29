@@ -101,8 +101,8 @@ impl Sheet {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
         let workspace = w.name(cx).unwrap_or(&scope.id().workspace).to_owned();
-        let missions = plan::missions(scope.id(), &target, cx).into_iter();
-        let missions: Vec<_> = missions.cloned().collect();
+        let missions = plan::missions(scope.id(), &target, cx);
+        let missions = missions.into_iter().cloned().collect();
         let words = FIELDS.map(|label| cx.new(|cx| FieldState::new(window, cx).placeholder(label)));
         let _typed = std::array::from_fn(|i| {
             cx.subscribe(&words[i], move |sheet: &mut Self, field, e, cx| {
@@ -114,7 +114,7 @@ impl Sheet {
             })
         });
         let mut sheet = Self {
-            stock: Stock::new(&scope, &missions, cx),
+            stock: Stock::new(&scope, missions, cx),
             unseen: vec![],
             kept: BTreeSet::new(),
             scope,
@@ -140,7 +140,7 @@ impl Sheet {
                 });
             }),
             _workspace: Workspace::observe(cx, |sheet: &mut Sheet, cx| {
-                sheet.stock.follow(&sheet.scope, cx);
+                sheet.follow(cx);
                 sheet.landed(cx);
             }),
             _typed,
@@ -148,6 +148,16 @@ impl Sheet {
         sheet.read(window, cx);
         sheet.fill(window, cx);
         sheet
+    }
+
+    /// Takes what came into the missions or left them; a finish that runs changes them itself.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let missions = plan::missions(self.scope.id(), &self.target, cx);
+        if self.busy || missions.iter().copied().eq(&self.stock.missions) {
+            return self.stock.follow(&self.scope, cx);
+        }
+        let missions = missions.into_iter().cloned().collect();
+        self.stock = Stock::new(&self.scope, missions, cx);
     }
 
     /// Where the words typed here wait until a finish took them.
@@ -325,6 +335,7 @@ impl Sheet {
                         sheet.kept = kept;
                         sheet.error = Some(e.to_string());
                         sheet.show(cx);
+                        sheet.follow(cx);
                     }
                 }
                 cx.notify();

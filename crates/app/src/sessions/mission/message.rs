@@ -1,10 +1,12 @@
 //! The sheet with the messages written for the staged files.
 
-use gpui_kit::{AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement, Window, div};
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement, SharedString, Window, div,
+};
 use kernel::workset::acceptance::{self, Draft};
 use kernel::workspace::Workspace;
 use kit::basis::{code, column, small};
-use kit::controls::button;
+use kit::controls::{Button, button};
 use kit::patterns::{Sheet, empty, sheet};
 
 use super::Mission;
@@ -43,7 +45,8 @@ impl Mission {
         let w = Workspace::get(cx);
         let run = acceptance::peek(cx, w.scope().id(), w.session_id());
         let mut bodies: Vec<AnyElement> = Vec::new();
-        for repo in &self.facts.read(cx).repos {
+        let facts = self.facts.read(cx);
+        for repo in &facts.repos {
             let Some(draft) = run.and_then(|run| run.drafts.get(&repo.path)) else {
                 continue;
             };
@@ -63,18 +66,18 @@ impl Mission {
                         .child(div().child(stop))
                 }
                 Draft::Ready(message) => {
+                    let staged = facts.row(&repo.path, cx).map(|row| &row.staged);
+                    let is_other = staged.is_some_and(|now| {
+                        now.as_ref().ok().and_then(Option::as_ref) != Some(&message.staged)
+                    });
                     let words = message.text.clone();
-                    let copy =
-                        button("message.copy", "Copy").on_click(move |_, _, cx: &mut App| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
-                        });
-                    let old = message
-                        .stale
-                        .then(|| small("The staged files have changed since.").dim());
+                    let end = match message.stale || is_other {
+                        true => div().child(small("The staged files have changed since.").dim()),
+                        false => div().child(copies(&repo.path, words)),
+                    };
                     column()
                         .child(code(message.text.clone()).wraps())
-                        .children(old)
-                        .child(div().child(copy))
+                        .child(end)
                 }
             };
             let named = column()
@@ -97,4 +100,11 @@ impl Mission {
             .children(bodies)
             .act(button("message.again", "Write again").on_click(again))
     }
+}
+
+fn copies(repo: &str, words: String) -> Button {
+    let id = SharedString::from(format!("message.copy.{repo}"));
+    button(id, "Copy").on_click(move |_, _, cx: &mut App| {
+        cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+    })
 }

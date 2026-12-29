@@ -39,6 +39,7 @@ struct Checkout {
 /// The checkouts of the missions and how their work stands.
 #[derive(Default)]
 pub(super) struct Stock {
+    pub missions: Vec<Workset>,
     checkouts: Vec<Checkout>,
     rows: Vec<Interest<Vec<Row>>>,
 }
@@ -54,9 +55,9 @@ fn status<'a>(scope: &Scope, path: &str, cx: &'a App) -> Option<&'a Status> {
 }
 
 impl Stock {
-    pub fn new(scope: &Scope, sets: &[Workset], cx: &mut Context<Sheet>) -> Self {
+    pub fn new(scope: &Scope, missions: Vec<Workset>, cx: &mut Context<Sheet>) -> Self {
         let mut stock = Self::default();
-        for set in sets.iter().filter(|set| !set.members.is_empty()) {
+        for set in missions.iter().filter(|set| !set.members.is_empty()) {
             let rows = acceptance::preview(cx, scope.clone(), set);
             stock
                 .rows
@@ -74,6 +75,7 @@ impl Stock {
                 });
             }
         }
+        stock.missions = missions;
         stock.follow(scope, cx);
         stock
     }

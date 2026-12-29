@@ -345,6 +345,42 @@ everywhere!(chats_of_no_mission_go_on_as_one_or_go_for_good, |place| {
     me.finds_written("conversation");
 });
 
+/// The file `name` somewhere under `folder`.
+fn under(folder: &Path, name: &str) -> Option<PathBuf> {
+    let mut all = fs::read_dir(folder).ok()?.map(|e| e.unwrap().path());
+    all.find_map(|at| match at.file_name()?.to_str()? == name {
+        true => Some(at),
+        false => under(&at, name),
+    })
+}
+
+#[test]
+fn a_chat_with_a_name_no_mission_takes_goes_on_with_its_pictures() {
+    let mut file = PathBuf::new();
+    let me = &mut Person::at(Place::Here, |sb| {
+        let codex = ("CODEX_HOME".into(), sb.path("codex").display().to_string());
+        sb.state.env.write().unwrap().vars.push(codex);
+        let api = common::pushed(sb, "api");
+        mission(sb, "docs");
+        let id = said(sb, 1, &api, "All repositories");
+        file = sb.path(&format!("codex/archived_sessions/{}", rollout(&id)));
+    });
+    let url = "data:image/png;base64,AA==";
+    let row = json!({"type": "event_msg", "payload": {"type": "user_message", "message": "Look", "images": [url]}});
+    let kept = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{kept}{row}\n")).unwrap();
+    me.goes_to("History");
+    me.press_by("Repository", "More");
+    me.press("Chats without a mission");
+    me.press("All repositories");
+    me.press("Go on in a new mission");
+    me.sees("What should we work on?");
+    me.finds_written("conversation");
+    let earlier = under(&me.sb.state.data_dir, "earlier-chat.md").unwrap();
+    let earlier = fs::read_to_string(earlier).unwrap();
+    assert!(earlier.contains("Attached: "), "{earlier}");
+}
+
 #[test]
 fn old_chats_go_for_good_though_another_workspace_is_opened() {
     let me = &mut Person::at(Place::OtherWorkspace, |sb| {

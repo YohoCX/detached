@@ -134,3 +134,45 @@ everywhere!(
         me.comes_to_rest();
     }
 );
+
+everywhere!(
+    a_mission_archived_before_it_could_be_prepared_never_begins,
+    |place| {
+        let me = &mut begins_over(place, WORK, "{}", |_, api| {
+            std::fs::write(api.join(".git/worktrees"), "").unwrap();
+        });
+        me.sees("Could not prepare api: ");
+        me.press("Archive");
+        me.sees("is in History");
+        let next = me.closes();
+        let api = me.sb.path("repos/api");
+        std::fs::remove_file(api.join(".git/worktrees")).unwrap();
+        me.opens(next);
+        me.goes_to("Home");
+        me.sees("Nothing needs you");
+        me.comes_to_rest();
+        let trees = me.sb.git(&api, &["worktree", "list"]);
+        assert_eq!(trees.lines().count(), 1, "{trees}");
+    }
+);
+
+everywhere!(
+    a_message_is_not_copied_once_something_else_is_staged,
+    |place| {
+        let me = &mut begins(place);
+        me.sees("1 file");
+        me.says("fake: in api; write more.rs fn more() {}; stage; say Staged");
+        me.hears("Staged");
+        me.press("What to do with the changes");
+        me.press("Write a commit message");
+        me.press("Copy");
+        me.has_copied("fn more() {}");
+        let tree = me.tree("feature/mission");
+        std::fs::write(tree.join("less.rs"), "fn less() {}").unwrap();
+        me.sb.git(&tree, &["add", "less.rs"]);
+        me.sees("The staged files have changed since.");
+        me.comes_to("the old one can be copied", |look| {
+            look.buttons("Copy") == 0
+        });
+    }
+);

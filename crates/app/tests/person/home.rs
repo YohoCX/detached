@@ -593,3 +593,64 @@ everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
         })
     });
 });
+
+everywhere!(work_does_not_begin_on_a_branch_git_refuses, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.sees("New branch from main");
+    // Where the work is, nobody looks at the branch yet.
+    let mut busy = None;
+    let mut holds = |me: &mut Person| busy = Some(me.has_no_free_thread());
+    match place {
+        Place::OtherMachine => me.over_there(holds),
+        _ => holds(me),
+    }
+    me.press("New branch from main");
+    me.types("two words");
+    me.press("Done");
+    me.key("secondary-n");
+    me.types("Look around");
+    me.press("Start");
+    drop(busy);
+    me.cannot_as("Start", "Git takes no spaces");
+    me.sees_no("You: Look around");
+    me.finds_written("Look around");
+});
+
+everywhere!(usual_work_starts_at_once_on_a_slow_machine, |place| {
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        common::pushed(sb, "web");
+    });
+    me.key("secondary-n");
+    me.sees("New branch");
+    let mut busy = None;
+    let mut holds = |me: &mut Person| busy = Some(me.has_no_free_thread());
+    match place {
+        Place::OtherMachine => me.over_there(holds),
+        _ => holds(me),
+    }
+    me.press("api");
+    me.types("Look around\nfake: say Looked");
+    me.key("enter");
+    // One that only waits can be pressed to take the words back.
+    me.cannot("Starting");
+    drop(busy);
+    me.hears("Looked");
+});
+
+#[test]
+fn work_whose_answer_was_lost_begins_once() {
+    let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
+    me.sees("New branch from main");
+    me.key("secondary-n");
+    me.types("Look around\nfake: say Looked");
+    me.answers_are_lost(true);
+    me.press("Start");
+    me.sees("The host did not confirm the outcome");
+    me.answers_are_lost(false);
+    me.press("Start");
+    me.hears("Looked");
+    me.comes_to_rest();
+    let missions = me.sb.git(&me.sb.path("repos/api"), &["worktree", "list"]);
+    assert_eq!(missions.lines().count(), 2, "{missions}");
+}

@@ -242,6 +242,7 @@ impl Form {
             Some(Ok(p)) if p.trust.trusted && !p.accepted && !p.items.is_empty() => {
                 Some("Accept its agent settings first".into())
             }
+            Some(Ok(_)) if !self.checked => Some("Checking…".into()),
             Some(Ok(_)) => self.budget_of(cx).err(),
         };
         button("council.form.start", "Start")

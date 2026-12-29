@@ -738,6 +738,47 @@ everywhere!(a_question_stays_when_its_council_cannot_start, |place| {
     me.finds_written("50k");
 });
 
+everywhere!(a_form_left_and_opened_again_is_checked_again, |place| {
+    let (me, topic) = &mut finds(place);
+    me.press("Start a Council");
+    me.goes_into("Budget");
+    me.types("0.5");
+    me.cannot_as("Start", "a number of tokens");
+    me.key("secondary-a");
+    me.types("50k");
+    me.press_by("What to review", "main");
+    me.press_line("origin/main");
+    me.sees("they only read");
+    me.key("escape");
+    me.sb.commit(&topic.trees[0], "late.txt", "late", "Late");
+    me.press("Start a Council");
+    me.press("Start");
+    me.sees("Six is too much");
+});
+
+everywhere!(
+    a_fix_over_a_branch_that_moved_starts_with_its_words,
+    |place| {
+        let (me, topic) = &mut finds(place);
+        me.press("Start a Council");
+        me.press("Let agents work on this branch");
+        me.sees("you allowed this branch");
+        me.press("Start");
+        me.sees("Six is too much");
+        me.press_by("Defer", "Fix it");
+        me.press("Change what it is told");
+        me.types("\nfake: write b.txt two; commit Add two\n");
+        me.sb.commit(&topic.trees[0], "late.txt", "late", "Late");
+        me.press("Start");
+        me.sees("moved since");
+        me.press("Retry");
+        me.sees_no("moved since");
+        me.finds_written("commit Add two");
+        me.press("Start");
+        me.sees("Add two");
+    }
+);
+
 everywhere!(
     what_the_verifier_wrote_is_shown_and_told_to_the_fix,
     |place| {

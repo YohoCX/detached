@@ -142,7 +142,6 @@ impl Pane {
             FieldEvent::PressEnter {
                 secondary: true, ..
             } => this.close(window, cx),
-            }
             _ => {}
         });
         self.draft = Some(Draft {
@@ -322,18 +321,16 @@ fn writing(words: &Entity<AreaState>, pane: &Entity<Pane>) -> impl IntoElement +
         .child(
             row()
                 .justify_end()
-                .child(
-                    button("changes.note.cancel", "Cancel")
-                        .quiet()
-                        .on_click(move |_, window, cx| {
-                            drop.update(cx, |pane, cx| pane.cancel(window, cx));
-                        }),
-                )
-                .child(
-                    button("changes.note.keep", "Add the note").on_click(move |_, window, cx| {
+                .child(button("changes.note.cancel", "Cancel").quiet().on_click(
+                    move |_, window, cx| {
+                        drop.update(cx, |pane, cx| pane.cancel(window, cx));
+                    },
+                ))
+                .child(button("changes.note.keep", "Add the note").on_click(
+                    move |_, window, cx| {
                         keep.update(cx, |pane, cx| pane.close(window, cx));
-                    }),
-                ),
+                    },
+                )),
         )
 }
 

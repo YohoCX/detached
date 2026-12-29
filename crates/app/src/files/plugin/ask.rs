@@ -51,7 +51,8 @@ impl PluginFile {
             }
             FormEvent::Pick(name) => self.pick_env(Some(name.clone()), cx),
             FormEvent::Ask(name, by) => {
-                self.ask(std::slice::from_ref(name), *by, None, window, cx);
+                let read = self.read.clone();
+                self.ask(&read, std::slice::from_ref(name), (*by, None), window, cx);
             }
         }
     }
@@ -64,26 +65,26 @@ impl PluginFile {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lacks = match self.fresh {
-            true => missing_for(&self.read, line),
-            false => Vec::new(),
-        };
+        if !self.fresh {
+            let mark = MarkId::at(&self.marks(), line);
+            return self.run(mark, Some((by, window.window_handle())), cx);
+        }
+        let lacks = missing_for(&self.read, line);
         match lacks.is_empty() {
             true => self.run_known(line, cx),
-            false => self.ask(&lacks, by, Some(line), window, cx),
+            false => self.ask(&self.read.clone(), &lacks, (by, Some(line)), window, cx),
         }
     }
 
-    fn ask(
+    pub(super) fn ask(
         &mut self,
+        read: &ReadResult,
         names: &[String],
-        by: Bounds<Pixels>,
-        then: Option<u32>,
+        place: (Bounds<Pixels>, Option<u32>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let read = self.read.clone();
-        let fill = cx.new(|cx| Fill::new(&read, names, (by, then), window, cx));
+        let fill = cx.new(|cx| Fill::new(read, names, place, window, cx));
         let events = cx.subscribe(&fill, |this, _, event, cx| match event {
             FillEvent::Close => {
                 this.fill = None;
@@ -225,7 +226,8 @@ impl PluginFile {
             here.then(|| (name.to_owned(), by))
         });
         if let Some((name, by)) = found.filter(|(name, _)| is_known(&self.read, name)) {
-            self.ask(&[name], by, None, window, cx);
+            let read = self.read.clone();
+            self.ask(&read, &[name], (by, None), window, cx);
         }
     }
 

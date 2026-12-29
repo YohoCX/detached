@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use detached_core::adapters::{PROVIDERS, Provider};
+use detached_core::backend::random;
 use detached_core::chat_settings::Preset;
 use detached_core::limits::Snapshot;
 use detached_core::tracker::{Issue, SearchPage, TrackerInfo};
 use detached_core::types::RepoInfo;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, WeakEntity, Window, div, prelude::*,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, WeakEntity, Window, div, prelude::*,
 };
 use kernel::agents::{Agents, Edit};
 use kernel::calls::{ScopeId, Start};
@@ -54,6 +55,7 @@ pub(super) struct Field {
     quota: Interest<Snapshot>,
     /// The agents of this machine were asked for.
     looked: bool,
+    pub(super) window: AnyWindowHandle,
     /// Start was pressed before all it needs was read.
     asked: bool,
     starting: bool,
@@ -184,6 +186,7 @@ impl Field {
             agents,
             quota: Interest::shared_view(quota, cx),
             looked: false,
+            window: window.window_handle(),
             asked,
             starting: false,
             issues: Issues::default(),
@@ -197,6 +200,10 @@ impl Field {
     }
 
     fn keep(&self, text: String, cx: &mut App) {
+        if text.trim().is_empty() {
+            // The same words typed anew are new work.
+            ui_state::remove(&key("sent", &self.scope), cx);
+        }
         match text.is_empty() {
             true => ui_state::remove(&key("draft", &self.scope), cx),
             false => ui_state::set(&key("draft", &self.scope), text, cx),
@@ -366,10 +373,11 @@ impl Field {
 
     /// All a start needs to know was read.
     fn ready(&self, cx: &App) -> bool {
-        Settings::ready(cx) && Workspace::get(cx).loaded() && self.here(cx).is_some()
+        let here = Settings::ready(cx) && Workspace::get(cx).loaded() && self.here(cx).is_some();
+        here && self.planned(cx)
     }
 
-    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.asked && self.ready(cx) {
             self.asked = false;
             self.start(window, cx);
@@ -429,13 +437,22 @@ impl Field {
         let mut recent: Vec<_> = takes(&self.scope, cx).into_iter().map(|r| r.path).collect();
         recent.sort_by_key(|p| !self.picked.contains(p));
         ui_state::set(&key("repos", &self.scope), recent, cx);
-        let start = Start {
+        let mut start = Start {
             begin: self.beginning(text.clone(), cx),
             provider: who.provider.id.into(),
             model: who.model,
             effort: who.effort,
             prompt: text.clone().into(),
+            receipt: None,
         };
+        // The same work again may have begun already, though its answer was lost.
+        let sent = key("sent", &self.scope);
+        let last: Option<Start> = ui_state::get(&sent, cx);
+        start.receipt = last.as_ref().and_then(|last| last.receipt.clone());
+        if last.as_ref() != Some(&start) {
+            start.receipt = Some(random());
+            ui_state::set(&sent, &start, cx);
+        }
         self.starting = true;
         cx.notify();
         let [draft, picks, branch] = ["draft", "picks", "branch"].map(|k| key(k, &self.scope));
@@ -443,12 +460,15 @@ impl Field {
         let named = self.plan.own.clone();
         let scope = Workspace::get(cx).scope().clone();
         let begun = chat::begin(scope, start, cx);
-        let sent = text.clone();
+        let words = text.clone();
         let (this, handle) = (cx.weak_entity(), window.window_handle());
         kernel::spawn(cx, async move |cx| {
             let begun = begun.await;
             // The page and its window may be gone by now.
             cx.update(|cx| {
+                if begun {
+                    ui_state::remove(&sent, cx);
+                }
                 if begun && ui_state::get(&draft, cx).is_some_and(|d: String| d.trim() == text) {
                     ui_state::remove(&draft, cx);
                     ui_state::remove(&picks, cx);
@@ -464,7 +484,7 @@ impl Field {
                     this.forget_branch(cx);
                 }
                 let now = this.text.read(cx).value().trim().to_owned();
-                if let Some(rest) = now.strip_prefix(&sent).filter(|_| begun) {
+                if let Some(rest) = now.strip_prefix(&words).filter(|_| begun) {
                     if rest.is_empty() {
                         this.picked.clear();
                         this.follow(cx);

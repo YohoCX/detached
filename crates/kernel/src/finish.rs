@@ -4,6 +4,7 @@ use detached_core::asks::{Danger, Row};
 use detached_core::backend::{Answer as ReplyAnswer, Reply, Tool};
 use detached_core::error;
 use detached_core::host::FinishSessionAct;
+use detached_core::logger;
 use detached_core::sessions::finish::{self as log, Edit, Job, Outcome, Summary, Target};
 use detached_core::sessions::{self, FinishOutcome, FinishPreview};
 use detached_core::state::AppState;
@@ -93,7 +94,8 @@ pub(crate) fn finish_session(
             let op_task = cx.update(|cx| {
                 let repo = check(cx, &me, Except::Turn(me_id), Some(&plan.set))?;
                 me.update(cx, |s, _| s.set_finishing(true));
-                let (ws, id, scope) = (ws.clone(), id.clone(), scope.clone());
+                // Only what the card named goes; a file may have come while it waited.
+                let (ws, id, scope, lose) = (ws.clone(), id.clone(), scope.clone(), plan.unclean());
                 Ok::<_, String>(Activity::global(cx).update(cx, |a, cx| {
                     a.run_op_in(
                         scope,
@@ -103,7 +105,7 @@ pub(crate) fn finish_session(
                             core.op(op, |cancel| {
                                 noted(core, &ws, &id, &act, || {
                                     sessions::finish_session(
-                                        core, &ws, &id, act.force, cancel, progress,
+                                        core, &ws, &id, &lose, cancel, progress,
                                     )
                                 })
                             })
@@ -237,7 +239,12 @@ fn noted(
         },
         Err(_) => Edit::Drop { id: record.id },
     };
-    log::edit(core, ws, edit)?;
+    if let Err(e) = log::edit(core, ws, edit) {
+        logger::warn(
+            "mission",
+            format!("The history of {id} was not written: {e}"),
+        );
+    }
     done.map(|outcome| (outcome, record.summary))
 }
 
@@ -274,5 +281,33 @@ fn card(plan: &FinishPreview, force: bool, works: Option<String>) -> Tool {
         title: Some(plan.set.name.clone()),
         input: Some(json!({"actions": lines, "force": force})),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use detached_core::git::testutil::Sandbox;
+
+    use super::*;
+
+    #[test]
+    fn a_mission_that_is_gone_is_told_as_finished_though_its_record_was_not_written() {
+        let core = &Sandbox::new().state;
+        let (ws, set) = sessions::new_mission(core, None).unwrap();
+        let root = sessions::chat_root(core, &ws, &set.id).unwrap();
+        let history = root.ancestors().nth(3).unwrap().join("work-history.json");
+        let act = FinishSessionAct {
+            result: "Done".into(),
+            ..FinishSessionAct::default()
+        };
+        let finish = || {
+            // No file can be written where a folder stands.
+            std::fs::remove_file(&history)?;
+            std::fs::create_dir_all(history.join("in the way"))?;
+            sessions::finish_session(core, &ws, &set.id, &[], &Default::default(), &|_| ())
+        };
+        let (outcome, said) = noted(core, &ws, &set.id, &act, finish).unwrap();
+        assert!(outcome.set.archived.is_some());
+        assert_eq!(said.outcome, "Done");
     }
 }

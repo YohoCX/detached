@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use detached_core::backend::{Chip, Kind, Part, Prompt, Spec, random};
 use detached_core::error::Result;
-use detached_core::sessions::{Beginning, MAIN};
+use detached_core::sessions::{self, Beginning, MAIN};
 use gpui::{App, Context, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -213,12 +213,25 @@ pub(super) fn init(started: SystemTime, cx: &mut App) {
             begun.extend(kept.begun);
         }
     }
-    for b in begun {
-        let chat = super::local(b.workspace, b.mission, b.repo, b.number, vec![], cx);
-        if !chat.read(cx).put_away(cx) {
-            chat.update(cx, |chat, cx| chat.take_back(cx));
+    // The missions are not read yet.
+    let core = crate::core(cx).clone();
+    let live = move |b: &Begun| {
+        let set = sessions::get(&core, &b.workspace, &b.mission);
+        set.is_ok_and(|set| set.archived.is_none())
+    };
+    let begun = blocking::run(cx, move || {
+        begun.retain(live);
+        begun
+    });
+    crate::spawn(cx, async move |cx| {
+        for b in begun.await {
+            cx.update(|cx| {
+                let chat = super::local(b.workspace, b.mission, b.repo, b.number, vec![], cx);
+                chat.update(cx, |chat, cx| chat.take_back(cx));
+            });
         }
-    }
+    })
+    .detach();
     for id in waiting {
         super::reopen::open_waiting(cx, id);
     }

@@ -200,3 +200,17 @@ everywhere!(a_branch_that_stays_says_so_where_one_is_now, |place| {
     let there = git(me, &["ls-remote", "--heads", "origin"]);
     assert!(there.contains("topic"), "{there}");
 });
+
+everywhere!(a_new_branch_goes_from_where_its_sheet_was_opened, |place| {
+    let me = &mut Person::at(place, seed);
+    opens(me);
+    me.press_tab("Branches");
+    me.press("New branch");
+    me.sees("New branch from main");
+    git(me, &["switch", "-q", "spike"]);
+    me.types("later");
+    me.press("Create");
+    me.sees("Checked out later");
+    let at = |of: &str| git(me, &["rev-parse", of]);
+    assert_eq!(at("later"), at("main"));
+});
