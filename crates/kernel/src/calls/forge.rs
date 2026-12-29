@@ -30,6 +30,8 @@ pub enum ForgeRead {
     Pipelines {
         mr: Option<u64>,
         all: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
     },
     PipelineHosts,
     DefaultBranch,
@@ -306,9 +308,9 @@ pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply
             mr: api::get_mr(core, repo, number)?,
             threads: api::mr_threads(core, repo, number)?,
         }),
-        ForgeRead::Pipelines { mr, all } => ForgeView::Pipelines(match mr {
+        ForgeRead::Pipelines { mr, all, branch } => ForgeView::Pipelines(match mr {
             Some(number) => api::mr_pipelines(core, repo, number)?,
-            None => api::list_pipelines(core, repo, all)?,
+            None => api::list_pipelines(core, repo, all, branch.as_deref())?,
         }),
         ForgeRead::PipelineHosts => ForgeView::PipelineHosts(pipeline_hosts(core, repo)?),
         ForgeRead::DefaultBranch => {

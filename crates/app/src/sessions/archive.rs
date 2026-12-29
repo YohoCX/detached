@@ -119,6 +119,8 @@ pub(super) struct Archive {
     words: Entity<FieldState>,
     filter: missions::Filter,
     open: Option<reader::Open>,
+    /// Bumped when the person navigates inside History, so a late resume does not yank them away.
+    nav: u64,
     /// A mission clicked from Usage before its machine's ledger was read.
     wanted: Option<(Scope, String, AnyWindowHandle)>,
     /// The missions of the active workspace as last seen; a change in the same workspace reads the
@@ -148,6 +150,7 @@ impl Archive {
             words,
             filter: missions::Filter::default(),
             open: None,
+            nav: 0,
             wanted: None,
             seen: None,
             shown: true,
@@ -285,6 +288,7 @@ impl Archive {
     /// Opens the mission `id` of a machine wherever it stands.
     fn find(&mut self, scope: &Scope, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.wanted = None;
+        self.nav += 1;
         let of = |e: &missions::Entry| e.scope.machine == scope.id().machine && e.line.id == id;
         if let Some(entry) = self.entries(cx).into_iter().find(of) {
             return self.pick(entry, window, cx);
@@ -421,6 +425,7 @@ fn open_usage_chat(scope: &Scope, row: &SessionRow, window: &mut Window, cx: &mu
     with(window, cx, |this, _, cx| {
         this.wanted = None;
         this.open = None;
+        this.nav += 1;
         this.read_chat(scope, chat, at, cx)
     });
 }
@@ -444,6 +449,7 @@ pub(super) fn open(window: &mut Window, cx: &mut App) {
     with(window, cx, |this, window, cx| {
         this.wanted = None;
         this.open = None;
+        this.nav += 1;
         this.words.update(cx, |words, cx| words.focus(window, cx));
         cx.notify();
     });

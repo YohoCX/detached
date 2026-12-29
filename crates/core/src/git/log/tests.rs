@@ -263,18 +263,57 @@ fn text_hash_and_author_filters_have_no_graph() {
 
 #[test]
 fn path_filter_rewrites_parents_and_keeps_the_graph() {
-    let r = repo();
+    let sb = Sandbox::new();
+    sb.git(sb.dir.path(), &["init", "-q", "r"]);
+    let r = &sb.path("r");
+    fs::create_dir(r.join("dir")).unwrap();
+    let a = sb.commit(r, "dir/x", "1\n", "add x");
+    sb.commit(r, "y", "1\n", "fix y");
+    sb.git(r, &["switch", "-qc", "feature"]);
+    let c = sb.commit(r, "dir/x", "2\n", "feature x");
+    sb.git(r, &["switch", "-q", "main"]);
+    sb.commit(r, "z", "1\n", "main z");
+    sb.git(r, &["merge", "-q", "--no-ff", "-m", "merge", "feature"]);
     let q = LogQuery {
-        path: Some("x".into()),
+        path: Some("dir".into()),
         ..query(LogRefs::All)
     };
-    let rows = rows(&r.sb, &r.path, &q).0;
-    // m takes x from c, so it is simplified away; c's parent b never touched x.
-    assert_eq!(shas(&rows), [r.c.as_str(), r.a.as_str()]);
-    assert_eq!(rows[0].parents, [r.a.as_str()]);
+    let rows = rows(&sb, r, &q).0;
+    // merge takes dir from c, so it is simplified away; c's parent never touched dir.
+    assert_eq!(shas(&rows), [c.as_str(), a.as_str()]);
+    assert_eq!(rows[0].parents, [a.as_str()]);
     let edges = |e: &[Edge]| e.iter().map(|e| (e.from, e.to)).collect::<Vec<_>>();
     assert_eq!(edges(&rows[0].bottom), [(0, 0)]);
     assert_eq!(edges(&rows[1].top), [(0, 0)]);
+}
+
+#[test]
+fn file_history_follows_renames() {
+    let sb = Sandbox::new();
+    sb.git(sb.dir.path(), &["init", "-q", "r"]);
+    let r = &sb.path("r");
+    fs::create_dir(r.join("src")).unwrap();
+    let a = sb.commit(r, "src/old.rs", "one\ntwo\nthree\n", "add old");
+    let b = sb.commit(r, "src/old.rs", "one\n2\nthree\n", "edit old");
+    sb.git(r, &["mv", "src/old.rs", "src/new.rs"]);
+    sb.git(r, &["commit", "-qm", "rename to new"]);
+    let c = sb.git(r, &["rev-parse", "HEAD"]);
+    let d = sb.commit(r, "src/new.rs", "one\n2\n3\n", "edit new");
+    let q = LogQuery {
+        path: Some("src/new.rs".into()),
+        ..query(LogRefs::All)
+    };
+    let got = rows(&sb, r, &q).0;
+    assert_eq!(shas(&got), [d.as_str(), c.as_str(), b.as_str(), a.as_str()]);
+    assert!(
+        got.iter()
+            .all(|row| row.top.is_empty() && row.bottom.is_empty())
+    );
+
+    // An uncommitted rename has no commits at its new path yet; asking by orig_path follows back.
+    sb.git(r, &["mv", "src/new.rs", "src/renamed.rs"]);
+    let got = rows(&sb, r, &q).0;
+    assert_eq!(shas(&got), [d.as_str(), c.as_str(), b.as_str(), a.as_str()]);
 }
 
 #[test]

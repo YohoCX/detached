@@ -104,8 +104,9 @@ impl<'a> Ctx<'a> {
             return Ok(Out::Rows(vec![]));
         }
         let all = boolean(args, "all") == Some(true);
-        let list = forge::list_pipelines(self.core()?, std::path::Path::new(&r.info.path), all)
-            .map_err(|e| e.to_string())?;
+        let list =
+            forge::list_pipelines(self.core()?, std::path::Path::new(&r.info.path), all, None)
+                .map_err(|e| e.to_string())?;
         Ok(Out::Rows(
             list.iter().map(|p| pipeline_row(&r.info.path, p)).collect(),
         ))
@@ -210,23 +211,7 @@ impl<'a> Ctx<'a> {
         let chunk = forge::job_log(self.core()?, std::path::Path::new(repo), &project, id, 0)
             .map_err(|e| e.to_string())?;
         let clean = forge::strip_ansi(&chunk.text);
-        let text = if let Some(p) = page {
-            let start = ((p as usize) - 1).saturating_mul(JOB_LOG_LINES);
-            let joined = clean
-                .lines()
-                .skip(start)
-                .take(JOB_LOG_LINES)
-                .collect::<Vec<_>>()
-                .join("\n");
-            cap_head(&joined, PAGE_BYTES)
-        } else {
-            let want = tail.map_or(JOB_LOG_LINES, |n| n.min(5000) as usize);
-            let lines: Vec<&str> = clean.lines().collect();
-            let from = lines.len().saturating_sub(want);
-            let joined = lines[from..].join("\n");
-            cap_tail(&joined, PAGE_BYTES)
-        };
-        val(text)
+        val(slice_job_log(&clean, tail, page, PAGE_BYTES))
     }
 }
 
@@ -385,4 +370,89 @@ fn cap_tail(s: &str, limit: usize) -> String {
         start += 1;
     }
     s[start..].to_string()
+}
+
+fn fit_lines<'a>(lines: impl IntoIterator<Item = &'a str>, budget: usize) -> usize {
+    let (mut used, mut kept) = (0usize, 0usize);
+    for (i, line) in lines.into_iter().enumerate() {
+        let add = line.len() + usize::from(i > 0);
+        if used + add > budget {
+            break;
+        }
+        used += add;
+        kept += 1;
+    }
+    kept
+}
+
+fn slice_job_log(clean: &str, tail: Option<i64>, page: Option<i64>, limit: usize) -> String {
+    let lines: Vec<&str> = clean.lines().collect();
+    if let Some(p) = page {
+        let p = p as usize;
+        let start = (p - 1).saturating_mul(JOB_LOG_LINES);
+        let end = start.saturating_add(JOB_LOG_LINES).min(lines.len());
+        let slice = &lines[start.min(lines.len())..end];
+        let joined = slice.join("\n");
+        if joined.len() <= limit {
+            return joined;
+        }
+        let shown = cap_head(&joined, limit);
+        let kept = fit_lines(slice.iter().copied(), shown.len());
+        let omitted = slice.len() - kept;
+        let noun = if omitted == 1 { "line" } else { "lines" };
+        let from_end = lines.len().saturating_sub(start + kept).min(5000);
+        return if end < lines.len() {
+            format!(
+                "{shown}\n[{omitted} {noun} of page {p} omitted (32 KB limit; next page: {} skips them; use tail: {from_end} for the end)]",
+                p + 1
+            )
+        } else {
+            format!(
+                "{shown}\n[{omitted} {noun} of page {p} omitted (32 KB limit); use tail: {from_end} for the end of the log]"
+            )
+        };
+    }
+    let want = tail.map_or(JOB_LOG_LINES, |n| n.min(5000) as usize);
+    let from = lines.len().saturating_sub(want);
+    let slice = &lines[from..];
+    let joined = slice.join("\n");
+    if joined.len() <= limit {
+        return joined;
+    }
+    let shown = cap_tail(&joined, limit);
+    let kept = fit_lines(slice.iter().rev().copied(), shown.len());
+    let omitted = slice.len() - kept;
+    let noun = if omitted == 1 { "line" } else { "lines" };
+    let first_page = from / JOB_LOG_LINES + 1;
+    format!(
+        "{shown}\n[{omitted} earlier {noun} of this tail omitted (32 KB limit); read from page: {first_page} or ask for a smaller tail]"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_job_log_pages_and_tails_report_omitted_lines() {
+        let log: String = (0..220)
+            .map(|n| format!("line-{n:03}-{}\n", "x".repeat(1015)))
+            .collect();
+        let p1 = slice_job_log(&log, None, Some(1), PAGE_BYTES);
+        let p1_last = p1.lines().last().unwrap();
+        assert!(p1_last.contains("169 lines of page 1 omitted"), "{p1_last}");
+        assert!(p1_last.contains("page: 2"), "{p1_last}");
+        assert!(p1_last.contains("tail: 189"), "{p1_last}");
+
+        let p2 = slice_job_log(&log, None, Some(2), PAGE_BYTES);
+        assert!(!p2.contains("omitted"), "{p2}");
+
+        let t = slice_job_log(&log, Some(100), None, PAGE_BYTES);
+        let t_last = t.lines().last().unwrap();
+        assert!(
+            t_last.contains("69 earlier lines of this tail omitted"),
+            "{t_last}"
+        );
+        assert!(t_last.contains("page: 1"), "{t_last}");
+    }
 }

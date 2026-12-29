@@ -20,7 +20,7 @@ use filters::{FIELDS, Filters, LogFilters, PATH};
 
 use super::{CommitDetails, Pick, lanes, pick};
 use crate::actions::{self, Registration};
-use crate::files::{DiffDoc, DiffOptions, DiffView};
+use crate::files::{DiffDoc, DiffOptions, DiffView, Side};
 use crate::repos::RepoScope;
 use kernel::blocking::QueryId;
 use kernel::calls::{CommitComparison, Scope, ScopeId};
@@ -40,8 +40,19 @@ pub(super) fn register(cx: &mut App) -> Registration {
 /// The Log on the shown file's repo and path; refs, text and author stay.
 fn file_history(window: &mut Window, cx: &mut App) {
     let (repo, path) = match Workspace::get(cx).shown() {
-        Some(Doc::File(l)) => (l.repo.clone(), l.path.clone()),
-        Some(Doc::Diff(d)) => (d.repo.clone(), d.path.clone()),
+        Some(Doc::File(l)) => (
+            l.repo.clone(),
+            crate::files::history_path(&l.repo, &l.path, l.rev.is_none(), None, cx),
+        ),
+        Some(Doc::Diff(d)) => {
+            let orig = (d.left == Side::Head)
+                .then_some(d.orig_path.as_deref())
+                .flatten();
+            (
+                d.repo.clone(),
+                crate::files::history_path(&d.repo, &d.path, d.right == Side::Worktree, orig, cx),
+            )
+        }
         _ => {
             return kernel::activity::say("Open a file to show its history", false, cx);
         }

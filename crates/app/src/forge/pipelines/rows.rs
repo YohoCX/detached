@@ -8,6 +8,7 @@ use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, div, list,
 };
+use kernel::repo::Repo;
 use kernel::resource::Known;
 use kernel::workspace::Workspace;
 use kit::basis::{column, scroll};
@@ -163,12 +164,23 @@ impl Pipelines {
 
     fn none_empty(&self, cx: &mut Context<Self>) -> Empty {
         if self.mr.is_none() && matches!(self.branch_filter, BranchFilter::Current) {
+            let unpushed = !self.active_repos.is_empty()
+                && self.active_repos.iter().all(|repo| {
+                    Repo::get_in(cx, self.scope.id(), repo)
+                        .and_then(|r| r.status())
+                        .is_some_and(|st| st.branch.is_none() || st.upstream.is_none())
+                });
+            let text = if unpushed {
+                "This branch is not pushed"
+            } else {
+                "No pipelines"
+            };
             let all = button("pipelines.allBranches", "All branches")
                 .quiet()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_branch_filter(BranchFilter::All, cx);
                 }));
-            empty("No pipelines").button(all)
+            empty(text).button(all)
         } else if self.mr.is_none() && !self.read_only {
             let run = button("pipelines.empty.run", "Run…")
                 .busy(self.asking.is_some())
@@ -189,6 +201,7 @@ impl Pipelines {
                     this.branch_filter = BranchFilter::All;
                 }
                 this.reset_list();
+                this.sync(cx);
                 this.prefetch_visible_jobs(cx);
                 cx.notify();
             }));
