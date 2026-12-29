@@ -87,8 +87,42 @@ Rule: `crates/app/src/terminal/links.rs::open`.
 To look at: decide whether Ctrl/Cmd-clicking a local file path in a terminal should open a Detached tab at the line
 or keep handing the path to the system default program.
 
+## Keep local home paths and shell commands off remote screens
+
+Remote paths that matched this computer's home prefix displayed as `~/…` across repository, workspace, and worktree
+removal screens, and Install/Log in tooltips in Installed agents showed this computer's shell syntax for another host.
+
+- `util::shown_path(path, local)` shortens home to `~` only when `local` is true and trims trailing separators with
+  `any_path::trimmed` otherwise; all scoped path displays (and excluded filtering via `any_path::inside` in workspaces)
+  use it.
+- Install/Log in tooltips format local shell commands only for local scopes; remote scopes show `Runs on <machine>`
+  via `kernel::calls::Scope::called`, keeping `settings` independent of `remote`.
+
+Why: remote screens stay truthful without sending host OS details over the wire or duplicating path helpers per view.
+
+Rejected: parameterizing `adapters::installer`/`login` by remote OS; keeping private `display_path` helpers; reaching
+from `settings` into `crate::remote` for the host name.
+
+Rule: `crates/app/src/util.rs::shown_path`, `crates/app/src/settings/agents.rs::Page::buttons`, and
+`crates/kernel/src/calls.rs::Scope::called`.
+
+Tests: `only_this_computers_paths_are_shortened_with_home`, `an_agents_install_and_login_tips_match_its_machine`, and
+`remote_display_path_strips_trailing_separators_except_roots`.
+
+To look at: `crates/app/src/terminal/ghostty/pwd.rs::parse_osc7` strips `/` before a Windows drive letter only under
+`cfg!(windows)` (asserted by `a_drive_of_windows_stands_without_the_slash_of_the_uri`); decide whether Unix clients
+should strip it too for remote Windows shells. `detached.fish` was left untouched; verify on fish 3 if needed.
+
+To look at: `crates/app/src/repos/list/rows.rs` still trims folders with `trim_end_matches(['/', '\\'])` instead of
+`any_path::trimmed`.
+
 ## Small ones
 
 - Council finding rows shorten paths with `util::folder_name` instead of `Path::file_name`, so Windows backslash paths
   shorten on Unix too (`crates/app/src/council/round/findings.rs::short_place`, watched by
   `short_place_uses_the_last_segment_for_unix_and_windows_paths`).
+- HTML report transfer uses `os::canonical` and pushes `expected.path.split('/')` onto `path.parent()` in
+  `core::report::chunk` so Windows verbatim paths keep `\`; the per-chunk `manifest()` check stays as a change guard
+  (`reads_manifest_and_chunks_for_report_with_subfolder_image`).
+- Linked worktree discovery normalizes nested branch names with `super::files::slashed` in
+  `core::git::discovery::add_linked` (`linked_worktrees_under_nested_branches_keep_forward_slashes`).

@@ -202,7 +202,7 @@ impl Scope {
         name.clone_into(&mut self.name.borrow_mut());
     }
 
-    pub(crate) fn called(&self) -> String {
+    pub fn called(&self) -> String {
         self.name.borrow().clone()
     }
 
