@@ -515,25 +515,30 @@ fn second_tool_under_this_one_is_grey_when_two_halves_exist() {
     me.sizes(1600., 1000.);
     me.goes_to("api work");
     me.shows_the_panel();
-    me.press("This half");
+    me.press("Add a tool");
     me.press("Second tool under this one");
     me.line("dock");
 
-    me.press("This half");
+    me.press_by("Mission", "This half");
     me.cannot_as("Second tool under this one", "there are two already");
     me.key("escape");
+    me.sees_no("Second tool under this one");
 
-    me.press("Add a tool");
+    me.press_by("Mission", "Add a tool");
     me.cannot_as("Second tool under this one", "there are two already");
     me.key("escape");
+    me.sees_no("Second tool under this one");
 
     me.menu_of("Mission");
     me.cannot_as("Second tool under this one", "there are two already");
     me.key("escape");
+    me.sees_no("Second tool under this one");
 
     me.key("secondary-shift-w");
-    me.press("This half");
+    me.comes_to("still two halves", |l| l.buttons("Add a tool") == 1);
+    me.press("Add a tool");
     me.sees("Second tool under this one");
-    let enabled = me.stands_still().called("Second tool under this one");
+    let look = me.stands_still();
+    let enabled = look.called("Second tool under this one");
     assert!(!enabled.is_empty() && enabled.iter().all(|e| e.disabled() != Some(true)));
 }
