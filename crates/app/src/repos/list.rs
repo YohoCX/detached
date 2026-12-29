@@ -541,7 +541,7 @@ fn worktree_row(wt: &WorktreeRow, st: &rows::CheckoutState, wide: bool) -> ListR
         parent: String::new(),
         name: wt.name.clone(),
         solo: false,
-        read_only: false,
+        read_only: wt.read_only,
         external: false,
         worktrees: vec![],
     };

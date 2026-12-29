@@ -260,22 +260,27 @@ impl Form {
         }
         let started = start(&self.scope, s, cx);
         self.busy = true;
-        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let result = started.await;
-            _ = this.update_in(cx, |f, window, cx| {
-                f.busy = false;
-                match result {
-                    Ok(run) => {
-                        f.follow(run, cx);
-                        if window::afloat(window, cx) == Some(super::SHEET) {
-                            window::sink(window, cx);
-                        }
-                    }
-                    Err(e) => f.preview = Some(Err(e.to_string())),
+        let handle = window.window_handle();
+        kernel::spawn_entity(cx, async move |this, cx| {
+            let run = match started.await {
+                Ok(run) => run,
+                Err(e) => {
+                    return crate::tell(&this, cx, e.to_string(), |f, why, cx| {
+                        (f.busy, f.preview) = (false, Some(Err(why.to_owned())));
+                        cx.notify();
+                        window::in_sight(cx.entity_id(), cx)
+                    });
                 }
-                cx.notify();
+            };
+            _ = this.update(cx, |f, cx| {
+                f.busy = false;
+                f.follow(run, cx);
             });
-        }));
+            _ = handle.update(cx, |_, window, cx| {
+                window::sink_it(this.entity_id(), window, cx)
+            });
+        })
+        .detach();
         cx.notify();
     }
 }

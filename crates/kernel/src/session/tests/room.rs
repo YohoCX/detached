@@ -2034,8 +2034,10 @@ fn a_mission_asked_for_a_new_chat_gives_the_one_it_has(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended(cx: &mut TestAppContext) {
-    use crate::calls::{ChatAction, OpenChat, WriteOutcome};
+fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended_or_lost_its_folder(
+    cx: &mut TestAppContext,
+) {
+    use crate::calls::{ChatAction, OpenChat, TabChat, WriteOutcome};
     use crate::chat::{self, State as ChatState};
 
     let f = boot_fake(cx, Fake::Claude);
@@ -2051,7 +2053,9 @@ fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended(cx: &mut TestA
         let (workset, repo) = (mission.workset.clone(), repo.clone());
         let opened = cx.read(|cx| scope.open_tab(cx, workset, repo, n));
         cx.run_until_parked();
-        let opened = executor.block_test(opened).unwrap()?;
+        let TabChat::Open(opened) = executor.block_test(opened).unwrap() else {
+            return None;
+        };
         cx.read(|cx| chat::by_id(scope.id(), &opened.id, cx))
     };
     assert_eq!(tab(cx), Some(chat.clone()));
@@ -2082,10 +2086,14 @@ fn a_tab_left_without_its_chat_opens_it_again_unless_it_has_ended(cx: &mut TestA
         assert!(back.read(cx).shows(&said, cx));
     });
 
-    cx.update(|cx| {
-        chat::close(&back, cx);
-        crate::session::archive(said, true, cx).detach();
-    });
+    cx.update(|cx| chat::close(&back, cx));
+    let away = format!("{repo}-away");
+    std::fs::rename(&repo, &away).unwrap();
+    let gone = cx.read(|cx| scope.open_tab(cx, mission.workset.clone(), repo.clone(), n));
+    cx.run_until_parked();
+    let gone = executor.block_test(gone);
+    assert!(matches!(gone, Ok(TabChat::Gone(past)) if past.id == said));
     wait_until(cx, |cx| placed(cx) == 0);
+    std::fs::rename(&away, &repo).unwrap();
     assert_eq!(tab(cx), None);
 }

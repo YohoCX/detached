@@ -75,6 +75,9 @@ struct Host {
     workspace: String,
 }
 
+/// The keys that go to Home.
+pub const HOME: &[&str] = &["secondary-shift-space", "o"];
+
 /// Where git tells of each of its runs.
 const TRACE: &str = "git.trace";
 
@@ -322,6 +325,18 @@ pub(crate) fn goes_on(sb: &Sandbox, cx: &mut App) {
     detached_app::files::set_reveal_runner(finder, cx);
 }
 
+pub fn no_free_thread(cx: &mut VisualTestContext) -> impl Sized + use<> {
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
+    cx.update(|_, cx| {
+        for _ in 0..kernel::blocking::THREADS {
+            let gate = gate.clone();
+            kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
+        }
+    });
+    go
+}
+
 impl Person {
     /// The app over what `seed` has put on the disk at `place`, where the fake agent is.
     pub fn at(place: Place, seed: impl FnOnce(&Sandbox)) -> Self {
@@ -477,15 +492,7 @@ impl Person {
 
     /// All threads of the app are at work until what it gives is dropped.
     pub fn has_no_free_thread(&mut self) -> impl Sized + use<> {
-        let (go, gate) = std::sync::mpsc::channel::<()>();
-        let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
-        self.cx.update(|_, cx| {
-            for _ in 0..kernel::blocking::THREADS {
-                let gate = gate.clone();
-                kernel::blocking::run(cx, move || _ = gate.lock().unwrap().recv()).detach();
-            }
-        });
-        go
+        no_free_thread(&mut self.cx)
     }
 
     /// Nothing is saved until what it gives is dropped.
@@ -614,15 +621,18 @@ impl Person {
         let mut found = None;
         let started = Instant::now();
         while found.is_none() {
+            let began = Instant::now();
             let look = self.look();
             found = find(&look);
+            let looked = began.elapsed();
             if found.is_none() {
                 let late = started.elapsed() > patience();
                 assert!(!late, "{:?}: {what}{}", self.place, look.describe());
-                // The app's clock goes on only while the test waits by it, not while it looks.
+                // The app's clock goes on only while the test waits by it, not while it looks, which
+                // takes long on a loaded computer.
                 let pause = started.elapsed().as_millis() as u64 / 4;
                 let pause = Duration::from_millis(pause.clamp(5, 50));
-                let tick = self.cx.executor().timer(pause);
+                let tick = self.cx.executor().timer(pause.max(looked));
                 self.cx.foreground_executor().block_test(tick);
             }
         }
@@ -951,11 +961,27 @@ impl Person {
     /// Drags what is called `what` to the middle of what is called `to`.
     #[track_caller]
     pub fn drags_to(&mut self, what: &str, to: &str) {
-        let ends = self.until(&format!("{what:?} or {to:?} is not there"), |look| {
+        let (from, to) = self.ends(what, to);
+        self.drags(from, to);
+    }
+
+    /// Drags it there and once more, before the app has done anything.
+    #[track_caller]
+    pub fn drags_twice_to(&mut self, what: &str, to: &str) {
+        let (from, to) = self.ends(what, to);
+        self.cx.update(|w, cx| {
+            w.drag(from, to, cx);
+            w.drag(from, to, cx);
+        });
+        common::settle(&self.cx);
+    }
+
+    #[track_caller]
+    fn ends(&mut self, what: &str, to: &str) -> (Point<Pixels>, Point<Pixels>) {
+        self.until(&format!("{what:?} or {to:?} is not there"), |look| {
             let at = |name| Some(look.called(name).first()?.bounds().center());
             Some((at(what)?, at(to)?))
-        });
-        self.drags(ends.0, ends.1);
+        })
     }
 
     /// Waits until the first of these words stands over the second.
@@ -1117,6 +1143,46 @@ impl Person {
     pub fn key(&mut self, key: &str) {
         self.cx.update(|w, cx| w.press(key, cx));
         common::settle(&self.cx);
+    }
+
+    /// Presses one key after the other before the app has done anything of what they ask.
+    pub fn keys_at_once(&mut self, keys: &[&str]) {
+        self.cx
+            .update(|w, cx| keys.iter().for_each(|key| w.press(key, cx)));
+        common::settle(&self.cx);
+    }
+
+    /// Presses what is called `name` and at once the `keys`, before the app has done it.
+    #[track_caller]
+    pub fn press_and_at_once(&mut self, name: &str, keys: &[&str]) {
+        self.press_at_once(name, 1);
+        self.keys_at_once(keys);
+    }
+
+    /// Presses what is called `name` again before the app has done it.
+    #[track_caller]
+    pub fn press_again_at_once(&mut self, name: &str) {
+        self.press_at_once(name, 2);
+        common::settle(&self.cx);
+    }
+
+    /// Several clicks that are no double one.
+    #[track_caller]
+    fn press_at_once(&mut self, name: &str, times: usize) {
+        let mut was = None;
+        let at = self.until(&format!("{name:?} cannot be pressed"), |look| {
+            let one = *look.called(name).first()?;
+            let at = one.bounds().center();
+            let still = was.replace(at) == Some(at) && one.visible();
+            (still && one.disabled() != Some(true)).then_some(at)
+        });
+        self.cx.update(|w, cx| {
+            w.pointer_move(at, None, cx);
+            for _ in 0..times {
+                w.pointer_down(at, MouseButton::Left, cx);
+                w.pointer_up(at, MouseButton::Left, cx);
+            }
+        });
     }
 
     /// Puts the keyboard into the field that is called `name`.

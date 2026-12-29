@@ -122,11 +122,7 @@ impl MrPage {
             return;
         };
         let start = line_comment(is_gitlab(m), f, [&r.base, &r.start, &r.head], line, other);
-        let queueable = !is_gitlab(m)
-            && self
-                .pending_review
-                .as_ref()
-                .is_none_or(|r| !r.attempted && r.matches(m));
+        let queueable = !is_gitlab(m) && self.pending_review.as_ref().is_none_or(|r| r.matches(m));
         let page = cx.weak_entity();
         let key = line_key(&f.path, line.side == Half::Old, line.number);
         let kept = (self.drafts.clone(), key);

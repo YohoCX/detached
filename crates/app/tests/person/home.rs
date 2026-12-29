@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::common;
 use crate::common::mission::topic;
-use crate::hand::{Person, Place, everywhere};
+use crate::hand::{Person, Place, everywhere, no_free_thread};
 use crate::work::{begins_over, begins_to};
 
 everywhere!(work_begins_on_a_branch_of_ones_own_choice, |place| {
@@ -519,3 +519,38 @@ fn half_a_task_goes_along_to_another_machine() {
     me.press_item(common::HERE);
     me.finds_written("Half a task");
 }
+
+#[test]
+fn work_that_waits_for_the_agents_is_given_back() {
+    let me = &mut Person::at(Place::Here, |sb| _ = common::pushed(sb, "api"));
+    let next = me.closes();
+    let mut busy = None;
+    me.opens_and(next, |cx| busy = Some(no_free_thread(cx)));
+    me.key("secondary-n");
+    me.types("Refund\nfake: say Refunds wait");
+    me.press("Start");
+    me.press("Starting");
+    me.types(", then stop");
+    me.finds_written("Refunds wait, then stop");
+    me.press("Start");
+    drop(busy);
+    me.hears("Refunds wait, then stop");
+}
+
+everywhere!(home_tells_how_long_a_turn_goes_on, |place| {
+    let words = "Mend it\nfake: say Working; wait gate";
+    let me = &mut begins_to(place, words, "{}");
+    me.hears("Working");
+    me.goes_to("Home");
+    me.sees("Working now");
+    let edge = me.line("menu.edge").at.left();
+    me.comes_to("its time is not told", |look| {
+        let rows = look.called("Mend it").into_iter();
+        let mut on_home = rows.filter(|e| e.bounds().left() > edge);
+        on_home.any(|e| {
+            let words = look.words(e);
+            let mut last = words.split_whitespace().filter_map(|w| w.strip_suffix('s'));
+            last.any(|n| n.parse::<u32>().is_ok())
+        })
+    });
+});

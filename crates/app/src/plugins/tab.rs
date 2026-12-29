@@ -579,11 +579,9 @@ impl View {
                     res.update(cx, |r, cx| r.refresh(cx));
                 }
                 v.list.refresh(cx);
-                if let Err(e) = result {
-                    kernel::activity::say(e.to_string(), true, cx);
-                }
                 cx.notify();
             });
+            super::told(result, cx);
         })
         .detach();
         cx.notify();

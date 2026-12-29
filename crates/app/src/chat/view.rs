@@ -248,6 +248,7 @@ impl ChatView {
         }
         view.seen = view.transcript(cx).items.len();
         view.read = view.seen;
+        view.read_on(cx);
         view.hold_again(files, cx);
         if let Some(prompt) = view.session.update(cx, |chat, cx| chat.take_returned(cx)) {
             view.put_back(prompt, window, cx);
@@ -293,9 +294,6 @@ impl ChatView {
                 cx.notify();
             }),
             cx.observe(&Settings::global(cx), |this: &mut ChatView, _, cx| {
-                if this.session.read(cx).untouched(cx) {
-                    this.session.update(cx, |s, cx| s.refresh_defaults(cx));
-                }
                 this.refresh_slash(cx);
                 cx.notify();
             }),
@@ -306,7 +304,10 @@ impl ChatView {
             }),
         ];
         if !local && let Some(settings) = Settings::entity_in(cx, session.read(cx).scope()) {
-            subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&settings, |this: &mut ChatView, _, cx| {
+                this.refresh_slash(cx);
+                cx.notify();
+            }));
         }
         subscriptions
     }

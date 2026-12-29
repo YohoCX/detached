@@ -13,6 +13,7 @@ use kernel::chat::Chat;
 use kernel::repo::Repo;
 use kernel::session::{Answer, Item};
 use kernel::waiting::{Kind as WaitingKind, Waiting};
+use kernel::workspace::Workspace;
 use kit::basis::{code, small};
 use kit::controls::button;
 use kit::input::InputState;
@@ -144,9 +145,13 @@ impl ChatView {
     pub(in crate::chat::view) fn review(&self, most: Pixels, cx: &App) -> Option<AnyElement> {
         let chat = self.session.read(cx);
         let p = chat.review.as_ref()?;
+        let of =
+            (chat.review_of.as_deref()).map(|r| Workspace::get(cx).name_of_in(chat.scope(), r));
+        let short_name = chat.provider.short_name;
         let why = match chat.provider.repo_trust {
+            _ if of.is_some() => format!("{short_name} works without its folder until then."),
             RepoTrust::IsolateUntrusted => "They are skipped until then.".to_owned(),
-            RepoTrust::RequireTrust => format!("{} waits until then.", chat.provider.short_name),
+            RepoTrust::RequireTrust => format!("{short_name} waits until then."),
         };
         let files = div()
             .id("chat.trust.items")
@@ -188,7 +193,8 @@ impl ChatView {
                 .child(small(policy).dim().wraps())
                 .into_any_element()
         });
-        let card = ask("chat.trust", "Trust the agent settings of this repository?")
+        let of = of.unwrap_or("this repository");
+        let card = ask("chat.trust", format!("Trust the agent settings of {of}?"))
             .most(most)
             .why(why)
             .part(files);

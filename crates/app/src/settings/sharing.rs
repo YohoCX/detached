@@ -133,15 +133,20 @@ impl Page {
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
             data.update(cx, |data, cx| data.refresh(cx));
-            this.update(cx, |this, cx| {
+            _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if result.is_ok() && accepted_recipe {
                     crate::sessions::provision::recipe_accepted(this.scope.id(), &this.repo, cx);
                 }
-                this.error = result.err().map(|e| (at, e.to_string()));
                 cx.notify();
-            })
-            .ok();
+            });
+            if let Err(e) = result {
+                crate::tell(&this, cx, e.to_string(), |this, why, cx| {
+                    this.error = Some((at, why.to_owned()));
+                    cx.notify();
+                    crate::window::in_sight(cx.entity_id(), cx)
+                });
+            }
         })
         .detach();
         cx.notify();
@@ -161,8 +166,13 @@ impl Page {
         cx: &Context<Self>,
     ) -> Button {
         button(id, label)
-            .disabled(self.busy)
+            .disabled(self.waits(cx))
             .on_click(cx.listener(move |page, _, _, cx| f(page, cx)))
+    }
+
+    /// Nothing is pressed over what is being written or read again.
+    fn waits(&self, cx: &App) -> bool {
+        self.busy || self.data.read(cx).loading()
     }
 
     fn read_again(&mut self, cx: &mut Context<Self>) {

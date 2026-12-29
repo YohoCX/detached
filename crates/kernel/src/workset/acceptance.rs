@@ -48,7 +48,15 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
         .iter()
         .flat_map(|m| [&m.repo, &m.path])
         .flat_map(|p| {
-            [On::Status, On::Head, On::Refs, On::Fetched, On::MrRemote].map(|on| on(p.clone()))
+            [
+                On::Status,
+                On::Head,
+                On::Refs,
+                On::Fetched,
+                On::MrRemote,
+                On::ProcessDefinitions,
+            ]
+            .map(|on| on(p.clone()))
         })
         .collect();
     let fresh_for = (!scope.id().is_local()).then_some(Duration::from_secs(30));
@@ -328,11 +336,13 @@ pub(crate) fn start(
                     }
                     if matches!(action, Action::Merge | Action::Rebase | Action::Push) {
                         invalidate::status_in(cx, &scope, &row.repo).detach();
-                        if let Some(target) =
-                            row.target_checkout().filter(|p| *p != row.repo.as_str())
-                        {
+                        let target = row.target_checkout().filter(|p| *p != row.repo.as_str());
+                        if let Some(target) = target {
                             invalidate::status_in(cx, &scope, target).detach();
                         }
+                    }
+                    if let Outcome::Published(Ok(mr)) = outcome {
+                        crate::hooks::mr_opened(&scope.workspace, &row.checkout, mr, cx);
                     }
                     if matches!(outcome, Outcome::Published(_)) {
                         invalidate::publish(cx, &scope, [On::Mrs(row.checkout.clone())].into());

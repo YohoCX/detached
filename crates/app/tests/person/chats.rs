@@ -379,3 +379,51 @@ fn what_is_written_over_an_ended_chat_goes_with_it() {
     let look = me.stands_still();
     assert!(!look.holds("Not sent yet"), "{}", look.describe());
 }
+
+everywhere!(an_empty_chat_is_there_once_and_can_be_ended, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    let listed = |me: &mut Person| {
+        let edge = me.line("menu.edge").at.left();
+        let look = me.stands_still();
+        let all = look.called("New chat");
+        all.iter().filter(|e| e.bounds().right() <= edge).count()
+    };
+    for _ in 0..3 {
+        me.goes_to("Home");
+        me.press_by("Terminal", "New chat");
+        me.sees("What should we work on");
+    }
+    assert_eq!(listed(me), 1);
+    me.menu_of("New chat");
+    me.press("End chat");
+    me.sees_no("What should we work on");
+    assert_eq!(listed(me), 0);
+});
+
+everywhere!(a_chat_whose_folder_is_gone_is_still_read, |place| {
+    // A chat over folders with nothing in common has one of its own.
+    let me = &mut Person::at(place, |sb| {
+        common::pushed(sb, "api");
+        let (web, apart) = (common::pushed(sb, "web"), sb.path("apart"));
+        std::fs::create_dir(&apart).unwrap();
+        std::fs::rename(web, apart.join("web")).unwrap();
+        let ws = common::mission::workspace(sb);
+        let apart = apart.display().to_string();
+        sb.state.add_folder(Some(ws), apart).unwrap();
+    });
+    let list = me.sb.state.data_dir.join("sessions.json");
+    chats(me, "Zebra\nfake: say Zebra answer");
+    me.hears("Zebra answer");
+    let folder = me.until("the chat is not written down", |_| {
+        let all: serde_json::Value = serde_json::from_slice(&std::fs::read(&list).ok()?).ok()?;
+        let one = all.as_object()?.values().find(|e| e["home"].is_object())?;
+        Some(one["cwd"].as_str()?.to_owned())
+    });
+    me.menu_of("Zebra");
+    me.press("End chat");
+    me.sees("Zebra is in History");
+    std::fs::remove_dir_all(folder).unwrap();
+    me.press("Undo");
+    me.hears("Zebra answer");
+    me.sees("Go on in a new mission");
+});

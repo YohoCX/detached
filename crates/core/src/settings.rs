@@ -526,9 +526,9 @@ impl AppState {
                 .find(|w| w.id == id)
                 .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
             if !w.excluded_repos.contains(&path) {
-                w.excluded_repos.push(path.clone());
+                w.excluded_repos.push(path);
             }
-            crate::knowledge::prune_excluded(s, &id, &path);
+            crate::knowledge::prune_excluded(s, &id);
             Ok(())
         })?;
         Ok(self.list_repos(&id))

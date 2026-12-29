@@ -15,6 +15,7 @@ use gpui_kit::{
 use kernel::agents::{Agents, Edit};
 use kernel::calls::{ScopeId, Start};
 use kernel::own::{Own, set_own, take_own};
+use kernel::remote::LinkState;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::ui_state;
@@ -253,7 +254,7 @@ impl Field {
         kernel::spawn_entity(cx, async move |this, cx| {
             if let Err(e) = found.await {
                 _ = this.update(cx, |this, cx| {
-                    this.asked = false;
+                    this.let_go(cx);
                     kernel::activity::say(e.to_string(), true, cx);
                 });
             }
@@ -366,7 +367,29 @@ impl Field {
         if self.asked && self.ready(cx) {
             self.asked = false;
             self.start(window, cx);
+        } else if self.asked && self.is_away(cx) {
+            self.let_go(cx);
+            self.says_away(cx);
         }
+        cx.notify();
+    }
+
+    /// Its machine was there and is not now.
+    fn is_away(&self, cx: &App) -> bool {
+        let hosts = remote::hosts(cx);
+        let host = hosts.iter().find(|h| h.scope.machine == self.scope.machine);
+        host.is_some_and(|h| !matches!(h.state, LinkState::Online | LinkState::Connecting))
+    }
+
+    fn says_away(&self, cx: &mut App) {
+        let name = remote::machine_name(&self.scope.machine, cx);
+        kernel::activity::say(format!("{name} is not connected"), true, cx);
+    }
+
+    /// Gives back words that wait for the machine.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.asked = false;
+        self.keep(self.text.read(cx).value().to_string(), false, cx);
         cx.notify();
     }
 
@@ -376,6 +399,12 @@ impl Field {
             return;
         }
         if !self.ready(cx) {
+            if self.is_away(cx) {
+                return self.says_away(cx);
+            }
+            if self.here(cx).is_none() && Workspace::get(cx).scope().is_connected() {
+                self.look(cx);
+            }
             self.asked = true;
             self.keep(text, true, cx);
             return cx.notify();
@@ -683,12 +712,16 @@ impl Render for Field {
         })
         .buttons("today.start", "today.stop")
         .says(if starting { "Starting" } else { "Start" })
-        .disabled(off || why.is_some())
+        // A press on Starting gives the words back while they wait for the machine.
+        .disabled(none || self.starting || why.is_some())
         .when_some(why, |c, why| c.tip(why))
         .over(place)
         .trail(who)
         .on_sent(move |_, window, cx| {
-            this.update(cx, |this, cx| this.start(window, cx)).ok();
+            _ = this.update(cx, |this, cx| match this.asked {
+                true => this.let_go(cx),
+                false => this.start(window, cx),
+            });
         })
     }
 }

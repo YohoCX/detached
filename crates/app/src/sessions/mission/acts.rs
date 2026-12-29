@@ -68,7 +68,7 @@ pub(in crate::sessions) fn accept(
 
 /// Whether the repository's check can run: there is one, and agents may work there.
 pub(in crate::sessions) fn can_run_check(row: &Row, cx: &App) -> bool {
-    row.can_check() && settings::agents_may_work(&row.repo, cx)
+    row.can_check() && row.barred.is_none() && settings::agents_may_work(&row.repo, cx)
 }
 
 /// Gives the agent the log of the check that failed in `repo`.

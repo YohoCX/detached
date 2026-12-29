@@ -16,7 +16,7 @@ core's cancellable op ids. Every `Resource` load and named call ends here.
 - `stream(cx, f, on_batch) -> Task<R>`: `f` gets a sink; items reach `on_batch` in order, at most
   one batch per `FRAME`; the task resolves with `f`'s result after the last batch.
 - `save(cx, f) -> Task<R>`: `run` for what the app keeps on disk, on one thread of its own: one after
-  another, and the quit waits for all of it, 5 s at most (`Saves`). A save waits for no other save.
+  another, and the quit waits for all of it, 20 s at most (`Saves`). A save waits for no other save.
 - `run_as(cx, ask, f)`: `run`, in a lane of its own when `f` asks a forge.
 - `QueryId::new(cx)`: a fresh core op id (`AppState::ops`); `id` is what the job passes to
   `core.op`. Dropping the handle cancels the op.

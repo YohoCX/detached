@@ -84,7 +84,7 @@ pub fn call(state: &mut State, host: &mut dyn Host, params: &Value) -> Value {
 fn requests(host: &mut dyn Host, args: &Value) -> Result<String, String> {
     let mut notes = Vec::new();
     let mut files = match name_of(&args["path"]).map(PathBuf::from) {
-        Some(path) if path.is_file() => vec![path],
+        Some(path) if path.is_file() => vec![requests_file(path)?],
         Some(path) => tracked(&path)?,
         None => {
             notes.push(
@@ -124,6 +124,23 @@ fn requests(host: &mut dyn Host, args: &Value) -> Result<String, String> {
     }
     lines.extend(notes);
     Ok(lines.join("\n"))
+}
+
+/// Agents are shown no other file, whatever a link is named.
+fn requests_file(path: PathBuf) -> Result<PathBuf, String> {
+    let real = fs::canonicalize(&path);
+    let real = real.map_err(|why| format!("`{}` cannot be read: {why}", path.display()))?;
+    let ending = real.extension().unwrap_or_default();
+    match ["http", "rest"]
+        .iter()
+        .any(|own| ending.eq_ignore_ascii_case(own))
+    {
+        true => Ok(path),
+        false => Err(format!(
+            "`{}` is not an .http or .rest file",
+            path.display()
+        )),
+    }
 }
 
 fn tracked(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -219,7 +236,7 @@ fn send_one(state: &mut State, host: &mut dyn Host, args: &Value) -> Result<Stri
 fn find(host: &mut dyn Host, file: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(file);
     if path.is_absolute() {
-        return Ok(path);
+        return requests_file(path);
     }
     private(host)?
         .into_iter()

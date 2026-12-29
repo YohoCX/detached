@@ -210,11 +210,6 @@ impl Shell {
 
     /// Closes the field once the mission has its name; an empty one leaves the name as it was.
     pub(super) fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!(self.renaming.as_ref().map(|e| (
-            e.saving,
-            e.name.read(cx).value().to_string(),
-            e.was.clone()
-        )));
         let Some(edit) = self.renaming.as_mut().filter(|edit| !edit.saving) else {
             return;
         };

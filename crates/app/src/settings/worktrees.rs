@@ -24,6 +24,7 @@ use kit::patterns::{Setting, page_body, said, setting, settings};
 use kit::tokens::space;
 
 use crate::util::clear_if;
+use crate::window;
 
 pub(crate) use owner::{Owner, worktree_owner};
 pub(crate) use remove::{
@@ -86,23 +87,26 @@ impl Page {
         (self.busy, self.error) = (true, None);
         kernel::spawn_entity(cx, async move |this, cx| {
             let result = done.await;
-            this.update(cx, |this, cx| {
+            _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                match result {
-                    WriteOutcome::Confirmed(said) => {
-                        this.made = Some(branch);
-                        kernel::activity::say(said, false, cx);
-                    }
-                    WriteOutcome::Refused(Error::Cancelled) => {}
-                    WriteOutcome::Refused(e) => this.error = Some(e.to_string()),
-                    WriteOutcome::Unknown => {
-                        let why = "The host did not confirm the outcome. Verify this checkout before retrying.";
-                        this.error = Some(why.into());
-                    }
-                }
+                this.made = matches!(result, WriteOutcome::Confirmed(_)).then_some(branch);
                 cx.notify();
-            })
-            .ok();
+            });
+            let why = match result {
+                WriteOutcome::Confirmed(said) => {
+                    return cx.update(|cx| kernel::activity::say(said, false, cx));
+                }
+                WriteOutcome::Refused(Error::Cancelled) => return,
+                WriteOutcome::Refused(e) => e.to_string(),
+                WriteOutcome::Unknown => "The host did not confirm the outcome. \
+                                          Verify this checkout before retrying."
+                    .into(),
+            };
+            crate::tell(&this, cx, why, |this, why, cx| {
+                this.error = Some(why.to_owned());
+                cx.notify();
+                window::in_sight(cx.entity_id(), cx)
+            });
         })
         .detach();
         cx.notify();

@@ -13,7 +13,8 @@
 //!   `unsupported_request` from then on;
 //! - `spawn` starts a child in a process group of its own, which only this CLI's SIGTERM ends;
 //!   `deaf` one in this CLI's group that ignores SIGTERM;
-//! - `env [<text>]` says the names in its env, of the values with the text, `argv` its arguments, `model` its model and mode;
+//! - `env [<text>]` says the names in its env, of the values with the text, `argv` its arguments,
+//!   `repos` how many repositories it was given, `model` its model and mode;
 //!   `initialize` lists the skills it loads among the commands, as the CLI does, and `fake.json`'s
 //!   `commands`, by name or whole, and its `models` in place of its own;
 //! - `parts` says the kinds of the prompt's content blocks: `text`, `image:<mime>`, comma separated,
@@ -1148,6 +1149,12 @@ impl Turn<'_> {
             "argv" => {
                 let args = self.shared.lock().unwrap().args.clone();
                 self.say(&json!(args).to_string());
+            }
+            "repos" => {
+                let args = self.shared.lock().unwrap().args.clone();
+                let given = args.windows(2).filter(|w| w[0] == "--add-dir");
+                let repos = given.filter(|w| Path::new(&w[1]).join(".git").exists());
+                self.say(&format!("given {} repositories", repos.count()));
             }
             "model" => {
                 let s = self.shared.lock().unwrap();

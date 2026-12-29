@@ -33,6 +33,18 @@ pub(crate) struct ChatBack(pub BringBack);
 
 impl Global for ChatBack {}
 
+type Open = fn(&str, &mut Window, &mut App);
+
+/// What notices open, by the feature that has it.
+#[derive(Default)]
+struct Opens(HashMap<&'static str, Open>);
+
+impl Global for Opens {}
+
+pub(crate) fn opens(what: &'static str, open: Open, cx: &mut App) {
+    cx.default_global::<Opens>().0.insert(what, open);
+}
+
 pub struct Notices {
     notified: HashSet<u64>,
     focus: HashMap<u64, (FocusHandle, [Subscription; 2])>,
@@ -220,6 +232,11 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
         ToastAction::Session(sid) => {
             sessions::select(&sid, window, cx);
             sessions::open_mission(window, cx);
+        }
+        ToastAction::Open { what, of } => {
+            if let Some(open) = cx.global::<Opens>().0.get(what).copied() {
+                open(&of, window, cx);
+            }
         }
         ToastAction::BringBack { scope, id } => {
             sessions::bring_back(&scope, &id, window, cx);

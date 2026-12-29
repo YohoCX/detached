@@ -1,6 +1,7 @@
 //! A task of Council: its rounds, the newest first, each with what became of its findings.
 
 use detached_core::council::record::Ending;
+use detached_core::council::run::Start;
 use detached_core::council::track::Track;
 use detached_core::council::{Counts, Run, ThreadMark};
 use gpui_kit::relative;
@@ -22,6 +23,8 @@ impl DocKind for TaskDocs {
         cx.new(|cx| TaskView {
             rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
             read_only,
+            starting: false,
+            _runs: kernel::council::live::observe_runs(cx),
             scope: Workspace::get(cx).scope().clone(),
             repo,
             task,
@@ -48,6 +51,8 @@ struct TaskView {
     task: String,
     rounds: Interest<Rounds>,
     read_only: bool,
+    starting: bool,
+    _runs: Subscription,
 }
 
 pub(crate) fn open(repo: &str, task: &str, round: &str, finding: Option<&str>, cx: &mut App) {
@@ -177,8 +182,34 @@ fn who(run: &Run) -> String {
 }
 
 impl TaskView {
+    fn start(&mut self, mut start: Start, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.starting, true) {
+            return;
+        }
+        let config = kernel::chat::provider_config_in(self.scope.id(), cx);
+        start.who = start.who.on(&config);
+        let started = super::live::start(&self.scope, start, cx);
+        kernel::spawn_entity(cx, async move |this, cx| {
+            let done = started.await;
+            _ = this.update(cx, |this, cx| {
+                this.starting = false;
+                cx.notify();
+            });
+            if let Err(e) = done {
+                cx.update(|cx| kernel::activity::say(e.to_string(), true, cx));
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Whether the loop stops, and Next round while it goes on.
-    fn looping(&self, track: &Track, rounds: &Rounds, cx: &App) -> impl IntoElement + use<> {
+    fn looping(
+        &self,
+        track: &Track,
+        rounds: &Rounds,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let open = track.gating().count();
         let due = rounds.tasks.get(&self.task).is_some_and(|t| t.due);
         let last = track.rounds.last();
@@ -207,14 +238,11 @@ impl TaskView {
                 Some(e) => format!("about {} tokens", kit::fmt::tokens(e)),
                 None => "estimate unknown".into(),
             };
-            let scope = self.scope.clone();
             button("council.task.next", what)
                 .main()
+                .busy(self.starting)
                 .tip(format!("{what}: gate, {once}{estimate}"))
-                .on_click(move |_, _, cx| {
-                    let run = super::live::start(&scope, s.clone(), cx);
-                    super::live::report(run, cx);
-                })
+                .on_click(cx.listener(move |this, _, _, cx| this.start(s.clone(), cx)))
         });
         row()
             .min_w_0()
@@ -236,7 +264,7 @@ impl TaskView {
         &self,
         task: &kernel::council::Task,
         rounds: &Rounds,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let major = |c: Option<&Counts>| c.map_or(0, |c| c.major);
         let facts = format!(

@@ -67,7 +67,7 @@ impl MrPage {
             summary: String::new(),
             attempted: false,
         });
-        if pending.attempted || !pending.matches(mr) {
+        if !pending.matches(mr) {
             return false;
         }
         pending.comments.push(types::ReviewComment {
@@ -90,7 +90,7 @@ impl MrPage {
             return;
         };
         let body = self.review.read(cx).value().trim().to_string();
-        if self.busy || pending.attempted || !pending.matches(mr) || body.is_empty() {
+        if self.busy || !pending.matches(mr) || body.is_empty() {
             return;
         }
         let action = MrAction::ReviewComments {
@@ -105,22 +105,25 @@ impl MrPage {
         let key = self.review_key.clone();
         ui_state::set(&key, &saved, cx);
         let (done, drafts) = (self.act(action, cx), self.drafts.clone());
-        crate::spawn_entity_in(window, cx, async move |this, cx| {
-            if done.await {
-                cx.update(|_, cx| {
-                    if ui_state::get::<PendingReview>(&key, cx).as_ref() == Some(&saved) {
-                        ui_state::set(&key, None::<PendingReview>, cx);
-                    }
-                    drafts.sent(SUMMARY, &body, cx);
-                })
-                .ok();
-                this.update_in(cx, |this, window, cx| {
+        let handle = window.window_handle();
+        // It outlives the window: a review that went is not to be sent again.
+        kernel::spawn_entity(cx, async move |this, cx| {
+            if !done.await {
+                return;
+            }
+            cx.update(|cx| {
+                if ui_state::get::<PendingReview>(&key, cx).as_ref() == Some(&saved) {
+                    ui_state::set(&key, None::<PendingReview>, cx);
+                }
+                drafts.sent(SUMMARY, &body, cx);
+            });
+            _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
                     this.pending_review = ui_state::get(&this.review_key, cx);
                     clear_if(&this.review, &body, window, cx);
                     cx.notify();
                 })
-                .ok();
-            }
+            });
         })
         .detach();
     }

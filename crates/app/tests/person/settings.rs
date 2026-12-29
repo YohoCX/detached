@@ -69,6 +69,19 @@ everywhere!(
     }
 );
 
+everywhere!(two_names_are_hidden_one_right_after_the_other, |place| {
+    let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+    me.opens_settings("Repositories", "Hidden files");
+    me.press_field("A name to hide");
+    me.types("logs");
+    me.press_and_at_once("Hide", &["secondary-a", "t", "m", "p"]);
+    me.sees("Show again");
+    me.press("Hide");
+    me.comes_to("the second one is not hidden", |look| {
+        look.times("Show again") == 2
+    });
+});
+
 #[test]
 fn a_page_follows_what_is_set_at_the_other_machine() {
     let me = &mut Person::at(Place::OtherMachine, |sb| _ = common::pushed(sb, "api"));
@@ -174,6 +187,23 @@ everywhere!(an_environment_says_where_its_variables_come_from, |place| {
     me.press_by("Cancel", "Remove");
     me.sees_no("TOKEN");
 });
+
+everywhere!(
+    a_value_not_saved_is_told_once_settings_are_closed,
+    |place| {
+        let me = &mut Person::at(place, |sb| _ = common::pushed(sb, "api"));
+        me.opens_settings("Connections", "Environments");
+        environment(me, "dev", &[("HOST", "a")]);
+        me.sees("HOST");
+        me.press("New");
+        me.press_field("Name");
+        me.types("dev");
+        me.press_field("Variable");
+        me.types("PORT");
+        me.press_and_at_once("Save", &["escape", "escape"]);
+        me.sees("dev is there already");
+    }
+);
 
 #[test]
 fn environments_begin_anew_when_their_key_is_gone() {

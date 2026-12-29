@@ -633,7 +633,7 @@ impl Session {
     }
 
     pub(crate) fn next_turn(&mut self, cx: &mut Context<Self>) {
-        if self.steering.is_some() || self.renew_if_free(cx) {
+        if self.steering.is_some() || self.restores() || self.renew_if_free(cx) {
             return;
         }
         if let Some(p) = self.queue.pop_front() {

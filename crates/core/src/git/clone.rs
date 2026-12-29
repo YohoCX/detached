@@ -12,7 +12,7 @@ pub fn folder_of(url: &str) -> Option<&str> {
     let path = url.trim().trim_end_matches('/');
     let name = path.rsplit(['/', ':', '\\']).next()?;
     let name = name.strip_suffix(".git").unwrap_or(name);
-    (path.len() > name.len() && !name.is_empty() && !name.starts_with('.')).then_some(name)
+    (path.len() > name.len() && !matches!(name, "" | "." | "..")).then_some(name)
 }
 
 /// Clones `url` into a new folder of `parent`; that folder's path.
@@ -25,6 +25,10 @@ pub(crate) fn clone(
 ) -> Result<String> {
     let url = arg(url.trim())?;
     let name = folder_of(url).ok_or_else(|| Error::Other(format!("Not a link: {url}")))?;
+    if !parent.is_absolute() {
+        let folder = parent.display();
+        return Err(Error::Other(format!("There is no folder {folder}")));
+    }
     let to = parent.join(name);
     if to.exists() {
         return Err(Error::Other(format!("{} is there already", to.display())));
@@ -60,6 +64,10 @@ mod tests {
             ("shop", None),
             ("", None),
             ("https://example.com/..", None),
+            ("https://example.com/.", None),
+            ("https://example.com/.git", None),
+            ("https://example.com/group/.github", Some(".github")),
+            ("git@example.com:me/.dotfiles.git", Some(".dotfiles")),
         ] {
             assert_eq!(folder_of(url), name, "{url}");
         }
@@ -75,6 +83,19 @@ mod tests {
         let into = sb.dir.path().join("code");
         let url = format!("file://{}", origin.display());
         let go = || clone(&sb.state, &url, &into, &Cancel::default(), &|_| {});
+        for parent in ["~/code", "code"] {
+            let gone = clone(
+                &sb.state,
+                &url,
+                Path::new(parent),
+                &Cancel::default(),
+                &|_| {},
+            );
+            assert_eq!(
+                gone.unwrap_err().to_string(),
+                format!("There is no folder {parent}")
+            );
+        }
         let path = go().unwrap();
         assert_eq!(Path::new(&path), into.join("origin"));
         assert!(into.join("origin/.git").exists());

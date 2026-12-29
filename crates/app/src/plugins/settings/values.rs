@@ -100,6 +100,7 @@ impl Page {
             at.pending += 1;
         }
         let edit = Edit::SetSetting((&plugin).into(), key.2.clone(), value);
+        self.error = None;
         let (key, saved) = (key.clone(), self.scope.edit_plugin(cx, edit));
         kernel::spawn_entity(cx, async move |page, cx| {
             let saved = saved.await;
@@ -112,10 +113,10 @@ impl Page {
                         at.synced = None;
                     }
                 }
-                page.error = saved.err().map(|e| e.to_string());
                 page.list.refresh(cx);
                 cx.notify();
             });
+            super::told(&page, saved.err(), cx);
         })
         .detach();
     }

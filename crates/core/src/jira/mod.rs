@@ -214,6 +214,17 @@ pub struct JiraTransition {
     pub to_category: StatusCategory,
 }
 
+impl JiraTransition {
+    /// The status after it; a plugin may name only the transition.
+    pub fn leads_to(&self) -> &str {
+        if self.to_status.is_empty() {
+            &self.name
+        } else {
+            &self.to_status
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum JiraBoardType {

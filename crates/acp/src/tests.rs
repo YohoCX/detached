@@ -1482,6 +1482,14 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
             .any(|u| matches!(u, Update::Text(s) if s == "All fixed."))
     );
 
+    for path in [
+        format!("../brain/{id}"),
+        format!("./{id}"),
+        logs.display().to_string(),
+    ] {
+        assert!(acp.transcript(&sb.state, &spec, &path).is_err(), "{path}");
+    }
+
     acp.delete(&sb.state, &spec, id).unwrap();
     assert!(acp.adapters.lock().unwrap().is_empty());
 }
