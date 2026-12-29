@@ -255,7 +255,9 @@ pub(crate) fn prepare_act(
         );
     }
     let err = |e: detached_core::error::Error| e.to_string();
-    let sel = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    fn sel(s: &Option<String>) -> Option<&str> {
+        s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
     let issue = |key: &str, tracker: &Option<String>| -> Result<_, String> {
         let key = key.trim();
         if key.is_empty() {
