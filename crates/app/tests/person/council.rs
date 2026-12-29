@@ -4,6 +4,8 @@ use std::path::Path;
 
 use detached_core::council;
 use detached_core::git::testutil::Sandbox;
+use gpui_kit::Role;
+use gpui_kit::test::ElementSnapshot;
 
 use crate::common;
 use crate::common::mission::{Topic, topic};
@@ -54,8 +56,13 @@ everywhere!(
             sb.git(&topic.trees[1], &["checkout", "-qb", "sums"]);
         });
         me.press("Retry payments");
+        // The sheet starts with the first repository that is known to have changes.
+        me.sees("2 repositories, 2 files");
         me.press("Start a Council");
         me.press_by("What to review", "api");
+        // The page behind has a control called "web" too.
+        let menu = |e: &ElementSnapshot| e.role() == Some(Role::Menu);
+        me.comes_to("no menu opens", |look| look.things.iter().any(menu));
         me.press_by("api", "web");
         me.comes_to("the branch stayed", |look| look.buttons("sums") == 1);
     }

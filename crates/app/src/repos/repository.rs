@@ -269,7 +269,7 @@ impl Repository {
 }
 
 /// Asks where the repository is now.
-fn locate(scope: Scope, path: String, window: &mut Window, cx: &mut App) {
+pub(super) fn locate(scope: Scope, path: String, window: &mut Window, cx: &mut App) {
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,

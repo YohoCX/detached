@@ -36,7 +36,8 @@ answers VT queries with no client attached; every viewer rebuilds its screen fro
 5. On attach, `serve` replays retained changes. If the requested offset has expired and both
    ends support the same snapshot version, it sends the host emulator's state and its next
    offset. After `Ready` it streams live changes. A dropped link leaves the process running.
-6. Child exit, `close`, a lease drop or app quit removes the run. Disabling, removing or replacing
+6. Child exit, `close`, a lease drop or app quit removes the run; so does the removal of the worktree it
+   stands in, by the hook that `install` gives core (`AppState::on_leaving`). Disabling, removing or replacing
    a plugin closes its superseded hosted TUIs.
 
 ## Gotchas

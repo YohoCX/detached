@@ -1,5 +1,8 @@
 //! What is left of a mission when it is finished, and what happens to each thing.
 
+use std::collections::BTreeSet;
+
+use detached_core::git::worktree::Cleanup;
 use detached_core::sessions::acceptance::{Merge, Row};
 use detached_core::sessions::finish::{Job, Target};
 use detached_core::sessions::{Member, Workset};
@@ -166,6 +169,24 @@ impl Stock {
         left
     }
 
+    /// The merged work that is in a local branch and not on the server, in words.
+    pub fn unpushed(&self, scope: &Scope, cx: &App) -> Vec<String> {
+        let rows = self
+            .rows
+            .iter()
+            .filter_map(|rows| rows.loaded(cx)?.value.as_ref());
+        let took = |row: &&Row| row.merged || matches!(row.merge, Ok(Merge::AlreadyMerged));
+        let said = rows.flatten().filter(took).filter_map(|row| {
+            let target = row.target.as_ref().ok()?;
+            let status = status(scope, &row.repo, cx)?.as_ref().ok()?;
+            let here = status.branch.as_ref() == Some(target) && status.ahead > 0;
+            let commits = count(status.ahead as usize, "commit is", "commits are");
+            let name = Workspace::get(cx).name_of(&row.repo);
+            here.then(|| format!("In {target} of {name}, {commits} not pushed."))
+        });
+        said.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
     pub fn trees(&self) -> usize {
         let mut paths: Vec<_> = self.checkouts.iter().map(|c| &c.member.path).collect();
         paths.dedup();
@@ -211,6 +232,41 @@ impl Work<'_> {
     }
 }
 
+/// A worktree without changes, which goes, and what goes with it.
+#[derive(Clone)]
+pub(super) struct Tree {
+    pub path: String,
+    pub repo: String,
+    pub goes: Option<String>,
+    /// Copied files, such as `.env`, that are not as in the main checkout.
+    pub edited: Vec<String>,
+}
+
+impl Tree {
+    pub fn of(member: &Member, lost: &Cleanup) -> Option<Self> {
+        lost.clean().then(|| Self {
+            path: member.path.clone(),
+            repo: member.repo.clone(),
+            goes: lost.goes(),
+            edited: lost.edited.clone(),
+        })
+    }
+}
+
+pub(super) fn edited(trees: &[Tree], cx: &App) -> Vec<Left> {
+    let of = |tree: &Tree| {
+        let repo = Workspace::get(cx).name_of(&tree.repo).to_owned();
+        let left = |file: &String| Left {
+            icon: Icon::File,
+            repo: Some(repo.clone()),
+            what: format!("{file} was changed there").into(),
+            then: "goes with the worktree",
+        };
+        tree.edited.iter().map(left).collect::<Vec<_>>()
+    };
+    trees.iter().flat_map(of).collect()
+}
+
 /// Work that goes on, and files that are not saved.
 pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &App) -> Vec<Left> {
     let row = |icon, what: String, then| Left {
@@ -219,8 +275,10 @@ pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &Ap
         what: what.into(),
         then,
     };
+    let works = plan::blockers(scope.id(), target, cx).into_iter();
+    let works = works.map(|why| row(Icon::Terminal, why, "end it first"));
     let jobs = plan::jobs(scope.id(), target, unseen, cx).into_iter();
-    jobs.filter_map(|job| {
+    let jobs = jobs.filter_map(|job| {
         let (icon, then) = match &job {
             Job::Draft { .. } => (Icon::Edit, "kept as a draft"),
             Job::Agent { .. } => (Icon::Agent, "stops"),
@@ -228,6 +286,6 @@ pub(super) fn running(scope: &Scope, target: &Target, unseen: &[Unseen], cx: &Ap
             Job::Archive { .. } | Job::Tabs { .. } => return None,
         };
         Some(row(icon, plan::label(&job), then))
-    })
-    .collect()
+    });
+    works.chain(jobs).collect()
 }

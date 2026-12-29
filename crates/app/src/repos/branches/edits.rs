@@ -241,8 +241,9 @@ pub(super) fn set_upstream(
 
 pub(super) fn delete_remote(
     state: &Entity<BranchState>,
-    b: &RemoteBranch,
-    full: &str,
+    b: RemoteBranch,
+    asks: bool,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let (scope, repo) = {
@@ -252,13 +253,23 @@ pub(super) fn delete_remote(
     let Some(repo) = repo else {
         return;
     };
-    let (remote, name, full) = (b.remote.clone(), b.name.clone(), full.to_string());
+    let (remote, name) = (b.remote.clone(), b.name.clone());
+    let full = format!("{remote}/{name}");
     let activity = Activity::global(cx);
-    let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
+    let done = scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name, asks });
     let state = state.downgrade();
-    kernel::spawn(cx, async move |cx| {
+    crate::spawn_window(window, cx, async move |cx| {
         let done = done.await;
         state.update(cx, |s, cx| s.refresh(cx)).ok();
+        if let Ok(BranchResult::Deleted(DeleteResult::NotMerged { commits })) = done {
+            let ask = |window: &mut Window, cx: &mut App| {
+                if let Some(state) = state.upgrade() {
+                    sheets::remote_not_merged(state, b, commits, window, cx);
+                }
+            };
+            _ = cx.update(ask);
+            return;
+        }
         activity.update(cx, |a, cx| match done {
             Ok(_) => a.say(format!("Deleted {full} on the remote"), false, cx),
             Err(e) => {

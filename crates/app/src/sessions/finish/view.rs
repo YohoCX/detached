@@ -114,6 +114,7 @@ impl Sheet {
         .child(small(what).dim())
         .child(column().gap_0().mx(-space::SM).children(rows))
         .when(self.stock.trees() > 0, |d| d.child(trees))
+        .children(self.goes(cx).map(|goes| small(goes).dim().wraps()))
         .map(|d| match (&pending, self.says) {
             _ if idle => d,
             (Some(_), _) => d,

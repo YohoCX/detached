@@ -12,6 +12,7 @@ use crate::settings::{FileProblem, Settings};
 use crate::{forge, search::quick};
 
 type OpLock = Arc<Mutex<()>>;
+type Leaving = Box<dyn Fn(&Path) + Send + Sync>;
 
 pub struct AppState {
     pub config_dir: PathBuf,
@@ -45,6 +46,10 @@ pub struct AppState {
     pub(crate) plugin_dev: crate::plugins::DevRegistry,
     pub(crate) plugin_logs: crate::plugins::log::Locks,
     pub plugin_files: crate::plugins::host::FilesState,
+    leaving: RwLock<Option<Leaving>>,
+    /// Each running script of a worktree holds it for reading.
+    pub(crate) scripts: RwLock<()>,
+    pub(crate) closing: AtomicBool,
 }
 
 impl AppState {
@@ -79,6 +84,8 @@ impl AppState {
             sync_locks: Default::default(),
             snapshot_locks: Default::default(),
             session_ops: Default::default(),
+            scripts: Default::default(),
+            closing: Default::default(),
             tokens,
             #[cfg(target_os = "linux")]
             host_env_key: false,
@@ -93,6 +100,18 @@ impl AppState {
             plugin_dev: Default::default(),
             plugin_logs: Default::default(),
             plugin_files: Default::default(),
+            leaving: Default::default(),
+        }
+    }
+
+    /// `f` frees a folder right before it is removed.
+    pub fn on_leaving(&self, f: impl Fn(&Path) + Send + Sync + 'static) {
+        *self.leaving.write().unwrap() = Some(Box::new(f));
+    }
+
+    pub(crate) fn leaving(&self, folder: &Path) {
+        if let Some(f) = &*self.leaving.read().unwrap() {
+            f(folder);
         }
     }
 
@@ -210,6 +229,12 @@ impl AppState {
     pub fn stop_plugins(&self) {
         self.plugin_mcp.stop_all();
         self.plugin_rpc.stop_all();
+    }
+
+    /// Stops the scripts of worktrees, which would outlive the app, and waits until they ended.
+    pub fn stop_scripts(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        drop(self.scripts.write());
     }
 
     /// Runs `f` as the operation `id`, which `ops.cancel(id)` cancels meanwhile.

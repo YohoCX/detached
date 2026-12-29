@@ -234,13 +234,13 @@ pub fn delete_branch(s: &AppState, repo: &str, name: &str, force: bool) -> Resul
 pub fn delete_remote_branch(
     s: &AppState,
     repo: &str,
-    remote: &str,
-    name: &str,
+    branch: (&str, &str),
+    force: bool,
     op_id: u64,
     progress: Progress,
-) -> Result<()> {
+) -> Result<DeleteResult> {
     s.op(op_id, |c| {
-        branches::delete_remote(s, Path::new(repo), remote, name, c, progress)
+        branches::delete_remote(s, Path::new(repo), branch, force, c, progress)
     })
 }
 
@@ -266,6 +266,7 @@ pub fn create_worktree(
             crate::sessions::require_free(s, target)
         };
         check_free(&worktree::place(&s.data_dir, main, folder, branch))?;
+        crate::sessions::free_branch(s, None, repo, branch)?;
         worktree::create_checked(
             s,
             worktree::Create {

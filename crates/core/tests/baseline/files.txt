@@ -2,7 +2,7 @@ crates/app/src/files/markdown.rs src 1195
 crates/core/src/adapters.rs src 1238
 crates/core/src/claude.rs src 1670
 crates/core/src/codex/session.rs src 866
-crates/core/src/council/run.rs src 939
+crates/core/src/council/run.rs src 926
 crates/core/src/owner.rs src 851
 crates/core/src/plugins/git.rs src 1149
 crates/core/src/plugins/mcp.rs src 1217
