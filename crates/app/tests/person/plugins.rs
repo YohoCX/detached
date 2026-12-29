@@ -433,6 +433,7 @@ everywhere!(
         me.press("Search or run a command");
         me.types("auth token");
         me.sees("Auth Token Rotation");
+        me.sees("Enter to open · Alt+Enter to attach to chat");
         me.key("alt-enter");
         me.sees("File 1 · Auth Token Rotation.md");
     }
@@ -907,7 +908,11 @@ run = ["pg-dev", "args", "{name}"]
     me.key("secondary-shift-p");
     me.types("Acknowledge");
     me.comes_to("Acknowledge should be available on the shown tab", |l| {
-        let found = l.called("Acknowledge");
+        let found: Vec<_> = l
+            .called("Acknowledge")
+            .into_iter()
+            .filter(|e| e.role() == Some(gpui_kit::Role::ListBoxOption))
+            .collect();
         !found.is_empty() && found.iter().all(|e| e.disabled() != Some(true))
     });
     me.sees_no("Open the plugin tab first");

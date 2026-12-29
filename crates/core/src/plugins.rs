@@ -253,7 +253,7 @@ impl Plugin {
 
 /// A copy of the folder `from` into `scope`, off.
 pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
-    let from = from.canonicalize()?;
+    let from = crate::os::canonical(from)?;
     install_from(
         state,
         &from,
@@ -268,7 +268,7 @@ pub(crate) fn install_from(
     scope: &Scope,
     source: Source,
 ) -> Result<Plugin> {
-    let from = from.canonicalize()?;
+    let from = crate::os::canonical(from)?;
     let (files, links) = source.read(&from)?;
     let m = manifest_to_install(&files, &links)?;
     let settings = crate::settings::lock(state)?;
@@ -298,7 +298,7 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
     if p.dev || state.plugin_dev.contains(&p.scope, &p.manifest.id) {
         return Err(other("Dev plugins reload directly from their folder"));
     }
-    let from = from.canonicalize()?;
+    let from = crate::os::canonical(from)?;
     replace_from(state, p, &from, Source::Folder(from.display().to_string()))
 }
 
@@ -312,7 +312,7 @@ pub(crate) fn replace_from(
         return Err(other("Dev plugins reload directly from their folder"));
     }
     let dir = home(state, p)?;
-    let from = from.canonicalize()?;
+    let from = crate::os::canonical(from)?;
     let (files, links) = source.read(&from)?;
     if manifest_to_install(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));

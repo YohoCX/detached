@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::basis::Icon;
-use crate::basis::{divider, heading, hold, panel, row, scroll};
+use crate::basis::{divider, heading, hold_modal, panel, row, scroll};
 use crate::controls::{Button, button, icon_button};
 use crate::theme::{colors, theme, within};
 use crate::tokens::{height, sheet as width, space};
@@ -100,7 +100,7 @@ impl ParentElement for Sheet {
 
 impl RenderOnce for Sheet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = hold(self.id.clone(), self.first, window, cx);
+        let focus = hold_modal(self.id.clone(), self.first, window, cx);
         let close = self.face.close.clone();
         Dialog::new(cx)
             .focus_handle(focus)
@@ -248,7 +248,7 @@ impl Over {
 
 impl RenderOnce for Over {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = hold(self.id.clone(), self.first, window, cx);
+        let focus = hold_modal(self.id.clone(), self.first, window, cx);
         let close = self.close;
         let (bounds, full) = width::over(window.viewport_size());
         // It grows while its body loads and never shrinks under the pointer.

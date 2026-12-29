@@ -315,17 +315,24 @@ pub fn for_repo(core: &AppState, repo: &str) -> Result<Rounds> {
     };
     let mut rounds = Rounds::default();
     for tree in crate::git::checkouts(&env, &root) {
-        let mut found = list(&tree.join(".revmux/tasks"))?;
-        for run in &mut found.runs {
-            run.reviewed_range = reviewed_range(core, &tree, &run.scope, run.started_at);
+        let found = list(&tree.join(".revmux/tasks"))?;
+        for mut run in found.runs {
+            if !rounds
+                .runs
+                .iter()
+                .any(|r| r.task == run.task && r.round == run.round)
+            {
+                run.reviewed_range = reviewed_range(core, &tree, &run.scope, run.started_at);
+                rounds.runs.push(run);
+            }
         }
-        rounds.runs.extend(found.runs);
         rounds.errors.extend(found.errors);
     }
     rounds
         .runs
         .sort_by(|a, b| (&a.task, &a.round).cmp(&(&b.task, &b.round)));
     rounds.errors.sort();
+    rounds.errors.dedup();
     Ok(rounds)
 }
 

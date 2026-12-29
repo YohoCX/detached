@@ -429,7 +429,7 @@ fn docs_staleness_runs_git_log_only_when_head_moves_and_docs_is_seen() {
             [
                 (
                     "docs/INDEX.md",
-                    "- docs/a.md — src/a.rs — read for a.\n- docs/b.md — src/b.rs — read for b.\n",
+                    "- docs/a.md — src/a.rs — read when a.\n- docs/b.md — src/b.rs — read when b.\n",
                 ),
                 ("docs/a.md", &doc("src/a.rs")),
                 ("docs/b.md", &doc("src/b.rs")),
@@ -450,7 +450,7 @@ fn docs_staleness_runs_git_log_only_when_head_moves_and_docs_is_seen() {
     me.goes_to("Repositories");
     me.press("api");
     me.press_tab("Docs");
-    me.sees("Read for a.");
+    me.sees("Read when a.");
     me.comes_to_rest();
 
     let before = git_logs(me);
@@ -689,4 +689,46 @@ fn mission_waits_for_mr_before_pipelines_and_ignores_local_commits() {
         "local unpushed commit hit the forge: {:?}",
         &after[before..]
     );
+}
+
+#[test]
+fn a_read_only_turn_does_not_recheck_unchanged_repos() {
+    let mut of = None;
+    let me = &mut Person::at(Place::Here, |sb| {
+        let t = topic(sb, &["api", "web"]);
+        let peer = sb.path("peer-api");
+        let at = peer.display().to_string();
+        sb.git(&t.repos[0], &["worktree", "add", "-qb", "peer", &at]);
+        sb.commit(&peer, "src/retry.rs", "peer\n", "Peer change");
+        sessions::adopt(&sb.state, &t.ws, "Peer", &[at]).unwrap();
+        of = Some(t);
+    });
+    let _topic = of;
+    me.sizes(1600., 1000.);
+    me.goes_to("Retry payments");
+    me.shows_the_panel();
+    me.press_tab("Mission");
+    me.sees("What should we work on");
+    me.sees("1 conflict in api");
+    me.press_field("Message");
+    me.says("Start\nfake: say Ready");
+    me.hears("Ready");
+    me.cannot("Send");
+    me.comes_to_rest();
+
+    me.press_field("Message");
+    let before = me.gits().len();
+    me.says("Question\nfake: say Just answering");
+    me.hears("Just answering");
+    me.cannot("Send");
+    me.stands_still_for(1500);
+    me.comes_to_rest();
+    let ran = me.gits().split_off(before);
+    let all = ran.join("\n");
+    let count = |cmd: &str| ran.iter().filter(|c| c.starts_with(cmd)).count();
+    let merges = ran.iter().filter(|c| c.contains("merge-tree")).count();
+    assert_eq!(count("git status"), 0, "ran git status:\n{all}");
+    assert_eq!(count("git update-ref"), 2, "duplicate refs:\n{all}");
+    assert_eq!(count("git diff"), 0, "ran git diff:\n{all}");
+    assert_eq!(merges, 0, "read-only turn ran merge-tree:\n{all}");
 }

@@ -40,7 +40,7 @@ mod worksets;
 
 pub use chat::{
     ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, EARLIER, Earlier, GONE,
-    HistoryEdit, IMAGE_MAX, OpenChat, Start, TEXT_MAX, TabChat,
+    HistoryEdit, IMAGE_MAX, OpenChat, Start, TEXT_MAX, TabChat, UNARCHIVE_GONE,
 };
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;

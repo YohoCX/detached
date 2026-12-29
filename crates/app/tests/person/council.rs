@@ -1021,9 +1021,11 @@ everywhere!(
             rank("prior-art-1", 1, 5),
         ];
         role(&me.sb, "ranker", &format!("{}; {DONE}", ranks.join("; ")));
-        for name in ["facts", "thesis", "antithesis", "rebuttal", "cost"] {
+        for name in ["facts", "thesis", "antithesis", "cost"] {
             role(&me.sb, name, DONE);
         }
+        let rebuttal = DONE.replace("false}", r#"false, "note": "not so"}"#);
+        role(&me.sb, "rebuttal", &rebuttal);
         let synth = r#"act {"action": "report_synthesis", "args": {"recommendation": "Keep it", "why": "The case holds."}}"#;
         role(&me.sb, "judge", &format!("{synth}; {DONE}"));
         let outcome = r#"act {"action": "report_outcome", "args": {"recommend": "ask_author", "accept": "It works", "decline": "It is late", "defer": "It can wait", "ask_author": "Why six", "split": "It is small", "duplicate": "None"}}"#;

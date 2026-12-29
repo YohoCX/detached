@@ -2273,3 +2273,140 @@ fn turn_snapshots_run_concurrently_without_losing_errors_or_starting_early(
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     assert_eq!(said(&s, 0, cx), "done");
 }
+
+#[gpui::test]
+fn an_unchanged_turn_skips_duplicate_refs_and_status_refreshes(cx: &mut TestAppContext) {
+    use detached_core::git::runner::{Kind as Git, out};
+
+    use crate::repo::Repo;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let repo = Path::new(&f.repo);
+    std::fs::create_dir_all(repo.join("docs")).unwrap();
+    std::fs::write(
+        repo.join("docs/INDEX.md"),
+        "- docs/src.md — src — read when src changes.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("docs/src.md"),
+        "---\ncovers:\n  - src\n---\n# src\n\n## Flow\nRuns.\n",
+    )
+    .unwrap();
+    out(&f.core.env(), repo, &["add", "."], Git::Write).unwrap();
+    out(&f.core.env(), repo, &["commit", "-qm", "docs"], Git::Write).unwrap();
+
+    let r1 = f.dir.path().join("r1");
+    Sandbox::copy_tree(repo, &r1);
+    let r1_str = r1.display().to_string();
+    api::snapshot(&f.core, &r1_str).unwrap();
+    out(&f.core.env(), &r1, &["pack-refs", "--all"], Git::Write).unwrap();
+
+    f.list(cx);
+    let ws = cx.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    f.core.add_folder(Some(ws), r1_str.clone()).unwrap();
+    cx.update(crate::invalidate::rescan);
+    let ready = |cx: &App, p: &str| Repo::get(cx, p).is_some_and(|r| r.status().is_some());
+    wait_until(cx, |cx| {
+        !crate::invalidate::rescanning(cx) && ready(cx, &f.repo) && ready(cx, &r1_str)
+    });
+
+    let mut spec = f.spec(Kind::Chat);
+    spec.session_repos = vec![
+        ("repo".into(), f.repo.clone()),
+        ("r1".into(), r1_str.clone()),
+    ];
+    let repos = cx.read(|cx| Workspace::get(cx).repos().to_vec());
+    let s = cx
+        .update(|cx| Session::open_scoped_with_plugins(spec, None, repos, Default::default(), cx));
+    wait_for(cx, START, |cx| s.read(cx).state == State::Idle);
+    cx.run_until_parked();
+
+    let trace = f.dir.path().join("git.trace");
+    let trace_str = trace.display().to_string();
+    let mut env = f.core.env.write().unwrap();
+    env.vars.push(("GIT_TRACE".into(), trace_str));
+    drop(env);
+    let gits = || -> Vec<String> {
+        let bytes = std::fs::read(&trace).unwrap_or_default();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|l| l.split_once("built-in: ").map(|(_, c)| c.to_owned()))
+            .collect()
+    };
+    let refs = |dir: &Path| {
+        std::fs::read_dir(dir.join(".git/refs/detached/turns")).map_or(0, |d| d.count())
+    };
+    let count = |ran: &[String], cmd: &str| ran.iter().filter(|c| c.starts_with(cmd)).count();
+    let status_events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let seen = status_events.clone();
+    let workspace = cx.read(Workspace::global);
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&workspace, move |_, e: &crate::workspace::Event, _| {
+            if let crate::workspace::Event::Status(path) = e {
+                seen.borrow_mut().push(path.clone());
+            }
+        })
+    });
+
+    assert_eq!(turn(&s, "say just answering", cx), "just answering");
+    wait_until(cx, |cx| {
+        !crate::invalidate::status_loading(cx, &f.repo)
+            && !crate::invalidate::status_loading(cx, &r1_str)
+    });
+    cx.run_until_parked();
+
+    let ran = gits();
+    let all = ran.join("\n");
+    assert_eq!(refs(repo), 1, "unexpected end ref in repo:\n{all}");
+    assert_eq!(refs(&r1), 1, "unexpected end ref in r1:\n{all}");
+    assert!(
+        status_events.borrow().is_empty(),
+        "unchanged turn emitted status events: {:?}\n{all}",
+        status_events.borrow()
+    );
+    assert_eq!(count(&ran, "git status"), 0, "ran git status:\n{all}");
+    assert_eq!(count(&ran, "git diff"), 0, "ran git diff:\n{all}");
+    assert_eq!(count(&ran, "git update-ref"), 2, "duplicate refs:\n{all}");
+    assert_eq!(count(&ran, "git for-each-ref"), 1, "pruned:\n{all}");
+
+    let before = ran.len();
+    assert_eq!(turn(&s, "write src/a.rs fn a() {};say ok", cx), "ok");
+    wait_until(cx, |cx| {
+        !crate::invalidate::status_loading(cx, &f.repo)
+            && !crate::invalidate::status_loading(cx, &r1_str)
+            && !status_events.borrow().is_empty()
+    });
+    cx.run_until_parked();
+
+    let ran = gits().split_off(before);
+    let all = ran.join("\n");
+    let key = |p: &str| cx.read(|cx| Workspace::get(cx).path_key(p).to_owned());
+    let (repo_key, r1_key) = (key(&f.repo), key(&r1_str));
+    let emitted: Vec<_> = status_events.borrow().iter().map(|p| key(p)).collect();
+    assert!(emitted.contains(&repo_key), "{emitted:?}");
+    assert!(!emitted.contains(&r1_key), "{emitted:?}");
+    assert_eq!(refs(repo), 3, "edited repo end ref:\n{all}");
+    assert_eq!(refs(&r1), 2, "untouched r1 gets start ref only:\n{all}");
+    assert_eq!(count(&ran, "git status"), 1, "edited status:\n{all}");
+    assert_eq!(count(&ran, "git update-ref"), 3, "edited refs:\n{all}");
+    assert_eq!(count(&ran, "git for-each-ref"), 1, "r1 pruned:\n{all}");
+    cx.read(|cx| {
+        let w = Workspace::get(cx);
+        let s = s.read(cx);
+        let changed: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Changes { repo, .. } => Some(w.path_key(repo)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changed, [repo_key.as_str()]);
+        assert!(
+            s.items
+                .iter()
+                .any(|i| matches!(i, Item::Docs { repo, .. } if w.path_key(repo) == repo_key))
+        );
+    });
+}

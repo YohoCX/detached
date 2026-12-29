@@ -516,6 +516,7 @@ fn error(github: bool, r: &Reply) -> Error {
 pub(super) fn optional<T>(r: Result<T>) -> Result<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
+        Err(Error::Refused(crate::said::Refusal::Login(_))) => Ok(None),
         Err(Error::Other(ref s))
             if ["401", "403", "404"].iter().any(|code| {
                 s.strip_prefix(code)
